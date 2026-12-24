@@ -248,18 +248,23 @@ end 'regainProc'
 
 // workerMain is what a thread the runtime makes runs, with its context, which rt.threadStart has stored in the
 // thread-local slot: the code the context names, after which the thread ends, or else Go's mstart, the scheduler with the
-// processor its starter handed it, which never returns.
+// processor its starter handed it, which returns once a green thread has finished pinned to the thread (endThread). On Windows and
+// macOS its last store says that the thread uses its context no more, as Go's mexit stores freeMRef: the system gives such a
+// thread its stack and frees it. On Linux the stack is the runtime's, so the store is rt.threadStart's, once it is off it.
 function workerMain(context Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		let code = __Raw.loadWord(context, offset: contextStartCodeOffset)
 		if code != workerLoop 'own'
 			_ = __Raw.callCode1(code, arg1: context)
-			return
-		end 'own'
-		setThreadIdentity(context)
-		acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
-		scheduleLoop(context)
-		panic("a thread's scheduler returned")
+		end 'own' else 'worker'
+			setThreadIdentity(context)
+			acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
+			scheduleLoop(context)
+			if not threadEnds(context) then panic("a thread's scheduler returned")
+		end 'worker'
+	#endif
+	#if os(Windows) or os(macOS)
+		__Raw.storeRelease(context, offset: contextEndOffset, value: threadEndGone)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -269,15 +274,19 @@ end 'workerMain'
 // workerLoop is the start code of a worker's context: none of its own.
 let workerLoop = 0 as Count
 
-// scheduleLoop is Go's schedule, on the thread's own stack: it finds a green thread and runs it until it switches back,
-// for good, or on the main thread of an executable that counts its allocations until its drain ends. A thread that a green
-// thread is pinned to runs that one alone, and a green thread pinned to another thread is handed to it; while no green
-// thread is pinned, neither is read.
+// scheduleLoop is Go's schedule, on the thread's own stack: it finds a green thread and runs it until it switches back, until a
+// green thread has finished pinned to the thread, which ends with it (endThread), and on the main thread of an executable that counts
+// its allocations until its drain ends. A thread that a green thread is pinned to runs that one alone, and a green thread pinned to
+// another thread is handed to it; while no green thread is pinned, neither is read.
 function scheduleLoop(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	while true 'schedule'
-		if anyPinned(scheduler) and pinnedGreen(context) != noGreen 'pinned'
-			stopPinned(context)
+		if anyPinned(scheduler) and tainted(context) 'pinned'
+			if threadEnds(context) 'ends'
+				endThread(context, scheduler: scheduler)
+				return
+			end 'ends'
+			if not stopPinned(context) then return
 			execute(context, entry: pinnedGreen(context), inherit: false)
 			continue 'schedule'
 		end 'pinned'
@@ -313,20 +322,83 @@ end 'pinnedGreen'
 // stopPinned is Go's stoplockedm: a thread whose pinned green thread has parked, yielded or lost the thread's processor
 // runs no other green thread, so it hands its processor to another thread and parks (waitStopped) until the thread that takes
 // the green thread from a queue hands it one to run it with and wakes it (startPinned), whose wake the park note keeps when it
-// comes first. The thread counts as waiting for its pinned green thread (incidleLocked) once its processor is handed off, so
-// that the scheduler never finds every thread idle while that processor is in transit.
-function stopPinned(context Count)
+// comes first. The thread counts as waiting for its pinned green thread (lockedWait) once its processor is handed off, so
+// that the scheduler never finds every thread idle while that processor is in transit. It says whether the thread got a processor:
+// main's thread runs the drain too, and gets none once the drain's end is decided with its green thread still parked.
+function stopPinned(context Count) returns bool
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	__Raw.storeRelease(context, offset: contextStoppedOffset, value: set)
 	if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'held'
 		handOffProc(scheduler, proc: releaseProc(context))
 	end 'held'
-	incidleLocked(scheduler)
-	waitStopped(context)
+	lock(scheduler, offset: schedLockOffset)
+	if not lockedWait(context, scheduler: scheduler) then return false
 	let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
-	if proc == noProc then panic("a pinned thread was woken with no processor")
+	if proc == noProc 'none'
+		if not drainEnded(context, scheduler: scheduler) then panic("a pinned thread was woken with no processor")
+		return false
+	end 'none'
 	acquireProc(context, proc: proc)
+	return true
 end 'stopPinned'
+
+// lockedWait is the wait of a thread that is on no idle list, for its pinned green thread or, main's, for the drain's end alone
+// (retireMain). It is entered under the scheduler's lock, which it lets go, and says false, with no wait, where the drain's end is decided
+// already. The look at the decision, the mark by which the decision finds main's thread waiting (letHandGo) and the count are one hold: a
+// decision that came between them would wake nobody, or take off a count that was not made yet.
+function lockedWait(context Count, scheduler Count) returns bool
+	if drainEnded(context, scheduler: scheduler) 'ended'
+		unlock(scheduler, offset: schedLockOffset)
+		return false
+	end 'ended'
+	__Raw.storeRelease(context, offset: contextStoppedOffset, value: set)
+	countLockedAsked(scheduler)
+	waitStopped(context)
+	return true
+end 'lockedWait'
+
+// threadEnds is whether a green thread has finished pinned to a thread, which then runs no other.
+function threadEnds(context Count) returns bool
+	return __Raw.loadAcquire(context, offset: contextEndOffset) != threadEndNone
+end 'threadEnds'
+
+// endThread is Go's mexit, for a thread whose green thread finished pinned to it and which holds a processor: what the program did to
+// the thread is met by no other green thread. Go's order, before the thread looks for anything. The processor first, whose hand-off may
+// start a thread or run the drain's last take, with the thread still counted as running. Then what the thread's heap keeps free, which
+// that take may have added to; the heap's record and its counts stay, as the context does, since the lists of threads are walked with no
+// lock (where Go unlinks the M and its collector frees it). Then the signals, which another thread is to take. Then the count, in one hold
+// with the question that it asks (checkDead) and with the wait for the threads to park (stopWaitParked), after which the thread touches no
+// box. Its handle comes last: on Windows the claim that guards it may be held for good by a thread that ends the process.
+function endThread(context Count, scheduler Count)
+	handOffProc(scheduler, proc: releaseProc(context))
+	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
+	if heap != noHeap then flushStacks(heap)
+	releaseKept(heap)
+	if __Raw.loadWord(context, offset: contextDrainsOffset) == set 'main'
+		retireMain(context, scheduler: scheduler)
+		return
+	end 'main'
+	#if os(Linux) or os(macOS)
+		blockEverySignal()
+	#endif
+	lock(scheduler, offset: schedLockOffset)
+	_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: stepDown)
+	_ = addShared(scheduler, offset: schedEndedThreadsOffset, change: 1)
+	listPush(scheduler, head: schedEndedOffset, item: context, link: contextIdleNextOffset)
+	stopWaitParked(scheduler)
+	unlockAsked(scheduler)
+	#if os(Windows) or os(Linux) or os(macOS)
+		clearThreadIdentity(context)
+	#endif
+end 'endThread'
+
+// retireMain is the end of main's thread, which exits only with the process: it runs the drain. It waits parked, as Go's mexit wedges m0,
+// counted as a thread that waits for what another gives it (the locked ones) and on no idle list, so nothing hands it work, until the
+// decision of the drain's end wakes it (letHandGo). In a program that does not count its allocations it waits for good.
+function retireMain(context Count, scheduler Count)
+	lock(scheduler, offset: schedLockOffset)
+	_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: stepDown)
+	_ = lockedWait(context, scheduler: scheduler)
+end 'retireMain'
 
 // startPinned is Go's startlockedm: a green thread taken from a queue that is pinned to another thread runs there, on
 // this thread's processor, which this thread hands over, to stop until it is handed one again. The pinned thread counts as
@@ -1214,8 +1286,9 @@ end 'takeInHand'
 // no event that had come by then is missed.
 //
 // The decision (drainDecided) is final: no thread is given a processor after it (idleProcGet), so what a later take readies is queued
-// and never run, and no count changes. The main thread is woken, taken off the idle list, to read the counts. A thread that claims the
-// event queue once the claim was read here, which may be the main thread, does not wait there (waitInEventQueue).
+// and never run, and no count changes. The main thread is woken, taken off the idle list or, where a green thread is pinned to it or
+// finished so, from its wait (lockedWait), to read the counts. A thread that claims the event queue once the claim was read here, which may be the
+// main thread, does not wait there (waitInEventQueue).
 function letHandGo(scheduler Count, list Count)
 	let hands = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: stepDown)
 	if hands == 0 then panic("the count of hands that hold events went below 0")
@@ -1231,7 +1304,12 @@ function letHandGo(scheduler Count, list Count)
 		lateDecisionHold(scheduler)
 		__Raw.storeRelease(scheduler, offset: schedMainEndedOffset, value: drainDecided)
 		testMarkOnce(scheduler, hold: testHoldLateClaim, mark: testLateDecided)
-		let woken = __Raw.loadAcquire(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main)
+		var woken = __Raw.loadAcquire(main, offset: contextStoppedOffset) == set
+		if woken and tainted(main) 'locked'
+			_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
+		end 'locked' else if woken 'idle'
+			woken = takeIdleThread(scheduler, context: main)
+		end 'idle'
 		unlock(scheduler, offset: schedLockOffset)
 		if woken then wakeThread(main)
 		return
@@ -2436,16 +2514,22 @@ let mostThreadsAtStart = 10000 as Count
 let threadExhaustion = "thread exhaustion"
 
 // reserveThread is Go's mReserveID and checkmcount, under the scheduler's lock: the number of the next thread, which counts as
-// running (checkDead) from this hold on, before it is made. Past schedMostThreadsOffset it ends the program, with the lock let go
-// first, since the fatal door may make a blocking call.
+// running (checkDead) from this hold on, before it is made. The numbers only rise, so no two threads have one. With more than
+// schedMostThreadsOffset threads that have not ended it ends the program, with the lock let go first, since the fatal door may make a
+// blocking call.
 function reserveThread(scheduler Count) returns Count
 	let machine = addShared(scheduler, offset: schedMachinesOffset, change: 1)
-	if machine > __Raw.loadAcquire(scheduler, offset: schedMostThreadsOffset) 'exhausted'
+	if liveThreads(scheduler) > __Raw.loadAcquire(scheduler, offset: schedMostThreadsOffset) 'exhausted'
 		unlock(scheduler, offset: schedLockOffset)
 		runtimeFatal(threadExhaustion)
 	end 'exhausted'
 	return machine
 end 'reserveThread'
+
+// liveThreads is how many threads run green threads and have not ended, Go's mcount.
+function liveThreads(scheduler Count) returns Count
+	return __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedMachinesOffset), right: __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset))
+end 'liveThreads'
 
 // takeThreadNumber is reserveThread in a hold of its own, for a thread that no take of a processor makes.
 function takeThreadNumber(scheduler Count) returns Count
@@ -2485,12 +2569,44 @@ function setThreadStart(context Count, machine Count, proc Count, spinning bool)
 	__Raw.storeRelease(context, offset: contextSpinningOffset, value: set if spinning else unset)
 end 'setThreadStart'
 
-// newThread is Go's newm: a thread of its own context, under the number reserved for it, that runs proc. A tainted creator
-// hands the start to the template thread; any other starts it itself.
+// renewThread makes the context of a thread that has ended a new thread's, which starts as a worker and has no signal pending. The ended
+// one left it with no processor, no green thread and no handle, and what initThread made once is kept. The signal stack goes back to
+// the system here, by a thread that does not stand on it: every start of a thread maps one.
+function renewThread(context Count)
+	#if os(Linux) or os(macOS)
+		unmapSignalStack(context)
+	#endif
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: workerLoop)
+	__Raw.storeRelease(context, offset: contextSignalPendingOffset, value: unset)
+	__Raw.storeRelease(context, offset: contextEndOffset, value: threadEndNone)
+end 'renewThread'
+
+// takeEndedThread is Go's allocm's walk of sched.freem: the context of a thread that has ended and is gone from it, or noThread. One
+// whose thread is still on its way out is passed over (Go's freeMWait).
+function takeEndedThread(scheduler Count) returns Count
+	if __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset) == 0 then return noThread
+	lock(scheduler, offset: schedLockOffset)
+	var thread = __Raw.loadWord(scheduler, offset: schedEndedOffset)
+	while thread != noThread and __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone 'leaving'
+		thread = __Raw.loadWord(thread, offset: contextIdleNextOffset)
+	end 'leaving'
+	if thread != noThread then _ = listRemove(scheduler, head: schedEndedOffset, item: thread, link: contextIdleNextOffset)
+	unlock(scheduler, offset: schedLockOffset)
+	return thread
+end 'takeEndedThread'
+
+// newThread is Go's newm: a thread that runs proc, under the number reserved for it, on the context of one that has ended or else a
+// new one. A tainted creator hands the start to the template thread; any other starts it itself.
 function newThread(scheduler Count, machine Count, proc Count, spinning bool)
 	#if os(Windows) or os(Linux) or os(macOS)
-		let context = newContext()
-		addThread(scheduler, context: context, machine: machine, proc: proc, spinning: spinning)
+		var context = takeEndedThread(scheduler)
+		if context == noThread 'none'
+			context = newContext()
+			addThread(scheduler, context: context, machine: machine, proc: proc, spinning: spinning)
+		end 'none' else 'ended'
+			renewThread(context)
+			setThreadStart(context, machine: machine, proc: proc, spinning: spinning)
+		end 'ended'
 		if tainted(__Raw.threadContext()) 'handed'
 			handToTemplate(scheduler, thread: context)
 			return
@@ -2503,9 +2619,9 @@ function newThread(scheduler Count, machine Count, proc Count, spinning bool)
 end 'newThread'
 
 // tainted is whether a thread may carry what its program did to it, which a thread that it made would inherit (Go's newm tests
-// m.lockedExt): a green thread is pinned to it.
+// m.lockedExt): a green thread is pinned to it, or has finished so.
 function tainted(context Count) returns bool
-	return pinnedGreen(context) != noGreen
+	return pinnedGreen(context) != noGreen or threadEnds(context)
 end 'tainted'
 
 // handToTemplate is Go's newm on a locked thread: the thread joins those that the template thread is to start, and the template
@@ -2751,7 +2867,7 @@ function schedCounter(which Count) returns Count
 	if which == schedCounterSteals then return procSum(scheduler, offset: procStealsOffset)
 	if which == schedCounterRetakes then return __Raw.loadAcquire(scheduler, offset: schedRetakesOffset)
 	if which == schedCounterMaxActiveWorkers 'workers'
-		// A thread that runs green threads never ends, so the most that ran at once is every one numbered (reserveThread).
+		// Every thread that was started, as maxon's counts them: a thread that has ended (endThread) stays counted.
 		return __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
 	end 'workers'
 	if which == schedCounterRecycledThreads 'recycled'
@@ -2935,9 +3051,9 @@ end 'requestedWorkers'
 // which the break here ends, after which it is given no processor (idleProcGet, since the drain's end is decided) and stops.
 // None holds a processor it took after the drain. None is in a blocking call: a green thread in one is live until it finishes (finished's
 // stepLive), so nothing would have been left; and none is stopped for its pinned green thread (stopPinned), which would be
-// live too, and a green thread that finishes pinned is unpinned first (finished's unpinGreen). A thread started meanwhile
-// is on the list before it runs (addThread) and stops like the rest. It gives back how many threads it took off the idle
-// list, which the leak report writes beside otherThreadCount.
+// live too. The thread of one that finished pinned ends: it leaves the others in the hold that counts it ended, after its last change to
+// its heap (endThread), which ends the wait here as a park does. A thread started meanwhile is counted before it is made
+// (reserveThread) and stops like the rest. It gives back how many threads it took off the idle list, which the leak report writes beside otherThreadCount.
 function quiesceForCount(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return 0
@@ -2952,7 +3068,7 @@ function quiesceForCount(context Count) returns Count
 		end 'take'
 		__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: noThread)
 		__Raw.storeRelease(scheduler, offset: schedIdleThreadCountOffset, value: 0)
-		let others = otherThreadCount(scheduler, context: context)
+		let others = otherThreadCount(scheduler)
 		if parked >= others 'all'
 			unlock(scheduler, offset: schedLockOffset)
 			return parked
@@ -2965,7 +3081,7 @@ function quiesceForCount(context Count) returns Count
 	end 'quiesce'
 end 'quiesceForCount'
 
-// otherThreadCount is the threads that run green threads besides context's, the ones quiesceForCount waits for.
-function otherThreadCount(scheduler Count, context Count) returns Count
-	return linkedCount(__Raw.loadWord(scheduler, offset: schedAllThreadsOffset), linkOffset: contextAllNextOffset, except: context)
+// otherThreadCount is the threads that run green threads besides main's, the ones quiesceForCount waits for.
+function otherThreadCount(scheduler Count) returns Count
+	return __Raw.wrappingSub(liveThreads(scheduler), right: 1)
 end 'otherThreadCount'

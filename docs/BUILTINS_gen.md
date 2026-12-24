@@ -351,7 +351,7 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `static Scheduler.yield()` Lets waiting coroutines on the caller's strand run first, or yields to other runnable green threads. Returns promptly if none are ready.
 
-- `static Scheduler.pinToMachine() returns bool` Pins the calling green thread to its current OS thread and returns true on success. Each pin needs a matching unpin.
+- `static Scheduler.pinToMachine() returns bool` Pins the calling green thread to its current OS thread and returns true on success. Each pin needs a matching unpin. A green thread that finishes with a pin ends its OS thread, so that no other green thread runs on what it changed of that thread.
 
 - `static Scheduler.unpinFromMachine()` Releases one pin, freeing the green thread to move after the last release. The runtime aborts if the caller holds no pin.
 

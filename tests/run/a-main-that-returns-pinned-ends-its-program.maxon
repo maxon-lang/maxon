@@ -1,0 +1,40 @@
+// A program that counts its allocations ends with main's code though main returns pinned and the machine it runs on ends with it. A
+// coroutine finishes pinned first, which at one processor leaves main to another thread than its own.
+// expect-scheduler: used
+//> the service kept 3 texts
+//> main returns with 2 pins
+
+typealias TextArray = Array with String
+
+function finishPinned() returns bool
+	return Scheduler.pinToMachine()
+end 'finishPinned'
+
+service Keeper has stopPolicy Drain
+	var texts as TextArray
+
+	static function create() returns Self
+		return Self{texts: TextArray.create(0)}
+	end 'create'
+
+	export function keep(mutates self, n Count)
+		self.texts.push("text {n}")
+		if self.texts.count() == 3 then print("the service kept {self.texts.count()} texts\n")
+	end 'keep'
+end 'Keeper'
+
+function main() returns ExitCode
+	let pinned = async finishPinned()
+	if not await pinned then return 1
+	let keeper = spawn Keeper.create()
+	for n in 0 upto 3 'send'
+		try keeper.keep(n) otherwise panic("an open mailbox with room takes the send")
+	end 'send'
+	_ = Scheduler.pinToMachine()
+	_ = Scheduler.pinToMachine()
+	keeper.stop()
+	print("main returns with {Scheduler.pinDepth()} pins\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

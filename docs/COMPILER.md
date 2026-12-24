@@ -7154,7 +7154,7 @@ same routines and the same image.
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
   jumps, spurious futex and event queue wakes, signal delay, preemption) and its processors, 1 to 4 or one of the counts of the
   test's `// model-harness:` line, each from a stream of its own. `rt.threadStart` makes a thread by `clone` with
-  the worker's flags; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
+  the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
   calling thread, and the process with the last one, and `exit_group` the process; `nanosleep` waits. The clock is the process's
   one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a thread's CPU clock reads its own
@@ -8181,7 +8181,7 @@ the scheduler needs it too, since the heap is the thread's. Then it calls `rt.ru
 scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
 context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
 the context in (`rbx`), stores the context in its slot of the TEB, keeps the fault handler's stack
-(`SetThreadStackGuarantee`) and calls the runtime's `workerMain` with it. The ABI table also has the layouts of a frozen
+(`SetThreadStackGuarantee`) and calls the runtime's `workerMain` with it, after whose return the thread ends. The ABI table also has the layouts of a frozen
 value's box, a service's record, a behaviour's record with its request slot, the scheduler's record, a processor, a green thread's
 record, a pooled stack and a thread's block.
 
@@ -8192,7 +8192,9 @@ the kernel's is as large as the shell's soft limit. To start a worker the runtim
 context in the stack's top word and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
 (`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
 word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
-`workerMain` with the word it finds at its stack pointer. A thread's sema is a futex count in its block, and a note a futex
+`workerMain` with the word it finds at its stack pointer. When that returns it stores `threadEndGone` in the context
+(`contextEndOffset`), a release after its last use of the stack, and exits (Go's `exitThread`): the next thread made may start on the
+stack at once, so no instruction between the two reads or writes memory. A thread's sema is a futex count in its block, and a note a futex
 word of 0 or 1 (Go's lock_futex.go: `FUTEX_WAIT_PRIVATE` while the note is 0, and a waker's `FUTEX_WAKE_PRIVATE` after it puts 1
 there, so a wake before the sleep makes the sleep return at once); a thread with no processor parks on its block's note, as a
 Windows thread parks on a note over its event (lock_sema.go). A thread yields with `sched_yield` (`osyield`), and counts the
@@ -8208,7 +8210,8 @@ preemption signal call, the processor it is handed, the idle list's link, and th
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
 system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
-`contextBytes` is 32 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
+next one made takes the context. `contextBytes` is 33 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has four routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 

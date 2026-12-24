@@ -51,8 +51,9 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 end 'runIntrinsic'
 
 // switchPointOf is the switch point that a step of intrinsic code is: the start of a switch of stacks, of a thread's start and
-// of the return from a signal's handler.
+// of the return from a signal's handler, and a thread's exit, before which another thread may take its stack.
 function switchPointOf(symbol String, step Count) returns Option with SwitchPoint
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) and step == threadGone then return Option.some(SwitchPoint.syscall(linuxSysExit))
 	if step != stubStart then return Option.none
 	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.some(SwitchPoint.stackSwitch)
 	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) then return Option.some(SwitchPoint.threadStart)
@@ -60,14 +61,17 @@ function switchPointOf(symbol String, step Count) returns Option with SwitchPoin
 	return Option.none
 end 'switchPointOf'
 
-// The steps of rt.threadStart: its start, the new thread's first, and the return of rt.workerMain.
+// The steps of rt.threadStart: its start, the new thread's first, the return of rt.workerMain, and the exit past the store that
+// gives the thread's stack away.
 let threadChildStep = 1 as Count
 
 let threadWorkerReturned = 2 as Count
 
+let threadGone = 3 as Count
+
 // threadStart is rt.threadStart: given the top of a stack whose word there is the thread's context, it makes a thread with
 // clone, the worker's flags, that stack and that word as the thread pointer, and returns its id, or -errno. The thread gives
-// itself a signal stack and calls rt.workerMain with its context, and ends when that returns.
+// itself a signal stack and calls rt.workerMain with its context, and when that returns stores threadEndGone by release and ends.
 function threadStart(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
 		let top = m.thread.regs.word(argNumber(0))
@@ -91,7 +95,13 @@ function threadStart(mutates m Machine, step Count, start Count)
 		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: context, second: Option.none, start: start, step: threadWorkerReturned)
 		return
 	end 'child'
-	if step == threadWorkerReturned 'exit'
+	if step == threadWorkerReturned 'gives'
+		let context = m.threadContext()
+		m.storeAs(ir.wrapAdd(context, b: contextEndOffset), value: threadEndGone, width: ir.RawWidth.width64, how: AccessClass.release)
+		m.thread.pc = ir.wrapAdd(start, b: threadGone)
+		return
+	end 'gives'
+	if step == threadGone 'exit'
 		_ = m.syscall(linuxSysExit, args: [backend.workerExitCode as Count] as Words)
 		return
 	end 'exit'
@@ -292,7 +302,7 @@ end 'mainStack'
 
 // signalStack gives the running thread its signal stack, above a guard page of its own, and its context the stack's lowest address.
 function signalStack(mutates m Machine)
-	let mapped = guardedMap(m, bytes: backend.faultStackGuarantee as Count + linuxPageBytes, reserve: false, refusal: "the signal stack")
+	let mapped = guardedMap(m, bytes: faultStackGuarantee + linuxPageBytes, reserve: false, refusal: "the signal stack")
 	if not mapped.isSome() then return
 	let guard = mapped.unwrap()
 	let context = m.threadContext()
@@ -301,7 +311,7 @@ function signalStack(mutates m Machine)
 	m.thread.regs.setSp(record)
 	m.storeWord(ir.wrapAdd(record, b: linuxStackSpOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
 	m.storeWord(ir.wrapAdd(record, b: linuxStackFlagsOffset), value: signalStackFlags)
-	m.storeWord(ir.wrapAdd(record, b: linuxStackSizeOffset), value: backend.faultStackGuarantee as Count)
+	m.storeWord(ir.wrapAdd(record, b: linuxStackSizeOffset), value: faultStackGuarantee)
 	let given = stubSucceeds(m, number: linuxSysSigaltstack, args: [record, backend.noOldStack as Count] as Words, refusal: "sigaltstack")
 	if given then m.thread.regs.setSp(ir.wrapAdd(record, b: linuxStackRecordBytes))
 end 'signalStack'
@@ -342,7 +352,7 @@ function stackWipe(mutates m Machine)
 	while m.loadWord(signalled) != 0 and not m.halted() 'signalled'
 		m.storeWord(signalled, value: 0)
 		let stack = m.loadWord(ir.wrapAdd(context, b: contextSignalStackOffset))
-		wipeSpan(m, low: stack, top: ir.wrapAdd(stack, b: backend.faultStackGuarantee as Count))
+		wipeSpan(m, low: stack, top: ir.wrapAdd(stack, b: faultStackGuarantee))
 	end 'signalled'
 	for n in backend.changedGenerals(x64) 'generals'
 		m.thread.regs.setWord(n as Count, value: 0)

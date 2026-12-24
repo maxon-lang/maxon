@@ -1,0 +1,40 @@
+// The thread of a green thread that finishes pinned runs no other green thread, as Go's goexit of a locked goroutine ends its M. In each
+// round two pin, raise the nice value of their own threads and finish pinned, and then main, which they woke, and the green threads that
+// main starts each read the nice value of theirs. At one processor the first of them ends main's own thread. The threads that end near
+// one another leave contexts and stacks to the threads made then.
+// with: runtime/lots
+// with: runtime/nice
+//> 24 of 24 looks after a pinned finish found the nice value the program started with
+// model-harness: processors 1 2, steps 238898
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+
+let testRounds = 6 as Count
+
+let testFinishers = 2 as Count
+
+let testReaders = 3 as Count
+
+let testLooks = testRounds * (testReaders + 1)
+
+function main() returns ExitCode
+	let start = osPriority()
+	var same = 0 as Count
+	for _ in 0 upto testRounds 'rounds'
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testFinisher"), argument: start, count: testFinishers), count: testFinishers)
+		if osPriority() == start then same = __Raw.wrappingAdd(same, right: 1)
+		same = __Raw.wrappingAdd(same, right: lotAwaited(lotStarted(__Raw.codeAddress("testReader"), argument: start, count: testReaders), count: testReaders))
+	end 'rounds'
+	print("{same} of {testLooks} looks after a pinned finish found the nice value the program started with\n")
+	return 0
+end 'main'
+
+function testFinisher(g Count) returns Count
+	_ = schedPin()
+	_ = raiseThreadNice(greenArgument(g, index: 0))
+	return 0
+end 'testFinisher'
+
+// testReader gives 0 where its thread has the nice value it is given.
+function testReader(g Count) returns Count
+	return osPriority() xor greenArgument(g, index: 0)
+end 'testReader'

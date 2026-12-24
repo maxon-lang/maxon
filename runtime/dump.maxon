@@ -171,7 +171,7 @@ function preemptAll(scheduler Count, writer Count) returns bool
 				var thread = noThread
 				var g = noGreen
 				if not askHolder(proc, thread: thread, g: g) then continue 'procs'
-				if claimPreemptSignal(thread) then signalThread(__Raw.loadWord(thread, offset: contextThreadOffset))
+				if claimPreemptSignal(thread) then signalClaimed(thread)
 				asked = true
 			#endif
 		end 'procs'
@@ -321,7 +321,7 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 	dumpCount(line, label: "live: ", count: liveCount(scheduler))
 	dumpCountOf(line, label: "made processors: ", count: madeProcs(scheduler), of: procCount(scheduler))
 	dumpCountOf(line, label: "idle processors: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), of: procCount(scheduler))
-	dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: __Raw.loadAcquire(scheduler, offset: schedMachinesOffset))
+	dumpCountOf(line, label: "idle threads: ", count: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset), of: liveThreads(scheduler))
 	dumpTime(line, label: "earliest timer: ", when: timersNext(scheduler), none: noTimer, now: now)
 	dumpCount(line, label: "global run queue: ", count: __Raw.loadAcquire(scheduler, offset: schedRunqSizeOffset))
 	dumpCount(line, label: "spinning threads: ", count: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset))
@@ -331,7 +331,8 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 	end 'procs'
 	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
 	while thread != noThread 'threads'
-		dumpThread(line, scheduler: scheduler, thread: thread)
+		// A thread that is gone left its context for a new one, and its line would say nothing.
+		if __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone then dumpThread(line, scheduler: scheduler, thread: thread)
 		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
@@ -605,7 +606,8 @@ function dumpGreenState(line Count, at Count, word Count) returns Count
 end 'dumpGreenState'
 
 // dumpThread writes a thread's line: its number and its context, which a processor's line names it by, the processor it holds (in a blocking call the one it left), the green thread
-// it runs, whether it waits with no processor, spins or is in a blocking call, and the green thread pinned to it.
+// it runs, whether it waits with no processor, spins or is in a blocking call, the green thread pinned to it, and whether one has finished
+// so, whose thread runs no other.
 function dumpThread(line Count, scheduler Count, thread Count)
 	let block = threadBlockSwitch(thread)
 	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "thread "), n: __Raw.loadWord(block, offset: threadBlockMachineOffset))
@@ -616,7 +618,9 @@ function dumpThread(line Count, scheduler Count, thread Count)
 	at = dumpFlag(line, at: dumpText(line, at: at, text: ", spinning "), word: __Raw.loadAcquire(thread, offset: contextSpinningOffset))
 	// A tick and no flag: any word but unset is a call.
 	at = dumpFlag(line, at: dumpText(line, at: at, text: ", blocking call "), word: unset if __Raw.loadAcquire(thread, offset: contextSyscallOffset) == unset else set)
-	dumpLine(line, length: dumpGreen(line, at: dumpText(line, at: at, text: ", locked to "), g: __Raw.loadAcquire(block, offset: threadBlockLockedOffset)))
+	at = dumpGreen(line, at: dumpText(line, at: at, text: ", locked to "), g: __Raw.loadAcquire(block, offset: threadBlockLockedOffset))
+	if threadEnds(thread) then at = dumpText(line, at: at, text: ", ended")
+	dumpLine(line, length: at)
 end 'dumpThread'
 
 // dumpProcOf writes the id of the made processor a word names, none where it is 0, and the word as illegal where it names none.

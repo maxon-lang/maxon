@@ -425,14 +425,20 @@ goroutine's is. Where it differs from Go, and why:
 - **A pin is Go's LockOSThread** (`Scheduler.pinToMachine()`): a green thread pinned to its thread runs on it alone, and the
   thread runs no other. When it parks, yields or loses the processor in a blocking call, its thread hands its processor on
   and waits (Go's stoplockedm), and the thread that takes it from a queue hands that thread its processor (startlockedm), as
-  Go's schedule does; nothing else of the scheduler changes. What the pin adds to a thread is in its block, since the main
-  thread's context is the entry's, of the size the seed gave it.
+  Go's schedule does; nothing else of the scheduler changes. A thread whose green thread finishes pinned ends before it looks for
+  anything else (`endThread`, Go's mexit): the count of the pinned stays up until it has, so scheduleLoop's one read of that count
+  sees it and a program that never pins pays nothing. `main`'s thread, which runs the drain, waits parked instead (`retireMain`, as
+  Go wedges m0) until the drain's end is decided, which also ends its wait for a green thread that is still pinned to it.
 - **Every thread that runs green threads is made at one door** (`takeThreadFor`, then `newThread`). The hold of the scheduler's
   lock that finds no idle thread reserves the new one's number (Go's mReserveID), so it counts as running while it is made, and
-  past `schedMostThreadsOffset`, Go's `maxmcount`, the program ends with `fatal error: thread exhaustion`. On Linux and macOS a
-  start refused with `EAGAIN` is asked again (Go's retryOnEAGAIN). A creator with a green thread pinned to it hands the start to
+  with more than `schedMostThreadsOffset` that have not ended, Go's `maxmcount`, the program ends with `fatal error: thread exhaustion`. On Linux and macOS a
+  start refused with `EAGAIN` is asked again (Go's retryOnEAGAIN). A creator with a green thread pinned to it, or that ends, hands the start to
   the template thread (Go's templateThread), which the first pin makes before it writes a link and which, as the monitor, is in
   no count of threads.
+- **An ended thread's context is kept and taken again**, where Go unlinks the M and its collector frees it: the list of every thread
+  is walked with no lock, and the context's heap record holds counts that the sums of the process's boxes need. The context goes on
+  `schedEndedOffset` (Go's `sched.freem`), and the next `newThread` takes it once `contextEndOffset` says that the thread is gone
+  (`takeEndedThread`, Go's walk past `freeMWait`), under a new number, with its block, its heap and, on Linux, its stack.
 - **Timers are a heap for each processor under a lock of its own**, as Go's are since 1.14 (`timers.maxon`).
 - **`main` is a green thread, as Go's is a goroutine, in a program that uses the scheduler.** The stub calls `mainRun` with
   the code that calls `main`, which runs it on a green thread and the scheduler on the main thread; the thread that runs `main`'s

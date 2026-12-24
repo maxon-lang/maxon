@@ -173,9 +173,18 @@
 
 	// unblockSignals lets the signals of a set through to the running thread, and is whether the kernel took the mask.
 	function unblockSignals(set Count) returns bool
-		var through = set
-		return not failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(through), arg3: 0, arg4: linuxSignalMaskBytes))
+		return changeSignalMask(linuxSigUnblock, set: set)
 	end 'unblockSignals'
+
+	// blockEverySignal is Go's sigblock of a thread that ends, whose signals another thread is to take.
+	function blockEverySignal()
+		if not changeSignalMask(linuxSigSetMask, set: everySignal) then panic("cannot block the signals of a thread that ends")
+	end 'blockEverySignal'
+
+	function changeSignalMask(how Count, set Count) returns bool
+		var signals = set
+		return not failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: how, arg2: __Raw.addressOf(signals), arg3: 0, arg4: linuxSignalMaskBytes))
+	end 'changeSignalMask'
 
 	// signalActionTaken makes a handler, with flags, the action of a signal for every thread, through the struct sigaction at
 	// action, which it fills, and keeps the action it replaces at found unless that is noOldAction; it is whether the kernel
@@ -1050,15 +1059,19 @@
 	end 'closeWriters'
 
 	// startThread starts a worker's thread at once, on a stack of the main thread's reserve that the kernel maps and
-	// commits a page at a time, its lowest page the guard, whose address the context keeps for the fault handler. The top
+	// commits a page at a time, its lowest page the guard, whose address the context keeps for the fault handler. The context of a
+	// thread that ended has its stack still, which the new thread starts on. The top
 	// word of the stack holds the thread's context, and is the word that the thread's fs points at (rt.threadStart); every frame
 	// record of the thread lies below it, the bound a walk of its frames keeps to (contextStackRootOffset), as the main thread's.
 	// A clone refused for want of processes is asked again (startRetried).
 	function startThread(context Count)
-		let block = mapReserve(stackReserveBytes)
-		if failed(block) then panic("cannot map a worker thread's stack")
-		if failed(guardPage(block, bytes: linuxPageBytes)) then panic("cannot guard a worker thread's stack")
-		__Raw.storeWord(context, offset: contextStackGuardOffset, value: block)
+		var block = __Raw.loadWord(context, offset: contextStackGuardOffset)
+		if block == noStack 'unmapped'
+			block = mapReserve(stackReserveBytes)
+			if failed(block) then panic("cannot map a worker thread's stack")
+			if failed(guardPage(block, bytes: linuxPageBytes)) then panic("cannot guard a worker thread's stack")
+			__Raw.storeWord(context, offset: contextStackGuardOffset, value: block)
+		end 'unmapped'
 		let top = __Raw.wrappingAdd(block, right: stackReserveBytes - 2 * wordBytes)
 		__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
 		__Raw.storeWord(top, offset: 0, value: context)

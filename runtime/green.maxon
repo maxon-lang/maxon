@@ -781,7 +781,8 @@ function finished(context Count, g Count)
 	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: __Raw.loadWord(g, offset: __Raw.wrappingAdd(greenSwitchOffset, right: switchStackLimitOffset)))
 	__Raw.storeRelease(g, offset: greenStackOffset, value: noStack)
 	putFreeStack(scheduler, proc: proc, stack: stack)
-	if __Raw.loadWord(g, offset: greenLockedOffset) != noThread then unpinGreen(g)
+	// Before the waiter's ready below, which may start a thread: from here on the template starts it (tainted).
+	if __Raw.loadWord(g, offset: greenLockedOffset) != noThread then __Raw.storeRelease(unlinkPin(g), offset: contextEndOffset, value: threadEndRetires)
 	if __Raw.loadWord(g, offset: greenDropHeadOffset) != noGreen then panic("a green thread finished with a dropped promise it never waited for")
 	let root = __Raw.loadWord(g, offset: greenStrandOffset)
 	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour 'behaviour'
@@ -878,16 +879,21 @@ function schedCurrentMachine() returns Count
 	return __Raw.loadWord(threadBlockSwitch(context), offset: threadBlockMachineOffset)
 end 'schedCurrentMachine'
 
-// unpinGreen frees a green thread and the thread it is pinned to of each other: at its last unpin, or when it finishes
-// pinned, which leaves the thread to run the scheduler as before. A record is carved zeroed and one that finishes is
-// unpinned, so a green thread that newGreen makes holds no pin.
+// unpinGreen frees a green thread and the thread it is pinned to of each other at its last unpin.
 function unpinGreen(g Count)
+	_ = __Raw.atomicAdd(__Raw.loadWord(unlinkPin(g), offset: contextSchedulerOffset), offset: schedPinnedOffset, value: stepDown)
+end 'unpinGreen'
+
+// unlinkPin clears both links of a green thread's pin and gives the thread it was pinned to. One that finishes pinned goes through it
+// too (finished), so a green thread that newGreen makes holds no pin; the thread then ends, and the count of the pinned stays as it
+// is until it has (endThread), so that scheduleLoop, which reads nothing else while it is 0, sees that it is to.
+function unlinkPin(g Count) returns Count
 	let pinnedTo = __Raw.loadWord(g, offset: greenLockedOffset)
 	__Raw.storeWord(g, offset: greenPinsOffset, value: 0)
 	__Raw.storeRelease(threadBlockSwitch(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenLockedOffset, value: noThread)
-	_ = __Raw.atomicAdd(__Raw.loadWord(pinnedTo, offset: contextSchedulerOffset), offset: schedPinnedOffset, value: stepDown)
-end 'unpinGreen'
+	return pinnedTo
+end 'unlinkPin'
 
 // greenMain is the code a green thread's stack starts in (rt.greenStart, with the green thread): it runs the green
 // thread's code, keeps the word that gave back, and finishes it, never to return. A strand's root gives the strand up

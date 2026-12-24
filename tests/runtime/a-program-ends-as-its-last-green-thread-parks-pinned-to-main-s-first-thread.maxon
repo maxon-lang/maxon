@@ -1,0 +1,48 @@
+// The program ends though the last green thread to park is pinned to main's first thread, once main has returned on another: that thread
+// hands its processor off, which decides the drain's end, and has to find it decided before it waits for its green thread (stopPinned).
+// with: runtime/drains
+// with: runtime/looks
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> main returns while a green thread is pinned to its first thread
+
+// The record of a sleeper: a semaphore whose unit says that it has started, and whether it is pinned to main's first thread.
+let sleeperStartedOffset = 0 as Count
+
+let sleeperPinnedOffset = 8 as Count
+
+let sleeperBytes = 16 as Count
+
+let hourNanos = 3600000000000 as Count
+
+let mainWithinNanos = 5000 * nanosPerMilli
+
+function main() returns ExitCode
+	let sleeper = alloc(sleeperBytes)
+	__Raw.storeWord(sleeper, offset: sleeperStartedOffset, value: 0)
+	__Raw.storeWord(sleeper, offset: sleeperPinnedOffset, value: unset)
+	// A sleeper started on another thread ends, and the next may be started on the first, which main leaves as it parks.
+	while __Raw.loadWord(sleeper, offset: sleeperPinnedOffset) == unset 'pins'
+		_ = startParty(__Raw.codeAddress("testSleeper"), argument: sleeper)
+		greenSemAcquire(__Raw.wrappingAdd(sleeper, right: sleeperStartedOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: sleeper)
+	end 'pins'
+	free(sleeper)
+	print("main returns while a green thread is pinned to its first thread\n")
+	return 0
+end 'main'
+
+function testSleeper(g Count) returns Count
+	let sleeper = greenArgument(g, index: 0)
+	let first = schedCurrentMachine() == mainMachine
+	if first 'pins'
+		_ = schedPin()
+		__Raw.storeWord(sleeper, offset: sleeperPinnedOffset, value: set)
+	end 'pins'
+	greenSemRelease(__Raw.wrappingAdd(sleeper, right: sleeperStartedOffset), handoff: false)
+	if not first then return 0
+	if not lookUntil(UnsignalledState.mainReturned, withinNanos: mainWithinNanos) then panic("main did not return")
+	greenSleep(hourNanos)
+	panic("the sleep ended")
+end 'testSleeper'
+
+// unsupported-targets: wasm32-wasi

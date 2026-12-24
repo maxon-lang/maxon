@@ -569,6 +569,10 @@ release's version as its heading when the release is cut.
 - A program whose green threads need more than 10,000 threads at once, as one with that many blocking calls under way does,
   ends with `fatal error: thread exhaustion` (exit 2), as a Go program does. 0.7.0 set no limit of its own.
   Fix: bound how many blocking calls are under way at once.
+- A green thread that finishes with a pin (`Scheduler.pinToMachine()`) ends its OS thread, as a Go program's does, so that no other
+  green thread runs on a thread whose priority, user or signal mask it changed. In 0.7.0 the thread went on to run others. What the
+  system ties to the thread ends with it: on Linux a process that it traces, on Windows one that it debugs.
+  Fix: call `Scheduler.unpinFromMachine()` for each pin before the green thread finishes, where its thread is to live on.
 
 ### Added
 

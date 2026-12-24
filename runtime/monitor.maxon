@@ -450,12 +450,6 @@ end 'exitClaimant'
 	// is only when the system runs it again, and the suspension spends that turn: a thread that has not run is where the
 	// last ask found it, so asking again would only keep a thread that a loaded machine runs seldom from ever running.
 	function preemptThread(scheduler Count, context Count, g Count)
-		let handle = __Raw.loadWord(context, offset: contextThreadOffset)
-		if handle == 0 then return
-		if not ranSinceSuspended(context, handle: handle) 'pending'
-			countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
-			return
-		end 'pending'
 		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
 		// Go's preemptM takes suspendLock with a blocking lock. This tries the lock's door alone: an exit holds the claim for good
 		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
@@ -463,6 +457,15 @@ end 'exitClaimant'
 		let suspender = __Raw.threadContext()
 		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(suspender)
 		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
+		// Read under the claim, as Go's preemptM reads mp.thread under its threadLock: a thread that ends closes it there
+		// (clearThreadIdentity), and a handle closed may be another object's by now.
+		let handle = __Raw.loadWord(context, offset: contextThreadOffset)
+		let pending = handle != 0 and not ranSinceSuspended(context, handle: handle)
+		if pending then countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
+		if handle == 0 or pending 'left'
+			if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+			return
+		end 'left'
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = nanotime(monitor)
@@ -612,15 +615,30 @@ end 'exitClaimant'
 	// setThreadIdentity keeps what the monitor stops the running thread by: a handle of its own, with the access to
 	// suspend it and read and set its registers.
 	function setThreadIdentity(context Count)
+		__Raw.storeWord(context, offset: contextThreadOffset, value: ownThreadHandle())
+	end 'setThreadIdentity'
+
+	// ownThreadHandle is a new handle of the running thread, which any thread may use.
+	function ownThreadHandle() returns Count
 		var handle = 0 as Count
 		let process = __Raw.callImport0("GetCurrentProcess")
 		if dword(__Raw.callImport7("DuplicateHandle", arg1: process, arg2: __Raw.callImport0("GetCurrentThread"), arg3: process, arg4: __Raw.addressOf(handle), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 'refused'
 			panic("cannot make a handle of a thread")
 		end 'refused'
-		__Raw.storeWord(context, offset: contextThreadOffset, value: handle)
-	end 'setThreadIdentity'
+		return handle
+	end 'ownThreadHandle'
 
 	let duplicateSameAccess = 2 as Count
+
+	// clearThreadIdentity is Go's unminit: the running thread, which ends, closes its handle under the claim that the monitor stops a
+	// thread under. A thread that ends the process may hold that for good, and the wait here is then for the process's end.
+	function clearThreadIdentity(context Count)
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		lock(scheduler, offset: schedExitClaimOffset)
+		closeHandle(__Raw.loadWord(context, offset: contextThreadOffset))
+		__Raw.storeWord(context, offset: contextThreadOffset, value: 0)
+		unlock(scheduler, offset: schedExitClaimOffset)
+	end 'clearThreadIdentity'
 
 	// initPreemption has nothing to set up on Windows, where the monitor stops a thread from outside.
 	function initPreemption()
@@ -637,8 +655,21 @@ end 'exitClaimant'
 		end 'pending'
 		stepCount(scheduler, offset: schedPreemptStopsOffset)
 		countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
-		signalThread(__Raw.loadWord(context, offset: contextThreadOffset))
+		signalClaimed(context)
 	end 'preemptThread'
+
+	// signalClaimed sends the preemption signal that claimPreemptSignal claimed, and gives the claim back where it was not sent: the
+	// thread has ended, and the claim may be on the context as a new thread has it, which nothing would clear and which would never be
+	// stopped.
+	function signalClaimed(context Count)
+		let thread = __Raw.loadAcquire(context, offset: contextThreadOffset)
+		if thread == noThread or not signalThread(thread) then _ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
+	end 'signalClaimed'
+
+	// clearThreadIdentity is Go's unminit: the running thread, which ends, is signalled no more. The system may give its id to another.
+	function clearThreadIdentity(context Count)
+		__Raw.storeRelease(context, offset: contextThreadOffset, value: noThread)
+	end 'clearThreadIdentity'
 
 	// claimPreemptSignal claims the sending of the preemption signal to a thread, which the signal's handler gives back once it has
 	// answered, and says whether it did: one not yet answered is not sent again (Go's preemptM and its signalPending).

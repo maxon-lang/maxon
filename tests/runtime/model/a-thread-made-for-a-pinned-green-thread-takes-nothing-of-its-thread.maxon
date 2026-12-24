@@ -3,14 +3,13 @@
 // clone inherits, and still pinned readies more green threads than there are threads for, each of which pins, reads the nice value of
 // its thread and keeps the thread until all have read. Every other processor is held until then by a green thread that never yields, so
 // the threads that run them are made as the pinned one's own thread hands its processor on.
+// with: runtime/nice
 //> the pinned green thread kept the nice value it gave its thread
 //> 8 of 8 green threads that it readied read the nice value the program started with
 // model-harness: processors 1 2, steps 497894
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 
 let testReaders = 8 as Count
-
-let testRaise = 5 as Count
 
 // The words the green threads share: main's nice value, the pinned green thread, how many readers have read and how many of them read
 // main's value, whether the pinned one kept its own, how many processors are held and whether they are let go, then the readers.
@@ -34,7 +33,7 @@ let testRecordBytes = testReadersOffset + testReaders * wordBytes
 
 function main() returns ExitCode
 	let shared = alloc(testRecordBytes)
-	__Raw.storeWord(shared, offset: testStartOffset, value: testNice())
+	__Raw.storeWord(shared, offset: testStartOffset, value: osPriority())
 	__Raw.storeWord(shared, offset: testReadOffset, value: 0)
 	__Raw.storeWord(shared, offset: testSameOffset, value: 0)
 	__Raw.storeWord(shared, offset: testKeptOffset, value: 0)
@@ -60,11 +59,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// testNice is the nice value of the running thread.
-function testNice() returns Count
-	return __Raw.wrappingSub(linuxNiceBias, right: __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: 0))
-end 'testNice'
-
 // testHolder holds a processor and its thread until it is let go.
 function testHolder(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
@@ -78,8 +72,7 @@ end 'testHolder'
 function testPinned(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	_ = schedPin()
-	let raised = __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testStartOffset), right: testRaise)
-	if failed(__Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: 0, arg3: raised)) then panic("the thread's nice value was not raised")
+	let raised = raiseThreadNice(__Raw.loadWord(shared, offset: testStartOffset))
 	__Raw.storeWord(shared, offset: testPinnedOffset, value: greenCurrent())
 	for i in 0 upto testReaders 'readers'
 		let reader = greenSpawn(__Raw.codeAddress("testReader"))
@@ -96,14 +89,14 @@ function testPinned(g Count) returns Count
 	for i in 0 upto testReaders 'await'
 		_ = greenAwait(__Raw.loadWord(shared, offset: testReadersOffset + i * wordBytes))
 	end 'await'
-	if testNice() == raised then __Raw.storeWord(shared, offset: testKeptOffset, value: set)
+	if osPriority() == raised then __Raw.storeWord(shared, offset: testKeptOffset, value: set)
 	return 0
 end 'testPinned'
 
 function testReader(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	_ = schedPin()
-	if testNice() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
+	if osPriority() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
 	if __Raw.atomicAdd(shared, offset: testReadOffset, value: 1) == testReaders - 1 then greenReady(__Raw.loadWord(shared, offset: testPinnedOffset))
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	schedUnpin()
