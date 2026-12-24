@@ -1450,6 +1450,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 06:33:18 | 4f8d345b | A word of the runtime that another thread reads without its writer's lock is ordered on both sides | 417796 | 8319 | 8067 | 8036 | 19606692 | 1609.1 | 1695.7 | eric-pc x64-windows | C2 +10.7% since 3148dadd, Cached +33.2% since cf5def37, Lint +8.3% since f6d02133 | 5618 | 94870 | 1.3 | 1.2 | 0.8 | 19340 | — | 197750392190 (index 93.937722, 99783a23) |
 | 2026-12-24 06:44:11 | 0dee38b0 | `requires` is a clause of its declaration, on its line or below it | 418003 | 8390 | 8131 | 8212 | 19616292 | 1605.4 | 1695.8 | eric-pc x64-windows | C2 +13.0% since 3148dadd, Cached +32.6% since cf5def37, Lint +7.9% since f6d02133 | 5595 | 94870 | 4.6 | 0.5 | 0.6 | 19273 | — | 197940179721 (index 93.989927, per 1000 lines) |
 | 2026-12-24 06:48:31 | 3522a690 | A test's `requires` is refused where it is written, and the test runner's own code means the library's names | 418059 | 8408 | 8109 | 8028 | 19619300 | 1617.8 | 1712.5 | eric-pc x64-windows | C2 +10.5% since 3148dadd, Cached +33.3% since cf5def37, Lint +11.1% since f6d02133 | 5624 | 94870 | 2.1 | 2.2 | 0.9 | 19859 | — | 197974087184 (index 94.026428, 0dee38b0) |
+| 2026-12-24 06:55:05 | c81e9fe1 | Each support file of the corpus names what it needs, and a landing lints those it changes | 418059 | 8363 | 8110 | 8027 | 19619300 | 1607.4 | 1694.9 | eric-pc x64-windows | C2 +10.5% since 3148dadd, Cached +33.3% since cf5def37, Lint +8.0% since f6d02133 | 5622 | 94870 | 1.7 | 1.5 | 1.2 | 19300 | — | 198046161859 (index 94.052124, 3522a690) |
 
 ## Accepted rises
 
@@ -2059,6 +2060,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 06:33:18 | 4f8d345b | eric-pc x64-windows | 6 | 77876213 | 11080.5 | 13296 | 1091.2 | 1.999 | 2.06 | 1.79 | — | 54272198 | 2.000 |
 | 2026-12-24 06:44:11 | 0dee38b0 | eric-pc x64-windows | 6 | 77975324 | 11083.3 | 13265 | 1089.9 | 1.999 | 2.39 | 1.83 | — | 54354456 | 2.000 |
 | 2026-12-24 06:48:31 | 3522a690 | eric-pc x64-windows | 6 | 77975324 | 11083.4 | 13734 | 1094.9 | 1.999 | 1.97 | 1.81 | — | 54354456 | 2.000 |
+| 2026-12-24 06:55:05 | c81e9fe1 | eric-pc x64-windows | 6 | 77975324 | 11083.4 | 13203 | 1090.9 | 1.999 | 2.16 | 1.83 | — | 54354456 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
