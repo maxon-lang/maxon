@@ -1,0 +1,40 @@
+typealias NanosPromise = Promise with InstantNanos
+
+typealias NanosPromiseArray = Array with NanosPromise
+
+let usageExit = 2
+
+function stamped(first bool, yields Count) returns InstantNanos
+	let before = Clock.nowNanos()
+	for index in 0 upto yields 'yields'
+		Scheduler.yield()
+	end 'yields'
+	return before if first else Clock.nowNanos()
+end 'stamped'
+
+function main() returns ExitCode
+	let count = try CommandLine.readOptionalIntArgument(1, otherwise: 20000) otherwise return usageExit
+	let yields = try CommandLine.readOptionalIntArgument(2, otherwise: 1) otherwise return usageExit
+	var coroutines = NanosPromiseArray.create(0)
+	coroutines.reserve(count)
+	let t0 = Clock.nowNanos()
+	for index in 0 upto count 'start'
+		coroutines.push(async stamped(false, yields: yields))
+	end 'start'
+	coroutines.push(async stamped(true, yields: yields))
+	let t1 = Clock.nowNanos()
+	var firstResumed = 0 as InstantNanos
+	var lastResumed = 0 as InstantNanos
+	var lastStarted = 0 as InstantNanos
+	var at = 0 as Count
+	for coroutine in coroutines.drain() 'await'
+		let stamp = await coroutine
+		if at == 0 then firstResumed = stamp
+		if at == count then lastStarted = stamp
+		if at < count then lastResumed = stamp
+		at = try at + 1 otherwise panic("count")
+	end 'await'
+	let t2 = Clock.nowNanos()
+	print("{t0} {t1} {lastStarted} {firstResumed} {lastResumed} {t2}\n")
+	return 0
+end 'main'
