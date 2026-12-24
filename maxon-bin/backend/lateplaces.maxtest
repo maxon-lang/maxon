@@ -1,0 +1,67 @@
+// What computes the address of a lent element, the place that a push gives the array's box to, is selected in the push's
+// slow arm (noteLatePlaces), so that a push that has room computes no address.
+
+// PlaceUse is what a function of the tests does with the address of the element whose array it pushes to.
+enum PlaceUse
+	ownedAlone
+	readToo
+	ownedForNoPush
+end 'PlaceUse'
+
+// pushingToElement is a function of an array, an index and the element at it, that owns the element's array and then does
+// with it and the address as use says.
+function pushingToElement(mutates p ast.Project, use PlaceUse) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	let block = b.block()
+	let held = b.loadedParam(block, param: 0)
+	let index = b.loadedParam(block, param: 1)
+	let element = b.loadedParam(block, param: 2)
+	let length = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newLength(length, src: element, of: ir.Collection.collectionArray))
+	let data = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newBuffer(data, src: held))
+	let address = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newElemAddrAt(address, data: data, index: index, shift: 3, disp: 0))
+	let owned = b.b.f.newReg(ir.IrKind.kindManaged)
+	b.b.emit(block, i: ir.newOwnAt(owned, base: address, offset: 0, src: element, packed: false, key: 0))
+	if use != PlaceUse.ownedForNoPush 'push'
+		let push = b.b.callRuntime(ir.noReg, symbol: ir.Rt.rtArrayInsert, args: [owned, length, index] as ir.RegList, routine: ast.noFunc, proven: false)
+		b.b.emit(block, i: push)
+	end 'push'
+	var result = index
+	if use == PlaceUse.readToo 'read'
+		result = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(block, i: ir.newLoadAt(result, addr: address, filled: false))
+	end 'read'
+	b.b.terminate(block, t: ir.newRet(result))
+	return b.b.finish()
+end 'pushingToElement'
+
+// computesAddress is whether x is one of the two instructions that compute the address of the element.
+function computesAddress(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opBuffer or x.op == ir.Opcode.opElemAddrAt
+end 'computesAddress'
+
+// expectLate requires noteLatePlaces to leave the buffer and the address of pushingToElement, and nothing else, for the slow
+// arm where late says so, and to leave nothing for it otherwise.
+function expectLate(use PlaceUse, late bool)
+	var p = ir.irProject()
+	let f = pushingToElement(p, use: use)
+	var counts = project.CountList.create(0)
+	var scratch = ir.RegList.create(0)
+	ir.countReads(f, counts: counts, scratch: scratch)
+	var found = Array.create(0) as Array with bool
+	noteLatePlaces(f, defs: definitionsOf(f), readCount: counts, late: found)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if table.itemAt(found, at: k) != (late and computesAddress(f.instrAt(k))) then panic("{use.name}: instruction {k} is left for the slow arm: {table.itemAt(found, at: k)}")
+	end 'instrs'
+end 'expectLate'
+
+test 'the address of a lent element whose array a push grows is computed in the slow arm'
+	expectLate(PlaceUse.ownedAlone, late: true)
+end 'the address of a lent element whose array a push grows is computed in the slow arm'
+
+test 'an address that something else reads, or that an own reads with no push to fuse with, is computed where it is'
+	expectLate(PlaceUse.readToo, late: false)
+	expectLate(PlaceUse.ownedForNoPush, late: false)
+end 'an address that something else reads, or that an own reads with no push to fuse with, is computed where it is'

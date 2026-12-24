@@ -1917,12 +1917,23 @@ function wasmOwnEmpty(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 		wasmAddressOfSlot(e, slot: ir.ownSlotSlot(x), into: e.tempC)
 		wasmStoreValue(e, f: f, src: x.dst, address: e.tempC, disp: 0)
 	end 'slot'
-	if x.op == ir.Opcode.opOwnAt 'place'
-		wasmAddressTemp(e, base: ir.ownAtBase(x))
-		wasmStoreValue(e, f: f, src: x.dst, address: e.tempC, disp: fullOf(ir.ownAtOffset(x)))
-	end 'place'
+	if x.op == ir.Opcode.opOwnAt then wasmStoreOwnedAt(e, f: f, x: x)
 	e.body.endOp()
 end 'wasmOwnEmpty'
+
+// wasmStoreOwnedAt stores the array that x, an OwnAt, made in its place: with its key where the place is a tagged word.
+function wasmStoreOwnedAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
+	wasmAddressTemp(e, base: ir.ownAtBase(x))
+	if not ir.ownAtHasKey(x) 'plain'
+		wasmStoreValue(e, f: f, src: x.dst, address: e.tempC, disp: fullOf(ir.ownAtOffset(x)))
+		return
+	end 'plain'
+	let at = e.pushAddressOf(e.tempC, disp: fullOf(ir.ownAtOffset(x)))
+	e.get(x.dst)
+	e.body.i64Const(fullOf(ir.ownAtKey(x).unwrap()))
+	e.body.i64Or()
+	e.body.memory(WasmMemOp.i64Store, offset: at)
+end 'wasmStoreOwnedAt'
 
 // wasmCallRuntime calls a runtime entry as native code does (runtimeShape): the shapes that read a String's word or a box's word
 // are the read, the entries written in place are their place and then the panic or the entry, and every other call is the entry.

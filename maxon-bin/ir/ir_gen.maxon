@@ -1035,9 +1035,9 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opMoveSlot then return 3
 					if op == Opcode.opMoveAt then return 3
 					if op == Opcode.opTakeAt then return 3
-					if op == Opcode.opOwn then return 9
-					if op == Opcode.opOwnSlot then return 11
-					if op == Opcode.opOwnAt then return 11
+					if op == Opcode.opOwn then return 13
+					if op == Opcode.opOwnSlot then return 15
+					if op == Opcode.opOwnAt then return 15
 					if op == Opcode.opCopy then return 13
 				end 'from118'
 			end 'from110'
@@ -2342,13 +2342,15 @@ export function newOwnSlot(dst Reg, slot Count, src Reg, packed bool) returns In
 end 'newOwnSlot'
 
 // OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.
-function newOwnAt(dst Reg, base Reg, offset Count, src Reg, packed bool) returns Instr
+// With a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
+export function newOwnAt(dst Reg, base Reg, offset Count, src Reg, packed bool, key Count) returns Instr
 	var r = Instr.make(Opcode.opOwnAt)
 	r.dst = dst
 	r.a = base
 	r.imm = try offset as Word otherwise panic("ir: ownAt offset is out of range")
 	r.b = src
 	if packed then r.flags = r.flags or flagPacked
+	r.c = try key as Index otherwise panic("ir: ownAt key is out of range")
 	return r
 end 'newOwnAt'
 
@@ -4042,6 +4044,16 @@ export function ownAtPacked(x Instr) returns bool
 	if x.op != Opcode.opOwnAt then wrongInstr("ownAtPacked", found: x.op)
 	return (x.flags and flagPacked) != 0
 end 'ownAtPacked'
+
+export function ownAtHasKey(x Instr) returns bool
+	if x.op != Opcode.opOwnAt then wrongInstr("ownAtHasKey", found: x.op)
+	return x.c != 0
+end 'ownAtHasKey'
+
+export function ownAtKey(x Instr) returns Option with Count
+	if not ownAtHasKey(x) then return Option.none
+	return Option.some(try x.c as Count otherwise panic("ir: ownAt key is out of range"))
+end 'ownAtKey'
 
 export function copySrc(x Instr) returns Reg
 	if x.op != Opcode.opCopy then wrongInstr("copySrc", found: x.op)
@@ -8836,6 +8848,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opOwnAt 'opOwnAt'
 		var text = "{resultText(x.dst)}ownat %{ownAtBase(x)}+{ownAtOffset(x)}, %{ownAtSrc(x)}"
 		if ownAtPacked(x) then text = "{text} packed"
+		if ownAtHasKey(x) then text = "{text} key {ownAtKey(x).unwrap()}"
 		return text
 	end 'opOwnAt'
 	if x.op == Opcode.opCopy 'opCopy'

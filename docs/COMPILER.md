@@ -5859,7 +5859,7 @@ place that holds it. The IR has one operation for it in three forms, which only 
 |---|---|
 | `%r = own %v` | takes the array `%v`, a value in a register, and gives it, or a new empty array where it is `rt.array.empty`; `packed` marks an array of bytes |
 | `%r = ownslot s2, %v` | the same of the array `%v` that slot `s2` holds, which goes on holding it: a new box is stored in the slot |
-| `%r = ownat %a+8, %v` | the same of the array `%v` that the place at `%a` plus 8 holds: a field, or, at 0, a place that a parameter lends |
+| `%r = ownat %a+8, %v` | the same of the array `%v` that the place at `%a` plus 8 holds: a field, or, at 0, a place that a parameter lends. With `key 2` the place is a tagged word of the case key 2, which holds the address of `%v` and the key: the new box is stored with the key |
 
 The length, the capacity and the elements of `%r` are those of `%v`, so a length read before serves after. One place writes them:
 lowering makes every call of a runtime entry through `ir.runtimeCall`, and an argument that the entry's `grows` column in
@@ -5872,7 +5872,7 @@ may be the shared one.
   variable, a parameter's place or a capture's, a field, a tuple's member, an element or a place that a method lends. The slot
   of a variable that is lent a place (a `for mutates`, a payload that a `match` binds with `mutates`) borrows what the place
   holds, so the new box goes into the place and the slot is given it (`ownLent`): into the element, the field of the union's box,
-  or the place of a union held as its payload; the payload of a tagged word is moved out, owned, and a word made of it again. A
+  the place of a union held as its payload, or the tagged word, with the case's key, so that the word is never taken apart. A
   `mutates self` method of an array reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
   of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
   (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place.
@@ -5888,14 +5888,17 @@ may be the shared one.
   writes that box.
 - *Slots.* SSA construction makes an `ownslot` of a slot it promotes an `own` of the slot's value, whose result the slot holds from
   there: a push in a loop is then a parameter of the loop's header and no memory at all. The passes that make slots of places
-  (`slotaddrs.maxon`, `boxes.maxon`, `frameareas.maxon`) make an `ownat` of one an `ownslot`. An `own` of an `own` is the first.
+  (`slotaddrs.maxon`, `boxes.maxon`, `frameareas.maxon`) make an `ownat` of one an `ownslot`, except an `ownat` with a key, whose
+  place holds no array: a local union held as a tagged word whose payload a `match` in the same function grows, its own or one
+  inlined into it, stays in its slot, and each pass of a loop reads it there. An `own` of an `own` is the first.
 - *Memory.* An `own` ends no read, as an allocation does none; an `ownslot` and an `ownat` are writes, which stay in their loop.
 - *Frame areas.* An array made a frame area (`arrayframes.maxon`) has a box of its own already: its `own` is its address.
 - *Size.* None of the three counts in the size of a function to inline or of a loop to unroll, since it costs the path that
   has room nothing.
 - *Selection.* The shared array has no room, so where the operation comes right before an entry written in place that adds an
   element (`ownedBefore`), its code is in the slow arm of that entry, which a full array takes anyway, and the arm with room is
-  what it is with no `own`. The slow arm of a push of a word or a byte is one call, `rt.array.push` or `rt.bytes.push`, which
+  what it is with no `own`. So, in native code, is the address of an element that is the operation's place and that nothing else
+  reads (`placeAddressOf`), as that of a row a `for mutates` lends. The slow arm of a push of a word or a byte is one call, `rt.array.push` or `rt.bytes.push`, which
   gives the array back; the others ask `rt.array.own` or `rt.bytes.own` first. What the call gives is stored in the slot or the
   place, and is the array from there on. Anywhere else
   the operation is a test of the capacity against 0 and, in a seldom block ("The machine IR"), the call of `rt.array.own`, which compares the address.

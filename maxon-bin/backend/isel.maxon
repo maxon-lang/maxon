@@ -127,6 +127,9 @@ export type Selector
 	// so that a rule fuses an operation only into its one reader; reads is a list the counting reuses.
 	var readCount as project.CountList
 	var reads as ir.RegList
+	// latePlaces is, by instruction, whether it computes the address of a place that only a slow arm needs (placeAddressOf),
+	// which selects it there.
+	var latePlaces as Array with bool
 	// irBlock is the IR block being selected, and irAt the instruction being selected.
 	var irBlock as Count
 	var irAt as Count
@@ -169,7 +172,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -206,6 +209,7 @@ export type Selector
 			end 'async'
 		end 'instrs'
 		ir.countReads(f, counts: readCount, scratch: reads)
+		noteLatePlaces(f, defs: defs, readCount: readCount, late: latePlaces)
 	end 'prepare'
 
 	// fuses is whether the instruction or terminator being selected may make the value of the register r itself, in place
@@ -788,7 +792,9 @@ export type Selector
 		self.jumpWith(ready, value: array)
 		mir.writeBlock(empty)
 		mir.blockAt(empty as Count).likelihood = Likelihood.seldom
-		let made = self.askOwn(ins)
+		self.callOwn(ins)
+		let made = self.returned()
+		self.storeOwned(ins, made: made)
 		self.jumpWith(ready, value: made)
 		mir.writeBlock(ready)
 		let owned = self.newTemp()
@@ -796,20 +802,24 @@ export type Selector
 		return owned
 	end 'ownInto'
 
-	// askOwn is what the entry of ins gives for the array ins reads, which the slot or the place that ins names then holds.
-	function askOwn(mutates self, ins ir.Instr) returns MReg
+	// callOwn asks the entry of ins for the array ins reads.
+	function callOwn(mutates self, ins ir.Instr)
 		self.addArg(vregOf(ir.ownedArray(ins)), float: false)
 		self.callSymbol(ir.rtSymbol(ir.ownedEntry(ins)))
-		return self.holdOwned(ins)
-	end 'askOwn'
+	end 'callOwn'
 
-	// holdOwned is the array that the call selected last returned, which the slot or the place that ins names then holds.
-	function holdOwned(mutates self, ins ir.Instr) returns MReg
-		let made = self.returned()
+	// storeOwned stores the array made, which a call gave for ins, in the slot or the place that ins names.
+	function storeOwned(mutates self, ins ir.Instr, made MReg)
 		if ins.op == ir.Opcode.opOwnSlot then self.store(self.frameBase(), disp: self.slotOffset(ir.ownSlotSlot(ins)), src: made)
-		if ins.op == ir.Opcode.opOwnAt then self.store(vregOf(ir.ownAtBase(ins)), disp: imm32Of(ir.ownAtOffset(ins)), src: made)
-		return made
-	end 'holdOwned'
+		if ins.op == ir.Opcode.opOwnAt then self.storeOwnedAt(ins, made: made)
+	end 'storeOwned'
+
+	// storeOwnedAt stores the array made in the place of ins, an OwnAt: with its key where the place is a tagged word.
+	function storeOwnedAt(mutates self, ins ir.Instr, made MReg)
+		var stored = made
+		if ir.ownAtHasKey(ins) then stored = self.offset(made, disp: imm32Of(ir.ownAtKey(ins).unwrap()))
+		self.store(vregOf(ir.ownAtBase(ins)), disp: imm32Of(ir.ownAtOffset(ins)), src: stored)
+	end 'storeOwnedAt'
 
 	// closureBox allocates the box of a closure into box and fills in what its stores say (closureStores), the captures from the
 	// IR registers values, one for each of its places.
@@ -1875,9 +1885,12 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 			sel.addArg(box, float: false)
 			sel.addArg(argAt(fn, start: start, index: 2), float: false)
 			sel.callSymbol(ir.rtSymbol(ir.Rt.rtArrayPush if entry == InPlaceEntry.arrayInsert else ir.Rt.rtBytesPush))
-			array = sel.holdOwned(own)
+			array = sel.returned()
+			storeOwnedLate(sel, fn: fn, own: own, made: array)
 		end 'push' else 'apart'
-			array = sel.askOwn(own)
+			sel.callOwn(own)
+			array = sel.returned()
+			storeOwnedLate(sel, fn: fn, own: own, made: array)
 			sel.addArg(array, float: false)
 			sel.addWords(fn, start: table.successor(start), count: table.predecessor(ir.callRuntimeArgsCount(ins)))
 			sel.callSymbol(ir.rtSymbol(ir.callRuntimeSymbol(ins)))
@@ -1898,6 +1911,22 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	if kept then sel.mir.addBlockParam(vregOf(fn.argAt(start)))
 	sel.passesOn = noMReg
 end 'emitInPlace'
+
+// storeOwnedLate stores the array made where own, which the slow arm of the call after it makes, holds it. The address of a
+// place that was left for this arm (latePlaces) is computed here, after the call that made the array, so that it lives
+// across no call.
+function storeOwnedLate(mutates sel Selector, fn ir.IrFunction, own ir.Instr, made MReg)
+	if own.op == ir.Opcode.opOwnAt 'place'
+		let selecting = sel.irAt
+		for k in placeAddressOf(fn, readCount: sel.readCount, first: fn.blockAt(sel.irBlock).first, own: sel.defOf(own.dst)) 'address'
+			if not table.itemAt(sel.latePlaces, at: k) then continue 'address'
+			sel.irAt = k
+			selectInstruction(sel, fn: fn, ins: fn.instrAt(k))
+		end 'address'
+		sel.irAt = selecting
+	end 'place'
+	sel.storeOwned(own, made: made)
+end 'storeOwnedLate'
 
 // ownedBefore is the instruction that makes the array its own that the call at at of fn, a runtime entry written in place,
 // grows, where it comes right before the call in the block that starts at first and with only what a pairing passes over
@@ -1943,6 +1972,46 @@ function isOwnedLater(fn ir.IrFunction, defs DefAtList, own Count, endAt Count) 
 	let taker = ownedBefore(fn, defs: defs, first: own, at: at)
 	return taker.isSome() and taker.unwrap() == own
 end 'isOwnedLater'
+
+// noteLatePlaces sets late, by instruction of fn, to whether it computes the address of a place whose own is made in the
+// slow arm of the call after it (isOwnedLater), so that the arm that has room computes none of it.
+function noteLatePlaces(fn ir.IrFunction, defs DefAtList, readCount project.CountList, mutates late Array with bool)
+	ir.resetFlags(late, n: fn.instrs.count())
+	for b in 0 upto fn.blocks.count() 'blocks'
+		let first = fn.blockAt(b).first
+		let endAt = fn.blockAt(b).endAt
+		for own in first upto endAt 'instrs'
+			if fn.instrAt(own).op != ir.Opcode.opOwnAt or not isOwnedLater(fn, defs: defs, own: own, endAt: endAt) then continue 'instrs'
+			for k in placeAddressOf(fn, readCount: readCount, first: first, own: own) 'address'
+				table.setItemAt(late, at: k, value: true)
+			end 'address'
+		end 'instrs'
+	end 'blocks'
+end 'noteLatePlaces'
+
+// placeAddressOf are the instructions right before the OwnAt at own of fn, in the block that starts at first and with only
+// what a pairing passes over between, that compute the address of an element which is the place of own and that nothing
+// else reads, in their order. They may run after the call that grows the array, which writes that array alone, and no array
+// is its own element.
+function placeAddressOf(fn ir.IrFunction, readCount project.CountList, first Count, own Count) returns project.CountList
+	var found = project.CountList.create(0)
+	var wanted = ir.ownAtBase(fn.instrAt(own))
+	var at = own
+	while at > first 'back'
+		at = table.predecessor(at)
+		let x = fn.instrAt(at)
+		if ir.passedOver(x) then continue 'back'
+		if x.dst != wanted or table.itemAt(readCount, at: ir.regIndex(wanted)) != 1 then break
+		if x.op == ir.Opcode.opElemAddrAt 'element'
+			found.insert(0, value: at)
+			wanted = ir.elemAddrAtData(x)
+			continue 'back'
+		end 'element'
+		if x.op == ir.Opcode.opBuffer then found.insert(0, value: at)
+		break
+	end 'back'
+	return found
+end 'placeAddressOf'
 
 // growsInPlace is whether an entry written in place adds an element, which only an array that has room holds.
 function growsInPlace(entry InPlaceEntry) returns bool
@@ -2421,7 +2490,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
 			sel.mir.pos = originSpan(f.instrAt(k).origin()) if rule.traces() else ir.spanAt(f, k: k)
 			sel.makeDueWords(i, at: k)
-			selectInstruction(sel, fn: f, ins: f.instrAt(k))
+			if not table.itemAt(sel.latePlaces, at: k) then selectInstruction(sel, fn: f, ins: f.instrAt(k))
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
 		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
