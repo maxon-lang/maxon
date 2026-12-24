@@ -5461,7 +5461,9 @@ end 'read'
 let digit = try parseDigit(text) otherwise 0
 ```
 
-If the call throws, the expression takes the fallback value, which must have the call's result type.
+If the call throws, the expression takes the fallback value, which must have the call's result type. Where the call lends a
+place, as an element of an array, the expression lends the fallback too: a value made there lives until the block ends, and
+nothing can end it, so its type must be `Droppable` (**E3919**).
 
 #### Ignore
 
@@ -6544,7 +6546,9 @@ run at once.
   read a lazy parameter of the function that makes the call (`E3984`): that one's argument is its caller's, who made a
   direct call and may read there a value bound to its green thread, which no coroutine may. Make the value first,
   `let m = message.clone()`, and pass `m`; put both under the condition that needs the value, such as
-  `if log.enabled(level)`, and it is still made only there.
+  `if log.enabled(level)`, and it is still made only there. To have the value made where the callee reads it instead, take
+  a function value in place of the lazy parameter (`typealias Make = function() returns String`, a parameter
+  `message Make`) and pass `message()`.
 - `async` may start any function, one that never waits too: a coroutine that only computes simply runs when its caller
   waits. To spread computation over the processors, use a [parallel loop](#the-parallel-loop--parallel) or services.
 
@@ -6566,7 +6570,9 @@ run at once.
   local is the coroutine's to read until the await;
 - a value that the statement makes and an argument lies in or borrows, as `makeRows()` in `async show(makeRows().get(0))` and
   `makeBytes()` in `async head(makeBytes().slice(0, endIndex: 4))`, moves into the coroutine with the argument, which drops it as it
-  drops a temporary;
+  drops a temporary. So does a fallback that a `try` of the argument makes, as `Row.make("none")` in
+  `async show((try rows.get(i) otherwise Row.make("none")).label)`, unless the result may lie in it or borrow it,
+  itself or through an iterator or a view of it, or it is bound to its green thread; an earlier statement's fallback is lent as the variable that holds it is;
 - a value bound to its green thread, such as one that holds a `MachinePin` (**E3217**), and one that can hold a `Reply` (**E3222**)
   stay out of every coroutine, `await async` included: as an argument, as what the call is made on, as what the argument of a lazy
   parameter reads, and as a temporary that an argument is made from, which a local keeps out. No closure captures one. Generic code is

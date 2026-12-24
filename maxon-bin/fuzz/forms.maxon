@@ -48,15 +48,16 @@ type AwaitedProgram
 end 'AwaitedProgram'
 
 // FormCallees are the functions of a program whose calls are written by a rule of their own, by the name a call gives them: a
-// method by its name alone, a static function by 'Type.name'.
+// method by its name alone, a static function by 'Type.name'. A method of another type may have the name, so a parameter
+// is met only by a call that gives it an argument.
 type FormCallees
 	var unions as StringList
-	var setters as StringList
-	// lazyTakes are the lazy parameters, as 'callee:label' and, for the first, 'callee:' too.
+	// setsTakes and lazyTakes are the sets and the lazy parameters, as 'callee:label' and, for the first, 'callee:' too.
+	var setsTakes as StringList
 	var lazyTakes as StringList
 
 	static function make() returns FormCallees
-		return FormCallees{unions: ["Option"], setters: StringList.create(0), lazyTakes: StringList.create(0)}
+		return FormCallees{unions: ["Option"], setsTakes: StringList.create(0), lazyTakes: StringList.create(0)}
 	end 'make'
 end 'FormCallees'
 
@@ -273,12 +274,8 @@ function formCallees(source String, m ast.ParsedModule) returns FormCallees
 	for f in declaredFunctions(m) 'functions'
 		let name = calleeName(f)
 		for (at, param) in f.decl.params.enumerated() 'params'
-			if param.lazy != "" 'lazy'
-				callees.lazyTakes.push(parameterEntry(name, label: param.name))
-				// The first argument is written without its label, but where another one is written before it.
-				if at == 0 then callees.lazyTakes.push(parameterEntry(name, label: ""))
-			end 'lazy'
-			if ast.parseConvention(param.convention) == ast.Convention.convSets then callees.setters.push(name.clone())
+			if param.lazy != "" then pushParameter(callees.lazyTakes, callee: name, label: param.name, first: at == 0)
+			if ast.parseConvention(param.convention) == ast.Convention.convSets then pushParameter(callees.setsTakes, callee: name, label: param.name, first: at == 0)
 		end 'params'
 	end 'functions'
 	return callees
@@ -287,6 +284,12 @@ end 'formCallees'
 function parameterEntry(callee String, label String) returns String
 	return "{callee}:{label}"
 end 'parameterEntry'
+
+function pushParameter(mutates listed StringList, callee String, label String, first bool)
+	listed.push(parameterEntry(callee, label: label))
+	// The first argument is written without its label, but where another one is written before it.
+	if first then listed.push(parameterEntry(callee, label: ""))
+end 'pushParameter'
 
 // formFunctions are the functions that lie in a case.
 function formFunctions(m ast.ParsedModule, lines LineStarts, cases OwnershipCases) returns FormFunctions
@@ -317,17 +320,23 @@ function keepsPromise(functions FormFunctions, number Count) returns bool
 end 'keepsPromise'
 
 // keptSpans are, for each name that a function binds or gives a promise, the text from there to the last await or cancel of
-// the name, or to the end of the function where there is none.
+// the name, or to the end of the function where there is none. A promise is what an 'async' starts, or what a name is bound to
+// that is awaited or cancelled later, which a call may give.
 function keptSpans(tree ast.Tree, nodes ast.NodeIDList) returns KeptSpans
 	var spans = KeptSpans.create(0)
 	for node in nodes 'nodes'
 		let kind = tree.kindOf(node)
 		var name = ""
+		var started = false
 		if kind == ast.NodeKind.letStmt 'bound'
-			if ast.letStmtInit(tree, id: node) != 0 and tree.kindOf(ast.letStmtInit(tree, id: node)) == ast.NodeKind.asyncExpr then name = ast.letStmtName(tree, id: node).clone()
-		end 'bound' else if kind == ast.NodeKind.assignStmt and tree.kindOf(ast.assignStmtValue(tree, id: node)) == ast.NodeKind.asyncExpr 'given'
+			if ast.letStmtInit(tree, id: node) != 0 'initialized'
+				name = ast.letStmtName(tree, id: node).clone()
+				started = tree.kindOf(ast.letStmtInit(tree, id: node)) == ast.NodeKind.asyncExpr
+			end 'initialized'
+		end 'bound' else if kind == ast.NodeKind.assignStmt 'given'
 			let target = ast.assignStmtTarget(tree, id: node)
 			if tree.kindOf(target) == ast.NodeKind.assignTarget then name = ast.assignTargetName(tree, id: target).clone()
+			started = tree.kindOf(ast.assignStmtValue(tree, id: node)) == ast.NodeKind.asyncExpr
 		end 'given'
 		if name == "" then continue 'nodes'
 		let from = tree.startOf(node) as Count
@@ -335,7 +344,10 @@ function keptSpans(tree ast.Tree, nodes ast.NodeIDList) returns KeptSpans
 		for used in nodes 'uses'
 			if endsPromise(tree, node: used, name: name) then to = laterOffset(to, b: tree.startOf(used) as Count)
 		end 'uses'
-		if to <= from then to = tree.text.byteLength()
+		if to <= from 'unended'
+			if not started then continue 'nodes'
+			to = tree.text.byteLength()
+		end 'unended'
 		spans.push(KeptSpan.make(from, to: to))
 	end 'nodes'
 	return spans
@@ -447,8 +459,7 @@ function isHeaderForm(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) retu
 end 'isHeaderForm'
 
 function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns Option with FormDifference
-	let name = writtenName(tree, call: call)
-	if name.isIn(callees.setters) then return Option.some(FormDifference.setsVariable)
+	if argumentsOf(tree, call: call, listed: callees.setsTakes).count() > 0 then return Option.some(FormDifference.setsVariable)
 	for around in nodes 'nodes'
 		if tree.kindOf(around) != ast.NodeKind.callExpr or around == call then continue 'nodes'
 		for argument in argumentsOf(tree, call: around, listed: callees.lazyTakes) 'lazy'

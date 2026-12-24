@@ -318,6 +318,7 @@ function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let call = ast.asyncExprCall(ms.tree(), id: e)
 	let places = ast.startPlaces(info)
 	let from = lendersKept(o, p: p, ms: ms, call: call) if lent else CallLenders.create(0)
+	let outcome = outcomeRoots(o, p: p, ms: ms, call: call, lent: lent, holds: holds)
 	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
 	for i in 0 upto places 'params'
 		let made = i == ast.subjectPlace(info)
@@ -327,6 +328,8 @@ function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		if spec.has(ast.ParamFlag.lazy) then continue 'params'
 		let arg = subject if made else info.orderedAt(i)
 		if passesLender(from, arg: arg, place: i) then continue 'params'
+		// Asked before anything asks where the argument lies.
+		if arg != 0 then leaveFallbacks(o, p: p, ms: ms, arg: arg, outcome: outcome)
 		// A call may change a new function value that it is made on, and no other value that the statement makes (E2013).
 		let lends = spec.conv == ast.Convention.convLet or (made and ast.isMutatingFunction(ms.types, reads: p.types, t: spec.ty))
 		var moves = lends and movesIntoCoroutine(o, p: p, ms: ms, call: call, spec: spec, arg: arg, place: i)
@@ -352,6 +355,49 @@ function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'held'
 	return Option.some(owned)
 end 'startOwned'
+
+// outcomeRoots are the locals that the outcome of the started call may lie in, whatever reaches them: what its result is lent from where
+// lent, and what its result or its error borrows where holds. An await reads the outcome after the coroutine has ended what it owns.
+function outcomeRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, lent bool, holds bool) returns ast.LocalIDList
+	var out = ast.LocalIDList.create(0)
+	if lent 'lent'
+		for path in lentPaths(o, p: p, ms: ms, e: call) 'places'
+			out.push(path.root)
+		end 'places'
+	end 'lent'
+	if holds 'borrows'
+		let borrowed = startedBorrows(o, p: p, ms: ms, call: call)
+		out.append(borrowed.roots)
+		out.append(borrowed.inherits)
+	end 'borrows'
+	return out
+end 'outcomeRoots'
+
+// leaveFallbacks marks each try in the argument arg whose fallback, a value made there, the coroutine takes with it
+// (ast.fallbackLeaves): arg lies in the local that holds it, or borrows it. The local of a try outside arg, or of one in a part
+// of arg that ends before the call starts, stays in its block, and so does a fallback that the call's outcome may lie in (outcomeRoots),
+// and one that may not leave its green thread.
+function leaveFallbacks(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, outcome ast.LocalIDList)
+	var walk = HeldWalk.of(o.c.modID, root: arg)
+	walkHeld(walk, p: p, ms: ms, tree: ms.tree(), typing: o.c.typing)
+	if walk.holding.count() == 0 then return
+	var roots = ast.LocalIDList.create(0)
+	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
+		roots.push(path.root)
+	end 'places'
+	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: arg)) 'borrows'
+		let borrowed = valueBorrows(o, p: p, ms: ms, e: arg, fallback: false)
+		roots.append(borrowed.roots)
+		roots.append(borrowed.inherits)
+	end 'borrows'
+	for root in roots 'roots'
+		let local = o.c.typing.localAt(root as Count).clone()
+		let made = local.definedAt
+		if outcome.contains(root) or not walk.holding.contains(made) or not isHeldBy(ast.fallbackHold(o.c.typing, e: made), local: root) then continue 'roots'
+		if ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: local.ty).isSome() then continue 'roots'
+		o.c.typing.startedFallbacks.insert(made as Count, value: true)
+	end 'roots'
+end 'leaveFallbacks'
 
 // readsTemporary is whether the coroutine reads what ends with the statement through what the call passes at place as spec takes it,
 // the argument arg or the default where arg is 0: that lies in a value the statement makes, or borrows one, or lies in what the read

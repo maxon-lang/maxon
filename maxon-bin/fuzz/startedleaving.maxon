@@ -1,0 +1,259 @@
+// The cases of the door of a call that an 'async' starts (started.maxon) whose coroutine takes what its statement makes, so that
+// its promise may outlive the function that starts it: a fallback that a 'try' makes in the argument, an argument that a
+// parameter of an interface type takes, and a fallback that cannot be dropped, which is refused in every form.
+
+// FallbackRead is how an argument reads what a 'try' gives, what its call lends or else its fallback.
+enum FallbackRead
+	whole = "the whole of it"
+	field = "a field of it"
+	slice = "a slice of it"
+	view = "a view of its elements"
+	iterator = "an iterator over it"
+	tupled = "a tuple of an iterator over it"
+	record = "a record of a view of it"
+end 'FallbackRead'
+
+// temporaryFallbackShape gives the call what a 'try' lends of a temporary collection, or of a local one, or else the fallback
+// made there. The call's result is its own, or lent from the argument. What is lent from a temporary collection ends with the
+// statement, so it is read there, and a local collection's is bound and read after the await. The specs
+// 'a-fallback-made-in-an-argument.returned' and 'a-fallback-in-which-the-result-may-lie-stays.through-a-temporary-that-only-borrows'
+// pin one of each.
+function temporaryFallbackShape(mutates rng Rand, number Count) returns StartedShape
+	let read = chosen(rng, from: FallbackRead.allCases)
+	let fails = rng.chance(halfTheTime)
+	let lent = rng.chance(halfTheTime)
+	let local = rng.chance(halfTheTime)
+	let row = "Row{number}"
+	let walked = "Walked{number}"
+	let look = "Look{number}"
+	let take = "own{number}Take"
+	let collection = match read 'collection'
+		whole or
+		slice gives "textsOf(pick)"
+		field gives "[{row}.make({made("row")})]"
+		view or
+		iterator or
+		tupled or
+		record gives "[textsOf(pick)]"
+	end 'collection'
+	let fallback = match read 'fallback'
+		whole or
+		slice gives made("spare")
+		field gives "{row}.make({made("spare")})"
+		view or
+		iterator or
+		tupled or
+		record gives "[{made("spare")}, {made("more")}]"
+	end 'fallback'
+	let given = tried("{"rows" if local else collection.clone()}.get({nameIndex(fails)})", fallback: fallback)
+	let walk = tried("({given}).createIterator()", fallback: panicking("empty"))
+	let argument = match read 'argument'
+		whole gives given.clone()
+		field gives "({given}).label"
+		slice gives "({given}).sliceBytes(0, endPos: 5)"
+		view gives tried("({given}).slice(0, endIndex: 2)", fallback: panicking("slice"))
+		iterator gives walk.clone()
+		tupled gives "(({walk}), 1)"
+		record gives "{look}.make(({given}))"
+	end 'argument'
+	let parameter = match read 'parameter'
+		whole or
+		field or
+		slice gives "String"
+		view gives "ArrayView {kwWith} String"
+		iterator gives "ArrayIterator {kwWith} String"
+		tupled gives walked.clone()
+		record gives look.clone()
+	end 'parameter'
+	// text is the String that the function reads of its parameter.
+	let text = match read 'text'
+		whole or
+		field or
+		slice gives "x"
+		view gives tried("x.get(0)", fallback: panicking("none"))
+		iterator gives "x.current()"
+		tupled gives "x.0.current()"
+		record gives tried("x.names.get(0)", fallback: panicking("none"))
+	end 'text'
+	var shape = StartedShape.make("{take}({argument})", reads: StartedGives.boundValue if lent and local else StartedGives.printedValue)
+	shape.helpers = match read 'declared'
+		field gives [recordDeclaration(row, fields: ["{kwVar} label {kwAs} String"], parameters: "{kwConsumes} label String", initial: "label: label")]
+		tupled gives [[aliased(walked, to: "(ArrayIterator {kwWith} String, Count)")]]
+		record gives [recordDeclaration(look, fields: ["{kwVar} names {kwAs} ArrayView {kwWith} String"], parameters: "names ArrayView {kwWith} String", initial: "names: names")]
+		whole or
+		slice or
+		view or
+		iterator gives Blocks.create(0)
+	end 'declared'
+	let lends = "{kwBorrowed} String" if lent else "Tag"
+	let result = text.clone() if lent else "digestText({text})"
+	shape.helpers.push(block("{kwFunction} {take}(x {parameter}) {kwReturns} {lends}", label: take, body: ["{kwReturn} {result}"]))
+	if lent then shape.resultType = "String"
+	shape.churns = true
+	shape.facts = ", {read.rawValue}, {failsText(fails)}, a result {"lent from it" if lent else "of its own"}, the collection {"a local" if local else "a temporary"}"
+	if local 'held'
+		shape.before = ["{kwVar} rows = {collection}"]
+		// The coroutine reads the collection where the try succeeds, and a result lent from the argument is read after it.
+		shape.tie(lent or not fails)
+		shape.lends("rows = {collection}", read: printed("rows.count()"), exclusive: false, breaks: not fails)
+	end 'held' else 'made'
+		shape.temporary = true
+		// What the result is lent from ends with the statement that starts the call.
+		if lent 'lent'
+			shape.keptRefusal = Option.some(PromiseRefusal.make(diag.errBorrowEscapes, breaks: true))
+			shape.tie(true)
+		end 'lent'
+	end 'made'
+	return shape
+end 'temporaryFallbackShape'
+
+// InterfaceGiven is what a parameter of an interface type is given.
+enum InterfaceGiven
+	number = "a number"
+	enumCase = "a case of an enum"
+	literal = "a String literal"
+	frozen = "a frozen value"
+	boxedRecord = "a record place"
+	inlineRecord = "a record that its holder keeps in place"
+	constant = "a constant record"
+	localPlace = "a record place of a local"
+	defaulted = "a default"
+end 'InterfaceGiven'
+
+// OmittedDefault is the default that a parameter of an interface type writes, and a call leaves out.
+enum OmittedDefault
+	number = "a number"
+	enumCase = "a case of an enum"
+	literal = "a String literal"
+	boxedRecord = "a record place"
+	inlineRecord = "a record that its holder keeps in place"
+	frozen = "a frozen value"
+end 'OmittedDefault'
+
+// GivenForms is how a case writes what it gives: the argument where it is written alone, and where a 'try' gives it, the
+// element of the try's array, its fallback, and the field then selected from what it gives.
+type GivenForms
+	var alone as String
+	var element as String
+	var fallback as String
+	var selected as String
+
+	static function make(consumes alone String, consumes element String, consumes fallback String, selected String = "") returns GivenForms
+		return GivenForms{alone: alone, element: element, fallback: fallback, selected: selected.clone()}
+	end 'make'
+end 'GivenForms'
+
+// interfaceArgumentShape gives the call a value that its parameter of an interface type only borrows, in a box, or leaves it to
+// the parameter's default. The specs 'an-argument-taken-as-an-interface-value.that-lies-in-what-moves-in' and
+// 'an-argument-taken-as-an-interface-value.that-the-coroutine-need-not-own' pin these.
+function interfaceArgumentShape(mutates rng Rand, number Count) returns StartedShape
+	let given = chosen(rng, from: InterfaceGiven.allCases)
+	let inATry = rng.chance(halfTheTime)
+	let fails = rng.chance(halfTheTime)
+	let tint = "Tint{number}"
+	let dot = "Dot{number}"
+	let wrap = "Wrap{number}"
+	let corner = "corner{number}"
+	let shown = "own{number}Shown"
+	let omitted = chosen(rng, from: OmittedDefault.allCases)
+	let wrapped = "{wrap}.make(pick)"
+	let other = "{wrap}.make(neverBelow)"
+	let forms = match given 'forms'
+		number gives GivenForms.make("pick", element: "pick", fallback: "neverBelow")
+		enumCase gives GivenForms.make("{tint}.green", element: "{tint}.red", fallback: "{tint}.green")
+		literal gives GivenForms.make(quoted("a literal"), element: quoted("an element"), fallback: quoted("a literal in its place"))
+		frozen gives GivenForms.make("{kwFreeze}({dot}.make(pick))", element: "{kwFreeze}({dot}.make(pick))", fallback: "{kwFreeze}({dot}.make(neverBelow))")
+		boxedRecord gives GivenForms.make("{wrapped}.dot", element: wrapped.clone(), fallback: other.clone(), selected: ".dot")
+		inlineRecord gives GivenForms.make("{wrapped}.spot", element: wrapped.clone(), fallback: other.clone(), selected: ".spot")
+		constant gives GivenForms.make(corner.clone(), element: corner.clone(), fallback: corner.clone())
+		localPlace gives GivenForms.make("w.dot", element: "w.dot", fallback: "{dot}.make(pick)")
+		defaulted gives GivenForms.make("", element: "", fallback: "")
+	end 'forms'
+	// A try over a local is what temporaryFallback draws, and a default is what its parameter writes.
+	let tries = inATry and given != InterfaceGiven.localPlace and given != InterfaceGiven.defaulted
+	let argument = "({tried("[{forms.element}].get({nameIndex(fails)})", fallback: forms.fallback)}){forms.selected}" if tries else forms.alone.clone()
+	let call = "{shown}(pick)" if given == InterfaceGiven.defaulted else "{shown}({argument})"
+	var shape = StartedShape.make(call, reads: StartedGives.printedValue)
+	shape.helpers = stringableHelpers(number)
+	if given == InterfaceGiven.defaulted 'defaulted'
+		let written = match omitted 'omitted'
+			number gives "5"
+			enumCase gives "{tint}.green"
+			literal gives quoted("a default literal")
+			boxedRecord gives "{wrap}.make(3).dot"
+			inlineRecord gives "{wrap}.make(3).spot"
+			frozen gives "{kwFreeze}({dot}.make(3))"
+		end 'omitted'
+		shape.helpers.push(block("{kwFunction} {shown}(k Tag, s Stringable = {written}) {kwReturns} Tag", label: shown, body: ["{kwReturn} (digestText(s.toString()) + k mod digestModulus) mod digestModulus"]))
+	end 'defaulted' else 'written'
+		shape.helpers.push(block("{kwFunction} {shown}(s Stringable) {kwReturns} Tag", label: shown, body: ["{kwReturn} digestText(s.toString())"]))
+	end 'written'
+	shape.churns = true
+	shape.facts = ", {given.rawValue}"
+	if given == InterfaceGiven.defaulted then shape.facts = "{shape.facts} that is {omitted.rawValue}"
+	if tries then shape.facts = "{shape.facts}, as what a try gives, {failsText(fails)}"
+	if given == InterfaceGiven.localPlace 'held'
+		shape.before = ["{kwVar} w = {wrapped}"]
+		shape.tie(true)
+		shape.lends("w = {wrapped}", read: printed("w.spot.x"), exclusive: false, breaks: true)
+	end 'held' else if given == InterfaceGiven.number and not tries 'copied'
+		shape.before = ["{kwVar} m = pick"]
+		shape.call = "{shown}(m)"
+		shape.change = StartedTouch.allowed("m = 0")
+		shape.use = StartedTouch.allowed(printed("m"))
+		shape.after = [printed("m")]
+	end 'copied' else 'made'
+		shape.temporary = true
+	end 'made'
+	return shape
+end 'interfaceArgumentShape'
+
+// stringableHelpers are the types that implement Stringable whose values a case gives: an enum, a record in a box, one that is
+// kept in place, a record that holds one of each, and a constant of one.
+function stringableHelpers(number Count) returns Blocks
+	let tint = "Tint{number}"
+	let dot = "Dot{number}"
+	let spot = "Spot{number}"
+	let wrap = "Wrap{number}"
+	let toString = "{kwFunction} toString() {kwReturns} String"
+	var out = Blocks.create(0)
+	out.push(recordOf("{kwType} {dot} {kwImplements} Stringable", name: dot, fields: ["{kwVar} word {kwAs} String"], parameters: "pick Tag", initial: "word: {made("dot")}", method: method(toString, name: "toString", body: ["{kwReturn} {kwSelf}.word.clone()"])))
+	out.push(recordOf("{kwType} {spot} {kwImplements} Stringable", name: spot, fields: ["{kwVar} x {kwAs} Tag", "{kwVar} y {kwAs} Tag"], parameters: "x Tag, y Tag", initial: "x: x, y: y", method: method(toString, name: "toString", body: ["{kwReturn} {quoted("spot {braced("self.x")} {braced("self.y")}")}"])))
+	out.push(recordDeclaration(wrap, fields: ["{kwVar} dot {kwAs} {dot}", "{kwVar} spot {kwAs} {spot}"], parameters: "pick Tag", initial: "dot: {dot}.make(pick), spot: {spot}.make(pick, y: 7)"))
+	var cases = ["red", "green"]
+	cases.append(member(method(toString, name: "toString", body: ["{kwReturn} {quoted("tint {braced("self.name")}")}"])))
+	out.push(block("{kwEnum} {tint} {kwImplements} Stringable", label: tint, body: cases))
+	out.push(["{kwLet} corner{number} = {spot}.make(8, y: 9)"])
+	return out
+end 'stringableHelpers'
+
+// droppedFallbackCase gives a call what a 'try' lends of a Ticket, or else a Ticket made in its fallback, which nothing can end:
+// refused at every moment. Calmed, the fallback is a local, ended after the last use of it. The spec
+// 'refused.a-fallback-that-is-not-droppable' pins the refusal.
+function droppedFallbackCase(mutates rng Rand, number Count, moment StartedMoment, calm bool) returns CaseText
+	let whole = rng.chance(halfTheTime)
+	let fails = rng.chance(halfTheTime)
+	let rack = "Rack{number}"
+	let take = "own{number}Take"
+	let made = "Ticket.make(pick)"
+	var body = ["{kwVar} ended = 0 {kwAs} Tag", "{kwLet} rack = {rack}.make(pick)"]
+	if calm then body.push("{kwLet} spare = {made}")
+	let given = tried("rack.lend({nameIndex(fails)})", fallback: "spare" if calm else made.clone())
+	body.append(atMoment("{take}({given})" if whole else "{take}(({given}).note)", moment: moment))
+	if calm then body.push(printed("spare.punch(ended)"))
+	body.append(["rack.close(ended)", printed("ended")])
+	var out = CaseText.make(body, facts: "{StartedKind.droppedFallback.rawValue}, {moment.rawValue}, {"the whole of it" if whole else "a field of it"}, {failsText(fails)}")
+	var holds = ["{kwVar} ticket {kwAs} Ticket"]
+	holds.append(makeMethod("pick Tag", fields: "ticket: {made}"))
+	holds.append(member(block("{kwFunction} lend(which Tag) {kwReturns} {kwBorrowed} Ticket {kwThrows} ArrayError", label: "lend", body: ["{kwIf} which == 0 {kwThen} {kwReturn} ticket", "{kwThrow} ArrayError.emptySlot"])))
+	holds.append(member(block("{kwFunction} close({kwDestructs} {kwSelf}, {kwMutates} ended Tag)", label: "close", body: ["_ = {kwSelf}.ticket.punch(ended)"])))
+	out.helpers.push(block("{kwType} {rack}", label: rack, body: holds))
+	let parameter = "x Ticket" if whole else "x String"
+	let result = "x.stub" if whole else "digestText(x)"
+	out.helpers.push(block("{kwFunction} {take}({parameter}) {kwReturns} Tag", label: take, body: ["{kwReturn} {result}"]))
+	var lost = project.CountList.create(0)
+	lost.push(ir.lostValueViolation)
+	out.judged(true, broken: fails, code: diag.errNotDroppable, shown: lost)
+	out.stage = RefusalStage.drop
+	return out
+end 'droppedFallbackCase'

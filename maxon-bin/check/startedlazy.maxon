@@ -58,10 +58,15 @@ end 'lendLazyRead'
 // refusesPassedOn refuses a lazy argument of the async call that reads a lazy parameter of the function being checked, and says whether
 // it did. What that parameter's argument reads is the caller's of this function, whose call is no async call: neither here nor there
 // could it be held to what another green thread may read (requireReadElsewhere).
-function refusesPassedOn(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID, read OwnLazyRead) returns bool
+function refusesPassedOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, read OwnLazyRead) returns bool
 	let root = o.c.typing.localAt(read.path.root as Count).clone()
 	if not root.isLazy then return false
-	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: read.node), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter of `async {calleeText(ms.tree(), call: call)}(…)` reads '{root.name}', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = {root.name}.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'")
+	let callee = calleeText(ms.tree(), call: call)
+	let name = root.name
+	let why = "the coroutine is another green thread and would run there what the caller of this function wrote for a direct call"
+	let now = "to run it now, before '{callee}' starts, write 'let m = {name}.clone()', under the condition that needs it if there is one, and pass 'm'"
+	let late = "to run it where '{callee}' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns {nameOfType(p, ms: ms, t: root.ty)}', declare the parameter '{name} Make' and pass '{name}()'"
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: read.node), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter of `async {callee}(…)` reads '{name}', a lazy parameter of this function: {why}; {now}; {late}; or make the call without 'async'")
 	return true
 end 'refusesPassedOn'
 

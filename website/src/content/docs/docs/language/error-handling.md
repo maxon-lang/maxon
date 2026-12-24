@@ -139,7 +139,9 @@ throwing promise — is marked with `try`, except inside a [`try` block](#try-bl
 let digit = try parseDigit(text) otherwise 0
 ```
 
-If the call throws, the expression takes the fallback value, which must have the call's result type.
+If the call throws, the expression takes the fallback value, which must have the call's result type. Where the call lends a
+place, as an element of an array, the expression lends the fallback too: a value made there lives until the block ends, and
+nothing can end it, so its type must be `Droppable` (**E3919**).
 
 ### Ignore
 

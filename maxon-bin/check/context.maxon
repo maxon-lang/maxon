@@ -1416,9 +1416,13 @@ end 'MismatchAdvice'
 // value of src: the types are what differ.
 function integerAdvice(p ast.Project, ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns MismatchAdvice
 	if castKeepsValue(p, ms: ms, node: node, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) then return MismatchAdvice.cast
-	if convertsEveryValue(p, ms: ms, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) then return MismatchAdvice.castDistinct
-	return MismatchAdvice.castOrType
+	return unkeptAdvice(p, ms: ms, src: src, target: target, targetReads: targetReads)
 end 'integerAdvice'
+
+// unkeptAdvice is what the refusal adds where the fix keeps no value: whether target holds every value of src all the same.
+function unkeptAdvice(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns MismatchAdvice
+	return MismatchAdvice.castDistinct if convertsEveryValue(p, ms: ms, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) else MismatchAdvice.castOrType
+end 'unkeptAdvice'
 
 let doubleExactLow = -9007199254740992 as FullRangeInt
 
@@ -1459,7 +1463,7 @@ end 'castRepair'
 
 // convertsEveryValue is whether a cast of each value of the number type src to the number type target is that value in
 // scope: a range inside the one the target has there, or an integer range that a double holds exactly (within 2^53 of
-// zero) inside a float target's.
+// zero) inside a float target's. No integer range holds the fractions of a float's.
 function convertsEveryValue(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID, scope CastScope, mutates targetReads ast.TargetReads) returns bool
 	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
 	let dk = ast.typeKind(ms.types, reads: p.types, t: target)
@@ -1476,6 +1480,7 @@ function convertsEveryValue(p ast.Project, ms ast.ModuleState, src ast.TypeID, t
 		if lo.lt(ast.I128.fromInt(doubleExactLow)) or hi.gt(ast.I128.fromInt(doubleExactHigh)) then return false
 		return ast.floatRangeHolds(ms.types, reads: p.types, t: target, bits: ast.floatFromInt(lo)) and ast.floatRangeHolds(ms.types, reads: p.types, t: target, bits: ast.floatFromInt(hi))
 	end 'double'
+	if sk == ast.TypeKind.floatRange and dk == ast.TypeKind.intRange then return false
 	panic("check: a cast fix from a {sk.name} to a {dk.name}")
 end 'convertsEveryValue'
 

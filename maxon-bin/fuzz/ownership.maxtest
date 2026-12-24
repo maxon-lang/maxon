@@ -623,9 +623,41 @@ test 'a call started is refused only before its await or cancel, and breaks only
 	var rng = Rand.new(1)
 	for _ in 0 upto returnedDraws 'draws'
 		let written = drawnCase(rng, door: OwnershipDoor.startedCall)
+		// A fallback that cannot be dropped is lost whether or not a coroutine reads it.
+		if containsText(written.facts, needle: StartedKind.droppedFallback.rawValue) then continue 'draws'
 		if containsText(written.facts, needle: StartedMoment.cancelled.rawValue) and written.breaks and not containsText(written.facts, needle: "in the handler") then panic("fuzz: {written.facts}: a coroutine cancelled before its start reads nothing")
 	end 'draws'
 end 'a call started is refused only before its await or cancel, and breaks only where a kept coroutine reads what was ended'
+
+test 'every read, result and collection of a fallback, and everything an interface parameter is given, is drawn at each moment'
+	var rng = Rand.new(1)
+	var moments = StringList.create(0)
+	for moment in StartedMoment.allCases 'moments'
+		moments.push(moment.rawValue.clone())
+	end 'moments'
+	var dropped = StringList.create(0)
+	for moment in startedMoments(StartedKind.droppedFallback) 'held'
+		dropped.push(moment.rawValue.clone())
+	end 'held'
+	var reads = StringList.create(0)
+	for read in FallbackRead.allCases 'reads'
+		reads.push(", {read.rawValue}")
+	end 'reads'
+	let paths = crossed(reads, between: ", ", rights: [failsText(false), failsText(true)])
+	var shapes = crossed(crossed(paths, between: ", a result ", rights: ["of its own", "lent from it"]), between: ", the collection ", rights: ["a local", "a temporary"])
+	for given in InterfaceGiven.allCases 'givens'
+		shapes.append(crossed(moments, between: ", ", rights: [given.rawValue.clone()]))
+		if given != InterfaceGiven.localPlace and given != InterfaceGiven.defaulted then shapes.append(crossed([given.rawValue.clone()], between: ", ", rights: ["as what a try gives, {failsText(false)}", "as what a try gives, {failsText(true)}"]))
+	end 'givens'
+	for omitted in OmittedDefault.allCases 'defaults'
+		shapes.push("that is {omitted.rawValue}")
+	end 'defaults'
+	for part in ["the whole of it", "a field of it"] 'parts'
+		shapes.append(crossed(dropped, between: ", ", rights: [part.clone()]))
+		shapes.append(["{part}, {failsText(false)}", "{part}, {failsText(true)}"])
+	end 'parts'
+	requireShapes(rng, door: OwnershipDoor.startedCall, shapes: shapes, draws: returnedDraws)
+end 'every read, result and collection of a fallback, and everything an interface parameter is given, is drawn at each moment'
 
 test 'a program awaited at once is the direct program with its calls written awaited'
 	for seed in 1 to 50 'seeds'

@@ -2174,6 +2174,2305 @@ end 'main'
 6 11
 ```
 
+### A `try`'s fallback made in an argument
+
+A fallback that a `try` makes in the argument of a kept `async` call is a temporary of that argument: it moves into the
+coroutine, which drops it once. Each case prints what the call without `async` prints and then what the started one does.
+
+<!-- test: a-fallback-made-in-an-argument.returned -->
+The promise leaves the function that starts it, on a failure of the `try` and on a success.
+```maxon
+type Row
+	export var label as String
+
+	static function make(label String) returns Self
+		return Self{label: "{label} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function rows() returns Rows
+	return [Row.make("the row")]
+end 'rows'
+
+function len(s String) returns Count
+	print("len of '{s}'\n")
+	return s.byteLength()
+end 'len'
+
+function direct(at Count) returns Count
+	return len((try rows().get(at) otherwise Row.make("the fallback row")).label)
+end 'direct'
+
+function started(at Count) returns Promise with Count
+	return async len((try rows().get(at) otherwise Row.make("the fallback row")).label)
+end 'started'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{direct(at)}\n")
+		print("{await started(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+len of 'the fallback row on the heap'
+28
+len of 'the fallback row on the heap'
+28
+len of 'the row on the heap'
+19
+len of 'the row on the heap'
+19
+```
+
+<!-- test: a-fallback-made-in-an-argument.in-each-place -->
+The receiver, two arguments, a fallback that is itself a `try`, a `try` inside a `try`'s value, and a `String` fallback that is written.
+```maxon
+type Row
+	export var label as String
+
+	static function make(label String) returns Self
+		return Self{label: "{label} on the heap"}
+	end 'make'
+
+	function size() returns Count
+		return self.label.byteLength()
+	end 'size'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function rows() returns Rows
+	return [Row.make("the row")]
+end 'rows'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function both(a String, b String) returns Count
+	print("{a}; {b}\n")
+	return b.byteLength()
+end 'both'
+
+function receiver(at Count) returns Promise with Count
+	return async (try rows().get(at) otherwise Row.make("a receiver")).size()
+end 'receiver'
+
+function two(at Count) returns Promise with Count
+	return async both((try rows().get(at) otherwise Row.make("first")).label, b: (try rows().get(at) otherwise Row.make("second")).label)
+end 'two'
+
+function nested(at Count) returns Promise with Count
+	return async len((try rows().get(at) otherwise (try rows().get(at) otherwise Row.make("the inner fallback"))).label)
+end 'nested'
+
+function ofANestedTry(at Count) returns Promise with Count
+	return async len(try (try rows().get(at) otherwise Row.make("cut at spaces")).label.split(" ").get(3) otherwise "nothing")
+end 'ofANestedTry'
+
+function written(at Count) returns Promise with Count
+	return async len(try ["first {1}"].get(at) otherwise "fallback {2}")
+end 'written'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{(try rows().get(at) otherwise Row.make("a receiver")).size()}\n")
+		print("{await receiver(at)}\n")
+		print("{both((try rows().get(at) otherwise Row.make("first")).label, b: (try rows().get(at) otherwise Row.make("second")).label)}\n")
+		print("{await two(at)}\n")
+		print("{len((try rows().get(at) otherwise (try rows().get(at) otherwise Row.make("the inner fallback"))).label)}\n")
+		print("{await nested(at)}\n")
+		print("{len(try (try rows().get(at) otherwise Row.make("cut at spaces")).label.split(" ").get(3) otherwise "nothing")}\n")
+		print("{await ofANestedTry(at)}\n")
+		print("{len(try ["first {1}"].get(at) otherwise "fallback {2}")}\n")
+		print("{await written(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+22
+22
+first on the heap; second on the heap
+18
+first on the heap; second on the heap
+18
+30
+30
+2
+2
+10
+10
+19
+19
+the row on the heap; the row on the heap
+19
+the row on the heap; the row on the heap
+19
+19
+19
+3
+3
+7
+7
+```
+
+<!-- test: a-fallback-made-in-an-argument.whose-promise-leaves -->
+Kept and then returned, stored in an array, given to a `consumes` parameter, and made by a closure.
+```maxon
+type Row
+	export var label as String
+
+	static function make(label String) returns Self
+		return Self{label: "{label} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+typealias Jobs = Array with Promise with Count
+
+function rows() returns Rows
+	return [Row.make("the row")]
+end 'rows'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function keptThenReturned(at Count) returns Promise with Count
+	let p = async len((try rows().get(at) otherwise Row.make("kept and returned")).label)
+	print("started\n")
+	return p
+end 'keptThenReturned'
+
+function store(mutates jobs Jobs, at Count)
+	jobs.push(async len((try rows().get(at) otherwise Row.make("stored in an array")).label))
+end 'store'
+
+function finish(consumes p Promise with Count) returns Count
+	return await p
+end 'finish'
+
+function main() returns ExitCode
+	let base = "made by a closure {1}"
+	let closure = function() gives async len((try rows().get(8) otherwise Row.make(base)).label)
+	for at in [8 as Count, 0] 'at'
+		print("{len((try rows().get(at) otherwise Row.make("kept and returned")).label)}\n")
+		print("{await keptThenReturned(at)}\n")
+		print("{len((try rows().get(at) otherwise Row.make("stored in an array")).label)}\n")
+		var jobs = Jobs.create(0)
+		store(jobs, at: at)
+		let job = try jobs.pop() otherwise panic("one job")
+		print("{await job}\n")
+		print("{len((try rows().get(at) otherwise Row.make("given away")).label)}\n")
+		let consumed = async len((try rows().get(at) otherwise Row.make("given away")).label)
+		print("{finish(consumed)}\n")
+		print("{len((try rows().get(8) otherwise Row.make("made by a closure {1}")).label)}\n")
+		print("{await closure()}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+29
+started
+29
+30
+30
+22
+22
+31
+31
+19
+started
+19
+19
+19
+19
+19
+31
+31
+```
+
+<!-- test: a-fallback-made-in-an-argument.from-another-module -->
+The call and the fallback are in one module or the other.
+```maxon
+// --- file: main.maxon
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{store.direct(at)}\n")
+		print("{await store.started(at)}\n")
+		print("{store.len((try store.rows().get(at) otherwise store.Row.make("the fallback of this module")).label)}\n")
+		print("{await async store.len((try store.rows().get(at) otherwise store.Row.make("the fallback of this module")).label)}\n")
+		let p = async store.len((try store.rows().get(at) otherwise store.Row.make("the fallback of this module")).label)
+		print("{await p}\n")
+	end 'at'
+	return 0
+end 'main'
+
+// --- file: store/rows.maxon
+export type Row
+	export var label as String
+
+	export static function make(label String) returns Self
+		return Self{label: "{label} on the heap"}
+	end 'make'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+export function rows() returns Rows
+	return [Row.make("the row")]
+end 'rows'
+
+export function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+export function direct(at Count) returns Count
+	return len((try rows().get(at) otherwise Row.make("the fallback row")).label)
+end 'direct'
+
+export function started(at Count) returns Promise with Count
+	return async len((try rows().get(at) otherwise Row.make("the fallback row")).label)
+end 'started'
+```
+```exitcode
+0
+```
+```stdout
+28
+28
+39
+39
+39
+19
+19
+19
+19
+19
+```
+
+<!-- test: a-fallback-made-in-an-argument.in-generic-code -->
+The fallback is of a type parameter, which each instance judges.
+```maxon
+type Source uses T where T implements Droppable, T implements Copyable
+	var seed as T
+
+	typealias Items = Array with T
+
+	static function make(consumes seed T) returns Self
+		return Self{seed: seed}
+	end 'make'
+
+	function started(at Count) returns Promise with Count
+		return async Self.one(try Self.items(self.seed.clone()).get(at) otherwise self.seed.clone())
+	end 'started'
+
+	function plain(at Count) returns Count
+		return Self.one(try Self.items(self.seed.clone()).get(at) otherwise self.seed.clone())
+	end 'plain'
+
+	static function items(consumes value T) returns Items
+		var out = Items.create(0)
+		out.push(value)
+		return out
+	end 'items'
+
+	static function one(value T) returns Count
+		print("in one\n")
+		return 1
+	end 'one'
+end 'Source'
+
+typealias Texts = Source with String
+
+function main() returns ExitCode
+	let texts = Texts.make("seed {1}")
+	for at in [8 as Count, 0] 'at'
+		print("{texts.plain(at)}\n")
+		print("{await texts.started(at)}\n")
+		let p = texts.started(at)
+		p.cancel()
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+in one
+1
+in one
+1
+in one
+1
+in one
+1
+```
+
+<!-- test: a-fallback-made-in-an-argument.of-each-kind-of-value -->
+A slice of the fallback and a view of it, a tuple, an interface value, a frozen value, an empty array and a function value, each started, awaited and cancelled.
+```maxon
+interface Pet
+	function name() returns String
+end 'Pet'
+
+type Cat implements Pet
+	export var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	export function name() returns String
+		return "cat number {self.n}"
+	end 'name'
+end 'Cat'
+
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Bytes = Array with Byte
+typealias ByteRows = Array with Bytes
+typealias Pair = (Count, String)
+typealias Pairs = Array with Pair
+typealias Pets = Array with Pet
+typealias FrozenRow = frozen with Row
+typealias FrozenRows = Array with FrozenRow
+typealias Counts = Array with Count
+typealias CountRows = Array with Counts
+typealias Make = function() returns Count
+typealias Makes = Array with Make
+
+function byteRows() returns ByteRows
+	return [b"abc"]
+end 'byteRows'
+
+function pairs() returns Pairs
+	return [(1, "one {1}")]
+end 'pairs'
+
+function petOf(n Count) returns Pet
+	return Cat.make(n)
+end 'petOf'
+
+function pets() returns Pets
+	return [petOf(1)]
+end 'pets'
+
+function frozenRows() returns FrozenRows
+	return [freeze(Row.make(1))]
+end 'frozenRows'
+
+function countRows() returns CountRows
+	return [[1 as Count, 2]]
+end 'countRows'
+
+function makes() returns Makes
+	let base = 10 as Count
+	return [function() gives base]
+end 'makes'
+
+function size(v ArrayView with Byte) returns Count
+	return v.count()
+end 'size'
+
+function second(p Pair) returns Count
+	return p.1.byteLength()
+end 'second'
+
+function named(p Pet) returns String
+	return p.name()
+end 'named'
+
+function read(row FrozenRow) returns Count
+	return row.label.byteLength()
+end 'read'
+
+function howMany(c Counts) returns Count
+	return c.count()
+end 'howMany'
+
+function called(m Make) returns Count
+	return m()
+end 'called'
+
+function slice(at Count) returns Promise with Count
+	return async size(try (try byteRows().get(at) otherwise b"fallback bytes".clone()).slice(0, endIndex: 3) otherwise panic("short"))
+end 'slice'
+
+function view(at Count) returns Promise with Count
+	return async size(try byteRows().get(at) otherwise b"fallback bytes".clone())
+end 'view'
+
+function tuple(at Count) returns Promise with Count
+	return async second(try pairs().get(at) otherwise (7, "seven {7}"))
+end 'tuple'
+
+function interfaceValue(at Count) returns Promise with String
+	return async named(try pets().get(at) otherwise petOf(7))
+end 'interfaceValue'
+
+function frozenValue(at Count) returns Promise with Count
+	return async read(try frozenRows().get(at) otherwise freeze(Row.make(12345)))
+end 'frozenValue'
+
+function emptyArray(at Count) returns Promise with Count
+	return async howMany(try countRows().get(at) otherwise Counts.create(0))
+end 'emptyArray'
+
+function functionValue(at Count) returns Promise with Count
+	let spare = "spare closure {at}"
+	return async called(try makes().get(at) otherwise function() gives spare.byteLength())
+end 'functionValue'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{size(try (try byteRows().get(at) otherwise b"fallback bytes".clone()).slice(0, endIndex: 3) otherwise panic("short"))}\n")
+		print("{await slice(at)}\n")
+		print("{size(try byteRows().get(at) otherwise b"fallback bytes".clone())}\n")
+		print("{await view(at)}\n")
+		print("{second(try pairs().get(at) otherwise (7, "seven {7}"))}\n")
+		print("{await tuple(at)}\n")
+		print("{named(try pets().get(at) otherwise petOf(7))}\n")
+		print("{await interfaceValue(at)}\n")
+		print("{read(try frozenRows().get(at) otherwise freeze(Row.make(12345)))}\n")
+		print("{await frozenValue(at)}\n")
+		print("{howMany(try countRows().get(at) otherwise Counts.create(0))}\n")
+		print("{await emptyArray(at)}\n")
+		let spare = "spare closure {at}"
+		print("{called(try makes().get(at) otherwise function() gives spare.byteLength())}\n")
+		print("{await functionValue(at)}\n")
+		slice(at).cancel()
+		view(at).cancel()
+		tuple(at).cancel()
+		interfaceValue(at).cancel()
+		frozenValue(at).cancel()
+		emptyArray(at).cancel()
+		functionValue(at).cancel()
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3
+3
+14
+14
+7
+7
+cat number 7
+cat number 7
+28
+28
+0
+0
+15
+15
+3
+3
+3
+3
+5
+5
+cat number 1
+cat number 1
+24
+24
+2
+2
+10
+10
+```
+
+<!-- test: a-fallback-made-in-an-argument.in-a-loop-that-leaves -->
+A later argument that fails after the fallback was made, a `break` and a `return` past the start, on each pass of a loop.
+```maxon
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n}, long enough to lie on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+enum Stop implements Error
+	stop
+end 'Stop'
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function two(a String, b Count) returns Count
+	print("{a} and {b}\n")
+	return b
+end 'two'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function fails(n Count) returns Count throws Stop
+	if n > 0 then throw Stop.stop
+	return 3
+end 'fails'
+
+function laterFails(at Count)
+	for i in 0 upto 4 'loop'
+		let p = async two((try rows().get(at) otherwise Row.make(i)).label, b: try fails(i mod 2) otherwise continue 'loop')
+		print("{await p}\n")
+	end 'loop'
+end 'laterFails'
+
+function breaks(at Count)
+	for i in 0 upto 4 'loop'
+		let p = async len((try rows().get(at) otherwise Row.make(i)).label)
+		if i == 2 'leave'
+			p.cancel()
+			break 'loop'
+		end 'leave'
+		print("{await p}\n")
+	end 'loop'
+end 'breaks'
+
+function returns(at Count) returns Count
+	for i in 0 upto 4 'loop'
+		let p = async len((try rows().get(at) otherwise Row.make(i)).label)
+		if i == 1 then return await p
+		print("{await p}\n")
+	end 'loop'
+	return 0
+end 'returns'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		print("{two((try rows().get(at) otherwise Row.make(0)).label, b: 3)}\n")
+		laterFails(at)
+		print("{len((try rows().get(at) otherwise Row.make(0)).label)}\n")
+		breaks(at)
+		print("{returns(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+row number 0, long enough to lie on the heap and 3
+3
+row number 0, long enough to lie on the heap and 3
+3
+row number 2, long enough to lie on the heap and 3
+3
+44
+44
+44
+44
+44
+row number 1, long enough to lie on the heap and 3
+3
+row number 1, long enough to lie on the heap and 3
+3
+row number 1, long enough to lie on the heap and 3
+3
+44
+44
+44
+44
+44
+```
+
+<!-- test: a-fallback-that-an-earlier-statement-holds-stays-in-its-block -->
+A local bound by an earlier statement to a fallback, or to a view of one, is read by the coroutine and again after it.
+```maxon
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+typealias Bytes = Array with Byte
+typealias ByteRows = Array with Bytes
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function size(v ArrayView with Byte) returns Count
+	return v.count()
+end 'size'
+
+function element(all Rows, at Count)
+	let r = try all.get(at) otherwise Row.make(5)
+	print("{len(r.label)}\n")
+	let p = async len(r.label)
+	print("{r.label}\n")
+	print("{await p}\n")
+	print("{r.label}\n")
+end 'element'
+
+function view(all ByteRows, at Count)
+	let v = try (try all.get(at) otherwise b"earlier fallback".clone()).slice(0, endIndex: 3) otherwise panic("short")
+	print("{size(v)}\n")
+	let p = async size(v)
+	print("{v.count()}\n")
+	print("{await p}\n")
+	print("{try v.get(1) otherwise 0}\n")
+end 'view'
+
+function besideItsOwn(all Rows, at Count)
+	let r = try all.get(at) otherwise Row.make(6)
+	print("{len((try all.get(at) otherwise Row.make(777)).label)}\n")
+	let p = async len((try all.get(at) otherwise Row.make(777)).label)
+	print("{r.label}\n")
+	print("{await p}\n")
+	print("{r.label}\n")
+end 'besideItsOwn'
+
+function main() returns ExitCode
+	let all = rows()
+	let bytes = [b"abc"]
+	for at in [8 as Count, 0] 'at'
+		element(all, at: at)
+		view(bytes, at: at)
+		besideItsOwn(all, at: at)
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+24
+row number 5 on the heap
+24
+row number 5 on the heap
+3
+3
+3
+97
+26
+row number 6 on the heap
+26
+row number 6 on the heap
+24
+row number 1 on the heap
+24
+row number 1 on the heap
+3
+3
+3
+98
+24
+row number 1 on the heap
+24
+row number 1 on the heap
+```
+
+<!-- test: a-fallback-in-which-the-result-or-the-error-may-lie-stays -->
+A result lent from the fallback, and a result or an error that borrows it: the promise is tied and the fallback lives in its block, where what the await gives is read.
+```maxon
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+typealias Bytes = Array with Byte
+typealias ByteRows = Array with Bytes
+typealias Walk = ArrayIterator with Byte
+
+union Bad implements Error
+	bad(seen Walk)
+end 'Bad'
+
+function pickName(r Row) returns borrowed String
+	return r.label
+end 'pickName'
+
+function viewOf(b Bytes) returns ArrayView with Byte
+	return b.slice(0, endIndex: b.count())
+end 'viewOf'
+
+function refuses(b Bytes) returns Count throws Bad
+	if b.count() > 3 then throw Bad.bad(try b.createIterator() otherwise panic("none"))
+	return b.count()
+end 'refuses'
+
+function lent(all Rows, at Count)
+	print("{pickName(try all.get(at) otherwise Row.make(5)).byteLength()}\n")
+	let p = async pickName(try all.get(at) otherwise Row.make(5))
+	let n = await p
+	print("{n}\n")
+end 'lent'
+
+function held(all ByteRows, at Count)
+	print("{viewOf(try all.get(at) otherwise b"fallback".clone()).count()}\n")
+	let p = async viewOf(try all.get(at) otherwise b"fallback".clone())
+	let v = await p
+	print("{v.count()} {try v.get(0) otherwise 0}\n")
+end 'held'
+
+function failed(all ByteRows, at Count)
+	let direct = try refuses(try all.get(at) otherwise b"fallback".clone()) otherwise (e) 'caught'
+		match e 'kind'
+			bad(seen) then print("bad {seen.current()}\n")
+		end 'kind'
+		return
+	end 'caught'
+	print("{direct}\n")
+end 'failed'
+
+function failedStarted(all ByteRows, at Count)
+	let p = async refuses(try all.get(at) otherwise b"fallback".clone())
+	let n = try await p otherwise (e) 'caught'
+		match e 'kind'
+			bad(seen) then print("bad {seen.current()}\n")
+		end 'kind'
+		return
+	end 'caught'
+	print("{n}\n")
+end 'failedStarted'
+
+function main() returns ExitCode
+	let all = [Row.make(1)]
+	let bytes = [b"abc"]
+	for at in [8 as Count, 0] 'at'
+		lent(all, at: at)
+		held(bytes, at: at)
+		failed(bytes, at: at)
+		failedStarted(bytes, at: at)
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+24
+row number 5 on the heap
+8
+8 102
+bad 102
+bad 102
+24
+row number 1 on the heap
+3
+3 97
+3
+3
+```
+
+<!-- test: a-fallback-in-which-the-result-may-lie-stays.through-a-temporary-that-only-borrows -->
+The result lies in the fallback through an iterator, as an argument and as the receiver, a tuple and a record that hold only a view, and a slice. It is read after the await, where the promise is awaited and where a `let` binds what it gives.
+```maxon
+typealias Names = Array with String
+typealias NameRows = Array with Names
+typealias NamesView = ArrayView with String
+typealias Walk = ArrayIterator with String
+typealias WalkPair = (Walk, Count)
+
+type Look
+	export var names as NamesView
+
+	static function of(names NamesView) returns Self
+		return Self{names: names}
+	end 'of'
+end 'Look'
+
+function nameOf(walk Walk) returns borrowed String
+	return walk.current()
+end 'nameOf'
+
+function pairName(pair WalkPair) returns borrowed String
+	return pair.0.current()
+end 'pairName'
+
+function lookName(look Look) returns borrowed String
+	return try look.names.get(0) otherwise panic("none")
+end 'lookName'
+
+function viewName(names NamesView) returns borrowed String
+	return try names.get(0) otherwise panic("none")
+end 'viewName'
+
+function made(n Count) returns Names
+	return ["fallback {n} on the heap", "second {n} on the heap"]
+end 'made'
+
+function churn(n Count)
+	let a = "churn {n} on the heap 0"
+	let b = "churn {n} on the heap 1"
+	if a == b then print("no")
+end 'churn'
+
+function anIterator(rows NameRows, at Count)
+	print("{nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)}\n")
+	let p = async nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	churn(at)
+	print("{await p}\n")
+end 'anIterator'
+
+function theReceiver(rows NameRows, at Count)
+	print("{(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return).current()}\n")
+	let p = async (try (try rows.get(at) otherwise made(at)).createIterator() otherwise return).current()
+	let name = await p
+	churn(at)
+	print("{name}\n")
+end 'theReceiver'
+
+function aTuple(rows NameRows, at Count)
+	print("{pairName(((try (try rows.get(at) otherwise made(at)).createIterator() otherwise return), 1))}\n")
+	let p = async pairName(((try (try rows.get(at) otherwise made(at)).createIterator() otherwise return), 1))
+	let name = await p
+	churn(at)
+	print("{name}\n")
+end 'aTuple'
+
+function aRecord(rows NameRows, at Count)
+	print("{lookName(Look.of((try rows.get(at) otherwise made(at))))}\n")
+	let p = async lookName(Look.of((try rows.get(at) otherwise made(at))))
+	let name = await p
+	churn(at)
+	print("{name}\n")
+end 'aRecord'
+
+function aRecordOfASlice(rows NameRows, at Count)
+	print("{lookName(Look.of(try (try rows.get(at) otherwise made(at)).slice(1, endIndex: 2) otherwise return))}\n")
+	let p = async lookName(Look.of(try (try rows.get(at) otherwise made(at)).slice(1, endIndex: 2) otherwise return))
+	churn(at)
+	print("{await p}\n")
+end 'aRecordOfASlice'
+
+function aSlice(rows NameRows, at Count)
+	print("{viewName(try (try rows.get(at) otherwise made(at)).slice(1, endIndex: 2) otherwise return)}\n")
+	let p = async viewName(try (try rows.get(at) otherwise made(at)).slice(1, endIndex: 2) otherwise return)
+	let name = await p
+	churn(at)
+	print("{name}\n")
+end 'aSlice'
+
+function whole(rows NameRows, at Count)
+	print("{viewName((try rows.get(at) otherwise made(at)))}\n")
+	let p = async viewName((try rows.get(at) otherwise made(at)))
+	let name = await p
+	churn(at)
+	print("{name}\n")
+end 'whole'
+
+function main() returns ExitCode
+	let rows = [made(100)]
+	for at in [8 as Count, 0] 'at'
+		anIterator(rows, at: at)
+		theReceiver(rows, at: at)
+		aTuple(rows, at: at)
+		aRecord(rows, at: at)
+		aRecordOfASlice(rows, at: at)
+		aSlice(rows, at: at)
+		whole(rows, at: at)
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+second 8 on the heap
+second 8 on the heap
+second 8 on the heap
+second 8 on the heap
+fallback 8 on the heap
+fallback 8 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+second 100 on the heap
+second 100 on the heap
+second 100 on the heap
+second 100 on the heap
+fallback 100 on the heap
+fallback 100 on the heap
+```
+
+<!-- test: a-fallback-in-which-the-result-may-lie-stays.whatever-reads-the-await -->
+A clone of what the await gives, a call that measures it, and a coroutine that it is given to.
+```maxon
+typealias Names = Array with String
+typealias NameRows = Array with Names
+typealias Walk = ArrayIterator with String
+
+function nameOf(walk Walk) returns borrowed String
+	return walk.current()
+end 'nameOf'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function made(n Count) returns Names
+	return ["fallback {n} on the heap"]
+end 'made'
+
+function run(rows NameRows, at Count)
+	let name = nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	print("{name.clone()} {len(name)}\n")
+	let copied = async nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	let copy = (await copied).clone()
+	let measured = async nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	print("{copy} {len(await measured)}\n")
+	let passed = async nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	print("{await async len(await passed)}\n")
+	let left = async nameOf(try (try rows.get(at) otherwise made(at)).createIterator() otherwise return)
+	left.cancel()
+end 'run'
+
+function main() returns ExitCode
+	let rows = [made(100)]
+	for at in [8 as Count, 0] 'at'
+		run(rows, at: at)
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+fallback 8 on the heap 22
+fallback 8 on the heap 22
+22
+fallback 100 on the heap 24
+fallback 100 on the heap 24
+24
+```
+
+<!-- test: a-fallback-under-an-iterator-of-the-program -->
+The factory that makes an iterator over the fallback, one that lends its own, `current` through each and `advance`. Where the call gives a value that borrows nothing, the promise takes the fallback with it.
+```maxon
+typealias Texts = Array with String
+typealias TextsView = ArrayView with String
+
+// The iterator of a Bag holds a view of it.
+type BagWalk
+	export var texts as TextsView
+	var at as Count
+
+	static function of(texts TextsView) returns Self
+		return Self{texts: texts, at: 0}
+	end 'of'
+
+	function current() returns borrowed String
+		return try self.texts.get(self.at) otherwise panic("past the end")
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 1 then throw IterationError.exhausted
+		self.at = 1
+	end 'advance'
+end 'BagWalk'
+
+type Bag
+	export var texts as Texts
+
+	static function make(n Count) returns Self
+		return Self{texts: ["first of {n} on the heap", "second of {n} on the heap"]}
+	end 'make'
+
+	function createIterator() returns BagWalk
+		return BagWalk.of(self.texts)
+	end 'createIterator'
+end 'Bag'
+
+// A Shelf lends its iterator, which is a part of it.
+type Cursor
+	var name as String
+
+	static function make(n Count) returns Self
+		return Self{name: "cursor {n} on the heap"}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+end 'Cursor'
+
+type Shelf
+	export var cursor as Cursor
+
+	static function make(n Count) returns Self
+		return Self{cursor: Cursor.make(n)}
+	end 'make'
+
+	function createIterator() returns borrowed Cursor
+		return self.cursor
+	end 'createIterator'
+end 'Shelf'
+
+typealias Bags = Array with Bag
+typealias Shelves = Array with Shelf
+
+function nameOf(w BagWalk) returns borrowed String
+	return w.current()
+end 'nameOf'
+
+function lenOf(w BagWalk) returns Count
+	return w.current().byteLength()
+end 'lenOf'
+
+function churn(n Count)
+	let a = "churn {n} on the heap 0"
+	let b = "churn {n} on the heap 1"
+	if a == b then print("no")
+end 'churn'
+
+function factory(bags Bags, at Count)
+	let walk = (try bags.get(at) otherwise Bag.make(5)).createIterator()
+	print("{walk.current()}\n")
+	let p = async (try bags.get(at) otherwise Bag.make(5)).createIterator()
+	churn(at)
+	let started = await p
+	churn(at)
+	print("{started.current()}\n")
+end 'factory'
+
+function lentFactory(shelves Shelves, at Count)
+	let cursor = (try shelves.get(at) otherwise Shelf.make(5)).createIterator()
+	print("{cursor.current()}\n")
+	let p = async (try shelves.get(at) otherwise Shelf.make(5)).createIterator()
+	churn(at)
+	let started = await p
+	churn(at)
+	print("{started.current()}\n")
+end 'lentFactory'
+
+function current(bags Bags, at Count)
+	print("{(try bags.get(at) otherwise Bag.make(5)).createIterator().current()}\n")
+	let p = async (try bags.get(at) otherwise Bag.make(5)).createIterator().current()
+	let name = await p
+	churn(at)
+	print("{name}\n")
+	print("{nameOf((try bags.get(at) otherwise Bag.make(5)).createIterator())}\n")
+	let q = async nameOf((try bags.get(at) otherwise Bag.make(5)).createIterator())
+	churn(at)
+	print("{await q}\n")
+end 'current'
+
+function advance(bags Bags, at Count)
+	var direct = (try bags.get(at) otherwise Bag.make(5)).createIterator()
+	try direct.advance() otherwise panic("one element")
+	print("{direct.current()}\n")
+	var started = (try bags.get(at) otherwise Bag.make(5)).createIterator()
+	let p = async started.advance()
+	try await p otherwise panic("one element")
+	print("{started.current()}\n")
+end 'advance'
+
+function measured(at Count) returns Promise with Count
+	return async lenOf((try [Bag.make(1)].get(at) otherwise Bag.make(50000)).createIterator())
+end 'measured'
+
+function main() returns ExitCode
+	let bags = [Bag.make(1)]
+	let shelves = [Shelf.make(1)]
+	for at in [8 as Count, 0] 'at'
+		factory(bags, at: at)
+		lentFactory(shelves, at: at)
+		current(bags, at: at)
+		advance(bags, at: at)
+		print("{lenOf((try [Bag.make(1)].get(at) otherwise Bag.make(50000)).createIterator())}\n")
+		print("{await measured(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+first of 5 on the heap
+first of 5 on the heap
+cursor 5 on the heap
+cursor 5 on the heap
+first of 5 on the heap
+first of 5 on the heap
+first of 5 on the heap
+first of 5 on the heap
+second of 5 on the heap
+second of 5 on the heap
+26
+26
+first of 1 on the heap
+first of 1 on the heap
+cursor 1 on the heap
+cursor 1 on the heap
+first of 1 on the heap
+first of 1 on the heap
+first of 1 on the heap
+first of 1 on the heap
+second of 1 on the heap
+second of 1 on the heap
+22
+22
+```
+
+<!-- test: a-fallback-that-can-hold-a-reply-stays -->
+It never leaves the service code that made it, and the promise is awaited there.
+```maxon
+typealias Tally = int(0 to 1000)
+typealias TallyReply = Reply with Tally
+typealias MaybeReply = Option with TallyReply
+
+type Waiting
+	export var tag as String
+	export var held as MaybeReply
+
+	static function none(n Count) returns Self
+		return Self{tag: "waiting {n} on the heap", held: MaybeReply.none}
+	end 'none'
+end 'Waiting'
+
+typealias Waitings = Array with Waiting
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function same(s String) returns borrowed String
+	return s
+end 'same'
+
+service Gate has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ask(at Count) returns Tally
+		var all = Waitings.create(0)
+		all.push(Waiting.none(1))
+		print("{len((try all.get(at) otherwise Waiting.none(555)).tag)}\n")
+		let p = async len((try all.get(at) otherwise Waiting.none(555)).tag)
+		print("{await p}\n")
+		print("{same((try all.get(at) otherwise Waiting.none(555)).tag)}\n")
+		let q = async same((try all.get(at) otherwise Waiting.none(555)).tag)
+		print("{await q}\n")
+		return 1
+	end 'ask'
+end 'Gate'
+
+function main() returns ExitCode
+	let gate = spawn Gate.create()
+	for at in [8 as Count, 0] 'at'
+		let asked = try gate.ask(at) otherwise panic("refused")
+		_ = await asked
+	end 'at'
+	gate.stop()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+23
+23
+waiting 555 on the heap
+waiting 555 on the heap
+21
+21
+waiting 1 on the heap
+waiting 1 on the heap
+```
+
+<!-- test: a-fallback-bound-to-its-green-thread-stays -->
+A fallback that may not leave its green thread stays in the block, and the promise is awaited there.
+```maxon
+typealias Pins = Array with MachinePin
+typealias PinsView = ArrayView with MachinePin
+
+type Look
+	export var pins as PinsView
+	export var label as String
+
+	static function of(pins PinsView) returns Self
+		return Self{pins: pins, label: "a look at {pins.count()} pins"}
+	end 'of'
+end 'Look'
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function pick(at Count, look Look) returns borrowed Look throws Missing
+	if at > 0 then throw Missing.missing
+	return look
+end 'pick'
+
+function len(s String) returns Count
+	print("len of '{s}'\n")
+	return s.byteLength()
+end 'len'
+
+function look(pins Pins, at Count)
+	let mine = Look.of(pins)
+	print("{len((try pick(at, look: mine) otherwise Look.of(pins)).label)}\n")
+	let p = async len((try pick(at, look: mine) otherwise Look.of(pins)).label)
+	print("{await p}\n")
+end 'look'
+
+function main() returns ExitCode
+	var pins = Pins.create(0)
+	look(pins, at: 8)
+	look(pins, at: 0)
+	pins.dropEmpty()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+len of 'a look at 0 pins'
+16
+len of 'a look at 0 pins'
+16
+len of 'a look at 0 pins'
+16
+len of 'a look at 0 pins'
+16
+```
+
+<!-- test: a-fallback-of-a-type-parameter -->
+It moves at an instance whose value may leave its green thread. A variable that holds the value keeps it there at any other.
+```maxon
+typealias Pins = Array with MachinePin
+typealias Counts = Array with Count
+
+type Look uses T
+	export var items as View
+	export var label as String
+
+	typealias View = ArrayView with T
+
+	static function of(items View) returns Self
+		return Self{items: items, label: "a look at {items.count()} items"}
+	end 'of'
+end 'Look'
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function len(s String) returns Count
+	print("len of '{s}'\n")
+	return s.byteLength()
+end 'len'
+
+type Looker uses T
+	export var items as Items
+
+	typealias Items = Array with T
+	typealias LookT = Look with T
+
+	static function make(consumes items Items) returns Self
+		return Self{items: items}
+	end 'make'
+
+	function finish(destructs self)
+		self.items.dropEmpty()
+	end 'finish'
+
+	static function pick(at Count, look LookT) returns borrowed LookT throws Missing
+		if at > 0 then throw Missing.missing
+		return look
+	end 'pick'
+
+	function lookWithAVariable(at Count)
+		let mine = LookT.of(self.items)
+		print("{len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)}\n")
+		let other = LookT.of(self.items)
+		let p = async len((try Self.pick(at, look: mine) otherwise other).label)
+		print("{await p}\n")
+	end 'lookWithAVariable'
+
+	function lookWithAFallback(at Count)
+		let mine = LookT.of(self.items)
+		print("{len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)}\n")
+		let p = async len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)
+		print("{await p}\n")
+	end 'lookWithAFallback'
+end 'Looker'
+
+typealias CountLooker = Looker with Count
+typealias PinLooker = Looker with MachinePin
+
+function main() returns ExitCode
+	let counts = CountLooker.make(Counts.create(0))
+	counts.lookWithAFallback(8)
+	counts.lookWithAFallback(0)
+	counts.finish()
+	let q = PinLooker.make(Pins.create(0))
+	q.lookWithAVariable(8)
+	q.lookWithAVariable(0)
+	q.finish()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+len of 'a look at 0 items'
+17
+```
+
+<!-- test: refused.a-fallback-bound-to-its-green-thread-at-an-instance -->
+Generic code moves a fallback that a type parameter types, as every other temporary, so an instance that binds it to its green thread is refused. The case above does as the message says.
+```maxon
+typealias Pins = Array with MachinePin
+typealias Counts = Array with Count
+
+type Look uses T
+	export var items as View
+	export var label as String
+
+	typealias View = ArrayView with T
+
+	static function of(items View) returns Self
+		return Self{items: items, label: "a look at {items.count()} items"}
+	end 'of'
+end 'Look'
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function len(s String) returns Count
+	print("len of '{s}'\n")
+	return s.byteLength()
+end 'len'
+
+type Looker uses T
+	export var items as Items
+
+	typealias Items = Array with T
+	typealias LookT = Look with T
+
+	static function make(consumes items Items) returns Self
+		return Self{items: items}
+	end 'make'
+
+	function finish(destructs self)
+		self.items.dropEmpty()
+	end 'finish'
+
+	static function pick(at Count, look LookT) returns borrowed LookT throws Missing
+		if at > 0 then throw Missing.missing
+		return look
+	end 'pick'
+
+	function look(at Count)
+		let mine = LookT.of(self.items)
+		print("{len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)}\n")
+		let p = async len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)
+		print("{await p}\n")
+	end 'look'
+end 'Looker'
+
+typealias CountLooker = Looker with Count
+typealias PinLooker = Looker with MachinePin
+
+function main() returns ExitCode
+	let q = PinLooker.make(Pins.create(0))
+	q.look(8)
+	q.look(0)
+	q.finish()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3217: specs/async-as-call/refused.a-fallback-bound-to-its-green-thread-at-an-instance.maxon:47:17: an argument of this `async` call is made from a 'Look with MachinePin' that ends with the statement, so that value would move into the coroutine, and it is bound to the green thread that made it: its graph reaches '__ManagedPin', a machine pin is lifted only by the green thread that took it; bind it to a variable first, and make the argument from that variable. It is given there in the instance '(Looker with MachinePin).look'
+```
+
+<!-- test: refused.a-fallback-or-a-collection-that-is-a-local -->
+A local is lent, as a fallback and as a collection, so the promise is tied to it.
+```maxon
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n} on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function fallbackLocal(at Count) returns Promise with Count
+	let spare = Row.make(2)
+	return async len((try rows().get(at) otherwise spare).label)
+end 'fallbackLocal'
+
+function collectionLocal(at Count) returns Promise with Count
+	let all = rows()
+	return async len((try all.get(at) otherwise Row.make(3)).label)
+end 'collectionLocal'
+
+function main() returns ExitCode
+	print("{await fallbackLocal(8)} {await collectionLocal(8)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3212: specs/async-as-call/refused.a-fallback-or-a-collection-that-is-a-local.maxon:22:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/async-as-call/refused.a-fallback-or-a-collection-that-is-a-local.maxon:27:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+```
+
+<!-- test: refused.a-fallback-that-is-not-droppable -->
+Nothing could end the value a fallback holds, with or without `async`.
+```maxon
+type Conn
+	export var name as String
+
+	static function open(name String) returns Self
+		return Self{name: name.clone()}
+	end 'open'
+
+	function close(destructs self)
+		print("close {self.name}\n")
+	end 'close'
+end 'Conn'
+
+typealias Conns = Array with Conn
+typealias Pair = (Count, Conn)
+typealias Pairs = Array with Pair
+
+function len(s String) returns Count
+	return s.byteLength()
+end 'len'
+
+function nameOf(c Conn) returns borrowed String
+	return c.name
+end 'nameOf'
+
+function direct(all Conns) returns Count
+	return len((try all.get(8) otherwise Conn.open("a {1}")).name)
+end 'direct'
+
+function atOnce(all Conns) returns Count
+	return await async len((try all.get(8) otherwise Conn.open("b {1}")).name)
+end 'atOnce'
+
+function kept(all Conns) returns Count
+	let p = async len((try all.get(8) otherwise Conn.open("c {1}")).name)
+	return await p
+end 'kept'
+
+function cancelled(all Conns)
+	(async len((try all.get(8) otherwise Conn.open("d {1}")).name)).cancel()
+end 'cancelled'
+
+function bound(all Conns) returns Count
+	let c = try all.get(8) otherwise Conn.open("e {1}")
+	return len(c.name)
+end 'bound'
+
+function shown(all Conns)
+	print("{nameOf(try all.get(8) otherwise Conn.open("f {1}"))}\n")
+end 'shown'
+
+function inATuple(all Pairs) returns Count
+	return (try all.get(8) otherwise (1, Conn.open("g {1}"))).0
+end 'inATuple'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:27:44: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:31:56: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:35:51: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:40:44: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:44:40: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:49:47: this value is dropped when the statement ends, because nothing takes it, but 'Conn' cannot be dropped ('Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/async-as-call/refused.a-fallback-that-is-not-droppable.maxon:53:35: this value is dropped when the statement ends, because nothing takes it, but '(Count, Conn)' cannot be dropped ('(Count, Conn)' holds 'Conn' in its field '1'; 'Conn' has a destructor); a 'Conn' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: refused.a-fallback-that-is-a-promise -->
+A promise in a fallback is one nothing can await.
+```maxon
+typealias Jobs = Array with Promise with Count
+
+function one(n Count) returns Count
+	print("in one {n}\n")
+	return n
+end 'one'
+
+function count(p Promise with Count) returns Count
+	return 1
+end 'count'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	print("{count(try jobs.get(8) otherwise async one(5))}\n")
+	while jobs.count() > 0 'drain'
+		let j = jobs.pop()
+		j.cancel()
+	end 'drain'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3213: specs/async-as-call/refused.a-fallback-that-is-a-promise.maxon:15:42: this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+```
+
+### An argument that its parameter takes as an interface value
+
+The box of an interface value that only borrows the argument is in the frame that reads it, which is the coroutine's unless the result may lie
+in the box, so the promise of such a call leaves its scope as that of any other does. Each case prints what the call without `async` prints and then what the started one does.
+
+<!-- test: an-argument-taken-as-an-interface-value.that-lies-in-what-moves-in -->
+An element, a field, a fallback, a place that a call lends, a frozen value, a temporary and a part of a default, each in a promise that leaves its function, in a local collection, in a loop and cancelled.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+type Row implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row {n} on the heap"}
+	end 'make'
+
+	export function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Row'
+
+type Box
+	export var row as Row
+
+	static function make(n Count) returns Self
+		return Self{row: Row.make(n)}
+	end 'make'
+end 'Box'
+
+typealias Rows = Array with Row
+typealias FrozenRow = frozen with Row
+typealias FrozenRows = Array with FrozenRow
+typealias Jobs = Array with Promise with String
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function frozenRows() returns FrozenRows
+	return [freeze(Row.make(2))]
+end 'frozenRows'
+
+function lent(row Row) returns borrowed Row
+	return row
+end 'lent'
+
+function shown(n Named) returns String
+	return "shown {n.name()}"
+end 'shown'
+
+function besides(k Count, n Named = Box.make(3).row) returns String
+	return "{k} beside {n.name()}"
+end 'besides'
+
+function element(at Count) returns Promise with String
+	return async shown(try rows().get(at) otherwise panic("no row"))
+end 'element'
+
+function field(at Count) returns Promise with String
+	return async shown(Box.make(at).row)
+end 'field'
+
+function fallback(at Count) returns Promise with String
+	return async shown(try rows().get(at) otherwise Row.make(5))
+end 'fallback'
+
+function lentFallback(at Count) returns Promise with String
+	return async shown(lent(try rows().get(at) otherwise Row.make(6)))
+end 'lentFallback'
+
+function frozenFallback(at Count) returns Promise with String
+	return async shown(try frozenRows().get(at) otherwise freeze(Row.make(7)))
+end 'frozenFallback'
+
+function temporary(at Count) returns Promise with String
+	return async shown(Row.make(at))
+end 'temporary'
+
+function omitted(at Count) returns Promise with String
+	return async besides(at)
+end 'omitted'
+
+function local(rows Rows, at Count)
+	print("{shown(try rows.get(at) otherwise Row.make(8))}\n")
+	let p = async shown(try rows.get(at) otherwise Row.make(8))
+	let q = async shown(try rows.get(0) otherwise panic("no row"))
+	print("{await p}\n")
+	print("{shown(try rows.get(0) otherwise panic("no row"))}\n")
+	print("{await q}\n")
+end 'local'
+
+function loops(mutates jobs Jobs)
+	for i in 0 upto 4 'loop'
+		jobs.push(async shown(try rows().get(i mod 2) otherwise Row.make(i)))
+	end 'loop'
+end 'loops'
+
+function main() returns ExitCode
+	let kept = rows()
+	print("{shown(try rows().get(0) otherwise panic("no row"))}\n")
+	print("{await element(0)}\n")
+	for at in [8 as Count, 0] 'at'
+		print("{shown(Box.make(at).row)}\n")
+		print("{await field(at)}\n")
+		print("{shown(try rows().get(at) otherwise Row.make(5))}\n")
+		print("{await fallback(at)}\n")
+		print("{shown(lent(try rows().get(at) otherwise Row.make(6)))}\n")
+		print("{await lentFallback(at)}\n")
+		print("{shown(try frozenRows().get(at) otherwise freeze(Row.make(7)))}\n")
+		print("{await frozenFallback(at)}\n")
+		print("{shown(Row.make(at))}\n")
+		print("{await temporary(at)}\n")
+		print("{besides(at)}\n")
+		print("{await omitted(at)}\n")
+		local(kept, at: at)
+		fallback(at).cancel()
+		frozenFallback(at).cancel()
+		omitted(at).cancel()
+	end 'at'
+	var jobs = Jobs.create(0)
+	loops(jobs)
+	for i in 0 upto 4 'loop'
+		print("{shown(try rows().get(i mod 2) otherwise Row.make(i))}\n")
+		print("{await try jobs.remove(0) otherwise panic("a job for each pass")}\n")
+	end 'loop'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 8 on the heap
+shown row 8 on the heap
+shown row 5 on the heap
+shown row 5 on the heap
+shown row 6 on the heap
+shown row 6 on the heap
+shown row 7 on the heap
+shown row 7 on the heap
+shown row 8 on the heap
+shown row 8 on the heap
+8 beside row 3 on the heap
+8 beside row 3 on the heap
+shown row 8 on the heap
+shown row 8 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 0 on the heap
+shown row 0 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 2 on the heap
+shown row 2 on the heap
+shown row 0 on the heap
+shown row 0 on the heap
+0 beside row 3 on the heap
+0 beside row 3 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 1 on the heap
+shown row 3 on the heap
+shown row 3 on the heap
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.that-the-coroutine-need-not-own -->
+A case of an enum, a number, a String literal, a constant and a record that its holder keeps in place, alone and as a fallback. The promises are kept past their function, and cancelled.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+enum Color implements Named
+	red
+	green
+
+	function name() returns String
+		return "color {self.name}"
+	end 'name'
+end 'Color'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+end 'Point'
+
+type Line
+	export var start as Point
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{start: Point.make(n, y: 7), label: "line {n} on the heap"}
+	end 'make'
+end 'Line'
+
+extension String implements Named
+	function name() returns String
+		return "text '{self}'"
+	end 'name'
+end 'String'
+
+extension int implements Named
+	function name() returns String
+		return "number {self}"
+	end 'name'
+end 'int'
+
+typealias Colors = Array with Color
+typealias Lines = Array with Line
+typealias Texts = Array with String
+typealias Jobs = Array with Promise with String
+
+let corner = Point.make(8, y: 9)
+
+function colors() returns Colors
+	return [Color.red]
+end 'colors'
+
+function lines() returns Lines
+	return [Line.make(1)]
+end 'lines'
+
+function texts() returns Texts
+	return ["a text {1}"]
+end 'texts'
+
+function shown(n Named) returns String
+	return "shown {n.name()}"
+end 'shown'
+
+function start(at Count, mutates jobs Jobs)
+	jobs.push(async shown(Color.green))
+	jobs.push(async shown(try colors().get(at) otherwise Color.green))
+	jobs.push(async shown(at))
+	jobs.push(async shown("a literal"))
+	jobs.push(async shown(try texts().get(at) otherwise "a literal in its place"))
+	jobs.push(async shown(try texts().get(at) otherwise "made for {at}"))
+	jobs.push(async shown(corner))
+	jobs.push(async shown(Line.make(at).start))
+	jobs.push(async shown((try lines().get(at) otherwise Line.make(5)).start))
+end 'start'
+
+function direct(at Count)
+	print("{shown(Color.green)}\n")
+	print("{shown(try colors().get(at) otherwise Color.green)}\n")
+	print("{shown(at)}\n")
+	print("{shown("a literal")}\n")
+	print("{shown(try texts().get(at) otherwise "a literal in its place")}\n")
+	print("{shown(try texts().get(at) otherwise "made for {at}")}\n")
+	print("{shown(corner)}\n")
+	print("{shown(Line.make(at).start)}\n")
+	print("{shown((try lines().get(at) otherwise Line.make(5)).start)}\n")
+end 'direct'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'at'
+		direct(at)
+		var jobs = Jobs.create(0)
+		start(at, jobs: jobs)
+		while jobs.count() > 0 'jobs'
+			print("{await jobs.remove(0)}\n")
+		end 'jobs'
+		start(at, jobs: jobs)
+		while jobs.count() > 0 'cancelled'
+			jobs.pop().cancel()
+		end 'cancelled'
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+shown color green
+shown color green
+shown number 8
+shown text 'a literal'
+shown text 'a literal in its place'
+shown text 'made for 8'
+shown (8, 9)
+shown (8, 7)
+shown (5, 7)
+shown color green
+shown color green
+shown number 8
+shown text 'a literal'
+shown text 'a literal in its place'
+shown text 'made for 8'
+shown (8, 9)
+shown (8, 7)
+shown (5, 7)
+shown color green
+shown color red
+shown number 0
+shown text 'a literal'
+shown text 'a text 1'
+shown text 'a text 1'
+shown (8, 9)
+shown (0, 7)
+shown (1, 7)
+shown color green
+shown color red
+shown number 0
+shown text 'a literal'
+shown text 'a text 1'
+shown text 'a text 1'
+shown (8, 9)
+shown (0, 7)
+shown (1, 7)
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.that-the-result-lies-in -->
+The box is then in the frame that starts the coroutine, which the promise never leaves. A number that the call lends is read as a value, so its promise may leave.
+```maxon
+interface Named
+	function name() returns String
+	function weight() returns borrowed Count
+end 'Named'
+
+type Row implements Named
+	export var label as String
+	export var n as Count
+
+	static function make(n Count) returns Self
+		return Self{label: "row {n} on the heap", n: n}
+	end 'make'
+
+	export function name() returns String
+		return self.label.clone()
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return self.n
+	end 'weight'
+end 'Row'
+
+type Point implements Named
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+
+	export function name() returns String
+		return "({self.x}, {self.y})"
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return self.x
+	end 'weight'
+end 'Point'
+
+enum Color implements Named
+	red
+	green
+
+	export function name() returns String
+		return "color {self.name}"
+	end 'name'
+
+	export function weight() returns borrowed Count
+		return 1
+	end 'weight'
+end 'Color'
+
+typealias Rows = Array with Row
+typealias Points = Array with Point
+
+function same(n Named) returns borrowed Named
+	Scheduler.yield()
+	return n
+end 'same'
+
+function weightOf(n Named) returns borrowed Count
+	return n.weight()
+end 'weightOf'
+
+function weighed(at Count) returns Promise with Count
+	return async weightOf((try [Row.make(3)].get(at) otherwise Row.make(4)))
+end 'weighed'
+
+function run(rows Rows, points Points, at Count)
+	print("{same(try rows.get(at) otherwise Row.make(5)).name()}\n")
+	let row = async same(try rows.get(at) otherwise Row.make(5))
+	print("{(await row).name()}\n")
+	print("{same(try points.get(at) otherwise Point.make(6, y: 7)).name()}\n")
+	let point = async same(try points.get(at) otherwise Point.make(6, y: 7))
+	let kept = await point
+	print("{(await async same(try points.get(at) otherwise Point.make(6, y: 7))).name()}\n")
+	print("{kept.name()}\n")
+	print("{weightOf(try points.get(at) otherwise Point.make(6, y: 7))}\n")
+	print("{await async weightOf(try points.get(at) otherwise Point.make(6, y: 7))}\n")
+	let color = Color.green
+	print("{same(color).name()}\n")
+	let shown = async same(color)
+	print("{(await shown).name()}\n")
+end 'run'
+
+function main() returns ExitCode
+	let rows = [Row.make(1)]
+	let points = [Point.make(1, y: 2)]
+	for at in [8 as Count, 0] 'at'
+		run(rows, points: points, at: at)
+		print("{weightOf((try [Row.make(3)].get(at) otherwise Row.make(4)))}\n")
+		print("{await weighed(at)}\n")
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+row 5 on the heap
+row 5 on the heap
+(6, 7)
+(6, 7)
+(6, 7)
+6
+6
+color green
+color green
+4
+4
+row 1 on the heap
+row 1 on the heap
+(1, 2)
+(1, 2)
+(1, 2)
+1
+1
+color green
+color green
+3
+3
+```
+
+<!-- test: an-argument-taken-as-an-interface-value.by-each-kind-of-call -->
+A method, a static function, a function value and generic code, and a call that converts other arguments too: an array to a view, a frozen value to what it holds, beside an argument of a lazy parameter.
+```maxon
+interface Named
+	function name() returns String
+end 'Named'
+
+type Row implements Named
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row {n} on the heap"}
+	end 'make'
+
+	export function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Row'
+
+type Teller
+	export var tag as String
+
+	static function make() returns Self
+		return Self{tag: "teller"}
+	end 'make'
+
+	function tells(n Named) returns String
+		return "{self.tag} tells {n.name()}"
+	end 'tells'
+
+	static function told(n Named) returns String
+		return "told {n.name()}"
+	end 'told'
+end 'Teller'
+
+type Source uses T where T implements Named and Droppable and Copyable
+	var seed as T
+
+	typealias Items = Array with T
+
+	static function make(consumes seed T) returns Self
+		return Self{seed: seed}
+	end 'make'
+
+	function items() returns Items
+		var out = Items.create(0)
+		out.push(self.seed.clone())
+		return out
+	end 'items'
+
+	function plain(at Count) returns String
+		return Teller.told(try self.items().get(at) otherwise self.seed.clone())
+	end 'plain'
+
+	function started(at Count) returns Promise with String
+		return async Teller.told(try self.items().get(at) otherwise self.seed.clone())
+	end 'started'
+end 'Source'
+
+typealias Rows = Array with Row
+typealias RowSource = Source with Row
+typealias FrozenRow = frozen with Row
+typealias FrozenRows = Array with FrozenRow
+typealias Half = float(0.0 to 10.0)
+typealias Bytes = Array with Byte
+typealias ByteRows = Array with Bytes
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function frozenRows() returns FrozenRows
+	return [freeze(Row.make(2))]
+end 'frozenRows'
+
+function byteRows() returns ByteRows
+	return [b"abc"]
+end 'byteRows'
+
+function each(n Named, bytes ArrayView with Byte, half Half, row Row, on bool, lazy note String) returns String
+	return "{n.name()}, {bytes.count()} bytes, {half}, {row.label}, {note.clone() if on else "no note"}"
+end 'each'
+
+function ofAMethod(at Count) returns Promise with String
+	return async Teller.make().tells(try rows().get(at) otherwise Row.make(5))
+end 'ofAMethod'
+
+function ofAStatic(at Count) returns Promise with String
+	return async Teller.told(try rows().get(at) otherwise Row.make(5))
+end 'ofAStatic'
+
+function ofAFunctionValue(at Count)
+	let call = function(n Named) gives "called with {n.name()}"
+	print("{call(try rows().get(at) otherwise Row.make(5))}\n")
+	let p = async call(try rows().get(at) otherwise Row.make(5))
+	print("{await p}\n")
+end 'ofAFunctionValue'
+
+function besideEveryOther(at Count)
+	print("{each((try rows().get(at) otherwise Row.make(5)), bytes: (try byteRows().get(at) otherwise b"four".clone()), half: 0.5, row: (try frozenRows().get(at) otherwise freeze(Row.make(6))), on: at > 0, note: "note {at}")}\n")
+	let p = async each((try rows().get(at) otherwise Row.make(5)), bytes: (try byteRows().get(at) otherwise b"four".clone()), half: 0.5, row: (try frozenRows().get(at) otherwise freeze(Row.make(6))), on: at > 0, note: "note {at}")
+	print("{await p}\n")
+end 'besideEveryOther'
+
+function main() returns ExitCode
+	let source = RowSource.make(Row.make(3))
+	for at in [8 as Count, 0] 'at'
+		print("{Teller.make().tells(try rows().get(at) otherwise Row.make(5))}\n")
+		print("{await ofAMethod(at)}\n")
+		print("{Teller.told(try rows().get(at) otherwise Row.make(5))}\n")
+		print("{await ofAStatic(at)}\n")
+		ofAFunctionValue(at)
+		besideEveryOther(at)
+		print("{source.plain(at)}\n")
+		print("{await source.started(at)}\n")
+		source.started(at).cancel()
+	end 'at'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+teller tells row 5 on the heap
+teller tells row 5 on the heap
+told row 5 on the heap
+told row 5 on the heap
+called with row 5 on the heap
+called with row 5 on the heap
+row 5 on the heap, 4 bytes, 0.5, row 6 on the heap, note 8
+row 5 on the heap, 4 bytes, 0.5, row 6 on the heap, note 8
+told row 3 on the heap
+told row 3 on the heap
+teller tells row 1 on the heap
+teller tells row 1 on the heap
+told row 1 on the heap
+told row 1 on the heap
+called with row 1 on the heap
+called with row 1 on the heap
+row 1 on the heap, 3 bytes, 0.5, row 2 on the heap, no note
+row 1 on the heap, 3 bytes, 0.5, row 2 on the heap, no note
+told row 3 on the heap
+told row 3 on the heap
+```
+
+<!-- test: an-argument-taken-as-an-interface-handle -->
+A handle of a service that a fallback gives, and the owner of one, where the handle of an interface is taken.
+```maxon
+typealias Tally = int(0 to 1000)
+
+interface Asked
+	function ask(mutates self) returns Tally throws ReplyStopped
+end 'Asked'
+
+service Answering implements Asked has stopPolicy Discard
+	var tally as Tally
+
+	static function create(tally Tally) returns Self
+		return Self{tally: tally}
+	end 'create'
+
+	export function ask(mutates self) returns Tally throws ReplyStopped
+		return self.tally
+	end 'ask'
+end 'Answering'
+
+typealias Handles = Array with Answering.handle
+
+function handles(h Answering.handle) returns Handles
+	return [h.clone()]
+end 'handles'
+
+function answer(of Asked.handle) returns Tally
+	let reply = try of.ask() otherwise return 0
+	return try await reply otherwise 0
+end 'answer'
+
+function started(at Count, first Answering.owner, second Answering.owner) returns Promise with Tally
+	return async answer(try handles(first.handle).get(at) otherwise second.handle)
+end 'started'
+
+function main() returns ExitCode
+	let first = spawn Answering.create(3)
+	let second = spawn Answering.create(4)
+	for at in [8 as Count, 0] 'at'
+		print("{answer(try handles(first.handle).get(at) otherwise second.handle)}\n")
+		print("{await started(at, first: first, second: second)}\n")
+		started(at, first: first, second: second).cancel()
+		print("{answer(first)}\n")
+		let p = async answer(first)
+		print("{await p}\n")
+	end 'at'
+	first.stop()
+	second.stop()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4
+4
+3
+3
+3
+3
+3
+3
+```
+
 ### The end of a service by its owner
 
 <!-- test: a-service-ended-by-its-owner.both-forms -->
@@ -2181,7 +4480,7 @@ In a task the stop returns once the service has ended. In a message the service 
 ```maxon
 typealias Num = int(0 to 1000)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var count as Num
 
 	static function create() returns Self
@@ -2194,7 +4493,7 @@ service Tally drains
 	end 'add'
 end 'Tally'
 
-service Parent drains
+service Parent has stopPolicy Drain
 	var runs as Num
 
 	static function create() returns Self
@@ -5451,8 +7750,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3984: specs/async-as-call/refused.a-lazy-argument-that-reads-a-lazy-parameter.maxon:10:31: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = msg.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
-error E3984: specs/async-as-call/refused.a-lazy-argument-that-reads-a-lazy-parameter.maxon:15:43: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = msg.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-argument-that-reads-a-lazy-parameter.maxon:10:31: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = msg.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns String', declare the parameter 'msg Make' and pass 'msg()'; or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-argument-that-reads-a-lazy-parameter.maxon:15:43: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = msg.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns String', declare the parameter 'msg Make' and pass 'msg()'; or make the call without 'async'
 ```
 
 <!-- test: refused.a-lazy-number-that-is-passed-on -->
@@ -5480,8 +7779,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3984: specs/async-as-call/refused.a-lazy-number-that-is-passed-on.maxon:9:29: the argument of a lazy parameter of `async say(…)` reads 'n', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = n.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
-error E3984: specs/async-as-call/refused.a-lazy-number-that-is-passed-on.maxon:14:27: the argument of a lazy parameter of `async say(…)` reads 'n', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = n.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-number-that-is-passed-on.maxon:9:29: the argument of a lazy parameter of `async say(…)` reads 'n', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = n.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns Integer', declare the parameter 'n Make' and pass 'n()'; or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-number-that-is-passed-on.maxon:14:27: the argument of a lazy parameter of `async say(…)` reads 'n', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = n.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns Integer', declare the parameter 'n Make' and pass 'n()'; or make the call without 'async'
 ```
 
 <!-- test: refused.a-lazy-parameter-read-inside-a-nested-call-of-a-lazy-argument -->
@@ -5515,8 +7814,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3984: specs/async-as-call/refused.a-lazy-parameter-read-inside-a-nested-call-of-a-lazy-argument.maxon:13:47: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = msg.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
-error E3984: specs/async-as-call/refused.a-lazy-parameter-read-inside-a-nested-call-of-a-lazy-argument.maxon:18:47: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = msg.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-parameter-read-inside-a-nested-call-of-a-lazy-argument.maxon:13:47: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = msg.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns String', declare the parameter 'msg Make' and pass 'msg()'; or make the call without 'async'
+error E3984: specs/async-as-call/refused.a-lazy-parameter-read-inside-a-nested-call-of-a-lazy-argument.maxon:18:47: the argument of a lazy parameter of `async say(…)` reads 'msg', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it now, before 'say' starts, write 'let m = msg.clone()', under the condition that needs it if there is one, and pass 'm'; to run it where 'say' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns String', declare the parameter 'msg Make' and pass 'msg()'; or make the call without 'async'
 ```
 
 <!-- test: a-lazy-parameter-passed-on-under-its-condition -->
@@ -5549,6 +7848,94 @@ end 'main'
 ```stdout
 evaluating loud
 level=DEBUG msg="expensive loud"
+```
+
+<!-- test: a-lazy-parameter-passed-on-as-a-value-made-first -->
+The value made first is made in this function, before the call that reads it starts: 'evaluating' comes before 'in say'.
+```maxon
+function note(text String) returns String
+	print("evaluating {text}\n")
+	return "made {text}"
+end 'note'
+
+function say(on bool, lazy msg String) returns Count
+	print("in say\n")
+	if on then return msg.byteLength()
+	return 0
+end 'say'
+
+function outer(on bool, lazy msg String) returns Count
+	if not on then return 0
+	let m = msg.clone()
+	return await async say(on, msg: m)
+end 'outer'
+
+function main() returns ExitCode
+	let who = "ann {1}"
+	print("{outer(true, msg: note(who))}\n")
+	print("{outer(false, msg: note(who))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+evaluating ann 1
+in say
+10
+0
+```
+
+<!-- test: a-function-value-in-place-of-a-lazy-parameter-passed-on -->
+A function value runs where the callee reads the parameter, in the coroutine: 'evaluating' comes after 'in say', and nothing is made where it is not read.
+```maxon
+typealias Make = function() returns String
+
+function note(text String) returns String
+	print("evaluating {text}\n")
+	return "made {text}"
+end 'note'
+
+function say(on bool, lazy msg String) returns Count
+	print("in say\n")
+	if on then return msg.byteLength()
+	return 0
+end 'say'
+
+function outer(on bool, msg Make) returns Count
+	return await async say(on, msg: msg())
+end 'outer'
+
+function kept(msg Make) returns Count
+	let p = async say(true, msg: msg())
+	print("started\n")
+	return await p
+end 'kept'
+
+function main() returns ExitCode
+	let who = "ann {1}"
+	let other = "bob {2}"
+	let make = function() gives note(who)
+	print("{outer(true, msg: make)}\n")
+	print("{outer(false, msg: function() gives note(other))}\n")
+	print("{kept(make)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+in say
+evaluating ann 1
+10
+in say
+0
+started
+in say
+evaluating ann 1
+10
 ```
 
 <!-- test: refused.a-change-of-each-kind-of-place-that-a-lazy-argument-reads -->
@@ -6315,7 +8702,7 @@ drain asked
 ```maxon
 typealias Num = int(0 to 1000)
 
-service Tally drains
+service Tally has stopPolicy Drain
 	var count as Num
 
 	static function create() returns Self
@@ -6436,7 +8823,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -6482,7 +8869,7 @@ function logIt(on bool, lazy msg String)
 	if on then print("{msg}\n")
 end 'logIt'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -6515,7 +8902,7 @@ function show(text String)
 	print("{text}\n")
 end 'show'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -6668,7 +9055,7 @@ function ask(s T) uses T returns Tally where T implements Answers
 	return await p
 end 'ask'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -6707,7 +9094,7 @@ function geneat(consumes s T) uses T returns Tally where T implements Droppable
 	return await p
 end 'geneat'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -6946,7 +9333,7 @@ function widened(value T) uses T returns Tally where T implements Told, T implem
 	return await async shown(value)
 end 'widened'
 
-service Gate drains
+service Gate has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -8266,6 +10653,130 @@ held by the caller, long enough to lie on the heap 1 and made number 2, long eno
 held by the caller, long enough to lie on the heap 1
 cancelled balanced
 unread balanced
+ran balanced
+```
+
+### Cancel before the start: a fallback made in an argument
+
+<!-- test: cancel-before-the-start.a-fallback-made-in-an-argument -->
+On a success and on a failure, in a loop: a cancel drops what moved in once, and a run does too.
+```maxon
+type Row
+	export var label as String
+
+	static function make(n Count) returns Self
+		return Self{label: "row number {n}, long enough to lie on the heap"}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function rows() returns Rows
+	return [Row.make(1)]
+end 'rows'
+
+function len(s String) returns Count
+	print("in len\n")
+	return s.byteLength()
+end 'len'
+
+function started(at Count) returns Promise with Count
+	return async len((try rows().get(at) otherwise Row.make(50)).label)
+end 'started'
+
+function round(stop bool, at Count)
+	for i in 0 upto 3 'loop'
+		let p = async len((try rows().get(at) otherwise Row.make(i)).label)
+		let q = started(at)
+		if stop 'cancel'
+			p.cancel()
+			q.cancel()
+		end 'cancel' else 'run'
+			print("{await p} {await q}\n")
+		end 'run'
+	end 'loop'
+end 'round'
+
+function report(phase String, before HeapCount, after HeapCount)
+	if after == before 'same'
+		print("{phase} balanced\n")
+	end 'same' else 'moved'
+		print("{phase} {after} live where {before} were\n")
+	end 'moved'
+end 'report'
+
+function main() returns ExitCode
+	for at in [8 as Count, 0] 'warm'
+		round(true, at: at)
+		round(false, at: at)
+	end 'warm'
+	for at in [8 as Count, 0] 'measured'
+		let before = HeapStats.allocationsLive()
+		round(true, at: at)
+		let cancelled = HeapStats.allocationsLive()
+		round(false, at: at)
+		let ran = HeapStats.allocationsLive()
+		report("cancelled", before: before, after: cancelled)
+		report("ran", before: before, after: ran)
+	end 'measured'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+in len
+in len
+in len
+in len
+in len
+44 45
+in len
+in len
+44 45
+in len
+in len
+44 45
+in len
+in len
+in len
+in len
+in len
+44 44
+in len
+in len
+44 44
+in len
+in len
+44 44
+in len
+in len
+in len
+in len
+in len
+44 45
+in len
+in len
+44 45
+in len
+in len
+44 45
+cancelled balanced
+ran balanced
+in len
+in len
+in len
+in len
+in len
+44 44
+in len
+in len
+44 44
+in len
+in len
+44 44
+cancelled balanced
 ran balanced
 ```
 

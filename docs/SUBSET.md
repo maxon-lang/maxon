@@ -1018,7 +1018,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
   `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends. An arm of a `match consumes` is
   such a block, and so is the condition of an `if` or a `while`, whose fallback is dropped where that evaluation of the
-  condition ends. A String literal with no parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
+  condition ends. Nothing can end the value in that local, so the fallback must be `Droppable` (`E3919`, and `E3213` for a
+  promise). One made in the argument of a kept `async` call belongs to the coroutine instead (see "Coroutines"). A String literal with no parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
   and a change in place goes in a try that leaves on a failure, as a try block does. Moving it out is `E3900`/`E3901`, whose
   fix copies the whole try, `(try ... otherwise "none").clone()`; a scalar read out is a value, as it is from any place.
 - **A `var` bound to a borrowed result is a view** (`ast.LocalEntry.isView`): it borrows as such a `let` does, owns nothing
@@ -3604,12 +3605,16 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   element type of an `Array.create(0)`, reaches the call through the await, and through a promise that is needed.
 - **A start body** (`maxon-bin/ir/startbody.maxon`) is what the coroutine runs where no function's code alone makes the call: for a
   call with a receiver, of a function value or of a built-in, for a function that is copied into its calls (a lazy or a vector
-  parameter), for a byte that a method lends, for a frozen temporary at a `let` parameter that reads what it holds, and for an
-  argument that lies in a temporary or borrows one. It is a body of the function
+  parameter), for a byte that a method lends, for a frozen temporary at a `let` parameter that reads what it holds, for an
+  argument that an interface value only borrows, and for an argument that lies in a temporary or borrows one. It is a body of the function
   around it (`main$start0`), as a closure's is, and holds the call lowered as the call without `async` is. What the call is given is
   computed at the start and is the body's parameters: the receiver or the function value, each argument and each default. What the
   coroutine owns and the call only borrows is a local of the body's, dropped when the call has returned or failed; the temporaries
-  that an argument lies in or borrows are such locals too, a parameter each, and end last. The coroutine
+  that an argument lies in or borrows are such locals too, a parameter each, and end last. A conversion whose words lie in the frame
+  of the code that makes it is the body's to make, never the caller's, which the promise may outlive: an argument at a `let`
+  parameter of an interface crosses as the value that the interface value borrows, and the body makes the box (`ir.LentBoxing`), but where the
+  await takes a place that the call lends, which may lie in the box and whose promise never leaves the caller's frame; and
+  an array that moves in crosses whole, of which the body makes the view. The coroutine
   of any other call runs the function itself, through a thunk that every start of the function shares.
 - Refused (`E2015`): `async` of what is not a call; of a case of a union, which calls no function (its value needs no `async`), nor does a view of boxes as words
   (`__Builtins.boxesAsWords`); of a
@@ -3643,7 +3648,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   - a place passed to a `let` parameter, a field, an element or what a method lends among them, is lent to be read until the
     promise is awaited: the caller may read it, but changing it, moving it or passing it `mutates` is `E3943`. What an
     element or a lend lies in is what is lent: the collection, the receiver, every argument the call may lend it from and
-    the local that holds a `try`'s fallback. A promise is such a place: a parameter that only reads it is lent it, and an await, a
+    the local that holds a `try`'s fallback, where the fallback stays in its block (below). A promise is such a place: a parameter that only reads it is lent it, and an await, a
     cancel or a move of it before the coroutine's own promise is awaited is `E3943`;
   - what the statement makes and drops cannot be lent, so where an argument lies in such a value (`rows().get(0)`, `makeBox().name`,
     `makeBox().label()`) or borrows it (`makeBytes().slice(0, endIndex: 4)`), the temporaries that the argument's own expression
@@ -3655,6 +3660,13 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
     (`ir.requireInstanceStays`). What the compiler cannot follow, as what the result of a promise from elsewhere borrows, is `E3927`.
     A temporary that is bound to its green thread or can hold a `Reply` does not leave, so the call is refused
     (`check.requireHeldLeave`) as one that is given such a value is (below). What a lazy parameter gave is no such temporary: it stays with the block (see "Lazy parameters");
+  - a fallback that a `try` makes in the argument (`(try rows().get(i) otherwise Row.make(5)).label`) is such a value: where
+    the argument lies in it or borrows it, it moves into the coroutine (`ast.fallbackLeaves`). The local of an earlier
+    statement's fallback is lent as any local is. A fallback stays in its block, and ties the promise, where the outcome of the
+    call may lie in it (`check.outcomeRoots`), its result as the place that it lends, or the result or the error as what it
+    borrows, directly or through whatever of the argument only borrows, as an iterator, a view or a record of one does; where an
+    arm, the right side of an `and` or `or`, or a closure of the argument stands between the argument and the `try`; and where the
+    fallback may not leave its green thread;
   - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, but for one that lends what nothing
     can copy, which it reads where it lies, belong to the coroutine, which drops them once the function has returned and, for a coroutine cancelled before it started, at the
     cancel; the value must be `Droppable`, as a `consumes` argument's must (`E2015`). What the place that a function returns
@@ -5042,7 +5054,10 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   an async call may not read a lazy parameter of the function that makes the call (`E3984`): that one's argument is its
   caller's, who made a direct call and may read there a value bound to its green thread, which no coroutine may. Make the
   value first, `let m = message.clone()`, and pass `m`; put both under the condition that needs the value, such as
-  `if log.enabled(level)`, and it is still made only there. The call without `async` passes the parameter on as it is. Any
+  `if log.enabled(level)`, and it is still made only there. The clone runs the argument in this function, before the call
+  starts; to have it run where the callee reads it, take a function value in place of the lazy parameter, `typealias Make =
+  function() returns String` and a parameter `message Make`, and pass `message()`: the caller writes the closure, which is
+  held to what a closure may capture. The call without `async` passes the parameter on as it is. Any
   other parameter may be given what a lazy parameter gives, `let p = async show(message)`: that value is made at the start,
   is lent until the await as any place is, and ends with the block that the call stands in, not with the statement.
 - **Always copied.** A function with a lazy parameter is an expanded function (see "Expanded functions"): it is copied

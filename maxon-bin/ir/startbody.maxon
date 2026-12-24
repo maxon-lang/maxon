@@ -56,6 +56,9 @@ union Crossing
 	kept(param Count, ty ast.TypeID)
 	// unboxes: it is a value of the type ty that a built-in takes the words of, in the box it crossed in.
 	unboxes(param Count, ty ast.TypeID)
+	// boxed: it is a value that the call borrows in an interface value of the table, whose box is the body's (LentBoxing). The body
+	// owns a copy of the words of one held in place.
+	boxed(param Count, made WitnessTable)
 	// vector: it is the 64-bit lanes of a vector of the kind kind, in the parameters from param.
 	vector(param Count, kind IrKind)
 
@@ -67,6 +70,7 @@ union Crossing
 			lent(_) gives false
 			byteAt(_) gives false
 			unboxes(_, _) gives false
+			boxed(_, _) gives false
 			vector(_, _) gives false
 		end 'crossing'
 	end 'isKept'
@@ -79,6 +83,7 @@ union Crossing
 			lent(_) gives false
 			kept(_, _) gives false
 			unboxes(_, _) gives false
+			boxed(_, _) gives false
 			vector(_, _) gives false
 		end 'crossing'
 	end 'isByte'
@@ -92,12 +97,33 @@ union Crossing
 			word(_) gives false
 			byteAt(_) gives false
 			unboxes(_, _) gives false
+			boxed(_, _) gives false
 			vector(_, _) gives false
 		end 'crossing'
 	end 'converts'
 end 'Crossing'
 
 typealias CrossingList = Array with Crossing
+
+// LentBoxing is where the interface value that borrows a let argument of an async call has its box (lentBox). That of a start body's call
+// is in the frame of the body: the promise may outlive the frame that starts the coroutine, since what the coroutine borrows says
+// nothing of the box. Where the call lends the await a place, which may lie in the box, the box is in the frame that starts the
+// coroutine, which that promise never leaves.
+union LentBoxing
+	inFrame
+	// left: the value of the expression at node in module, which the box is for, is given without it.
+	left(module diag.ModuleID, node ast.NodeID)
+	// unboxed: it was, for a box of the table.
+	unboxed(made WitnessTable)
+
+	function leaves(module diag.ModuleID, node ast.NodeID) returns bool
+		return match self 'boxing'
+			left(at, value) gives at == module and value == node
+			inFrame gives false
+			unboxed(_) gives false
+		end 'boxing'
+	end 'leaves'
+end 'LentBoxing'
 
 // StartWords are the words that an async call gives a start body, in the order of the body's parameters: each one's register in the
 // function around it and what the body says of it.
@@ -118,16 +144,17 @@ type StartWords
 	end 'add'
 end 'StartWords'
 
-// needsStartBody is whether the coroutine of the async call that starts c runs a start body: whether c does anything but call a
+// needsStartBody is whether the coroutine of the async call e that starts c runs a start body: whether c does anything but call a
 // function that has code of its own with the words of its arguments, which a function's thunk does (backend.startedFunction). owned
 // and held are startWithBody's.
-function needsStartBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, owned table.ArgSet, held table.ArgSet) returns bool
+function needsStartBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, owned table.ArgSet, held table.ArgSet) returns bool
 	if held != table.noArgs then return true
 	if c.info(p).kind != ast.CallKind.callFunction and c.info(p).kind != ast.CallKind.callStatic then return true
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn)
 	if entry.intrinsic != ast.Intrinsic.intrNone or ast.expandedBy(entry, tt: ms.types, reads: p.types) != ast.Expansion.notExpanded then return true
 	for i in 0 upto c.info(p).ordered.count() 'args'
-		if lendsByte(l, p: p, ms: ms, c: c, index: i) or (startOwns(l, p: p, owned: owned, place: i) and lendsHeld(l, p: p, ms: ms, c: c, index: i)) then return true
+		let owns = startOwns(l, p: p, owned: owned, place: i)
+		if lendsByte(l, p: p, ms: ms, c: c, index: i) or (owns and lendsHeld(l, p: p, ms: ms, c: c, index: i)) or (not owns and lendsBoxed(l, p: p, ms: ms, e: e, c: c, index: i)) then return true
 	end 'args'
 	return false
 end 'needsStartBody'
@@ -139,6 +166,17 @@ function lendsHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let have = appliedTypeOf(l, p: p, ms: ms, node: c.info(p).orderedAt(index))
 	return ast.typeKind(ms.types, reads: p.types, t: have) == ast.TypeKind.builtinFrozen and applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty) != have
 end 'lendsHeld'
+
+// lendsBoxed is whether the call c of the async call e, whose coroutine does not own what it is given at index, may take it in an
+// interface value that only borrows it, whose box a start body makes (LentBoxing).
+function lendsBoxed(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, index Count) returns bool
+	let spec = c.info(p).paramSpecAt(index).clone()
+	if spec.conv != ast.Convention.convLet or ast.awaitedLend(p.typingAt(l.mi), at: e) != 0 then return false
+	let arg = c.info(p).orderedAt(index)
+	if arg != 0 then return ast.boxedTo(p.typingAt(l.mi), node: arg) != ast.noType
+	let ty = applyType(l, p: p, ms: ms, t: spec.ty)
+	return standsForInterface(p, ms: ms, t: ty)
+end 'lendsBoxed'
 
 // lendsByte is whether the call c is given, at index, a place one byte wide that a method lends (lentInByte). A call stores back
 // what its callee left in the word it was given for such a place, which only the code that runs the callee can do.
@@ -172,7 +210,7 @@ function startWithBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.info(p).ordered) 'args'
 		let argumentHeld = startOwns(l, p: p, owned: held, place: i)
 		if argumentHeld then pushScope(l, block: false)
-		table.setItemAt(crossings, at: i, value: crossArgument(l, p: p, ms: ms, c: c, index: i, words: words, moves: startOwns(l, p: p, owned: owned, place: i), held: argumentHeld))
+		table.setItemAt(crossings, at: i, value: crossArgument(l, p: p, ms: ms, e: e, c: c, index: i, words: words, moves: startOwns(l, p: p, owned: owned, place: i), held: argumentHeld))
 		if argumentHeld then takeTemporaries(l, p: p, ms: ms, at: c.node, into: temporaries)
 	end 'args'
 	let count = crossCount(l, p: p, ms: ms, c: c, words: words)
@@ -341,22 +379,28 @@ function crossKept(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let v = lowerExpr(l, p: p, ms: ms, e: e)
 	let ty = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: e))
 	let applied = applyType(l, p: p, ms: ms, t: ty)
-	let held = boxedInFlight(l, p: p, ms: ms, v: v, t: applied)
-	return keptAs(l, words: words, v: held, ty: applied)
+	return keptWordsAs(l, p: p, ms: ms, words: words, v: v, ty: applied)
 end 'crossKept'
 
-function keptAs(mutates l Lowerer, mutates words StartWords, v Reg, ty ast.TypeID) returns Crossing
-	return Crossing.kept(words.add(v, ty: ty, access: accessOfOwner(l, v: v)), ty: ty)
-end 'keptAs'
+function keptWordsAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates words StartWords, v Reg, ty ast.TypeID) returns Crossing
+	return Crossing.kept(ownedWords(l, p: p, ms: ms, words: words, v: v, ty: ty), ty: ty)
+end 'keptWordsAs'
+
+// ownedWords gives the body v, a value of the type ty, to own, in a box of its own where it is held in place, and is the parameter that
+// holds it.
+function ownedWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates words StartWords, v Reg, ty ast.TypeID) returns Count
+	let held = boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
+	return words.add(held, ty: ty, access: accessOfOwner(l, v: held))
+end 'ownedWords'
 
 // accessOfOwner is what the body does with v, which moves into it: a word that owns nothing is only read.
 function accessOfOwner(l Lowerer, v Reg) returns ParamAccess
 	return ParamAccess.owns if owning(regKind(l, v: v)) else ParamAccess.reads
 end 'accessOfOwner'
 
-// crossArgument gives the body the argument at index of the call c, computed as the call's lowering computes it; moves and held are
+// crossArgument gives the body the argument at index of the call c of the async call e, computed as the call's lowering computes it; moves and held are
 // crossSubject's.
-function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, moves bool, held bool) returns Crossing
+function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, index Count, mutates words StartWords, moves bool, held bool) returns Crossing
 	let spec = c.info(p).paramSpecAt(index).clone()
 	let arg = c.info(p).orderedAt(index)
 	let taker = takerOf(l, p: p, ms: ms, c: c)
@@ -379,37 +423,58 @@ function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		var info = c.info(p).clone()
 		(try info.paramSpecs.get(index) otherwise panic("lower: a default past the parameters")).conv = ast.Convention.convConsumes
 		let v = lowerDefault(l, p: p, ms: ms, node: c.node, info: info, place: index)
-		return keptAs(l, words: words, v: v, ty: ty)
+		return Crossing.kept(words.add(v, ty: ty, access: accessOfOwner(l, v: v)), ty: ty)
 	end 'default'
-	if held and not ast.ownsValue(spec.conv) then return crossHeld(l, p: p, ms: ms, c: c, index: index, words: words, ty: ty)
+	if not ast.ownsValue(spec.conv) then return crossLent(l, p: p, ms: ms, e: e, c: c, index: index, words: words, held: held)
 	let v = functionArgument(l, p: p, ms: ms, c: c, index: index)
 	if isVectorKind(regKind(l, v: v)) then return crossVector(l, words: words, v: v)
-	if ast.ownsValue(spec.conv) 'consumed'
-		let param = words.add(v, ty: ty, access: accessOfOwner(l, v: v))
-		return Crossing.unboxes(param, ty: ty) if taker.keepsWords() else Crossing.word(param)
-	end 'consumed'
-	// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
-	// the coroutine, whose promise is tied (check.givesFrameWords).
-	let kept = keptWords(l, p: p, ms: ms, c: c, index: index, v: v)
-	return Crossing.word(words.add(kept, ty: ty, access: ParamAccess.reads))
+	let param = words.add(v, ty: ty, access: accessOfOwner(l, v: v))
+	return Crossing.unboxes(param, ty: ty) if taker.keepsWords() else Crossing.word(param)
 end 'crossArgument'
 
-// crossHeld gives the body the let argument at index of the call c, whose parameter is of the type ty, or its default, which lies in
-// what the coroutine owns, or borrows that: its words where it is held in place, and else the value lent. What the parameter takes
-// is made of it in the body, since a view that a conversion makes lies in the frame of the code that makes it.
-function crossHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, ty ast.TypeID) returns Crossing
+// crossLent gives the body the let argument at index of the call c of the async call e, or its default, which the call only borrows. Where it lies in what
+// the coroutine owns, or borrows that (held), it crosses as the expression gives it, its words where it is held in place, and the body
+// makes of it what the parameter takes, since a view that a conversion makes lies in the frame of the code that makes it.
+function crossLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, index Count, mutates words StartWords, held bool) returns Crossing
 	let arg = c.info(p).orderedAt(index)
-	if arg != 0 'written'
-		let have = appliedTypeOf(l, p: p, ms: ms, node: arg)
-		if heldInPlace(l, p: p, ms: ms, t: have) then return crossKept(l, p: p, ms: ms, e: arg, words: words)
-		let v = lowerExpr(l, p: p, ms: ms, e: arg)
-		return Crossing.lent(words.add(v, ty: have, access: ParamAccess.reads))
-	end 'written'
-	let v = functionArgument(l, p: p, ms: ms, c: c, index: index)
-	if not heldInPlace(l, p: p, ms: ms, t: ty) then return Crossing.word(words.add(v, ty: ty, access: ParamAccess.reads))
-	let box = boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
-	return keptAs(l, words: words, v: box, ty: ty)
-end 'crossHeld'
+	let unconverted = held and arg != 0
+	let outer = exchange(l.lentBoxing, value: unboxedAt(l, p: p, ms: ms, e: e, c: c, index: index))
+	let v = lowerExpr(l, p: p, ms: ms, e: arg) if unconverted else functionArgument(l, p: p, ms: ms, c: c, index: index)
+	match consumes exchange(l.lentBoxing, value: outer) 'boxing'
+		unboxed(made) then return crossUnboxed(l, p: p, ms: ms, words: words, v: v, made: made)
+		inFrame then break
+		left(_, _) then break
+	end 'boxing'
+	if isVectorKind(regKind(l, v: v)) then return crossVector(l, words: words, v: v)
+	let given = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: arg)) if unconverted else c.info(p).paramSpecAt(index).ty
+	let ty = applyType(l, p: p, ms: ms, t: given)
+	if held and heldInPlace(l, p: p, ms: ms, t: ty) then return keptWordsAs(l, p: p, ms: ms, words: words, v: v, ty: ty)
+	if unconverted then return Crossing.lent(words.add(v, ty: ty, access: ParamAccess.reads))
+	// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
+	// the coroutine, whose promise is tied (check.givesFrameWords).
+	let kept = v if held else keptWords(l, p: p, ms: ms, c: c, index: index, v: v)
+	return Crossing.word(words.add(kept, ty: ty, access: ParamAccess.reads))
+end 'crossLent'
+
+// unboxedAt asks for the argument at index of the call c of the async call e, or its default, without the box of an interface value
+// that borrows it, unless what the await takes of the call may lie in that box.
+function unboxedAt(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID, c CallSite, index Count) returns LentBoxing
+	if ast.awaitedLend(p.typingAt(l.mi), at: e) != 0 then return LentBoxing.inFrame
+	let arg = c.info(p).orderedAt(index)
+	if arg != 0 then return LentBoxing.left(l.module, node: ast.through(p.moduleAt(l.mi).tree, e: arg))
+	let spec = c.info(p).paramSpecAt(index)
+	if spec.callerLocation != ast.CallerLocation.none then return LentBoxing.inFrame
+	let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).module
+	let code = ast.parameterDefault(p, ms: ms, info: c.info(p), place: index)
+	return LentBoxing.left(declaring, node: ast.through(p.moduleAt(ast.modIndex(declaring)).tree, e: code.node))
+end 'unboxedAt'
+
+// crossUnboxed gives the body v, which an interface value of the table made borrows.
+function crossUnboxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates words StartWords, v Reg, consumes made WitnessTable) returns Crossing
+	let ty = made.concrete
+	let param = ownedWords(l, p: p, ms: ms, words: words, v: v, ty: ty) if heldInPlace(l, p: p, ms: ms, t: ty) else words.add(v, ty: ty, access: ParamAccess.reads)
+	return Crossing.boxed(param, made: made)
+end 'crossUnboxed'
 
 // crossCount gives the body the count that the static c calls takes, and is noReg's crossing for any other call.
 function crossCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords) returns Crossing
@@ -530,16 +595,23 @@ function receive(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c
 		word(param) gives crossed(l, param: param)
 		byteAt(param) gives crossed(l, param: param)
 		lent(param) gives crossed(l, param: param)
-		kept(_, _) gives keptValue(l, p: p, ms: ms, crossing: crossing)
+		kept(param, ty) gives keptValue(l, p: p, ms: ms, param: param, ty: ty)
 		unboxes(param, ty) gives crossedWords(l, p: p, ms: ms, param: param, ty: ty)
+		boxed(param, made) gives crossedBox(l, p: p, ms: ms, param: param, made: made)
 		vector(param, kind) gives crossedVector(l, first: param, kind: kind)
 	end 'crossing'
 end 'receive'
 
-function keptValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
-	let slot = keptSlot(l, p: p, ms: ms, crossing: crossing)
+function keptValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Reg
+	let slot = keepCrossed(l, p: p, ms: ms, param: param, ty: ty)
 	return load(l, slot: slot)
 end 'keptValue'
+
+function crossedBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, made WitnessTable) returns Reg
+	let ty = made.concrete
+	let v = keptValue(l, p: p, ms: ms, param: param, ty: ty) if heldInPlace(l, p: p, ms: ms, t: ty) else crossed(l, param: param)
+	return boxInFrame(l, t: made.clone(), v: v)
+end 'crossedBox'
 
 // keptPlace is the address of the slot that keeps what crossed as crossing says.
 function keptPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
@@ -557,6 +629,7 @@ function keptSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		lent(_) gives panic("lower: a start body keeps no such argument")
 		byteAt(_) gives panic("lower: a start body keeps no such argument")
 		unboxes(_, _) gives panic("lower: a start body keeps no such argument")
+		boxed(_, _) gives panic("lower: a start body keeps no such argument")
 		vector(_, _) gives panic("lower: a start body keeps no such argument")
 	end 'crossing'
 end 'keptSlot'

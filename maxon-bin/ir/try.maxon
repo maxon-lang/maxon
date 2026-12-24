@@ -560,7 +560,8 @@ end 'valueTry'
 
 // lentTry lowers a try that lends the place its call lends on a success and its fallback on a failure (ast.isLentTry):
 // the result is a borrow on either path, and a fallback made here moves into the local the checker gave it, which the
-// enclosing block owns and ends (dropping what a success left empty does nothing).
+// enclosing block owns and ends (dropping what a success left empty does nothing). One that leaves with a coroutine
+// (ast.fallbackLeaves) is owned by the scope open here, from which the start takes it (takeTemporaries).
 function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
 	let typ = exprType(p, module: l.module, node: e)
 	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
@@ -569,7 +570,11 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	let hold = ast.fallbackHold(p.typingAt(l.mi), e: e)
 	if hold.isSome() 'held'
 		let loc = localEntry(p, module: l.fnModule, id: hold.unwrap())
-		declareOwned(l, p: p, ms: ms, local: loc)
+		if ast.fallbackLeaves(p.typingAt(l.mi), e: e) 'leaves'
+			declareTemporary(l, p: p, ms: ms, local: loc)
+		end 'leaves' else 'stays'
+			declareOwned(l, p: p, ms: ms, local: loc)
+		end 'stays'
 		holder = indexOf(slotOf(l, e: loc))
 		holderTy = loc.ty
 	end 'held'

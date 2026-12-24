@@ -181,6 +181,15 @@ release's version as its heading when the release is cut.
 
 #### Ownership and borrowing
 
+- A value that is not `Droppable`, given as the fallback of a `try` that lends a place
+  (`len((try all.get(8) otherwise Conn.open("x")).name)`), is `E3919`, and a promise given so is `E3213`. 0.7.0
+  compiled both, and dropped the value without its destructor or cancelled the promise.
+  Fix: bind the fallback to a variable first, give `otherwise` that variable, and end it after the last use.
+- In generic code, a fallback made in the argument of an `async` call that is not awaited at once, whose type names a type
+  parameter (`let p = async len((try pick(at, look: mine) otherwise LookT.of(self.items)).label)`), moves into the
+  coroutine, so an instance where that type is bound to its green thread is `E3217`. 0.7.0 compiled it.
+  Fix: bind the fallback to a variable first and give `otherwise` that variable.
+
 - In a method of a union, or of an extension of `String` or of an interface, a `mutates self` method may replace what `self`
   holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
   arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
@@ -555,15 +564,17 @@ release's version as its heading when the release is cut.
   a built-in (`async xs.count()`), and a function that returns a float, takes a `lazy` parameter (`async log.info("x = {n}")`)
   or throws an error that holds a borrow; each but the last two was `E2015`. A coroutine makes the argument of a lazy parameter
   itself, and only where the function reads it. An argument may lie in a value that the statement makes, or borrow one
-  (`async show(rows().get(0))`, `E3901` and `E3927` before), which then moves into the coroutine; a `mutates` parameter takes an
+  (`async show(rows().get(0))`, `E3901` and `E3927` before), which then moves into the coroutine, as a fallback that a
+  `try` of the argument makes does (`async show((try rows.get(i) otherwise Row.make(5)).label)`); a `mutates` parameter takes an
   element or a field of `self`; and a `let` parameter takes a promise. `await async f(x)` takes every argument that `f(x)` takes, one that is
   not `Droppable` too (`await async conn.close()`, `E2015` before). A promise of a place that is lent through a temporary iterator, or a
   record or tuple that holds nothing but one, is kept as any is (`let p = async nameOf(try names.createIterator() otherwise return)`,
   `E3927` before). An `await` or a `.cancel()` written over a conditional or a `match` is the conditional or the `match` of the
   awaits or cancels, so each branch's call takes what it takes where it is awaited at once
   (`await (async one(a) if c else async two(b))`; `E2015`, `E2028`, `E3141` or `E3212` before).
-  A coroutine that read what a lazy parameter gave read freed memory, and one given `freeze(value)` at a parameter that reads
-  the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
+  A coroutine that read what a lazy parameter gave read freed memory, as one did that took a number, a case of an enum
+  or a String literal at a parameter of an interface type and outlived the function that started it, and one given
+  `freeze(value)` at a parameter that reads the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
   (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
 - `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic)` creates or replaces a file in one rename.
   Choose `FileGuarantee.durable` to request persistence as well. `FileWriter.openNew` accepts an optional `mode:`.

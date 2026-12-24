@@ -36,6 +36,9 @@ enum StartedKind
 	temporaryElement = "an element of a temporary"
 	temporaryLend = "a lend of a temporary"
 	temporaryView = "a view of a temporary"
+	temporaryFallback = "a fallback made in an argument"
+	droppedFallback = "a fallback made in an argument that cannot be dropped"
+	interfaceArgument = "an argument that a parameter of an interface type takes"
 	lentRecord = "a lent record passed mutates through the await"
 	lentText = "a lent String passed mutates through the await"
 	lentItem = "an item of a lent tuple assigned through the await"
@@ -48,11 +51,31 @@ end 'StartedKind'
 
 typealias StartedKinds = Array with StartedKind
 
+// The places that a kind of many shapes has among the kinds drawn, where each other has one.
+let temporaryFallbackWeight = 12 as Count
+
+let interfaceArgumentWeight = 4 as Count
+
+function drawnStartedKinds() returns StartedKinds
+	var out = StartedKinds.create(0)
+	for kind in StartedKind.allCases 'kinds'
+		out.push(kind)
+	end 'kinds'
+	for _ in 1 upto temporaryFallbackWeight 'fallbacks'
+		out.push(StartedKind.temporaryFallback)
+	end 'fallbacks'
+	for _ in 1 upto interfaceArgumentWeight 'interfaces'
+		out.push(StartedKind.interfaceArgument)
+	end 'interfaces'
+	return out
+end 'drawnStartedKinds'
+
 // StartedMoment is when the case ends the coroutine.
 enum StartedMoment
 	atOnce = "awaited at once"
 	kept = "kept and awaited"
 	cancelled = "cancelled before the start"
+	returned = "returned by the function that starts it and awaited by its caller"
 end 'StartedMoment'
 
 typealias StartedMoments = Array with StartedMoment
@@ -106,10 +129,12 @@ union StartedTouch
 	end 'breaksKept'
 end 'StartedTouch'
 
-// StartedGives is how a case takes what the call gives: printed, a view bound and digested, nothing, a float that is held to
-// the value it must have, or a place passed to a function that changes it or whose item is given a value.
+// StartedGives is how a case takes what the call gives: printed, bound and printed after the heap and the stack are written
+// over, a view bound and digested, nothing, a float that is held to the value it must have, or a place passed to a function
+// that changes it or whose item is given a value.
 union StartedGives
 	printedValue
+	boundValue
 	view
 	nothing
 	exactly(want String)
@@ -126,8 +151,23 @@ enum StartedWrap
 	inLentPair
 end 'StartedWrap'
 
-// StartedShape is the call of a case and what stands around it. A case whose kept promise is refused whatever the case does
-// (refusedKept) is written direct where calmed. changeEnds is whether the change does what after would.
+// PromiseRefusal is the code that a promise of a call is refused with whatever its case does, and whether a coroutine so started
+// would read what was ended.
+type PromiseRefusal
+	var code as String
+	var breaks as bool
+
+	static function make(code String, breaks bool) returns PromiseRefusal
+		return PromiseRefusal{code: code.clone(), breaks: breaks}
+	end 'make'
+end 'PromiseRefusal'
+
+typealias MaybePromiseRefusal = Option with PromiseRefusal
+
+// StartedShape is the call of a case and what stands around it. A case whose promise is refused whatever the case does, kept
+// (keptRefusal) or returned (returnRefusal), is written direct where calmed. resultType is the type of what the promise gives,
+// written where it is returned. churns writes over the heap and the stack between the start and the await. changeEnds is
+// whether the change does what after would.
 type StartedShape
 	var helpers as Blocks
 	var before as StringList
@@ -138,12 +178,15 @@ type StartedShape
 	var after as StringList
 	var changeEnds as bool
 	var temporary as bool
-	var refusedKept as bool
+	var keptRefusal as MaybePromiseRefusal
+	var returnRefusal as MaybePromiseRefusal
+	var resultType as String
+	var churns as bool
 	var facts as String
 	var wrap as StartedWrap
 
 	static function make(consumes call String, consumes reads StartedGives) returns StartedShape
-		return StartedShape{helpers: Blocks.create(0), before: StringList.create(0), call: call, reads: reads, change: StartedTouch.allowed(""), use: StartedTouch.allowed(""), after: StringList.create(0), changeEnds: false, temporary: false, refusedKept: false, facts: "", wrap: StartedWrap.inCase}
+		return StartedShape{helpers: Blocks.create(0), before: StringList.create(0), call: call, reads: reads, change: StartedTouch.allowed(""), use: StartedTouch.allowed(""), after: StringList.create(0), changeEnds: false, temporary: false, keptRefusal: MaybePromiseRefusal.none, returnRefusal: MaybePromiseRefusal.none, resultType: "Tag", churns: false, facts: "", wrap: StartedWrap.inCase}
 	end 'make'
 
 	// lends says that the coroutine reads, or with exclusive changes, what replaced replaces and read reads: a change is refused,
@@ -154,6 +197,21 @@ type StartedShape
 		self.use = StartedTouch.refused(read.clone(), code: code, breaks: false) if exclusive else StartedTouch.allowed(read.clone())
 		self.after = [read.clone()]
 	end 'lends'
+
+	// tie marks a call whose promise borrows a local of the function that starts it, which may not return it. breaks is whether
+	// the coroutine would read what ended with that function.
+	function tie(mutates self, breaks bool)
+		self.returnRefusal = Option.some(PromiseRefusal.make(diag.errTiedPromise, breaks: breaks))
+	end 'tie'
+
+	function promiseRefusal(moment StartedMoment) returns MaybePromiseRefusal
+		return match moment 'moment'
+			atOnce gives MaybePromiseRefusal.none
+			kept or
+			cancelled gives keptRefusal.clone()
+			returned gives returnRefusal.clone()
+		end 'moment'
+	end 'promiseRefusal'
 
 	// ofTemporary marks a call of a value that its statement makes, which nothing else names, where temporary, and says so.
 	function ofTemporary(mutates self, made bool) returns bool
@@ -191,15 +249,19 @@ function startedMoments(kind StartedKind) returns StartedMoments
 		mutatesElement or
 		mutatesSelfField or
 		letPromise or
-		temporaryElement or
-		temporaryLend or
-		temporaryView or
 		lentRecord or
 		lentText or
 		lentItem or
 		temporaryCursor or
 		temporaryWalker or
-		temporaryChanged gives StartedMoment.allCases
+		temporaryChanged or
+		droppedFallback gives [StartedMoment.atOnce, StartedMoment.kept, StartedMoment.cancelled]
+		// Their calls lend nothing of the function that starts them, or are refused there, so their promises may be returned.
+		temporaryElement or
+		temporaryLend or
+		temporaryView or
+		temporaryFallback or
+		interfaceArgument gives StartedMoment.allCases
 		// A generic function awaits what it starts.
 		pinAtInstance or
 		replyAtInstance gives [StartedMoment.atOnce, StartedMoment.kept]
@@ -209,14 +271,15 @@ end 'startedMoments'
 // startedCallCase starts a call of one of the kinds.
 function startedCallCase(d CaseDraw, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
-	let kind = chosen(rng, from: StartedKind.allCases)
+	let kind = chosen(rng, from: drawnStartedKinds())
 	let moment = chosen(rng, from: startedMoments(kind))
 	let act = chosen(rng, from: StartedAct.allCases)
 	let temporary = rng.chance(halfTheTime)
 	if kind == StartedKind.borrowingError then return borrowingErrorCase(number, moment: moment, act: act, calm: calm)
 	if kind == StartedKind.temporaryChanged then return temporaryChangedCase(number, moment: moment, calm: calm)
 	if kind == StartedKind.pinAtInstance or kind == StartedKind.replyAtInstance then return instanceCase(rng, number: number, kind: kind, moment: moment, plain: act == StartedAct.nothing, calm: calm)
-	var shape = startedShape(kind, number: number, temporary: temporary)
+	if kind == StartedKind.droppedFallback then return droppedFallbackCase(rng, number: number, moment: moment, calm: calm)
+	var shape = startedShape(kind, rng: rng, number: number, temporary: temporary)
 	if kind == StartedKind.letPromise and moment == StartedMoment.atOnce and temporary 'written'
 		// The rest of a case that keeps a promise is not written awaited, so this call says its own form.
 		shape.call = "{kwAwait} {kwAsync} {shape.call}"
@@ -228,16 +291,26 @@ end 'startedCallCase'
 // startedCase writes the shape at the moment with the act.
 function startedCase(consumes shape StartedShape, number Count, kind StartedKind, moment StartedMoment, act StartedAct, calm bool) returns CaseText
 	let bound = moment != StartedMoment.atOnce
-	// What the call is made on is a value of the statement's own where the shape is temporary, which nothing else names.
-	let touched = bound and act != StartedAct.nothing and not shape.temporary and not shape.refusedKept
+	let leaves = moment == StartedMoment.returned
+	let refused = shape.promiseRefusal(moment)
+	// What the call is made on is a value of the statement's own where the shape is temporary, which nothing else names, and
+	// what a returned promise was given is in the function that returns it.
+	let touched = bound and not leaves and act != StartedAct.nothing and not shape.temporary and not refused.isSome()
 	let touch = shape.change.clone() if act == StartedAct.changes else shape.use.clone()
-	let direct = not bound or (shape.refusedKept and calm)
+	let direct = not bound or (refused.isSome() and calm)
+	var helpers = shape.helpers.clone()
 	var body = shape.before.clone()
 	if direct 'atOnce'
 		body.append(readGiven(shape.reads, value: shape.call))
-	end 'atOnce' else 'held'
+	end 'atOnce' else if leaves 'returned'
+		helpers.push(startingHelper(number, shape: shape))
+		body = ["{kwLet} p = {startingName(number)}(pick)"]
+		if shape.churns then body.push("overwrite()")
+		body.append(readGiven(shape.reads, value: "{kwAwait} p"))
+	end 'returned' else 'held'
 		body.push("{kwLet} p = {kwAsync} {shape.call}")
 		if touched and not calm then body.push(touch.statement())
+		if shape.churns then body.push("overwrite()")
 		if moment == StartedMoment.kept 'awaited'
 			body.append(readGiven(shape.reads, value: "{kwAwait} p"))
 		end 'awaited' else 'cancel'
@@ -245,10 +318,9 @@ function startedCase(consumes shape StartedShape, number Count, kind StartedKind
 		end 'cancel'
 		if touched and calm and touch.calmedAfter() then body.push(touch.statement())
 	end 'held'
-	if not (touched and act == StartedAct.changes and shape.changeEnds) then body.append(shape.after.clone())
+	if (direct or not leaves) and not (touched and act == StartedAct.changes and shape.changeEnds) then body.append(shape.after.clone())
 	var facts = "{kind.rawValue}, {moment.rawValue}{shape.facts}"
 	if touched then facts = "{facts}, {"a change" if act == StartedAct.changes else "a use"} of what it was given before that"
-	var helpers = shape.helpers.clone()
 	if shape.wrap == StartedWrap.inBound 'bound'
 		helpers.push(boundHelper(number, body: body))
 		body = boundCall(number)
@@ -263,24 +335,57 @@ function startedCase(consumes shape StartedShape, number Count, kind StartedKind
 	end 'lent'
 	var out = CaseText.make(body, facts: facts)
 	out.helpers = helpers
-	var ruled = bound and shape.refusedKept
-	var code = diag.errUnsupportedFeature if shape.refusedKept else diag.errLentToCoroutine
+	var ruled = false
+	// A refusal of a case that the rule accepts would be false, and one of a call that is refused kept carries its code.
+	var code = diag.errLentToCoroutine
+	if shape.keptRefusal.isSome() then code = shape.keptRefusal.clone().unwrap().code.clone()
 	var breaks = false
-	let refusal = touch.refusal()
-	if touched and refusal.isSome() 'refused'
+	if refused.isSome() 'promised'
+		let promised = refused.clone().unwrap()
 		ruled = true
-		code = refusal.clone().unwrap()
+		code = promised.code.clone()
+		// A coroutine cancelled before its start reads nothing.
+		breaks = promised.breaks and moment != StartedMoment.cancelled
+	end 'promised'
+	let touching = touch.refusal()
+	if touched and touching.isSome() 'touching'
+		ruled = true
+		code = touching.clone().unwrap()
 		// A coroutine cancelled before its start reads nothing.
 		breaks = touch.breaksKept() and moment == StartedMoment.kept
-	end 'refused'
+	end 'touching'
 	out.judged(ruled, broken: breaks, code: code, shown: holderKinds())
 	return out
 end 'startedCase'
+
+// startingName is the function of a case that returns the promise of its call, and startingHelper its declaration.
+function startingName(number Count) returns String
+	return "own{number}Start"
+end 'startingName'
+
+function startingHelper(number Count, shape StartedShape) returns StringList
+	var body = shape.before.clone()
+	body.push("{kwReturn} {kwAsync} {shape.call}")
+	let start = startingName(number)
+	return block("{kwFunction} {start}(pick Tag) {kwReturns} Promise {kwWith} {shape.resultType}", label: start, body: body)
+end 'startingHelper'
+
+// atMoment is the statements of a case that starts the call in its own function and prints what it gives, where the moment
+// takes it.
+function atMoment(call String, moment StartedMoment) returns StringList
+	return match moment 'moment'
+		atOnce gives [printed(call)]
+		kept gives ["{kwLet} p = {kwAsync} {call}", printed("{kwAwait} p")]
+		cancelled gives ["{kwLet} p = {kwAsync} {call}", "p.cancel()"]
+		returned gives panic("fuzz: {call} is written in the function that starts it, which returns no promise")
+	end 'moment'
+end 'atMoment'
 
 // readGiven reads what value, the call or the await of it, gives.
 function readGiven(reads StartedGives, value String) returns StringList
 	return match reads 'reads'
 		printedValue gives [printed(value)]
+		boundValue gives ["{kwLet} got = {value}", "overwrite()", printed("got")]
 		view gives ["{kwLet} v = {tried(value, fallback: panicking("slice"))}", readTags("v")]
 		nothing gives [value.clone()]
 		passed(taker) gives ["{taker}({value})"]
@@ -289,8 +394,10 @@ function readGiven(reads StartedGives, value String) returns StringList
 	end 'reads'
 end 'readGiven'
 
-function startedShape(kind StartedKind, number Count, temporary bool) returns StartedShape
+function startedShape(kind StartedKind, mutates rng Rand, number Count, temporary bool) returns StartedShape
 	return match kind 'kind'
+		temporaryFallback gives temporaryFallbackShape(rng, number: number)
+		interfaceArgument gives interfaceArgumentShape(rng, number: number)
 		selfRead or
 		selfChanged or
 		selfTaken or
@@ -307,7 +414,8 @@ function startedShape(kind StartedKind, number Count, temporary bool) returns St
 		borrowingError or
 		temporaryChanged or
 		pinAtInstance or
-		replyAtInstance gives panic("fuzz: {kind.rawValue} is written by a case of its own")
+		replyAtInstance or
+		droppedFallback gives panic("fuzz: {kind.rawValue} is written by a case of its own")
 		endsValue gives endsValueShape()
 		setsArgument gives setsShape(number)
 		lazyRead or
@@ -505,7 +613,7 @@ function endsValueShape() returns StartedShape
 	var shape = StartedShape.make("t.punch(ended)", reads: StartedGives.printedValue)
 	shape.before = ["{kwLet} t = Ticket.make(pick)", "{kwVar} ended = 0 {kwAs} Tag"]
 	shape.after = [printed("ended")]
-	shape.refusedKept = true
+	shape.keptRefusal = Option.some(PromiseRefusal.make(diag.errUnsupportedFeature, breaks: false))
 	return shape
 end 'endsValueShape'
 
@@ -515,7 +623,7 @@ function setsShape(number Count) returns StartedShape
 	shape.helpers.push(block("{kwFunction} {fill}({kwSets} out Tag) {kwReturns} Tag", label: fill, body: ["out = 5", "{kwReturn} 6"]))
 	shape.before = ["{kwVar} x {kwAs} Tag"]
 	shape.after = [printed("x")]
-	shape.refusedKept = true
+	shape.keptRefusal = Option.some(PromiseRefusal.make(diag.errUnsupportedFeature, breaks: false))
 	return shape
 end 'setsShape'
 

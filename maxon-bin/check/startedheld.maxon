@@ -11,13 +11,15 @@ type HeldWalk
 	var types as ast.TypeIDList
 	// lazy are the arguments of lazy parameters met, whose temporaries are released where the callee has read them.
 	var lazy as ast.NodeIDList
+	// holding are the tries met that hold a fallback in a local (check.holdFallback): none of them ends with an arm.
+	var holding as ast.NodeIDList
 	// omitted are the values that the calls of the expression leave to their defaults.
 	var omitted as OmittedValues
 
 	static function of(home diag.ModuleID, root ast.NodeID) returns HeldWalk
 		var next = ast.NodeIDList.create(0)
 		next.push(root)
-		return HeldWalk{home: home, next: next, lazy: ast.NodeIDList.create(0), types: ast.TypeIDList.create(0), omitted: OmittedValues.create(0)}
+		return HeldWalk{home: home, next: next, lazy: ast.NodeIDList.create(0), holding: ast.NodeIDList.create(0), types: ast.TypeIDList.create(0), omitted: OmittedValues.create(0)}
 	end 'of'
 end 'HeldWalk'
 
@@ -105,12 +107,24 @@ function walkHeld(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree as
 		if k == ast.NodeKind.tryExpr 'try'
 			let lent = ast.isLentTry(typing, e: n)
 			if lent or ast.tryFailure(tree, e: n).transparent(tree) then w.next.push(ast.tryExprE(tree, id: n))
-			if lent and not ast.fallbackHold(typing, e: n).isSome() then w.next.push(ast.tryFallback(tree, e: n))
+			if lent then walkHeldFallback(w, tree: tree, typing: typing, n: n)
 			continue 'nodes'
 		end 'try'
 		walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
 	end 'nodes'
 end 'walkHeld'
+
+// walkHeldFallback is walkHeld of the fallback of the lent try n. One that a local holds ends what its making needs in its
+// own scope, so its type alone is added, and only where it leaves (ast.fallbackLeaves).
+function walkHeldFallback(mutates w HeldWalk, tree ast.Tree, typing ast.Typing, n ast.NodeID)
+	let hold = ast.fallbackHold(typing, e: n)
+	if not hold.isSome() 'unheld'
+		w.next.push(ast.tryFallback(tree, e: n))
+		return
+	end 'unheld'
+	w.holding.push(n)
+	if ast.fallbackLeaves(typing, e: n) then w.types.push(typing.localAt(hold.unwrap() as Count).ty)
+end 'walkHeldFallback'
 
 // walkHeldParts adds the parts of the node n to those that w looks at, and the defaults that a call at n leaves out.
 function walkHeldParts(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID)
