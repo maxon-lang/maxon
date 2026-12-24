@@ -60,8 +60,8 @@
   exception that no handler takes reaches `rt.lastFault`, added as Go's `lastcontinuehandler` is, and ends as
   `fatal error: exception 0x<code> at rip=0x… diag_base=0x…` with exit 2; the entry has the system show no dialog, as Go's
   `preventErrorDialogs` does. A green thread is stopped for a preemption only with room above its guard for
-  `rt.asyncPreempt`'s frame and what it calls (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread only
-  where it is not in the kernel handling an exception or a system call (Go's `preemptM`).
+  `rt.asyncPreempt`'s frame and what it calls (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread is sent
+  to that stub only where it is not in the kernel handling an exception or a system call (Go's `preemptM`).
 - **`Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are this compiler's** (see "Tables" in SUBSET.md), where the old compiler has no table: a grow-only
   array indexed by keys of a type of its own, whose accesses at a key the table gave have no test and no `try`, and a run of its
   keys, named after maxon's `OpenRange` (from `start` up to `endExclusive`). The record that holds a table owns it, and the keys it
@@ -557,8 +557,8 @@
   entry, and the count is the entries that walk inspected. Here the timers are Go's heaps, one a processor, and a cancel
   leaves its entry dead where the entry's own index says (`timerCancel`, `greenTimerClear` in `runtime/timers.maxon`), so
   no cancel inspects an entry it does not name.
-- **The scheduler's preemption and wake points.** A spawn is not a point where a green thread is preempted (runtime code is
-  never stopped), so a loop that only spawns is preempted in its own code between one spawn and the next; and a timer's ready wakes a
+- **The scheduler's preemption and wake points.** A spawn checks no ask: the runtime's code is never stopped, and a green
+  thread asked to stop while it spawns stops as the spawn returns to the program; and a timer's ready wakes a
   processor whose spinner, as Go's does, wakes another, so an idle sleep at more than one processor wakes machines that maxon's
   leaves asleep.
 - **`async` may start a function that never waits.** maxon refuses it (`E3073`: `async` is for work that waits); here a green
@@ -959,9 +959,11 @@
   scheduler"), with `MAXON_MAX_PROCS`. Stacks never move, since a borrow is an
   address in a frame: a green thread's stack is a fixed reserve with a guard page, where maxon's grow by moving up to 1
   GiB. Preemption is asynchronous only, with no check in the compiled code, where maxon's prologues test a guard word:
-  the monitor asks again a thread that did not take its ask, and the calls a program may make again and again without parking (the
-  clocks it reads, a socket's or a pipe's read or write that never waits, an accept, a look at whether a process has ended) are
-  bracketed calls.
+  a green thread asked to stop while it runs the runtime's code stops as that call returns, its return into the program changed
+  to the entry stub's `rt.returnPreempt` (COMPILER.md, "A stop at a return"). The monitor asks again a thread that did not take
+  its ask. The calls that enter the system and that a program may make again and again without parking (a socket's or a pipe's
+  read or write that never waits, an accept, a look at whether a process has ended) are bracketed calls. A clock's read is not
+  bracketed, and ends in a check of the ask.
   maxon's build-time check of the functions that carry no such guard, `E5004` (one that reaches itself, or a chain of
   them wider than the guard margin below the last guarded frame), does not exist here: no function has a guard to lack,
   and a recursion that outruns its reserve ends at the guard page.
@@ -1627,7 +1629,8 @@
   event and `1` where it did not (for example a process that leads no group or has no console of this program's), and the runtime
   checks neither condition. Linux and macOS never call it. **SIGQUIT dumps the runtime's state**, as Go's runtime does on Linux
   and macOS: `makeScheduler` starts the monitor and then makes the emitted `rt.dumpHandler` SIGQUIT's action (with the preemption
-  signal's flags, the signal let through to the main thread), which reaches the scheduler through `rt.mainContext` and calls the
+  signal's flags, the signal let through to the main thread; the preemption signal's action holds SIGQUIT off until its handler
+  ends), which reaches the scheduler through `rt.mainContext` and calls the
   runtime's `dumpSignalled` (its address in `schedDumpCodeOffset`, which `initDump` stores first) with the signal's context and
   the scheduler, as Go's `sighandler` writes the dump itself: the first SIGQUIT claims the scheduler's word of the dump
   (`schedDumpOffset`, Go's `freezing`), which then names its writer (a bit beside the writing thread's context); one on another
@@ -1635,7 +1638,8 @@
   returns, so that the ending goes on; a failure of the dump's own writer writes its line and exits with 2; it freezes the world
   as Go's `freezetheworld` does (every thread that reaches the scheduler, the end of a blocking call or the monitor's round stops
   there for good, and each running green
-  thread is sent the preemption signal, five rounds a millisecond apart while one runs, then once more), writes the dump to standard
+  thread is asked to stop by the preemption signal, five rounds a millisecond apart while one runs, then once more, one in the
+  runtime's code stopping as that call returns), writes the dump to standard
   error (`runtime/dump.maxon`, the format in the CLI reference's exit codes and stack traces) and ends the process with 2, Go's `exit(2)`. The handler
   takes no lock, allocates nothing and calls only what a signal's handler may (a write, the clock, `nanosleep`, a signal to a
   thread, the exit), so the dump comes whatever the processors and the monitor are doing. The dump is the scheduler's words, read
@@ -1650,8 +1654,8 @@
   `g.waitsince`, which Go's traceback prints as minutes; here nanoseconds, from the scheduler's clock that the monitor writes each
   round and a park copies, as Go's mark copies `work.tstart`), as Go's `tracebackothers`, walked along the frame pointers from its switch record, or
   from the signal's context for the one the signal stopped. **It differs from Go** in that it writes each call as an offset in
-  the code, with no name, and a green thread that runs on another thread is written as running with no stack, where Go's crash signals each thread
-  for its own. The entry
+  the code, with no name, and a green thread that did not stop is written as running on another thread, with why and no stack, where
+  Go's crash signals each thread for its own. The entry
   writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
   (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
   (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it

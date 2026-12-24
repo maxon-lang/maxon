@@ -359,6 +359,7 @@ function release(consumes segment SharedSegment)
 end 'release'
 
 function main() returns ExitCode
+	try SharedSegment.withdraw("maxon-spec-shm-publish-twice") otherwise panic("the name is portable")
 	let first = try SharedSegment.publish("maxon-spec-shm-publish-twice", bytes: 4096) otherwise return 6
 	let whileHeld = publishOutcome("maxon-spec-shm-publish-twice")
 	release(first)
@@ -393,6 +394,7 @@ function createOutcome(name String, bytes SegmentByteCount) returns ExitCode
 end 'createOutcome'
 
 function main() returns ExitCode
+	try SharedSegment.withdraw("maxon-spec-shm-too-small") otherwise panic("the name is portable")
 	let publisher = try SharedSegment.publish("maxon-spec-shm-too-small", bytes: 4096) otherwise return 6
 	let larger = createOutcome("maxon-spec-shm-too-small", bytes: 65536)
 	let same = createOutcome("maxon-spec-shm-too-small", bytes: 4096)

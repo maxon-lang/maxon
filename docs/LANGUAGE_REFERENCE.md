@@ -7698,8 +7698,10 @@ another OS thread between that call and the report.
   `Scheduler.processorCount()` answers the resolved count, a `WorkerCount`. Services and parallel loops use the
   processors at once; a program's coroutines stay on the green thread that started them.
 - **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable work, so a
-  CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of user and library code;
-  the runtime's own code always runs uninterrupted. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
+  CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of user and library code,
+  and never inside the runtime's: a green thread asked while it runs a call into the runtime stops as the call returns.
+  So it keeps its processor no longer than the 10 ms and one such call, and a long call (a comparison of megabytes of text)
+  runs to its end. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
   default, and any other value makes the program exit at start-up with `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
 - **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
   send that parks for backpressure.

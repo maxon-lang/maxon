@@ -103,6 +103,8 @@ let outsideImage = 0x500 as Count
 
 let monitorStart = 16 as Count
 
+let monitorEnd = 32 as Count
+
 let mainReturn = 8 as Count
 
 // The threads: each has the context its slot names but contextlessThread, which has no TEB.
@@ -130,12 +132,17 @@ let runtimeSp = 0x1210 as Count
 
 let belowSp = 0x1218 as Count
 
-function systemSidecar() returns mxdbg.MxdbgReader
+// systemWriter is the writer of the program of the places' tests.
+function systemWriter() returns mxdbg.MxdbgWriter
 	var w = mainSidecarWriter()
 	w.addFile("main.maxon")
 	addLineEntry(w, codeOffset: 0, line: 1)
-	addFramelessFunction(w, name: "runtime::monitorMain", displayName: "runtime::monitorMain", origin: mxdbg.MxdbgOrigin.runtime, codeStart: monitorStart as mxdbg.MxdbgIndex, codeEnd: 32)
-	addLineEntry(w, codeOffset: monitorStart as mxdbg.MxdbgIndex, line: 2)
+	addFunctionAtLine(w, name: "runtime::monitorMain", origin: mxdbg.MxdbgOrigin.runtime, codeStart: monitorStart as mxdbg.MxdbgIndex, codeEnd: monitorEnd as mxdbg.MxdbgIndex, line: 2)
+	return w
+end 'systemWriter'
+
+function systemSidecar() returns mxdbg.MxdbgReader
+	var w = systemWriter()
 	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
 end 'systemSidecar'
 
@@ -242,3 +249,52 @@ test 'a system record whose pc is 0 is no record, whatever its sp holds'
 	if engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(5))).isSome() then panic("a system record whose pc is 0 names the frame the thread entered the system from")
 	if not engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(1))).isSome() then panic("a system record whose pc is not 0 names no frame")
 end 'a system record whose pc is 0 is no record, whatever its sp holds'
+
+// rt.returnPreempt after systemWriter's functions, and the green threads of a case: parked's switch record stands on a stack
+// whose return into monitorMain's frame has a record that returns into main, changed, and switched's switch return was
+// changed itself.
+let parkedStubStart = monitorEnd
+
+let parkedStubEnd = 48 as Count
+
+let parkedRecordAt = 0x1800 as Count
+
+let parkedSp = 0x1C00 as Count
+
+let parkedFp = 0x1C20 as Count
+
+function parkedSidecar() returns mxdbg.MxdbgReader
+	var w = systemWriter()
+	addReturnStub(w, codeStart: parkedStubStart as mxdbg.MxdbgIndex, codeEnd: parkedStubEnd as mxdbg.MxdbgIndex)
+	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
+end 'parkedSidecar'
+
+// parkedNames are the functions of the walk of a parked green thread whose switch return is switched, and whose frame record
+// returns to recorded.
+function parkedNames(switched Count, recorded Count) returns String
+	var words = project.CountList.create(0)
+	for i in 0 upto systemMemoryWords 'zero'
+		words.push(0)
+	end 'zero'
+	placeWord(words, address: plus(parkedRecordAt, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), value: mainReturn)
+	placeWord(words, address: parkedSp, value: switched)
+	placeWord(words, address: plus(parkedFp, by: wordBytes), value: recorded)
+	let engine = DebugEngine.make(CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: WordMemory.of(systemMemoryBase, words: words), codeEnd: parkedStubEnd), reader: parkedSidecar(), textRva: 0, budgetMs: 1000)
+	let layout = contractLayout()
+	var bytes = greenBytes(layout, id: 1, status: layout.waiting, sp: parkedSp)
+	putWord(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), value: parkedFp)
+	let record = GreenRecord.at(parkedRecordAt, bytes: bytes, layout: layout)
+	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: OsGreens.create(0), greens: GreenRecords.create(0))
+	var names = StringArray.create(0)
+	for frame in greenFrames(engine, threads: threads, record: record) 'frames'
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	end 'frames'
+	return names.joined(separator: " ")
+end 'parkedNames'
+
+test 'a parked green thread is walked through a changed return by the address its own record keeps'
+	let below = parkedNames(24, recorded: parkedStubStart)
+	if below != "runtime::monitorMain main" then panic("a parked green thread with a changed frame record walks as '{below}'")
+	let switched = parkedNames(parkedStubStart, recorded: outsideImage)
+	if switched != "main" then panic("a parked green thread whose switch return is the stub walks as '{switched}'")
+end 'a parked green thread is walked through a changed return by the address its own record keeps'

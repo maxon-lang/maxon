@@ -1,7 +1,8 @@
 // The executor: the model's x64 running the program's code, its memory, its registers and its kernel. A function of the
 // IR runs by the meaning of its operations over a frame the executor keeps (FrameChain), whose slots and frame boxes are in
 // the model's memory below a frame record of the convention, as the native code's are, and whose registers are the executor's
-// own: no code but the function's reads them. A routine runs by its steps over the register file (routineexec.maxon), and
+// own: no code but the function's reads them. A function that the map of the code walks as a leaf keeps no frame record and
+// pushes what its native code pushes, so that the runtime's finder of a return reads what it reads natively. A routine runs by its steps over the register file (routineexec.maxon), and
 // intrinsic code by the meaning written for it once here (intrinsics.maxon).
 
 // returnOffset is how far past the start of a function's code the return address of each of its calls is: an address
@@ -9,6 +10,29 @@
 let returnOffset = 1 as Count
 
 let x64 = ast.TargetArch.x64
+
+// leafPushed is the word the model pushes for each register a leaf pushes, whose value no code of the model holds.
+let leafPushed = 0 as Count
+
+// The bytes by which a stop on x64 tells where a leaf's return is (runtime/green.maxon): ret and push rbp, at either of which
+// it takes the return to be the top word of the stack, and a pop of one of the first eight registers, with the prefix before a
+// pop of one of the others.
+let returnByte = 0xC3 as Count
+
+let pushFrameByte = 0x55 as Count
+
+let firstPopByte = 0x58 as Count
+
+let lastPopByte = 0x5F as Count
+
+let popPrefix = 0x41 as Count
+
+// mostStoppedOffset is past the furthest that the address of a thread stopped in a leaf is from its start.
+let mostStoppedOffset = 512 as Count
+
+function isPopByte(byte Count) returns bool
+	return byte >= firstPopByte and byte <= lastPopByte
+end 'isPopByte'
 
 // heldSum is two counts of what a run holds of the host added.
 function heldSum(a Count, b Count) returns Count
@@ -81,7 +105,8 @@ end 'resultNumber'
 
 // Machine is the model's process: its memory, its kernel, the program's code and image, its threads (threads.maxon) and the
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
-// stacks that no thread runs on, the signals pending for the process that every thread blocks, the layouts of the functions of
+// stacks that no thread runs on, the signals pending for the process that every thread blocks, the returns held to a stop
+// (stops.maxon), the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
 // taken, and what the probes came to, and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
@@ -108,6 +133,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var probing as bool
 	var probeSteps as Count
 	var tally as ProbeTally
+	var stops as StopsOwed
 	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
 	var carried as Words
 
@@ -116,7 +142,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), carried: Words.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), carried: Words.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -133,6 +159,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let how = self.takeEnding()
 		var outcome = ModelOutcome.make(how, out: kernel.stdout.clone(), err: kernel.stderr.clone(), switchPoints: switchPoints, steps: retired)
 		outcome.probes = tally.clone()
+		outcome.stops = stops.tally.clone()
 		return outcome
 	end 'outcome'
 
@@ -206,7 +233,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// stoppedInFrame is the address of a thread stopped between two instructions of the function whose frame runs.
 	function stoppedInFrame() returns Count
-		return ir.wrapAdd(self.runningLayout().entry, b: interruptOffset)
+		return ir.wrapAdd(self.runningLayout().entry, b: self.runningLayout().stoppedOffset)
 	end 'stoppedInFrame'
 
 	// startStack gives the running thread a stack the runtime made, with no frames, where the switch to it dropped frames that
@@ -281,6 +308,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// frameTop is the stack pointer of the running frame between two instructions.
 	function frameTop() returns Count
+		if self.runningLayout().leaf then return thread.frames.callSp()
 		return ir.wrapSub(thread.frames.base(), b: self.runningLayout().stackBytes)
 	end 'frameTop'
 
@@ -372,8 +400,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'jumpToSymbol'
 
 	function returnFrom(mutates self)
+		let slot = thread.regs.sp()
 		let address = self.pop()
 		thread.pc = address
+		self.returnMade(slot, value: address)
 	end 'returnFrom'
 
 	// kernelCall makes a system call of the running thread: what it answered, none where the thread waits in it, the call
@@ -426,6 +456,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// callFrom calls code at an address from the function of the IR that runs, which does what after says when it returns.
 	function callFrom(mutates self, target Count, args CallWords, consumes after AfterCall)
+		if self.runningLayout().leaf 'leaf'
+			self.gap(GapKind.unmodelled, what: "a call from a function that the map of the code walks as a leaf")
+			return
+		end 'leaf'
 		self.passArgs(args)
 		thread.frames.setCallSp(thread.regs.sp())
 		let held = thread.frames.heldBytes()
@@ -611,21 +645,36 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return self.word(operandAt(f, start: start, at: at))
 	end 'argWord'
 
-	// enterFrame starts a function of the IR at its first instruction, as its prologue does: the frame record, the frame of its
-	// slots and frame boxes, its parameters taken from where the convention passed them, and its owning slots emptied.
-	function enterFrame(mutates self, f ir.IrFunction, code Count, unit Count, entry Count)
+	// enterFrame starts a function of the IR at its first instruction, as its prologue does: the frame record, or the pushes of
+	// a leaf, which keeps none, the frame of its slots and frame boxes, its parameters taken from where the convention passed
+	// them, and its owning slots emptied.
+	function enterFrame(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk)
 		thread.running = Running.irRunning
-		self.push(thread.regs.fp())
+		let place = self.layoutPlaceOf(f, code: code, unit: unit, entry: entry, walk: walk)
 		if self.halted() then return
-		let place = self.layoutPlaceOf(f, code: code, unit: unit, entry: entry)
+		let leaf = layouts.at(place).leaf
+		let pushes = layouts.at(place).pushes if leaf else 1
+		for _ in 0 upto pushes 'pushes'
+			self.push(leafPushed if leaf else thread.regs.fp())
+		end 'pushes'
+		if self.halted() then return
 		let held = thread.frames.heldBytes()
 		thread.frames.push(layouts, place: place)
 		self.framesMoved(held)
 		thread.frames.setPlace(0, at: f.blockAt(0).first)
-		let base = thread.regs.sp()
-		thread.regs.setFp(base)
-		thread.frames.setBase(base)
-		thread.regs.setSp(self.frameTop())
+		let top = thread.regs.sp()
+		// The address that the frame record is at, where the function keeps one, or would be at: stack parameters lie above it.
+		var base = top
+		if leaf 'bare'
+			base = ir.wrapSub(wordsPast(top, words: pushes), b: bytesPerWord)
+			thread.frames.setBase(thread.regs.fp())
+			thread.frames.setCallSp(top)
+			if self.runningLayout().stackBytes != 0 then self.gap(GapKind.unmodelled, what: "a slot of {program.symbolOf(code)}, which the map of the code walks as a leaf")
+		end 'bare' else 'framed'
+			thread.regs.setFp(top)
+			thread.frames.setBase(top)
+			thread.regs.setSp(self.frameTop())
+		end 'framed'
 		let paramsAt = self.runningLayout().paramsAt()
 		for i in 0 upto self.runningLayout().places.count() 'params'
 			let passed = table.itemAt(self.runningLayout().places, at: i)
@@ -647,12 +696,43 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'enterFrame'
 
 	// layoutPlaceOf is the place of the layout of the function at code, made at its first entry.
-	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, entry Count) returns Count
+	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk) returns Count
 		match consumes layouts.placeOf(code) 'made'
 			some(place) then return self.layoutStillAt(place, entry: entry)
-			none then return layouts.add(FrameLayout.of(f, closure: program.isClosure(code), code: code, unit: unit, entry: entry))
+			none then return self.layoutMade(f, code: code, unit: unit, entry: entry, walk: walk)
 		end 'made'
 	end 'layoutPlaceOf'
+
+	function layoutMade(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk) returns Count
+		let offset = self.stoppedOffsetOf(entry, walk: walk)
+		return layouts.add(FrameLayout.of(f, closure: program.isClosure(code), code: code, unit: unit, entry: entry, walk: walk, stoppedOffset: offset))
+	end 'layoutMade'
+
+	// stoppedOffsetOf is how far past entry, the start of the code of a function, the address of a thread stopped in it is:
+	// interruptOffset, and, in a leaf, past its pushes, at the first byte there that reads as no pop, nor, where it pushes, as
+	// a return or a push of rbp: a stop finds the leaf's return by the byte at the address, which the model puts inside an
+	// instruction as often as at one.
+	function stoppedOffsetOf(mutates self, entry Count, walk backend.CodeWalk) returns Count
+		if not leafPushes(walk).isSome() then return interruptOffset
+		let pushes = leafPushes(walk).unwrap()
+		var offset = leafPrologue(walk)
+		if offset < interruptOffset then offset = interruptOffset
+		while offset < mostStoppedOffset 'bytes'
+			let at = ir.wrapAdd(entry, b: offset)
+			let first = self.codeByte(at)
+			let pop = isPopByte(first) or (first == popPrefix and isPopByte(self.codeByte(ir.wrapAdd(at, b: 1))))
+			let ends = first == returnByte or first == pushFrameByte
+			if not pop and not (pushes > 0 and ends) then return offset
+			offset = table.successor(offset)
+		end 'bytes'
+		self.gap(GapKind.unmodelled, what: "a leaf whose first {mostStoppedOffset} bytes hold no address of a thread stopped in it")
+		return interruptOffset
+	end 'stoppedOffsetOf'
+
+	// codeByte is the byte of code at an address, 0 where memory holds none.
+	function codeByte(mutates self, address Count) returns Count
+		return try memory.loadWord(address, width: ir.RawWidth.width8) otherwise return 0
+	end 'codeByte'
 
 	// layoutStillAt is place, whose layout names where its function's code starts: the link keeps one copy of a function.
 	function layoutStillAt(place Count, entry Count) returns Count
@@ -805,11 +885,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// leaveFrame gives the frame of the function that runs back and returns to its caller, whose frame, if it is the IR's, is
 	// the one that runs next.
 	function leaveFrame(mutates self)
-		thread.regs.setSp(thread.frames.base())
-		let caller = self.pop()
-		thread.regs.setFp(caller)
-		let returnTo = self.pop()
-		thread.pc = returnTo
+		if self.runningLayout().leaf 'bare'
+			thread.regs.setSp(wordsPast(thread.frames.callSp(), words: self.runningLayout().pushes))
+		end 'bare' else 'framed'
+			thread.regs.setSp(thread.frames.base())
+			let caller = self.pop()
+			thread.regs.setFp(caller)
+		end 'framed'
+		self.returnFrom()
 		thread.inFrame = false
 		let held = thread.frames.heldBytes()
 		thread.frames.pop()

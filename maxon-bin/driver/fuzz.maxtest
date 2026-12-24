@@ -747,17 +747,17 @@ end 'a failing seed of the scheduler lane says its seed, harness, end, search an
 test 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps and the mean milliseconds of a run'
 	var tally = HarnessTally.new()
 	if tally.failed() then panic("fuzz: a harness with no runs failed")
-	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none())
-	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none())
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
 	if tally.failed() then panic("fuzz: a harness whose runs passed failed")
-	tally.add(ModelVerdictKind.gapped, steps: 100, nanos: 2000000, probed: model.ProbeTally.none())
+	tally.add(ModelVerdictKind.gapped, steps: 100, nanos: 2000000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
 	if tally.gaps != 1 or tally.failures != 0 or not tally.failed() then panic("fuzz: a gap is counted as a failure or does not fail the harness")
-	tally.add(ModelVerdictKind.failed, steps: 100, nanos: 2000000, probed: model.ProbeTally.none())
+	tally.add(ModelVerdictKind.failed, steps: 100, nanos: 2000000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
 	if tally.gaps != 1 or tally.failures != 1 then panic("fuzz: a failure is counted as a gap")
 	let summary = tally.summary("scheduler", limit: 400)
-	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run; probes: 0 judged, 0 of them past work left to the monitor, 0 skipped" then panic("fuzz: the summary of a harness is {summary}")
-	tally.add(ModelVerdictKind.passed, steps: 250, nanos: 1500000, probed: model.ProbeTally.none())
-	tally.add(ModelVerdictKind.passed, steps: 7, nanos: 1500000, probed: model.ProbeTally.none())
+	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run; probes: 0 judged, 0 of them past work left to the monitor, 0 skipped; stops: 0 judged, 0 taken, 0 excused" then panic("fuzz: the summary of a harness is {summary}")
+	tally.add(ModelVerdictKind.passed, steps: 250, nanos: 1500000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
+	tally.add(ModelVerdictKind.passed, steps: 7, nanos: 1500000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
 	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
 end 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps and the mean milliseconds of a run'
 
@@ -793,13 +793,14 @@ test 'a model-harness directive names the processors of its seeds, the steps of 
 	if bare.stepLimit() != model.stepBound or bare.share.isSome() then panic("fuzz: a harness that says neither steps nor share has one")
 	if processorsDrawn(bare) != "1234" then panic("fuzz: a harness of every processor draws {processorsDrawn(bare)}")
 	if harnessRead("processors 4, share 100").stepLimit() != model.stepBound then panic("fuzz: a share is read as steps")
+	if bare.judgesStops or not harnessRead("processors 1, steps 5, share 7, stops").judgesStops or not harnessRead("processors 1, stops").judgesStops then panic("fuzz: the word of a harness of stops is not read")
 	let marked = expectationOfLine("// model-harness: processors 2, steps 9")
 	if marked.refusals.count() != 0 or not marked.modelHarness.isSome() then panic("fuzz: the directive line is not read")
 	if expectationOfLine("//> one").modelHarness.isSome() then panic("fuzz: a program with no directive is a harness")
 end 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
 
 test 'a malformed model-harness directive is a refusal that names its line, and never a panic'
-	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1"] 'values'
+	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1", "processors 1, stops 5", "processors 1, stops, stops", "processors 1, stops, steps 5", "stops, processors 1"] 'values'
 		let line = "// model-harness: {value}"
 		let expect = expectationOfLine(line)
 		if expect.modelHarness.isSome() then panic("fuzz: `{line}` is read as a harness")
@@ -808,6 +809,17 @@ test 'a malformed model-harness directive is a refusal that names its line, and 
 	let twice = twoLines("// model-harness: processors 1", second: "// model-harness: processors 2")
 	requireRefusal(twice, fragments: fragmentsOf("// model-harness: processors 2", second: "one"), what: "a second model-harness line")
 end 'a malformed model-harness directive is a refusal that names its line, and never a panic'
+
+test 'a harness of stops whose runs had the stop oracle judge nothing fails, and no other harness does'
+	var tally = HarnessTally.new()
+	if tally.neverJudged(true) then panic("fuzz: a harness with no run fails for the stop oracle")
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none(), stopped: model.StopTally.none())
+	if not tally.neverJudged(true) or tally.neverJudged(false) then panic("fuzz: a harness of stops that judged nothing does not fail alone")
+	var judged = model.StopTally.none()
+	judged.judged = 1
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000, probed: model.ProbeTally.none(), stopped: judged)
+	if tally.neverJudged(true) then panic("fuzz: a harness of stops that judged a stop fails")
+end 'a harness of stops whose runs had the stop oracle judge nothing fails, and no other harness does'
 
 // harnessNamed is the harness of a set that name and the value of its directive make.
 function harnessNamed(name String, value String) returns SchedulerHarness

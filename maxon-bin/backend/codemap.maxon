@@ -1,0 +1,113 @@
+// The map of the code (g.codeMap; abi.tsv, codeMap... and code...): what each run of the image's code is to a stop of a green thread,
+// Go's isAsyncSafePoint and the frames its pclntab describes, narrowed to the two questions that a stop asks: may the thread be stopped
+// here, and if not, where does the function it is in return.
+
+// CodeWalk is what the code of a section is to a stop: the monitor may stop a green thread at any instruction of program, and finds
+// the return of any other code by what the case says, so a wrong case has it write over a word that is no return. framed keeps a
+// frame record; leaf keeps none and calls nothing, and pushes pushes registers in its first prologue bytes, which only its epilogue
+// pops, on x64, and none on arm64, whose x30 holds its return throughout; and opaque says nothing.
+export union CodeWalk
+	program
+	framed
+	leaf(pushes Count, prologue Count)
+	opaque
+
+	// row is the word of the map for code of this case that starts start bytes past the code's first byte. A kept unit holds the row
+	// of a start of 0, which ofRow reads back.
+	export function row(start Count) returns Count
+		return match self 'walk'
+			program gives codeRow(codeProgram, pushes: 0, prologue: 0, start: start)
+			framed gives codeRow(codeFramed, pushes: 0, prologue: 0, start: start)
+			leaf(pushes, prologue) gives codeRow(codeLeaf, pushes: pushes, prologue: prologue, start: start)
+			opaque gives codeRow(codeOpaque, pushes: 0, prologue: 0, start: start)
+		end 'walk'
+	end 'row'
+
+	static function ofRow(row Count) returns CodeWalk
+		let kind = row and codeRowKindMask
+		if kind == codeProgram then return CodeWalk.program
+		if kind == codeFramed then return CodeWalk.framed
+		if kind == codeOpaque then return CodeWalk.opaque
+		if kind != codeLeaf then panic("backend: a kept unit holds a section of no kind of code")
+		return CodeWalk.leaf((row shr codeRowPushesShift) and codeRowPushesMask, prologue: (row shr codeRowPrologueShift) and codeRowPrologueMask)
+	end 'ofRow'
+
+	function equals(other CodeWalk) returns bool
+		return self.row(0) == other.row(0)
+	end 'equals'
+
+	function isProgram() returns bool
+		return match self 'walk'
+			program gives true
+			leaf(_, _) gives false
+			framed or
+			opaque gives false
+		end 'walk'
+	end 'isProgram'
+
+	// isRowOfItsOwn is whether the code is a row apart from code of its kind before and after it: a leaf's pushes count from the
+	// function's first byte.
+	function isRowOfItsOwn() returns bool
+		return match self 'walk'
+			leaf(pushes, _) gives pushes > 0
+			program or
+			framed or
+			opaque gives false
+		end 'walk'
+	end 'isRowOfItsOwn'
+end 'CodeWalk'
+
+function codeRow(kind Count, pushes Count, prologue Count, start Count) returns Count
+	if pushes > codeRowPushesMask or prologue > codeRowPrologueMask then panic("backend: a leaf of {pushes} pushes in {prologue} bytes, past what a row of the map of the code holds")
+	let high = try start shl codeRowStartShift otherwise panic("link: code past what a row of the map of the code holds")
+	return kind or (pushes shl codeRowPushesShift) or (prologue shl codeRowPrologueShift) or high
+end 'codeRow'
+
+// CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row. The link
+// puts it after the data of every unit, and only when live code names it, so a program with no green thread has none. Where the code
+// starts is how far below the map it is, since the code comes before the data in every image and the distance is the same wherever the
+// image is loaded.
+type CodeMap
+	var wanted as bool
+	var rows as project.CountList
+
+	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
+		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0)}
+		if not wanted then return map
+		var runs = Option.none as Option with CodeWalk
+		for u in 0 upto links.count() 'units'
+			for s in 0 upto links.get(u).liveCode.count() 'sections'
+				if not links.get(u).liveCodeAt(s) then continue 'sections'
+				let walk = links.get(u).sectionAt(s).walk.clone()
+				let at = target.sum(links.get(u).codeBase, b: links.get(u).codeAtAt(s))
+				if map.rows.count() == 0 and at != 0 then panic("link: code before the first section")
+				let goesOn = match runs 'run'
+					some(before) gives before.equals(walk) and not walk.isRowOfItsOwn()
+					none gives false
+				end 'run'
+				if not goesOn then map.rows.push(walk.row(at))
+				runs = Option.some(walk)
+			end 'sections'
+		end 'units'
+		map.rows.push(codeRow(codeOutside, pushes: 0, prologue: 0, start: codeBytes))
+		return map
+	end 'of'
+
+	// bytes is the room the map takes in the data: none when no code names it.
+	function bytes() returns Count
+		if not wanted then return 0
+		return try codeMapFirstRowOffset + rows.count() * wordBytes otherwise panic("link: data past memory")
+	end 'bytes'
+
+	// write puts the map at an offset of the image's data.
+	function write(mutates data ByteArray, at Count, image Image)
+		if not wanted then return
+		target.writeLittle(data, at: target.sum(at, b: codeMapRowsOffset), width: wordBytes, value: rows.count())
+		target.writeLittle(data, at: target.sum(at, b: codeMapCodeBelowOffset), width: wordBytes, value: belowTable(image.textRva, table: target.sum(image.dataRva, b: at)))
+		var slot = target.sum(at, b: codeMapFirstRowOffset)
+		for row in rows 'rows'
+			target.writeLittle(data, at: slot, width: wordBytes, value: row)
+			slot = target.sum(slot, b: wordBytes)
+		end 'rows'
+	end 'write'
+end 'CodeMap'

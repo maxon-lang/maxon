@@ -125,14 +125,16 @@ export union SectionSource
 end 'SectionSource'
 
 // LinkedSection is a live part of a linked image, from its first address up to the one past its last, and what it came from: a
-// section of code, or the read-only data or the data whole.
+// section of code, whose walk says what it is to a stop of a green thread (the map of the code), or the read-only data or the data
+// whole, which is opaque to one.
 export type LinkedSection
 	export var start as Count
 	export var finish as Count
 	export var source as SectionSource
+	export var walk as CodeWalk
 
-	static function make(start Count, finish Count, consumes source SectionSource) returns LinkedSection
-		return LinkedSection{start: start, finish: finish, source: source}
+	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
+		return LinkedSection{start: start, finish: finish, source: source, walk: walk}
 	end 'make'
 end 'LinkedSection'
 
@@ -256,7 +258,7 @@ function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, d
 		parts.depthWords.push(liveDepthWords(l, data: units.at(u).data, image: image))
 		parts.addNames(units.at(u))
 	end 'units'
-	for rt in [ir.Rt.rtPreemptibleCode, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts] as ir.RtList 'tables'
+	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts] as ir.RtList 'tables'
 		let symbol = ir.rtSymbol(rt)
 		addAddress(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, symbol: symbol, id: lookupSymbol(symbols, symbol: symbol))
 	end 'tables'
@@ -278,7 +280,7 @@ end 'addAddresses'
 // addData adds the bytes of the image's data at rva, read-only or not, as one part.
 function addData(mutates parts LinkedParts, image Image, rva Count, bytes Count)
 	let start = target.sum(image.base, b: rva)
-	parts.add(LinkedSection.make(start, finish: target.sum(start, b: bytes), source: SectionSource.data))
+	parts.add(LinkedSection.make(start, finish: target.sum(start, b: bytes), source: SectionSource.data, walk: CodeWalk.opaque))
 end 'addData'
 
 // addAddress adds the address of symbol, of the definition id, where it is the symbol's own and the link keeps what it names.
@@ -331,8 +333,8 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 		let finish = target.sum(start, b: try next.code - section.code otherwise panic("link: a section that ends before it starts"))
 		let named = symbolAtStart(u, symbol: symbol, section: section)
 		match section.kind 'kind'
-			compiled then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit)))
-			routine then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(u, section: section, next: next, start: start))))
+			compiled then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()))
+			routine then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(u, section: section, next: next, start: start)), walk: section.walk.clone()))
 			intrinsic then addIntrinsicParts(parts, u: u, section: section, next: next, symbol: symbol, start: start)
 		end 'kind'
 	end 'sections'
@@ -349,7 +351,7 @@ function addIntrinsicParts(mutates parts LinkedParts, u CodeUnit, section CodeSe
 		let (after, ends) = intrinsicEnd(u, at: at, limit: next.code)
 		let from = placedIn(start, offset: offset, begin: section.code)
 		let to = placedIn(start, offset: ends, begin: section.code)
-		parts.add(LinkedSection.make(from, finish: to, source: SectionSource.intrinsic(u.codeSymbolAt(at).symbol.clone())))
+		parts.add(LinkedSection.make(from, finish: to, source: SectionSource.intrinsic(u.codeSymbolAt(at).symbol.clone()), walk: section.walk.clone()))
 		at = after
 	end 'symbols'
 end 'addIntrinsicParts'

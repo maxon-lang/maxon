@@ -140,6 +140,45 @@ test 'rt.asyncPreempt on x64 lowers the stack pointer once by its whole frame an
 	end 'systems'
 end 'rt.asyncPreempt on x64 lowers the stack pointer once by its whole frame and saves every register by a move'
 
+// returnPreemptCode is the code of rt.returnPreempt on a target, with 0 for each address that the link fills in.
+function returnPreemptCode(machine ast.Target) returns String
+	var u = CodeUnit.new()
+	match machine.arch 'arch'
+		x64 then emitReturnPreempt(u, system: machine.system)
+		arm64 then emitArm64ReturnPreempt(u, system: machine.system)
+		wasm32 then panic("wasm32 has no rt.returnPreempt")
+	end 'arch'
+	let last = u.asm.symbolFixupAt(table.predecessor(u.asm.symbolFixups.count()))
+	if last.symbol != ir.rtSymbol(ir.Rt.rtAsyncPreempt) then panic("{machine.name()}: rt.returnPreempt goes on to {last.symbol}")
+	return Hex.encode(u.asm.code)
+end 'returnPreemptCode'
+
+// returnPreemptStart, returnPreemptMiddle and returnPreemptEnd are x64's rt.returnPreempt but for the read of the thread's context after
+// the start and the byte that says how far the last lea raises rsp after the middle. Each instruction is a move, a lea or the last jump,
+// which change no flag. rax and rcx, the only registers but rsp that one writes, are stored below the stack pointer that the first lea
+// lowers before they are written, and loaded back right before it is raised.
+let returnPreemptStart = "488d6424e84889042448894c2408"
+
+let returnPreemptMiddle = "488b4030488b882003000048894c2410b90000000048898818030000488b4c2408488b0424488d6424"
+
+let returnPreemptEnd = "e900000000"
+
+// returnPreemptArm64 is arm64's after the read of the thread's context into x15: the green thread, the return's address into x30, that
+// address below the stack pointer, the slot cleared and the jump. It writes x15, x16, x17 and x30 alone.
+let returnPreemptArm64 = "ef1940f9fe9141f9fe831ff8ff8d01f900000014"
+
+test 'rt.returnPreempt leaves every register and flag as the return left them, and the stack as a stop does'
+	for machine in nativeTargets 'targets'
+		let expected = match machine.system 'system'
+			windows gives "{returnPreemptStart}488b050000000065488b8080140000{returnPreemptMiddle}10{returnPreemptEnd}"
+			linux gives "4fd03bd5{returnPreemptArm64}" if machine.arch == ast.TargetArch.arm64 else "{returnPreemptStart}b80000000064488b00{returnPreemptMiddle}18{returnPreemptEnd}"
+			macos gives "6fd03bd5eff17d9211000090300240f9ef7970f8{returnPreemptArm64}"
+			wasi gives panic("wasm32 has no rt.returnPreempt")
+		end 'system'
+		table.assertEqStr(returnPreemptCode(machine), expected: expected, label: machine.name())
+	end 'targets'
+end 'rt.returnPreempt leaves every register and flag as the return left them, and the stack as a stop does'
+
 test 'a kept start unit keeps the kind of each section and the steps of its routines'
 	for platform in [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList 'targets'
 		let u = startUnitOf(platform, coverage: Option.none, heapProfile: Option.none)

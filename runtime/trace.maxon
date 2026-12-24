@@ -168,12 +168,13 @@ end 'runningStack'
 // On Windows a fault's handler runs on the stack that failed, so own bounds a stack pointer that is broken, and, that stack being
 // committed in one run down from its base, everything from own up may be read, at an overflow too.
 function failingStart(registers Count, own Count, sets first Count, sets fp Count) returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if registers == noRegisters 'called'
-		first = __Raw.wrappingSub(__Raw.loadWord(own, offset: frameReturnOffset), right: 1)
+		first = __Raw.wrappingSub(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset)), right: 1)
 		fp = __Raw.loadWord(own, offset: 0)
 		return own
 	end 'called'
-	first = stoppedRegister(registers, register: SignalRegister.pc)
+	first = stoppedPlace(g, registers: registers)
 	fp = stoppedRegister(registers, register: SignalRegister.fp)
 	let sp = stoppedRegister(registers, register: SignalRegister.sp)
 	#if os(Windows)
@@ -181,6 +182,21 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 	#endif
 	return sp
 end 'failingStart'
+
+// stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
+// program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
+// changed. At its first instruction rt.asyncPreempt goes on at the address the monitor stopped the thread at, in its resume slot, and has
+// made no record yet; SIGQUIT finds a thread there that it had to wait for the preemption signal's handler on (initPreemption).
+function stoppedPlace(g Count, registers Count) returns Count
+	let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+	if g == noGreen then return stopped
+	if inReturnPreempt(stopped) then return __Raw.loadWord(g, offset: greenReturnToOffset)
+	#if os(Linux) or os(macOS)
+		let facts = __Raw.traceFactsAddress()
+		if __Raw.wrappingSub(facts, right: stopped) == __Raw.loadWord(facts, offset: traceFactsPreemptStartOffset) then return __Raw.loadWord(resumeSlot(stoppedRegister(registers, register: SignalRegister.sp)), offset: 0)
+	#endif
+	return stopped
+end 'stoppedPlace'
 
 // fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
 // so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
@@ -196,7 +212,7 @@ function fatalTracebackAlone(registers Count) returns Count
 	while line != noLine 'lists'
 		__Raw.storeWord(line, offset: 0, value: mainThreadLabel)
 		__Raw.storeWord32(line, offset: wordBytes, value: mainThreadLabelEnd)
-		traceFrames(line, at: mainThreadLabelBytes, first: first, registers: registers, fp: fp, low: low, high: high)
+		traceFrames(line, at: mainThreadLabelBytes, g: noGreen, first: first, registers: registers, fp: fp, low: low, high: high)
 		line = namesLine(line)
 	end 'lists'
 	return 0
@@ -221,14 +237,34 @@ function traceBuild(line Count, text String, id Count)
 	dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
 end 'traceBuild'
 
-// traceFrames ends the line begun up to at with the calls of a stack: the one at first, then, where registers say where a fault or a
+// returnHeld is the return address that a word of the stack of a green thread, or of a thread's own for noGreen, holds: its own where the
+// runtime changed it to stop the green thread there (stopAtReturn). The word is read again after that, since a stop that lands in
+// between may put its own address back and change a nearer return, whose address the green thread's record then holds. Every read
+// of a return address off a stack goes through here.
+function returnHeld(g Count, slot Count) returns Count
+	let held = __Raw.loadAcquire(slot, offset: 0)
+	if g == noGreen or not inReturnPreempt(held) then return held
+	let changed = __Raw.loadAcquire(g, offset: greenReturnToOffset)
+	let again = __Raw.loadAcquire(slot, offset: 0)
+	return changed if again == held else again
+end 'returnHeld'
+
+// inReturnPreempt is whether an address is in rt.returnPreempt, by the trace facts: the address of the stub itself would put it, and the
+// scheduler with it, in every program that can write a trace.
+function inReturnPreempt(address Count) returns bool
+	let facts = __Raw.traceFactsAddress()
+	let below = __Raw.wrappingSub(facts, right: address)
+	return below <= __Raw.loadWord(facts, offset: traceFactsReturnStartOffset) and below > __Raw.loadWord(facts, offset: traceFactsReturnEndOffset)
+end 'inReturnPreempt'
+
+// traceFrames ends the line begun up to at with the calls of the stack of a green thread, or of a thread's own for noGreen: the one at first, then, where registers say where a fault or a
 // signal stopped the code there, the likely caller of a leaf, marked and not counted, then the call of each frame record from fp up,
 // while each record lies between low and high and above the one before. The chain is walked once to count it and again to write it,
 // so that a deep stack keeps both its ends: the outer half shows how a recursion began. By name, a call may give no line or several,
 // and the cut stays that of the offsets. Where no call has shown in the whole list, all of them are written, as Go's traceback1 does
 // (tracebackWithRuntime); what the first walk left in the line, the head and calls outside, is made again, unless the calls outside
 // filled the line and are written out. A list without a line leaves the head out. Go's traceback1 and traceback2.
-function traceFrames(line Count, at Count, first Count, registers Count, fp Count, low Count, high Count)
+function traceFrames(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count)
 	var calls = 1 as Count
 	var frame = fp
 	var least = low
@@ -254,7 +290,7 @@ function traceFrames(line Count, at Count, first Count, registers Count, fp Coun
 			end 'full'
 			if pastHead >= leftOut 'kept'
 				past = traceCall(line, at: past, place: place)
-				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceLikely(line, at: past, first: first, registers: registers, fp: fp, low: low, high: high)
+				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceLikely(line, at: past, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
 			end 'kept' else if pastHead == 0 'cut'
 				past = traceItem(line, at: past)
 				__Raw.storeWord32(line, offset: past, value: leftOutStart)
@@ -266,7 +302,7 @@ function traceFrames(line Count, at Count, first Count, registers Count, fp Coun
 			pastHead = __Raw.wrappingAdd(pastHead, right: 1)
 			let record = frame
 			if not nextFrameRecord(frame, low: least, high: high) then break 'calls'
-			place = placeOfCall(__Raw.loadWord(record, offset: frameReturnOffset), callee: place)
+			place = placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(record, right: frameReturnOffset)), callee: place)
 		end 'calls'
 		if __Raw.loadWord(line, offset: traceSeenOffset) != unset or __Raw.loadWord(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
 		__Raw.storeWord(line, offset: traceStateOffset, value: allShown)
@@ -280,27 +316,28 @@ end 'traceFrames'
 // lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
 // may give one that it does not return to, which by name is left out where the sidecar says so (nameFramed); the one the first record
 // holds is listed already. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being
-// noStackTop, leaves the stopped code alone listed.
-function traceLikely(line Count, at Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
-	if registers == noRegisters or high == noStackTop then return at
+// noStackTop, leaves the stopped code alone listed. So does code stopped in rt.returnPreempt, which goes on in a function that has made a
+// call, and so a frame.
+function traceLikely(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
+	if registers == noRegisters or high == noStackTop or inReturnPreempt(stoppedRegister(registers, register: SignalRegister.pc)) then return at
 	var past = high
 	var frame = fp
 	var least = low
 	var listed = noReturn
 	if nextFrameRecord(frame, low: least, high: high) 'framed'
 		past = fp
-		listed = __Raw.loadWord(fp, offset: frameReturnOffset)
+		listed = returnHeld(g, slot: __Raw.wrappingAdd(fp, right: frameReturnOffset))
 	end 'framed'
 	var returned = listed
 	#if arch(arm64)
-		let link = signalLinkRegister(registers)
+		let link = returnHeld(g, slot: signalLinkAddress(registers))
 		if inCode(__Raw.wrappingSub(link, right: 1)) then returned = link
 	#else
 		var word = stoppedRegister(registers, register: SignalRegister.sp)
 		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
 		if reach < past then past = reach
 		while word >= low and word < past 'words'
-			let held = __Raw.loadWord(word, offset: 0)
+			let held = returnHeld(g, slot: word)
 			if inCode(__Raw.wrappingSub(held, right: 1)) 'found'
 				returned = held
 				break 'words'
@@ -470,12 +507,13 @@ function runningFrames(fp Count, into Count, most Count) returns Count
 	var low as Count
 	var high as Count
 	_ = runningStack(fp, low: low, high: high)
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	var frame = fp
 	var found = 0 as Count
 	while found <= most 'frames'
 		let record = frame
 		if not nextFrameRecord(frame, low: low, high: high) then break 'frames'
-		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: __Raw.loadWord(record, offset: frameReturnOffset))
+		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returnHeld(g, slot: __Raw.wrappingAdd(record, right: frameReturnOffset)))
 		found = __Raw.wrappingAdd(found, right: 1)
 	end 'frames'
 	if found == 0 then runtimeFatal("a frame record outside the running thread's stacks")

@@ -347,17 +347,15 @@ end 'distanceOf'
 
 // CodeSection is where a part of a unit's code begins, and where its fixups of each kind begin, which are in the order of
 // their positions, and the boundary the link starts it on: the code in it is aligned from its start, so it is aligned in
-// the image only on that boundary. preemptible says that the monitor may stop a green thread anywhere in it: it is the
-// program's code, which holds nothing of the thread it runs on, and not the runtime's or the compiler's own (docs/COMPILER.md,
-// "Green threads"). steps is where the section's steps start among the unit's (CodeUnit.steps), which a routine's section
-// holds all of its code as.
+// the image only on that boundary. walk is what its code is to a stop of a green thread (docs/COMPILER.md, "Green threads"). steps is
+// where the section's steps start among the unit's (CodeUnit.steps), which a routine's section holds all of its code as.
 export type CodeSection
 	export var code as Count
 	export var symbolFixups as Count
 	export var dataFixups as Count
 	export var importFixups as Count
 	export var alignment as Count
-	export var preemptible as bool
+	export var walk as CodeWalk
 	export var kind as SectionKind
 	export var steps as Count
 	// stackBytes is the most that the code of the section takes of the stack below its caller's stack pointer, not counting
@@ -371,8 +369,8 @@ export type CodeSection
 	// coming back: a stack depth may then count too much, never too little.
 	export var neverReturns as bool
 
-	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, preemptible bool, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, preemptible: preemptible, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
+	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
 	end 'make'
 end 'CodeSection'
 
@@ -614,8 +612,8 @@ export type CodeUnit
 	var wasmFunctions as WasmFunctionList
 	// needed are the drop and copy routines this unit's code calls, in the order its code first does.
 	export var needed as RoutineSet
-	// preemptible is whether the sections it begins from now on are (CodeSection): none is until the unit's maker says
-	// that what it writes next is the program's own code.
+	// preemptible is whether the monitor may stop a green thread in the compiled sections it begins from now on
+	// (CodeWalk.program): in none until the unit's maker says that what it writes next is the program's own code.
 	export var preemptible as bool
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
@@ -857,8 +855,32 @@ export type CodeUnit
 	// unit held last.
 	export function beginSection(mutates self, kind SectionKind)
 		asm.endLabels()
-		sections.push(CodeSection.make(asm.pos(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, preemptible: preemptible and kind == SectionKind.compiled, kind: kind, steps: steps.count()))
+		sections.push(CodeSection.make(asm.pos(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, walk: self.walkOf(kind), kind: kind, steps: steps.count()))
 	end 'beginSection'
+
+	// walkOf is what the code of a section of kind is to a stop, until its writer says it is a leaf (setSectionLeaf). A routine calls
+	// nothing, and jumps on to nothing with a frame of its own left, outside the frame record it keeps (RoutineOp.prologue and enterStub).
+	function walkOf(kind SectionKind) returns CodeWalk
+		return match kind 'kind'
+			compiled gives CodeWalk.program if preemptible else CodeWalk.framed
+			routine gives CodeWalk.framed
+			intrinsic gives CodeWalk.opaque
+		end 'kind'
+	end 'walkOf'
+
+	// setSectionLeaf says that the section begun last keeps no frame record and calls nothing, and that all it does to the stack
+	// pointer is to push pushes registers in its first prologue bytes and to pop them right before each return.
+	function setSectionLeaf(mutates self, pushes Count, prologue Count)
+		let last = self.lastSection()
+		let section = try sections.get(last) otherwise panic("sections: index out of range")
+		match section.walk 'walk'
+			program then return
+			framed then break 'walk'
+			leaf(_, _) then break 'walk'
+			opaque then panic("backend: intrinsic code is said to be a leaf")
+		end 'walk'
+		(try sections.get(last) otherwise panic("sections: index out of range")).walk = CodeWalk.leaf(pushes, prologue: prologue)
+	end 'setSectionLeaf'
 
 	// noteStep records op, whose code RoutineOp.emit wrote from at to here, among the steps of the routine begun last. A unit
 	// that begins no section (a test's runtime) is one section of intrinsic code to the link (newLinkUnit), which keeps no step.

@@ -78,6 +78,12 @@ let traceFactsPreemptStartOffset = 16 as Count
 // traceFactsPreemptEndOffset is where the record of the trace facts holds how far below the record the byte past rt.asyncPreempt's last is, 0 in a link without it.
 let traceFactsPreemptEndOffset = 24 as Count
 
+// traceFactsReturnStartOffset is where the record of the trace facts holds how far below the record rt.returnPreempt starts, 0 in a link without it.
+let traceFactsReturnStartOffset = 32 as Count
+
+// traceFactsReturnEndOffset is where the record of the trace facts holds how far below the record the byte past rt.returnPreempt's last is, 0 in a link without it.
+let traceFactsReturnEndOffset = 40 as Count
+
 // x64LeafReturnWords is how many words from an x64 stack pointer may hold the return address of a leaf that has made no frame: the callee-saved general registers it may have pushed, then that address.
 let x64LeafReturnWords = 6 as Count
 
@@ -363,7 +369,7 @@ let contextSignalPendingOffset = 112 as Count
 // contextThreadOffset is where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
 let contextThreadOffset = 120 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard. The link fails a program whose rt.asyncPreempt frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it take more.
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
 let asyncPreemptStackBytes = 2048 as Count
 
 // contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
@@ -395,6 +401,9 @@ let contextInterruptHandlerOffset = 168 as Count
 
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
 let contextDumpHandlerOffset = 160 as Count
+
+// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
+let contextSystemRecordOffset = 192 as Count
 
 // contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
 let contextLocksOffset = 216 as Count
@@ -428,6 +437,15 @@ let standardOutputStream = 0 as Count
 
 // standardErrorStream is the number of standard error, as standardOutputStream.
 let standardErrorStream = 1 as Count
+
+// systemRecordSpOffset is where a system record holds the stack pointer at the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
+let systemRecordSpOffset = 0 as Count
+
+// systemRecordFpOffset is where a system record holds the frame pointer of the code that made the call.
+let systemRecordFpOffset = 8 as Count
+
+// systemRecordPcOffset is where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no call into the system.
+let systemRecordPcOffset = 16 as Count
 
 // interruptPendingOffset is where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 let interruptPendingOffset = 0 as Count
@@ -518,6 +536,9 @@ let windowsContextAlignment = 16 as Count
 
 // windowsContextControl is CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
 let windowsContextControl = 1048577 as Count
+
+// windowsContextInteger is CONTEXT_AMD64 | CONTEXT_INTEGER: the part of a CONTEXT that holds the general registers but Rsp, Rbp among them.
+let windowsContextInteger = 1048578 as Count
 
 // windowsContextExceptionRequest is CONTEXT_EXCEPTION_REQUEST: asks GetThreadContext to report whether the thread is in the kernel, in the flags below.
 let windowsContextExceptionRequest = 1073741824 as Count
@@ -1530,8 +1551,14 @@ let greenPartOffset = 744 as Count
 // greenSemWaiterOffset is where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
 let greenSemWaiterOffset = 752 as Count
 
+// greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+let greenReturnSlotOffset = 792 as Count
+
+// greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+let greenReturnToOffset = 800 as Count
+
 // greenBytes is the size of a green thread's record.
-let greenBytes = 792 as Count
+let greenBytes = 808 as Count
 
 // semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
 let semWaiterAddressOffset = 0 as Count
@@ -1584,6 +1611,12 @@ let greenIdBatch = 16 as Count
 // noGreenCode is the code of an awaited cell, a reply's or a stop watch's (newCell): a record that is awaited and runs nothing.
 let noGreenCode = 0 as Count
 
+// noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
+let noReturnSlot = 0 as Count
+
+// returnSlotLink is what greenReturnSlotOffset holds where the changed return is in arm64's x30, which a function without a frame returns through: no address of a word.
+let returnSlotLink = 1 as Count
+
 // walkRoot is what greenWalkOffset holds for a green thread the walk of the report of a deadlock starts at, which is no record's address.
 let walkRoot = 1 as Count
 
@@ -1623,6 +1656,48 @@ let pooledStackTrimmedOffset = 32 as Count
 // pooledStackBytes is the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
 let pooledStackBytes = 48 as Count
 
+// codeMapRowsOffset is where the map of the code holds how many rows it has.
+let codeMapRowsOffset = 0 as Count
+
+// codeMapCodeBelowOffset is where the map of the code holds how far below the map the code's first byte is, which the starts of the rows count from.
+let codeMapCodeBelowOffset = 8 as Count
+
+// codeMapFirstRowOffset is where the first row of the map of the code is, a word each: its kind, its pushes, its prologue and its start, from the low bits up.
+let codeMapFirstRowOffset = 16 as Count
+
+// codeRowKindMask is the bits of a row that hold its kind.
+let codeRowKindMask = 15 as Count
+
+// codeRowPushesShift is where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
+let codeRowPushesShift = 4 as Count
+
+// codeRowPushesMask is the bits of the count of pushes of a row, once shifted down.
+let codeRowPushesMask = 15 as Count
+
+// codeRowPrologueShift is where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
+let codeRowPrologueShift = 8 as Count
+
+// codeRowPrologueMask is the bits of a row's prologue, once shifted down.
+let codeRowPrologueMask = 255 as Count
+
+// codeRowStartShift is where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
+let codeRowStartShift = 16 as Count
+
+// codeOutside is the kind of an address outside the image's code, a DLL's or libSystem's among them.
+let codeOutside = 0 as Count
+
+// codeProgram is the kind of code that the monitor may stop a green thread at any instruction of: the program's and the library's functions, and a test's of the runtime.
+let codeProgram = 1 as Count
+
+// codeFramed is the kind of code that keeps a frame record, but for its prologue and its epilogue, where the frame pointer is its caller's: the runtime's functions that call or spill, and the compiler's routines.
+let codeFramed = 2 as Count
+
+// codeLeaf is the kind of code that keeps no frame record and calls nothing, so that the frame pointer is its caller's throughout and its return lies above its pushes on x64 and in x30 on arm64: the runtime's functions that need no frame, rt.copyBytes and the stub's routines that make none.
+let codeLeaf = 3 as Count
+
+// codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
+let codeOpaque = 4 as Count
+
 // preemptCountAsksOffset is where the counts hold how many times the monitor asked a green thread to stop, an ask again among them (preemptOne).
 let preemptCountAsksOffset = 0 as Count
 
@@ -1641,7 +1716,7 @@ let preemptCountUnaskedOffset = 32 as Count
 // preemptCountCallOffset is where the counts hold how many stops found the green thread in a call into the system that the runtime brackets.
 let preemptCountCallOffset = 40 as Count
 
-// preemptCountUnsafeOffset is where the counts hold how many stops found the green thread in code that may not be stopped: the runtime's, a routine, the stub or a DLL's, or its stack pointer out of its stack, or held unstopped by a test of the runtime.
+// preemptCountUnsafeOffset is where the counts hold how many stops changed nothing of the green thread: it was in code that may not be stopped (the runtime's, a routine, the stub or a DLL's) with no return into the program's to change, or one changed already, its stack pointer was out of its stack or had not the room, or a lock or a test of the runtime held it unstopped.
 let preemptCountUnsafeOffset = 48 as Count
 
 // preemptCountTakenOffset is where the counts hold how many asks the green threads took: by rt.asyncPreempt, at a message's start (honourAsk), or at the end of a behaviour of a turn.
@@ -1653,8 +1728,11 @@ let preemptCountStopNanosOffset = 64 as Count
 // preemptCountGuardedOffset is where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
 let preemptCountGuardedOffset = 72 as Count
 
+// preemptCountArmedOffset is where the counts hold how many asks changed a return of the green thread into rt.returnPreempt, since they landed where no stop is made.
+let preemptCountArmedOffset = 80 as Count
+
 // preemptCountsBytes is the size of the counts of preemption.
-let preemptCountsBytes = 80 as Count
+let preemptCountsBytes = 88 as Count
 
 // runSegmentGreenOffset is where a run record holds the id of the green thread that ran (greenIdOffset).
 let runSegmentGreenOffset = 0 as Count
@@ -5087,3 +5165,6 @@ let testHoldAdoptLooked = 144115188210073600 as Count
 
 // testHoldAdoptCounted is a bit of schedTestHoldsOffset: holds the adoption of a service (serviceAdopt) once its count keeps the service from completing and before it writes the parent, as endHold holds it: the service ends itself meanwhile, so that the adoption completes it.
 let testHoldAdoptCounted = 144115188344291328 as Count
+
+// testHoldFreeze is a bit of schedTestHoldsOffset: has the freeze of a dump ask the running green threads to stop until each has (freezeWorld), however long the host gives one of them no time, where it otherwise writes one that has not stopped within its rounds as running.
+let testHoldFreeze = 144115188612726784 as Count

@@ -2246,6 +2246,7 @@ function main() returns ExitCode
 	let port = server.port()
 	let gate = spawn Gate.create()
 	let released = try SharedSegment.create(ReleaseSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	try released.writeWord(0, value: 0) otherwise panic("the section has its word")
 	let serving = server.serve(freeze(SpinHandler.create(gate.handle.clone())))
 	let slow = async answered(port, path: "/spin")
 	var inside = false

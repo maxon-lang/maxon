@@ -78,8 +78,20 @@ let contextSchedulerOffset = 0 as Count
 // contextStackRootOffset is where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
 let contextStackRootOffset = 16 as Count
 
+// contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
+let contextGreenOffset = 48 as Count
+
+// contextSyscallOffset is where a thread's context holds, while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops, the syscalltick of the processor as the call began (Go's m.syscalltick), from 1, and 0 otherwise.
+let contextSyscallOffset = 88 as Count
+
 // asyncPreemptX64FrameBytes is the size of the part of x64's rt.asyncPreempt frame that its first instruction makes, the word the stop wrote the address it stopped at into its top word: a walk adds it to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's.
 let asyncPreemptX64FrameBytes = 384 as Count
+
+// returnPreemptX64FrameBytes is how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
+let returnPreemptX64FrameBytes = 24 as Count
+
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
+let asyncPreemptStackBytes = 2048 as Count
 
 // contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 let contextPreemptCodeOffset = 128 as Count
@@ -95,6 +107,9 @@ let contextInterruptHandlerOffset = 168 as Count
 
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
 let contextDumpHandlerOffset = 160 as Count
+
+// contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
+let contextLocksOffset = 216 as Count
 
 // contextSignalledOffset is where a thread's context holds a word that is not 0 once a signal's handler has run on the thread's signal stack, where the system saved the registers of the code it stopped, since rt.stackWipe last zeroed that stack. Linux and macOS alone write it.
 let contextSignalledOffset = 224 as Count
@@ -131,6 +146,9 @@ let schedMonitorOffset = 224 as Count
 
 // schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process and stores its address once it is whole: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
 let schedInterruptsOffset = 736 as Count
+
+// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change.
+let schedTestHoldsOffset = 384 as Count
 
 // schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 let schedDumpCodeOffset = 992 as Count
@@ -203,6 +221,27 @@ let owedLostSpinner = 22 as Count
 
 // owedPassedOver is the bit of schedOwed's answer, past the skips, that says something waits on a busy processor or for one to come free, which is the monitor's retake's to find.
 let owedPassedOver = 256 as Count
+
+// greenStackOffset is where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
+let greenStackOffset = 16 as Count
+
+// greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt).
+let greenPreemptOffset = 72 as Count
+
+// greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+let greenReturnSlotOffset = 792 as Count
+
+// greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+let greenReturnToOffset = 800 as Count
+
+// noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
+let noReturnSlot = 0 as Count
+
+// pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
+let pooledStackLowOffset = 0 as Count
+
+// pooledStackHighOffset is where a pooled stack holds the address past its top, which is its record's.
+let pooledStackHighOffset = 8 as Count
 
 // stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
 let stackReserveBytes = 268435456 as Count
@@ -1081,3 +1120,6 @@ function linuxSyscallName(number Count) returns Option with String
 		default gives Option.none
 	end 'number'
 end 'linuxSyscallName'
+
+// testHoldNoPreempt is a bit of schedTestHoldsOffset: keeps every green thread from being preempted, as Go's debug.asyncpreemptoff keeps preemptone from signalling. The stopped thread reads it (stopFinding), so a green thread that set it and has not left its thread since is never stopped after.
+let testHoldNoPreempt = 72057594105036800 as Count

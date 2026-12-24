@@ -235,6 +235,7 @@ extension Machine
 		thread.regs.setSp(place.frame)
 		thread.pc = action.handler
 		thread.inFrame = false
+		self.preemptHandlerEntered(signal, ucontext: place.ucontext())
 	end 'enterHandler'
 
 	// frameRefused is force_sigsegv of a signal whose frame the kernel could not give its handler: SIGSEGV, SI_KERNEL, raised on
@@ -278,6 +279,7 @@ extension Machine
 	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or rt.asyncPreempt's start; any
 	// other is a gap. A frame it cannot read is the kernel's SIGSEGV.
 	function sigreturnCall(mutates self) returns SyscallOutcome
+		let ucontext = ir.wrapAdd(thread.regs.sp(), b: linuxX64SigframeUcontextOffset)
 		let restored = try restoredFrom(memory, regs: thread.regs) otherwise 'unread'
 			self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: linuxSiKernel, address: 0))
 			return SyscallOutcome.restored
@@ -287,6 +289,7 @@ extension Machine
 		if not thread.altstack.holds(restored.regs.sp()) then thread.altstack = restored.alt.clone()
 		thread.regs = restored.regs.clone()
 		thread.pc = restored.pc
+		self.preemptHandlerReturned(ucontext)
 		return SyscallOutcome.restored
 	end 'sigreturnCall'
 

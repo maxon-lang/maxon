@@ -70,6 +70,7 @@ function emitArm64GreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64StackSwitch(u)
 	emitArm64GreenStart(u)
 	emitArm64AsyncPreempt(u, system: system)
+	emitArm64ReturnPreempt(u, system: system)
 	emitArm64StackWipe(u, system: system)
 	emitArm64VectorRegistersStore(u)
 	emitArm64PreemptHandler(u, system: system)
@@ -302,6 +303,25 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.setSectionStack(target.asyncPreemptArm64FrameBytes)
 end 'emitArm64AsyncPreempt'
 
+// emitArm64ReturnPreempt is emitReturnPreempt on arm64, where the code that returned did so through x30, which held this code's address.
+// It works in the encoder's scratch registers alone, which hold nothing where a call returns, and gives x30 the address the return had,
+// which a call leaves there. The stack pointer never moves: Linux and macOS run a handler on the thread's signal stack, so nothing
+// writes the word below it until rt.asyncPreempt has lowered it.
+function emitArm64ReturnPreempt(mutates u CodeUnit, system ast.TargetSystem)
+	let green = arm64ResumeRegister
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtReturnPreempt))
+	// A walk takes code with no description of its frame for code it cannot go on from.
+	_ = describeWrittenFrame(u, start: u.asm.pos(), size: 0)
+	emitArm64LoadContext(u, system: system, dst: green)
+	u.asm.arm64Load(green, base: green, disp: arm64Disp(contextGreenOffset))
+	u.asm.arm64Load(arm64LinkRegister, base: green, disp: arm64Disp(greenReturnToOffset))
+	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Negated(arm64Disp(wordBytes)), src: arm64LinkRegister)
+	u.asm.arm64Store(green, disp: arm64Disp(greenReturnSlotOffset), src: arm64ZeroRegister)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+	u.setSectionStack(0)
+end 'emitArm64ReturnPreempt'
+
 // arm64Preserved is whether rt.asyncPreempt keeps the general register of a number: every one but x15, its own, and x18,
 // which no code writes.
 function arm64Preserved(r Count) returns bool
@@ -310,8 +330,8 @@ function arm64Preserved(r Count) returns bool
 end 'arm64Preserved'
 
 // emitArm64LoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
-// (arm64.rules); a read of the TSD slot changes the scratch register too, which every caller here has saved or holds
-// nothing in.
+// (arm64.rules). It changes no flag, which rt.returnPreempt must not; a read of the TSD slot changes the scratch register
+// too, which every caller here has saved or holds nothing in.
 function emitArm64LoadContext(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register)
 	match arm64ThreadContext(system) 'context'
 		threadRegister then encodeArm64MrsTpidr(u.asm.code, dest: dst)

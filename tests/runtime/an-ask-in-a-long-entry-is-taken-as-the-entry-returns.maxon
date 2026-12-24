@@ -1,0 +1,125 @@
+// A green thread that calls the runtime over and over, in calls that take nearly all its time, gives up its processor as soon as the one
+// that the monitor's ask finds it in returns. In each round as many green threads as there are processors make one call again and again
+// until main, which waits in a blocking call for all of them to have begun, has a processor again and ends them: nothing else does, so main runs
+// only as they give way.
+//
+// The round is held to what the monitor's asks did, never to a time: an ask that landed in such a call and did not have it stop the green
+// thread as it returned is lost (preemptCountUnsafeOffset), as is one of an ask again in a call that is to stop as it returns already. A
+// monitor whose asks must land between two calls loses hundreds, as many as a call is longer than what lies between two; the green threads
+// themselves end a round that has lost more than testLostPerProc for each processor.
+// with: runtime/watches
+// with: runtime/lots
+// with: runtime/threads
+// with: runtime/returns
+// unsupported-targets: wasm32-wasi
+// runs: alone
+//> main ran beside a compare of 1 KB
+//> main ran beside a compare of 64 KB
+//> main ran beside a compare of 1 MB
+//> main ran beside a hash of 1 MB
+//> main ran beside a contains of 64 KB
+//> main ran beside a hash of a map's key and its compare
+//> main ran beside a copy of 1 MB
+//> main ran beside a fill of 1 MB
+
+let testLostPerProc = 40 as Count
+
+let testKeyBytes = 24 as Count
+
+let testKilobyte = 1024 as Count
+
+let testMiddle = 65536 as Count
+
+let testMegabyte = 1048576 as Count
+
+// What a round's green threads share: the word that ends them, how many have begun, the round's row, its bytes and the counts.
+let testEndOffset = 0 as Count
+
+let testBegunOffset = 8 as Count
+
+let testRowOffset = 16 as Count
+
+let testBytesOffset = 24 as Count
+
+let testCountsOffset = 32 as Count
+
+let testRecordBytes = 40 as Count
+
+enum TestRow
+	compare
+	hash
+	contains
+	look
+	copy
+	fill
+end 'TestRow'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let counts = countsKept()
+	testBeside(TestRow.compare, bytes: testKilobyte, counts: counts, what: "a compare of 1 KB")
+	testBeside(TestRow.compare, bytes: testMiddle, counts: counts, what: "a compare of 64 KB")
+	testBeside(TestRow.compare, bytes: testMegabyte, counts: counts, what: "a compare of 1 MB")
+	testBeside(TestRow.hash, bytes: testMegabyte, counts: counts, what: "a hash of 1 MB")
+	testBeside(TestRow.contains, bytes: testMiddle, counts: counts, what: "a contains of 64 KB")
+	testBeside(TestRow.look, bytes: testKeyBytes, counts: counts, what: "a hash of a map's key and its compare")
+	testBeside(TestRow.copy, bytes: testMegabyte, counts: counts, what: "a copy of 1 MB")
+	testBeside(TestRow.fill, bytes: testMegabyte, counts: counts, what: "a fill of 1 MB")
+	countsLeft()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function testBeside(row TestRow, bytes Count, counts Count, what String)
+	let spinners = procCount(schedulerOfThread())
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testEndOffset, value: unset)
+	__Raw.storeWord(shared, offset: testBegunOffset, value: 0)
+	__Raw.storeWord(shared, offset: testRowOffset, value: row.ordinal as Count)
+	__Raw.storeWord(shared, offset: testBytesOffset, value: bytes)
+	__Raw.storeWord(shared, offset: testCountsOffset, value: counts)
+	__Raw.storeRelease(counts, offset: preemptCountUnsafeOffset, value: 0)
+	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
+	awaitCount(shared, offset: testBegunOffset, count: spinners)
+	__Raw.storeRelease(shared, offset: testEndOffset, value: set)
+	if lotAwaited(spinning, count: spinners) != spinners then panic("the green threads that made {what} lost {__Raw.loadAcquire(counts, offset: preemptCountUnsafeOffset)} asks before main ran")
+	free(shared)
+	print("main ran beside {what}\n")
+end 'testBeside'
+
+// testSpinner makes its round's call until main ends the round, and gives 0 back, or until too many asks are lost, and gives 1 back.
+function testSpinner(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let row = __Raw.loadWord(shared, offset: testRowOffset)
+	let bytes = __Raw.loadWord(shared, offset: testBytesOffset)
+	let most = try testLostPerProc * procCount(schedulerOfThread()) otherwise panic("too many processors")
+	let text = testTextOf(bytes, last: "a")
+	let other = testTextOf(bytes, last: "b")
+	let room = alloc(bytes)
+	countTold(shared, offset: testBegunOffset)
+	while __Raw.loadAcquire(shared, offset: testEndOffset) == unset 'spin'
+		if __Raw.loadAcquire(__Raw.loadWord(shared, offset: testCountsOffset), offset: preemptCountUnsafeOffset) > most then return 1
+		if row == TestRow.compare.ordinal as Count then testRequire(text != other)
+		if row == TestRow.hash.ordinal as Count then _ = hashText(text, seed: 1)
+		if row == TestRow.contains.ordinal as Count then testRequire(not text.contains("hgx"))
+		if row == TestRow.look.ordinal as Count then testRequire(hashText(text, seed: 1) != 0 and text != other)
+		if row == TestRow.copy.ordinal as Count then __Raw.copyBytes(__Raw.stringBytes(text), target: room, count: bytes)
+		if row == TestRow.fill.ordinal as Count then fillBytes(room, count: bytes, value: 7 as Byte)
+	end 'spin'
+	free(room)
+	return 0
+end 'testSpinner'
+
+function testRequire(held bool)
+	if not held then panic("a call of the runtime gave another result")
+end 'testRequire'
+
+// testTextOf is a text of that many bytes that ends in last.
+function testTextOf(bytes Count, last String) returns String
+	var text = "abcdefgh"
+	while text.byteLength() < bytes 'grows'
+		text = "{text}{text}"
+	end 'grows'
+	return "{text.sliceBytes(0, endPos: __Raw.wrappingSub(bytes, right: 1))}{last}"
+end 'testTextOf'

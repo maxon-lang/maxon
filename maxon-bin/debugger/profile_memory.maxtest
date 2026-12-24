@@ -19,6 +19,9 @@
 
 	let byteValues = 256 as Count
 
+	// A word outside the window, in the record of a green thread.
+	let heldKeptAt = 0x100 as Count
+
 	type MarkedMemory implements HeldReader
 		var low as Count
 		var high as Count
@@ -38,6 +41,10 @@
 		function readLimit() returns Count
 			return limit
 		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with ByteArray
+			return self.readHeld(address, count: wordBytes)
+		end 'readKept'
 	end 'MarkedMemory'
 
 	// NoSystem is a reader that a read inside the window must never reach.
@@ -55,7 +62,46 @@
 		function readLimit() returns Count
 			return limit
 		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with ByteArray
+			return self.readHeld(address, count: wordBytes)
+		end 'readKept'
 	end 'NoSystem'
+
+	// MovedChange is a held thread's memory whose word at heldKeptAt, and with it the mark of its stack's bytes, another thread
+	// changes at each of the first reads of it, until the change has been made as often as moves says.
+	type MovedChange implements HeldReader
+		var moves as Count
+		var made as Count
+
+		static function of(moves Count) returns MovedChange
+			return MovedChange{moves: moves, made: 0}
+		end 'of'
+
+		function readHeld(address Count, count Count) returns Option with ByteArray
+			return Option.some(markedBytes(address, count: count, mark: made))
+		end 'readHeld'
+
+		function readLimit() returns Count
+			return heldReadLimit
+		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with ByteArray
+			let read = markedBytes(address, count: wordBytes, mark: made)
+			if made < moves then made = table.successor(made)
+			return Option.some(read)
+		end 'readKept'
+	end 'MovedChange'
+
+	test 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
+		for moves in [0 as Count, 1, 3] 'moves'
+			var memory = MovedChange.of(moves)
+			let window = memory.steadyWindow(heldSp, keptAt: heldKeptAt)
+			let none = NoSystem.of(heldReadLimit)
+			expectRead(window, reader: none, address: heldSp, count: wordBytes, mark: moves, what: "the stack after {moves} moves")
+			expectRead(window, reader: none, address: heldKeptAt, count: wordBytes, mark: moves, what: "the kept word after {moves} moves")
+		end 'moves'
+	end 'a hold copies the stack under one value of the word that keeps its changed return, and gives that value for the word'
 
 	function markedBytes(address Count, count Count, mark Count) returns ByteArray
 		var bytes = ByteArray.create(0)
@@ -72,7 +118,7 @@
 	end 'expectRead'
 
 	function filledWindow(high Count) returns HeldWindow
-		return HeldWindow.filled(MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit), sp: heldSp)
+		return MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit).copiedWindow(heldSp)
 	end 'filledWindow'
 
 	test 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'

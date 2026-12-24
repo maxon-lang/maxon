@@ -537,3 +537,111 @@ test 'while a walk owes its diverted step, another thread at the resume trap is 
 	var engine = divertedWalk(after)
 	expectWalkedPast(engine, thread: stepper, steps: 3)
 end 'while a walk owes its diverted step, another thread at the resume trap is stepped off it, and its step is no end of the walk'
+
+// A program of a thread on a green thread, stopped in work, which main calls, or in rt.returnPreempt, where main's call into
+// work was changed to return there: the thread's context slot names its context, whose green thread keeps mainReturned.
+let changedWorkStart = 0x20 as Count
+
+let changedStubStart = 0x40 as Count
+
+let changedCodeEnd = 0x60 as Count
+
+let mainReturned = 0x08 as Count
+
+let mainNextLine = 0x10 as Count
+
+let changedBase = 0x1000 as Count
+
+let changedContext = 0x1100 as Count
+
+let changedGreen = 0x1200 as Count
+
+let changedSp = 0x1600 as Count
+
+let changedCallerSp = 0x1608 as Count
+
+let changedMemoryWords = 224 as Count
+
+function changedSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFile("main.maxon")
+	addFramelessFunction(w, name: "main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: changedWorkStart as mxdbg.MxdbgIndex)
+	addLineEntry(w, codeOffset: 0, line: 1)
+	addLineEntry(w, codeOffset: mainNextLine as mxdbg.MxdbgIndex, line: 2)
+	addFunctionAtLine(w, name: "work", origin: mxdbg.MxdbgOrigin.authored, codeStart: changedWorkStart as mxdbg.MxdbgIndex, codeEnd: changedStubStart as mxdbg.MxdbgIndex, line: 5)
+	addReturnStub(w, codeStart: changedStubStart as mxdbg.MxdbgIndex, codeEnd: changedCodeEnd as mxdbg.MxdbgIndex)
+	addContractFigures(w)
+	return readSidecar(w, targetTriple: "x64-linux")
+end 'changedSidecar'
+
+// changedEngine is the program stopped with thread 1 at pc with a stack pointer, work's return the stub, whose events are
+// those given.
+function changedEngine(pc Count, sp Count, consumes events ScriptedEvents) returns DebugEngine with CodeHost
+	var words = project.CountList.create(0)
+	for i in 0 upto changedMemoryWords 'zero'
+		words.push(0)
+	end 'zero'
+	placed(words, at: wordAt(changedBase, base: changedBase), value: changedContext)
+	placed(words, at: wordAt(plus(changedContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), base: changedBase), value: changedGreen)
+	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), base: changedBase), value: mainReturned)
+	placed(words, at: wordAt(changedSp, base: changedBase), value: changedStubStart)
+	var shown = ShownThreads.create(0)
+	shown.push(ShownThread.make(stepper, registers: changedRegisters(pc, sp: sp)))
+	var host = CodeHost.stepping(events, shown: shown, stack: WordMemory.of(changedBase, words: words), codeEnd: changedCodeEnd)
+	host.bases.insert(stepper, value: changedBase)
+	var engine = DebugEngine.make(host, reader: changedSidecar(), textRva: 0, budgetMs: 1000)
+	engine.thread = stepper
+	engine.state = ProgramState.stopped
+	engine.reason = Option.some(StopReason.pause)
+	return engine
+end 'changedEngine'
+
+function changedRegisters(pc Count, sp Count) returns RegisterFile
+	return stoppedRegisters(ast.TargetArch.x64, pc: pc, sp: sp, fp: 0, link: 0)
+end 'changedRegisters'
+
+// changedEvent is an event after which the stepper stands at pc with the caller's stack pointer.
+function changedEvent(consumes event HostEvent, pc Count) returns ScriptedEvent
+	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(pc, sp: changedCallerSp))))
+end 'changedEvent'
+
+// expectAtCaller holds the settled motion to a step's stop in main at an offset, with the steps it began and no trap left.
+function expectAtCaller(mutates engine DebugEngine with CodeHost, at Count, steps Count)
+	let line = settledLine(engine)
+	if not engine.reason.holds(StopReason.step) or engine.programCounter(stepper) != at then panic("the motion answered '{line}', and the thread stands at {engine.programCounter(stepper)}")
+	if engine.host.stepsBegun != steps then panic("the motion begun {engine.host.stepsBegun} steps, not {steps}")
+	if engine.trapAt(mainReturned).isSome() or engine.trapAt(changedStubStart).isSome() then panic("the motion left a trap at its return")
+end 'expectAtCaller'
+
+// engineInWork is the program stopped in work past its first instruction, whose events are those given and then the arrival
+// at main's return.
+function engineInWork(consumes first ScriptedEvents) returns DebugEngine with CodeHost
+	var events = first
+	events.push(changedEvent(HostEvent.breakpoint(stepper, address: mainReturned), pc: mainReturned))
+	return changedEngine(plus(changedWorkStart, by: 4), sp: changedSp, events: events)
+end 'engineInWork'
+
+test 'a step over whose return lands in rt.returnPreempt runs on to the caller, and ends there'
+	var events = ScriptedEvents.create(0)
+	events.push(changedEvent(HostEvent.singleStep(stepper, address: changedStubStart), pc: changedStubStart))
+	var engine = engineInWork(events)
+	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	expectAtCaller(engine, at: mainReturned, steps: 1)
+end 'a step over whose return lands in rt.returnPreempt runs on to the caller, and ends there'
+
+test 'a finish from a function whose return was changed runs to the caller, not to rt.returnPreempt'
+	var engine = engineInWork(ScriptedEvents.create(0))
+	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	expectAtCaller(engine, at: mainReturned, steps: 0)
+end 'a finish from a function whose return was changed runs to the caller, not to rt.returnPreempt'
+
+test 'a stop in rt.returnPreempt stands in the caller at its call, and a next from it runs to the caller and goes on to its next line'
+	var events = ScriptedEvents.create(0)
+	events.push(changedEvent(HostEvent.breakpoint(stepper, address: mainReturned), pc: mainReturned))
+	events.push(changedEvent(HostEvent.singleStep(stepper, address: mainNextLine), pc: mainNextLine))
+	var engine = changedEngine(plus(changedStubStart, by: 5), sp: minus(changedCallerSp, by: figureNamed(mxdbg.ReturnPreemptX64FrameBytesFigureName)), events: events)
+	let report = engine.stopReport()
+	if report.functionName != "main" or report.line != 1 then panic("a stop in rt.returnPreempt is in {report.functionName} at line {report.line}")
+	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	expectAtCaller(engine, at: mainNextLine, steps: 1)
+end 'a stop in rt.returnPreempt stands in the caller at its call, and a next from it runs to the caller and goes on to its next line'

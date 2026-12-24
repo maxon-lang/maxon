@@ -1,0 +1,361 @@
+// The link's map of the code against the code itself: a stop of a green thread writes over the word that the map says is a return, so
+// for every live section of an image, on each architecture, what the map says of the stack is read back out of the instructions.
+
+// mappedSource is a test of the runtime that names the map and reaches its functions of text, of bytes and of hashing, leaves with
+// pushes and without among them.
+let mappedSource = "function main() returns ExitCode\n\tlet text = \"a needle in the text, and another needle past it\"\n\tlet bytes = text.replace(\"needle\", with: \"thread\").toByteArray()\n\tif preemptibleAt(__Raw.codeAddress(\"alloc\")) or not text.contains(\"another\") or bytes.count() == 0 then return 1\n\tgreenYield()\n\tvar all = 0 as Count\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesEqual\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"fillBytes\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesAreSimple\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"zeroRange\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"strFindByte\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"hashWords\"))\n\tif all == 0 then return 1\n\treturn 0\nend 'main'\n"
+
+// past is how far an address is past start.
+function past(start Count, address Count) returns Count
+	return try address - start otherwise panic("{address:x} is before {start:x}")
+end 'past'
+
+// loadedBytes are count bytes of the image from address on, which one of its segments holds.
+function loadedBytes(segments backend.LoadSegments, address Count, count Count) returns ByteArray
+	for segment in segments 'segments'
+		if address < segment.address or target.sum(address, b: count) > target.sum(segment.address, b: segment.bytes.count()) then continue 'segments'
+		let at = past(segment.address, address: address)
+		return (try segment.bytes.slice(at, endIndex: target.sum(at, b: count)) otherwise panic("bytes past their segment")).toArray()
+	end 'segments'
+	panic("no segment of the image holds {count} bytes at {address:x}")
+end 'loadedBytes'
+
+function wordAt(segments backend.LoadSegments, address Count) returns Count
+	return target.readLittle(loadedBytes(segments, address: address, count: ast.wordBytes), at: 0, width: ast.wordBytes)
+end 'wordAt'
+
+// CodeImage is a linked image's code and its map, as a loader maps them.
+type CodeImage
+	var linked as backend.Linked
+	var code as Count
+	var codeEnd as Count
+	var bytes as ByteArray
+	var rows as project.CountList
+
+	static function of(linked backend.Linked) returns CodeImage
+		let code = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+		let codeEnd = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd))
+		let map = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeMap))
+		let segments = linked.segments()
+		if past(code, address: map) != wordAt(segments, address: target.sum(map, b: backend.codeMapCodeBelowOffset)) then panic("the map does not say where the code starts")
+		var rows = project.CountList.create(0)
+		for i in 0 upto wordAt(segments, address: target.sum(map, b: backend.codeMapRowsOffset)) 'rows'
+			rows.push(wordAt(segments, address: target.sum(map, b: try backend.codeMapFirstRowOffset + i * ast.wordBytes otherwise panic("a row past memory"))))
+		end 'rows'
+		return CodeImage{linked: linked.clone(), code: code, codeEnd: codeEnd, bytes: loadedBytes(segments, address: code, count: past(code, address: codeEnd)), rows: rows}
+	end 'of'
+
+	// rowAt is the row that the search rule of the map finds for an offset of the code.
+	function rowAt(offset Count) returns Count
+		var found = try rows.first() otherwise panic("a map of no row")
+		for row in rows 'rows'
+			if row shr backend.codeRowStartShift > offset then break 'rows'
+			found = row
+		end 'rows'
+		return found
+	end 'rowAt'
+end 'CodeImage'
+
+// The instructions by which x64's code moves the stack pointer, which a leaf uses in its prologue and its epilogue alone: the pushes and
+// the pops, whose REX prefix adds only the high registers, the frame record of a prologue, and the ends of a frame.
+let pushFirst = 0x50 as Count
+
+let popFirst = 0x58 as Count
+
+let popLast = 0x5F as Count
+
+let highRegisterPrefix = 0x41 as Count
+
+let retByte = 0xC3 as Count
+
+let recordOpens = 0xE5894855 as Count
+
+let recordOpensBytes = 4 as Count
+
+// opcodeAt is the opcode of a push or a pop at an offset, past its prefix.
+function opcodeAt(code ByteArray, at Count) returns Count
+	let first = target.readLittle(code, at: at, width: 1)
+	return target.readLittle(code, at: table.successor(at), width: 1) if first == highRegisterPrefix else first
+end 'opcodeAt'
+
+function isPush(code ByteArray, at Count) returns bool
+	let opcode = opcodeAt(code, at: at)
+	return opcode >= pushFirst and opcode < popFirst
+end 'isPush'
+
+function isPop(code ByteArray, at Count) returns bool
+	let opcode = opcodeAt(code, at: at)
+	return opcode >= popFirst and opcode <= popLast
+end 'isPop'
+
+// stackMovers are the opcodes that move the stack pointer whatever their operand, operandMovers those that may by their operand, and
+// moversOfRm those of them whose ModRM byte names what they write in its low bits.
+let stackMovers = [0x68, 0x6A, 0x8F, 0x9C, 0x9D, 0xC2, 0xC8, 0xC9, 0xE8] as project.CountList
+
+let operandMovers = [0x01, 0x03, 0x29, 0x2B, 0x81, 0x83, 0x89, 0x8B, 0x8D, 0xFF] as project.CountList
+
+let moversOfRm = [0x01, 0x29, 0x81, 0x83, 0x89] as project.CountList
+
+// movesX64Stack is whether the instruction at an offset calls or moves the stack pointer: a call, a push or a pop of any operand, the
+// flags', leave, or a move, an addition, a subtraction or a lea into rsp, whose number in the ModRM byte is 4 with no bit of the prefix.
+function movesX64Stack(code ByteArray, at Count) returns bool
+	if isPush(code, at: at) or isPop(code, at: at) then return true
+	var i = at
+	var wideRm = false
+	var wideReg = false
+	let first = target.readLittle(code, at: i, width: 1)
+	if first >= 0x40 and first <= 0x4F 'rex'
+		wideRm = (first and 1) != 0
+		wideReg = (first and 4) != 0
+		i = table.successor(i)
+	end 'rex'
+	let opcode = target.readLittle(code, at: i, width: 1)
+	if stackMovers.contains(opcode) then return true
+	if not operandMovers.contains(opcode) then return false
+	let modRm = target.readLittle(code, at: table.successor(i), width: 1)
+	let direct = modRm >= 0xC0
+	let reg = (modRm shr 3) and 7
+	if opcode == 0xFF then return reg == 2 or reg == 3 or reg == 6
+	if moversOfRm.contains(opcode) then return direct and (modRm and 7) == 4 and not wideRm and not (opcode >= 0x81 and opcode <= 0x83 and reg == 7)
+	return reg == 4 and not wideReg
+end 'movesX64Stack'
+
+// pastTable is where the code goes on after the table of an indexed jump at an offset, whose doublewords are how far from the table each
+// block starts: at the first block after it.
+function pastTable(code ByteArray, at Count) returns Count
+	var ends = code.count()
+	var i = target.alignUp(at, alignment: 4)
+	let start = i
+	while i < ends 'entries'
+		let entry = target.readLittle(code, at: i, width: 4)
+		if entry < 0x80000000 and target.sum(start, b: entry) < ends then ends = target.sum(start, b: entry)
+		i = target.sum(i, b: 4)
+	end 'entries'
+	return ends
+end 'pastTable'
+
+// WalkedCode is a section's code and what the map says of it, which holds the instructions to that, one after another.
+type WalkedCode
+	var name as String
+	var code as ByteArray
+	var at as Count
+
+	static function make(consumes name String, consumes code ByteArray) returns WalkedCode
+		return WalkedCode{name: name, code: code, at: 0}
+	end 'make'
+
+	function refuse(why String)
+		panic("{name}: {why}, at {at} of {Hex.encode(code)}")
+	end 'refuse'
+
+	function stepX64(mutates self)
+		let length = debugger.x64Length(code, at: at)
+		if not length.isSome() then self.refuse("no instruction")
+		let jumps = debugger.isIndexedJump(code, at: at)
+		at = target.sum(at, b: length.unwrap())
+		if jumps then at = pastTable(code, at: at)
+	end 'stepX64'
+
+	// holdX64Leaf: pushes registers in the first prologue bytes, as many pops in a row up to each return, and nothing else that calls or
+	// moves the stack pointer.
+	function holdX64Leaf(mutates self, pushes Count, prologue Count)
+		for _ in 0 upto pushes 'pushes'
+			if not isPush(code, at: at) then self.refuse("a leaf of {pushes} pushes does not push")
+			self.stepX64()
+		end 'pushes'
+		if at != prologue then self.refuse("a leaf's pushes do not end at {prologue}")
+		while at < code.count() 'body'
+			var popped = 0 as Count
+			while isPop(code, at: at) 'pops'
+				popped = table.successor(popped)
+				self.stepX64()
+			end 'pops'
+			if target.readLittle(code, at: at, width: 1) == retByte 'returns'
+				if popped != pushes then self.refuse("a leaf of {pushes} pushes returns after {popped} pops")
+			end 'returns' else if popped != 0 'pops'
+				self.refuse("a leaf pops and does not return")
+			end 'pops' else if movesX64Stack(code, at: at) 'moves'
+				self.refuse("a leaf calls or moves the stack pointer")
+			end 'moves'
+			self.stepX64()
+		end 'body'
+	end 'holdX64Leaf'
+
+	// holdX64Framed: the frame record is there before anything is called, from the function's first byte where a pass wrote the prologue.
+	function holdX64Framed(mutates self, compiled bool)
+		var recorded = opensRecord(code, at: 0)
+		if compiled and not recorded then self.refuse("a function with a frame does not open with its frame record")
+		while at < code.count() 'body'
+			if opensRecord(code, at: at) then recorded = true
+			let opcode = target.readLittle(code, at: at, width: 1)
+			if not recorded and opcode != retByte and movesX64Stack(code, at: at) then self.refuse("code calls or moves the stack pointer before it has a frame record")
+			self.stepX64()
+		end 'body'
+	end 'holdX64Framed'
+
+	function holdProgram(compiled bool)
+		if not compiled then self.refuse("a green thread may be stopped in a routine")
+	end 'holdProgram'
+
+	function holdOpaque(intrinsic bool)
+		if not intrinsic then self.refuse("the map says nothing of a function or a routine")
+	end 'holdOpaque'
+
+	function holdFramed(mutates self, compiled bool, arch ast.TargetArch)
+		match arch 'arch'
+			x64 then self.holdX64Framed(compiled)
+			arm64 then holdArm64(self, leaf: false, compiled: compiled)
+			wasm32 then panic("wasm32 has no map")
+		end 'arch'
+	end 'holdFramed'
+
+	function holdLeaf(mutates self, pushes Count, prologue Count, compiled bool, arch ast.TargetArch)
+		match arch 'arch'
+			x64 then self.holdX64Leaf(pushes, prologue: prologue)
+			arm64 then holdArm64(self, leaf: true, compiled: compiled)
+			wasm32 then panic("wasm32 has no map")
+		end 'arch'
+	end 'holdLeaf'
+end 'WalkedCode'
+
+// opensRecord is whether push rbp and mov rbp, rsp are at an offset.
+function opensRecord(code ByteArray, at Count) returns bool
+	return target.sum(at, b: recordOpensBytes) <= code.count() and target.readLittle(code, at: at, width: recordOpensBytes) == recordOpens
+end 'opensRecord'
+
+// The arm64 instructions that a leaf has none of: a call, a load or a store of x29 or x30 or that moves the stack pointer, and an addition
+// to the stack pointer. A row of the table of an indexed jump in the code is a small number of either sign, which none of them is.
+let arm64Bytes = 4 as Count
+
+let framePointerNumber = 29 as Count
+
+let linkNumber = 30 as Count
+
+let stackPointerNumber = 31 as Count
+
+let arm64Return = 0xD65F03C0 as Count
+
+function isArm64Call(word Count) returns bool
+	return (word and 0xFC000000) == 0x94000000 or (word and 0xFFFFFC1F) == 0xD63F0000
+end 'isArm64Call'
+
+function isArm64Pair(word Count) returns bool
+	return (word and 0x3C000000) == 0x28000000
+end 'isArm64Pair'
+
+function isArm64Record(number Count) returns bool
+	return number == framePointerNumber or number == linkNumber
+end 'isArm64Record'
+
+// storesRecord is whether an instruction stores x29 and x30 as a pair, a frame record.
+function storesRecord(word Count) returns bool
+	return isArm64Pair(word) and (word and 0x00400000) == 0 and (word and 31) == framePointerNumber and ((word shr 10) and 31) == linkNumber
+end 'storesRecord'
+
+function movesArm64Stack(word Count) returns bool
+	let base = (word shr 5) and 31
+	if (word and 0x3F800000) == 0x11000000 then return (word and 31) == stackPointerNumber
+	if isArm64Pair(word) then return isArm64Record(word and 31) or isArm64Record((word shr 10) and 31) or ((word and 0x00800000) != 0 and base == stackPointerNumber)
+	if (word and 0x3B000000) == 0x39000000 then return (word and 0x04000000) == 0 and isArm64Record(word and 31)
+	if (word and 0x3B200000) == 0x38000000 then return ((word and 0x04000000) == 0 and isArm64Record(word and 31)) or ((word and 0x400) != 0 and base == stackPointerNumber)
+	return false
+end 'movesArm64Stack'
+
+// holdArm64 holds a section's arm64 code to what the map says of it: a leaf keeps its return in x30, and code with a frame has its
+// record before it calls anything, from its first instruction, or right after it has made room, where a pass wrote the prologue.
+function holdArm64(walked WalkedCode, leaf bool, compiled bool)
+	var recorded = false
+	var ends = 0 as Count
+	for i in 0 upto walked.code.count() / arm64Bytes 'words'
+		let word = target.readLittle(walked.code, at: i * arm64Bytes, width: arm64Bytes)
+		if word == arm64Return then ends = table.successor(ends)
+		if leaf and (isArm64Call(word) or movesArm64Stack(word)) then walked.refuse("the word {i} of a leaf, {word:x}, calls or moves the stack pointer or x30")
+		if storesRecord(word) then recorded = true
+		if isArm64Call(word) and not recorded then walked.refuse("the word {i} calls before there is a frame record")
+	end 'words'
+	if compiled and not leaf and not recorded then walked.refuse("a function with a frame stores no frame record")
+	if leaf and compiled and ends == 0 then walked.refuse("a leaf that never returns")
+end 'holdArm64'
+
+// WalkCounts is how many sections of each kind an image holds.
+type WalkCounts
+	var program as Count
+	var framed as Count
+	var leaves as Count
+	var pushing as Count
+	var opaque as Count
+
+	static function none() returns WalkCounts
+		return WalkCounts{program: 0, framed: 0, leaves: 0, pushing: 0, opaque: 0}
+	end 'none'
+
+	function add(mutates self, walk backend.CodeWalk)
+		match walk 'walk'
+			program then program = table.successor(program)
+			framed then framed = table.successor(framed)
+			leaf(pushes, _) then self.addLeaf(pushes)
+			opaque then opaque = table.successor(opaque)
+		end 'walk'
+	end 'add'
+
+	function addLeaf(mutates self, pushes Count)
+		leaves = table.successor(leaves)
+		if pushes > 0 then pushing = table.successor(pushing)
+	end 'addLeaf'
+end 'WalkCounts'
+
+// rowSays is a row's bits but its start.
+let rowSays = 0xFFFF as Count
+
+// holdSection holds a live section of code to its row of the map, and the instructions to what the row says.
+function holdSection(image CodeImage, section backend.LinkedSection, name String, compiled bool, intrinsic bool, arch ast.TargetArch, mutates counts WalkCounts)
+	let start = past(image.code, address: section.start)
+	let finish = past(image.code, address: section.finish)
+	for at in [start, table.predecessor(finish)] 'ends'
+		let row = image.rowAt(at)
+		let apart = row shr backend.codeRowStartShift != start
+		if (row and rowSays) != section.walk.row(0) then panic("{name}: the map's row of its byte {past(start, address: at)} is {row:x}")
+		if apart and (row and rowSays) shr 4 != 0 then panic("{name}: the map's row of a leaf that pushes does not start where the function does")
+	end 'ends'
+	let code = (try image.bytes.slice(start, endIndex: finish) otherwise panic("{name} is past the code")).toArray()
+	var walked = WalkedCode.make("{arch.name}: {name}", code: code)
+	match section.walk 'walk'
+		program then walked.holdProgram(compiled)
+		framed then walked.holdFramed(compiled, arch: arch)
+		leaf(pushes, prologue) then walked.holdLeaf(pushes, prologue: prologue, compiled: compiled, arch: arch)
+		opaque then walked.holdOpaque(intrinsic)
+	end 'walk'
+	counts.add(section.walk)
+	if intrinsic and section.walk.row(0) != backend.CodeWalk.opaque.row(0) then walked.refuse("the map says something of the entry stub's code")
+end 'holdSection'
+
+test 'the map of a linked image says of each function what its instructions do to the stack, on x64 and on arm64'
+	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'machines'
+		var made = TestDirectory.make("code-map", of: machine.name())
+		let file = FilePath.joinedSpelling(made.path, name: "mapped.maxon")
+		writeTestFile(file, text: mappedSource)
+		let process = TestProcess.start()
+		var options = testOptions(process.options(project.findHome(), cache: TestCache.cold))
+		options.target = machine.clone()
+		var p = projectFor(options)
+		var errs = diag.ErrorList.create(0)
+		let compiled = imageOfRuntimeTest(p, file: file, options: options, errs: errs)
+		process.ended()
+		if errs.count() > 0 or not compiled.isSome() then panic("{machine.name()}: {joinErrors(errs)}")
+		let image = CodeImage.of(compiled.unwrap().linked)
+		var counts = WalkCounts.none()
+		for section in image.linked.sections() 'sections'
+			match section.source 'source'
+				irFunction(name, _) then holdSection(image, section: section, name: name, compiled: true, intrinsic: false, arch: machine.arch, counts: counts)
+				routine(name, _) then holdSection(image, section: section, name: name, compiled: false, intrinsic: false, arch: machine.arch, counts: counts)
+				intrinsic(name) then holdSection(image, section: section, name: name, compiled: false, intrinsic: true, arch: machine.arch, counts: counts)
+				data then continue 'sections'
+			end 'source'
+		end 'sections'
+		if (image.rowAt(past(image.code, address: image.codeEnd)) and rowSays) != 0 then panic("{machine.name()}: the byte past the code is in it")
+		if counts.program == 0 or counts.framed == 0 or counts.leaves == 0 or counts.opaque == 0 then panic("{machine.name()}: the image has no code of some kind")
+		// An arm64 function that keeps a register has a frame.
+		if (counts.pushing > 0) != (machine.arch == ast.TargetArch.x64) then panic("{machine.name()}: {counts.pushing} leaves push")
+		made.ended()
+	end 'machines'
+end 'the map of a linked image says of each function what its instructions do to the stack, on x64 and on arm64'

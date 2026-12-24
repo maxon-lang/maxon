@@ -17,14 +17,17 @@ type HarnessTally
 	var largestSteps as Count
 	var totalNanos as Count
 	var probes as model.ProbeTally
+	var stops as model.StopTally
 
 	static function new() returns HarnessTally
-		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0, probes: model.ProbeTally.none()}
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none()}
 	end 'new'
 
-	// add counts a run that took steps steps and nanos nanoseconds and whose probes came to probed, a gap apart from a failure.
-	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count, probed model.ProbeTally)
+	// add counts a run that took steps steps and nanos nanoseconds, whose probes came to probed and whose stop oracle came to
+	// stopped, a gap apart from a failure.
+	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally)
 		probes.add(probed)
+		stops.add(stopped)
 		runs = table.successor(runs)
 		totalSteps = try totalSteps + steps otherwise panic("fuzz: more steps than a word counts")
 		if steps > largestSteps then largestSteps = steps
@@ -40,12 +43,18 @@ type HarnessTally
 		return failures > 0 or gaps > 0
 	end 'failed'
 
+	// neverJudged is whether the harness, one that judges stops as judgesStops says, ran and had the stop oracle judge none,
+	// which fails it: its runs passed with nothing held.
+	function neverJudged(judgesStops bool) returns bool
+		return judgesStops and runs > 0 and stops.judged == 0
+	end 'neverJudged'
+
 	// summary is the line of the harness name's counts: its runs, failures and gaps, the mean steps of a run and the most that
-	// one took against the limit of its runs, the mean milliseconds of a run, and what the probes of the scheduler's state judged and
-	// skipped, so that an oracle that never judged shows as one.
+	// one took against the limit of its runs, the mean milliseconds of a run, what the probes of the scheduler's state judged and
+	// skipped, and what the stop oracle judged, so that an oracle that never judged shows as one.
 	function summary(name String, limit Count) returns String
 		if runs == 0 then return "{name}: no runs"
-		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {limit}) and {millisText(totalNanos / runs)} ms per run; {probes.text()}"
+		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {limit}) and {millisText(totalNanos / runs)} ms per run; {probes.text()}; {stops.text()}"
 	end 'summary'
 end 'HarnessTally'
 
@@ -69,13 +78,14 @@ type SeedRun
 	var nanos as Count
 	var ended as String
 	var probes as model.ProbeTally
+	var stops as model.StopTally
 
-	static function make(kind ModelVerdictKind, steps Count, nanos Count, consumes ended String, consumes probes model.ProbeTally) returns SeedRun
-		return SeedRun{kind: kind, steps: steps, nanos: nanos, ended: ended, probes: probes}
+	static function make(kind ModelVerdictKind, steps Count, nanos Count, consumes ended String, consumes probes model.ProbeTally, consumes stops model.StopTally) returns SeedRun
+		return SeedRun{kind: kind, steps: steps, nanos: nanos, ended: ended, probes: probes, stops: stops}
 	end 'make'
 
 	static function waiting() returns SeedRun
-		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none()}
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none()}
 	end 'waiting'
 end 'SeedRun'
 
@@ -117,7 +127,7 @@ type BuiltHarness
 		let verdict = judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: GapExcuse.never)
 		var ended = outcome.ending.text()
 		if verdict.kind == ModelVerdictKind.failed and modelStatusOf(outcome.ending).isSome() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
-		return SeedRun.make(verdict.kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone())
+		return SeedRun.make(verdict.kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone())
 	end 'run'
 end 'BuiltHarness'
 
@@ -274,7 +284,7 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'
 			for (i, run) in runs.enumerated() 'own'
-				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes)
+				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops)
 			end 'own'
 			tallied = table.successor(tallied)
 		end 'tallies'
@@ -300,12 +310,18 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 	if not searchedSeeds(harnesses, options: options, runtimeNote: runtimeNote) then return fuzzFailedExitCode
 	var failed = false
 	var probes = model.ProbeTally.none()
+	var stops = model.StopTally.none()
 	for harness in harnesses 'harnesses'
 		probes.add(harness.tally.probes)
+		stops.add(harness.tally.stops)
 		print("{harness.tally.summary(harness.name, limit: harness.directive.stepLimit())}\n")
 		if harness.tally.failed() then failed = true
+		if harness.tally.neverJudged(harness.directive.judgesStops) 'unjudged'
+			print("{harness.name}: failure: the harness is there for the stop oracle, which judged nothing in any of its runs\n")
+			failed = true
+		end 'unjudged'
 	end 'harnesses'
-	print("every harness: {probes.text()}\n")
+	print("every harness: {probes.text()}; {stops.text()}\n")
 	if failed then return diagnosticsExitCode
 	return 0
 end 'schedulerLane'

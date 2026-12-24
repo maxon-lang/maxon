@@ -121,8 +121,8 @@ thread now roots. The behaviour handed on then goes to the tail of the processor
 and a turn that ended at 64 with the next message handed on marks the service behind. A behaviour may be preempted or park,
 holding only its own service.
 
-Runtime code is never stopped by the monitor or a signal: a preemption only asks, and runtime code never answers
-(docs/COMPILER.md, "Green threads"). So the stretches that read a record and compare-exchange its words, and the spin for a
+Runtime code is never stopped by the monitor or a signal: a preemption that finds a green thread there asks, and has it stop
+once the call has returned to the program (docs/COMPILER.md, "Green threads"). So the stretches that read a record and compare-exchange its words, and the spin for a
 link in `releaseService`, never wait on a stopped green thread.
 
 ## Slowed senders

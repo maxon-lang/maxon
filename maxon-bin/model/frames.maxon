@@ -4,7 +4,8 @@
 
 // The words of a frame's header, by their places: where the frame below starts in its chunk; its function's layout, over the
 // register its call's error goes into; the block and the instruction it is at, while another frame runs above it; its frame pointer; the stack pointer a call
-// it made left before the return address; and what it does when that call returns. headerWords is how many there are.
+// it made left before the return address, or, in a function that keeps no frame record, which calls nothing, the stack
+// pointer past its pushes; and what it does when that call returns. headerWords is how many there are.
 let belowWord = 0 as Count
 
 let calleeWord = 1 as Count
@@ -105,7 +106,8 @@ end 'AfterCall'
 typealias AfterCalls = Array with AfterCall
 
 // FrameLayout is what every frame of a function of the IR has alike: the function, by its place in the index, the unit whose
-// code the link kept for it and where that code starts; where in a frame each register's further lanes are (extraAt, which
+// code the link kept for it and where that code starts; whether it keeps no frame record, as a leaf of the map of the code
+// does, and then the registers it pushes; how far past its start the address of a thread stopped in it is; where in a frame each register's further lanes are (extraAt, which
 // has one entry past the registers, where the parameters' words start); each parameter's first word among those words
 // (wordAt, backend.layParams); the place the convention passes each of those words in; the words of a frame, and the bytes
 // of the program's stack its function's frame takes.
@@ -113,14 +115,18 @@ type FrameLayout
 	var code as Count
 	var unit as Count
 	var entry as Count
+	var leaf as bool
+	var pushes as Count
+	var stoppedOffset as Count
 	var extraAt as project.CountList
 	var wordAt as project.CountList
 	var places as project.CountList
 	var words as Count
 	var stackBytes as Count
 
-	// of is the layout of the frames of f, the function at code, the body of a closure where closure says so.
-	static function of(f ir.IrFunction, closure bool, code Count, unit Count, entry Count) returns FrameLayout
+	// of is the layout of the frames of f, the function at code, the body of a closure where closure says so, which the map of
+	// the code walks as walk says, and whose stopped threads are stoppedOffset past its entry.
+	static function of(f ir.IrFunction, closure bool, code Count, unit Count, entry Count, walk backend.CodeWalk, stoppedOffset Count) returns FrameLayout
 		var extraAt = project.CountList.create(0)
 		var at = headerWords + f.regs.count()
 		for kind in f.regs 'registers'
@@ -141,7 +147,13 @@ type FrameLayout
 		let words = try at + places.count() otherwise panic("model: a frame past memory")
 		if f.blocks.count() > halfMask or f.instrs.count() > halfMask then panic("model: a function past what a frame's header names")
 		let stackBytes = target.alignUp(try (backend.slotsWords(f) + f.frameBoxes * backend.ifaceBoxWords) * bytesPerWord otherwise panic("model: a frame past memory"), alignment: frameAlignment)
-		return FrameLayout{code: code, unit: unit, entry: entry, extraAt: extraAt, wordAt: wordAt, places: places, words: words, stackBytes: stackBytes}
+		let pushed = leafPushes(walk)
+		let leaf = pushed.isSome()
+		let pushes = match consumes pushed 'leaf'
+			some(registers) gives registers
+			none gives 0 as Count
+		end 'leaf'
+		return FrameLayout{code: code, unit: unit, entry: entry, leaf: leaf, pushes: pushes, stoppedOffset: stoppedOffset, extraAt: extraAt, wordAt: wordAt, places: places, words: words, stackBytes: stackBytes}
 	end 'of'
 
 	// laneAt is where in a frame the lane past the first of the register of an index is.

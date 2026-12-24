@@ -567,6 +567,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	try release.writeWord(0, value: 0) otherwise panic("the release word is mapped")
 	let holder = spawn Holder.create()
 	try holder.hold() otherwise panic("an open mailbox with room takes the send")
 	Scheduler.yield()

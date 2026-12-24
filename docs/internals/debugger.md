@@ -55,6 +55,13 @@ for a bound with the reported thread unanswered, and says whether that thread ra
 **Preemption.** A debugged program is preempted asynchronously as any program is. Correctness at a stop rests on the host
 contract (an exception stays unanswered until the program runs) and on the step-resume trap.
 
+**A changed return.** A green thread asked to stop while it runs the runtime's code has a return into its program's code
+changed to `rt.returnPreempt` ([COMPILER](../COMPILER.md), "A stop at a return"). Every return address
+that a walk or a step reads goes through `originalReturn`, which gives the address the green thread's record keeps. A thread
+stopped in the stub stands in the caller of the changed return, and a step runs it on to that address as it runs a call over.
+The profiler's memory of a held thread copies the stack again until the word that keeps the address reads the same before and
+after the copy.
+
 **Resuming off a breakpoint.** The engine lifts the trap, single-steps the thread over the instruction and plants the trap
 again. Every other thread is suspended for that one step, so a trap is out only while the stepping thread runs.
 
