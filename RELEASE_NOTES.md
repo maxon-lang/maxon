@@ -536,6 +536,12 @@ release's version as its heading when the release is cut.
   the target's authority, and no longer the `Host` field that was sent.
   Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
 
+#### Threads
+
+- A program whose green threads need more than 10,000 threads at once, as one with that many blocking calls under way does,
+  ends with `fatal error: thread exhaustion` (exit 2), as a Go program does. 0.7.0 set no limit of its own.
+  Fix: bound how many blocking calls are under way at once.
+
 ### Added
 
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,

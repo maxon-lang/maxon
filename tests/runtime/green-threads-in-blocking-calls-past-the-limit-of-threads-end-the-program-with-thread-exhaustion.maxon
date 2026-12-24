@@ -1,0 +1,38 @@
+// The threads that run green threads are at most schedMostThreads, Go's sched.maxmcount, and the thread that would pass it ends the
+// program with Go's fatal error. Main lowers the limit to a few above the threads there are and starts more green threads than that,
+// each in a blocking call that holds its thread, so that each processor the monitor takes back goes to a thread more.
+// expect-exit: 2
+// expect-stderr: fatal error: thread exhaustion
+//> the limit of threads is lowered
+// unsupported-targets: wasm32-wasi
+
+let testSpare = 3 as Count
+
+let testCallers = 16 as Count
+
+let testCallMicros = 1000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	__Raw.storeRelease(scheduler, offset: schedMostThreadsOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedMachinesOffset), right: testSpare))
+	print("the limit of threads is lowered\n")
+	let callers = alloc(testCallers * wordBytes)
+	for i in 0 upto testCallers 'starts'
+		let caller = greenSpawn(__Raw.codeAddress("testCaller"))
+		__Raw.storeWord(callers, offset: i * wordBytes, value: caller)
+		greenReady(caller)
+	end 'starts'
+	for i in 0 upto testCallers 'calls'
+		_ = greenAwait(__Raw.loadWord(callers, offset: i * wordBytes))
+	end 'calls'
+	free(callers)
+	print("every call ran, past the limit of threads\n")
+	return 0
+end 'main'
+
+function testCaller(g Count) returns Count
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+	exitBlocking()
+	return 0
+end 'testCaller'

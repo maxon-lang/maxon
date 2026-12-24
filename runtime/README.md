@@ -427,6 +427,12 @@ goroutine's is. Where it differs from Go, and why:
   and waits (Go's stoplockedm), and the thread that takes it from a queue hands that thread its processor (startlockedm), as
   Go's schedule does; nothing else of the scheduler changes. What the pin adds to a thread is in its block, since the main
   thread's context is the entry's, of the size the seed gave it.
+- **Every thread that runs green threads is made at one door** (`takeThreadFor`, then `newThread`). The hold of the scheduler's
+  lock that finds no idle thread reserves the new one's number (Go's mReserveID), so it counts as running while it is made, and
+  past `schedMostThreadsOffset`, Go's `maxmcount`, the program ends with `fatal error: thread exhaustion`. On Linux and macOS a
+  start refused with `EAGAIN` is asked again (Go's retryOnEAGAIN). A creator with a green thread pinned to it hands the start to
+  the template thread (Go's templateThread), which the first pin makes before it writes a link and which, as the monitor, is in
+  no count of threads.
 - **Timers are a heap for each processor under a lock of its own**, as Go's are since 1.14 (`timers.maxon`).
 - **`main` is a green thread, as Go's is a goroutine, in a program that uses the scheduler.** The stub calls `mainRun` with
   the code that calls `main`, which runs it on a green thread and the scheduler on the main thread; the thread that runs `main`'s
@@ -434,7 +440,7 @@ goroutine's is. Where it differs from Go, and why:
   comes back to the entry instead once the end of the program is decided, to report what is still live or count the boxes).
   As Go's newproc wakes no thread before main has started, `main`'s green thread is queued on the main thread's processor
   with no thread woken for it (`queueReady`), so a program starts one thread of its own, the monitor's, until it makes work
-  for more. A program whose code reaches no green thread is linked without any of this (docs/COMPILER.md, "Main with or without
+  for more or pins one. A program whose code reaches no green thread is linked without any of this (docs/COMPILER.md, "Main with or without
   the scheduler"): `main` runs on the main thread, and the link puts routines that do nothing in place of `enterBlocking`,
   `exitBlocking`, `preemptionPoint` and `takeExitClaim`, and the stub's own in place of `osSetExitCode`, so the runtime's shared code never
   tests which kind of program it is in. Go has no such program; maxon's runtime starts its scheduler only for a program

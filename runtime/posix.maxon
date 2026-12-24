@@ -542,6 +542,38 @@
 		if listsEntry(name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: name, nameLength: nameLength)
 	end 'listEntry'
 
+	// startTries is how many times the start of a thread is asked while the system answers EAGAIN, Go's 20.
+	let startTries = 20 as Count
+
+	// retryOnEAGAIN is Go's retryOnEAGAIN: code, which is called with argument and answers 0 or an errno, is called again while
+	// it answers EAGAIN, up to startTries times, a millisecond more apart at each. It gives the last answer. Each gap is slept
+	// to its end, as a timed wait is (timeLeft): a preemption's signal ends a sleep early, and the monitor sends one again and
+	// again to a green thread that it has asked to stop.
+	function retryOnEAGAIN(code Count, argument Count) returns Count
+		let context = __Raw.threadContext()
+		var gap = nanosPerMilli
+		for _ in 0 upto startTries 'tries'
+			let answer = __Raw.callCode1(code, arg1: argument)
+			if answer != eagain then return answer
+			let until = __Raw.wrappingAdd(nanotime(context), right: gap)
+			var left = gap
+			while left > 0 'gap'
+				sleepMicros(context, micros: __Raw.wrappingAdd(left, right: nanosPerMicro - 1) / nanosPerMicro)
+				left = timeLeft(context, deadline: until)
+			end 'gap'
+			gap = __Raw.wrappingAdd(gap, right: nanosPerMilli)
+		end 'tries'
+		return eagain
+	end 'retryOnEAGAIN'
+
+	// startRetried starts a thread by code, under retryOnEAGAIN, and ends the program where the system still refuses it, with Go's
+	// hint where it is for want of processes (Go's newosproc). Its caller holds no lock, since the tries sleep.
+	function startRetried(code Count, argument Count)
+		let answer = retryOnEAGAIN(code, argument: argument)
+		if answer == eagain then panic("cannot start a worker thread; may need to increase max user processes (ulimit -u)")
+		if answer != 0 then panic("cannot start a worker thread")
+	end 'startRetried'
+
 	// sleepMicros sleeps a thread for at least a number of microseconds, through the timespec of its block, or of its frame on a thread
 	// that no scheduler has given a block (WSL's launcher); a signal that ends the sleep early only shortens the round. On macOS the
 	// monitor sleeps on its critical timer instead (monitorTimerSleep).

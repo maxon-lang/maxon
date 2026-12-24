@@ -1,0 +1,76 @@
+// The start of a thread that the system refuses with EAGAIN, as it does while the user's processes are at their limit, is asked
+// again, as Go's retryOnEAGAIN asks clone and pthread_create: up to 20 times, a millisecond more apart at each. Any other answer
+// stands at once. The starts here are the test's own code, which refuses a number of calls.
+//> refused 3 times: answered 0 at call 4, after the sleeps between them
+//> refused for good: answered EAGAIN at call 20, after the sleeps between them
+//> refused with another errno: answered it at call 1
+// unsupported-targets: x64-windows, wasm32-wasi
+
+// The record the test's code reads and counts: how many calls it refuses, what it answers as it refuses, and the calls so far.
+let testRefusalsOffset = 0 as Count
+
+let testAnswerOffset = 8 as Count
+
+let testCallsOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+let testRefusals = 3 as Count
+
+let testAlways = 1000 as Count
+
+// The least that the sleeps between the calls come to: 1, 2 and 3 ms, and 1 up to 19 ms.
+let testShortNanos = 6000000 as Count
+
+let testLongNanos = 190000000 as Count
+
+function main() returns ExitCode
+	// The sleeps and their clock are those of a thread of the scheduler, which a green thread gives the program.
+	let starts = greenSpawn(__Raw.codeAddress("testStarts"))
+	greenReady(starts)
+	_ = greenAwait(starts)
+	return 0
+end 'main'
+
+function testStarts(g Count) returns Count
+	let record = alloc(testRecordBytes)
+	let answered = testRetry(record, refusals: testRefusals, answer: eagain, least: testShortNanos)
+	print("refused 3 times: answered {answered.answer} at call {answered.calls}, {answered.paced}\n")
+	let refused = testRetry(record, refusals: testAlways, answer: eagain, least: testLongNanos)
+	if refused.answer != eagain then panic("a start that was always refused did not answer EAGAIN")
+	print("refused for good: answered EAGAIN at call {refused.calls}, {refused.paced}\n")
+	let other = testRetry(record, refusals: testAlways, answer: einval, least: 0)
+	if other.answer != einval then panic("another errno than EAGAIN did not stand")
+	print("refused with another errno: answered it at call {other.calls}\n")
+	free(record)
+	return 0
+end 'testStarts'
+
+type TestRetried
+	export var answer as Count
+	export var calls as Count
+	export var paced as String
+
+	static function create(answer Count, calls Count, consumes paced String) returns Self
+		return Self{answer: answer, calls: calls, paced: paced}
+	end 'create'
+end 'TestRetried'
+
+// testRetry runs retryOnEAGAIN over testStart, and says whether it took the least nanoseconds that the sleeps between its calls
+// come to.
+function testRetry(record Count, refusals Count, answer Count, least Count) returns TestRetried
+	__Raw.storeWord(record, offset: testRefusalsOffset, value: refusals)
+	__Raw.storeWord(record, offset: testAnswerOffset, value: answer)
+	__Raw.storeWord(record, offset: testCallsOffset, value: 0)
+	let before = nanotime(__Raw.threadContext())
+	let answered = retryOnEAGAIN(__Raw.codeAddress("testStart"), argument: record)
+	let took = __Raw.wrappingSub(nanotime(__Raw.threadContext()), right: before)
+	let paced = "after the sleeps between them" if took >= least else "with no sleeps between them"
+	return TestRetried.create(answered, calls: __Raw.loadWord(record, offset: testCallsOffset), paced: paced)
+end 'testRetry'
+
+function testStart(record Count) returns Count
+	let call = __Raw.atomicAdd(record, offset: testCallsOffset, value: 1)
+	if call < __Raw.loadWord(record, offset: testRefusalsOffset) then return __Raw.loadWord(record, offset: testAnswerOffset)
+	return 0
+end 'testStart'

@@ -1052,6 +1052,7 @@
 	// commits a page at a time, its lowest page the guard, whose address the context keeps for the fault handler. The top
 	// word of the stack holds the thread's context, and is the word that the thread's fs points at (rt.threadStart); every frame
 	// record of the thread lies below it, the bound a walk of its frames keeps to (contextStackRootOffset), as the main thread's.
+	// A clone refused for want of processes is asked again (startRetried).
 	function startThread(context Count)
 		let block = mapReserve(stackReserveBytes)
 		if failed(block) then panic("cannot map a worker thread's stack")
@@ -1060,8 +1061,16 @@
 		let top = __Raw.wrappingAdd(block, right: stackReserveBytes - 2 * wordBytes)
 		__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
 		__Raw.storeWord(top, offset: 0, value: context)
-		if failed(__Raw.callCode1(__Raw.threadStartAddress(), arg1: top)) then panic("cannot start a worker thread")
+		startRetried(__Raw.codeAddress("cloneWorker"), argument: top)
 	end 'startThread'
+
+	// cloneWorker makes the thread whose stack's top word is at top (rt.threadStart), and answers 0 or the kernel's errno. The new
+	// thread starts on that stack and never comes back here.
+	function cloneWorker(top Count) returns Count
+		let made = __Raw.callCode1(__Raw.threadStartAddress(), arg1: top)
+		if failed(made) then return errnoOf(made)
+		return 0
+	end 'cloneWorker'
 
 	// onlineProcessors is how many processors the process may run on, the bits of its affinity mask, which maxon's runtime
 	// counts too; 0 when the kernel does not say.

@@ -674,6 +674,11 @@
   last waiter or timer to go while a thread waits in the event queue breaks its wait (`breakIdlePoller`, maxon's
   `__sched_break_idle_poller`). The interpreter ends the same way, with the same line and code, where no thread can run and no
   timer is set.
+  At most 10,000 threads run green threads, Go's `maxmcount` (`schedMostThreadsOffset`): the thread that would pass it is refused
+  as its number is reserved (`reserveThread`), and the program ends with `fatal error: thread exhaustion` and exit code 2. On
+  Linux and macOS a thread's start that the system refuses with `EAGAIN` is asked again, up to 20 times over about 0.2 s, as Go's
+  `newosproc` asks (`retryOnEAGAIN`). A thread that is needed by a thread with a green thread pinned to it is started by a
+  template thread, which the process's first pin makes (Go's `templateThread`), so it inherits nothing of the pinned thread.
   `MachinePin` is maxon's (`stdlib/system/machinepin`, not converted) over the library's `__ManagedPin`
   (`stdlib/system/machinepin/managedPin.maxon`, a type of the raw surface that only the library tiers name, as `__ManagedFile` is):
   `acquire()` takes one pin as `Scheduler.pinToMachine()` does,

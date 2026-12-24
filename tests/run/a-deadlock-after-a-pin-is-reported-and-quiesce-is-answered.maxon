@@ -1,0 +1,42 @@
+// The thread that starts threads for pinned ones, which a program's first pin makes, is no thread that runs green threads: with main
+// pinned and waiting, a scheduler that has nothing left to run answers Scheduler.quiesce(), and then finds the deadlock and ends the
+// program with Go's fatal error, where a count that held the template would wait for good.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> quiesced with 1 left
+
+typealias Tally = int(0 to 1000)
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+function main() returns ExitCode
+	_ = Scheduler.pinToMachine()
+	let waiting = async waitForTheService()
+	print("quiesced with {Scheduler.quiesce()} left\n")
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
