@@ -1336,7 +1336,7 @@ end 'pooledStackFloor'
 // past the code does, which is of codeOutside. It takes no lock and allocates nothing: a signal's handler asks.
 function codeRowAt(address Count) returns Count
 	let map = __Raw.codeMapAddress()
-	let at = __Raw.wrappingSub(address, right: __Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset)))
+	let at = __Raw.wrappingSub(address, right: codeFirst(map))
 	var low = 0 as Count
 	var high = __Raw.loadWord(map, offset: codeMapRowsOffset)
 	// The first row starts at 0, so low is always a row that starts at or before the address.
@@ -1350,6 +1350,11 @@ function codeRowAt(address Count) returns Count
 	end 'search'
 	return codeMapRow(map, index: low)
 end 'codeRowAt'
+
+// codeFirst is the address of the code's first byte, which the starts of the map's rows count from.
+function codeFirst(map Count) returns Count
+	return __Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset))
+end 'codeFirst'
 
 // codeMapRowShift is what an index of the map's rows is shifted up by: a row is a word.
 let codeMapRowShift = 3 as Count
@@ -1427,7 +1432,7 @@ end 'resumeAt'
 				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
 				if (row and codeRowKindMask) == codeLeaf or __Raw.loadWord32(instruction, offset: 0) == arm64Return then place = link
 			#else
-				place = x64OwnReturn(row, instruction: instruction, stackPointer: stackPointer)
+				place = x64OwnReturn(row, start: __Raw.wrappingAdd(codeFirst(__Raw.codeMapAddress()), right: row shr codeRowStartShift), instruction: instruction, stackPointer: stackPointer)
 			#endif
 		end 'image'
 		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
@@ -1492,18 +1497,16 @@ end 'resumeAt'
 		let x64PointFrameMask = 0xFFFFFF as Count
 
 		// x64OwnReturn is the address of the word that holds the return of the function an instruction is in, whose row of the map is
-		// given, or noReturnSlot where the chain of frame records tells it. The chain would not do before a function has its record: in one
-		// that rt.asyncPreempt calls it starts at the address of the stopped code, which is no return, and in one that the handler of a
-		// Windows exception calls, at whatever the system left in rbp.
-		function x64OwnReturn(row Count, instruction Count, stackPointer Count) returns Count
+		// given with the address it starts at, or noReturnSlot where the chain of frame records tells it. The chain would not do before a
+		// function has its record: in one that rt.asyncPreempt calls it starts at the address of the stopped code, which is no return, and
+		// in one that the handler of a Windows exception calls, at whatever the system left in rbp.
+		function x64OwnReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
 			let code = __Raw.loadByte(instruction, offset: 0)
 			if code == x64Return or code == x64PushFrame then return stackPointer
 			if (row and codeRowKindMask) != codeLeaf 'framed'
 				if (__Raw.loadWord32(instruction, offset: 0) and x64PointFrameMask) != x64PointFrame then return noReturnSlot
 				return __Raw.wrappingAdd(stackPointer, right: wordBytes)
 			end 'framed'
-			let map = __Raw.codeMapAddress()
-			let start = __Raw.wrappingAdd(__Raw.wrappingSub(map, right: __Raw.loadWord(map, offset: codeMapCodeBelowOffset)), right: row shr codeRowStartShift)
 			var pushed = (row shr codeRowPushesShift) and codeRowPushesMask
 			if __Raw.wrappingSub(instruction, right: start) < ((row shr codeRowPrologueShift) and codeRowPrologueMask) 'pushing'
 				pushed = __Raw.wrappingSub(pushed, right: x64StackMovesFrom(instruction, first: x64PushFirst))

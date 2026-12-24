@@ -1,23 +1,39 @@
 // A vector of the runtime's source is held across no call: the switch of a green thread in the call keeps only half of
 // each vector register on arm64, so a vector still to be read after a call is refused at its function, on every target.
-// One made after the call, or read only before it, is not.
-// expect-error: E5900 at 6:1
+// One made after the call, or read only before it, is not, and neither is one made of two words of which only a lane is
+// read after it: the lane is the word it was made of, and no vector is left.
+// expect-error: E5900 at 7:1
 
-function testAcross() returns Count
-	let held = __Raw.vectorOfWords(1, high: 2)
+function testAcross(address Count) returns Count
+	let held = __Raw.vectorLoad(address, offset: 0)
 	let text = itoa(7, unsigned: true)
-	return __Raw.wrappingAdd(__Raw.vectorWord(held, lane: 1), right: text.byteLength())
+	__Raw.vectorStore(address, offset: 16, value: held)
+	return text.byteLength()
 end 'testAcross'
 
-function testAfter() returns Count
+function testAfter(address Count) returns Count
 	let text = itoa(7, unsigned: true)
-	let made = __Raw.vectorOfWords(text.byteLength(), high: 2)
-	let low = __Raw.vectorWord(made, lane: 0)
-	return __Raw.wrappingAdd(low, right: itoa(low, unsigned: true).byteLength())
+	let made = __Raw.vectorLoad(address, offset: 0)
+	__Raw.vectorStore(address, offset: 16, value: made)
+	return text.byteLength()
 end 'testAfter'
 
+function testBefore(address Count) returns Count
+	let made = __Raw.vectorLoad(address, offset: 0)
+	__Raw.vectorStore(address, offset: 16, value: made)
+	return itoa(7, unsigned: true).byteLength()
+end 'testBefore'
+
+function testLane(low Count) returns Count
+	let held = __Raw.vectorOfWords(low, high: 2)
+	let text = itoa(7, unsigned: true)
+	return __Raw.wrappingAdd(__Raw.vectorWord(held, lane: 0), right: text.byteLength())
+end 'testLane'
+
 function main() returns ExitCode
-	return (__Raw.wrappingAdd(testAcross(), right: testAfter()) and 0xFF) as ExitCode
+	let room = keep(32)
+	let sum = __Raw.wrappingAdd(testAcross(room), right: testAfter(room))
+	return (__Raw.wrappingAdd(sum, right: __Raw.wrappingAdd(testBefore(room), right: testLane(sum))) and 0xFF) as ExitCode
 end 'main'
 
 // unsupported-targets: wasm32-wasi
