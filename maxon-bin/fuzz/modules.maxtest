@@ -98,7 +98,7 @@ test 'main is the first file and no name is declared twice in a module'
 end 'main is the first file and no name is declared twice in a module'
 
 // editsWithin is how many seeds from the first draw each kind of edit at least once.
-let editsWithin = 40 as Count
+let editsWithin = 60 as Count
 
 test 'every kind of edit is drawn within the stated seeds'
 	var drawn = ModuleEditKind.allCases.clone()
@@ -122,14 +122,14 @@ end 'every kind of edit is drawn within the stated seeds'
 
 // sidesMetSeed is a seed whose first edit draws a change that takes the step of left's tally to that of right's, and whose
 // second moves the call.
-let sidesMetSeed = 4542 as Count
+let sidesMetSeed = 4433 as Count
 
 function checkSidesApart(seed Count)
 	let edit = ModuleEdit.draw(seed)
-	for made in 0 upto editsOfSeed + 1 'edits'
+	for made in 0 upto edit.steps.count() + 1 'edits'
 		let left = edit.valuesOf(Owner.left, made: made)
 		let right = edit.valuesOf(Owner.right, made: made)
-		if left.step == right.step or left.lift == right.lift or left.pad == right.pad or left.weight == right.weight or left.reply == right.reply or left.picked == right.picked then panic("seed {seed}: the two sides have one number after {made} edits")
+		if left.step == right.step or left.lift == right.lift or left.pad == right.pad or left.weight == right.weight or left.reply == right.reply or left.picked == right.picked or left.copied.secret == right.copied.secret then panic("seed {seed}: the two sides have one number after {made} edits")
 	end 'edits'
 end 'checkSidesApart'
 
@@ -139,6 +139,82 @@ test 'no edit of a seed gives the two sides one number'
 		checkSidesApart(seed)
 	end 'seeds'
 end 'no edit of a seed gives the two sides one number'
+
+// appliedWithin is how many seeds from the first apply each edit that is made for the copies relay holds at least leastApplied
+// times, and each way of one that switches something at least once.
+let appliedWithin = 100 as Count
+
+let leastApplied = 4 as Count
+
+// leastClimbed is how many times those seeds apply each form of the edit at two levels at least.
+let leastClimbed = 5 as Count
+
+// wayOf is which way the edit of kind left what it switches in a side whose values are after, and empty for one that switches
+// nothing.
+function wayOf(kind ModuleEditKind, after CopiedValues) returns String
+	return match kind 'kind'
+		movedPrivate gives "below {after.below}"
+		refiledPrivate gives "aside {after.aside}"
+		resizedBody gives "grown {after.grown}"
+		loopedCall gives "looped {after.looped}"
+		stoppedCallee gives "halts {after.halts}"
+		privateConstant or
+		renamedPrivate gives ""
+		movedCall or
+		loopedBody or
+		copiedBody or
+		constantValue or
+		defaultValue or
+		shiftedLines or
+		addedComment or
+		changedString or
+		addedNodes or
+		turnedReply or
+		rawLine or
+		headerValue or
+		handlerLine or
+		addedInstance or
+		addedDeclaration or
+		constantBack or
+		stopBack gives panic("fuzz: {kind.name} is no edit that changes what another module holds")
+		climbedConstant or
+		climbedStop gives ""
+	end 'kind'
+end 'wayOf'
+
+function timesIn(list StringList, sought String) returns Count
+	var times = 0 as Count
+	for each in list 'each'
+		if each == sought then times = table.successor(times)
+	end 'each'
+	return times
+end 'timesIn'
+
+test 'each edit of what relay copies is applied, both ways where it switches, within the stated seeds'
+	var kinds = StringList.create(0)
+	var ways = StringList.create(0)
+	for seed in 1 upto appliedWithin + 1 'seeds'
+		let edit = ModuleEdit.draw(seed)
+		for at in 0 upto edit.steps.count() 'edits'
+			let step = edit.stepAt(at)
+			if not step.kind.remakesCopier() then continue 'edits'
+			kinds.push(step.kind.name.clone())
+			ways.push("{step.kind.name} {wayOf(step.kind, after: edit.valuesOf(step.side, made: table.successor(at)).copied)}")
+		end 'edits'
+	end 'seeds'
+	for kind in ModuleEditKind.allCases 'every'
+		if not kind.remakesCopier() then continue 'every'
+		let times = timesIn(kinds, sought: kind.name)
+		if times < leastApplied then panic("seeds up to {appliedWithin} apply the edit {kind.name} {times} times")
+	end 'every'
+	for form in [ModuleEditKind.climbedConstant, ModuleEditKind.climbedStop] 'forms'
+		let times = timesIn(kinds, sought: form.name)
+		if times < leastClimbed then panic("seeds up to {appliedWithin} apply the edit {form.name} {times} times")
+	end 'forms'
+	for way in ["movedPrivate below true", "movedPrivate below false", "refiledPrivate aside true", "refiledPrivate aside false", "resizedBody grown true", "resizedBody grown false", "loopedCall looped true", "loopedCall looped false", "stoppedCallee halts true", "stoppedCallee halts false"] as StringList 'ways'
+		if timesIn(ways, sought: way) == 0 then panic("no seed up to {appliedWithin} applies an edit that leaves {way}")
+	end 'ways'
+end 'each edit of what relay copies is applied, both ways where it switches, within the stated seeds'
 
 // requireOneSideChanged panics where the files after the refused edit of the seed are not those of earlier but one side's.
 function requireOneSideChanged(earlier GeneratedFileList, files GeneratedFileList, seed Count)
@@ -153,10 +229,65 @@ function requireOneSideChanged(earlier GeneratedFileList, files GeneratedFileLis
 	if changed != 1 then panic("seed {seed}: the refused edit changes {changed} files")
 end 'requireOneSideChanged'
 
-test 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
+// moduleOf is the directory of the file at path.
+function moduleOf(path String) returns String
+	let parts = path.split("/")
+	return (try parts.get(0) otherwise panic("fuzz: a file of no path")).clone()
+end 'moduleOf'
+
+// requireEditWithinOneModule panics unless changed, the files that the edit of kind changed, are of relay where a call moves,
+// of summit and one side where the edit is of two levels, and of one side otherwise: one file of it, but both where the private
+// functions go to its other file, or are renamed while they stand there.
+function requireEditWithinOneModule(changed StringList, kind ModuleEditKind, seed Count)
+	var rest = changed.clone()
+	if kind == ModuleEditKind.climbedConstant or kind == ModuleEditKind.climbedStop 'climbs'
+		rest = rest.filter(function(path String) gives path != moduleFile(summitModule))
+		if rest.count() == changed.count() then panic("seed {seed}: the edit {kind.name} leaves summit as it was")
+	end 'climbs'
+	let wanted = [relayModule.clone()] if kind == ModuleEditKind.movedCall else [Owner.left.name.clone(), Owner.right.name.clone()]
+	let first = try rest.get(0) otherwise panic("seed {seed}: the edit {kind.name} changes no file")
+	let module = moduleOf(first)
+	var within = wanted.contains(module)
+	for path in rest 'changed'
+		if moduleOf(path) != module then within = false
+	end 'changed'
+	let files = rest.count()
+	let counted = match kind 'kind'
+		refiledPrivate gives files == 2
+		renamedPrivate gives files <= 2
+		movedCall or
+		loopedBody or
+		copiedBody or
+		constantValue or
+		defaultValue or
+		shiftedLines or
+		addedComment or
+		changedString or
+		addedNodes or
+		turnedReply or
+		rawLine or
+		headerValue or
+		handlerLine or
+		addedInstance or
+		addedDeclaration or
+		privateConstant or
+		movedPrivate or
+		resizedBody or
+		loopedCall or
+		stoppedCallee or
+		climbedConstant or
+		constantBack or
+		climbedStop or
+		stopBack gives files == 1
+	end 'kind'
+	if not within or not counted then panic("seed {seed}: the edit {kind.name} changes {changed.joined(separator: " ")}")
+end 'requireEditWithinOneModule'
+
+test 'each edit of a seed changes the modules that its kind names'
 	for seed in 1 upto modulesTestSeeds 'seeds'
 		let programs = generateModules(seed)
-		if programs.edits.count() != editsOfSeed then panic("seed {seed}: {programs.edits.count()} edits, not {editsOfSeed}")
+		let edits = editsOfSeed(seed)
+		if programs.edits.count() != edits then panic("seed {seed}: {programs.edits.count()} edits, not {edits}")
 		var earlier = programs.split.clone()
 		for edited in programs.edits 'edits'
 			if earlier.count() != edited.files.count() then panic("seed {seed}: the edit {edited.kind.name} adds or removes a file")
@@ -167,11 +298,9 @@ test 'each edit of a seed changes one file of the split program, the relay where
 				if before.path != after.path then panic("seed {seed}: the edit {edited.kind.name} moves the file {before.path}")
 				if before.text != after.text then changed.push(before.path.clone())
 			end 'files'
-			let wanted = [moduleFile(relayModule)] if edited.kind == ModuleEditKind.movedCall else [moduleFile(Owner.left.name), moduleFile(Owner.right.name)]
-			let only = try changed.get(0) otherwise ""
-			if changed.count() != 1 or not wanted.contains(only) then panic("seed {seed}: the edit {edited.kind.name} changes {changed.joined(separator: " ")}")
+			requireEditWithinOneModule(changed, kind: edited.kind, seed: seed)
 			earlier = edited.files.clone()
 		end 'edits'
 		requireOneSideChanged(earlier, files: programs.refused.files, seed: seed)
 	end 'seeds'
-end 'each edit of a seed changes one file of the split program, the relay where a call moves and a side otherwise'
+end 'each edit of a seed changes the modules that its kind names'

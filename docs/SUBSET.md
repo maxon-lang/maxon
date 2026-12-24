@@ -325,14 +325,16 @@ holds every double, the infinities and NaN among them. A float is an IEEE-754 do
   integers are an integer (see "Where it differs from Maxon" in DIFFERENCES.md): compared in the word that holds both, as an operator's operands
   are, two aliases with no common ancestor refused as an operator's are (`E3005`), and the result of the operands' alias or,
   with none, of the exact range of the smaller or the larger (`maxon-bin/check/floats.maxon`, `callPick`).
-- A float prints as maxon prints one: the shortest decimal that reads back as the same double, always with a fraction and
+- A float prints in maxon's notation: the shortest decimal that reads back as the same double, always with a fraction and
   never with an exponent (`100.0`, `0.1`, `-0.0`, `inf`, `nan`); a diagnostic writes maxon's notation (`2.5`, `1E+20`).
 
 The compiler has no floats of its own, so `maxon-bin/ast/floats.maxon` computes on the 64 bits of a double with exact integer
 arithmetic: a value is a ratio of big integers times a power of two, rounded once, ties to even. It reads literals, folds
-constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively by
-the same algorithm, maxon's: the exact decimal of the double rounded to 1, 2, ... significant digits, the first that lies
-between the midpoints to its neighbours. Natively a float is in an xmm register, computed with SSE2 (and SSE4.1's
+constants, runs the interpreter's float operations and writes the text; `runtime/floats.maxon` writes the text natively.
+Both find the shortest digits with `runtime/floatdigits.maxon`, one text that the compiler holds a copy of: integer
+arithmetic on words over a table of 128-bit powers of ten, which `tools/gen/floatpowers` computes, giving the fewest
+significant digits that read back as the double and, among those, the nearest. Natively a float is in an xmm register,
+computed with SSE2 (and SSE4.1's
 `roundsd`) on any of `xmm0` to `xmm15`, and passed to and returned from a call in one (see "Floats across calls" in COMPILER.md); it is
 a word like any other in memory, and to the integer operations that read its bits (negation, `abs`), which `movq` moves
 it to (see "The machine IR" in COMPILER.md).
@@ -405,7 +407,7 @@ end 'forms'
   sets the facts on the function's entry (`FuncFacts.diverges`, `alwaysThrows`): what the body shows alone, then, until a
   round finds no more, a function whose paths end in calls of ones already found (`check.inferDiverging`), reading a call
   written with a function's name, bare or after its module's, or after the built-in type whose row it is; the check of the body marks the statement
-  (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module summary and the build cache.
+  (`ExprStmt.Diverges`). The fact travels to other modules in the entry, so in the module's surface digest and the build cache.
 - **Proven accesses.** A `get` or a `set` of an `Array` or a `FixedArray`, and a `remove` or a `swapRemove` of an `Array` (a call whose built-in
   row says `Requires`), whose index the range analysis proves below the collection's count, and a `first`, a `last` or a `pop`
   of an `Array` the analysis proves is not empty, and a `slice(start, endIndex: e)` of an `Array` whose run it proves inside
@@ -4320,8 +4322,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message's entry (`sendErrTy`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
   declare-stage file, and a typealias of another module's error is `E2015`, since the typealiases come before that module's declare;
   a typealias of the module's own is fine. The name is no text of its own: the error is made from the message's declaration, so
-  the build cache's module summary and key already hold it, in the shown text that names the message and the types of its
-  parameters, and in the summaries of the modules that declare those types. A library author who passes an `HttpExchange` to a
+  the build cache's surface digest and keys of the module already hold it, in the shown text that names the message and the types of its
+  parameters, and in the surface digests of the modules that declare those types. A library author who passes an `HttpExchange` to a
   connection's message writes the parameter `consumes`, the kind with no policy or `has backlogPolicy Keep`, and a handler at each send, or a
   function that throws the error.
 - **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
@@ -4566,7 +4568,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   A call of a requirement of such an interface, through a value of it or a bound `where T implements Route`, may sleep or do
   I/O and nothing more (`noteCall`): it adds no wait on another party and no send. The flag is part of the interface's
   declaration (`ast.TypeEntry.requiresService`), so a module that names the interface reads it from there, and of the public
-  text that the build cache's summary of a module digests (`ast.Surface`), whose header line holds it. It holds for the
+  text that the build cache's surface digest of a module digests (`ast.Surface`), whose header line holds it. It holds for the
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
   extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
   at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is
@@ -5410,8 +5412,9 @@ type). The formatter lays out every branch, as it only moves whitespace: a branc
 too for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
 statements. Every block opened inside a branch must end in that same branch. A branch cannot close a block
 opened outside it. Both checks apply even when the target leaves the branch out (`E2010`). The blocks are counted from the
-words of the lines, so where they do not balance the file is parsed up to that point with the branch taken, and its first
-syntax error, or the lexer's in the `#if`, is reported in place of the imbalance.
+words of the lines, so where they do not balance the file is parsed up to that point with the branch taken, and the first
+syntax error in that branch, its nested directives included, or a lexical error there, is reported in place of the
+imbalance. An error outside the branch does not take its place.
 
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the

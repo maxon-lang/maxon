@@ -2,8 +2,22 @@
 // build after an edit of another module, which restores them, makes of them what a build that keeps nothing makes. Each case edits one
 // module after another, on one cache, since what a kept module holds of another is read a build later than the one that kept it.
 
+// ModuleEdit is before given as after in the source of the module called module.
+type ModuleEdit
+	let module as String
+	let before as String
+	let after as String
+
+	static function make(module String, before String, after String) returns ModuleEdit
+		return ModuleEdit{module: module.clone(), before: before.clone(), after: after.clone()}
+	end 'make'
+end 'ModuleEdit'
+
+typealias ModuleEdits = Array with ModuleEdit
+
 // KeptStep is an edit of the module called module, made after those before it, what it does, how many modules the build after it
-// lowers, and the other modules that the same build finds touched.
+// lowers, the other modules that the same build finds touched, the edits (also) that it finds beside it and
+// whether it is held to one compile (runsOnce).
 type KeptStep
 	let what as String
 	let module as String
@@ -11,9 +25,11 @@ type KeptStep
 	let after as String
 	let lowers as Count
 	let touched as ast.StringList
+	let also as ModuleEdits
+	let runsOnce as bool
 
-	static function make(what String, module String, before String, after String, lowers Count, touched ast.StringList = ast.StringList.create(0)) returns KeptStep
-		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone()}
+	static function make(what String, module String, before String, after String, lowers Count, touched ast.StringList = ast.StringList.create(0), also ModuleEdits = ModuleEdits.create(0), runsOnce bool = false) returns KeptStep
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone(), also: also.clone(), runsOnce: runsOnce}
 	end 'make'
 end 'KeptStep'
 
@@ -23,6 +39,15 @@ typealias KeptSteps = Array with KeptStep
 function uncopied() returns String
 	return manySteps().replace("note()", with: "print(\"\")")
 end 'uncopied'
+
+// scaledSteps are the first statements of a body of n and by that costs more than a call of it is copied for elsewhere, and calls nothing.
+function scaledSteps() returns String
+	var steps = "\tvar s = n\n"
+	for i in 0 upto 30 'steps'
+		steps = "{steps}\tif s > by * {i} then s = s / 2\n"
+	end 'steps'
+	return "{steps}\tif s > 5 then return s\n"
+end 'scaledSteps'
 
 // expectSteps builds the program of modules, and again after each of steps, on the cache that the builds before filled. It holds each
 // build to lowering the modules that the step says and to leaving what a build that keeps nothing leaves, and then holds what the
@@ -41,14 +66,19 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps)
 	var faults = ast.StringList.create(0)
 	for (at, step) in steps.enumerated() 'steps'
 		program.edit(step.module, before: step.before, after: step.after)
+		for edit in step.also 'also'
+			program.edit(edit.module, before: edit.before, after: edit.after)
+		end 'also'
 		for name in step.touched 'touched'
 			program.touch(name, mark: at as Count)
 		end 'touched'
 		let (warm, warmBytes) = storedAnswer(program, runtime: runtime, options: program.measured(options))
 		let warmSidecar = readText(mxdbg.sidecarPathOf(program.exe))
 		let lowered = loweredIn(program.metrics)
+		let compiles = compilesIn(program.metrics)
 		let (clean, cleanBytes) = storedAnswer(program, runtime: runtime, options: anew)
 		if lowered != step.lowers then faults.push("after {step.what}, the build lowered {lowered} modules, not {step.lowers}")
+		if step.runsOnce and compiles != 1 then faults.push("after {step.what}, the build ran {compiles} compiles, not one")
 		if warm != clean then faults.push("after {step.what}, the program built from the cache answers\n{warm}\nand one built from nothing\n{clean}")
 		if warmBytes != cleanBytes then faults.push("after {step.what}, the executable built from the cache differs from one built from nothing")
 		if warmSidecar != readText(mxdbg.sidecarPathOf(program.exe)) then faults.push("after {step.what}, the sidecar built from the cache differs from one built from nothing")
@@ -75,7 +105,7 @@ test 'a build after a private edit keeps the module that sends to a service of t
 end 'a build after a private edit keeps the module that sends to a service of the edited one through its interface'
 
 test 'a build after a private edit keeps the modules that hold a generic type, a default closure and a conformance of the edited one'
-	expectSteps("private-mix", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nexport typealias Step = function(Num) returns Num\n\nexport enum Tone\n\tsoft\n\tloud\nend 'Tone'\n\nexport interface Named\n\tfunction label() returns String\nend 'Named'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Box'\n\nfunction quiet(n Num) returns Num\n{uncopied()}\tlet m = n\n\treturn m\nend 'quiet'\n\nexport function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nexport function twice(consumes x T) uses T returns T\n\treturn same(same(x))\nend 'twice'\n\nexport function applied(n Num, by Num = 3, step Step = function(k) gives k) returns Num\n\treturn step(try quiet(n) * by otherwise n)\nend 'applied'\n\nexport function bounded(n Num, top Num) returns Num\n\trequires n <= top\n\n\tlet m = quiet(n)\n\treturn m\nend 'bounded'\n\nexport function pair(n Num) returns (Num, String)\n\treturn (quiet(n), \"p\")\nend 'pair'\n\nexport function named(x T) uses T returns String where T implements Named\n\treturn \"<\{x.label()\}>\"\nend 'named'\n\nextension Box implements Named where T implements Named\n\tfunction label() returns String\n\t\treturn \"box \{held.label()\}\"\n\tend 'label'\nend 'Box'\n"), BesideModule.make("mid", text: "export type Unused\n\tvar n as low.Num\nend 'Unused'\n\nexport typealias NumBox = low.Box with low.Num\n\nexport type Tag\n\texport var n as low.Num\n\n\texport static function of(n low.Num = low.applied(2)) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\nend 'Tag'\n\nextension Tag implements low.Named\n\tfunction label() returns String\n\t\treturn \"tag \{n\}\"\n\tend 'label'\nend 'Tag'\n\nexport function toned(name String) returns String\n\tlet tone = try low.Tone.fromName(name) otherwise low.Tone.soft\n\treturn tone.name\nend 'toned'\n\nexport function made(n low.Num) returns NumBox\n\treturn NumBox.of(low.twice(low.applied(n)))\nend 'made'\n"), BesideModule.make("top", text: "export function all(n low.Num) returns String\n\tlet (a, b) = low.pair(n)\n\tlet box = mid.made(low.twice(a))\n\tlet tag = low.Box.of(mid.Tag.of())\n\treturn \"\{b\} \{box.held\} \{low.named(tag)\} \{mid.toned(\"loud\")\} \{low.bounded(1, top: 2)\} \{low.applied(n, by: 2)\}\"\nend 'all'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.all(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a longer private body", module: "low", before: "\tlet m = n\n\treturn m\nend 'quiet'", after: "\tlet k = [(n, \"a\")]\n\tif k.isEmpty() then return 0\n\treturn n\nend 'quiet'", lowers: 1), KeptStep.make("an edit of the module on top", module: "top", before: "\"loud\"", after: "\"soft\"", lowers: 1), KeptStep.make("an edit of the root", module: layeredMain, before: "all(5)", after: "all(6)", lowers: 1), KeptStep.make("an edit of the module between them", module: "mid", before: "\"tag \{n\}\"", after: "\"label \{n\}\"", lowers: 3)])
+	expectSteps("private-mix", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nexport typealias Step = function(Num) returns Num\n\nexport enum Tone\n\tsoft\n\tloud\nend 'Tone'\n\nexport interface Named\n\tfunction label() returns String\nend 'Named'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Box'\n\nfunction quiet(n Num) returns Num\n{uncopied()}\tlet m = n\n\treturn m\nend 'quiet'\n\nexport function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nexport function twice(consumes x T) uses T returns T\n\treturn same(same(x))\nend 'twice'\n\nexport function applied(n Num, by Num = 3, step Step = function(k) gives k) returns Num\n\treturn step(try quiet(n) * by otherwise n)\nend 'applied'\n\nexport function bounded(n Num, top Num) returns Num\n\trequires n <= top\n\n\tlet m = quiet(n)\n\treturn m\nend 'bounded'\n\nexport function pair(n Num) returns (Num, String)\n\treturn (quiet(n), \"p\")\nend 'pair'\n\nexport function named(x T) uses T returns String where T implements Named\n\treturn \"<\{x.label()\}>\"\nend 'named'\n\nextension Box implements Named where T implements Named\n\tfunction label() returns String\n\t\treturn \"box \{held.label()\}\"\n\tend 'label'\nend 'Box'\n"), BesideModule.make("mid", text: "export type Unused\n\tvar n as low.Num\nend 'Unused'\n\nexport typealias NumBox = low.Box with low.Num\n\nexport type Tag\n\texport var n as low.Num\n\n\texport static function of(n low.Num = low.applied(2)) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\nend 'Tag'\n\nextension Tag implements low.Named\n\tfunction label() returns String\n\t\treturn \"tag \{n\}\"\n\tend 'label'\nend 'Tag'\n\nexport function toned(name String) returns String\n\tlet tone = try low.Tone.fromName(name) otherwise low.Tone.soft\n\treturn tone.name\nend 'toned'\n\nexport function made(n low.Num) returns NumBox\n\treturn NumBox.of(low.twice(low.applied(n)))\nend 'made'\n"), BesideModule.make("top", text: "export function all(n low.Num) returns String\n\tlet (a, b) = low.pair(n)\n\tlet box = mid.made(low.twice(a))\n\tlet tag = low.Box.of(mid.Tag.of())\n\treturn \"\{b\} \{box.held\} \{low.named(tag)\} \{mid.toned(\"loud\")\} \{low.bounded(1, top: 2)\} \{low.applied(n, by: 2)\}\"\nend 'all'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.all(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a longer private body", module: "low", before: "\tlet m = n\n\treturn m\nend 'quiet'", after: "\tlet k = [(n, \"a\")]\n\tif k.isEmpty() then return 0\n\treturn n\nend 'quiet'", lowers: 1), KeptStep.make("an edit of the module on top", module: "top", before: "\"loud\"", after: "\"soft\"", lowers: 1), KeptStep.make("an edit of the root", module: layeredMain, before: "all(5)", after: "all(6)", lowers: 1), KeptStep.make("an edit of the module between them", module: "mid", before: "\"tag \{n\}\"", after: "\"label \{n\}\"", lowers: 2)])
 end 'a build after a private edit keeps the modules that hold a generic type, a default closure and a conformance of the edited one'
 
 test 'a build after a private edit keeps the module that calls a method an extension of another adds, whose bound the edited one declares'
@@ -102,3 +132,38 @@ end 'a build after a declaration is renamed, moved, written twice or taken out i
 test 'a build after a private edit that stops a function of the edited module coming back is done again where it restored a caller'
 	expectSteps("private-diverging", modules: [BesideModule.make("base", text: "export typealias Num = int(0 to 1000000)\n\nfunction halt(n Num)\n{uncopied()}\tprint(\"\{n\}\\n\")\nend 'halt'\n\nexport function stop(n Num)\n{uncopied()}\thalt(n)\nend 'stop'\n"), BesideModule.make("middle", text: "export function onward(n base.Num)\n{uncopied()}\tbase.stop(n)\nend 'onward'\n"), BesideModule.make("top", text: "export function run(n base.Num) returns base.Num\n\tif n > 100 'over'\n\t\tmiddle.onward(n)\n\tend 'over'\n\treturn n\nend 'run'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.run(5)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("a private body never comes back", module: "base", before: "\tprint(\"\{n\}\\n\")\nend 'halt'", after: "\tpanic(\"\{n\}\")\nend 'halt'", lowers: 7, touched: ast.StringList from ["top"]), KeptStep.make("the private body as it was", module: "base", before: "\tpanic(\"\{n\}\")\nend 'halt'", after: "\tprint(\"\{n\}\\n\")\nend 'halt'", lowers: 1, touched: ast.StringList from ["top"])])
 end 'a build after a private edit that stops a function of the edited module coming back is done again where it restored a caller'
+
+// toldMain is the root of a program whose module top tells it a number of n.
+function toldMain(n Count) returns BesideModule
+	return BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.told({n})\}\\n\")\n\treturn 0\nend 'main'\n")
+end 'toldMain'
+
+// low.Door.shut is no leaf and top calls it on a value that mid gives, so that no key of top holds but through mid whether it comes back. The
+// first build after the edit lowers top beside a mid that the order settled on the prediction that it does, and is done again.
+test 'a build done again keeps no unit of a module made beside one that a refuted prediction settled, which a build after the edit is undone would find'
+	expectSteps("refuted-between", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nfunction halt(n Num)\n{uncopied()}\tprint(\"\{n\}\\n\")\nend 'halt'\n\nexport type Door\n\texport var n as Num\n\n\texport static function of(n Num) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\n\n\texport function shut()\n{uncopied().replace("\t", with: "\t\t")}\t\thalt(n)\n\tend 'shut'\nend 'Door'\n"), BesideModule.make("mid", text: "export function door(n low.Num) returns low.Door\n{uncopied()}\treturn low.Door.of(n)\nend 'door'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\tif n > 2 'more'\n\t\tlet d = mid.door(7)\n\t\td.shut()\n\t\tprint(\"past\\n\")\n\tend 'more'\n\treturn n\nend 'told'\n"), toldMain(5)], steps: [KeptStep.make("a private body never comes back", module: "low", before: "\tprint(\"\{n\}\\n\")\nend 'halt'", after: "\tpanic(\"\{n\}\")\nend 'halt'", lowers: 6, touched: ast.StringList from ["top"]), KeptStep.make("the private body as it was", module: "low", before: "\tpanic(\"\{n\}\")\nend 'halt'", after: "\tprint(\"\{n\}\\n\")\nend 'halt'", lowers: 1)])
+end 'a build done again keeps no unit of a module made beside one that a refuted prediction settled, which a build after the edit is undone would find'
+
+// The last step gives low other source with the leaf of the first, so that mid, whose unit of the second step the cache holds, is
+// not settled: the order predicts it from its latest unit, which reads the constant as it was, and settles top on that.
+test 'a build after an edit of a constant that a copied body reads holds the prediction to what the module makes, though the cache holds its unit'
+	let leaf = "\treturn n\nend 'leaf'\n"
+	let edited = "\treturn try n + 1 otherwise n\nend 'leaf'\n"
+	expectSteps("refuted-found", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nexport function leaf(n Num) returns Num\n{leaf}"), BesideModule.make("mid", text: "let answer = 7\n\nexport function constant() returns low.Num\n\treturn answer\nend 'constant'\n\nexport function through(n low.Num) returns low.Num\n\treturn low.leaf(n)\nend 'through'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\tprint(\"\{mid.constant()\}\\n\")\n\treturn n\nend 'told'\n"), BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tprint(\"\{top.told(1)\} \{mid.through(2)\}\\n\")\n\treturn 0\nend 'main'\n")], steps: [KeptStep.make("another leaf", module: "low", before: leaf, after: edited, lowers: 3), KeptStep.make("another constant", module: "mid", before: "answer = 7", after: "answer = 8", lowers: 4), KeptStep.make("the constant and the leaf as they were", module: "mid", before: "answer = 8", after: "answer = 7", lowers: 0, also: [ModuleEdit.make("low", before: edited, after: leaf)]), KeptStep.make("both edits again and a comment in low", module: "low", before: leaf, after: "{edited}\n// a comment\n", lowers: 4, also: [ModuleEdit.make("mid", before: "answer = 7", after: "answer = 8")])])
+end 'a build after an edit of a constant that a copied body reads holds the prediction to what the module makes, though the cache holds its unit'
+
+// scaled is a body that its callers copy where the call passes it a constant from a function that a loop runs (opt.chooseStraight), and grown one that
+// none copies, whose instance has no handle that another module's copy of thin could name it by (opt.stableCallee).
+test 'a build after an edit that changes only what a function gives a module that looks at it is one that keeps nothing'
+	let generic = "function grown(consumes x T) uses T returns T\n"
+	let plain = "function grown(x Num) returns Num\n"
+	let once = "\treturn hot(n)\nend 'runner'"
+	let looped = "\tvar s = 0 as Num\n\tfor i in 0 upto 9 'loop'\n\t\ts = hot(i + 20)\n\tend 'loop'\n\treturn s\nend 'runner'"
+	expectSteps("looked-edits", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nexport function sized(n Num) returns Num\n{uncopied()}\treturn n\nend 'sized'\n\n{generic}{uncopied()}\treturn x\nend 'grown'\n\nexport function thin(n Num) returns Num\n\treturn grown(n)\nend 'thin'\n\nfunction scaled(n Num, by Num) returns Num\n{scaledSteps()}\treturn n\nend 'scaled'\n\nexport function hot(n Num) returns Num\n\treturn scaled(n, by: 3)\nend 'hot'\n\nexport function runner(n Num) returns Num\n{uncopied()}{once}\n"), BesideModule.make("mid", text: "export function sum(n low.Num) returns low.Num\n\treturn try low.sized(n) + low.thin(n) + low.hot(n) otherwise n\nend 'sum'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\treturn mid.sum(4) as Count + low.runner(5) as Count\nend 'told'\n"), toldMain(1)], steps: [KeptStep.make("a body becomes small enough to be a leaf", module: "low", before: "{uncopied()}\treturn n\nend 'sized'", after: "\treturn n\nend 'sized'", lowers: 5), KeptStep.make("a leaf costs more", module: "low", before: "\treturn n\nend 'sized'", after: "\treturn try n * 3 + 1 otherwise n\nend 'sized'", lowers: 3), KeptStep.make("a leaf becomes too large", module: "low", before: "\treturn try n * 3 + 1 otherwise n\nend 'sized'", after: "{uncopied()}\treturn try n * 3 + 1 otherwise n\nend 'sized'", lowers: 3), KeptStep.make("a callee becomes stable", module: "low", before: generic, after: plain, lowers: 5), KeptStep.make("a callee is no longer stable", module: "low", before: plain, after: "{generic}\t// a comment\n", lowers: 1), KeptStep.make("a loop begins to call a function", module: "low", before: once, after: looped, lowers: 5), KeptStep.make("the loop stops calling it", module: "low", before: looped, after: "\t// once\n{once}", lowers: 1)])
+end 'a build after an edit that changes only what a function gives a module that looks at it is one that keeps nothing'
+
+// The leaf's text tells nothing of the constant's edit, so the prediction of low after it is refuted, and one made of the edited low
+// after it is undone would be too.
+test 'a build after an edit that follows an undone one is predicted from what the undoing went back to, and runs one compile'
+	expectSteps("undone", modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\nlet answer = 7\n\nexport function constant() returns Num\n\treturn answer\nend 'constant'\n\nfunction quiet(n Num) returns Num\n{uncopied()}\treturn n\nend 'quiet'\n\nexport function loud(n Num) returns Num\n{uncopied()}\treturn quiet(n)\nend 'loud'\n"), BesideModule.make("mid", text: "export function sum(n low.Num) returns low.Num\n\treturn try low.constant() + low.loud(n) otherwise n\nend 'sum'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\treturn mid.sum(4) as Count\nend 'told'\n"), toldMain(1)], steps: [KeptStep.make("another constant", module: "low", before: "answer = 7", after: "answer = 8", lowers: 5), KeptStep.make("the constant as it was", module: "low", before: "answer = 8", after: "answer = 7", lowers: 0), KeptStep.make("a longer private body", module: "low", before: "\treturn n\nend 'quiet'", after: "\tlet k = (n, n)\n\treturn k.1\nend 'quiet'", lowers: 1, runsOnce: true)])
+end 'a build after an edit that follows an undone one is predicted from what the undoing went back to, and runs one compile'

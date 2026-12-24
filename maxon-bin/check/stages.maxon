@@ -287,8 +287,9 @@ let rangesPhase = 0 as Count
 // (soundBodies), whose provisional findings are then dropped: what the error refused may be what they rest on. An error in a
 // module that it does not reach changes nothing here. The values of declarations are followed, and a try that covers only
 // accesses the range analysis proved is an error, only in a module with no other: the proof takes the rest of the program to be
-// right, as a let that ownership would refuse to change.
-export function moduleVerify(mutates state ModuleState, p ast.Project, failedBefore bool, mutates clock table.PhaseClock, mutates errs diag.ErrorList)
+// right, as a let that ownership would refuse to change. Where the module's declarations, and those of the modules it reaches,
+// are sound (declared), what its fields' defaults lend is judged all the same (HeldValues).
+export function moduleVerify(mutates state ModuleState, p ast.Project, failedBefore bool, declared bool, mutates clock table.PhaseClock, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	verifyExtensions(state.checker, p: p, ms: state.unit, errs: errs)
 	let valueTypes = state.checker.pendingValueTypes.clone()
@@ -337,12 +338,12 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	var ranged = soundBodies(state.checker, p: p, ms: state.unit, functions: functions, every: sound)
 	// maxon runs no semantic pass on a program its parser refused, and a fix cannot mend a file that does not parse.
 	if state.unit.tree().refusedBodies.count() > 0 or state.unit.tree().abandoned.count() > 0 then ranged = ast.FuncIDList.create(0)
-	checkRanges(state.checker, p: p, ms: state.unit, functions: ranged, values: sound, errs: errs, needless: needless)
+	checkRanges(state.checker, p: p, ms: state.unit, functions: ranged, values: heldValues(sound, declared: declared), errs: errs, needless: needless)
 	clock.lap(rangesPhase)
 	let soundAfter = sound and not failedSince(errs, mark: mark)
 	let owned = soundBodies(state.checker, p: p, ms: state.unit, functions: ranged, every: soundAfter)
 	let ownedMark = errs.count()
-	checkOwnership(state.checker, p: p, ms: state.unit, declared: state.functions, functions: owned, values: soundAfter, errs: errs)
+	checkOwnership(state.checker, p: p, ms: state.unit, declared: state.functions, functions: owned, values: heldValues(soundAfter, declared: declared), errs: errs)
 	state.checker.typing.facts.judgedDefaults = soundAfter
 	if not soundAfter and not state.checker.reportsAll then diag.dropProvisionalSince(errs, mark: ownedMark)
 	if soundAfter and not failedSince(errs, mark: mark) then errs.append(needless)

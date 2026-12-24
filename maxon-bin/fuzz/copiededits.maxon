@@ -1,0 +1,142 @@
+// The declarations of a side of the modules generator's addition (moduleedits.maxon) that relay copies into its own code: small
+// exported functions, each beside what decides what a copy of it holds. Their edits change what relay is compiled from and, but
+// for the resized one, leave the text of what relay calls as it was: a private constant that it reads, the names and the places of
+// the private functions it calls, whether a loop of its module calls it, and whether a function it calls comes back.
+
+let secretStem = "Secret"
+
+let keyedStem = "Keyed"
+
+let nearStem = "Near"
+
+let farStem = "Far"
+
+let reachingStem = "Reaching"
+
+let sizedStem = "Sized"
+
+let deepStem = "Deep"
+
+let wrapperStem = "Wrapper"
+
+let runnerStem = "Runner"
+
+let haltStem = "Halt"
+
+let checkedStem = "Checked"
+
+let leastSecret = 4000 as Count
+
+let leastMark = 5000 as Count
+
+// deepArms are the arms of deep, enough that no module copies it but where a constant folds it to one, as wrapper's takenArm does.
+let deepArms = 8 as Count
+
+let takenArm = 3 as Count
+
+// CopiedValues are what the edits of these declarations change in one side, and mark, the number that its functions add.
+type CopiedValues
+	// secret is the value of the private constant that keyed reads.
+	var secret as Count
+	var mark as Count
+	// renames is how often the private functions that reaching calls were given other names.
+	var renames as Count
+	// below is whether those two stand below reaching rather than above it, and aside whether they stand in the side's other
+	// file.
+	var below as bool
+	var aside as bool
+	// grown is whether sized is too long for a module to copy.
+	var grown as bool
+	// looped is whether runner calls wrapper in a loop.
+	var looped as bool
+	// halts is whether halt, which checked calls, never comes back.
+	var halts as bool
+	// bars is whether the private function that bar of the side's door calls never comes back.
+	var bars as bool
+
+	static function drawn(mutates rng Rand, offset Count) returns CopiedValues
+		let secret = drawnValue(rng, least: leastSecret, offset: offset)
+		let mark = drawnValue(rng, least: leastMark, offset: offset)
+		let below = rng.chance(50)
+		let aside = rng.chance(50)
+		let grown = rng.chance(50)
+		let looped = rng.chance(50)
+		return CopiedValues{secret: secret, mark: mark, renames: 0, below: below, aside: aside, grown: grown, looped: looped, halts: rng.chance(50), bars: false}
+	end 'drawn'
+
+	// declarations are those of the side each in its file, and, in the twin, those of its other file too. Each takes as many
+	// lines whatever an edit makes of it, so an edit moves the lines of no declaration but the private functions it moves.
+	function declarations(each Owner, form Form) returns String
+		let secretName = declaredAs(secretStem, side: each, form: form)
+		let constant = "{kwLet} {secretName} = {secret} {kwAs} Count\n\n"
+		let keyed = countFunction(declaredAs(keyedStem, side: each, form: form), parameters: "n Count", body: "\t{kwReturn} {addingFailed("n + {secretName}")}\n")
+		let pair = self.privateText(each, form: form)
+		let gap = commentLines(try pair.split("\n").count() - 1 otherwise panic("fuzz: a text of no line"))
+		let here = not aside or form == Form.joined
+		let above = pair.clone() if here and not below else gap.clone()
+		let after = pair.clone() if here and below else gap.clone()
+		let reaching = countFunction(declaredAs(reachingStem, side: each, form: form), parameters: "n Count", body: "\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {self.privateName(farStem, each: each, form: form)}(n)\n\t{kwReturn} {self.privateName(nearStem, each: each, form: form)}(n)\n")
+		let steps = longText(1) if grown else commentLines(longTests)
+		let sized = countFunction(declaredAs(sizedStem, side: each, form: form), parameters: "n Count", body: "{steps}\t{kwReturn} {addingFailed("n + {mark}")}\n")
+		return "{constant}{keyed}{above}{reaching}{after}{sized}{self.hotText(each, form: form)}{self.haltingText(each, form: form)}"
+	end 'declarations'
+
+	// asideText is the other file of the side each of the split program.
+	function asideText(each Owner) returns String
+		if not aside then return commentLines(1)
+		let shift = commentLines(1) if below else ""
+		return "{shift}{trimTrailingNewlines(self.privateText(each, form: Form.split))}\n"
+	end 'asideText'
+
+	function privateName(stem String, each Owner, form Form) returns String
+		return declaredAs("{stem}{renames}", side: each, form: form)
+	end 'privateName'
+
+	// privateText are the private functions that reaching calls: near, which is copied into it, and far, which is too long to be.
+	function privateText(each Owner, form Form) returns String
+		let near = privateFunction(self.privateName(nearStem, each: each, form: form), parameters: "n Count", body: "\t{kwReturn} {addingFailed("n + {mark}")}\n")
+		let far = privateFunction(self.privateName(farStem, each: each, form: form), parameters: "n Count", body: "{longText(1)}\t{kwReturn} n\n")
+		return "{near}{far}"
+	end 'privateText'
+
+	// hotText is deep, wrapper, which passes it a constant, and runner: with a loop around its call of wrapper, wrapper is made
+	// with deep's arm in it, and calls deep with none.
+	function hotText(each Owner, form Form) returns String
+		let deep = declaredAs(deepStem, side: each, form: form)
+		let wrapper = declaredAs(wrapperStem, side: each, form: form)
+		var arms = ""
+		for arm in 0 upto deepArms 'arms'
+			arms = "{arms}\t{kwIf} mode == {arm} {kwThen} {kwReturn} {addingFailed("n * {wrapAdd(arm, b: 2)} + {mark}")}\n"
+		end 'arms'
+		let deepText = privateFunction(deep, parameters: "n Count, mode Count", body: "{arms}\t{kwReturn} n\n")
+		let wrapperText = countFunction(wrapper, parameters: "n Count", body: "\t{kwReturn} {deep}(n, mode: {takenArm})\n")
+		let calls = "\t{kwFor} i {kwIn} 0 {kwUpto} n 'each'\n\t\tsum = {addingFailed("sum + {wrapper}(i)")}\n\t{kwEnd} 'each'\n" if looped else "\tsum = {wrapper}(n)\n{commentLines(2)}"
+		let runner = countFunction(declaredAs(runnerStem, side: each, form: form), parameters: "n Count", body: "\t{kwVar} sum = 0 {kwAs} Count\n{calls}\t{kwReturn} sum\n")
+		return "{deepText}{wrapperText}{runner}"
+	end 'hotText'
+
+	// haltingText is halt, which is too long to copy, and checked, which calls it where it never comes: the block of that call
+	// ends in a trap only where halt never comes back, and only then is checked small enough for relay to copy. What checked
+	// gives adds nothing to n, which the check holds to the range that a call which never comes back leaves it.
+	function haltingText(each Owner, form Form) returns String
+		let halt = declaredAs(haltStem, side: each, form: form)
+		let halting = longProcedure(halt, ends: endingStatement("halted", never: halts))
+		let checked = countFunction(declaredAs(checkedStem, side: each, form: form), parameters: "n Count", body: "\t{kwIf} n > {pastArgument} 'never'\n\t\t{halt}(n)\n\t{kwEnd} 'never'\n\t{kwReturn} {mark} {kwAs} Count\n")
+		return "{halting}{checked}"
+	end 'haltingText'
+end 'CopiedValues'
+
+// copiedRelays are the functions of relay that call these of the side each.
+function copiedRelays(each Owner, form Form) returns RelayFunctionList
+	var functions = RelayFunctionList.create(0)
+	functions.push(RelayFunction.giving(sided("relayKeyed", side: each), value: "{calledAs(keyedStem, side: each, form: form)}(n)"))
+	functions.push(RelayFunction.giving(sided("relayReaching", side: each), value: "{calledAs(reachingStem, side: each, form: form)}(n)"))
+	functions.push(RelayFunction.giving(sided("relaySized", side: each), value: "{calledAs(sizedStem, side: each, form: form)}(n)"))
+	functions.push(RelayFunction.giving(sided("relayWrapped", side: each), value: "{calledAs(wrapperStem, side: each, form: form)}(n)"))
+	functions.push(RelayFunction.giving(sided("relayChecked", side: each), value: "{calledAs(checkedStem, side: each, form: form)}(n)"))
+	return functions
+end 'copiedRelays'
+
+function commentLines(count Count) returns String
+	return "// a line\n".repeated(count)
+end 'commentLines'

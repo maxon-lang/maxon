@@ -1,7 +1,8 @@
 // The IEEE-754 binary64 arithmetic of the compiler: the bits of a float literal, the constant folding of float
 // operations, the interpreter's float operations and the text of a float. The compiler's own source has no floats, so a
 // double is its 64 bits in a Count and every operation is exact integer arithmetic: a value is a ratio of two big
-// integers times a power of two, rounded once to the nearest double, ties to even, as the hardware rounds.
+// integers times a power of two, rounded once to the nearest double, ties to even, as the hardware rounds. The shortest
+// digits of a text are floatShortest's, the runtime's own.
 
 export let floatSignBit = 9223372036854775808 as Count
 
@@ -17,32 +18,15 @@ let floatMaxBits = 9218868437227405311 as Count
 // f32MaxBits is the double that f32.max is, (2 - 2^-23) * 2^127.
 let f32MaxBits = 5183643170566569984 as Count
 
-let significandBits = 52
-
-let significandMask = 4503599627370495
-
-let implicitBit = 4503599627370496
-
-let exponentFieldMask = 2047
-
 let infiniteExponentField = 2047
 
 let exponentBias = 1023
-
-// unitExponent is the exponent of the unit of a significand read as an integer: a normal double's value is its
-// significand times 2^(field - 1075), and a subnormal's times 2^-1074.
-let unitExponent = 1075
-
-let leastExponent = -1074
 
 let precision = 53
 
 let minNormalExponent = -1022
 
 let maxExponent = 1023
-
-// roundTripDigits is the most significant digits that the text of a double needs: 17 read back as every binary64.
-let roundTripDigits = 17 as Count
 
 // The decimal exponents past which a literal is surely past f64.max, or surely rounds to 0.
 let overflowDecimalExponent = 310
@@ -67,8 +51,6 @@ let limbBase = 4294967296 as Count
 let decimalChunk = 1000000000 as NonZeroLimb
 
 let decimalChunkDigits = 9 as Count
-
-let halfwayDigit = 5 as Digit
 
 let digitZeroByte = 48 as Byte
 
@@ -287,7 +269,7 @@ function roundRatio(neg bool, num Limbs, den Limbs, exp2 FullRangeInt) returns C
 			if bigCmp(bigShl(num, n: negatedOf(e0)), b: den) == FloatOrder.less then e0 = e0 - 1
 		end 'down'
 		e = e0 + exp2
-		if e < minNormalExponent then p = e + unitExponent
+		if e < minNormalExponent then p = e + floatExponentBias
 		k = p - 1 - e0
 	end 'exponents' otherwise 'past'
 		panic("floats: an exponent is past the word")
@@ -318,13 +300,13 @@ function roundRatio(neg bool, num Limbs, den Limbs, exp2 FullRangeInt) returns C
 	if p == precision 'normal'
 		var biased = biasedExponent as FullRangeInt
 		var sig = q
-		if sig == implicitBit * 2 'carried'
-			sig = implicitBit
+		if sig == floatLeadingBit * 2 'carried'
+			sig = floatLeadingBit
 			biased = biased + 1
 		end 'carried'
 		if biased >= infiniteExponentField then return infinity(neg)
 		let field = unsignedOf(biased)
-		bits = try (field shl significandBits) + (sig - implicitBit) otherwise panic("floats: a significand lost its leading bit")
+		bits = try (field shl floatFractionBits) + (sig - floatLeadingBit) otherwise panic("floats: a significand lost its leading bit")
 	end 'normal'
 	return bits or signedZero(neg)
 end 'roundRatio'
@@ -353,26 +335,9 @@ end 'floatNegate'
 
 typealias ExponentField = int(0 to 2047)
 
-typealias BinaryExponent = int(-1074 to 972)
-
-typealias Significand = int(0 to 9007199254740991)
-
 function exponentField(bits Count) returns ExponentField
-	return ((bits shr significandBits) and exponentFieldMask) as ExponentField
+	return ((bits shr floatFractionBits) and floatFieldMask) as ExponentField
 end 'exponentField'
-
-// significandOf and exponentOf take a finite double apart: its magnitude is significandOf(bits) * 2^exponentOf(bits).
-function significandOf(bits Count) returns Significand
-	let fraction = (bits and significandMask) as Significand
-	if exponentField(bits) == 0 then return fraction
-	return fraction + implicitBit
-end 'significandOf'
-
-function exponentOf(bits Count) returns BinaryExponent
-	let field = exponentField(bits)
-	if field == 0 then return leastExponent
-	return field - unitExponent
-end 'exponentOf'
 
 // --- arithmetic ---
 
@@ -390,12 +355,12 @@ export function floatAdd(a Count, b Count) returns Count
 	if floatIsZero(a) and floatIsZero(b) then return a and b
 	if floatIsZero(b) then return a
 	if floatIsZero(a) then return b
-	let ea = exponentOf(a)
-	let eb = exponentOf(b)
+	let ea = floatExponent(a)
+	let eb = floatExponent(b)
 	var e = ea
 	if eb < e then e = eb
-	let ma = bigShl(bigOf((significandOf(a) as Count)), n: (ea - e) as Count)
-	let mb = bigShl(bigOf((significandOf(b) as Count)), n: (eb - e) as Count)
+	let ma = bigShl(bigOf((floatSignificand(a) as Count)), n: (ea - e) as Count)
+	let mb = bigShl(bigOf((floatSignificand(b) as Count)), n: (eb - e) as Count)
 	let na = floatIsNegative(a)
 	let nb = floatIsNegative(b)
 	if na == nb then return roundRatio(na, num: bigAdd(ma, b: mb), den: bigOf(1), exp2: e as FullRangeInt)
@@ -424,8 +389,8 @@ export function floatMul(a Count, b Count) returns Count
 		return infinity(neg)
 	end 'inf'
 	if floatIsZero(a) or floatIsZero(b) then return signedZero(neg)
-	let e = exponentOf(a) + exponentOf(b)
-	return roundRatio(neg, num: bigMul(bigOf((significandOf(a) as Count)), b: bigOf((significandOf(b) as Count))), den: bigOf(1), exp2: e as FullRangeInt)
+	let e = floatExponent(a) + floatExponent(b)
+	return roundRatio(neg, num: bigMul(bigOf((floatSignificand(a) as Count)), b: bigOf((floatSignificand(b) as Count))), den: bigOf(1), exp2: e as FullRangeInt)
 end 'floatMul'
 
 export function floatDiv(a Count, b Count) returns Count
@@ -441,8 +406,8 @@ export function floatDiv(a Count, b Count) returns Count
 		return infinity(neg)
 	end 'byZero'
 	if floatIsZero(a) then return signedZero(neg)
-	let e = exponentOf(a) - exponentOf(b)
-	return roundRatio(neg, num: bigOf((significandOf(a) as Count)), den: bigOf((significandOf(b) as Count)), exp2: e as FullRangeInt)
+	let e = floatExponent(a) - floatExponent(b)
+	return roundRatio(neg, num: bigOf((floatSignificand(a) as Count)), den: bigOf((floatSignificand(b) as Count)), exp2: e as FullRangeInt)
 end 'floatDiv'
 
 // quieted is the NaN an operation on a NaN gives, as x64's: the first operand that is a NaN, with its quiet bit set.
@@ -457,8 +422,8 @@ export function floatSqrt(a Count) returns Count
 	if floatIsZero(a) then return a
 	if floatIsNegative(a) then return floatDefaultNaN
 	if floatIsInfinite(a) then return a
-	var m = bigOf((significandOf(a) as Count))
-	var e = exponentOf(a) as FullRangeInt
+	var m = bigOf((floatSignificand(a) as Count))
+	var e = floatExponent(a) as FullRangeInt
 	if e mod 2 != 0 'odd'
 		m = bigShl(m, n: 1)
 		e = e - 1
@@ -511,8 +476,8 @@ export function floatTrunc(bits Count) returns FullRangeInt
 	if floatIsNaN(bits) or floatIsInfinite(bits) or floatIsZero(bits) 'special'
 		return indefinite if not floatIsZero(bits) else 0
 	end 'special'
-	let e = exponentOf(bits)
-	let m = (significandOf(bits) as Count)
+	let e = floatExponent(bits)
+	let m = (floatSignificand(bits) as Count)
 	var magnitude = 0 as Count
 	if e >= 0 'whole'
 		if e > 11 then return indefinite
@@ -538,9 +503,9 @@ end 'FloatRounding'
 
 export function floatRound(bits Count, mode FloatRounding) returns Count
 	if floatIsNaN(bits) or floatIsInfinite(bits) or floatIsZero(bits) then return bits
-	let e = exponentOf(bits)
+	let e = floatExponent(bits)
 	if e >= 0 then return bits
-	let m = (significandOf(bits) as Count)
+	let m = (floatSignificand(bits) as Count)
 	let neg = floatIsNegative(bits)
 	var q = 0 as Count
 	var rem = m
@@ -694,80 +659,12 @@ function exactDecimal(m Limbs, e FullRangeInt) returns Decimal
 	return Decimal.make(withoutTrailingZeros(digits), scale: scale)
 end 'exactDecimal'
 
-function decimalCmp(a Decimal, b Decimal) returns FloatOrder
-	if a.scale != b.scale then return FloatOrder.less if a.scale < b.scale else FloatOrder.greater
-	let longer = a.digits.count() if a.digits.count() > b.digits.count() else b.digits.count()
-	for i in 0 upto longer 'each'
-		var da = 0 as Digit
-		var db = 0 as Digit
-		if i < a.digits.count() then da = a.digits.get(i)
-		if i < b.digits.count() then db = b.digits.get(i)
-		if da != db then return FloatOrder.less if da < db else FloatOrder.greater
-	end 'each'
-	return FloatOrder.equal
-end 'decimalCmp'
-
-// roundedToLength is the decimal rounded to kept significant digits, half to even on the digits it drops.
-function roundedToLength(d Decimal, kept Count) returns Decimal
-	if kept >= d.digits.count() then return d.clone()
-	var prefix = Digits.create(0)
-	for i in 0 upto kept 'copy'
-		prefix.push(d.digits.get(i))
-	end 'copy'
-	if not roundsUp(d.digits, kept: kept) then return Decimal.make(withoutTrailingZeros(prefix), scale: d.scale)
-	var at = kept
-	while at > 0 'carry'
-		at = at - 1
-		let digit = try prefix.get(at) otherwise panic("prefix: index out of range")
-		if digit != 9 'stops'
-			try prefix.set(at, value: (digit + 1) as Digit) otherwise panic("prefix: index out of range")
-			var carried = Digits.create(0)
-			for i in 0 upto at + 1 'copy'
-				carried.push(try prefix.get(i) otherwise panic("prefix: index out of range"))
-			end 'copy'
-			return Decimal.make(withoutTrailingZeros(carried), scale: d.scale)
-		end 'stops'
-	end 'carry'
-	var one = Digits.create(0)
-	one.push(1)
-	return Decimal.make(one, scale: try d.scale + 1 otherwise panic("floats: a scale is past the word"))
-end 'roundedToLength'
-
-function roundsUp(digits Digits, kept Count) returns bool
-	let first = try digits.get(kept) otherwise panic("digits: index out of range")
-	if first != halfwayDigit then return first > halfwayDigit
-	for i in (try kept + 1 otherwise digits.count()) upto digits.count() 'tail'
-		if digits.get(i) != 0 then return true
-	end 'tail'
-	if kept == 0 then return false
-	return (try digits.get(kept - 1) otherwise panic("digits: index out of range")) mod 2 == 1
-end 'roundsUp'
-
-// shortestDecimal is the shortest decimal that reads back as the finite, positive double magnitude, as maxon finds
-// it: the exact digits rounded to 1, 2, ... significant digits, the first that falls inside the interval of the values
-// that round to the double. That interval runs between the midpoints to its neighbours, and holds them when the
-// significand is even, since a tie rounds to the even one.
+// shortestDecimal is floatShortest's decimal of a finite double that is not 0, of the bits of its magnitude.
 function shortestDecimal(magnitude Count) returns Decimal
-	let m = (significandOf(magnitude) as Count)
-	let e = exponentOf(magnitude)
-	let exact = exactDecimal(bigOf(m), e: e as FullRangeInt)
-	let high = exactDecimal(bigOf(m * 2 + 1), e: e - 1)
-	var low = exactDecimal(bigOf(try m * 2 - 1 otherwise panic("floats: a finite double that is not 0 has a significand")), e: e - 1)
-	if (magnitude and significandMask) == 0 and exponentField(magnitude) > 1 'closerBelow'
-		low = exactDecimal(bigOf(try m * 4 - 1 otherwise panic("floats: a power of two has a significand")), e: e - 2)
-	end 'closerBelow'
-	let inclusive = m mod 2 == 0
-	var longest = exact.digits.count()
-	if longest > roundTripDigits then longest = roundTripDigits
-	for kept in 1 to longest 'lengths'
-		let candidate = roundedToLength(exact, kept: kept)
-		let lo = decimalCmp(candidate, b: low)
-		let hi = decimalCmp(candidate, b: high)
-		let aboveLow = lo == FloatOrder.greater or (inclusive and lo == FloatOrder.equal)
-		let belowHigh = hi == FloatOrder.less or (inclusive and hi == FloatOrder.equal)
-		if aboveLow and belowHigh then return candidate
-	end 'lengths'
-	return exact
+	let (word, power) = floatShortest(magnitude)
+	let digits = decimalDigits(bigOf(word))
+	let scale = (digits.count() as FullRangeInt) + (power as FullRangeInt)
+	return Decimal.make(digits, scale: scale)
 end 'shortestDecimal'
 
 function digitText(digits Digits, start Count, stop Count) returns String
@@ -795,8 +692,8 @@ function fixedDisplay(d Decimal) returns String
 	return "{digitText(d.digits, start: 0, stop: scale)}.{digitText(d.digits, start: scale, stop: n)}"
 end 'fixedDisplay'
 
-// floatText is the text of a double in a program, as maxon's: the shortest decimal that reads back as it, always with a
-// fraction and never with an exponent, "inf", "-inf" and "nan".
+// floatText is the text of a double in a program, in maxon's notation: the shortest decimal that reads back as it, always
+// with a fraction and never with an exponent, "inf", "-inf" and "nan".
 export function floatText(bits Count) returns String
 	let magnitude = bits and floatMagnitudeMask
 	var sign = ""
@@ -816,7 +713,7 @@ export function floatExactText(bits Count) returns String
 	if floatIsNaN(bits) then return "nan"
 	if floatIsInfinite(bits) then return "inf"
 	if magnitude == 0 then return "0.0"
-	let d = exactDecimal(bigOf(significandOf(magnitude) as Count), e: exponentOf(magnitude) as FullRangeInt)
+	let d = exactDecimal(bigOf(floatSignificand(magnitude) as Count), e: floatExponent(magnitude) as FullRangeInt)
 	if d.scale >= (d.digits.count() as FullRangeInt) then return "{fixedDisplay(d)}.0"
 	return fixedDisplay(d)
 end 'floatExactText'

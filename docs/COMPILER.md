@@ -462,7 +462,7 @@ executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a m
 steps with what it lacks, and never skips them), and, on an arm64 Linux host alone, the corpus of `arm64-linux` (`corpus --verify-ir --debug-info`, every program compiled with arm64's selection and allocation
 held to their invariants and with its source positions, the same as CI's native job runs; an x64 host only compiles it), every program of `tests/bench/` compiled, and none run, with `--verify-ir` for each of the four native targets (`corpus tests/bench --target=<target> --verify-ir --compile-only`), every program of `examples/`, `bench/` and `website/src/snippets/` carried through code generation, and none run, for each of the four native targets (`examples and benchmarks`, `check <program> --codegen --verify-ir --target=<target>`: a directory that holds a `main.maxon` is one program, a benchmark compared with Go is compiled with `bench/common/BenchProgram.maxon` beside it in a directory of their own, as benchrun's harnesses stage them, and a directory with a `.maxonignore` is left out), every program of `tools/stress/` built, and none run, by the compiler of the run (`stress programs`: `bin/probes compile build --compiler=<the compiler of the run>`, where `tools/probes/`, built by that compiler, holds which files are programs and which preludes each is compiled with; the step `lint tools/stress` runs the same with `lint`, each program staged as it is built), the compiler's own source
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host (`x64-windows` on x64 Linux, whose register set and calling convention no lane but Windows's sees, and none on the other hosts; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
-an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
+an edit of that leaf and after one of a constant that another of its leaves reads, which has the compile done again, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 and arm64 Linux, and arm64 macOS; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
 and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), and the fuzz steps, one for each lane of the table of fuzz lanes (`docs/FUZZ_LANES_gen.md` lists each step's command and hosts). A lane whose seeds one process would run one after another runs through `tools/fuzzshards`, which cuts the same seeds into a range for each of the machine's processors and runs a `fuzz` process for each. A failure names its seed and the command that replays it as an unsharded run does, and every shard that failed is shown whole. A rule over the shares of a whole run's counts is judged by `fuzz` over the whole range in one process wherever a shard breaks it, or the accepted share of the range is too low. A shard's `fuzz` runs a seed that overran its deadline again, and one that then passes is slow and fails nothing. It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
@@ -722,7 +722,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | Changed path | Adds |
 |---|---|
 | a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (sources, project and ignore files, tables and generator inputs), or the seed pin `tools/scripts/seed-tag`; documents alone leave it out | `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is recorded) |
-| a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `tools/gate/selftime/size.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
+| a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `runtime/floatdigits.maxon`, `tools/gate/selftime/size.maxon`, `docs/WRITING_MAXON_CODE.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables`, the check that the library's one generated file, `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/` | the duplication ledger (above) |
 | a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, any file of `tools/waits/`, or the sources of the scan, of the spec runner (whose reader the scan uses) or of the step | the waits ledger (above) |
@@ -2025,7 +2025,7 @@ tests`.
 | Generator | Source of truth | Writes |
 |---|---|---|
 | `tools/gen/grammar` | `maxon-bin/syntax/Maxon.g4`; `maxon-bin/syntax/keywords.tsv`, the class of each keyword of the grammar and of each name that is a word only in a place of it, whose header says what each kind of row holds, and `tools/gen/grammar/maxon.tmLanguage.template.json` | `maxon-bin/syntax/parser_gen.maxon`, `maxon-bin/syntax/tokens_gen.maxon`, `maxon-bin/ast/nodes_gen.maxon`, the keywords the converter reserves, with those an operand may be (`tools/convert/reserved_gen.maxon`), and the editor's grammar, `vscode-extension/syntaxes/maxon.tmLanguage.json`, whose keyword patterns the table gives; generation fails on a keyword the table does not classify and on a row whose word or place the grammar does not have |
-| `tools/gen/builtin` | `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv` (the built-in functions and methods, each with its intrinsic), `maxon-bin/ir/runtime_entries.tsv` (the runtime's units, entries, the functions of `runtime/` that define them and the globals a debugger reads), whose headers say what each kind of row holds, which it reads and checks (the types each row names, a row's receiver, columns, spans, entry and twin, the rows of one intrinsic agreeing, each entry's unit, role and effect on arrays, each runtime function's signature, each entry's `proven` column (what a proven call of it was proved to keep, of arguments its function takes), each native drop of a library type and an internal entry, each readable row and a global entry, each `wipes` and `unwiped` row and an entry with a function, each `wipes` entry's missing systems, each `interp` row's family and what its entry gives, each host failure of an enum row, once, each library file declaring what its rows name), the headers of the interpreter's functions (`maxon-bin/interp/*.maxon`: whether each entry function throws, and the parameters of each family's handler), and the runtime's files the interpreter, the lexer and the library share | `docs/BUILTINS_gen.md`, `maxon-bin/ast/builtins_gen.maxon`, `maxon-bin/ast/builtins_record_gen.maxon` (the `Builtins` record, its `empty()` and `isCapability`: a field for each type row, function handle and primitive of the table, and the few fields the `extraField` rows list), `maxon-bin/ir/runtime_gen.maxon`, `maxon-bin/ir/intrinsics_gen.maxon`, `maxon-bin/check/builtins_gen.maxon`, `maxon-bin/interp/builtins_gen.maxon`, `maxon-bin/interp/failures_gen.maxon` (the error word of each enum the table's `hostFailure` rows name: the program's case of the host failure's own name), the top-level names of the built-ins, which the converter leaves out of a converted library file (`tools/convert/builtins_gen.maxon`), and `maxon-bin/interp/textops_gen.maxon` and `maxon-bin/syntax/textops_gen.maxon` (each ending in the host of the text operations for a module with no runtime, `tools/gen/builtin/textops_host.template`), `maxon-bin/interp/ucd_gen.maxon`, `maxon-bin/interp/hashfold_gen.maxon`, `maxon-bin/interp/hashfinish_gen.maxon`, `stdlib/core/HashFinish_gen.maxon` |
+| `tools/gen/builtin` | `maxon-bin/ast/builtins_types.tsv` (the built-in types), `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv` (the built-in functions and methods, each with its intrinsic), `maxon-bin/ir/runtime_entries.tsv` (the runtime's units, entries, the functions of `runtime/` that define them and the globals a debugger reads), whose headers say what each kind of row holds, which it reads and checks (the types each row names, a row's receiver, columns, spans, entry and twin, the rows of one intrinsic agreeing, each entry's unit, role and effect on arrays, each runtime function's signature, each entry's `proven` column (what a proven call of it was proved to keep, of arguments its function takes), each native drop of a library type and an internal entry, each readable row and a global entry, each `wipes` and `unwiped` row and an entry with a function, each `wipes` entry's missing systems, each `interp` row's family and what its entry gives, each host failure of an enum row, once, each library file declaring what its rows name), the headers of the interpreter's functions (`maxon-bin/interp/*.maxon`: whether each entry function throws, and the parameters of each family's handler), and the runtime's files the interpreter, the lexer, the compiler and the library share | `docs/BUILTINS_gen.md`, `maxon-bin/ast/builtins_gen.maxon`, `maxon-bin/ast/builtins_record_gen.maxon` (the `Builtins` record, its `empty()` and `isCapability`: a field for each type row, function handle and primitive of the table, and the few fields the `extraField` rows list), `maxon-bin/ir/runtime_gen.maxon`, `maxon-bin/ir/intrinsics_gen.maxon`, `maxon-bin/check/builtins_gen.maxon`, `maxon-bin/interp/builtins_gen.maxon`, `maxon-bin/interp/failures_gen.maxon` (the error word of each enum the table's `hostFailure` rows name: the program's case of the host failure's own name), the top-level names of the built-ins, which the converter leaves out of a converted library file (`tools/convert/builtins_gen.maxon`), and `maxon-bin/interp/textops_gen.maxon` and `maxon-bin/syntax/textops_gen.maxon` (each ending in the host of the text operations for a module with no runtime, `tools/gen/builtin/textops_host.template`), `maxon-bin/interp/ucd_gen.maxon`, `maxon-bin/interp/hashfold_gen.maxon`, `maxon-bin/interp/hashfinish_gen.maxon`, `maxon-bin/ast/floatdigits_gen.maxon` (the compiler's copy of the shortest digits of a double), `stdlib/core/HashFinish_gen.maxon` |
 | `tools/gen/diag` | `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` | `maxon-bin/diag/codes_gen.maxon`, `maxon-bin/diag/descriptions_gen.maxon` (what each code refuses, a line a code, which `diag.describeCode` reads), `maxon-bin/diag/messages_gen.maxon` |
 | `tools/gen/instructions` | `docs/WRITING_MAXON_CODE.md` (its preamble: the text between the title and the first `##` heading, without the closing `---`) | `maxon-bin/mcp/instructions_gen.maxon` (`AgentInstructions`, what `maxon mcp` answers `initialize` with) |
 | `tools/gen/library` | `stdlib/files.txt` | `maxon-bin/project/librarydirs_gen.maxon` (`isLibraryModule`, the modules a `tier: stdlib/<module>` line may stage a case in) |
@@ -2038,6 +2038,7 @@ tests`.
 | `tools/gen/fuzzlanes` | `tools/fuzzshards/lanes.tsv`, the table of fuzz lanes, whose header says what each column holds, and `tools/gen/fuzzlanes/nightly-fuzz.template.yml` | `.github/workflows/nightly-fuzz.yml`, the gate's fuzz steps (`tools/gate/suites/fuzzlanes_gen.maxon`), the flags of the lanes that print no counts (`tools/fuzzshards/lanes_gen.maxon`), the compiler's test that the table and its lanes agree (`maxon-bin/driver/fuzzlanes_gen.maxtest`) and `docs/FUZZ_LANES_gen.md`; generation fails on a word a column does not take, on a lane given twice and on a placeholder of the template that nothing fills |
 | `tools/gen/abi` | `maxon-bin/backend/abi.tsv`, the ABI table, whose header says what each kind of row holds: the named numbers (a `const` row: its value, in words or plain, the files that get it, `debugger` among them for a figure of every sidecar, `sidecar` for a figure of the `.mxdbg` file's own layout and `target` for a fact the backend and the debugger both read, which has one value on every target, and for a Linux row the arm64 kernel's value or its lack of the call: the runtime's file has those under `#if arch(arm64)`, and the backend's by their names after `arm64`), the arm64 kernel's calls x64's lacks (`arm64`), the event entry's words on Windows and elsewhere (`entry`), and the library functions an executable may call, a row of macOS's libSystem or Windows' kernel32 with the words each variadic libSystem one fixes (`import`: `maxon-bin/ast/imports_gen.maxon` is the one table the checker, the backend and the link read, the enum `HostImport` with each case's system, C name and fixed words, `hostImportNamed` and `rtDll`; the generator refuses a Windows row with fixed words, a name twice in a system, two rows of one case and a system whose programs import nothing, `systemReach`; a PE imports the functions its live code calls, which the link collects from the calls' names), and the kinds of violation the interpreter and `--sanitize` report, with the text a report of each ends with (`violation`), the accesses a report names (`access`: `AccessKind` and `accessName` of `maxon-bin/ir`), and the pieces of text between a report's parts that the interpreter and the sanitizer write alike (`detail`), the environment variables the runtime reads and the words of their values that both sides of the process boundary spell (`variable`, `variableWord`: each a `let` of the runtime's file and, where its row says so, an exported one of `maxon-bin/ir`, so that no name or word is spelled twice; `tools/sitesync/` holds the `variable` rows that go to the runtime to the table of CLI_REFERENCE.md's "Read by a compiled program at run time"), the kinds of box with their numbers and the count offset of each counted kind (`kind`: `boxKindName` of `maxon-bin/ir` and of the runtime), and the reasons a green thread parks for, each a word and the text that follows the thread's name in a line of the report of a deadlock (`waitReason`: `<name>WaitReason` and `waitReasonText` of the runtime's file, and `ParkKind` and `parkKindText` of `maxon-bin/interp/park_gen.maxon`, so that the runtime's park and the interpreter's name a wait alike; the `detail` rows `wait...` and the `const` rows `wait...` are the pieces of a clause that both sides write) | `runtime/layout_gen.maxon`, `maxon-bin/ast/layout_gen.maxon`, `maxon-bin/ir/layout_gen.maxon`, `maxon-bin/backend/layout_gen.maxon`, `maxon-bin/target/layout_gen.maxon` (each `target` row, one value on every target: what the backend and the debugger both read), `maxon-bin/mxdbg/contract_gen.maxon` (the name of each `debugger` row's figure and `contractFigures`), `maxon-bin/mxdbg/format_gen.maxon` (each `sidecar` row under mxdbg's name of it, the byte layout of the `.mxdbg` file), `maxon-bin/toolchild/layout_gen.maxon` (each `toolchild` row, one value on every target), `maxon-bin/model/layout_gen.maxon` (each `model` row, the machine model's x64 Linux figures, and `linuxSyscallName`, which names each `linuxSys` row's call), `stdlib/system/sampler/layout_gen.maxon` (each `sampler` row, one value on every target: the record the library's Sampler shares with the runtime's sample routine and the size of the trampoline it spans), `maxon-bin/interp/park_gen.maxon` (`ParkKind` and `parkKindText`, its `waitReason` rows), `maxon-bin/ast/imports_gen.maxon` (`rtDll`, `HostImport` and its functions) |
 | `tools/gen/unicode` | `runtime/ucd/*.txt` (Unicode 16.0.0) and `runtime/unicode.tsv`, the grapheme cluster classes and maxon's numbers of the General_Category values | `runtime/unicode_gen.maxon`, `maxon-bin/interp/unicode_gen.maxon`, `maxon-bin/syntax/unicode_gen.maxon` (the grapheme table), `runtime/ucdtables_gen.maxon` and `maxon-bin/interp/ucdtables_gen.maxon` (the two tables `__Builtins.ucdByteAt` and `ucdI64At` read, which the parser does not) |
+| `tools/gen/floatpowers` | nothing but its own constants: it computes each power of ten that scales a double with whole numbers and holds its logarithm estimates to them over every exponent | `runtime/floatpowers_gen.maxon`, `maxon-bin/ast/floatpowers_gen.maxon` (the powers of ten and the constants that `runtime/floatdigits.maxon` and its copy use) |
 | `tools/gen/cache` | the `type`, `union`, `enum` and `typealias` declarations of `table`, `ast`, `ir`, `opt` and `check` themselves, from the types the build cache stores of a module's checked state (`ast.TypeSlot`, `FuncSlot`, `ModuleTables`, `Tree`, `Typing`, `ir.IrFunction`, `opt.Leaves`, `check.ModuleChecked`) through every type their fields reach; a field of a type it cannot store fails generation, naming it | `maxon-bin/<module>/cache_gen.maxon` of each of those modules (the stored types and the fields they leave out are `maxon-bin/driver/cache.tsv`): `store<T>` and, for a record, a `cacheLoad` that an extension adds (only a record's own methods make one), for a union or an array `load<T>` |
 
 **The grammar.** `Maxon.g4` is a subset of ANTLR 4 notation that its header explains. It says how each construct is written
@@ -2429,7 +2430,8 @@ refused. A constant whose value holds such an expression, as a closure in it may
 declaration its parse abandoned, runs neither, as maxon runs no semantic pass on a program its parser refused. The values of
 declarations and the tries the analysis finds needless are judged only in a module with no error that reaches no broken one,
 and the provisional findings of any other are dropped, since what an error refused may be what they rest on; an error in a
-module that it does not reach changes nothing in it. The range analysis reports
+module that it does not reach changes nothing in it. What the default of a field lends is judged all the same, with nothing
+reported, wherever the declarations are sound (`check.HeldValues`): the checks of other modules read it. The range analysis reports
 each operation or cast whose known value its type does not hold and goes on past it, with the value as any of its type's, where
 another failure is the last its function reports. The walk still goes on past most of those, silently and as if what it refused
 held, to judge the `try`s after it: one it finds needless, with its handler, may be all that the refusal rests on, and the function
@@ -2531,13 +2533,13 @@ one); declare needs only the type objects of other modules' types, since what it
 verify; a constant waits for the constants of the modules it names; a check reads the declarations and constants of the modules
 it reaches; the lower of a module reads of other modules only the typings of those it reaches, which its verify waited on,
 directly or through the verifies of the modules it names, so it waits for no other module's lower; the inline of a module
-reads the optimized code and the leaves of the modules it names, directly or through others (`markNamedClosure`, the set the cache's order
+reads the optimized code, the leaves and the function tables of the modules it names, directly or through others (`markNamedClosure`, the set the cache's order
 checks and lowers for a module that is not settled, so none is a module the compile did not reach), whose calls it inlines.
 A module that another names by its typealiases of instances at its top alone (`Resolution.aliasDeps`, which the resolve
 records) is read by that one only for the types its aliases stage gives them, and for what the declarations their targets name
 are: so the stages of the namer from the declare on wait, in place of that module's, on the stages of the modules those
 declarations belong to (`ast.stageReads`, from what the named module's resolve recorded of each target, `AliasReach`), and its
-key and summary take that module's shown text in place of its summary. A target that names another declaration of its own
+keys and surface digest take that module's shown text in place of its surface digest. A target that names another declaration of its own
 module, or a module that extends a type or an interface it does not declare, which code in the namer would see, is waited on
 whole. Naming a shared typealias of another module costs a module what naming its own does. A lower that runs while the check of
 a module it does not reach fails reports nothing, since the errors of the earliest stage are the ones reported. A task
@@ -2639,7 +2641,7 @@ the typing is the verify's, which its task makes its home's when the module's ch
 the functions and the callers the lower reads, and the entry function the link reads); `p.resolutions` and `p.typings` hold
 frozen values, and so does `p.builtins`, which only the making of the project writes. At the end
 of each task of a module the products of its stages up to the task's are published (`ModuleWork.product`, `Product` in the
-driver: the module's `ast.ModuleProducts`, its code and leaves once its inline ended, and the entry function if its check found
+driver: the module's `ast.ModuleProducts`, its code, leaves and function table once its inline ended, and the entry function if its check found
 it), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
 (`keepEarliestErrors`), so the diagnostics do not depend on the order the tasks ran in, and a refusal of the register
 allocator that two modules' instances of one generic meet is kept once (`diag.holdsSiteError`). What a task knows (`Known` in the
@@ -2693,7 +2695,7 @@ replaces by one of the graph it extended. The compile's caller owns the services
 holds), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
 (`finishCompile`): every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
 to do it exits the process there, and else it keeps what the caller does next (`CompileEnd`: the exit code and the count of
-tests to run, or, where a module mispredicted its summary or its entry failed its digest, to compile again) and ends a service that runs nothing
+tests to run, or, where a module's inline refuted what the order took from the cache or an entry failed its digest, to compile again) and ends a service that runs nothing
 (`CompileSignal`), which is what the caller waits for, since the compiler's own source names no library module and so no
 `ReplyStopped` for a deferred reply to name. The caller then asks the project for that result, shuts every service down and
 waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
@@ -3261,8 +3263,8 @@ the same words where a file is at the root or a directory above it.
 **Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
 its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
-set of modules for each configuration. A compile therefore keeps its entries, checked states, summaries and names indexes, as
-records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
+set of modules for each configuration. A compile therefore keeps its entries, checked states, looked records, predictions,
+`latest` records and names indexes, as records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
 compiler's executable path: `compilers/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
 (`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
 an hour while it is used, so the lineages in use are the newest. A compile that starts with an identity its lineage's record does
@@ -3334,8 +3336,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   `Module.sourceDigest`, so that a program's compile holds the runtime's source in its base after the runtime's body was
   taken), its path and each file's name and bytes; and its
   *shown text*, made by its resolve: its path and the lines of its surface (`publicDigest`).
-- **A module's surface** (`ast.Surface`) is what of its source another module can read, so an edit of anything else changes the
-  module's source and nothing that a module that names it is keyed by. It leaves out:
+- **A module's surface** (`ast.Surface`) is what of its source another module can read, so an edit of anything else leaves its
+  shown text as it was: it remakes a module that names it only where it changes a fact or a function that module's inline looked
+  at (below). It leaves out:
   - the comments, the directives and the branches that the build does not compile;
   - the body of each function, method or test that no other module copies.
     The surface keeps the body where the function or its type has `uses`, the function has a lazy parameter or its one statement
@@ -3370,10 +3373,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   Of the lines that another module's code is made of (a body it copies, and stored code that can panic), those whose place that code
   shows when it runs go in with their line number: a line that holds a panic, or the name of a function that takes the line of its
   call (`__line__`), and every such line of a module that names a slot array, whose reads panic at an empty slot
-  (`SurfaceDraft.shownLines`). So an edit that moves such a line remakes the modules that copy it, and one of a body that no other
-  module copies, which moves no such line, remakes none. Small bodies are copied and a panic is seldom far below, so many an edit of a
-  private body still remakes the modules that name its own: of 30 lines sampled over the private bodies of the compiler's `table`,
-  `ast` and `driver`, about 1 edit in 6 that added a line, and 2 in 5 that kept the number of lines, lowered the edited module alone.
+  (`SurfaceDraft.shownLines`). So an edit that moves such a line changes the shown text, and one of a body that no other
+  module copies, which moves no such line, leaves it as it was. The surface keeps every generic body and a panic is seldom far
+  below, so many an edit of a private body still remakes the modules that name its own: of 30 lines sampled over the private bodies
+  of the compiler's `table`, `ast` and `driver`, about 2 edits in 5 that added a line, and 5 in 6 that kept the number of lines,
+  lowered the edited module alone.
   In a build that keeps spans each of those lines also goes in as its span is kept, by the anchor
   that holds it and how far it is from where that starts (see "Spans in the IR"), which an edit elsewhere in the module does not
   change; under `--sanitize`, whose report names the statement of a failed access, every one goes in with its line number too
@@ -3421,30 +3425,46 @@ or changes a record without naming the store's layout. None of the four makes a 
   `digest` row refuses a type that holds a position (a handle or a node), since its digest keys a module at any place among
   the modules; a `basis` row's digest (`basisModuleBasis`, the basis of a checked state, below) is of what the record's store
   writes, every position as its word, since it is compared only at one module's own places, which its checked key fixed.
-- **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.Leaves`; `addCopied`:
+- **The surface digest** of a module (`summaryOf`), made by its inline, is the digest of its shown text, of its facts and of
+  the surface digests of the modules its stages wait on (`ast.stageReads`, below in "The modules phase"), with the source of each
+  that shows the module its unexported declarations and the shown text of each module it names by typealiases of instances alone:
+  its declarations, layouts, constants and the bodies its surface keeps, and, folded in, what those depend on. It holds no IR, so
+  an edit of a body that the surface leaves out changes the module's own keys, and its surface digest only where the edit changes
+  its facts or moves a line that the surface holds.
+- **The function table** of a module (`FunctionTable`, which `ModuleFunctions.of` makes of what the inline left, and its entry
+  holds) is, for each of its functions that gives a module that looks at it something, the digest of the function's link name
+  beside the digest of what it gives: whether another module may copy it as a leaf and whether as a body (`opt.Leaves`), the
+  parameters at which it leaves an array where it is (`Leaves.framedArgs`) and, for such a leaf or body, its IR (`addCopied`:
   `ir.addFunction` hashes the instructions, blocks, nested bodies, pools and calling convention directly, with each list's length,
-  each function's link name and each type's identity) and of the summaries of the modules its stages wait on
-  (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
-  module copies of it, its declarations, layouts, constants, the bodies its surface keeps and the leaves it inlines, and,
-  folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
-  names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
-  fold in). In a build that keeps spans the leaves' part also holds the debug information copied with the leaf
-  (`addLeafDebug`), including the span of each instruction and terminator relative to its anchor, each anchor by its
-  module's path and its key there, and the debug list, a type by its link name. Moving the leaf alone leaves these
-  unchanged. A panic can name a line in the IR itself, and `--sanitize` also records the place of each instruction span.
-  A leaf of a function that the surface hides, or of an instance, is in the summary only where a leaf that another module copies
-  names it, itself or through others, and such a hidden function's signature with it, which a call in the copy is made by
-  (`leafDigest`). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
-- **The key** of a module (`unitNameOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
+  each function's link name and each type's identity) and the signature of each hidden function it names, a third module's among
+  them, which a call in the copy is made by. In a build that keeps spans it also holds the debug information copied with the
+  function (`addLeafDebug`), including the span of each instruction and terminator relative to its anchor, each anchor by its
+  module's path and its key there, and the debug list, a type by its link name. Moving the function alone leaves these unchanged.
+  A panic can name a line in the IR itself, and `--sanitize` also records the place of each instruction span. A function that the
+  surface hides, or an instance, has a row only where a function that another module copies names it, itself or through others.
+  A function with no row, and a name the module does not have, gives the one digest that stands for nothing.
+- **What a module looks at** (`opt.Looks`) is each function of another module that its inline asked about (`findInlinee`,
+  `framedAt`): every answer it took of another module is about one of them. A question that finds nothing to take is a look too,
+  so a function that becomes a leaf changes the key of each module that asked about it. A module named by typealiases alone has
+  no look, as the inline does not wait on it and sees none of its functions. Where a module looks at a function which the table
+  gives nothing for, though its module's leaves say otherwise, and does not see every declaration of that module (`holdsTaken`),
+  a compile that speculates, which takes the tables of the entries it finds unchecked, is done again, and any other stops with an
+  internal error.
+- **The keys** of a module. The **first key** (`unitNameOf`) holds what is known before any module is lowered. It is the digest
+  of the compile's base (`CompileKeyInputs`: the compiler's identity, the
   target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
   info does and whose IR and units then carry them, the order the parse reads each module's files and declarations in
   (`MAXON_SOURCE_ORDER`), which the source's digest, taken in the order of the paths, leaves out, and for a program the
   runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), the
   physical identity of its directory (its place, `cachePlaceOf`, as a project's record is found by, since one cache serves every project
-  of a user and a module's path, as `main`, is not one per project), its source, its shown text, and the summaries and shown
-  texts the summary holds of other modules, with the source of each that shows the module its unexported declarations
-  (`ast.isVisibleFrom`), as a module of the library does one staged in it. Both inputs are records whose digests
+  of a user and a module's path, as `main`, is not one per project), its source, its shown text, and the surface digests and shown
+  texts the surface digest holds of other modules, with the source of each that shows the module its unexported declarations
+  (`ast.isVisibleFrom`), as a module of the library does one staged in it, and that module's final key, since the module may copy
+  a function that the function table leaves out. The **final key** (`finalNameOf`) is the first with, for each function the module
+  looked at, its module's path, the digest of its name and the digest that module's function table gives it; a module that looks
+  at none, as the runtime's, has its first key for its final one. The module's entry and checked state are under its final key.
+  `CompileKeyInputs` and `UnitKeyInputs` are records whose digests
   `tools/gen/cache` generates (`digest` rows), so a field added to one is in every key, and `unitNaming` is the one place a name
   of a module's unit begins. One hasher makes every key of one list of its inputs (`NameHasher`). Handles, the
   schedule and the number of workers are in no key. Every compile asks one
@@ -3459,7 +3479,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   module paths and offsets, so the copy's unit is the original's. A place is *unkept* where the cache root lies outside the
   system's directory of temporary files (`Directory.temporary()`, both compared by their physical paths) and the directory lies
   in it, or lies in a build directory of `test` (`.maxon/test/`) and is no staged copy: a module there gets no name
-  (`unitNameOf` gives none), so nothing is read or written for it, no entry, checked state or summary, while the library and the
+  (`unitNameOf` gives none), so nothing is read or written for it, no entry, checked state, looked record, prediction or `latest` record, while the library and the
   runtime it builds on are kept and hit. The library's names index is kept only where the library's place is, and `build` keeps
   no record of an output whose place is unkept (`outputUnkept`). A project's record of the compiler release follows the same
   rule (`placeByIdentity` decides it for both kinds of record): the record of a project whose place is unkept is neither
@@ -3501,7 +3521,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   the image with its 32 digits made zeros gives the build ID. The compiler reads its identity from a constant instead of hashing
   its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3 holds. A compiler whose
   link wrote none, as the seeds', takes the digest of its executable, hashed whole (`table.digestOfBytes`).
-- **An entry** (a record of kind `entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
+- **An entry** (a record of kind `entry`) holds the module's surface digest, its function table, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
   pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
   array written straight), its lint facts and what its stages read whose answer another target may give otherwise
   (`ast.TargetReads`), which a compile that links the entry reads as its own stages' (`loadedReads`). A unit carries its drop and
@@ -3516,7 +3536,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   needs a fresh compile passes `cache: TestCache.cold`. A test that controls the cache contents passes
   `cache: TestCache.dedicated(dir)` with its own directory.
 - **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
-  summaries and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
+  looked records, predictions (of kind `summary`), `latest` records and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
   identity's directory, `<space>-<pid>-<seq>.seg`, named through the pid space door (`ownEntryName`), and after each record
   an index record of fixed size to the index beside it, `<space>-<pid>-<seq>.idx`: the record's kind, key, offset and length,
   with a check over them, so that an index record a write tore fails its check. The record goes first and its index record
@@ -3545,20 +3565,20 @@ or changes a record without naming the store's layout. None of the four makes a 
   held nothing of it, so a record changed on disk costs a compile and never a wrong executable, a false diagnostic or a stopped
   compile. A miss deletes nothing: no single record is ever deleted, and one put again under its key is found first. Contents
   that hold their digest and do not load are a fault of the compiler, which stops. The order reads the entries it finds on its
-  serial path, so a compile that speculates (below) takes an entry's summary as it reads the record and holds the contents to
-  their digest at their first use, by the module's emit or by the reader of its lint facts or of its reads: an entry that fails then is a miss
-  and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the compile done again holds every entry
-  to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest as it is read, and a miss compiles
-  the runtime. A put appends, except of the bytes that the newest record under the key holds in a segment written within the
-  hour (a warm build makes the summaries of modules whose entries it does not link again, and adds nothing, so that a rerun
-  neither grows the store nor makes the next compile read more). An older record that holds the bytes does not count, since a
-  lookup takes the newest and a speculation's summary may change and change back under its key. A compile after an edit puts
+  serial path, so a compile that speculates (below) takes an entry's surface digest and function table as it reads the record
+  and holds the contents to their digest at their first use, by the module's emit or by the reader of its lint facts or of its
+  reads: an entry that fails then is a miss and has the compile done again (`doneAgain`), as a refuted prediction does, and the
+  compile done again holds every entry to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest
+  as it is read, and a miss compiles the runtime. A put appends, except of the bytes that the newest record under the key holds
+  in a segment written within the hour (a warm build puts again the `latest` record of each module it settles, and adds nothing,
+  so that a rerun neither grows the store nor makes the next compile read more). An older record that holds the bytes does not
+  count, since a lookup takes the newest and a `latest` or looked record may change and change back under its key. A compile after
+  an edit puts
   the module's entry and state under new keys, a revert of the edit finds the earlier ones while their segments last, and
   builds with other targets or options put under keys of their own.
 - **Eviction** is Go's, of whole segments: a segment's time on the file system says when a compile last wrote it. A get that
   hits a record whose every copy lies in segments written more than an hour ago copies it into the process's own segment
-  (`staleCopies`), so a use costs no write most of the time and at most one an hour; the get of a summary copies nothing, since
-  the lower of its module puts one again (Speculation, below); a build record and a lineage, which lie
+  (`staleCopies`), so a use costs no write most of the time and at most one an hour; a build record and a lineage, which lie
   outside the store, are written again whole instead (`markUsed`). The end of a compile that used the cache, when `trim.txt` is
   a day old, writes `trim.txt` first and then deletes every file of the cache root unused for five days, segments, indexes,
   build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build
@@ -3582,8 +3602,17 @@ or changes a record without naming the store's layout. None of the four makes a 
   seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio does), and a delete that
   meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now, to the bound too, and
   `cache clear` deletes every file the cache wrote (the table above).
-- **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is and the
-  cache holds an entry under its key, whose summary it then has. A module that is not settled, and every module it names,
+- **The looked record** (a record of kind `looked`). No compile knows which functions a module looks at before its inline, so
+  the module's emit, once it has written its entry, or found one that the order had not, puts under the module's first key the list of the functions
+  looked at, each by its module's path and the digest of its name, without their digests. A record keeps the four latest lists,
+  the latest first, so that an edit of a copied body and the edit back each find their entry. The order (`findEntry`) fills each
+  list with the digests the functions have now and takes the first whose digests are all known and whose final key holds an
+  entry, or else the entry of an inline that looked at none, which needs no record. A compile under one first key looks at the
+  same first function and, where that has the digest it had, at the same second one, and so on: an entry under the digests of a
+  whole list is what the compile would make.
+- **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is settled or
+  predicted (Speculation, below) and the cache holds an entry under its final key, whose surface digest and function table it
+  then has. A module that is not settled, and every module it names,
   directly or not, read what one another's check, lower and inline made, since it may instantiate a generic or inline a leaf of any
   of them: one of those that is settled and whose checked state the cache holds loads it (`Reach.restored`), and the others
   run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
@@ -3617,7 +3646,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   have read: it appends the later segments and parts to them, and replaces the tree. A state whose basis is not the one this
   compile's stages made stops the compile with an internal error naming the module and the checked key, never a miss: the
   state belongs to its key, so its key leaves out something the module's declarations are made from. In a compile that speculates
-  (below) it is a misprediction instead: the key was made from the summary that a module below was taken to make, while the basis
+  (below) it is a misprediction instead: the key was made from the surface digest that a module below was taken to make, while the basis
   holds what the declarations read of that module as it is (whether a function of it comes back, say). The module is compiled
   anew and the compile is done again, where a fault of the key still stops it. The order finds the
   record's places and reads none of its bytes (`findChecked`), and a restored module's bodies read it there and load it on
@@ -3632,7 +3661,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   Its inline takes the parts (`CheckedParts`: what it shares of its home, and a copy of its tree), and its `keep` task, once its
   emit gave its home to the link, makes the state of them, hashes and writes it, off the link's path: the compile joins every
   keep before it trims, delivers, exits or answers (the task `kept`). A compile that is done again (below) keeps none that it knows of,
-  since a module whose entry the order found has a key made of the summaries it took; the compile done again keeps them. Its values are stored by the functions `tools/gen/cache` generates from
+  since a module whose entry the order found has a key made of the digests it predicted; the compile done again keeps them. Its values are stored by the functions `tools/gen/cache` generates from
   the types' own declarations (`cache_gen.maxon`, over `table.CacheWriter` and `CacheReader`: each integer in the bytes its
   range takes, a string as its place in the entry's table of strings, a map as its slots' states, its counts and its occupied
   entries; an array, or a map's entries, of values that each take the same bytes (integers, flags, enums and records of only
@@ -3650,36 +3679,55 @@ or changes a record without naming the store's layout. None of the four makes a 
   those of the modules it reaches alike (`HeldPlaces.writing`, `storeAdopted`): which of the two held one follows from the other bodies, and
   the state may not. A leaf or a body that copies or calls a function that another module's bodies made is no part of the state either
   (`Leaves.sharesLeaf`).
-  So the checked key adds to the module's key only the paths of the modules before the compiled ones and, for the module and each module it
+  So the checked key adds to the module's final key only the paths of the modules before the compiled ones and, for the module and each module it
   reaches, its path and place, which its slot and its handles are made of, and what that module *publishes* (`Published`, `addReach`,
   `checkedNameOf`): its **outline**, the digest of the text of its declarations and of the bodies that other modules' stages read
-  (`ast.SurfaceDraft.addOutline`), which decides every place of what its stages before the bodies made, and its summary. An edit of a private body
-  changes neither, so the modules above it are restored by a later build that needs them, and adding or removing a module, or a declaration
-  of a module that is reached, has them check again. A module that is reached through typealiases alone may have no summary yet where the key
+  (`ast.SurfaceDraft.addOutline`), which decides every place of what its stages before the bodies made, and its surface digest. An edit of a private body
+  that changes no fact changes neither, so the modules above it are restored by a later build that needs them, and adding or removing a module, or a declaration
+  of a module that is reached, has them check again. A module that is reached through typealiases alone may have no surface digest yet where the key
   is made, and the state then has no name: it is neither looked up nor kept. Two fields are no
   part of the state, as their values are no function of the key: a slot's index of shapes and what it imported, which also
   hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes the shapes of the
-  segments it restored (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
-  the modules it names have their summaries, and links the entry if there is one, or emits and writes one. A module whose stages
+  segments it restored (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. The inline of any other module makes its final
+  key of what it looked at, and its emit links the entry under it if there is one, or emits and writes one. A module whose stages
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
-- **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
-  lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
-  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `summary` record each lower puts), so they find their entries at once. The
-  record also holds each declaration whose code another module may copy, by its anchor's key, with the digest of its text
-  (`CopiedDeclarations`), and where one is no longer as it was the order takes no summary: the edit changed what others copy, and one
-  compile makes it and them again. If the
-  lower of a module whose summary was taken makes another (a constant that a copied body reads or a fact changed), the compile links nothing and is done again without
-  speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of the test and spec runners), as it
-  is when an entry fails its digest at its first use (above),
-  and its output is that second compile's. A summary is taken only where the keys of a module that names it are made of it
-  (`dropUntaken`): the summary of a module that no module of the compile names, as the program's own, is read by none, so its
-  lower making another has nothing done again.
+- **Speculation.** A module with no entry has no surface digest and no function table before its inline, and the keys of the
+  modules that reach it hold both. The order takes them from a *prediction* (`readPrediction`), so that those modules find their
+  entries at once. A prediction is a record (of kind `summary`) that the inline of a module whose entry the order did not find
+  puts under the name of the module's unit (`writePrediction`): the surface digest, the facts in it (`ast.exportedFacts`), the function table and, for each function
+  another module may copy and each that one of those holds a copy of, the text of its declaration and what was copied into it. A
+  record of kind `latest`, under the key of the module's shown text and the surface digests of the modules it names (`unitNameOf`
+  of `UnitKeyKind.speculation`), holds the name of the unit the module was compiled to last, made or found: that inline puts it
+  too (`writeLatest`), and so does the order for each module it settles, so that after an edit is taken back the next one is
+  predicted from what the module went back to. The predicted surface digest is the one the prediction holds. A function that
+  another module may copy is predicted *unknown* where the text of its declaration differs, or it holds a copy of a function of
+  another module whose digest is not the one it saw, or of one of its own module for which that holds; every other function is
+  predicted to give what it gave, one that gave nothing among them. A looked list with an unknown function in it finds no entry.
+  The inline of a predicted module compares its surface digest, and the digest of each function that the key of a settled module
+  holds (`Pins`), with what it makes. Where one differs (a constant that a copied body reads or a fact changed), the compile links
+  nothing and is done again without speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of
+  the test and spec runners), as it is when an entry fails its digest at its first use (above), and its output is that second
+  compile's. So it is where a module whose entry the order found is lowered all the same and its inline makes another surface
+  digest, function table or final key. A prediction is compared only where a settled module reaches the module it is of
+  (`takeEntry`, `dropUntaken`): no key that the order settled holds one of a module that none reaches, as the program's own. A
+  module that a settled one reaches on a prediction is unconfirmed (`ModuleWork.unconfirmed`) until its verify has found the facts
+  that the prediction holds (`digestFacts`), and then as its inline finds of all that the settled keys took of it. A compile that
+  an error refuses ends before any inline, and its errors rest on the facts alone, so it reports what it found where every
+  predicted module has the facts it was taken to have, as an error in a body that nothing else reads leaves them, and is done
+  again where one has not. A module that is itself refused is held to its facts too: one
+  refused before its bodies, or that holds two functions of one link name, has none, and has the compile done again. What a refusal
+  leaves out of the check of the modules above it is therefore no fact: the verify judges what the defaults of a module's fields
+  lend also where an error in a body, its own or one of a module it reaches, keeps the passes that follow values from the values
+  its declarations hold (`check.HeldValues`), as a module that the cache restores holds those defaults judged. Nothing is kept of
+  a module that reaches an unconfirmed one, or one whose entry failed (`standsOnUnconfirmed`): no entry, checked state, looked
+  record, prediction or `latest` record. A settled module between the two may have given it a digest that the refuted prediction
+  led to, beside the other module's code and facts as they are, so that no key would say what it is made from.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
   `--reverse-modules`, and the entries a build writes are the same under every hash seed of the compiler and every worker
-  count but for the stamp of the library's names index (`build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries`). `--verify-cache` checks every module and holds the unit and the summary it makes to the entry under its key,
-  and the checked state it makes, its basis's digest included, to the one under its checked key, byte for byte, an internal
-  error naming the module where they differ. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
+  count but for the stamp of the library's names index (`build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries`). `--verify-cache` checks every module and holds the unit, the surface digest, the function table and the final key it
+  makes to the entry under its key, and the checked state it makes, its basis's digest included, to the one under its checked key,
+  byte for byte, an internal error naming the module where they differ. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
   both tiers (the compiler's and a program's) on one cache to the uncached builds and to `--verify-cache`.
 
 What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the front of every
@@ -3729,7 +3777,7 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   compiled one gives otherwise than when the module was checked (`ast.RenamedNames`): a declaration may take a name from another
   module that its writer never came to name, so reach does not tell. Where any of these fails, the compile ends at that
   order, giving those modules and nothing else (`CompileEnd.stale`), and the store checks once more with those modules, and every module that reaches them, compiled too. At its end the check holds the
-  kept modules to the facts that the bodies of the modules they reach gave (`movedFacts`: `ast.exportedFacts`, what a build has in a summary):
+  kept modules to the facts that the bodies of the modules they reach gave (`movedFacts`: `ast.exportedFacts`, what a build has in a surface digest):
   where an edit of a body changes one, or leaves its module an error, which gives it no facts, it checks once more in the same way. So an
   edit of a private body, of the program or of the library that it reaches (`resolvesModule`), checks its module alone, in one compile, and a re-check is one compile, or two, or three where an edit changes both
   a name and a fact. A kept module holds the structural types it names, as a checked state does (`ast.ModuleHome.adoptShapes`), and a task sees of it
@@ -4705,7 +4753,7 @@ what a later pass such as reference counting or an optimization changes.
   function of a leaf's shape (no slot that is not renewed, no closure, behaviour body or refusal, and no `CalleeStackDepth` or `FramePointer`, whose meaning is its
   own frame) over a leaf's size or with calls of its own, with at most `maxBodyOps` (300) on its hot path, a call of code
   of the program counted `callOps` (4) more, and `maxBodyColdOps` (128) in its cold blocks; another module copies a body
-  only where every function it names has the same handle in every compile its module's summary gives (a built-in, one of
+  only where every function it names has the same handle in every compile that gives its module one surface digest (a built-in, one of
   the library's, or one that the module's stages up to its constants made from its declarations), so that the build cache
   keeps the IR of the leaves and those bodies and restores them naming the functions they named; any other body is copied
   by its own module's code alone. A call of a body is copied where a loop holds it and the copies *flatten* the loop: every call that the
@@ -4753,7 +4801,7 @@ what a later pass such as reference counting or an optimization changes.
   terminator (4), a size test of 4 instructions (a constant, the length, the subtraction, the comparison) and a test of a flag of 6 (the
   address of the word, its load, the constant of its mask, the `and`, the constant zero and the comparison); a third test or a third call is over it.
   On `maxon-bin` 36,437 calls are inlined, 31 more than the 36,406 at a budget of 20. The bodies are published with
-  the leaves (`Leaves.bodies`), and a module's summary covers their IR. An address in the frame is never 0
+  the leaves (`Leaves.bodies`), and a module's function table digests their IR. An address in the frame is never 0
   (`generic.rules`), so a copy of a function that returns a tuple in place, whose caller lends it its frame's area, loses
   the path that boxes the tuple. A call that passes an address of its caller's frame (`framearea`) is copied where the
   callee, with the comparisons of that address with 0 decided (`prunedCost`: it is never 0), is a leaf's size and calls
@@ -4830,7 +4878,7 @@ what a later pass such as reference counting or an optimization changes.
   send, or a call through an interface value, a function value or a generic instance refuses it. A function's facts come
   from those of the module's other functions round by round from none (so one that passes the array to itself is never
   proven), and from those of the modules it names that the compile lowers; they are kept in the module's leaves
-  (`opt.Leaves.framed`), which the build cache keeps and the module's summary digests, not in the function's entry, whose
+  (`opt.Leaves.framed`), which the build cache keeps and the module's function table digests, not in the function's entry, whose
   segment is sealed when the declare ends, before any body is lowered. A local array passed `mutates` is held in a slot
   whose address goes to the call: a slot stored to once with the array, which nothing but its loads, its address passed
   to such parameters and its drop names, is the array as its allocation is, and its drop goes. A view parameter
@@ -6914,27 +6962,39 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
 
   With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
-  the first (`maxon-bin/fuzz/moduleedits.maxon`). Every program
+  the first (`maxon-bin/fuzz/moduleedits.maxon`); one seed in three builds it after two more, at two levels (`maxon-bin/fuzz/levelsedit.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
-  `main` prints, and a module that names none, which every warm build takes from the cache, and an edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
+  `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
+  functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
+  An edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
   body changes, a side's leaf body changes, a side's constant changes, a side's default changes, on the first line of its header or on a later one, the message of a side's service that returned its reply defers it or the reverse, a line is added between two cases whose raw values are functions that tell their lines or inside the block that ends a constant closure, or, in a side's body that no other
   module copies and that stands between two copied ones, whose lines every second program prints, a line and a statement are added, a
-  comment is, a string changes its length, or a condition gains nodes. The split program is built into a
+  comment is, a string changes its length, or a condition gains nodes; or, of what relay copies: a private constant that such a
+  function reads changes its value, the private functions that one calls are renamed, moved past it in their file or to the side's
+  other file, one grows past what a module copies or shrinks back, a function of its module begins or stops calling one in a loop,
+  or a private function that one calls begins or stops never coming back. The edit at two levels changes, in one build, a side and
+  the module `summit`, which names relay alone: beside what `summit` gives, either the private constant of the side, or whether the
+  private function that a method of a type of the side calls comes back, which `summit` reads through a value that relay makes; the
+  edit after it takes the side's change back and leaves `summit`'s. The split program is built into a
   build cache of the seed's own, each edited program is built with debug info on that cache (warm) and with no cache (clean), and the
   two executables, and the two sidecars, must be equal byte for byte, and a third build on the cache holds it to its keys
   (`--verify-cache`); where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
   executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
-  tells, must print the same, and its warm build must lower the edited module alone; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
+  tells, must print the same, and its warm build must lower the edited module alone; one of what relay copies, but for the
+  constant, prints the same too, and its warm build must lower more than the edited module (a second edit that takes the first back
+  gives a program that the cache has built, of which neither is asked); one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
   interpreter. Of every fourth seed, the language server's store checks the split program, and again after each of three edits that move declarations: one
   written above another, two exchanged, or one taken out (`maxon-bin/fuzz/moveddecls.maxon`, `maxon-bin/driver/fuzzstore.maxon`). They
   may leave the program refused, and what the last check finds must be what a store that keeps nothing finds. So that the order has an ordinal
   of another module's typealias to look up, relay names a module `listed` by one alone.
 
   After those the seed makes one edit more, which the checker refuses: a side gains an interface whose requirement writes a default, with a call through it that
-  omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`). The warm
+  omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`), or has a private function of a side return a value of another type
+  (`E3005`) while the function that another of its private functions calls comes back, after which a function of relay, which ends
+  in that call, returns nothing (`E3013`). The warm
   build of it and one by a process that has compiled the runtime itself (`SharedRuntime.prepare` with `keepsTyping`), as a build that takes nothing from the cache has, must be
-  refused alike, for that one error.
+  refused alike, for those errors alone.
 
   Under `--keep=DIR` a failed seed is kept as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles
   as it was judged, its twin as `seed<N>-joined.maxon` the program after edit K as `seed<N>-edited<K>/` and the one after the refused edit as `seed<N>-refused/`. `--seed=N --count=1` runs the seed
@@ -7430,7 +7490,7 @@ box, and reports a test that fails as the interpreter reports a violation, exiti
 no unit and no checked state.
 
 - **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code as it does in a plain
-  build, and that list is the module's inline source: what the inline of every module reads, what `leafDigest` and the checked state hold,
+  build, and that list is the module's inline source: what the inline of every module reads, what the function table digests and the checked state holds,
   what the cache keeps. Then, in a module that `ast.sanitizesModule` accepts (under the switch, and outside the runtime's tier, which the
   report door is in), `opt.sanitizedCode` takes a copy of each function that `refine` refined, the bodies of its closures and behaviours
   too, writes the checks into the copy (`Sanitizer.sanitize`, `maxon-bin/opt/sanitize.maxon`), and gives each function that got a check the
@@ -7982,9 +8042,9 @@ functions. The marker is refused (`E3979`) anywhere but there: after another sta
 generic function (a method may be called through an interface and a closure anywhere, and a caller reads the level of what it calls from
 the declaration alone). Only a module of the runtime can write it (`__Raw`), so only the runtime has such a function.
 
-*The level reaches the code.* Lowering copies it to `ir.IrFunction.level` (`lowerFunction`, one read of the entry for each function) and
-`ir.printIr` writes ` level avx2` after the function's header, so the text that the build cache hashes for the leaves of a module
-(`leafDigest`) and every `--emit-ir` file carry it; the level is a fact of the function's own source, which the module's key
+*The level reaches the code.* Lowering copies it to `ir.IrFunction.level` (`lowerFunction`, one read of the entry for each function).
+`ir.addFunction` hashes it, so a module's function table holds it in the digest of a copied function, and `ir.printIr` writes
+` level avx2` after the function's header, so every `--emit-ir` file carries it; the level is a fact of the function's own source, which the module's key
 (its source's digest) already holds, so the cache has no other key for it. Instruction selection keeps it as `Selector.level` for the
 function being selected (`Selector.prepare`), and a rule guarded `sel.avx2()` (`x64.rules`) picks BMI2's forms there: a rotate by
 a constant is `rorx` (`RorxRegRegImm8`, `Rorx32RegRegImm8`: the count that rotating left by `k` turns right by is `turnRight(k, width)`, which

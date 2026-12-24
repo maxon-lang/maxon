@@ -1784,6 +1784,8 @@
   too), as an integer's do, where maxon traps. Float division by 0 is IEEE's (an infinity or NaN), where maxon's throws
   `divisionByZero` and refuses a constant zero divisor (`E3103`). The float functions take a float or an integer constant,
   not a value of an integer alias, which is cast first; `trunc`, `min` and `max` take integers as well.
+  A float's text is the fewest significant digits that read back as it, where maxon's gives some powers of two, 2^-24
+  among them, one digit more.
   `fromString(text)` is the old compiler's, written in the library (this compiler's own files, since the old compiler's are the compiler-owned
   `Builtins.maxon`'s `__int_fromString`, `__float_fromString` and `__bool_fromString`), with the text they accept and
   `ParseError` (`invalidFormat`, and `outOfRange`, see the last item of this section): `int.fromString` is one optional `-` and
