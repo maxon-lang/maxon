@@ -1352,8 +1352,8 @@ Windows. Code size in bytes comes from the same executable readers as `gate self
 copies the flags and file helpers of `tools/probes/` (`flags.maxon`, `files.maxon`) into `tools/benchrun/`, and the
 file helpers into its module `tools/benchrun/harness/` too.
 
-The harnesses' verbs of benchrun time the programs of `bench/`, one Maxon compiler against another and against Go
-([Benchmarks against Go](benchmarks.md#the-harnesses)). The module `tools/benchrun/harness/` holds what they share:
+The harnesses' verbs of benchrun time the programs of `bench/` and of `examples/`, one Maxon compiler against another
+and against Go or C ([Benchmarks against Go](benchmarks.md#the-harnesses)). The module `tools/benchrun/harness/` holds what they share:
 compiler arms, the ref compilers' cache, the output directory's lock, the Maxon and Go builds, the interleaving, the
 verification of the rows, the tables and the logs.
 

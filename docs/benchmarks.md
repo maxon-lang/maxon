@@ -128,6 +128,8 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 | Verb | What it times | Described in |
 |---|---|---|
 | `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
+| `fannkuch` | `examples/fannkuch-redux.maxon` against the C reference, built with clang | [bench/fannkuch/README.md](../bench/fannkuch/README.md) |
+| `binary-trees` | `examples/binary-trees.maxon`, one compiler against another | below |
 | `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
 
 ### Arms
@@ -149,10 +151,18 @@ libraries it finds, and a later run of the same commit uses them. A ref arm comp
 
 ### The output directory
 
-`--out-dir=<dir>` (each harness has its own default under `bench/`) is marked with a `.maxonignore` and held by one run
+`--out-dir=<dir>` (each harness has its own default) is marked with a `.maxonignore` and held by one run
 at a time: a second is refused, naming the first. A checkout, the repository and its parents are refused. A run keeps
 the ref compilers it uses, deletes entries with no compiler and then the least recently used past `--keep-refs`, with
 what their arms built.
+
+### binary-trees
+
+`benchrun binary-trees [--n=<depth>] [--json]` times the allocation-bound example. There is no program of another
+language beside it, so every ratio is against the first arm. The expected output is computed from the depth, and the
+depths are read from the `let smallestDepth`, `largestN` and `defaultN` lines of the source that each arm compiles
+(`--source=<file>`, by default the example); the arms' bounds must agree. `--out-dir` is `temp/bench-binary-trees` by
+default, and `--json` writes `last-run.json` there.
 
 ### Verification and figures
 

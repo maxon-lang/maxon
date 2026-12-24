@@ -5,8 +5,9 @@ Work here is compiler work.
 ## binary-trees.maxon
 
 The allocation-bound benchmark. Its tree is an arena (`Array with Node`) whose nodes name their
-children by index; every node is one managed record. `tools/scripts/bench-binary-trees.py` times it and verifies any depth from the node
-count formula; there is no C arm because `vendor/` holds no C binary-trees.
+children by index; every node is one managed record. `benchrun binary-trees` (`tools/benchrun/`) times it and verifies any depth from the node
+count formula, reading the three depth bounds below from their `let` lines; there is no C arm because `vendor/` holds no C
+binary-trees.
 
 ## msort.maxon
 
