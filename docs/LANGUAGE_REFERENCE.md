@@ -7882,7 +7882,8 @@ iterated value's `createIterator`, `current` and `advance`, an interpolation `"{
 no other party. `awaitAny` is judged by its promises' origins, as `await` is: over the replies of messages it sends or
 the coroutines it started that wait on another party it is refused, and over coroutines it started itself that wait on
 no other party it is allowed. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
-code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
+code, so a message may call those, and so is a function that a message gives a C function [for one call](#for-one-call). One that
+a foreign value [keeps](#kept-functions) is held to a message's rules where it is kept, whoever keeps it. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and the coroutines they start hold no service and may wait.
 
@@ -9534,15 +9535,21 @@ the program runs, by reading the library's file. It checks the names alone, not 
 A foreign type takes `uses`, and `Name with A, B` is an instance of it:
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Counter uses Label has library "ucrtbase.dll"
+#if os(Windows)
+	let counterLibrary = "ucrtbase.dll"
+#else
+	let counterLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Counter uses Label has library counterLibrary
 		var label as Label
 		foreign function abs(n CInt) returns CInt
 	end 'Counter'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var counter = try Counter.open("sizes") otherwise return 1
 		let size = try counter.abs(-4) otherwise 0
 		print("{counter.label} {size}\n") // sizes 4
@@ -9552,10 +9559,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A type parameter may stand in a field, in a method and in a function type, and never in a parameter or a result of a
-foreign function (**E3934**): every instance calls the one C function. The instances share one table of the C functions and
-the code that calls them, and differ only in the fields of their values. `open` takes the fields of its instance, and a
-method of an extension may `mutates self` as for any type.
+A type parameter may stand in a field, in a method and in the first parameter of a [function that C
+calls](#functions-that-c-calls), and never in anything that crosses to C (**E3934**): every instance calls the one C function.
+The instances share one table of the C functions and the code that calls them, and differ only in the fields of their values.
+`open` takes the fields of its instance, and a method of an extension may `mutates self` as for any type.
 
 What a field cannot hold (**E3935**) is judged at each instance: one whose argument must be ended is refused where it is
 written or inferred. Generic code that holds an instance over its own type parameter says that the argument is
@@ -9563,13 +9570,14 @@ droppable, `where T implements Droppable`.
 
 ### Opening and Closing
 
-The compiler supplies three members of every foreign type:
+The compiler supplies five members of every foreign type:
 
 | Member | What it does |
 |--------|--------------|
 | `Name.open(...)` | starts a worker, loads the libraries and looks up the functions; fails with `ForeignOpenError` |
 | `value.close()` | ends the worker |
 | `value.lastError()` | gives what [C's last error](#the-last-error-of-c) was |
+| `value.keep(f)` and `value.release(kept)` | keep a [function that C calls later](#kept-functions), and let it go |
 
 The parameters of `open` are the type's fields, in order, and a field with a default may be left out. Only `open` makes a
 value: `Name{...}` and `Self{...}` are **E3936**. A field cannot hold a value that must be ended (**E3935**).
@@ -9596,21 +9604,27 @@ itself, but a lent number, `bool` or foreign pointer is passed as it stands.
 | result | by value | by value | refused | by value |
 
 A [`ForeignPointer`](#foreignpointer) crosses as a number does. A `String` and a `WideText` are lent, and a `String` may
-be a result (see [Texts](#texts)). Functions do not cross.
+be a result (see [Texts](#texts)). A function crosses as one that C calls (see [Functions That C Calls](#functions-that-c-calls)).
 
 An argument that a C function borrows is copied into the call before C starts, so it may be a part of the foreign value that
 the call is made on, and C reads the copy:
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Texts has library "ucrtbase.dll"
+#if os(Windows)
+	let textsLibrary = "ucrtbase.dll"
+#else
+	let textsLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Texts has library textsLibrary
 		var title as String
 		foreign function strlen(text String) returns CSize
 	end 'Texts'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var texts = try Texts.open("sizes") otherwise return 1
 		let length = try texts.strlen(texts.title) otherwise 0
 		print("{length}\n") // 5
@@ -10012,21 +10026,276 @@ function main() returns ExitCode
 end 'main'
 ```
 
+### Functions That C Calls
+
+A C function that takes a function, as `qsort` takes its comparison, is given one of the program's. The function runs in the
+program, never in the worker: while the call of C runs, C's call comes back to the program, the function answers it, and C goes
+on. C can call a program on x64-windows. On any other target a C function that takes a function, and `keep`, are **E3104**, so a
+program that is built for more targets has them inside `#if os(Windows)`.
+
+```maxon
+#if os(Windows)
+	typealias CIntArray = Array with CInt
+
+	// The layout of a C int behind a pointer.
+	type Cell
+		export let value as CInt
+	end 'Cell'
+
+	typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+	foreign type Libc has library "ucrtbase.dll"
+		foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	end 'Libc'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		var c = try Libc.open() otherwise return 1
+		var values = CIntArray from [5, -3, 9, 1]
+		try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives -1 if a.value < b.value else 1) otherwise (e) 'failed'
+			print("qsort: {e}\n")
+		end 'failed'
+		for v in values 'each'
+			print("{v}\n") // -3, 1, 5, 9
+		end 'each'
+		c.close()
+	#endif
+	return 0
+end 'main'
+```
+
+**The type of such a function** is a function type whose first parameter is `mutates` the foreign type, an instance of it for a
+generic one. C has no such parameter: it is the library value that the call runs in, which the function may call and whose fields
+it may change. The parameters after it are what C gives. Anything else is **E3934**, which names the part:
+
+| Part of the type | What it may be |
+|------------------|----------------|
+| the first parameter | `mutates` the foreign type. In the body of a generic foreign type write a typealias with `mutates Self`, and outside it name the instance, as `mutates Win32 with Screen` |
+| a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or an `Option` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length |
+| the result | nothing, a number, a `bool`, a record by value, a `ForeignPointer` or a foreign pointer. A text or an array is refused, since C would hold a pointer whose end nobody knows |
+
+What C gives is checked before the function runs, and what the function gives before C gets it. What does not fit **ends the worker**,
+since C waits for an answer and there is none to give: the call that C ran in fails with the error of the table, every call around it
+with `ended`, and so does each later one. `type` is the name of the function's type.
+
+| What does not fit | `ForeignError` |
+|-------------------|----------------|
+| C gave a number outside its type's range | `outOfRange(type)` |
+| C gave null where the type has no `Option` | `nullPointer(type)` |
+| C gave texts and records for which the call has no room left | `tooLarge(function)`, with the name of the C function |
+| the function gave a pointer that belongs to another foreign value | `pointerOfAnother(type)` |
+
+A panic in the function ends the program, as everywhere. An error that the function meets is its own to handle, in what it gives C or in a
+field of the library value.
+
+There are two ways to give C a function.
+
+#### For One Call
+
+A parameter of a C function whose type is a function type takes a function that C calls **until the call returns**: a function by
+its name, a closure or any other function value.
+
+A closure given so borrows, as one given to `sortBy` does, a parameter, `self`, a match binding or a loop variable, and a
+`mutates captures` closure borrows a `var` too. Any other local that owns something the closure takes whole, also where it only
+reads a part of it: [Closures](#closures) says how the function keeps such a local.
+
+- C never gets null for one. Where C may be given null, or where it stores the function, declare the parameter a
+  `ForeignPointer`, and pass `ForeignPointer.none` or the address of a [kept function](#kept-functions). An `Option` of a function
+  type, a function in a record, in an array or as a result, and `sets` or `consumes` on one are **E3934**.
+- A function that changes what it captured says so, as anywhere: its type ends in `mutates captures`, and the parameter is
+  `mutates compare Counting`. C may not call such a function again while it runs. That ends the worker, and the call fails with
+  `protocolBroken`. Any other function may be entered again, by a call of C that it makes itself: keep the state of such a one in the
+  fields of the library value.
+- The call holds the library value, and lends it to the function. So a closure does not capture the value, which it is given, and a
+  function in a field of the value is passed as a `clone()` (**E3186**).
+
+**It may wait.** The function is the code of the caller: it may await a service's reply, sleep or read a file, where the caller may.
+Nothing can wait for ever by that, since nobody but the waiting caller holds the library value: no other green thread can need
+the value to go on, and no service that is asked can call back into it. In a message the caller holds its service, so there a function
+that may wait on another party is **E3221**, as
+[everywhere](#holders-never-wait).
+
+**What a call by C costs** is about 0.3 microseconds there and back where C calls again at once: a `qsort` of 10,000 numbers takes
+about 40 milliseconds. After 20 microseconds without a message each side sleeps, and the next call or answer then costs about 10.
+
+#### Kept Functions
+
+A library that stores a function and calls it later, as Windows does with a window procedure, takes a **kept** function. The compiler
+gives every foreign type these two:
+
+| Member | What it does |
+|--------|--------------|
+| `value.keep(f)` | gives a `Kept` of the function's type, by whose `pointer()` C calls `f` during any later call of `value` |
+| `value.release(kept)` | ends the `Kept`, after which C may not call the function |
+
+Both can fail with `ForeignError`, so they take `try`, and neither waits for C. C gets `kept.pointer()`, a
+[`ForeignPointer`](#foreignpointer): as a parameter, or in the field of a record that stands for a function pointer.
+
+```maxon
+#if os(Windows)
+	foreign pointer Window
+
+	type WindowClass // WNDCLASSW
+		export let style as CUint
+		export let procedure as ForeignPointer
+		export let classExtra as CInt
+		export let windowExtra as CInt
+		export let instance as ForeignPointer
+		export let icon as ForeignPointer
+		export let cursor as ForeignPointer
+		export let background as ForeignPointer
+		export let menu as Option with WideText
+		export let name as WideText
+
+		static function of(consumes procedure ForeignPointer, name WideText) returns Self
+			return Self{style: 0, procedure: procedure, classExtra: 0, windowExtra: 0, instance: ForeignPointer.none, icon: ForeignPointer.none, cursor: ForeignPointer.none, background: ForeignPointer.none, menu: Option.none, name: name.clone()}
+		end 'of'
+	end 'WindowClass'
+
+	type Message // MSG
+		export let window as ForeignPointer
+		export let kind as CUint
+		export let wide as CUint64
+		export let long as CInt64
+		export let time as CUint32
+		export let x as CInt32
+		export let y as CInt32
+		export let private as CUint32
+	end 'Message'
+
+	foreign type Win32 uses App has library "user32.dll"
+		export var app as App
+		foreign function RegisterClassW(class WindowClass) returns CUint16
+		foreign function CreateWindowExW(extended CUint32, class WideText, title WideText, style CUint32, x CInt, y CInt, width CInt, height CInt, parent Option with Window, menu ForeignPointer, instance ForeignPointer, parameter ForeignPointer) returns Window
+		foreign function DefWindowProcW(window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+		foreign function GetMessageW(sets message Message, window Option with Window, first CUint, last CUint) returns CInt
+		foreign function DispatchMessageW(message Message) returns CInt64
+		foreign function PostQuitMessage(code CInt)
+	end 'Win32'
+
+	typealias Clicks = int(0 to u32.max)
+
+	type Screen
+		export var clicks as Clicks
+
+		static function create() returns Self
+			return Self{clicks: 0}
+		end 'create'
+	end 'Screen'
+
+	let messageDestroy = 0x0002 as CUint
+
+	let messageButtonDown = 0x0201 as CUint
+
+	let overlappedVisible = 0x10CF0000 as CUint32
+
+	let useDefault = -2147483648 as CInt
+
+	// Windows calls it for each message of the window.
+	function onMessage(mutates win Win32 with Screen, window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+		if kind == messageDestroy 'over'
+			try win.PostQuitMessage(0) otherwise ignore
+			return 0
+		end 'over'
+		if kind == messageButtonDown 'click'
+			win.app.clicks = try win.app.clicks + 1 otherwise win.app.clicks
+		end 'click'
+		return try win.DefWindowProcW(window, kind: kind, wide: wide, long: long) otherwise 0
+	end 'onMessage'
+
+	function runWindow(mutates win Win32 with Screen, consumes procedure ForeignPointer) throws ForeignError
+		let name = WideText.from("maxon")
+		_ = try win.RegisterClassW(WindowClass.of(procedure, name: name))
+		let window = try win.CreateWindowExW(0, class: name, title: name, style: overlappedVisible, x: useDefault, y: 0, width: 640, height: 480, parent: Option.none, menu: ForeignPointer.none, instance: ForeignPointer.none, parameter: ForeignPointer.none)
+		window.abandon() // Windows destroys it when its user closes it
+		while true 'messages'
+			var message as Message
+			let more = try win.GetMessageW(message, window: Option.none, first: 0, last: 0)
+			if more <= 0 then break
+			_ = try win.DispatchMessageW(message) // onMessage runs in here
+		end 'messages'
+	end 'runWindow'
+
+	function show(mutates win Win32 with Screen) throws ForeignError
+		let procedure = try win.keep(onMessage)
+		try runWindow(win, procedure: procedure.pointer()) otherwise (e) 'failed'
+			try win.release(procedure)
+			throw e
+		end 'failed'
+		try win.release(procedure)
+	end 'show'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		var win = try Win32.open(Screen.create()) otherwise return 1
+		try show(win) otherwise (e) 'failed'
+			print("the window failed: {e}\n")
+		end 'failed'
+		print("{win.app.clicks} clicks\n")
+		win.close()
+	#endif
+	return 0
+end 'main'
+```
+
+**What may be kept** is a function by its name, or a closure written in the call of `keep`. `keep` takes the function over, so
+the closure owns what it captured, and one that borrows is **E3925**. C may call it during any later call of the value, whoever makes
+that call, a message of a service among them. So a kept function is held to a message's rules where it is kept: it waits on no other party
+(**E3210**), what it sends names a backlog policy (**E3957**), and it calls nothing that the check cannot see. Such a call, and a
+function value whose function the check does not know, a parameter for one, is **E3221**.
+
+**A `Kept` has one owner.** It is moved and never copied, and only `release` ends it, by the library value that kept the function: one
+that is left over is **E3919**. `keep(f)` gives a `Kept` of the type that `f` has, so a field or a parameter that is declared `Kept with
+Procedure` takes `keep(onMessage as Procedure)`. A foreign type has no field of one (**E3935**): the `Kept` lies beside the library value,
+in a variable or in a record that owns it. `release` ends the `Kept` also where it fails: with `pointerOfAnother` where another
+value kept the function, which stays kept there until that value closes. On a worker that has died it frees the function and does not fail.
+`close` ends every function that is still kept, but no `Kept`: release each before you close the value, since nothing can afterwards.
+A function may be released while it runs: C may not call it from then on, and what it captured is dropped when its last run returns.
+
+**C calls only what it was given.** A call by the address of a function that was released, or that was given for one call that has
+returned, ends the worker, and the call that C ran in fails with `callbackEnded`. A value gives C at most **1,024** functions at a
+time. A function that captures nothing takes one place, however often it is given, and it holds the place until the value closes. A closure
+that captures takes one for each time it is given or kept, until its call returns or it is released. The places of these are given again,
+the longest free first, so C reaches another closure by an old address only once all the others have been used. With none left, `keep` or the
+call fails with `callbacksFull`, and C is not called.
+
+**C calls the program back on the thread that the program's call runs on**, and a call of C returns only after each
+function that was called during it. What breaks this ends the worker, and the call that C ran in fails with `protocolBroken`:
+
+- a call from a thread that C started;
+- a `longjmp` or an exception of C's past a function of the program's;
+- a call of C that returns while a function that was called during it still waits, or that returns on another thread than it was called on.
+
+Where C jumps out of a call that a function of the program's made, by `longjmp` for example, and then calls back again, the function may
+run again for each such call before the worker is ended. No answer of C's is taken, and the call that C left fails with `protocolBroken`.
+
+**Fibers** of that thread may call the program, each while a function that another one called waits: a library that runs its work on fibers
+needs nothing more. The functions of the program are answered in the order of one stack, the last one called first, whichever fiber
+each was called on. So a fiber on which a function waits may be left for others and must be gone back to, and the function answered, before the
+call around it returns. A call that returns first, as after the fiber was deleted or was left for good, fails with `protocolBroken`. A
+fiber that comes to its end ends its thread, as Windows has it, and with the thread the worker: the call fails with `exited`. `lastError`
+is that of the fiber on which C returned.
+
 ### Errors of a Call
 
-Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**. `open` fails with
-`ForeignOpenError`. `close` and `lastError` cannot fail.
+Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep` and `release`. `open`
+fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 
 | `ForeignError` | When |
 |----------------|------|
 | `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux and macOS any signal did |
 | `exited(code)` | the library ended the worker during the call, by `exit`, by ending the process itself or by ending the thread of the call |
 | `ended` | the worker had already died, so no call was made |
-| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets` |
+| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them, which macOS does not do; where it is the returned text, C has already run |
-| `outOfRange(function)` | a number that C returned or wrote is outside its type's range |
-| `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended |
+| `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended |
+| `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
+| `callbackEnded(function)` | C called a function that was released, or that was given for one call that has returned; the name is that of the function's type, and the worker is ended |
+| `protocolBroken` | C called the program from a thread of its own, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended |
+| `callbacksFull(function)` | the value has given C as many functions as it can, 1,024, so C was not called |
 
 `code` says how the worker's process ended:
 
@@ -10091,6 +10360,9 @@ A failed `open` gives no value, so there is nothing to close.
 			outOfRange(name) then print("{name} gave a wrong value\n")
 			textHoldsZero then print("a zero in a text\n")
 			pointerOfAnother(name) then print("{name} was given another worker's pointer\n")
+			callbackEnded(name) then print("C called {name}, which had ended\n")
+			protocolBroken then print("C left a call in no way that C returns\n")
+			callbacksFull(name) then print("{name} was given too many functions\n")
 		end 'failure'
 	end 'report'
 #endif
@@ -10346,12 +10618,15 @@ what one holds, `exchange` replaces as any value; a function that has to replace
 returns the one to use from then on.
 
 A call waits for C as a read of a file does: the green thread that calls is blocked, and the coroutines that it started with
-`async` wait with it, while other green threads, as those of services and parallel loops, run on. Each call crosses to
-another process and back, and `open` starts a process.
+`async` wait with it, while other green threads, as those of services and parallel loops, run on. While a [function that C
+calls](#functions-that-c-calls) runs, the green thread is not blocked, so when that function waits, the coroutines that the green
+thread started run, as at any wait. They cannot reach the library value, which is lent to the call. Each call crosses to another
+process and back, as does each call that C makes of the program, and `open` starts a process.
 
 ### Names That Collide
 
-The compiler supplies `open`, `close` and `lastError`, so no member of a foreign type has one of these names (**E3006**).
+The compiler supplies `open`, `close`, `lastError`, `keep` and `release`, so no member of a foreign type has one of these names
+(**E3006**).
 A C function of such a name is called through a C function of your own with another name, in a library of your own:
 
 ```c
@@ -10376,7 +10651,10 @@ the first in the array is called.
 | Refused (**E3934**) | Write instead |
 |---------------------|---------------|
 | a ranged alias that names no C type | a typealias that `implements` a C type that holds the range |
-| an enum, a union, a tuple, a function, a service or a foreign type | a number that names a C type, a `bool`, or a `type` of these; there is no callback |
+| an enum, a union, a tuple, a service or a foreign type | a number that names a C type, a `bool`, or a `type` of these |
+| a function type whose first parameter is not `mutates` the foreign type, or another part of which C cannot give or take | the type that [Functions That C Calls](#functions-that-c-calls) describes |
+| a function in an `Option`, a record or an array, as a result, or with `sets` or `consumes`; a `Kept` | a `ForeignPointer`, which takes `pointer()` of a [kept function](#kept-functions), or `ForeignPointer.none` |
+| a function whose type `mutates captures`, lent, and `mutates` on any other | `mutates` with the one, and no word with the other |
 | `mutates` on a foreign pointer | lend it, end it with `consumes`, or take a new one with `sets` |
 | `mutates`, `sets` or `consumes` on a text, and a `WideText` result | an `Array` of `CUint8` or `CUint16` that C fills as `mutates`, or a `ForeignPointer` result |
 | `sets` or `consumes` on an `Array`, and an `Array` result | no word, or an array of the size that C may write as `mutates`; a `ForeignPointer` result |
@@ -10396,8 +10674,8 @@ the first in the array is called.
 Also refused:
 
 - a literal of a foreign type or of a foreign pointer (**E3936**);
-- an argument for `mutates` or `sets` that is a part of the foreign value itself, which the call already changes
-  (**E3186**);
+- an argument for `mutates` or `sets` that is a part of the foreign value itself, which the call already changes, a function
+  that lies in a field of it, and a closure that captures it (**E3186**);
 - `consumes` on a foreign pointer that is only borrowed (**E3900**), a foreign pointer left over (**E3919**), and its
   `clone()` (**E3918**);
 - a static library, a name that ends in `.lib` or `.a` (**E3931**).

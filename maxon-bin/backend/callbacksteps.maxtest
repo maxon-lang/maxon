@@ -26,7 +26,7 @@ function layoutOf(consumes arguments ast.CallbackArguments, consumes texts ast.C
 	var unrecorded = ast.TargetReads.none()
 	// The steps are made of what crosses alone, which the layout has: its scope is never asked.
 	let scope = ast.ForeignScope.of(ast.Project.new("", home: ast.Home.none(), target: ast.Target.windowsX64()), module: 0 as diag.ModuleID, reads: unrecorded)
-	return ast.CallbackLayout.make(ast.noType, from: scope, arguments: arguments, texts: texts, resultTy: ast.noType, result: Option.some(ast.ForeignCrossing.byValue(result)), fixedBytes: fixedBytes)
+	return ast.CallbackLayout.make(scope, arguments: arguments, texts: texts, resultTy: ast.noType, result: Option.some(ast.ForeignCrossing.byValue(result)), fixedBytes: fixedBytes)
 end 'layoutOf'
 
 // numbersLayout is of nine i32, a u8, an i16 and an f32, more words than any convention has registers for, with an f32 for the result.
@@ -62,6 +62,11 @@ end 'expectSteps'
 
 let singleResult = "0 bytes\nresult 0 168 4"
 
+function expectResult(cType ast.CType, steps String)
+	let layout = layoutOf(ast.CallbackArguments.create(0), texts: ast.CallbackTexts.create(0), result: ast.CValue.scalar(cType), fixedBytes: 16)
+	table.assertEqStr(stepsText(resultSteps(layout, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))), expected: steps, label: "the result of {cType.name}")
+end 'expectResult'
+
 test 'the steps of numbers copy as many bytes as each has, from its register or from where the convention has it on the stack'
 	let layout = numbersLayout()
 	let four = "112 bytes\nregister 0 16 4\nregister 8 24 4\nregister 16 32 4\nregister 24 40 4"
@@ -72,6 +77,14 @@ test 'the steps of numbers copy as many bytes as each has, from its register or 
 	// Apple's arm64 packs the arguments of the stack, so that a byte more than a number has is one of the next.
 	expectSteps(layout, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), arguments: "{eight}\nstack 0 80 4\nstack 4 88 1\nstack 6 96 2\nregister 64 104 4", result: singleResult)
 end 'the steps of numbers copy as many bytes as each has, from its register or from where the convention has it on the stack'
+
+test 'the result of an integer is a whole word, whatever its width, and that of a bool or a float its own bytes'
+	for cType in [ast.CType.int8, ast.CType.uint16, ast.CType.int32, ast.CType.int64] 'integers'
+		expectResult(cType, steps: "0 bytes\nresult 0 152 8")
+	end 'integers'
+	expectResult(ast.CType.byteBool, steps: "0 bytes\nresult 0 152 1")
+	expectResult(ast.CType.float32, steps: singleResult)
+end 'the result of an integer is a whole word, whatever its width, and that of a bool or a float its own bytes'
 
 test 'the steps of records take them from registers, from the stack or through the address of a copy, as the convention passes them'
 	let layout = recordsLayout()

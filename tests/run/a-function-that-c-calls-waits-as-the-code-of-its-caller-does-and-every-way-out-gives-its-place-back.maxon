@@ -1,0 +1,184 @@
+// A function that C calls sleeps, awaits a service and is run by a coroutine as the caller's own code is: the service counts while the
+// function waits for it, the caller goes on while a coroutine's function sleeps, and the functions of two coroutines wait for one another, each in a
+// call of a library of its own. A cancel ends the sleep, not the call of C, which runs on to its end. What was given to C is C's until
+// the call is over, whichever way: a call that fails before C runs, one whose result is wrong and one that was cancelled leave the
+// value with every place that it had, which more calls than it has places for show.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: library_search
+// with: latches
+// with: waiters
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> awaited by the function: 1000
+//> main went on while the function of a coroutine slept: true, it gave 3
+//> each waited for the other in its call: 1 2
+//> cancelled while it slept: went on true, C came back true
+//> cancelled before it began: 0 runs
+//> a text that holds a zero: textHoldsZero, 1500 times and 0 runs
+//> a result outside its range: outOfRange(which_copy), 1500 times and 1500 runs
+//> cancelled in the call: 1500 times
+//> after them all: true
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+typealias Tally = int(0 to 1000000)
+
+typealias Small = int(0 to 9) implements CInt
+
+// More than a library value has places for.
+let rounds = 1500
+
+// Longer than the test may take, so that a sleep of it ends by a cancel alone.
+let long = 60000 as Milliseconds
+
+foreign type Passing has library passing
+	export var runs as Tally
+	export var seen as bool
+	foreign function which_copy(f OfText, text String, n CInt) returns Small
+end 'Passing'
+
+typealias OfText = function(mutates Passing, String, CInt) returns CInt
+
+service Counter has stopPolicy Drain
+	var counted as Tally
+
+	static function create() returns Self
+		return Self{counted: 0}
+	end 'create'
+
+	export function counts(mutates self, to Tally) returns Tally has backlogPolicy Keep
+		for _ in 0 upto to 'counting'
+			counted = more(counted)
+		end 'counting'
+		return counted
+	end 'counts'
+end 'Counter'
+
+function more(n Tally) returns Tally
+	return try n + 1 otherwise panic("more than the test has")
+end 'more'
+
+function opened() returns Passing
+	return try Passing.open(0, seen: false) otherwise panic("open")
+end 'opened'
+
+function awaits(mutates c Passing)
+	let counter = spawn Counter.create()
+	let handle = counter.handle
+	_ = try c.which_copy(function(lib, _, n) gives keepsCount(lib, counter: handle, to: 1000, n: n), text: "", n: 3) otherwise panic("the call failed")
+	print("awaited by the function: {c.runs}\n")
+	c.runs = 0
+	counter.stop()
+end 'awaits'
+
+function keepsCount(mutates c Passing, counter Counter.handle, to Tally, n CInt) returns CInt
+	let counting = try counter.counts(to) otherwise panic("the counter took no message")
+	sleep(1)
+	c.runs = await counting
+	return n
+end 'keepsCount'
+
+function sleeps(mutates c Passing, _ String, n CInt) returns CInt
+	sleep(long)
+	c.runs = more(c.runs)
+	return n
+end 'sleeps'
+
+// besideMain has main go on while the function of a coroutine sleeps, and ask it to end early.
+function besideMain(mutates c Passing)
+	let calling = async c.which_copy(sleeps, text: "", n: 3)
+	Scheduler.yield()
+	let slept = not calling.isComplete()
+	calling.requestCancel()
+	let given = try await calling otherwise panic("the call failed")
+	print("main went on while the function of a coroutine slept: {slept}, it gave {given}\n")
+	c.runs = 0
+end 'besideMain'
+
+function cancels(mutates c Passing)
+	let calling = async c.which_copy(sleeps, text: "", n: 3)
+	Scheduler.yield()
+	calling.cancel()
+	print("cancelled while it slept: went on {c.runs == 1}, C came back {answers(c, n: 4)}\n")
+	c.runs = 0
+	let another = async c.which_copy(sleeps, text: "", n: 3)
+	another.cancel()
+	print("cancelled before it began: {c.runs} runs\n")
+end 'cancels'
+
+// answers is whether a call gives the number that it is given.
+function answers(mutates c Passing, n CInt) returns bool
+	let given = try c.which_copy(function(_, _, k) gives k, text: "", n: n) otherwise return false
+	return given == try n as Small otherwise return false
+end 'answers'
+
+function counts(mutates c Passing, consumes title String, n CInt) returns CInt
+	if title.count() == 5 then c.runs = more(c.runs)
+	return n
+end 'counts'
+
+// failed is how a call with a closure ended.
+function ending(mutates c Passing, text String, n CInt) returns String
+	let title = "title"
+	_ = try c.which_copy(function(lib, _, k) gives counts(lib, title: title.clone(), n: k), text: text, n: n) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'ending'
+
+function fails(mutates c Passing, title String, text String, n CInt)
+	c.runs = 0
+	let first = ending(c, text: text, n: n)
+	for _ in 1 upto rounds 'rounds'
+		if ending(c, text: text, n: n) != first then panic("a round of {title} ended otherwise")
+	end 'rounds'
+	print("{title}: {first}, {rounds} times and {c.runs} runs\n")
+end 'fails'
+
+function cancelledOften(mutates c Passing)
+	c.runs = 0
+	for _ in 0 upto rounds 'rounds'
+		let title = "a title of its own"
+		let calling = async c.which_copy(function(lib, text, n) gives sleeps(lib, title.clone() if n == 0 else text.clone(), n: n), text: "", n: 3)
+		Scheduler.yield()
+		calling.cancel()
+	end 'rounds'
+	print("cancelled in the call: {c.runs} times\n")
+end 'cancelledOften'
+
+function meets(latch Latch.handle, n CInt) returns CInt
+	try latch.arrived() otherwise panic("the latch took no message")
+	awaitArrivals(latch, n: 2)
+	return n
+end 'meets'
+
+function each(mutates c Passing, mutates d Passing)
+	let latch = spawn Latch.create()
+	let first = latch.handle
+	let second = latch.handle
+	let one = async c.which_copy(function(_, _, n) gives meets(first, n: n), text: "", n: 1)
+	let two = async d.which_copy(function(_, _, n) gives meets(second, n: n), text: "", n: 2)
+	print("each waited for the other in its call: {try await one otherwise 0} {try await two otherwise 0}\n")
+	latch.stop()
+end 'each'
+
+function main() returns ExitCode
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	var c = opened()
+	var d = opened()
+	awaits(c)
+	besideMain(c)
+	each(c, d: d)
+	cancels(c)
+	fails(c, title: "a text that holds a zero", text: "a\0b", n: 3)
+	fails(c, title: "a result outside its range", text: "a text", n: 10)
+	cancelledOften(c)
+	print("after them all: {answers(c, n: 5)}\n")
+	c.close()
+	d.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -25,7 +25,12 @@ let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMapping
 // each side does of a callback, and the routines of the function's type.
 let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignSlotsDescribed", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::servedEnded", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
 
-// calledBackImageSource is a test of the runtime that gives C a function, as no program can yet.
+// lendingImageSource gives C a function for one call, and keepingImageSource one that it keeps.
+let lendingImageSource = "typealias Numbers = Array with CInt\n\ntype Cell\n\texport let value as CInt\nend 'Cell'\n\ntypealias Compare = function(mutates Crt, Cell, Cell) returns CInt\n\nforeign type Crt has library \"ucrtbase.dll\"\n\tforeign function qsort(mutates values Numbers, count CSize, width CSize, compare Compare)\nend 'Crt'\n\nfunction main() returns ExitCode\n\tvar crt = try Crt.open() otherwise return 1\n\tvar numbers = Numbers from [2, 1]\n\ttry crt.qsort(numbers, count: 2, width: 4, compare: function(_, a, b) gives -1 if a.value < b.value else 1) otherwise ignore\n\tcrt.close()\n\treturn 0\nend 'main'\n"
+
+let keepingImageSource = "typealias Entry = function(mutates Crt)\n\nforeign type Crt has library \"ucrtbase.dll\"\n\tforeign function _crt_atexit(entry ForeignPointer) returns CInt\nend 'Crt'\n\nfunction leaves(mutates _ Crt)\n\tprint(\"over\\n\")\nend 'leaves'\n\nfunction atEnd(mutates crt Crt) throws ForeignError\n\tlet entry = try crt.keep(leaves as Entry)\n\t_ = try crt._crt_atexit(entry.pointer()) otherwise 0\n\ttry crt.release(entry)\nend 'atEnd'\n\nfunction main() returns ExitCode\n\tvar crt = try Crt.open() otherwise return 1\n\ttry atEnd(crt) otherwise ignore\n\tcrt.close()\n\treturn 0\nend 'main'\n"
+
+// calledBackImageSource is a test of the runtime that gives C a function by the runtime's own entries, for a target that has none too.
 let calledBackImageSource = "foreign type Calls has library \"none.dll\"\n\tforeign function none()\nend 'Calls'\n\ntypealias OfWord = function(mutates Calls, CInt64) returns CInt64\n\nfunction sameWord(mutates _ Calls, n CInt64) returns CInt64\n\treturn n\nend 'sameWord'\n\nfunction main() returns ExitCode\n\tlet same = sameWord as OfWord\n\tlet record = allocUncounted(foreignCallbackTypeBytes)\n\tlet value = __Raw.foreignCallbackType(same, record: record)\n\tlet worker = foreignOpen()\n\tprint(\"\{foreignLoad(worker, library: \"none.dll\")\} \{foreignCallbackLent(worker, at: 0, box: value, library: 0, callbackType: record)\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // LinkedImage is a linked executable's text and the map of its code's symbols.
@@ -120,20 +125,14 @@ function calledBackErrors(made TestDirectory, platform ast.Target, sanitizes boo
 	return runtimeTestErrors(made, name: calledBackName, source: calledBackImageSource, options: options)
 end 'calledBackErrors'
 
-test 'a program links the slots that C calls it by and what serves them where it has a type of function for C to call, and nowhere else'
-	var made = TestDirectory.make("images", of: "callbacks")
-	let windows = ast.Target.windowsX64()
-	let calling = linkedImage(made, shared: sharedFor(made, platform: windows), platform: windows, name: "calling", source: callingImageSource)
-	let exe = stagedExecutable(made.path, name: calledBackName, target: windows)
-	let errs = calledBackErrors(made, platform: windows)
-	if errs.count() > 0 then panic("foreign images: a program that C calls a function of does not compile: {joinErrors(errs)}")
-	let calledBack = try File.readText(try FilePath.from("{exe}.map") otherwise panic("foreign images: {exe} has no map path")) otherwise panic("foreign images: cannot read the map of {exe}")
-	made.ended()
+test 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
+	let linked = linkedImagesOf(["calling", "lending", "keeping"], sources: [callingImageSource, lendingImageSource, keepingImageSource])
 	for symbol in callbackSymbols 'symbols'
-		if calling.map.contains(symbol) then panic("foreign images: the map of a program that C calls no function of has{symbol}")
-		if not calledBack.contains(symbol) then panic("foreign images: the map of a program that C calls a function of lacks{symbol}")
+		for (i, image) in linked.enumerated() 'images'
+			if image.map.contains(symbol) != (i > 0) then panic("foreign images: the map of image {i}, where the first alone gives C no function, has or lacks{symbol}")
+		end 'images'
 	end 'symbols'
-end 'a program links the slots that C calls it by and what serves them where it has a type of function for C to call, and nowhere else'
+end 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
 
 // The link refuses an image in which the code between C and the runtime could reach the context of a thread (backend, requireCallbackReach),
 // which the runtime of a build given --sanitize asks for in more places.

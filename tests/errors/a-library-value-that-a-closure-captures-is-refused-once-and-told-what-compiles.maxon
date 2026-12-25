@@ -1,0 +1,130 @@
+// A closure owns each local that it captures, so one that is or holds a library value is refused at the capture alone. A call of the
+// library holds that value, so what C calls in one uses the value that it is given; the refusal names the ways that compile.
+// expect-error: E3919 at 52:57 containing a closure drops what it owns, 'h' among it, but 'Holder' cannot be dropped ('Holder' holds 'Crt' in its field 'lib'; 'Crt' has a destructor); copy what the closure reads of 'h' into a 'let' before it and capture that, or, where C calls the closure in a call of that 'Crt', use the 'Crt' that it is given; for a call that neither changes what the closure reads nor keeps it, make it in a function that is lent 'h' by a parameter, which the closure borrows
+// expect-error: E3919 at 62:53 containing a closure drops what it owns, 'c' among it, but 'Crt' cannot be dropped ('Crt' has a destructor); copy what the closure reads of 'c' into a 'let' before it and capture that, or, where C calls the closure in a call of that 'Crt', use the 'Crt' that it is given; for a call that neither changes what the closure reads nor keeps it, make it in a function that is lent 'c' by a parameter, which the closure borrows
+// expect-error: E3919 at 68:64 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 75:59 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 83:54 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 91:53 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 97:48 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 103:75 containing a closure drops what it owns, 'c' among it
+// expect-error: E3919 at 110:47 containing a closure drops what it owns, 'h' among it
+// expect-error: E3919 at 121:38 containing a closure drops what it owns, 'k' among it, but 'Kept with fn(mutates Crt, CInt) returns CInt' cannot be dropped ('Kept with fn(mutates Crt, CInt) returns CInt' has a destructor); copy what the closure reads of 'k' into a 'let' before it and capture that, or make the closure in a function that is lent 'k' by a parameter, which the closure borrows
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+typealias Other = function(mutates Lib, CInt) returns CInt
+
+typealias Reads = function(CInt) returns CInt
+
+typealias Nums = Array with CInt
+
+foreign type Crt has library "ucrtbase.dll"
+	export var n as CInt
+	export var title as String
+	export var held as Nums
+	foreign function each(f Plain) returns CInt
+end 'Crt'
+
+foreign type Lib has library "ucrtbase.dll"
+	export var n as CInt
+	foreign function each(f Other) returns CInt
+end 'Lib'
+
+type Holder
+	export var lib as Crt
+	export var nums as Nums
+
+	static function of(consumes lib Crt) returns Self
+		return Self{lib: lib, nums: Nums.create(0)}
+	end 'of'
+end 'Holder'
+
+function lend(f Reads) returns CInt
+	return f(1)
+end 'lend'
+
+function given(n CInt, more CInt) returns CInt
+	return more if n == 0 else n
+end 'given'
+
+function ofAHoldersLibrary()
+	var h = Holder.of(opened())
+	_ = try h.lib.each(function(_, n) gives given(n, more: h.lib.n)) otherwise panic("c")
+	h.lib.close()
+end 'ofAHoldersLibrary'
+
+function opened() returns Crt
+	return try Crt.open(0, title: "a", held: Nums.create(0)) otherwise panic("open")
+end 'opened'
+
+function toItself()
+	var c = opened()
+	_ = try c.each(function(_, n) gives given(n, more: c.n)) otherwise panic("c")
+	c.close()
+end 'toItself'
+
+function toItselfByAName()
+	var c = opened()
+	let f = (function(mutates _ Crt, n CInt) gives given(n, more: c.n)) as Plain
+	_ = try c.each(f) otherwise panic("c")
+	c.close()
+end 'toItselfByAName'
+
+function toItselfAsync()
+	var c = opened()
+	let p = async c.each(function(_, n) gives given(n, more: c.n))
+	_ = try await p otherwise panic("c")
+	c.close()
+end 'toItselfAsync'
+
+function toItselfInALoop()
+	var c = opened()
+	for i in 0 upto 2 'i'
+		_ = try c.each(function(_, n) gives given(n, more: c.n)) otherwise panic("c")
+		print("{i}")
+	end 'i'
+	c.close()
+end 'toItselfInALoop'
+
+function toAnother(mutates d Lib)
+	var c = opened()
+	_ = try d.each(function(_, n) gives given(n, more: c.n)) otherwise panic("c")
+	c.close()
+end 'toAnother'
+
+function toAFunction()
+	var c = opened()
+	print("{lend(function(n) gives given(n, more: c.n))}")
+	c.close()
+end 'toAFunction'
+
+function keptByItself()
+	var c = opened()
+	let k = try c.keep((function(mutates _ Crt, n CInt) gives given(n, more: c.n)) as Plain) otherwise panic("c")
+	try c.release(k) otherwise panic("c")
+	c.close()
+end 'keptByItself'
+
+function ofAHolder()
+	var h = Holder.of(opened())
+	_ = try h.lib.each(function(_, n) gives n if h.nums.count() == 0 else 0) otherwise panic("c")
+	h.lib.close()
+end 'ofAHolder'
+
+function plain(mutates _ Crt, n CInt) returns CInt
+	return n
+end 'plain'
+
+function ofAKept()
+	var c = opened()
+	let k = try c.keep(plain) otherwise panic("c")
+	print("{lend(function(n) gives n if k.pointer() == ForeignPointer.none else 0)}")
+	try c.release(k) otherwise panic("c")
+	c.close()
+end 'ofAKept'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

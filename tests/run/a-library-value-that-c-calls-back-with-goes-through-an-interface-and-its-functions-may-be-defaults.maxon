@@ -1,0 +1,100 @@
+// A function that C calls, and what else C is lent, may be the default of a parameter, which each call makes anew. A library value sorts through an
+// interface that it implements, and the function that C calls asks it through the interface too.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> defaults of the program's function: -3 1 5 9
+//> one given: 9 5 1 -3
+//> a default array, which C changes: 7 2, and again 7 2
+//> a default text: 17
+//> through the interface: -3 1 5 9, asked: true
+//> asked in the function: -3 1 5 9, asked: true
+
+typealias Tally = int(0 to 1000000)
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+interface Sorter
+	function sorts(mutates self, mutates values CIntArray)
+	function order(mutates self, a CInt, b CInt) returns CInt
+	function asked() returns Tally
+end 'Sorter'
+
+function ascending(mutates c Libc, a Cell, b Cell) returns CInt
+	return c.order(a.value, b: b.value)
+end 'ascending'
+
+function descending(mutates c Libc, a Cell, b Cell) returns CInt
+	return c.order(b.value, b: a.value)
+end 'descending'
+
+// orderedBy asks a value of the interface, whatever it is.
+function orderedBy(mutates sorter T, a Cell, b Cell) uses T returns CInt where T implements Sorter
+	return sorter.order(a.value, b: b.value)
+end 'orderedBy'
+
+foreign type Libc has library "ucrtbase.dll"
+	export var times as Tally
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize = 4, compare Compare = ascending)
+	foreign function strlen(text String = "a text of its own") returns CSize
+end 'Libc'
+
+extension Libc implements Sorter
+	function sorts(mutates self, mutates values CIntArray)
+		try self.qsort(values, count: values.count() as CSize) otherwise panic("qsort")
+	end 'sorts'
+
+	function order(mutates self, a CInt, b CInt) returns CInt
+		times = try times + 1 otherwise panic("many")
+		if a < b then return -1
+		return 1 if a > b else 0
+	end 'order'
+
+	function asked() returns Tally
+		return times
+	end 'asked'
+end 'Libc'
+
+function unsorted() returns CIntArray
+	return [5, -3, 9, 1]
+end 'unsorted'
+
+// sortedWith lends C its defaults.
+function sortedWith(mutates c Libc, consumes values CIntArray = [2, 7], compare Compare = descending) returns String
+	var own = values
+	try c.qsort(own, count: own.count() as CSize, compare: compare) otherwise panic("qsort")
+	return own.joined(" ")
+end 'sortedWith'
+
+function through(mutates sorter T) uses T returns String where T implements Sorter
+	var values = unsorted()
+	let before = sorter.asked()
+	sorter.sorts(values)
+	return "{values.joined(" ")}, asked: {sorter.asked() > before}"
+end 'through'
+
+function withinFunction(mutates c Libc) returns String
+	var values = unsorted()
+	let before = c.asked()
+	try c.qsort(values, count: 4, compare: function(lib, a, b) gives orderedBy(lib, a: a, b: b)) otherwise panic("qsort")
+	return "{values.joined(" ")}, asked: {c.asked() > before}"
+end 'withinFunction'
+
+function main() returns ExitCode
+	var c = try Libc.open(0) otherwise panic("open")
+	var values = unsorted()
+	c.sorts(values)
+	print("defaults of the program's function: {values.joined(" ")}\n")
+	print("one given: {sortedWith(c, values: unsorted())}\n")
+	print("a default array, which C changes: {sortedWith(c)}, and again {sortedWith(c)}\n")
+	print("a default text: {try c.strlen() otherwise 0}\n")
+	print("through the interface: {through(c)}\n")
+	print("asked in the function: {withinFunction(c)}\n")
+	c.close()
+	return 0
+end 'main'

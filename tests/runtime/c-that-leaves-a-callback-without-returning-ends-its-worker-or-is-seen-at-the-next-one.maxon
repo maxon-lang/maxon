@@ -3,7 +3,8 @@
 // callback, before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
 // elsewhere, and a text that the section has no room for as too large. A jump by hand that unwinds nothing gives no sign then: the next callback finds
 // that C is no deeper in the stack than the callback it left, and ends the worker, while two callbacks one after the other come from one depth too.
-// The system's own walk of the stack goes from the library's function through the entry to the code of C that called it.
+// The system's own walk of the stack goes from the library's function through the entry to the code of C that called it, and finds there
+// what C has in each register that Win64 has a callee keep.
 // Windows alone has the entry of a callback.
 // with: runtime/foreigners
 // with: runtime/callbacks
@@ -17,7 +18,7 @@
 // with: dylibs
 // with: arm64_callees
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
-//> a walk of the stack: from the entry to C: true, with its stack pointer: true, returned 0, around it: returned 0
+//> a walk of the stack: from the entry to C: true, with its stack pointer: true, with the registers that it keeps: true, returned 0, around it: returned 0
 //> two callbacks from one frame: at one depth: true, returned 2
 //> a jump by hand: protocol broken, around it: ended
 //> an exception: protocol broken, around it: ended
@@ -41,6 +42,8 @@
 
 	typealias OfText = function(mutates Calls, String)
 
+	typealias Amount = float(0.0 to 1.0e30)
+
 	// The scene that is played within a function of the program, by its index.
 	let withinScene = 1 as Count
 
@@ -62,7 +65,17 @@
 
 	let contextStackPointer = 0x98 as Count
 
+	let contextFramePointer = 0xA0 as Count
+
 	let contextInstruction = 0xF8 as Count
+
+	// Where it holds rbx, rsi, rdi and r12 to r15, in the order of the record of a call of C's (callMade), and xmm6, with xmm7 to xmm15 past it.
+	let contextKept = [0x90 as Count, 0xA8, 0xB0, 0xD8, 0xE0, 0xE8, 0xF0]
+
+	let contextVectors = 0x200 as Count
+
+	// Where callingCode has rbp above the stack pointer of a call that passes nothing on the stack.
+	let framePointerOfC = 0x20 as Count
 
 	// How much of the section the scene of a text without room leaves for the callback, and a longer text.
 	let leftBytes = 0x10000 as Count
@@ -136,7 +149,7 @@
 	// frameNow is the record of the entry that C waits in, in the worker, and stackPointerNow the stack pointer that C entered the slot with, where its
 	// return address lies.
 	function frameNow() returns Count
-		return wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedFrame)
+		return wordAt(levelNow(), offset: servedLevelFrame)
 	end 'frameNow'
 
 	function stackPointerNow() returns Count
@@ -155,8 +168,7 @@
 			text = allocUncounted(hugeBytes + 1)
 			fillBytes(text, count: hugeBytes, value: 0x61)
 			__Raw.storeByte(text, offset: hugeBytes, value: 0)
-			let serving = wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRunning)
-			__Raw.storeWord(serving, offset: servingEnd, value: foreignAreaBytes - leftBytes)
+			__Raw.storeWord(levelNow(), offset: servedLevelEnd, value: foreignAreaBytes - leftBytes)
 		end 'huge'
 		let call = callMade()
 		passed(call, index: 0, value: text)
@@ -254,6 +266,18 @@
 	// walks tells whether the frame after the entry's is that of the code of C that calls a slot, with the stack pointer it had there. It goes by the
 	// unwind data as a debugger and the dispatch of an exception do: RtlCaptureStackBackTrace knows no table that was added while the process runs.
 	function walks(record Count) returns Count
+		// Ten floats that are asked for after the walk hold xmm6 to xmm15 meanwhile, so what C had there is on the stack alone.
+		let part = scenePart(record) as Amount
+		let a = part + 1.0
+		let b = part + 2.0
+		let c = part + 3.0
+		let d = part + 4.0
+		let e = part + 5.0
+		let f = part + 6.0
+		let g = part + 7.0
+		let h = part + 8.0
+		let i = part + 9.0
+		let j = part + 10.0
 		let code = calledFunction(record)
 		let room = allocUncounted(contextBytes + contextAlignment)
 		let context = foreignRounded(room, step: contextAlignment)
@@ -266,12 +290,37 @@
 			if not isEntry then continue 'frames'
 			let caller = wordAt(context, offset: contextInstruction)
 			let isCaller = caller > code and caller < fieldAt(code, offset: jumpedAt)
-			print("from the entry to C: {isCaller}, with its stack pointer: {wordAt(context, offset: contextStackPointer) == fieldAt(stackPointerNow(), offset: wordBytes)}, ")
+			let stack = fieldAt(stackPointerNow(), offset: wordBytes)
+			print("from the entry to C: {isCaller}, with its stack pointer: {wordAt(context, offset: contextStackPointer) == stack}, ")
+			print("with the registers that it keeps: {keptAsC(context, stack: stack)}, ")
 			break 'frames'
 		end 'frames'
 		freeUncounted(room)
+		if a + b + c + d + e + f + g + h + i + j != part * 10.0 + 55.0 then print("another sum of the floats, ")
 		return answered(record, result: 0)
 	end 'walks'
+
+	// keptAsC is whether a context has in each register that Win64 has a callee keep what C had there as it called a slot by callMade's record, with
+	// the stack pointer at stack. It names each that differs.
+	function keptAsC(context Count, stack Count) returns bool
+		let call = callMade()
+		var same = holds(context, offset: contextFramePointer, value: fieldAt(stack, offset: framePointerOfC), name: "rbp")
+		for (index, offset) in contextKept.enumerated() 'registers'
+			if not holds(context, offset: offset, value: wordOf(call, index: __Raw.wrappingAdd(recordKept, right: index as Count)), name: "register {index}") then same = false
+		end 'registers'
+		for index in 0 upto recordVectorWords 'vectors'
+			let offset = __Raw.wrappingAdd(contextVectors, right: entriesBytes(index as Count, each: wordBytes))
+			if not holds(context, offset: offset, value: wordOf(call, index: __Raw.wrappingAdd(recordVectors, right: index as Count)), name: "half vector {index}") then same = false
+		end 'vectors'
+		callFreed(call)
+		return same
+	end 'keptAsC'
+
+	function holds(context Count, offset Count, value Count, name String) returns bool
+		let found = wordAt(context, offset: offset)
+		if found != value then print("[{name}: {found:x}] ")
+		return found == value
+	end 'holds'
 
 	// steppedOut makes a context that of the caller of its function, or gives false where no unwind data covers the function.
 	function steppedOut(context Count) returns bool

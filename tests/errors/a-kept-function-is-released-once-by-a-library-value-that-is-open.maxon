@@ -1,0 +1,57 @@
+// A kept function has one owner. It is released once, before its library value is closed, by a call that can fail; it is made by
+// `keep` alone, and never copied.
+// expect-error: E3102 at 22:16 containing use of moved value 'a': its ownership moved to parameter 'kept'
+// expect-error: E3918 at 27:12 containing a 'Kept with fn(mutates Crt, CInt) returns CInt' is the one hold on a function that C may call, which is never copied: keep the function again
+// expect-error: E3102 at 36:6 containing use of moved value 'lib'
+// expect-error: E4006 at 41:4 containing Type 'Kept' has no method named 'ended'
+// expect-error: E2056 at 45:9 containing a literal of the generic 'Kept'
+// expect-error: E3057 at 49:12 containing throwing function requires try: 'keep'
+// expect-error: E3057 at 50:4 containing throwing function requires try: 'release'
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+foreign type Crt has library "ucrtbase.dll"
+end 'Crt'
+
+function plain(mutates c Crt, n CInt) returns CInt
+	return n
+end 'plain'
+
+function twice(mutates c Crt) throws ForeignError
+	let a = try c.keep(plain)
+	try c.release(a)
+	try c.release(a)
+end 'twice'
+
+function copied(mutates c Crt) throws ForeignError
+	let a = try c.keep(plain)
+	let b = a.clone()
+	try c.release(a)
+	try c.release(b)
+end 'copied'
+
+function after(consumes c Crt) throws ForeignError
+	var lib = c
+	let a = try lib.keep(plain)
+	lib.close()
+	try lib.release(a)
+end 'after'
+
+function ownEnd(mutates c Crt) throws ForeignError
+	let a = try c.keep(plain)
+	a.ended()
+end 'ownEnd'
+
+function made() returns Kept with Plain
+	return Kept{slot: 1}
+end 'made'
+
+function unhandled(mutates c Crt)
+	let a = c.keep(plain)
+	c.release(a)
+end 'unhandled'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

@@ -1,0 +1,115 @@
+// C goes back past a function of the program that still runs, and returns: the call that C ran in gives no result and fails with protocolBroken. C puts
+// itself in the place of the function of Windows by which its worker waits for the program's answer, so it leaves while no other call is under way. The
+// function gives its answer only once C says that it has left.
+// with: foreigners
+// with: dlls
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> while the function runs: protocolBroken, after C had left: true
+//> left behind: 0
+
+let leaving = "mx-leaving.dll"
+
+// PAGE_EXECUTE_READWRITE.
+let writableCode = 0x40 as CUint32
+
+// The bytes that C writes over.
+let replacedBytes = 16 as CSize
+
+// EVENT_ALL_ACCESS.
+let everyAccess = 0x1F0003 as CUint32
+
+// How long the function waits for C, in milliseconds, where C never leaves.
+let leftMillis = 60000 as CUint32
+
+foreign pointer Event
+
+type Before
+	export let protection as CUint32
+
+	static function none() returns Self
+		return Self{protection: 0}
+	end 'none'
+end 'Before'
+
+typealias Waits = function(mutates Leaving) returns CInt64 mutates captures
+
+foreign type Leaving has library [leaving, "kernel32.dll"]
+	// It writes a jump over wait, calls the function, and is called by the jump. There it puts the bytes back, calls setter with the event, and returns
+	// from its first call.
+	foreign function which_copy(mutates f Waits, wait ForeignPointer, setter ForeignPointer, event ForeignPointer) returns CInt64
+	foreign function GetModuleHandleW(name WideText) returns ForeignPointer
+	foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+	foreign function VirtualProtect(address ForeignPointer, size CSize, protection CUint32, mutates before Before) returns bool
+	foreign function OpenEventW(access CUint32, inherited CInt, name WideText) returns ForeignPointer
+end 'Leaving'
+
+// Waiter has the event that says that C has left: it outlives the worker that C leaves.
+foreign type Waiter has library "kernel32.dll"
+	foreign function GetCurrentProcessId() returns CUint32
+	foreign function CreateEventW(security ForeignPointer, manual CInt, set CInt, name WideText) returns Event
+	foreign function WaitForSingleObject(event Event, millis CUint32) returns CUint32
+	foreign function CloseHandle(consumes event Event) returns bool
+end 'Waiter'
+
+// waited gives the function's answer once C has left.
+function waited(mutates waiter Waiter, event Event, mutates hasLeft bool) returns CInt64
+	let ended = try waiter.WaitForSingleObject(event, millis: leftMillis) otherwise panic("the wait failed")
+	hasLeft = ended == 0
+	return 1
+end 'waited'
+
+// kernelCode is the address of a function of Windows.
+function kernelCode(mutates c Leaving, name String) returns ForeignPointer throws ForeignError
+	let kernel = try c.GetModuleHandleW(WideText.from("kernel32.dll"))
+	return try c.GetProcAddress(kernel, name: name)
+end 'kernelCode'
+
+function left(mutates c Leaving, mutates waiter Waiter, event Event, name WideText) returns String throws ForeignError
+	let ofWorker = try c.OpenEventW(everyAccess, inherited: 0, name: name)
+	let wait = try kernelCode(c, name: "WaitForSingleObject")
+	let setter = try kernelCode(c, name: "SetEvent")
+	var before = Before.none()
+	if not (try c.VirtualProtect(wait, size: replacedBytes, protection: writableCode, before: before)) then panic("the code stayed as it was")
+	var hasLeft = false
+	let gave = try c.which_copy(function(_) gives waited(waiter, event: event, hasLeft: hasLeft), wait: wait, setter: setter, event: ofWorker) otherwise (e) 'failed'
+		return "{callText(e)}, after C had left: {hasLeft}"
+	end 'failed'
+	return "a result of {gave}"
+end 'left'
+
+// leavingCode is the code of leaves(f, wait, setter, event), a function of its own DLL, which clang made of an assembler's text.
+function leavingCode() returns ByteArray
+	// push rbx; push rbp; push rsi; push rdi; push r12; push r13; push r14; push r15; sub rsp, 0x28; lea rbx, [rip + kept]
+	var code = [0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x1D, 0x69, 0x00, 0x00, 0x00] as ByteArray
+	// mov [rbx], rsp; mov [rbx + 0x8], rdx; mov [rbx + 0x10], r8; mov [rbx + 0x18], r9; movups xmm0, [rdx]; movups [rbx + 0x20], xmm0
+	code.append([0x48, 0x89, 0x23, 0x48, 0x89, 0x53, 0x08, 0x4C, 0x89, 0x43, 0x10, 0x4C, 0x89, 0x4B, 0x18, 0x0F, 0x10, 0x02, 0x0F, 0x11, 0x43, 0x20])
+	// lea rax, [rip + waited]; mov word ptr [rdx], 0xb848; mov [rdx + 0x2], rax; mov word ptr [rdx + 0xa], 0xe0ff; call rcx
+	code.append([0x48, 0x8D, 0x05, 0x11, 0x00, 0x00, 0x00, 0x66, 0xC7, 0x02, 0x48, 0xB8, 0x48, 0x89, 0x42, 0x02, 0x66, 0xC7, 0x42, 0x0A, 0xFF, 0xE0, 0xFF, 0xD1])
+	// waited: lea rbx, [rip + kept]; mov rsp, [rbx]; mov rdx, [rbx + 0x8]; movups xmm0, [rbx + 0x20]; movups [rdx], xmm0
+	code.append([0x48, 0x8D, 0x1D, 0x34, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x23, 0x48, 0x8B, 0x53, 0x08, 0x0F, 0x10, 0x43, 0x20, 0x0F, 0x11, 0x02])
+	// mov rcx, [rbx + 0x18]; call [rbx + 0x10]; mov eax, 0x77; add rsp, 0x28; pop r15; pop r14; pop r13; pop r12; pop rdi; pop rsi; pop rbp; pop rbx; ret
+	code.append([0x48, 0x8B, 0x4B, 0x18, 0xFF, 0x53, 0x10, 0xB8, 0x77, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x28, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3])
+	// kept: the 48 bytes after the 9 that place them
+	for _ in 0 upto 57 'kept'
+		code.push(0)
+	end 'kept'
+	return code
+end 'leavingCode'
+
+function main() returns ExitCode
+	let top = libraryPlaced(leaving, image: dllRunning(leavingCode()))
+	var waiter = try Waiter.open() otherwise panic("open")
+	let id = try waiter.GetCurrentProcessId() otherwise panic("no number of a process")
+	let name = WideText.from("mx-left-{id}")
+	let event = try waiter.CreateEventW(ForeignPointer.none, manual: 1, set: 0, name: name) otherwise panic("no event")
+	var c = try Leaving.open() otherwise panic("open")
+	let how = try left(c, waiter: waiter, event: event, name: name) otherwise panic("a call before that of the function failed")
+	print("while the function runs: {how}\n")
+	c.close()
+	_ = try waiter.CloseHandle(event) otherwise panic("the event was not closed")
+	waiter.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

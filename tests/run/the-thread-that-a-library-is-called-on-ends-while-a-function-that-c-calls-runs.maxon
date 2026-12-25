@@ -1,0 +1,141 @@
+// The thread that a library is called on ends while C waits there for a function of the program, and another thread of the library goes on: another
+// process ends it while the function runs, and the function then returns or calls C again, or the function itself calls C to end it. The
+// first call that needs the thread says how it ended, and any call around it that the worker has ended. Nobody waits for the other
+// thread. Each way has a library value of its own, and all of them run at once.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> ended from outside, and the function returns: exited(9), inside nothing, then ended
+//> ended from outside, and the function calls C: ended, inside exited(9), then ended
+//> ended by a call that the function makes: ended, inside exited(7), then ended
+//> the other threads were not waited for: true
+typealias Values = Array with CInt
+
+typealias Compare = function(mutates Sorter, Cell, Cell) returns CInt mutates captures
+
+// How long the library's other thread sleeps, which ends the process where the program does not, so that a fault of the test is no hang, and the
+// time that is well below it.
+let sleepMillis = 25000 as CSize
+
+let boundNanos = 20000000000
+
+// THREAD_TERMINATE and SYNCHRONIZE.
+let endsAndWaits = 0x100001 as CUint32
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+foreign type Sorter has library ["kernel32.dll", "ucrtbase.dll"]
+	export var inside as String
+	foreign function qsort(mutates values Values, count CSize, width CSize, mutates compare Compare)
+	foreign function GetCurrentThreadId() returns CUint32
+	foreign function GetModuleHandleW(name WideText) returns ForeignPointer
+	foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+	foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, argument CSize, flags CUint32, id ForeignPointer) returns ForeignPointer
+	foreign function ExitThread(code CUint32)
+
+	static function opened() returns Self
+		var c = try Sorter.open("nothing") otherwise panic("open")
+		let kernel = try c.GetModuleHandleW(WideText.from("kernel32.dll")) otherwise panic("kernel32.dll is not loaded")
+		let sleep = try c.GetProcAddress(kernel, name: "Sleep") otherwise panic("kernel32.dll has no Sleep")
+		_ = try c.CreateThread(ForeignPointer.none, stack: 0, start: sleep, argument: sleepMillis, flags: 0, id: ForeignPointer.none) otherwise panic("no thread")
+		return c
+	end 'opened'
+end 'Sorter'
+
+foreign type Ender has library "kernel32.dll"
+	foreign function OpenThread(access CUint32, inherits CInt, id CUint32) returns ForeignPointer
+	foreign function TerminateThread(thread ForeignPointer, code CUint32) returns CInt
+	foreign function WaitForSingleObject(handle ForeignPointer, millis CUint32) returns CUint32
+	foreign function CloseHandle(handle ForeignPointer) returns CInt
+
+	function ends(mutates self, id CUint32)
+		let thread = try self.OpenThread(endsAndWaits, inherits: 0, id: id) otherwise panic("OpenThread")
+		let ended = try self.TerminateThread(thread, code: 9) otherwise panic("TerminateThread")
+		let waited = try self.WaitForSingleObject(thread, millis: 20000) otherwise panic("WaitForSingleObject")
+		if ended == 0 or waited != 0 then panic("the thread did not end")
+		_ = try self.CloseHandle(thread) otherwise panic("CloseHandle")
+	end 'ends'
+end 'Ender'
+
+enum Way
+	returns
+	callsAgain
+	endsItself
+
+	function words() returns String
+		return match self 'way'
+			returns gives "ended from outside, and the function returns"
+			callsAgain gives "ended from outside, and the function calls C"
+			endsItself gives "ended by a call that the function makes"
+		end 'way'
+	end 'words'
+end 'Way'
+
+type WayEnd
+	export let way as Way
+	export var told as String
+
+	static function of(way Way) returns Self
+		return Self{way: way, told: ""}
+	end 'of'
+end 'WayEnd'
+
+typealias WayEnds = Array with WayEnd
+
+function lastCall(mutates c Sorter) returns String
+	try c.ExitThread(7) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'lastCall'
+
+// compared is the function that C calls.
+function compared(mutates c Sorter, mutates ender Ender, way Way, id CUint32) returns CInt
+	if way != Way.endsItself then ender.ends(id)
+	let inside = match way 'way'
+		returns gives "nothing"
+		callsAgain gives next(c)
+		endsItself gives lastCall(c)
+	end 'way'
+	c.inside = inside
+	return 0
+end 'compared'
+
+function next(mutates c Sorter) returns String
+	_ = try c.GetCurrentThreadId() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'next'
+
+// told is what the program is told of a thread that ended in a way.
+function told(way Way) returns String
+	var ender = try Ender.open() otherwise panic("open")
+	var c = Sorter.opened()
+	let id = try c.GetCurrentThreadId() otherwise panic("GetCurrentThreadId")
+	var values = [2, 1] as Values
+	var around = "a result"
+	try c.qsort(values, count: 2, width: 4, compare: function(library, _, _) gives compared(library, ender: ender, way: way, id: id)) otherwise (e) 'failed'
+		around = callText(e)
+	end 'failed'
+	let after = next(c)
+	let inside = c.inside.clone()
+	c.close()
+	ender.close()
+	return "{way.words()}: {around}, inside {inside}, then {after}"
+end 'told'
+
+function main() returns ExitCode
+	let start = Clock.nowNanos()
+	var ends = [WayEnd.of(Way.returns), WayEnd.of(Way.callsAgain), WayEnd.of(Way.endsItself)] as WayEnds
+	parallel one in ends has workers 3 'ways'
+		one.told = told(one.way)
+	end 'ways'
+	for each in ends 'told'
+		print("{each.told}\n")
+	end 'told'
+	print("the other threads were not waited for: {Clock.elapsedNanos(start) < boundNanos}\n")
+	return 0
+end 'main'

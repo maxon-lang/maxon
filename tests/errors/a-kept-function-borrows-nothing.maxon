@@ -1,0 +1,41 @@
+// A kept function outlives the call that keeps it, so a closure given to `keep` owns what it captured: it takes a copy of a `let`,
+// and one that borrows a `var` of
+// the code around it is refused, whether it changes the variable or, though its type says that it may, only reads it.
+// expect-error: E3925 at 24:78 containing this function value borrows 'calls' to change it, which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow
+// expect-error: E3925 at 32:67 containing this function value borrows 'calls', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow
+typealias Changing = function(mutates Crt, CInt) returns CInt mutates captures
+
+foreign type Crt has library "ucrtbase.dll"
+end 'Crt'
+
+function add(mutates calls CInt, n CInt) returns CInt
+	calls = n
+	return n
+end 'add'
+
+function owns(mutates c Crt) throws ForeignError
+	let words = "a b".split(" ")
+	let a = try c.keep(function(mutates _ Crt, n CInt) gives n if words.isEmpty() else 0)
+	try c.release(a)
+end 'owns'
+
+function changes(mutates c Crt) throws ForeignError
+	var calls = 0 as CInt
+	let b = try c.keep((function(mutates _ Crt, n CInt) gives add(calls, n: n)) as Changing)
+	try c.release(b)
+	print("{calls}\n")
+end 'changes'
+
+function reads(mutates c Crt) throws ForeignError
+	var calls = 0 as CInt
+	calls = 1
+	let b = try c.keep((function(mutates _ Crt, _ CInt) gives calls) as Changing)
+	try c.release(b)
+	print("{calls}\n")
+end 'reads'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

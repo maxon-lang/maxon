@@ -1,0 +1,69 @@
+// A generic foreign type names the types of the functions that C calls by `mutates Self`, and each of its instances is given functions that
+// take that instance: one by its name, a closure and a kept one. The error of a call by C of a released function names the type that the
+// function has.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 1 2 3, counted true
+//> 3 2 1
+//> a!
+//> callbackEnded fn(mutates Crt with String)
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+foreign type Crt uses App has library "ucrtbase.dll"
+	typealias Compare = function(mutates Self, Cell, Cell) returns CInt
+	export var app as App
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function _crt_atexit(entry ForeignPointer) returns CInt
+	foreign function _cexit()
+end 'Crt'
+
+function leaves(mutates c Crt with String)
+	c.app = "{c.app}!"
+end 'leaves'
+
+function counted(mutates c Crt with CInt, a Cell, b Cell) returns CInt
+	c.app = try c.app + 1 otherwise c.app
+	return -1 if a.value < b.value else 1
+end 'counted'
+
+function run(mutates words Crt with String, mutates numbers Crt with CInt) throws ForeignError
+	var values = CIntArray from [3, 1, 2]
+	try numbers.qsort(values, count: 3, width: 4, compare: counted)
+	print("{try values.get(0) otherwise 0} {try values.get(1) otherwise 0} {try values.get(2) otherwise 0}, counted {numbers.app > 1}\n")
+	try words.qsort(values, count: 3, width: 4, compare: function(lib, a, b) gives 1 if a.value < b.value and lib.app == "a" else -1)
+	print("{try values.get(0) otherwise 0} {try values.get(1) otherwise 0} {try values.get(2) otherwise 0}\n")
+	let kept = try words.keep(leaves)
+	_ = try words._crt_atexit(kept.pointer()) otherwise 0
+	try words._cexit() otherwise ignore
+	print("{words.app}\n")
+	_ = try words._crt_atexit(kept.pointer()) otherwise 0
+	try words.release(kept)
+	try words._cexit() otherwise (e) 'failed'
+		match e 'e'
+			callbackEnded(name) then print("callbackEnded {name}\n")
+			crashed or
+			exited or
+			ended or
+			nullPointer or
+			textHoldsZero or
+			tooLarge or
+			outOfRange or
+			pointerOfAnother or
+			protocolBroken or
+			callbacksFull then print("another\n")
+		end 'e'
+	end 'failed'
+end 'run'
+
+function main() returns ExitCode
+	var words = try Crt.open("a") otherwise return 1
+	var numbers = try Crt.open(0 as CInt) otherwise panic("open")
+	try run(words, numbers: numbers) otherwise panic("failed")
+	words.close()
+	numbers.close()
+	return 0
+end 'main'

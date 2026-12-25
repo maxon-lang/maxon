@@ -1,0 +1,81 @@
+// A library that closes every handle there is while a function of the program that it calls runs, and then makes events, which get the
+// numbers that are free, closes none that the worker shares with the program: the calls within the function, its return, the call around
+// it and the calls after it are done. A wake that went to an event of the library's would leave the program waiting for good.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the first time: 1 2 3 4 after the calls within: 32
+//> again: 1 2 3 4 after the calls within: 32
+
+typealias CIntArray = Array with CInt
+
+typealias Tally = int(0 to 1000000)
+
+// The numbers of handles are the multiples of 4, given from the lowest, and a worker has far fewer than these.
+let handles = 1024
+
+let numberStep = 4
+
+let eventsMade = 32
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+foreign type Closer has library ["ucrtbase.dll", "kernel32.dll"]
+	export var within as Tally
+	export var closed as bool
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function CloseHandle(number CUint64) returns CInt
+	foreign function CreateEventW(security ForeignPointer, manual CInt, set CInt, name ForeignPointer) returns CUint64
+	foreign function abs(n CInt) returns CInt
+end 'Closer'
+
+typealias Compare = function(mutates Closer, Cell, Cell) returns CInt
+
+function closesAll(mutates c Closer) throws ForeignError
+	c.closed = true
+	c.within = 0
+	for i in 1 to handles 'numbers'
+		_ = try c.CloseHandle(i * numberStep)
+	end 'numbers'
+	for _ in 0 upto eventsMade 'events'
+		let event = try c.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none)
+		if event != 0 then c.within = try c.within + 1 otherwise panic("more events than are made")
+	end 'events'
+end 'closesAll'
+
+function ordered(left CInt, right CInt) returns CInt
+	return -1 if left < right else 1
+end 'ordered'
+
+function closesFirst(mutates c Closer, left Cell, right Cell) returns CInt
+	if not c.closed 'first'
+		try closesAll(c) otherwise (e) 'failed'
+			panic("a call within failed: {e}")
+		end 'failed'
+	end 'first'
+	return ordered(left.value, right: right.value)
+end 'closesFirst'
+
+function sorted(mutates c Closer, title String)
+	var values = [3, 1, 4, 2] as CIntArray
+	c.closed = false
+	try c.qsort(values, count: 4, width: 4, compare: closesFirst) otherwise (e) 'failed'
+		panic("the call around it failed: {e}")
+	end 'failed'
+	let absent = try c.abs(-7) otherwise panic("the call after it failed")
+	if absent != 7 then panic("the call after it gave another number")
+	var listed = ""
+	for value in values 'values'
+		listed = "{listed}{value} "
+	end 'values'
+	print("{title}: {listed}after the calls within: {c.within}\n")
+end 'sorted'
+
+function main() returns ExitCode
+	var c = try Closer.open(0, closed: false) otherwise panic("open")
+	sorted(c, title: "the first time")
+	sorted(c, title: "again")
+	c.close()
+	return 0
+end 'main'

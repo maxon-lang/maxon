@@ -1,0 +1,116 @@
+// A C function takes a function by its name, by a parameter's default, out of an array, through a wrapper and as a closure that reads what
+// is around it. A record that owns a kept one releases it. The C runtime, given a kept one for its exit, calls it there; one that was
+// released before the exit ends the worker and the call, and the close has nothing left to end.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> by name: 1 2 3 4
+//> out of an array: 4 3 2 1
+//> by default: 1 2 3 4
+//> through a wrapper: 4 3 2 1
+//> a closure: 3 4 1 2
+//> the exit called 41
+//> an exit with a released function: callbackEnded
+//> the next call: ended
+//> closed
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+typealias Entry = function(mutates Libc)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var total as CInt
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function _crt_atexit(entry ForeignPointer) returns CInt
+	foreign function _cexit()
+
+	function sorted(mutates self, mutates values CIntArray, compare Compare) throws ForeignError
+		try self.qsort(values, count: 4, width: 4, compare: compare)
+	end 'sorted'
+end 'Libc'
+
+function ascending(mutates c Libc, a Cell, b Cell) returns CInt
+	return -1 if a.value < b.value else 1
+end 'ascending'
+
+function descending(mutates c Libc, a Cell, b Cell) returns CInt
+	c.total = a.value
+	return 1 if a.value < b.value else -1
+end 'descending'
+
+function onExit(mutates c Libc)
+	c.total = 41
+end 'onExit'
+
+function passes(mutates c Libc, mutates values CIntArray, compare Compare = ascending) throws ForeignError
+	try c.sorted(values, compare: compare)
+end 'passes'
+
+type Keeper
+	var hold as Kept with Entry
+
+	static function of(mutates c Libc) returns Self throws ForeignError
+		return Self{hold: try c.keep(onExit as Entry)}
+	end 'of'
+
+	function done(destructs self, mutates c Libc) throws ForeignError
+		try c.release(hold)
+	end 'done'
+end 'Keeper'
+
+function listed(title String, values CIntArray)
+	var text = title.clone()
+	for value in values 'values'
+		text = "{text} {value}"
+	end 'values'
+	print("{text}\n")
+end 'listed'
+
+// apart has the numbers up to least after the others, and each half in order.
+function apart(a CInt, b CInt, least CInt) returns CInt
+	if (a > least) == (b > least) then return -1 if a < b else 1
+	return -1 if a > least else 1
+end 'apart'
+
+function run(mutates c Libc) throws ForeignError
+	var values = CIntArray from [3, 1, 2, 4]
+	try c.qsort(values, count: 4, width: 4, compare: ascending)
+	listed("by name:", values: values)
+	let table = [ascending as Compare, descending as Compare]
+	try c.qsort(values, count: 4, width: 4, compare: try table.get(1) otherwise panic("no function"))
+	listed("out of an array:", values: values)
+	try passes(c, values: values)
+	listed("by default:", values: values)
+	try passes(c, values: values, compare: descending)
+	listed("through a wrapper:", values: values)
+	let least = 2 as CInt
+	try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives apart(a.value, b: b.value, least: least))
+	listed("a closure:", values: values)
+	let keeper = try Keeper.of(c)
+	_ = try c._crt_atexit(keeper.hold.pointer()) otherwise 0
+	c.total = 0
+	try c._cexit() otherwise ignore
+	print("the exit called {c.total}\n")
+	_ = try c._crt_atexit(keeper.hold.pointer()) otherwise 0
+	try keeper.done(c)
+	try c._cexit() otherwise (e) 'ended'
+		print("an exit with a released function: {e}\n")
+	end 'ended'
+	try c._cexit() otherwise (e) 'over'
+		print("the next call: {e}\n")
+	end 'over'
+end 'run'
+
+function main() returns ExitCode
+	var c = try Libc.open(0) otherwise panic("open")
+	try run(c) otherwise (e) 'failed'
+		print("failed: {e}\n")
+	end 'failed'
+	c.close()
+	print("closed\n")
+	return 0
+end 'main'
