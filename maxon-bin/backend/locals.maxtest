@@ -998,3 +998,35 @@ end 'constantSteps'
 test 'constants past many checks are described without reading each at every exit'
 	expectLinear("describing the constants past the checks", small: constantSteps(checkedAdds), large: constantSteps(checkedAdds * 2))
 end 'constants past many checks are described without reading each at every exit'
+
+// removedRecord adds a record of a name over the code from start up to stop, whose value is nowhere, or in a register.
+function removedRecord(mutates u CodeUnit, name String, ty Count, held bool, start Count, stop Count)
+	let kind = mxdbg.MxdbgLocKind.register if held else mxdbg.MxdbgLocKind.optimizedOut
+	u.debugLocals.push(DebugLocal.make(name.clone(), ty: ty, kind: kind, value: 0, inData: false, start: start, stop: stop, second: false, byRef: false, body: ir.ownBody, piece: ir.noPiece))
+end 'removedRecord'
+
+test 'a removed local of a constant type is a constant, unless another of its name in its own function overlaps it'
+	var p = ir.irProject()
+	var ms = ast.lendProject(p)
+	var u = CodeUnit.new()
+	let seven = u.debugTypeOf(ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(7)))
+	for _ in 0 upto 2 'functions'
+		u.beginSection(SectionKind.compiled)
+		for _ in 0 upto 16 'code'
+			u.asm.code.push(9)
+		end 'code'
+	end 'functions'
+	removedRecord(u, name: "x", ty: seven, held: false, start: 2, stop: 6)
+	removedRecord(u, name: "x", ty: seven, held: true, start: 4, stop: 8)
+	removedRecord(u, name: "y", ty: seven, held: false, start: 2, stop: 6)
+	removedRecord(u, name: "y", ty: seven, held: true, start: 6, stop: 8)
+	removedRecord(u, name: "x", ty: seven, held: true, start: 16, stop: 18)
+	removedRecord(u, name: "x", ty: seven, held: false, start: 18, stop: 20)
+	foldConstantTypes(p, ms: ms, u: u)
+	ast.giveBack(p, ms: ms)
+	var kinds = ast.StringList.create(0)
+	for record in u.debugLocals 'records'
+		kinds.push("{record.name} {record.kind.name} {record.value}")
+	end 'records'
+	table.assertEqStr(kinds.joined(separator: ", "), expected: "x optimizedOut 0, x register 0, y constant 7, y register 0, x register 0, x constant 7", label: "the records")
+end 'a removed local of a constant type is a constant, unless another of its name in its own function overlaps it'

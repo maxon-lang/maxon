@@ -1236,38 +1236,66 @@ let figureLeastBits = 0xFFFFFFFF80000000 as Count
 
 // foldConstantTypes makes a Constant of each record of u that is optimized out where its type is a constant type, whose value
 // the type is. A record that another of its name and word overlaps stays optimized out, as which local the name is there is
-// not known.
+// not known. The records of a function follow each other in the order of the code, and few functions have one to fold: the others' are
+// not looked at in pairs. The list keeps its order, which is the one a debugger shows.
 function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit)
-	let overlapped = overlappedRecords(u.debugLocals)
-	for k in 0 upto u.debugLocals.count() 'records'
-		if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: k).piece != ir.noPiece or table.itemAt(overlapped, at: k) then continue 'records'
-		let bits = constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
+	let count = u.debugLocals.count()
+	var first = 0 as Count
+	for s in 1 upto addCounts(u.sections.count(), b: 1) 'sections'
+		let finish = u.sections.get(s).code if s < u.sections.count() else u.asm.code.count()
+		var stop = first
+		var folds = false
+		while stop < count and table.itemAt(u.debugLocals, at: stop).start < finish 'records'
+			if table.itemAt(u.debugLocals, at: stop).start >= table.itemAt(u.debugLocals, at: stop).stop then panic("backend: an empty record of a local")
+			folds = folds or typeValueOf(p, ms: ms, u: u, k: stop).isSome()
+			stop = table.successor(stop)
+		end 'records'
+		if folds then foldRecords(p, ms: ms, u: u, first: first, stop: stop)
+		first = stop
+	end 'sections'
+	if first < count then panic("backend: a record of a local past the code of its unit")
+end 'foldConstantTypes'
+
+// typeValueOf is the word that the record k of u holds by its type alone, where it is optimized out and whole.
+function typeValueOf(p ast.Project, ms ast.ModuleState, u CodeUnit, k Count) returns Option with Count
+	if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: k).piece != ir.noPiece then return Option.none
+	return constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
+end 'typeValueOf'
+
+// foldRecords is foldConstantTypes of the records from first up to stop, a function's.
+function foldRecords(p ast.Project, ms ast.ModuleState, mutates u CodeUnit, first Count, stop Count)
+	let overlapped = overlappedRecords(u.debugLocals, first: first, stop: stop)
+	for k in first upto stop 'records'
+		if table.itemAt(overlapped, at: after(first, at: k)) then continue 'records'
+		let bits = typeValueOf(p, ms: ms, u: u, k: k)
 		if not bits.isSome() then continue 'records'
 		let fold = constantFold(u, bits: bits.unwrap())
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).inData = fold.inData
 	end 'records'
-end 'foldConstantTypes'
+end 'foldRecords'
 
-// overlappedRecords is, by record of the list, whether another record of its name and word holds over code that it holds
-// over. The records are ordered by their names and words, then by where they start: in that order a record overlaps another of
+// overlappedRecords is, by record of the list from first up to stop, whether another of them of its name and word holds over code that it
+// holds over. The records are ordered by their names and words, then by where they start: in that order a record overlaps another of
 // its name and word exactly where one before it stops past its start or the next one starts before its stop, as no record is
 // empty.
-function overlappedRecords(list DebugLocalList) returns BoolList
-	var order = table.placesUpTo(list.count())
+function overlappedRecords(list DebugLocalList, first Count, stop Count) returns BoolList
+	var order = project.CountList.create(0)
+	for k in first upto stop 'places'
+		order.push(k)
+	end 'places'
 	order.sortBy(function(a Count, b Count) gives recordOrder(list, a: a, b: b))
-	var overlapped = BoolList.create(list.count())
+	var overlapped = BoolList.filled(order.count(), value: false)
 	var at = 0 as Count
 	while at < order.count() 'groups'
 		let head = order.get(at)
 		var stopsBefore = 0 as Count
 		while at < order.count() and sameNameAndWord(list, a: head, b: order.get(at)) 'records'
 			let own = table.itemAt(list, at: order.get(at))
-			if own.start >= own.stop then panic("backend: an empty record of a local")
 			let next = table.successor(at)
 			let laterStarts = next < order.count() and sameNameAndWord(list, a: head, b: order.get(next)) and table.itemAt(list, at: order.get(next)).start < own.stop
-			if stopsBefore > own.start or laterStarts then try overlapped.set(order.get(at), value: true) otherwise panic("overlapped: index out of range")
+			if stopsBefore > own.start or laterStarts then table.setItemAt(overlapped, at: after(first, at: order.get(at)), value: true)
 			if own.stop > stopsBefore then stopsBefore = own.stop
 			at = next
 		end 'records'
