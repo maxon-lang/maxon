@@ -39,9 +39,24 @@
 - Hand-written chains today: the changed return with a stop 552 bytes on x64 (link's count), 416 on arm64.
 
 ## K8 (wipes)
+- K5b does the wipes of the areas (room for the link's area depth first, then the wipe above the top). K8 has only what the moving stack needs: the form of the check that asks for the whole depth, and `stackFloor`.
 - The rule of K5a cuts the check of `aesGcmSealRangeSpans`, a function that wipes. The checks that ask for a whole depth must be forced to stay.
 
 ## K9 (small stacks)
 - A foreign function of more than about 90 arguments, or with a large record by value, passes 800 bytes in its stub; the link then stops with an internal error. Make it a diagnostic, or have the stub check.
 - Stack and area blocks lie above every worker's stack in the address space (Windows' __chkstk against the TEB's StackLimit).
 - Windows: 4,096 bytes of room hold the dispatch of a fault (about 2,600) and two special APCs (3,872).
+
+- Cost of the mend on main (d1789333), one processor, by callgrind: `inHandler` adds about 20 instructions to a switch away (thread-ring +1.3%, ping-pong +1.7%). P4's form should be one compare on the switch path: measure the same two again when it is picked.
+
+- **K9 owes a case:** `coroutine-churn 200000` on x64 Linux with the default `vm.max_map_count` (65,530) prints its sum. It panics at 5af44a5b's layout and on K5b (`posix.maxon:630: cannot guard a green thread's stack`, near 32,750 stacks), as each guard costs two mappings. The case runs a program of `tests/runtime` with 100,000 or more parked at once, and K9 also takes the paragraph on `vm.max_map_count` and the "about 9 KB" out of `bench/concurrency/README.md` (lines 98-99 and 112-117).
+
+- K5b fafbf5cb on real hosts (2026-12-25): x64-windows corpus 127 passed, 0 failed, 6 unsupported; backend 292, debugger 226, driver 25, servers 5, 0 fail; arm64-macos 116 passed, 0 failed, 17 unsupported, and the same counts of the rest. The compiler built with and without MAXON_MOVE_STACKS=1 is the same bytes on both.
+- RULED (orchestrator): a cost of K5b that cannot come under about 2% is a QUESTION with its choices.
+
+## K5b as built, for K6, K7, K8, K10 (fafbf5cb; its slow path is being made cheaper on top)
+- The take of an area follows the frame's setup, so the entry check goes before it. The own frame of `rt.areaMore` is hand-written stack use ahead of the body.
+- `areaGrown` and `areaShrunk` may take no area. `schedMoveStacksOffset` holds n for the half that moves stacks. In the mode a record's `AreaEnd` is end/16: read it by `areaPast`.
+- Tests get a frame's address by `callersFrame()`. Hand-made stack records need an area (`stack-switch`). The model has no areas. A vfork child leaves the top moved, and the caller's give repairs it.
+- K8 keeps only the form of the check that asks for the whole depth, and `stackFloor`. K10: the block that is kept; HeapStats still counts a green area's pages.
+- P4's form of the handlers' rule (6220097d) goes on top of K5b: `inHandler` is one compare with the thread's record of its handlers.
