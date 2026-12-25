@@ -1696,6 +1696,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 19:47:39 | 80c98bc1 | The refusal of an unnamed library module's member names the module by a scan, and nothing more is parsed for it | 458801 | 8569 | 7637 | 7247 | 21787684 | 1708.8 | 1799.2 | eric-pc x64-windows | Lint +58.6% since f6d02133 | 4432 | 106326 | 0.8 | 1.6 | 1.4 | 31223 | — | 216444077663 (index 93.170144, 038b1d66) |
 | 2026-12-25 19:53:56 | 21c514d0 | The records of a function's locals are compared by name only where one may be a constant of its type | 458827 | 8608 | 7442 | 7281 | 21788324 | 1691.4 | 1778.3 | eric-pc x64-windows | Lint +59.1% since f6d02133 | 4440 | 106326 | 1.8 | 1.9 | 0.2 | 31328 | — | 216472915274 (index 93.272829, 80c98bc1) |
 | 2026-12-25 19:59:33 | 43560c21 | A 'mutates self' method may lend a place in another parameter, to be read | 459054 | 8908 | 7542 | 7310 | 21799140 | 1696.5 | 1781.7 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4428 | 106333 | 1.8 | 2.4 | 1.1 | 31325 | — | 216663755032 (index 93.304418, 21c514d0) |
+| 2026-12-25 20:01:23 | 25116983 | Many waits for one file's lock that each have a coroutine beside them are served one by one, not all woken at each release | 459055 | 8698 | 7617 | 7374 | 21800228 | 1696.8 | 1781.9 | eric-pc x64-windows | Lint +59.3% since f6d02133 | 4461 | 106406 | 4.4 | 1.6 | 1.4 | 31383 | — | 216561138680 (index 93.433098, 43560c21) |
 
 ## Accepted rises
 
@@ -2551,6 +2552,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 19:47:39 | 80c98bc1 | eric-pc x64-windows | 6 | 49577341 | 10752.6 | 14328 | 1114.5 | 1.998 | 2.06 | 1.83 | — | 32886172 | 2.000 |
 | 2026-12-25 19:53:56 | 21c514d0 | eric-pc x64-windows | 6 | 49576221 | 10745.2 | 14031 | 1123.2 | 1.998 | 2.19 | 1.85 | — | 32886172 | 2.000 |
 | 2026-12-25 19:59:33 | 43560c21 | eric-pc x64-windows | 6 | 49578494 | 10745.8 | 14109 | 1117.9 | 1.998 | 2.11 | 1.84 | — | 32888445 | 2.000 |
+| 2026-12-25 20:01:23 | 25116983 | eric-pc x64-windows | 6 | 49587985 | 10746.5 | 15203 | 1114.9 | 1.998 | 2.90 | 2.00 | — | 32888445 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
