@@ -1172,6 +1172,7 @@ type StackDepths
 		try state.get(unit).set(section, value: stackDepthLooking) otherwise panic("StackDepths: an index past the end")
 		chain.push(StackChainLink.make(unit, section: section, symbol: symbol.clone()))
 		let u = units.at(unit)
+		if kind == StackDepthKind.returningChains and not ir.isWorkerStackDoor(symbol) then self.refuseUnnamed(links, u: u, unit: unit, section: section)
 		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
 		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(table.successor(section)).symbolFixups
 		var most = 0 as Count
@@ -1196,6 +1197,16 @@ type StackDepths
 		try areas.get(unit).set(section, value: mostArea) otherwise panic("StackDepths: an index past the end")
 		return most
 	end 'below'
+
+	// refuseUnnamed refuses a call that no symbol names, whose callee may leave anything below or above what the walk counts. The doors to the
+	// worker's stack call so, and their callees run on another stack than the one that is counted.
+	function refuseUnnamed(links LinkUnitList, u CodeUnit, unit Count, section Count)
+		let l = try links.get(unit) otherwise panic("links: index out of range")
+		if not makesUnnamedCall(u, begin: l.sectionAt(section).code, finish: l.sectionAt(table.successor(section)).code) then return
+		let asked = try chain.get(0) otherwise panic("StackDepths: a call on an empty chain")
+		let through = try chain.get(table.predecessor(chain.count())) otherwise panic("StackDepths: a call on an empty chain")
+		panic("link: a stack depth through {through.symbol}, which calls code that no symbol names, under {asked.symbol}, whose stack depth is asked for")
+	end 'refuseUnnamed'
 
 	// areaBelow is the most of the area that the calls of a section's code may take, once below has looked at it.
 	function areaBelow(unit Count, section Count) returns Count

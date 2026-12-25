@@ -8372,9 +8372,11 @@ It walks the function forward to a fixed point, since the edges carry addresses,
 tables, and asks for liveness only for the places that hold one after a call. A word that is an address on one way to a block and
 none on another counts as one, and its difference with an address counts as one too; the difference of two words that are
 addresses on every way is none. So that no finding needs a second look at another function, it trusts no callee: nothing comes back
-from a call that was given nothing. Every compile holds every allocated function to it, with no exception (`requireHomes`): a function
+from a call that was given nothing. The one address that lies in the frame with no store of the function's own is the caller's frame
+pointer in the frame record, so a load of that word gives an address too. Every compile holds every allocated function to it, with no exception (`requireHomes`): a function
 that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime reads its
-frame pointer (`__Raw.framePointer`), and one that hands it on asks a callee for it (`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
+frame pointer (`__Raw.framePointer`), and one that hands a frame on gets it from the door to the worker's stack
+(`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
 `RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
 
 **The homes of a frame's objects.** What keeps those rules is `settleHomes` (`homes.maxon`), which runs between the removal of dead code
@@ -8384,8 +8386,10 @@ frame boxes, those that one instruction names together as one (`frameObjectsOf`)
 - **The frame**, where the function only loads and stores the object, or has an address of it that never leaves its own registers. Where a
   register holds such an address over a call and the code knows which place it is of, the address is made again behind the call.
 - **The area**, a second stack beside the stack that never moves ("The area of a stack"), where the address is stored, passed on,
-  returned, given to a vector register, or held over a call with an offset that only the run knows, and where the code may mean one of two
-  objects of which one lies there.
+  given to a vector register, or held over a call with an offset that only the run knows, and where the code may mean one of two
+  objects of which one lies there, or takes the distance from one to the other.
+
+An address of an object of its own that a function returns is an internal error in either home, since neither outlives the function.
 
 The pass follows addresses from the frame pointer through registers, copies and the edges of blocks to a fixed point, by the `address`
 column that the check reads (`addresses.maxon`), so it asks no selection rule how it uses a slot. It then writes every access and every
@@ -8393,7 +8397,8 @@ address of an object of the area over to a register with the area's base (`MKind
 in each stretch between two calls: spilling drops such a register and reads the word again where registers run out, and `E5001` counts
 none of them. A String is an object of two words, so its inline bytes have one home as its words have. What empties the slots at a function's
 start (`slotzero.maxon`) and what wipes a frame buffer name the objects as any instruction does, so both follow the object home. The
-words of the frame past the last object that stays go to spill slots.
+words of the frame past the last object that stays go to spill slots, so the pass holds each access from the frame pointer to one object
+that stays before it ends (`holdFrame`): afterwards a missed one would read a spill slot.
 
 Measured on the kernels of the allocator study (moves and stack operations per iteration of the inner loop; Maxon's figures
 from the study's kernels, ours from the same shapes in machine IR): a counted loop 0 moves (Maxon 1, Go 1); nested loops 0;
@@ -8593,7 +8598,7 @@ are a `Count`:
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
 | `__Raw.wipeStack(depths, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less the low half of `depths`, then as many bytes above the area's top as its high half says, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
-| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The runtime's tests read a chain of records from it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
+| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). Only the runtime's tests read it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
@@ -8855,26 +8860,31 @@ block's first object and a block that is kept.
   address. Each is one store by the thread that runs on the stack, so a stop, a signal or a switch finds the area as it is before or
   after it, and a green thread takes it along in its record. A coroutine that never finishes gives nothing back; its blocks go with its
   record (`endArea`).
-- **The slow path.** A take that the block has too few bytes left for, and the give of the first object of a linked block, leave for code
-  behind the function's last block, which calls `rt.areaMore` or `rt.areaLess`. Those keep every register that a call may change, since the
-  arguments or the results are in them, go to the thread's own stack by `rt.onWorkerStack` and call `areaGrown` or `areaShrunk`. The
-  block given back is kept, so a call at the edge of a block, made again and again, takes memory once.
+- **The edge of a block.** A take that the block has too few bytes left for, and the give of the first object of a linked block, leave for
+  code behind the function's last block, which calls `rt.areaMore` or `rt.areaLess`. The block given back is kept, and it is always the one
+  that was linked above the block that the top lies in now: those two cross to it and back in a few instructions, so a call at the edge of
+  a block, made again and again, takes memory once and costs little. Every other crossing goes on in `rt.areaMoreSlow` or
+  `rt.areaLessSlow`, which keep every register that a call may change, since the arguments or the results are in them, go to the thread's
+  own stack by `rt.onWorkerStack` and call `areaGrown` or `areaShrunk`.
 - **The blocks.** A green thread's first is 512 bytes of its record, and the others are runs of the page heap. A thread's own stack has
   64 KiB and its handlers 16 KiB, both taken from the top of the stack at the thread's start. On Windows they are zeroed then, since the
   system, which looks for the frames of an exception that no handler takes, reads the stack up to its top word by word and leaves it at a
   return address that its own code left there before the start. The blocks after the first 64 KiB are
   mappings of the system's, since the code on that stack may hold the page heap's lock. A give keeps the block that it gives back and
-  returns the one kept before to the system, and the thread's end returns the last (`endOwnArea`). Each block is twice as large as the one before it, up to 1 MiB,
+  returns the one kept before to the system, a take that the kept block is too small for returns that one too, and the thread's end returns
+  the last (`endOwnArea`). The child of a Linux clone runs on its parent's stack and record and never returns, so the parent puts the area
+  back as it was (`areaRewound`). Each block is twice as large as the one before it, up to 1 MiB,
   and the blocks of one stack take 256 MiB at most, which bounds a thread's mappings at some 260: a recursion that only fills areas
   ends in `panic: stack overflow` as one that fills the stack does. The last 8 KiB of a block of a thread's own stack are out of reach of
   all but the slow path, which runs on that stack itself. A handler's area does not grow: a handler that spends it is a fatal error.
 - **A program that needs no growth** has none. With no scheduler, the link adds up the areas of the longest chain of calls from the entry
-  (`areadepth.maxon`), where a function whose address the code takes counts as called by every call through a register. Where the chain
+  (`areadepth.maxon`), where a function whose address the code takes, and a method of an interface whose table it takes the address of,
+  count as called by every call through a register. Where the chain
   has a bound, which a recursion has not, and it fits the smallest first block, the link leaves out the slow path and all that only it
   calls (`SchedulerChoice.areasFit`). A program that only prints is one.
 - **A function that wipes** (`__Raw.calleeStackDepth`) asks at its take for the most that its calls take of the area beside its own
   room, so none of them links a block and the wipe reaches all that they left ("The entries that wipe").
-- **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the slow path (`moveArea`): each room is then a block of its own, and a
+- **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the runtime (`moveArea`): each room is then a block of its own, and a
   give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill.
 
 **A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
@@ -9441,7 +9451,8 @@ that function's own frame or room, so the function of a wipes entry is a wrapper
 work and then wipes, on every way back to its caller: `__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`. A way
 that ends the process owes no wipe. The wrapper's own code only computes in registers, calls functions and wipes: it loads and
 stores no memory, so that even an array's length and data pointer come from a call, and it has no slot, frame area or frame
-buffer and no vector. It calls no expanded function, one with a `__Vector128` in its signature, which is copied into its
+buffer and no vector. The depths count the calls that the code names, so the link refuses them where a function under the wrapper that
+comes back calls through a register (`StackDepths.refuseUnnamed`). It calls no expanded function, one with a `__Vector128` in its signature, which is copied into its
 caller, and the inliner copies nothing into a function that reads the depth of the stack its calls take.
 
 A word that a called function returns and the wrapper keeps, or hands to another call, lies in a register of the wrapper, or in

@@ -28,6 +28,13 @@ type AreaCode
 		code.u.setSectionStack(16)
 	end 'calling'
 
+	// jumping writes a routine that jumps on to a function, as the table of an interface does.
+	function jumping(mutates self, symbol String, to String)
+		code.u.beginSection(SectionKind.routine)
+		code.u.defineCode(symbol)
+		RoutineOp.jumpSymbol(to.clone()).emit(code.u, a: ast.TargetArch.x64)
+	end 'jumping'
+
 	function fits() returns bool
 		let linked = DepthLink.of(code.u)
 		return areasFit(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, start: (try linked.defined.get(1) otherwise panic("the unit defines nothing")).clone())
@@ -57,7 +64,7 @@ test 'a chain that comes back to a function does not fit, though it takes nothin
 	expectAreasFit(code, fits: false, label: "a cycle of two")
 end 'a chain that comes back to a function does not fit, though it takes nothing'
 
-test 'a call that no symbol names may be of any compiled function whose address the code takes, and of no handler'
+test 'a call that no symbol names may be of any function or table whose address the code takes, and of no handler'
 	var code = AreaCode.new()
 	code.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
 	code.calling("giver", taken: ["what"])
@@ -70,4 +77,10 @@ test 'a call that no symbol names may be of any compiled function whose address 
 	handled.calling("caller", taken: StringArray.create(0))
 	handled.takes("what", kind: SectionKind.intrinsic, area: 0, calls: ["caller"])
 	expectAreasFit(handled, fits: true, label: "a handler whose address the system is given")
-end 'a call that no symbol names may be of any compiled function whose address the code takes, and of no handler'
+	var table = AreaCode.new()
+	table.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "method"])
+	table.calling("giver", taken: ["table"])
+	table.jumping("table", to: "method")
+	table.calling("method", taken: StringArray.create(0))
+	expectAreasFit(table, fits: false, label: "a method calls itself through its interface's table")
+end 'a call that no symbol names may be of any function or table whose address the code takes, and of no handler'

@@ -41,42 +41,46 @@ function apart(n Count, outer Count) returns bool
 	return apart(n - 1, outer: buffer)
 end 'apart'
 
-// plainBuffer leaves its secret where it wrote it and gives where that is, which is below its caller's stack pointer once it returns.
-function plainBuffer() returns Count
+// plainBuffer leaves its secret where it wrote it and sets where that is, in the area above its caller's room once it returns. No function
+// may return such an address, which is of nothing any more.
+function plainBuffer(sets at Count)
 	let buffer = __Raw.frameBuffer(32)
 	__Raw.storeWord(buffer, offset: 8, value: testSecret)
-	return buffer
+	at = buffer
 end 'plainBuffer'
 
-function wipedBuffer() returns Count
+function wipedBuffer(sets at Count)
 	let buffer = __Raw.frameBufferWiped(32)
 	__Raw.storeWord(buffer, offset: 8, value: testSecret)
-	return buffer
+	at = buffer
 end 'wipedBuffer'
 
 // leftWord is the secret's word as the callee left it, read before anything else is called.
 function leftWord(wiped bool) returns Count
+	var buffer as Count
 	if wiped 'wiped'
-		let kept = wipedBuffer()
-		return __Raw.loadWord(kept, offset: 8)
-	end 'wiped'
-	let buffer = plainBuffer()
+		wipedBuffer(buffer)
+	end 'wiped' else 'plain'
+		plainBuffer(buffer)
+	end 'plain'
 	return __Raw.loadWord(buffer, offset: 8)
 end 'leftWord'
 
 // leftAfterTwice is the words that wipedTwice left, read before anything else is called.
 function leftAfterTwice(early bool) returns Count
-	let buffer = wipedTwice(early)
+	var buffer as Count
+	if wipedTwice(early, at: buffer) != early then return testSecret
 	return __Raw.loadWord(buffer, offset: 0) or __Raw.loadWord(buffer, offset: 8)
 end 'leftAfterTwice'
 
 // wipedTwice has two ways out, and wipes on each.
-function wipedTwice(early bool) returns Count
+function wipedTwice(early bool, sets at Count) returns bool
 	let buffer = __Raw.frameBufferWiped(16)
+	at = buffer
 	__Raw.storeWord(buffer, offset: 0, value: testSecret)
-	if early then return buffer
+	if early then return early
 	__Raw.storeWord(buffer, offset: 8, value: testSecret)
-	return buffer
+	return early
 end 'wipedTwice'
 
 function report(name String, ok bool)

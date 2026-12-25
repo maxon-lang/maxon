@@ -109,17 +109,55 @@ function storedOne(arch ast.TargetArch) returns String
 	return c.homes(c.word)
 end 'storedOne'
 
-function returnedOne(arch ast.TargetArch) returns String
-	var c = HomeCode.make(arch, count: 2)
-	let result = c.addressOf(1)
-	return c.homes(result)
-end 'returnedOne'
-
-test 'an object whose address is passed on, stored or returned has its one home in the area, and the others stay'
+test 'an object whose address is passed on or stored has its one home in the area, and the others stay'
 	expectFaults("passed", given: usedAndPassed, expected: "frame, area, frame")
 	expectFaults("stored", given: storedOne, expected: "area, frame")
-	expectFaults("returned", given: returnedOne, expected: "frame, area")
-end 'an object whose address is passed on, stored or returned has its one home in the area, and the others stay'
+end 'an object whose address is passed on or stored has its one home in the area, and the others stay'
+
+// These options have the tests below settle, in a second process of this executable, a function that is refused, which ends that process.
+let returnsAddressOption = "settles-a-returned-address"
+
+let missesAccessOption = "settles-a-missed-access"
+
+test 'a function that returns the address of an object of its own is refused, since neither home outlives it'
+	if startedWith(returnsAddressOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+		let result = c.addressOf(1)
+		_ = c.homes(result)
+		return
+	end 'child'
+	expectPanicOfSecondRun(returnsAddressOption, expected: "backend: addresses: instruction 6 returns the stack address that instruction 3 makes")
+end 'a function that returns the address of an object of its own is refused, since neither home outlives it'
+
+test 'an access from the frame pointer to an object that lies in the area is refused once the homes are settled'
+	if startedWith(missesAccessOption) 'child'
+		var c = HomeCode.make(ast.TargetArch.x64, count: 2)
+		let at = c.addressOf(1)
+		c.pass(at)
+		var homes = FrameHomes.new()
+		var moves = MirMoves.new()
+		settleHomes(homes, fn: c.code.fn, moves: moves, objects: c.objects.clone())
+		c.code.store(c.code.fp, disp: c.code.objectAt(1), src: c.word)
+		c.code.fn.endBlock()
+		homes.holdFrame(c.code.fn)
+		return
+	end 'child'
+	expectPanicOfSecondRun(missesAccessOption, expected: "reaches the frame -16 from its pointer, where no object that stays lies")
+end 'an access from the frame pointer to an object that lies in the area is refused once the homes are settled'
+
+// distanceHeld holds over a call how far one object lies from another, whose address it passes on.
+function distanceHeld(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	let one = c.addressOf(0)
+	let other = c.addressOf(2)
+	let apart = mirDifference(c.code.fn, left: one, right: other)
+	c.pass(other)
+	return c.homes(apart)
+end 'distanceHeld'
+
+test 'two objects whose distance the function takes have one home'
+	expectFaults("held", given: distanceHeld, expected: "area, frame, area")
+end 'two objects whose distance the function takes have one home'
 
 function readByAddress(arch ast.TargetArch) returns String
 	var c = HomeCode.make(arch, count: 2)
@@ -279,9 +317,33 @@ function joinedWithLater(arch ast.TargetArch) returns String
 	return c.settled()
 end 'joinedWithLater'
 
+// passedWithLater passes on an address that comes to it through two copies, each of a register whose definition the layout has after it.
+function passedWithLater(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let last = c.code.fn.addBlock()
+	let middle = c.code.fn.addBlock()
+	let first = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: first, args: MRegList.create(0))
+	c.code.fn.writeBlock(last)
+	let made = c.code.fn.newVReg(RegClass.gpr)
+	let copied = c.code.fn.newVReg(RegClass.gpr)
+	let again = c.code.fn.newVReg(RegClass.gpr)
+	c.code.fn.emit(newCopy(again, src: copied))
+	c.pass(again)
+	mirReturn(c.code.fn, value: c.word)
+	c.code.fn.writeBlock(middle)
+	c.code.fn.emit(newCopy(copied, src: made))
+	mirJump(c.code.fn, target: last, args: MRegList.create(0))
+	c.code.fn.writeBlock(first)
+	c.code.address(made, n: 1)
+	mirJump(c.code.fn, target: middle, args: MRegList.create(0))
+	return c.settled()
+end 'passedWithLater'
+
 test 'an address is followed along edges and round loops, and two objects that one register may name have one home'
 	expectFaults("one of two", given: joinedOnes, expected: "area, frame, area")
 	expectFaults("one or a word made later in the layout", given: joinedWithLater, expected: "frame, area")
+	expectFaults("made later in the layout", given: passedWithLater, expected: "frame, area")
 	expectFaults("round a loop", given: loopWithoutCall, expected: "frame, frame")
 	expectFaults("round a loop with a call", given: loopWithCall, expected: "area, frame")
 end 'an address is followed along edges and round loops, and two objects that one register may name have one home'

@@ -7,8 +7,9 @@
 // A function takes its room at entry and gives it back at its end, in code of its own: the top of the area goes up by the room, and
 // back to where it was. Only at the edge of a block does it call here (rt.areaMore, rt.areaLess, backend/areastack.maxon). A take that the
 // block has too few bytes for links another block, and the function whose room is the first of that block gives it back, which its
-// address says (stackRecordAreaBlockOffset). One block given back is kept, so that a call at the edge of a block, made again and again,
-// takes memory once.
+// address says (stackRecordAreaBlockOffset). The last block given back is kept, and it is the one that was linked above the block the top
+// lies in: rt.areaMore and rt.areaLess cross to it and back with no call of this code, so that a call at the edge of a block, made again
+// and again, costs little and takes memory once.
 //
 // The first block of a green thread is in its record and the others are runs of the page heap, whose lock is only taken on a thread's own
 // stack: the slow path runs there for every stack. The first block of a thread's own stack is at the top of that stack (emitOwnAreas) and
@@ -40,57 +41,34 @@ let moveStacksRoomBytes = 32 as Count
 	// recursion that only fills areas ends as one that fills the stack does.
 	let areaLimitBytes = 268435456 as Count
 
-	// A linked block starts with these words, before its first object: the record's block, its end and its top when the block
-	// was linked, the block's own size, the sizes of all blocks linked up to it, and the size of its first object's room. A
-	// room that a moved area takes in the block it stands in has them too, and is a block of no size (areaCut).
-	let areaBelowOffset = 0 as Count
-
-	let areaBelowEndOffset = 8 as Count
-
-	let areaBelowTopOffset = 16 as Count
-
-	let areaBytesOffset = 24 as Count
-
-	let areaTotalOffset = 32 as Count
-
-	let areaRoomOffset = 40 as Count
-
-	// areaHeaderBytes is their room, a multiple of what an object's address is a multiple of.
-	let areaHeaderBytes = 48 as Count
-
 	let areaOfHandler = "the area of a handler's stack is spent"
 
-	// areaGrown gives a function the room that its area's block has no bytes left for, from a new block or from the one kept. It is
-	// rt.areaMore's part that runs on the thread's own stack, and takes no area itself (backend.takesNoArea).
+	// areaGrown gives a function the room that its area's block has no bytes left for and the kept block neither, from a new block; the
+	// kept one goes back, since it was linked above the block that the new one is linked above. It is rt.areaMoreSlow's part that runs on
+	// the thread's own stack, and takes no area itself (backend.takesNoArea).
 	function areaGrown(call Count) returns Count
 		let context = __Raw.threadContext()
 		let record = __Raw.loadWord(call, offset: areaCallRecordOffset)
 		let need = __Raw.wrappingAdd(__Raw.loadWord(call, offset: areaCallWordOffset), right: areaHeaderBytes)
-		let block = __Raw.loadWord(record, offset: stackRecordAreaBlockOffset)
 		let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
 		let past = areaPast(record)
-		let cut = areaCut(record, need: need, past: past)
-		if cut != noAreaBlock then return cut
+		if __Raw.wrappingAdd(__Raw.loadWord(record, offset: stackRecordAreaTopOffset), right: need) <= past then return areaCut(record, need: need)
 		let own = isOwnArea(context, record: record, past: past)
 		let reserve = areaReserveBytes if own else 0
-		var next = __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)
-		if next != noAreaBlock and __Raw.loadWord(areaHeader(next), offset: areaBytesOffset) >= __Raw.wrappingAdd(need, right: reserve) 'kept'
-			__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: __Raw.loadWord(areaHeader(next), offset: areaBelowOffset))
-		end 'kept' else 'new'
-			let bytes = nextAreaBytes(block, own: own, need: __Raw.wrappingAdd(need, right: reserve))
-			if __Raw.wrappingAdd(areaTotal(block), right: bytes) > areaLimitBytes then panicWith("stack overflow")
-			let error = systemError()
-			let taken = ownAreaBlock(bytes) if own else greenAreaBlock(__Raw.wrappingAdd(call, right: areaCallPagesOffset), pages: bytes shr pageShift)
-			systemErrorIs(error)
-			next = __Raw.wrappingAdd(taken, right: areaHeaderBytes)
-			__Raw.storeWord(areaHeader(next), offset: areaBytesOffset, value: bytes)
-		end 'new'
-		let header = areaHeader(next)
-		let bytes = __Raw.loadWord(header, offset: areaBytesOffset)
-		next = standOn(record, header: header, need: need, bytes: bytes)
-		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingSub(__Raw.wrappingAdd(header, right: bytes), right: reserve))
+		let total = areaTotal(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset))
+		let bytes = nextAreaBytes(total, own: own, need: __Raw.wrappingAdd(need, right: reserve))
+		if __Raw.wrappingAdd(total, right: bytes) > areaLimitBytes then panicWith("stack overflow")
+		let error = systemError()
+		freeSpare(record, own: own, words: __Raw.wrappingAdd(call, right: areaCallPagesOffset))
+		let header = ownAreaBlock(bytes) if own else greenAreaBlock(__Raw.wrappingAdd(call, right: areaCallPagesOffset), pages: bytes shr pageShift)
+		systemErrorIs(error)
+		let reach = __Raw.wrappingSub(__Raw.wrappingAdd(header, right: bytes), right: reserve)
+		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
+		__Raw.storeWord(header, offset: areaReachOffset, value: reach if limit == past else 0)
+		let room = standOn(record, header: header, need: need, bytes: bytes)
+		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: reach)
 		if limit != past then moveArea(record)
-		return next
+		return room
 	end 'areaGrown'
 
 	// standOn puts the block that a header starts on top of the area of a stack's record, with a function's room and the header taken in it, and
@@ -126,43 +104,61 @@ let moveStacksRoomBytes = 32 as Count
 	end 'areaPast'
 
 	// areaCut gives a function the room of a moved area in the block that it stands in, as a block of its own, so that its address is the
-	// one that the record holds for the block and its give comes to areaShrunk. It is noAreaBlock where the block has too few bytes left,
-	// as where the area is not moved, whose take only comes here then.
-	function areaCut(record Count, need Count, past Count) returns Count
+	// one that the record holds for the block and its give comes to areaShrunk.
+	function areaCut(record Count, need Count) returns Count
 		let header = __Raw.loadWord(record, offset: stackRecordAreaTopOffset)
-		if __Raw.wrappingAdd(header, right: need) > past then return noAreaBlock
+		__Raw.storeWord(header, offset: areaReachOffset, value: 0)
 		return standOn(record, header: header, need: need, bytes: 0)
 	end 'areaCut'
 
 	// areaShrunk gives back the block whose first object is at the address of the call: it is the one kept for the next need, and one that
-	// was kept goes back to the page heap. It is rt.areaLess's part that runs on the thread's own stack, and takes no area itself.
+	// was kept goes back to where it came from. It is rt.areaLessSlow's part that runs on the thread's own stack, and takes no area itself.
 	function areaShrunk(call Count) returns Count
 		let context = __Raw.threadContext()
 		let record = __Raw.loadWord(call, offset: areaCallRecordOffset)
 		let block = __Raw.loadWord(call, offset: areaCallWordOffset)
 		let header = areaHeader(block)
 		let limit = __Raw.loadWord(header, offset: areaBelowEndOffset)
-		let kept = __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)
 		if areaPast(record) != __Raw.loadWord(record, offset: stackRecordAreaEndOffset) then fillRoom(block, bytes: __Raw.loadWord(header, offset: areaRoomOffset))
 		__Raw.storeWord(record, offset: stackRecordAreaBlockOffset, value: __Raw.loadWord(header, offset: areaBelowOffset))
 		__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: __Raw.loadWord(header, offset: areaBelowTopOffset))
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
 		if __Raw.loadWord(header, offset: areaBytesOffset) == 0 then return 0
+		if __Raw.loadWord(record, offset: stackRecordAreaSpareOffset) != noAreaBlock 'kept'
+			let own = isOwnArea(context, record: record, past: areaPast(record))
+			let error = systemError()
+			freeSpare(record, own: own, words: __Raw.wrappingAdd(call, right: areaCallPagesOffset))
+			systemErrorIs(error)
+			__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
+		end 'kept'
 		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: block)
-		__Raw.storeWord(header, offset: areaBelowOffset, value: kept)
-		if kept == noAreaBlock then return 0
-		let own = isOwnArea(context, record: record, past: areaPast(record))
-		__Raw.storeWord(header, offset: areaBelowOffset, value: noAreaBlock)
-		let error = systemError()
-		if own 'own'
-			freeOwnBlock(kept)
-		end 'own' else 'green'
-			freeGreenBlocks(kept, words: __Raw.wrappingAdd(call, right: areaCallPagesOffset))
-		end 'green'
-		systemErrorIs(error)
-		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
 		return 0
 	end 'areaShrunk'
+
+	// areaRewound has the area of a stack's record as it was when it had a block and a top, once functions on the stack have ended with no give:
+	// those of a clone's child, which shares the record and ends in its execve. Each block above goes as its function's give would have it
+	// go. It runs on the thread's own stack in a function that takes no area, with the words of a call of the slow path given to it.
+	function areaRewound(record Count, block Count, top Count, call Count)
+		__Raw.storeWord(call, offset: areaCallRecordOffset, value: record)
+		while __Raw.loadWord(record, offset: stackRecordAreaBlockOffset) != block 'above'
+			__Raw.storeWord(call, offset: areaCallWordOffset, value: __Raw.loadWord(record, offset: stackRecordAreaBlockOffset))
+			_ = areaShrunk(call)
+		end 'above'
+		__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: top)
+	end 'areaRewound'
+
+	// freeSpare gives back the block that a record keeps, if it keeps one.
+	function freeSpare(record Count, own bool, words Count)
+		let kept = __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)
+		if kept == noAreaBlock then return
+		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: noAreaBlock)
+		if own 'own'
+			freeOwnBlock(kept)
+			return
+		end 'own'
+		__Raw.storeWord(areaHeader(kept), offset: areaBelowOffset, value: noAreaBlock)
+		freeGreenBlocks(kept, words: words)
+	end 'freeSpare'
 
 	// filledAreaWord is what a moved area holds where no function has room, Go's stackDebug fill of a stack it frees.
 	let filledAreaWord = 0xFCFCFCFCFCFCFCFC as Count
@@ -202,10 +198,10 @@ let moveStacksRoomBytes = 32 as Count
 		return __Raw.loadWord(areaHeader(block), offset: areaTotalOffset)
 	end 'areaTotal'
 
-	// nextAreaBytes is the size of the block after block, whole pages with need bytes at least: as much as those before it take together
-	// and the first one's size, which is twice the last one's.
-	function nextAreaBytes(block Count, own bool, need Count) returns Count
-		var bytes = __Raw.wrappingAdd(areaTotal(block), right: __Raw.wrappingAdd(systemAreaBytes, right: systemAreaBytes) if own else runBytes(firstAreaPages))
+	// nextAreaBytes is the size of the block after those that take total bytes, whole pages with need bytes at least: as much as those take
+	// together and the first one's size, which is twice the last one's.
+	function nextAreaBytes(total Count, own bool, need Count) returns Count
+		var bytes = __Raw.wrappingAdd(total, right: __Raw.wrappingAdd(systemAreaBytes, right: systemAreaBytes) if own else runBytes(firstAreaPages))
 		if bytes > areaMostBytes then bytes = areaMostBytes
 		if bytes >= need then return bytes
 		return runBytes(pagesFor(need))
@@ -309,7 +305,7 @@ let moveStacksRoomBytes = 32 as Count
 	function endArea(g Count)
 		let record = greenArea(g)
 		let words = __Raw.frameBuffer(callWordsBytes)
-		freeGreenBlocks(__Raw.loadWord(record, offset: stackRecordAreaSpareOffset), words: words)
+		freeSpare(record, own: false, words: words)
 		freeGreenBlocks(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset), words: words)
 	end 'endArea'
 #endif

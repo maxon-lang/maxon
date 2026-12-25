@@ -97,6 +97,8 @@ interface AddressPass
 	// held is the address that the register operand r of instruction k holds, named being that the number of the stack pointer
 	// names it there and not the zero register.
 	function held(r MReg, named bool, k Count) returns Option with StackAddress
+	// holds is whether the register operand r holds an address, as held says: the look that most instructions need.
+	function holds(r MReg, named bool) returns bool
 	// heldIn are the addresses in the physical registers of a mask.
 	function heldIn(registers RegMask) returns AddressReads
 	// give makes a register hold an address, or none.
@@ -121,8 +123,13 @@ function stepAddresses(mutates pass P, fn MirFunction, x MInstr, k Count) uses P
 		pass.give(x.c, address: left)
 		return
 	end 'exchange'
+	if not readsValue(pass, x: x) and not loadsFrameRecord(pass, fn: fn, x: x, k: k) 'plain'
+		pass.forget(formWrites(x.form))
+		if defines(x) then pass.give(x.a, address: Option.none)
+		return
+	end 'plain'
 	let reads = valuesRead(pass, x: x, k: k)
-	let made = madeOf(pass, x: x, effect: effect, reads: reads)
+	let made = Option.some(StackAddress.make(AddressKind.somewhere, disp: 0, madeAt: k)) if loadsFrameRecord(pass, fn: fn, x: x, k: k) else madeOf(pass, x: x, effect: effect, reads: reads)
 	refuseUses(pass, x: x, reads: reads, made: made.isSome(), k: k)
 	pass.forget(formWrites(x.form))
 	if made.isSome() 'fixed'
@@ -132,6 +139,22 @@ function stepAddresses(mutates pass P, fn MirFunction, x MInstr, k Count) uses P
 	end 'fixed'
 	if defines(x) then pass.give(x.a, address: made)
 end 'stepAddresses'
+
+// loadsFrameRecord is whether a target instruction loads the caller's frame pointer from the frame record that the prologue makes, the one
+// address into the stack that lies in the frame with no store of the function's own.
+function loadsFrameRecord(pass P, fn MirFunction, x MInstr, k Count) uses P returns bool where P implements AddressPass
+	if not defines(x) or writesMemory(x.form) or x.ref != MRef.none then return false
+	for i in 1 upto operandCount(x) 'operands'
+		if not inMask(addressOperands(x.form), i: i) then continue 'operands'
+		let base = pass.held(operandAt(x, index: i), named: true, k: k)
+		if not base.isSome() then continue 'operands'
+		let address = base.unwrap()
+		if address.kind != AddressKind.offset then continue 'operands'
+		let from = try ((address.disp as FullRangeInt) + (x.aux as FullRangeInt)) as FrameOffset otherwise panic("backend: an address past any frame")
+		if from < wordBytes as FrameOffset and endOf(from, bytes: try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory")) > 0 then return true
+	end 'operands'
+	return false
+end 'loadsFrameRecord'
 
 // refuseCall refuses each address that the call x, instruction k, reads.
 function refuseCall(mutates pass P, x MInstr, k Count) uses P where P implements AddressPass
@@ -163,6 +186,19 @@ function valuesRead(pass P, x MInstr, k Count) uses P returns AddressReads where
 	return reads
 end 'valuesRead'
 
+// readsValue is whether valuesRead has an address of a target instruction.
+function readsValue(pass P, x MInstr) uses P returns bool where P implements AddressPass
+	if isZeroIdiom(x) then return false
+	var first = 0 as Count
+	if defines(x) then first = 1
+	for i in first upto operandCount(x) 'operands'
+		if inMask(addressOperands(x.form), i: i) or inMask(vectorOperands(x.form), i: i) then continue 'operands'
+		if pass.holds(operandAt(x, index: i), named: inMask(stackOperands(x.form), i: i)) then return true
+	end 'operands'
+	let fixed = fixedUses(x.form) and not addressRegisters(x.form)
+	return fixed != 0 and pass.heldIn(fixed).count() > 0
+end 'readsValue'
+
 // refuseUses refuses an address that a target instruction writes to memory, gives to a vector register, or only looks at: made is
 // whether its result holds one.
 function refuseUses(mutates pass P, x MInstr, reads AddressReads, made bool, k Count) uses P where P implements AddressPass
@@ -192,13 +228,23 @@ function madeOf(mutates pass P, x MInstr, effect AddressEffect, reads AddressRea
 		moves gives left.clone()
 		chooses gives joined(pass, a: left, b: right)
 		adds gives Option.some(added(pass, x: x, left: left, right: right, alone: reads.count() == 1, sign: 1))
-		subtracts gives Option.none if cancels(left, right: right) else Option.some(added(pass, x: x, left: left, right: right, alone: reads.count() == 1, sign: -1))
+		subtracts gives Option.none if distances(pass, left: left, right: right) else Option.some(added(pass, x: x, left: left, right: right, alone: reads.count() == 1, sign: -1))
 		scales gives Option.some(mixedOf(pass, a: left, b: right) if right.isSome() else blurred(pass, address: left.clone().unwrap()))
 		mixes gives Option.some(mixedOfAll(pass, reads: reads))
 		exchanges or
 		none gives panic("backend: an address made by a form that makes none")
 	end 'effect'
 end 'madeOf'
+
+// distances is whether the difference of two words is that of two addresses into one stack, which a move leaves as it is. Two objects of the
+// frame have one home from there on, since a distance from one stack to another is no distance once a stack moves.
+function distances(mutates pass P, left Option with StackAddress, right Option with StackAddress) uses P returns bool where P implements AddressPass
+	if not cancels(left, right: right) then return false
+	let from = objectOf(pass, address: left.clone().unwrap())
+	let to = objectOf(pass, address: right.clone().unwrap())
+	if from.isSome() and to.isSome() then _ = pass.together(from.unwrap(), b: to.unwrap())
+	return true
+end 'distances'
 
 // cancels is whether two words are each an address into the stack, whose difference a move leaves as it is.
 function cancels(left Option with StackAddress, right Option with StackAddress) returns bool
@@ -319,6 +365,15 @@ type StackRegisters
 		return Option.none
 	end 'addressIn'
 
+	// loadsRecord is whether a target instruction loads the caller's frame pointer from the frame record, straight from the frame pointer.
+	function loadsRecord(x MInstr) returns bool
+		if not defines(x) or writesMemory(x.form) or x.ref != MRef.none or x.aux < 0 or x.aux >= wordBytes as Imm32 then return false
+		for i in 1 upto operandCount(x) 'operands'
+			if operandAt(x, index: i) == fp and inMask(addressOperands(x.form), i: i) then return true
+		end 'operands'
+		return false
+	end 'loadsRecord'
+
 	// areReadBy is whether a target instruction reads one of them other than to reach memory from it, and not only to set the stack
 	// pointer.
 	function areReadBy(x MInstr) returns bool
@@ -342,9 +397,19 @@ type HeldAddresses
 	end 'none'
 
 	function at(place Count) returns Option with StackAddress
-		let i = try list.findFirstWhere(function(address StackAddress) gives address.place == place) otherwise return Option.none
+		let i = self.indexOf(place)
+		if i == list.count() then return Option.none
 		return Option.some((try list.get(i) otherwise panic("backend: an address past the held")).clone())
 	end 'at'
+
+	// indexOf is where in the list the address of a place lies, or its end where the place holds none.
+	function indexOf(place Count) returns Count
+		var i = 0 as Count
+		while i < list.count() and list.get(i).place != place 'held'
+			i = table.successor(i)
+		end 'held'
+		return i
+	end 'indexOf'
 
 	// put makes a place hold an address, or none.
 	function put(mutates self, place Count, address Option with StackAddress)
@@ -357,7 +422,8 @@ type HeldAddresses
 
 	// take leaves a place holding none.
 	function take(mutates self, place Count)
-		let i = try list.findFirstWhere(function(address StackAddress) gives address.place == place) otherwise return
+		let i = self.indexOf(place)
+		if i == list.count() then return
 		let last = try list.pop() otherwise panic("backend: no address is held")
 		if i < list.count() then list.set(i, value: last)
 	end 'take'
