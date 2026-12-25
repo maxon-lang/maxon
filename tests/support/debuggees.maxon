@@ -1,0 +1,54 @@
+// What the tests of an end of a program that this one debugs share: this program started again as the debuggee of the thread that starts
+// it, which has nothing to do, and what its own handle says of it once it is to have ended. Its main begins with
+// `if servedAsDebuggee() then return 0`.
+
+let DebuggeeMode = "debuggee"
+
+// Past every test's deadline: a debuggee that is let run on is found running.
+let debuggeeSleepMs = 600000 as Milliseconds
+
+export function servedAsDebuggee() returns bool
+	let args = CommandLine.args()
+	if args.count() < 2 or args.get(1) != DebuggeeMode then return false
+	sleep(debuggeeSleepMs)
+	return true
+end 'servedAsDebuggee'
+
+export function debuggeeArguments() returns StringArray
+	return [DebuggeeMode]
+end 'debuggeeArguments'
+
+// ownExecutable is this program.
+export function ownExecutable() returns Executable
+	return Executable.path(try Process.executablePath() otherwise panic("this program's own path is unknown"))
+end 'ownExecutable'
+
+// launchedDebuggee starts the debuggee by Debuggee.launch, and is its id, which stays its own while one of its events has no answer, and
+// the port that its events come to.
+export function launchedDebuggee() returns (Pid, DebugPort)
+	let launched = try Debuggee.launch(ownExecutable(), arguments: debuggeeArguments(), outputToError: true) otherwise panic("the debuggee did not start")
+	return (try launched as Pid otherwise panic("the debuggee has no process id: {launched}"), DebugPort.create())
+end 'launchedDebuggee'
+
+export function openedDebuggee(pid Pid) returns ProcessHandle
+	return try Process.open(pid) otherwise panic("the debuggee {pid} cannot be opened")
+end 'openedDebuggee'
+
+// endedSaid asks a handle once, with no wait, whether the debuggee has ended, and says it with the exit code of one that has.
+export function endedSaid(debuggee ProcessHandle) returns String
+	let gone = try debuggee.hasEnded() otherwise panic("the debuggee cannot be asked whether it has ended")
+	if not gone then return "false"
+	return match try debuggee.waitExit(WaitDeadline.none) otherwise panic("the ended debuggee has no answer to a wait") 'found'
+		ended(status) gives "true, with the exit code {codeSaid(status)}"
+		stillRunning gives panic("the debuggee runs on after its end")
+	end 'found'
+end 'endedSaid'
+
+function codeSaid(status Reading with TerminationStatus) returns String
+	return match status 'status'
+		value(how) gives "{how.exitCode().unwrap()}"
+		unsupported or
+		denied or
+		ended gives "untold"
+	end 'status'
+end 'codeSaid'

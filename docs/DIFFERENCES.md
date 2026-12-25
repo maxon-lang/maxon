@@ -2601,6 +2601,11 @@
   its transport (`LauncherRoute`) waits the same way and ends none. `treeNotEnded` is what a member still running after that bound
   makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which does not end its own job,
   counts it too), a list that the system would not give, or a job that still counted a process as the last look began, five seconds after the first kills.
+  A debuggee has not ended for any of these ends before its debugger has answered its events, and an end before the program's exit leaves
+  that to the debugger. `Process.endDescendantsForExit` leaves no debugger behind, so it sends each program that this process started as
+  its debuggee and has not detached a second kill, with the exit code `DBG_TERMINATE_PROCESS`: with it the system takes the program off
+  its debug object, whichever thread asks, and the program keeps the exit code 1 of the first. A program that another debugger holds is
+  sent no such kill (`treeDebuggeesFreed`).
   **The tree of a run on Windows and Linux is every process the child starts, and every process they start, at any depth,
   whatever became of their parents, and a detach made by a process inside the tree belongs to it; on macOS it is the process
   groups the run holds; and on every host a program's own `runDetached` belongs to none of its runs** (it leaves every run of the

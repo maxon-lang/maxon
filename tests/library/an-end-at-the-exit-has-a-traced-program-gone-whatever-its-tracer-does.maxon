@@ -1,6 +1,7 @@
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: streams
 // deadline-ms: 60000
+// with: exit_ends
 // with: looks
 // with: rendezvous
 // with: spins
@@ -10,22 +11,14 @@
 // where only the OS thread that traces them can let them go, and that thread may do anything meanwhile. It makes the end itself, parks
 // for the end's answer, computes, or is in a write to a full pipe; or its trace has read such a stop and is still to resume it, which it
 // may then do as if nothing had come between. The state that /proc gives of the threads is asked, since the runtime's own answer is what
-// is tested. An end at the exit is a process's last, so this program starts itself once for each, and reads the output of each only once
-// the end has answered, which keeps the pipe full.
+// is tested. This program starts itself once for each (exit_ends).
 //> itself: the end is complete, and a thread is left at a stop false
 //> parked: the end is complete, and a thread is left at a stop false
 //> computes: the end is complete, and a thread is left at a stop false
 //> writes: the end is complete, and a thread is left at a stop false
 //> has read: the end is complete, and a thread is left at a stop false
 //> has read: the resume after the end is answered true
-let modeDeadlineMs = 30000 as WaitDeadlineMs
-
 let meetWithinMs = 10000
-
-// More than a pipe of Linux and one read of this program's hold.
-let filling = 1000000 as Count
-
-let fillingLine = "filling"
 
 let enderRefused = "the service that makes the end took no message"
 
@@ -36,13 +29,6 @@ enum TracerDoes
 	writes = "writes"
 	hasRead = "has read"
 end 'TracerDoes'
-
-function endForExit() returns String
-	_ = try Process.endDescendantsForExit() otherwise (e) 'unended'
-		return e.name.clone()
-	end 'unended'
-	return "complete"
-end 'endForExit'
 
 function ended(does TracerDoes, pid Pid)
 	let answer = endForExit()
@@ -71,10 +57,8 @@ service Ender has stopPolicy Drain
 		return true
 	end 'whileItComputes'
 
-	// whileItWrites makes the end once the outer program has read the first line of the write, whose rest the pipe cannot hold.
 	export function whileItWrites(does TracerDoes, pid Pid) returns bool
-		var input = Console.stdin()
-		_ = try input.readLine() otherwise panic("the outer program said nothing")
+		awaitFullOutput()
 		ended(does, pid: pid)
 		return true
 	end 'whileItWrites'
@@ -111,7 +95,7 @@ end 'endedAsItComputes'
 function endedAsItWrites(does TracerDoes, pid Pid)
 	let ender = spawn Ender.create()
 	let ending = try ender.whileItWrites(does, pid: pid) otherwise panic("{enderRefused}")
-	print("{fillingLine}\n{"x".repeated(filling)}\n")
+	outputFilled()
 	_ = await ending
 	ender.stop()
 end 'endedAsItWrites'
@@ -139,49 +123,13 @@ function tracerMain(does TracerDoes) returns ExitCode
 	return 0
 end 'tracerMain'
 
-function letFill(mutates tracer StreamingSubprocess, mutates output ChildOutputReader)
-	var begun = false
-	while not begun 'lines'
-		match try output.readLine() otherwise panic("the output of the program that writes cannot be read") 'line'
-			line(text) then begun = text == fillingLine
-			ended then panic("the program that writes ended before its write")
-		end 'line'
-	end 'lines'
-	try tracer.writeStdinLine("end") otherwise panic("the program that writes takes no input")
-end 'letFill'
-
-// printLine prints the next line that the program that traces says, and is whether there was one.
-function printLine(mutates said ChildOutputReader) returns bool
-	return match try said.readLine() otherwise panic("the program that traces cannot be heard") 'line'
-		line(text) gives printed(text)
-		ended gives false
-	end 'line'
-end 'printLine'
-
-function printed(line String) returns bool
-	print("{line}\n")
-	return true
-end 'printed'
-
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'started'
 		return tracerMain(try TracerDoes.fromRawValue(args.get(1)) otherwise return heldChildMain())
 	end 'started'
-	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
 	for does in TracerDoes.allCases 'modes'
-		var tracer = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: [does.rawValue.clone()]) otherwise panic("the program that traces did not start")
-		var output = try tracer.takeStdout() otherwise panic("the program that traces has no output")
-		var said = try tracer.takeStderr() otherwise panic("the program that traces has no error output")
-		if does == TracerDoes.writes then letFill(tracer, output: output)
-		var saying = true
-		while saying 'lines'
-			saying = printLine(said)
-			// The first line is the end's answer, before which nothing may take the output that keeps the writer in its write.
-			_ = try output.readToEnd() otherwise panic("the output of the program that traces cannot be read")
-		end 'lines'
-		_ = try tracer.wait(WaitDeadline.within(modeDeadlineMs)) otherwise panic("the program that traces did not end")
-		tracer.release()
+		printRun(does.rawValue, writes: does == TracerDoes.writes)
 	end 'modes'
 	return 0
 end 'main'
