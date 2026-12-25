@@ -1598,6 +1598,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 02:04:05 | 8ccf941b | A message that a socket posts to a service is counted as it is queued | 443537 | 8466 | 7780 | 7832 | 21061604 | 1725.1 | 1816.7 | eric-pc x64-windows | Cached +23.2% since cf5def37, Lint +71.2% since f6d02133 | 5522 | 101313 | 1.0 | 1.5 | 0.3 | 32503 | — | 211742231070 (index 93.858062, 4b4f045a) |
 | 2026-12-25 02:14:50 | dd9d6955 | A file is sent beside sends that no one reads on client Windows, and two cases of a loaded runner hold what they mean | 443537 | 8386 | 7720 | 7821 | 21062436 | 1731.1 | 1820.0 | eric-pc x64-windows | Cached +22.3% since cf5def37, Lint +69.4% since f6d02133 | 5482 | 101386 | 0.9 | 1.5 | 0.8 | 32171 | — | 211648504762 (index 93.858328, 8ccf941b) |
 | 2026-12-25 02:24:35 | 05f1e844 | The emit of one module runs in shares over idle processors | 444202 | 8464 | 7221 | 7207 | 21096548 | 1753.4 | 1840.1 | eric-pc x64-windows | Lint +74.1% since f6d02133 | 4409 | 101386 | 1.5 | 1.9 | 1.6 | 33095 | — | 212723722014 (index 94.350418, dd9d6955) |
+| 2026-12-25 02:49:42 | c94e1cb9 | A debug session on Windows waits once, for its program, its client and its output, and looks for nothing | 444502 | 8364 | 7175 | 7185 | 21106532 | 1754.1 | 1841.1 | eric-pc x64-windows | Lint +69.6% since f6d02133 | 4419 | 101537 | 2.3 | 0.6 | 1.3 | 32258 | — | 213043732249 (index 94.414308, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2355,6 +2356,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 02:04:05 | 8ccf941b | eric-pc x64-windows | 6 | 73190016 | 11227.6 | 14656 | 1163.7 | 1.999 | 2.13 | 1.85 | — | 51021701 | 2.000 |
 | 2026-12-25 02:14:50 | dd9d6955 | eric-pc x64-windows | 6 | 73203966 | 11228.7 | 14578 | 1165.6 | 1.999 | 2.23 | 1.88 | — | 51021732 | 2.000 |
 | 2026-12-25 02:24:35 | 05f1e844 | eric-pc x64-windows | 6 | 73242242 | 11230.7 | 14500 | 1163.3 | 1.999 | 2.23 | 1.86 | — | 51023048 | 2.000 |
+| 2026-12-25 02:49:42 | c94e1cb9 | eric-pc x64-windows | 6 | 73261616 | 11231.6 | 14531 | 1162.1 | 1.999 | 2.25 | 1.85 | — | 51024325 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
