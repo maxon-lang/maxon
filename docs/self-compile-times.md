@@ -1666,6 +1666,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 15:26:21 | b3ada360 | A refusal of a value that is in use names only what compiles | 456471 | 8639 | 7454 | 7411 | 21601956 | 1676.9 | 1767.9 | eric-pc x64-windows | Lint +59.9% since f6d02133 | 4416 | 105414 | 2.7 | 1.8 | 0.2 | 31302 | — | 214436260688 (index 92.841421, 8f2cb013) |
 | 2026-12-25 15:31:02 | cb2249df | On the machine model the dump of a quit signal ends whatever the finding stood still | 456526 | 8690 | 7421 | 7225 | 21603492 | 1702.2 | 1789.5 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4383 | 105416 | 4.7 | 1.5 | 1.3 | 31109 | — | 214434882870 (index 92.833359, b3ada360) |
 | 2026-12-25 15:34:23 | 3d8cc15f | A case that takes from a kqueue without a wait takes again where the take ended early | 456526 | 8528 | 7392 | 7268 | 21603492 | 1682.6 | 1769.2 | eric-pc x64-windows | Lint +59.3% since f6d02133 | 4421 | 105416 | 1.6 | 1.7 | 0.4 | 31191 | — | 214516837915 (index 92.879672, cb2249df) |
+| 2026-12-25 15:40:28 | 03206ad1 | A built-in that changes self changes the array that its arguments leave there | 456592 | 8577 | 7324 | 7174 | 21611044 | 1681.6 | 1768.9 | eric-pc x64-windows | Lint +59.4% since f6d02133 | 4419 | 105416 | 1.1 | 0.4 | 1.4 | 31206 | — | 214611125223 (index 92.854532, 3d8cc15f) |
 
 ## Accepted rises
 
@@ -2491,6 +2492,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 15:26:21 | b3ada360 | eric-pc x64-windows | 6 | 49443751 | 10730.5 | 13984 | 1108.1 | 1.998 | 2.14 | 1.84 | — | 32845469 | 2.000 |
 | 2026-12-25 15:31:02 | cb2249df | eric-pc x64-windows | 6 | 49443751 | 10730.5 | 13984 | 1113.1 | 1.998 | 2.06 | 1.82 | — | 32845469 | 2.000 |
 | 2026-12-25 15:34:23 | 3d8cc15f | eric-pc x64-windows | 6 | 49443751 | 10730.5 | 14078 | 1113.2 | 1.998 | 2.24 | 1.86 | — | 32845469 | 2.000 |
+| 2026-12-25 15:40:28 | 03206ad1 | eric-pc x64-windows | 6 | 49469858 | 10730.9 | 13953 | 1117.8 | 1.998 | 2.27 | 1.86 | — | 32863773 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
