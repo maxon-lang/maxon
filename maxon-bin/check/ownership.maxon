@@ -1831,13 +1831,58 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return Option.none
 end 'endingOf'
 
+// holdsNothingToEnd is whether e writes a value that holds nothing to end, whatever its type may hold: a union's case whose
+// payloads hold none, a record or a tuple written so field by field, or a conditional or a match that gives only such values.
+// The drop of such a temporary loses nothing, since nothing changes a value that no variable or field holds (E2013). e is 0
+// for a field or an argument left to its default, which is not written here.
+function holdsNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	if e == 0 then return false
+	let value = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(value)
+	if k == ast.NodeKind.panicExpr then return true
+	if k == ast.NodeKind.castExpr then return holdsNothingToEnd(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: value))
+	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branching'
+		for branch in ast.branchValues(ms.tree(), e: value) 'branches'
+			if not holdsNothingToEnd(o, p: p, ms: ms, e: branch) then return false
+		end 'branches'
+		return true
+	end 'branching'
+	let isCall = k == ast.NodeKind.callExpr
+	let isLiteral = k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr
+	if not isCall and not isLiteral and k != ast.NodeKind.memberExpr then return false
+	let t = ownType(o, node: value)
+	// A type's own destructor ends each of its values, and a type that nests without end has no drop routine.
+	if ast.hasDestructor(ms.types, reads: p.types, t: t) or droppableLack(o, p: p, ms: ms, t: t).nests() then return false
+	if isLiteral 'fields'
+		for (i, part) in partsOf(o, literal: value).enumerated() 'each'
+			let slot = ast.fieldType(ms.types, reads: p.types, owner: t, index: i as Count)
+			if not slotHoldsNothingToEnd(o, p: p, ms: ms, part: part, slot: slot) then return false
+		end 'each'
+		return true
+	end 'fields'
+	if not isCall then return ownMember(o, node: value).kind == ast.MemberKind.memberUnionCase
+	let call = sharedCall(o, node: value)
+	if call.kind != ast.CallKind.callUnionCtor then return false
+	for (i, part) in call.ordered.enumerated() 'payload'
+		let slot = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: call.unionCase, index: i as Count)
+		if not slotHoldsNothingToEnd(o, p: p, ms: ms, part: part, slot: slot) then return false
+	end 'payload'
+	return true
+end 'holdsNothingToEnd'
+
+// slotHoldsNothingToEnd is holdsNothingToEnd of the field or payload of the type slot that part fills.
+function slotHoldsNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, slot ast.TypeID) returns bool
+	if not ast.partLacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: slot).missing then return true
+	return holdsNothingToEnd(o, p: p, ms: ms, e: part)
+end 'slotHoldsNothingToEnd'
+
 // requireTemporaryDroppable is the drop of a fresh value that the statement does not give to anything: of a promise it is reported
 // at site, and of any other value at the value.
 function requireTemporaryDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState, kind OwnDropKind)
 	let t = ownType(o, node: e)
 	// A cast that re-brands a value is its operand's place, whose value was judged where it was read (visitKindOwn).
 	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: ast.through(ms.tree(), e: e)) then return
-	if not s.dead and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'fresh'
+	if not s.dead and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) and not holdsNothingToEnd(o, p: p, ms: ms, e: e) 'fresh'
 		let at = site if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) else offsetOfOwn(o, p: p, ms: ms, node: e)
 		requireDroppable(o, p: p, ms: ms, site: at, t: t, d: OwnDrop.make(kind, name: ""))
 	end 'fresh'

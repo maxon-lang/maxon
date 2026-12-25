@@ -100,7 +100,7 @@ run at once.
 Where the statement awaits or cancels the coroutine it starts, as `await async f(x)` does, nothing else runs in between, so the
 call takes what `f(x)` takes and lends nothing. Awaited so, it also takes a value that is not `Droppable` to consume or end, as in
 `await async conn.close()`; a promise that is kept or cancelled does not (**E2015**), since a cancel before the coroutine starts
-would drop the value. An `await` of a conditional or of a `match` holds each branch to this rule, and so does a `.cancel()`
+would drop the value. A temporary written with nothing to end ([Destructors](/docs/language/ownership-and-borrowing/#destructors)) may be given to any of them. An `await` of a conditional or of a `match` holds each branch to this rule, and so does a `.cancel()`
 written over `async` calls ([Awaiting Results](#awaiting-results)); a conditional of two starts that is kept,
 `let p = async f(a) if c else async g(b)`, is no single start, so neither call may lend (**E3212**).
 

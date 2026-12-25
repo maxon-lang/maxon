@@ -1,0 +1,143 @@
+// A temporary whose written value holds nothing to end is dropped, whatever its type may hold: a case without a payload, a
+// case whose payloads hold nothing, a tuple or a record written so, and a conditional or a match that gives only such values.
+//> lent 0, left out 0
+//> none
+//> union 1 2 4, nested 1 0, method 1
+//> tuple 2, record 5
+//> conditional 0, match 0, fallback 0
+//> failures 7 8
+//> generic 0 0
+//> fin 9
+typealias Code = int(0 to 999)
+
+type Res
+	var code as Code
+
+	static function create(code Code) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function peek() returns Code
+		return self.code
+	end 'peek'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Res'
+
+typealias MaybeRes = Option with Res
+
+typealias Deep = Option with MaybeRes
+
+typealias Pair = (MaybeRes, Code)
+
+union Slot
+	empty
+	number(n Code)
+	res(r Res)
+	nested(inner MaybeRes)
+
+	function which() returns Code
+		return 1
+	end 'which'
+end 'Slot'
+
+type Holder
+	var maybe as MaybeRes
+	var n as Code
+
+	static function written() returns Code
+		return peek(Self{maybe: Option.none, n: 5})
+	end 'written'
+end 'Holder'
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+function peek(h Holder) returns Code
+	return h.n
+end 'peek'
+
+function look(m MaybeRes) returns Code
+	return 1 if m.isSome() else 0
+end 'look'
+
+function lookDeep(d Deep) returns Code
+	return 1 if d.isSome() else 0
+end 'lookDeep'
+
+function lookDefault(m MaybeRes = Option.none) returns Code
+	return look(m)
+end 'lookDefault'
+
+function kind(s Slot) returns Code
+	return match s 'k'
+		empty gives 1
+		number(_) gives 2
+		res(_) gives 3
+		nested(_) gives 4
+	end 'k'
+end 'kind'
+
+function second(p Pair) returns Code
+	return p.1
+end 'second'
+
+function risky(n Code) returns Code throws Oops
+	if n > 5 then throw Oops.bad
+	return n
+end 'risky'
+
+function two(m MaybeRes, n Code) returns Code
+	return n if look(m) == 0 else 0
+end 'two'
+
+function taking(consumes m MaybeRes, n Code) returns Code
+	match consumes m 'm'
+		some(r) then r.fin()
+		none then return n
+	end 'm'
+	return 0
+end 'taking'
+
+function pick(m MaybeRes, broken bool) returns borrowed MaybeRes throws Oops
+	if broken then throw Oops.bad
+	return m
+end 'pick'
+
+function lookAny(m Option with T) uses T returns Code
+	return 1 if m.isSome() else 0
+end 'lookAny'
+
+function generic(x T) uses T returns Code
+	return lookAny(Option.none as Option with T)
+end 'generic'
+
+function main() returns ExitCode
+	print("lent {look(Option.none)}, left out {lookDefault()}\n")
+	match Option.none as MaybeRes 'written'
+		some(_) then print("some\n")
+		none then print("none\n")
+	end 'written'
+	print("union {kind(Slot.empty)} {kind(Slot.number(3))} {kind(Slot.nested(Option.none))}, nested {lookDeep(Option.some(Option.none as MaybeRes))} {lookDeep(Option.none)}, method {Slot.empty.which()}\n")
+	print("tuple {second((Option.none, 2))}, record {Holder.written()}\n")
+	let res = Res.create(9)
+	let flag = res.peek() > 0
+	let matched = look(match flag 'f'
+		true gives Option.none
+		false gives Option.none
+	end 'f')
+	let held = Option.none as MaybeRes
+	let fallback = look(try pick(held, broken: true) otherwise Option.none)
+	print("conditional {look(Option.none if flag else Option.none)}, match {matched}, fallback {fallback}\n")
+	print("failures {try two(Option.none, n: try risky(9)) otherwise 7} {try taking(Option.none, n: try risky(9)) otherwise 8}\n")
+	print("generic {generic(3)} {generic(res)}\n")
+	res.fin()
+	match consumes held 'h'
+		some(r) then r.fin()
+		none then break
+	end 'h'
+	return 0
+end 'main'

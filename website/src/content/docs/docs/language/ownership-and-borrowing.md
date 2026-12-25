@@ -650,6 +650,12 @@ Leaving out `first.commit()` is **E3919** (`'first' still holds its
 value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
 exchanges are such types: a file is ended by its `close()`, which throws.
 
+A temporary, a value that no variable or field holds, is dropped where what is written for it holds nothing to end,
+whatever its type may hold: a union case with no payload, a case whose payloads hold nothing to end, a tuple or a record
+literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Option.none` may
+be lent to a parameter of type `Option with Txn`, or be its default. A call's result, a variable, and a branch that
+gives a `Txn` are **E3919**. A union that has a destructor of its own is ended by it, whichever case it holds.
+
 ## Values in Flight
 
 A value made for something that takes it, an argument or a part of a literal, is **in flight** until the taker runs. A

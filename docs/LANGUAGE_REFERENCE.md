@@ -6643,7 +6643,7 @@ run at once.
 Where the statement awaits or cancels the coroutine it starts, as `await async f(x)` does, nothing else runs in between, so the
 call takes what `f(x)` takes and lends nothing. Awaited so, it also takes a value that is not `Droppable` to consume or end, as in
 `await async conn.close()`; a promise that is kept or cancelled does not (**E2015**), since a cancel before the coroutine starts
-would drop the value. An `await` of a conditional or of a `match` holds each branch to this rule, and so does a `.cancel()`
+would drop the value. A temporary written with nothing to end ([Destructors](#destructors)) may be given to any of them. An `await` of a conditional or of a `match` holds each branch to this rule, and so does a `.cancel()`
 written over `async` calls ([Awaiting Results](#awaiting-results)); a conditional of two starts that is kept,
 `let p = async f(a) if c else async g(b)`, is no single start, so neither call may lend (**E3212**).
 
@@ -8839,6 +8839,12 @@ rollback 2
 Leaving out `first.commit()` is **E3919** (`'first' still holds its
 value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
 exchanges are such types: a file is ended by its `close()`, which throws.
+
+A temporary, a value that no variable or field holds, is dropped where what is written for it holds nothing to end,
+whatever its type may hold: a union case with no payload, a case whose payloads hold nothing to end, a tuple or a record
+literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Option.none` may
+be lent to a parameter of type `Option with Txn`, or be its default. A call's result, a variable, and a branch that
+gives a `Txn` are **E3919**. A union that has a destructor of its own is ended by it, whichever case it holds.
 
 ### Values in Flight
 

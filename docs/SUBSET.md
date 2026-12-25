@@ -2145,6 +2145,10 @@ names the type and the function. Every copy decision goes through it:
   declaration for the end of a block); a `consumes _` parameter; an assignment over a variable, field or element that
   holds a value; a discard `_ = e` of a value it makes (a discard of a place drops nothing, and is `E3067`); a temporary that nothing takes (a result passed to a `let` parameter, read through
   as in `make().id`, or left by an expression statement); and a payload that an arm of `match consumes` does not name.
+  A temporary whose written value holds nothing to end is dropped whatever its type holds (`check.holdsNothingToEnd`): a
+  union case with no payload, a case whose payloads hold nothing to end, a tuple or record literal whose every part does
+  so, and a conditional or a match that gives only such values, but for a union with a destructor of its own. Nothing
+  changes a temporary (`E2013`), so what is written is what is dropped.
   The ownership pass keeps a stack of the owned locals in scope whose type lacks `Droppable`; a fact about one means it
   holds nothing, so it is checked at the end of its scope and removed there. Where two paths meet, such a local must hold
   nothing on both or neither (a partly moved one is judged by what is left of it), else `E3919` at the move that happened on one path only (or at the declaration of a variable
@@ -3692,7 +3696,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   (`__Builtins.boxesAsWords`); of a
   message to a service, whose send already gives a promise of the reply; and of a call that gives a `consumes` parameter or
   a `consumes self` a value that is not
-  `Droppable`, which a cancel before the start would have to drop, unless its own statement awaits it (`await async conn.close()`), since a
+  `Droppable`, which a cancel before the start would have to drop, unless it is a temporary written with nothing to end or its own statement awaits the call (`await async conn.close()`), since a
   coroutine that is still awaited starts whoever cancels the awaiter (`check.requireStartDroppable`): a promise is held to what it gives, and the owner of a
   service is refused. A function that gives a vector is `E3986`. An async call passes any number of
   arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,

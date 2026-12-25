@@ -8194,8 +8194,6 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:26:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:33:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
-error E3919: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:39:9: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
-error E3919: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:39:21: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-send-linear-without-handback -->
@@ -25064,7 +25062,6 @@ end 'main'
 error E2013: specs/model-linear/model-hand-fa16-plain-finalize.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-linear/model-hand-fa16-plain-finalize.maxon:46:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E2013: specs/model-linear/model-hand-fa16-plain-finalize.maxon:47:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
-error E3919: specs/model-linear/model-hand-fa16-plain-finalize.maxon:57:10: this value is dropped when the statement ends, because nothing takes it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3102: specs/model-linear/model-hand-fa16-plain-finalize.maxon:58:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
@@ -25140,7 +25137,6 @@ end 'main'
 error E2013: specs/model-linear/model-hand-fa16-plain-relay.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-linear/model-hand-fa16-plain-relay.maxon:46:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E2013: specs/model-linear/model-hand-fa16-plain-relay.maxon:47:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
-error E3919: specs/model-linear/model-hand-fa16-plain-relay.maxon:61:12: this value is dropped when the statement ends, because nothing takes it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3102: specs/model-linear/model-hand-fa16-plain-relay.maxon:62:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
