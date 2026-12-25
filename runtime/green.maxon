@@ -472,6 +472,7 @@ function switchToScheduler(context Count, intent Count)
 	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
 	// go on over it.
 	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
+	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
 	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
@@ -488,12 +489,21 @@ function switchToScheduler(context Count, intent Count)
 end 'switchToScheduler'
 
 // offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
-// rt.onWorkerStack), or in the fatal door that a fault of it goes through. Such a call holds the thread's system record from before it
-// leaves the stack until it is back. The door stands on the thread's signal stack on Linux and macOS, with no call that left the green
-// thread's, and never goes back: a switch from there would leave the door on a stack that the thread's next signal writes over.
+// rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
 function offGreenStack(context Count) returns bool
-	return __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) != 0 or __Raw.loadWord(context, offset: contextDyingOffset) != 0
+	return __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) != 0
 end 'offGreenStack'
+
+// inHandler is whether the running thread, whose context it is given, runs a handler that the system called: a signal's on Linux and
+// macOS, on the thread's signal stack, or on Windows a fault's, on its way through the fatal door: such code has the thread's record of
+// its handlers in use (stackrecord.maxon). A handler's code never switches the green thread that it interrupted away: the thread's next
+// signal would write over the handler's calls on the signal stack, which another thread would go on with. So a switch from there is a
+// fatal error (switchToScheduler), and what may lead to one does nothing there: a blocking call keeps the processor (enterBlocking,
+// exitBlocking), and an ask of the monitor's waits (takeAsk). A thread that waits for the exit claim leaves its processor for good and
+// takes none back (exitClaimWait).
+function inHandler(context Count) returns bool
+	return __Raw.runningStackRecord() == __Raw.wrappingAdd(context, right: contextHandlerRecordOffset)
+end 'inHandler'
 
 // shiftGreenHeap keeps a green thread's heap figures (heapThreadAllocs) across a switch: leaving the heap of context, the
 // green thread g's words take in what that heap has counted, and arriving on one, they give up what it has counted so far,
@@ -1215,9 +1225,9 @@ end 'trimStack'
 // monitor's ask reaches the green thread through the call.
 function enterBlocking()
 	let context = __Raw.threadContext()
-	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
-	// A blocking call that a function on the worker's stack makes, or the fatal door after a fault, keeps the processor: a call's end that
-	// found none would switch away (exitBlocking).
+	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen or inHandler(context) then return
+	// A blocking call that a function on the worker's stack makes keeps the processor: a call's end that found none would switch away
+	// (exitBlocking).
 	if offGreenStack(context) then return
 	// A thread that sleeps on a lock keeps its processor (lock2), which a holder whose call's end found no processor would wait for.
 	// The fatal door takes the exit claim and may enter a blocking call, so the failure ends the process as a broken lock does. A
@@ -1250,7 +1260,8 @@ end 'blockingCallHold'
 function exitBlocking()
 	let context = __Raw.threadContext()
 	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
-	if entered == unset or offGreenStack(context) then return
+	// In a handler the call under way is the one that it interrupted.
+	if entered == unset or offGreenStack(context) or inHandler(context) then return
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
@@ -1381,9 +1392,10 @@ function askPending(g Count) returns bool
 	return __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
 end 'askPending'
 
-// takeAsk is honourAsk of a green thread that was asked: it stops there unless a stop is held off.
+// takeAsk is honourAsk of a green thread that was asked: it stops there unless a stop is held off, or the thread runs a handler
+// (inHandler), which leaves the ask to the code that it interrupted.
 function takeAsk(context Count, g Count)
-	if not stopHeldOff(context) then stopAsked(context, g: g)
+	if not stopHeldOff(context) and not inHandler(context) then stopAsked(context, g: g)
 end 'takeAsk'
 
 // stopAsked has the running green thread g stop where an ask found it at a check of the runtime's: Go's gopreempt_m.
