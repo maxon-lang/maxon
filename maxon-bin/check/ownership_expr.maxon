@@ -2207,12 +2207,13 @@ end 'withChanges'
 // requireNotReceiver refuses 'self' as a mutates argument. A mutates parameter may be assigned as a whole, which replaces
 // the caller's value, and 'self' is the receiver of the call that is running, not a place that can be replaced.
 function requireNotReceiver(mutates o Ownership, p ast.Project, ms ast.ModuleState, arg ast.NodeID, param String)
-	let k = ms.tree().kindOf(arg)
+	let written = placeThrough(o, ms: ms, e: arg)
+	let k = ms.tree().kindOf(written)
 	var receiver = ast.noLocal
 	if k == ast.NodeKind.selfExpr 'self'
 		receiver = selfLocalOf(o, p: p, ms: ms)
-	end 'self' else if k == ast.NodeKind.nameExpr and isCapturedReceiver(o, e: arg) 'captured'
-		receiver = ownName(o, node: arg).local
+	end 'self' else if k == ast.NodeKind.nameExpr and isCapturedReceiver(o, e: written) 'captured'
+		receiver = ownName(o, node: written).local
 	end 'captured'
 	if receiver == ast.noLocal then return
 	if isMutableLocal(o.c.typing.localAt(receiver as Count)) 'mutable'
@@ -2369,11 +2370,12 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		// A new function value is changed only by the call it is passed to, as one called where it is made is.
 		return out
 	end 'temporary'
-	if not path.isPlace() and ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(o.c.typing, node: e).kind == ast.NameKind.nameConst 'constant'
-		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{ast.nameExprName(ms.tree(), id: e)}' is a module-level let, so the 'mutates' parameter '{dest.name}' cannot change it; bind a copy to a `var` and change that")
+	let written = placeThrough(o, ms: ms, e: e)
+	if not path.isPlace() and ms.tree().kindOf(written) == ast.NodeKind.nameExpr and nameInfoOf(o.c.typing, node: written).kind == ast.NameKind.nameConst 'constant'
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{ast.nameExprName(ms.tree(), id: written)}' is a module-level let, so the 'mutates' parameter '{dest.name}' cannot change it; bind a copy to a `var` and change that")
 		return out
 	end 'constant'
-	if not path.isPlace() and readsKeptPlace(o.c, ms: ms, e: placeThrough(o, ms: ms, e: e)) 'read'
+	if not path.isPlace() and readsKeptPlace(o.c, ms: ms, e: written) 'read'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the promise of a call that lends a scalar to be read holds its value and no place, so the 'mutates' parameter '{dest.name}' cannot change it through a kept promise; await the call where it is made, as `await async f(…)`, or make the call without `async`")
 		return out
 	end 'read'
@@ -2421,11 +2423,12 @@ end 'functionLocalIDs'
 // initialise is an argument for a sets parameter: a variable that has no value there, as an assignment there would drop none, and
 // has one once the call has returned. A call that fails leaves it without one.
 function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
+	let written = placeThrough(o, ms: ms, e: e)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if refusedLazyChange(o, p: p, ms: ms, e: e, how: "passes", to: " to the 'sets' parameter '{dest.name}'") then return s
 	var local = ast.noLocal
-	if ms.tree().kindOf(e) == ast.NodeKind.nameExpr 'name'
-		let name = ownName(o, node: e)
+	if ms.tree().kindOf(written) == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: written)
 		if name.kind == ast.NameKind.nameLocal then local = name.local
 	end 'name'
 	if local == ast.noLocal or not isMutableLocal(o.c.typing.localAt(local as Count)) 'notVariable'
@@ -2434,7 +2437,7 @@ function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'notVariable'
 	if s.dead then return s
 	if heldAtExit(s, l: local) or (s.has(local) and s.factOf(local).kind == OwnFactKind.factLentChanged) 'hasValue'
-		let name = ast.nameExprName(ms.tree(), id: e)
+		let name = ast.nameExprName(ms.tree(), id: written)
 		refuseSetsArgument(o, p: p, local: local, dest: dest, site: site, msg: "'{name}' already has a value, but the 'sets' parameter '{dest.name}' initialises its argument; declare a variable without a value: 'var x as T'")
 		return s
 	end 'hasValue'

@@ -288,6 +288,10 @@ release's version as its heading when the release is cut.
 - A `sets` parameter whose value must be ended, given a value on one path and then assigned again, is `E3919`: the second
   value would replace the first unended. 0.7.0 compiled it, and the first value was lost.
   Fix: end the first value before the second assignment, or give the parameter its value once, on each path.
+- `self` under a cast that converts nothing (`change(self as Self)`) is refused at a `mutates` parameter as `self` is
+  (`E2013`). 0.7.0 compiled it in a method that it built no code for, one that is generic or belongs to a generic type and
+  that nothing calls.
+  Fix: pass a field of `self` or call a method on it, or delete the method where nothing calls it.
 
 #### Loops, iterators and views
 
@@ -509,6 +513,10 @@ release's version as its heading when the release is cut.
 - The body of a parallel loop that passes a variable around the loop as a `sets` argument is `E3962`, as an assignment to
   it there is. 0.7.0 compiled it, and the iterations wrote the one variable at the same time.
   Fix: declare the variable in the loop's body, and write what is wanted after the loop into the iteration's own element.
+- The body of a `parallel` loop over an array written under a cast that converts nothing (`parallel x in (names as Others)`)
+  does not name the array (`E3962`), as the body of a loop over `names` does not. 0.7.0 compiled it, and an iteration could
+  read an element while another changed it.
+  Fix: use the loop's element, and walk `.enumerated()` for its index.
 
 #### Processes and subprocesses
 

@@ -4120,7 +4120,10 @@ end 'main'
   `mutates` and `sets` are **E3217** (see [What Crosses a Message](#what-crosses-a-message)).
 - Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
   local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
-  A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first.
+  A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first. A cast that converts
+  nothing, of anything but a number, a function or an interface value, is the place it casts, so it is passed or refused
+  as that place is. `self` is no argument of a `mutates` parameter, which may replace the whole value (**E2013**): pass a
+  field of it, or call a method on it.
 - A function type spells the convention: `typealias Step = function(mutates Tally)`. A function fits a function type
   only when every parameter's convention is the same as the type's (**E3005**).
 - The variable passed to a `mutates` parameter must have the parameter's type, alias identity included: a `Narrow`

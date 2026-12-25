@@ -357,14 +357,16 @@ function defineParam(mutates l Lowerer, loc ast.LocalEntry, addr Reg)
 	end 'params'
 end 'defineParam'
 
-// setArgument is the local that the argument e of a sets parameter names, which is always one (E3904).
-function setArgument(p ast.Project, module diag.ModuleID, fnModule diag.ModuleID, e ast.NodeID) returns borrowed ast.LocalEntry
-	return localEntry(p, module: fnModule, id: nameInfoAt(p, module: module, node: e).local)
+// setArgument is the local that the argument e of a sets parameter names, through a cast that changes nothing
+// (ast.throughPlace), which is always one (E3904).
+function setArgument(l Lowerer, p ast.Project, e ast.NodeID) returns borrowed ast.LocalEntry
+	let written = ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
+	return localEntry(p, module: l.fnModule, id: nameInfoAt(p, module: l.module, node: written).local)
 end 'setArgument'
 
 // awaitArgument is awaitSlot for the argument e of a sets parameter where it is a local of the function's own.
 function awaitArgument(mutates l Lowerer, p ast.Project, e ast.NodeID)
-	let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: e)
+	let loc = setArgument(l, p: p, e: e)
 	if not isByRef(l, local: loc) then awaitSlot(l, slot: slotOf(l, e: loc))
 end 'awaitArgument'
 
@@ -376,7 +378,7 @@ function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite)
 	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
 	for i in 0 upto count 'arguments'
 		if c.info(p).paramSpecAt(i).conv != ast.Convention.convSets then continue 'arguments'
-		let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: c.info(p).orderedAt(i))
+		let loc = setArgument(l, p: p, e: c.info(p).orderedAt(i))
 		if isByRef(l, local: loc) 'parameter'
 			let addr = try l.args.get(first + i) otherwise panic("ir: an argument past those lowered")
 			defineParam(l, loc: loc, addr: addr)
