@@ -949,6 +949,8 @@ export typealias LentPositions = Array with Count
 
 export typealias FuncLentFromMap = table.IntMap with LentPositions
 
+export typealias FuncSparedMap = table.IntMap with LentPositions
+
 // ParamGiven is a function-valued parameter of a function, by its place, that the function hands to the method which meets a bound
 // of its type parameters (BoundRole.given).
 export type ParamGiven
@@ -1256,6 +1258,12 @@ export type CallFacts
 	// that some return of it may give a place of (check/lentplaces.maxon), by the function (ast.lendsFrom). No entry: every one
 	// that may lend there (check.lendsFor). An empty entry: none.
 	export var lentFrom as FuncLentFromMap
+	// sparedTables and sparedKeys are, by the function, the positions, 0 the receiver and i + 1 the parameter i, at which it has
+	// a flag that its entry lacks (ParamFlag.keepsTables, ParamFlag.storesNoKeys): the declare stage takes a call that it cannot
+	// name to break the flag, and the verify of a module that an error reaches finds which such calls the error refused
+	// (check.spareFlags).
+	export var sparedTables as FuncSparedMap
+	export var sparedKeys as FuncSparedMap
 	// partyWaits is whether each function whose body the module checked may wait on another party, by its body and every call it
 	// makes, which the check of a module that calls it reads (check/waits.maxon), by the function. That one parks its thread and waits
 	// on no other party is no fact of the module (Typing.parks): it refuses nothing, and as a fact it would have a first print in a body
@@ -1314,7 +1322,7 @@ export type CallFacts
 	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), partyWaits: FuncFlagMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedPartyWaits: FuncFlagMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), sparedTables: FuncSparedMap.new(), sparedKeys: FuncSparedMap.new(), partyWaits: FuncFlagMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedPartyWaits: FuncFlagMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 
@@ -1369,6 +1377,25 @@ export function readsPosition(p Project, ms ModuleState, ownModule diag.ModuleID
 	if module == ownModule then return publishedRead(own.readPositions, key: origin as Count, position: position)
 	return publishedRead(p.typingAt(modIndex(module)).facts.readPositions, key: origin as Count, position: position)
 end 'readsPosition'
+
+// sparesFlag is whether facts hold that the function f has flag at position after all (CallFacts.sparedTables).
+export function sparesFlag(facts CallFacts, f FuncID, position Count, flag ParamFlag) returns bool
+	var slot as Count
+	if flag == ParamFlag.keepsTables then return facts.sparedTables.find(f as Count, slot: slot) and facts.sparedTables.valueAt(slot).contains(position)
+	if flag != ParamFlag.storesNoKeys then panic("ast: no flag {flag.name} is spared")
+	return facts.sparedKeys.find(f as Count, slot: slot) and facts.sparedKeys.valueAt(slot).contains(position)
+end 'sparesFlag'
+
+// flagSpared is sparesFlag of the generic function or the function that f is, by what its module published, or own where
+// ownModule declares it.
+export function flagSpared(p Project, ms ModuleState, ownModule diag.ModuleID, own CallFacts, f FuncID, position Count, flag ParamFlag) returns bool
+	let origin = funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	if module == ownModule then return sparesFlag(own, f: origin, position: position, flag: flag)
+	// A built-in's module is none (below 0), and the standard library's has no error.
+	if module == diag.stdlibID or module < 0 or modIndex(module) >= p.moduleCount() then return false
+	return sparesFlag(p.typingAt(modIndex(module)).facts, f: origin, position: position, flag: flag)
+end 'flagSpared'
 
 // readsStored is readsPosition of the stored code at node of module (CallFacts.storedReadPositions).
 export function readsStored(p Project, ownModule diag.ModuleID, own CallFacts, module diag.ModuleID, node NodeID, position Count) returns bool

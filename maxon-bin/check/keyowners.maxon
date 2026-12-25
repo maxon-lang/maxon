@@ -847,7 +847,7 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	var w = KeyHolders.over(r, p: p, ms: ms, part: given)
 	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
 	while w.advance(r, p: p, ms: ms) 'keys'
-		if w.mayBeTable(p, ms: ms) and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.strandsKeys(p, ms: ms) 'replaced'
+		if w.mayBeTable(p, ms: ms) and not (builtin and index == ast.selfIndex) and not callHasFlag(r, p: p, ms: ms, info: info, index: index, flag: ast.ParamFlag.keepsTables) and w.strandsKeys(p, ms: ms) 'replaced'
 			rangeRaiseReplaced(r, p: p, ms: ms, node: e, w: w, what: "{callText(ms, e: e)} may replace")
 			return
 		end 'replaced'
@@ -866,7 +866,7 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 			end 'unproven'
 			continue 'keys'
 		end 'builtin'
-		if storesNoKeys(p, ms: ms, info: info, index: index) then continue 'keys'
+		if callHasFlag(r, p: p, ms: ms, info: info, index: index, flag: ast.ParamFlag.storesNoKeys) then continue 'keys'
 		rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: partGivenText(r, p: p, ms: ms, e: e, info: info, given: given, w: w))
 		return
 	end 'keys'
@@ -887,18 +887,6 @@ function unprovenArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	end 'args'
 	return 0 as ast.NodeID
 end 'unprovenArguments'
-
-// storesNoKeys is whether the function a call names is inferred to store no key in its receiver, or in its parameter at index.
-function storesNoKeys(p ast.Project, ms ast.ModuleState, info ast.CallInfo, index Count) returns bool
-	if index == ast.selfIndex then return info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).facts.selfStoresNoKeys
-	return index < info.paramSpecs.count() and info.paramSpecs.get(index).has(ast.ParamFlag.storesNoKeys)
-end 'storesNoKeys'
-
-// keepsGiven is whether the function a call names never replaces a table of its receiver, or of its parameter at index.
-function keepsGiven(p ast.Project, ms ast.ModuleState, info ast.CallInfo, index Count) returns bool
-	if index == ast.selfIndex then return receiverKeepsTables(p, ms: ms, info: info)
-	return argumentKeepsTables(info, i: index)
-end 'keepsGiven'
 
 // rangeRaiseUnproven reports the store that unprovenStoreText words, and rangeRaiseReplaced the change of a table that
 // replacedTableText does.
@@ -1130,13 +1118,13 @@ end 'addFieldPaths'
 function noteGenericCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID)
 	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
 	if receiverChanges(info, receiver: receiver) and ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: receiver)) 'receiver'
-		if givesTypeParam(r, p: p, ms: ms, info: info, given: receiver) if builtin else not storesNoKeys(p, ms: ms, info: info, index: ast.selfIndex) 'stores'
+		if givesTypeParam(r, p: p, ms: ms, info: info, given: receiver) if builtin else not callHasFlag(r, p: p, ms: ms, info: info, index: ast.selfIndex, flag: ast.ParamFlag.storesNoKeys) 'stores'
 			noteGenericStore(r, p: p, ms: ms, at: e, part: receiver)
 		end 'stores'
 	end 'receiver'
 	for i in 0 upto info.ordered.count() 'args'
 		if not argumentChanges(info, i: i) or not ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: info.ordered.get(i))) then continue 'args'
-		if givesTypeParam(r, p: p, ms: ms, info: info, given: info.ordered.get(i)) if builtin else not storesNoKeys(p, ms: ms, info: info, index: i) 'stores'
+		if givesTypeParam(r, p: p, ms: ms, info: info, given: info.ordered.get(i)) if builtin else not callHasFlag(r, p: p, ms: ms, info: info, index: i, flag: ast.ParamFlag.storesNoKeys) 'stores'
 			noteGenericStore(r, p: p, ms: ms, at: e, part: info.ordered.get(i))
 		end 'stores'
 	end 'args'

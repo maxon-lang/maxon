@@ -709,15 +709,20 @@ function rangeCallEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, i
 	if receiverChanges(info, receiver: receiver) 'receiverChanges'
 		var effect = ast.intrinsicCountEffect(chosen)
 		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: viewedValue(r, ms: ms, e: receiver)))
-		rangeForget(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
+		rangeForgetReceiver(r, p: p, ms: ms, info: info, receiver: receiver, effect: effect)
 		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: orderedAt(info.ordered, i: 0))
 	end 'receiverChanges'
 end 'rangeCallEffects'
 
+// rangeForgetReceiver forgets what a call, which changes its receiver by the count effect, may change of it.
+function rangeForgetReceiver(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, effect ast.CountEffect)
+	rangeForget(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: callHasFlag(r, p: p, ms: ms, info: info, index: ast.selfIndex, flag: ast.ParamFlag.keepsTables))
+end 'rangeForgetReceiver'
+
 // rangeArgumentEffects forgets what a call may change of what its arguments name: each argument taken to change.
 function rangeArgumentEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo)
 	for i in 0 upto info.ordered.count() 'changes'
-		if argumentChanges(info, i: i) then rangeForget(r, p: p, ms: ms, e: info.ordered.get(i), effect: ast.CountEffect.countChange, keepsTables: argumentKeepsTables(info, i: i))
+		if argumentChanges(info, i: i) then rangeForget(r, p: p, ms: ms, e: info.ordered.get(i), effect: ast.CountEffect.countChange, keepsTables: callHasFlag(r, p: p, ms: ms, info: info, index: i, flag: ast.ParamFlag.keepsTables))
 	end 'changes'
 end 'rangeArgumentEffects'
 
@@ -789,7 +794,7 @@ function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	if receiver != 0 then _ = rangeAccess(r, p: p, ms: ms, e: e, info: walked.info, receiver: receiver, args: walked.access, starts: true)
 	rangeArgumentEffects(r, p: p, ms: ms, info: walked.info)
 	// A cancel may keep the call from running, so nothing is known of what it leaves of the receiver.
-	if receiverChanges(walked.info, receiver: receiver) then rangeForget(r, p: p, ms: ms, e: receiver, effect: ast.CountEffect.countChange, keepsTables: receiverKeepsTables(p, ms: ms, info: walked.info))
+	if receiverChanges(walked.info, receiver: receiver) then rangeForgetReceiver(r, p: p, ms: ms, info: walked.info, receiver: receiver, effect: ast.CountEffect.countChange)
 	rangeNoteElement(r, ms: ms, e: e)
 end 'rangeAsyncCall'
 
@@ -808,16 +813,19 @@ function argumentChanges(info ast.CallInfo, i Count) returns bool
 	return info.orderedAt(i) != 0 and i < info.paramSpecs.count() and ast.isByAddress(info.paramSpecs.get(i).conv)
 end 'argumentChanges'
 
-// argumentKeepsTables is whether the function a call names never replaces a table of what its argument i names
-// (ast.ParamFlag.keepsTables).
-function argumentKeepsTables(info ast.CallInfo, i Count) returns bool
-	return i < info.paramSpecs.count() and info.paramSpecs.get(i).has(ast.ParamFlag.keepsTables)
-end 'argumentKeepsTables'
-
-// receiverKeepsTables is whether the method a call names never replaces a table of its receiver (FuncFacts.selfKeepsTables).
-function receiverKeepsTables(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
-	return info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).facts.selfKeepsTables
-end 'receiverKeepsTables'
+// callHasFlag is whether the function a call names has flag at its receiver, at index ast.selfIndex, or at its parameter at
+// index: by its entry, or as its module's verify found (ast.flagSpared).
+function callHasFlag(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, index Count, flag ast.ParamFlag) returns bool
+	var declared as bool
+	if index == ast.selfIndex 'receiver'
+		if info.fn == ast.noFunc then return false
+		declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).selfMarked(flag)
+	end 'receiver' else 'argument'
+		if index >= info.paramSpecs.count() then return false
+		declared = info.paramSpecs.get(index).has(flag)
+	end 'argument'
+	return declared or (info.fn != ast.noFunc and ast.flagSpared(p, ms: ms, ownModule: r.modID, own: r.typing.facts, f: info.fn, position: flagPosition(index), flag: flag))
+end 'callHasFlag'
 
 // receiverChanges is whether a call may change its receiver, in the way receiverEffect says.
 function receiverChanges(info ast.CallInfo, receiver ast.NodeID) returns bool

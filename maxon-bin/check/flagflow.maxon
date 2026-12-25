@@ -66,13 +66,15 @@ typealias BodyLends = Array with BodyLend
 typealias FlagSubjects = Array with FlagSubject
 
 // FlagKnown keeps, by type, what the leaf tests have been asked of it: whether a caller's range analysis follows a table in it
-// (followsTable), and whether it names a table's key (mentionsKey).
+// (followsTable), and whether it names a table's key (mentionsKey). spares is whether the flags are being inferred again, once
+// the bodies are typed (spareFlags).
 type FlagKnown
 	export var tables as BoolIntMap
 	export var keys as ast.TypeFlagMap
+	export var spares as bool
 
-	static function new() returns FlagKnown
-		return FlagKnown{tables: BoolIntMap.new(), keys: ast.TypeFlagMap.new()}
+	static function new(spares bool) returns FlagKnown
+		return FlagKnown{tables: BoolIntMap.new(), keys: ast.TypeFlagMap.new(), spares: spares}
 	end 'new'
 end 'FlagKnown'
 
@@ -86,13 +88,8 @@ end 'FlagKnown'
 // bodies are typed (calleeBeforeBodies) and a generic type all break both, as does every subject that is not noted. The two
 // flows share the rounds only because a flow's tests read no flag but its own: each reaches the fixed point it would alone.
 function inferFlags(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList)
-	var subjects = FlagSubjects.create(0)
-	var known = FlagKnown.new()
-	for fid in functions 'functions'
-		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.keepsTables, known: known, subjects: subjects)
-		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.storesNoKeys, known: known, subjects: subjects)
-	end 'functions'
-	if subjects.count() == 0 then return
+	var known = FlagKnown.new(false)
+	let subjects = subjectsOf(c, p: p, ms: ms, functions: functions, known: known)
 	for subject in subjects 'marks'
 		ast.markSubject(ms.funcs, f: subject.fn, index: subject.index, flag: subject.flow.flag(), on: true)
 	end 'marks'
@@ -107,6 +104,70 @@ function inferFlags(c Checker, p ast.Project, mutates ms ast.ModuleState, functi
 		end 'each'
 	end 'rounds'
 end 'inferFlags'
+
+// spareFlags infers the flags of the module's functions again, once its bodies are typed, in a module that an error reaches: a
+// call that nothing names and that the check did not type, in a body that reaches the error, breaks no flag, since what it
+// would change is unknown. It publishes what that adds to the flags of the entries (CallFacts.sparedTables).
+function spareFlags(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList)
+	var known = FlagKnown.new(true)
+	let subjects = subjectsOf(c, p: p, ms: ms, functions: functions, known: known)
+	for subject in subjects 'marks'
+		if not subjectMarked(p, ms: ms, subject: subject) then setSpared(c, subject: subject, on: true)
+	end 'marks'
+	var unmarked = true
+	while unmarked 'rounds'
+		unmarked = false
+		for subject in subjects 'each'
+			if not ast.sparesFlag(c.typing.facts, f: subject.fn, position: flagPosition(subject.index), flag: subject.flow.flag()) then continue 'each'
+			if not subjectBroken(c, p: p, ms: ms, subject: subject, known: known) then continue 'each'
+			setSpared(c, subject: subject, on: false)
+			unmarked = true
+		end 'each'
+	end 'rounds'
+end 'spareFlags'
+
+// flagPosition is the position (CallFacts.sparedTables) of the subject at index, its parameter or its receiver.
+function flagPosition(index Count) returns Count
+	if index == ast.selfIndex then return 0 as Count
+	return table.successor(index)
+end 'flagPosition'
+
+function setSpared(mutates c Checker, subject FlagSubject, on bool)
+	match subject.flow 'flow'
+		keepsTables then setPosition(c.typing.facts.sparedTables, f: subject.fn, position: flagPosition(subject.index), on: on)
+		storesNoKeys then setPosition(c.typing.facts.sparedKeys, f: subject.fn, position: flagPosition(subject.index), on: on)
+	end 'flow'
+end 'setSpared'
+
+function setPosition(mutates spared ast.FuncSparedMap, f ast.FuncID, position Count, on bool)
+	var held = spared.getOr(f as Count, fallback: ast.LentPositions.create(0)).clone()
+	var kept = ast.LentPositions.create(0)
+	for other in held 'others'
+		if other != position then kept.push(other)
+	end 'others'
+	if on then kept.push(position)
+	if kept.isEmpty() 'none'
+		_ = spared.remove(f as Count)
+	end 'none' else 'some'
+		spared.insert(f as Count, value: kept)
+	end 'some'
+end 'setPosition'
+
+// hasFlag is whether the function f has flag at position, as its entry says, or, while the flags are inferred again, as
+// that finds or another module published.
+function hasFlag(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count, flag ast.ParamFlag, entryHas bool, known FlagKnown) returns bool
+	return entryHas or (known.spares and ast.flagSpared(p, ms: ms, ownModule: c.modID, own: c.typing.facts, f: f, position: position, flag: flag))
+end 'hasFlag'
+
+// subjectsOf are the subjects of both flows among functions.
+function subjectsOf(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, mutates known FlagKnown) returns FlagSubjects
+	var subjects = FlagSubjects.create(0)
+	for fid in functions 'functions'
+		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.keepsTables, known: known, subjects: subjects)
+		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.storesNoKeys, known: known, subjects: subjects)
+	end 'functions'
+	return subjects
+end 'subjectsOf'
 
 // noteSubjects adds the subjects of fid that the flow follows: its receiver and its parameters, as takesSubject says of each.
 function noteSubjects(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, flow FlagFlow, mutates known FlagKnown, mutates subjects FlagSubjects)
@@ -476,7 +537,7 @@ function placeCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject F
 	if not place.found then return false
 	if place.ty == ast.noType then return true
 	let m = placeMethod(c, p: p, ms: ms, t: place.ty, name: name)
-	return m != ast.noFunc and changesReceiver(p, ms: ms, m: m, flag: subject.flow.flag())
+	return m != ast.noFunc and changesReceiver(c, p: p, ms: ms, m: m, flag: subject.flow.flag(), known: known)
 end 'placeCallBreaks'
 
 // callBreaks is whether the call may break the flag of a place of the subject it is given: as its receiver, implicitly to a
@@ -485,12 +546,16 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let calleeKind = ms.tree().kindOf(callee)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	// What the check did not type of a body that reaches an error is what that error may have refused.
+	let refused = known.spares and not c.typing.calls.has(call as Count) and reachesError(c, p: p, ms: ms, f: subject.fn)
 	if calleeKind == ast.NodeKind.memberExpr 'method'
 		let receiver = breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
-		if receiver.found and receiverBreaks(p, ms: ms, flow: subject.flow, t: receiver.ty, name: ast.memberExprName(ms.tree(), id: callee), args: ms.tree().listLen(argsRef)) then return true
+		let name = ast.memberExprName(ms.tree(), id: callee)
+		let nothing = refused and methodNamed(p, ms: ms, t: receiver.ty, name: name) == ast.noFunc
+		if receiver.found and not nothing and receiverBreaks(c, p: p, ms: ms, flow: subject.flow, t: receiver.ty, name: name, args: ms.tree().listLen(argsRef), known: known) then return true
 	end 'method' else if calleeKind == ast.NodeKind.nameExpr and subject.index == ast.selfIndex 'sibling'
 		let sibling = methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
-		if sibling != ast.noFunc and changesReceiver(p, ms: ms, m: sibling, flag: subject.flow.flag()) then return true
+		if sibling != ast.noFunc and changesReceiver(c, p: p, ms: ms, m: sibling, flag: subject.flow.flag(), known: known) then return true
 	end 'sibling'
 	var target = ast.noFunc
 	var resolved = false
@@ -507,10 +572,19 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 			target = calleeBeforeBodies(c, p: p, ms: ms, fn: subject.fn, callee: callee, owner: owner)
 			resolved = true
 		end 'resolve'
-		if target == ast.noFunc or argumentBreaks(p, ms: ms, f: target, position: i, label: label, flag: subject.flow.flag()) then return true
+		if target == ast.noFunc 'unnamed'
+			if refused then continue 'args'
+			return true
+		end 'unnamed'
+		if argumentBreaks(c, p: p, ms: ms, f: target, position: i, label: label, flag: subject.flow.flag(), known: known) then return true
 	end 'args'
 	return false
 end 'callBreaks'
+
+// reachesError is whether an error of the module's check refused something of the function f.
+function reachesError(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return c.typing.unsoundBodies.has(f as Count) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused
+end 'reachesError'
 
 // calleeBeforeBodies is the function that a call in the body of fn names, where it can be named before the bodies are typed:
 // one that its name binds (namedCallee), or a method of a table that a place of a parameter or the receiver of fn holds, whose
@@ -541,46 +615,46 @@ end 'declaredPlaceType'
 
 // receiverBreaks is whether the method name, called with args arguments on a place of the type t that the flow follows, may
 // break the place's flag. A place of no known type may.
-function receiverBreaks(p ast.Project, ms ast.ModuleState, flow FlagFlow, t ast.TypeID, name String, args Count) returns bool
+function receiverBreaks(c Checker, p ast.Project, ms ast.ModuleState, flow FlagFlow, t ast.TypeID, name String, args Count, known FlagKnown) returns bool
 	if t == ast.noType then return true
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	return match flow 'flow'
-		keepsTables gives receiverReplaces(p, ms: ms, t: content, name: name)
-		storesNoKeys gives receiverStores(p, ms: ms, t: content, name: name, args: args)
+		keepsTables gives receiverReplaces(c, p: p, ms: ms, t: content, name: name, known: known)
+		storesNoKeys gives receiverStores(c, p: p, ms: ms, t: content, name: name, args: args, known: known)
 	end 'flow'
 end 'receiverBreaks'
 
 // receiverReplaces is whether the method name of the type t may replace a table of its receiver: no method of a table does,
 // and a method of a record may unless it reads its receiver or is marked to keep it.
-function receiverReplaces(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+function receiverReplaces(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, known FlagKnown) returns bool
 	if ast.isGrowOnlyTable(p, ms: ms, t: t) then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return true
 	let m = methodNamed(p, ms: ms, t: t, name: name)
-	return m == ast.noFunc or changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables)
+	return m == ast.noFunc or changesReceiver(c, p: p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables, known: known)
 end 'receiverReplaces'
 
 // receiverStores is whether the method name, called with args arguments on a place of the type t, may store a key in it: a
 // method of a built-in collection may where it changes its receiver and is given something to store, and a method of a record
 // unless it reads its receiver or is marked to store no key in it.
-function receiverStores(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, args Count) returns bool
+function receiverStores(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, args Count, known FlagKnown) returns bool
 	let m = methodNamed(p, ms: ms, t: t, name: name)
 	if m == ast.noFunc then return true
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m)
 	if entry.intrinsic != ast.Intrinsic.intrNone then return entry.selfConv != ast.Convention.convLet and args > 0
-	return changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.storesNoKeys)
+	return changesReceiver(c, p: p, ms: ms, m: m, flag: ast.ParamFlag.storesNoKeys, known: known)
 end 'receiverStores'
 
 // changesReceiver is whether the method m may change its receiver where the flag allows no change: it is not static, takes its
 // receiver to change and does not have the flag.
-function changesReceiver(p ast.Project, ms ast.ModuleState, m ast.FuncID, flag ast.ParamFlag) returns bool
+function changesReceiver(c Checker, p ast.Project, ms ast.ModuleState, m ast.FuncID, flag ast.ParamFlag, known FlagKnown) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m)
-	return not entry.isStatic and entry.selfConv != ast.Convention.convLet and not entry.selfMarked(flag)
+	return not entry.isStatic and entry.selfConv != ast.Convention.convLet and not hasFlag(c, p: p, ms: ms, f: m, position: 0 as Count, flag: flag, entryHas: entry.selfMarked(flag), known: known)
 end 'changesReceiver'
 
 // argumentBreaks is whether the function f may change the argument at position, written with label, where the flag allows no
 // change: it names no such parameter, or takes it to change and the parameter does not have the flag. The first argument is
 // the first parameter, a labelled one the parameter of its name.
-function argumentBreaks(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count, label String, flag ast.ParamFlag) returns bool
+function argumentBreaks(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count, label String, flag ast.ParamFlag, known FlagKnown) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 	var at = 0 as Count
 	if label != "" 'labelled'
@@ -588,5 +662,5 @@ function argumentBreaks(p ast.Project, ms ast.ModuleState, f ast.FuncID, positio
 	end 'labelled' else if position != 0 or entry.params.count() == 0 'unnamed'
 		return true
 	end 'unnamed'
-	return entry.paramAt(at).conv != ast.Convention.convLet and not entry.paramAt(at).has(flag)
+	return entry.paramAt(at).conv != ast.Convention.convLet and not hasFlag(c, p: p, ms: ms, f: f, position: flagPosition(at), flag: flag, entryHas: entry.paramAt(at).has(flag), known: known)
 end 'argumentBreaks'
