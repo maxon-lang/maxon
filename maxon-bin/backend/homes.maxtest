@@ -213,6 +213,35 @@ function loopWithCall(arch ast.TargetArch) returns String
 	return aroundLoop(arch, calls: true)
 end 'loopWithCall'
 
+// readToEnd goes over an object from its start to its end, which is where another one starts, whose address leaves.
+function readToEnd(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	let below = c.addressOf(0)
+	c.pass(below)
+	let above = c.addressOf(2)
+	c.pass(above)
+	let first = c.addressOf(1)
+	let stop = mirGpr(c.code.fn)
+	c.code.offset(stop, src: first, disp: 8)
+	let head = c.code.fn.addBlock()
+	let after = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: head, args: MRegList from [first])
+	c.code.fn.writeBlock(head)
+	let at = c.code.fn.addParam(RegClass.gpr)
+	c.code.store(at, disp: 0, src: c.word)
+	let next = c.indexed(at)
+	let left = mirDifference(c.code.fn, left: stop, right: next)
+	mirCmpImm(c.code.fn, value: left, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.notEqual, target: head, args: MRegList from [next])
+	mirJump(c.code.fn, target: after, args: MRegList.create(0))
+	c.code.fn.writeBlock(after)
+	return c.homes(c.word)
+end 'readToEnd'
+
+test 'the end of an object is an address of it, and not of the object that starts there'
+	expectFaults("to the end", given: readToEnd, expected: "area, frame, area")
+end 'the end of an object is an address of it, and not of the object that starts there'
+
 test 'an address is followed along edges and round loops, and two objects that one register may name have one home'
 	expectFaults("one of two", given: joinedOnes, expected: "area, frame, area")
 	expectFaults("round a loop", given: loopWithoutCall, expected: "frame, frame")

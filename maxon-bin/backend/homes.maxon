@@ -14,9 +14,11 @@
 type AreaObject
 	var object as FrameObject
 	var offset as Count
+	// borders is whether the code has the address after an object that stays and that this one's place in the frame came next to.
+	var borders as bool
 
 	static function make(object FrameObject, offset Count) returns AreaObject
-		return AreaObject{object: object.clone(), offset: offset}
+		return AreaObject{object: object.clone(), offset: offset, borders: false}
 	end 'make'
 end 'AreaObject'
 
@@ -33,6 +35,17 @@ function areaBaseSlot(fn MirFunction) returns SpillSlot
 	if fn.areaBytes == 0 then panic("backend: a function with no area has no base of one")
 	return spillSlotOfCount(table.predecessor(fn.fixedSlots))
 end 'areaBaseSlot'
+
+// ObjectPlace is a place in an object of the frame, or after its last byte: the object, and where selection put the place from the
+// frame pointer.
+type ObjectPlace
+	var object as Count
+	var disp as FrameOffset
+
+	static function make(object Count, disp FrameOffset) returns ObjectPlace
+		return ObjectPlace{object: object, disp: disp}
+	end 'make'
+end 'ObjectPlace'
 
 // HomeFacts is what the pass knows of a function: its objects, by where they start, those whose address leaves, and the address
 // that each register holds.
@@ -73,8 +86,8 @@ type HomeFacts implements AddressPass
 		return at
 	end 'homeOf'
 
-	function inArea(object ObjectID) returns bool
-		return try leaves.get(self.homeOf(object as Count)) otherwise panic("backend: an object past the frame's")
+	function inArea(object Count) returns bool
+		return try leaves.get(self.homeOf(object)) otherwise panic("backend: an object past the frame's")
 	end 'inArea'
 
 	// indexAt is the object that has the byte at disp.
@@ -106,7 +119,7 @@ type HomeFacts implements AddressPass
 		let other = self.homeOf(b as Count)
 		let first = min(one, other)
 		if one != other 'join'
-			let leave = self.inArea(a) or self.inArea(b)
+			let leave = self.inArea(a as Count) or self.inArea(b as Count)
 			table.setItemAt(sameAs, at: max(one, other), value: first)
 			if leave then self.leave(first)
 		end 'join'
@@ -166,24 +179,32 @@ type HomeFacts implements AddressPass
 		if object.isSome() then self.leave(self.homeOf(object.unwrap() as Count))
 	end 'refuse'
 
-	// exactIn is where from the frame pointer the address that r holds lies, where it is one of an object of the frame.
-	function exactIn(r MReg) returns Option with FrameOffset
-		if not isVirtual(r) then return Option.none
-		let address = (try known.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")).clone()
+	// placeIn is the place that the address in r has, where it is one of an object of the frame and known.
+	function placeIn(r MReg) returns Option with ObjectPlace
+		let address = self.held(r, named: false, k: 0)
 		if not address.isSome() then return Option.none
-		let held = address.unwrap()
-		if held.kind != AddressKind.offset or not self.indexAt(held.disp).isSome() then return Option.none
-		return Option.some(held.disp)
-	end 'exactIn'
+		let given = address.unwrap()
+		if given.kind != AddressKind.offset then return Option.none
+		let object = objectOf(self, address: given)
+		if not object.isSome() then return Option.none
+		return Option.some(ObjectPlace.make(object.unwrap() as Count, disp: given.disp))
+	end 'placeIn'
+
+	// placeAt is the place of the byte that the frame has at disp, where it is one of an object.
+	function placeAt(disp FrameOffset) returns Option with ObjectPlace
+		let i = self.indexAt(disp)
+		if not i.isSome() then return Option.none
+		return Option.some(ObjectPlace.make(i.unwrap(), disp: disp))
+	end 'placeAt'
 end 'HomeFacts'
 
 // FixedAddress is an address of the frame that instruction at sets a physical register to.
 type FixedAddress
 	var at as Count
-	var disp as FrameOffset
+	var place as ObjectPlace
 
-	static function make(at Count, disp FrameOffset) returns FixedAddress
-		return FixedAddress{at: at, disp: disp}
+	static function make(at Count, place ObjectPlace) returns FixedAddress
+		return FixedAddress{at: at, place: place.clone()}
 	end 'make'
 end 'FixedAddress'
 
@@ -199,13 +220,13 @@ type EmptiedWords
 	end 'make'
 end 'EmptiedWords'
 
-// MadeAddress is a register that the stretch of code being written has with the address of the frame at disp.
+// MadeAddress is a register that the stretch of code being written has with the address of a place of the frame.
 type MadeAddress
-	var disp as FrameOffset
+	var place as ObjectPlace
 	var r as MReg
 
-	static function make(disp FrameOffset, r MReg) returns MadeAddress
-		return MadeAddress{disp: disp, r: r}
+	static function make(place ObjectPlace, r MReg) returns MadeAddress
+		return MadeAddress{place: place.clone(), r: r}
 	end 'make'
 end 'MadeAddress'
 
@@ -404,26 +425,25 @@ type FrameHomes implements InstrRewriter
 
 	// definesObject is whether x sets a virtual register to an address of the frame that is known, which needs none of what x reads.
 	function definesObject(x MInstr) returns bool
-		return defines(x) and facts.exactIn(x.a).isSome()
+		return defines(x) and facts.placeIn(x.a).isSome()
 	end 'definesObject'
 
 	function noteFixed(mutates self, fn MirFunction, r MReg, k Count)
-		let address = facts.held(r, named: false, k: k)
-		if not address.isSome() then return
-		let held = address.unwrap()
-		if held.kind != AddressKind.offset or not facts.indexAt(held.disp).isSome() then return
-		fixed.push(FixedAddress.make(k, disp: held.disp))
+		let there = facts.placeIn(r)
+		if not there.isSome() then return
+		let place = there.unwrap()
+		fixed.push(FixedAddress.make(k, place: place))
 		let string = addCounts(k, b: 2)
 		if string >= fn.instrs.count() or not isX64Form(fn.instrAt(string), form: X64Form.repStosq) then return
 		let words = fn.instrAt(table.successor(k)).imm
-		emptied.push(EmptiedWords.make(k, disp: held.disp, stop: try (held.disp as FullRangeInt) + words * (wordBytes as FullRangeInt) otherwise panic("backend: a string past memory")))
+		emptied.push(EmptiedWords.make(k, disp: place.disp, stop: try (place.disp as FullRangeInt) + words * (wordBytes as FullRangeInt) otherwise panic("backend: a string past memory")))
 	end 'noteFixed'
 
 	function lookAtUse(mutates self, fn MirFunction, r MReg, b Count, k Count)
 		if not isVirtual(r) then return
 		let address = facts.held(r, named: false, k: k)
 		if not address.isSome() then return
-		if facts.exactIn(r).isSome() 'exact'
+		if facts.placeIn(r).isSome() 'exact'
 			if self.isMadeHere(r) 'near'
 				try near.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
 			end 'near' else 'far'
@@ -433,7 +453,7 @@ type FrameHomes implements InstrRewriter
 		end 'exact'
 		let object = objectOf(facts, address: address.unwrap())
 		if not object.isSome() then return
-		if facts.inArea(object.clone().unwrap()) or not self.crossesCall(fn, r: r, b: b, k: k) then return
+		if facts.inArea(object.clone().unwrap() as Count) or not self.crossesCall(fn, r: r, b: b, k: k) then return
 		facts.leave(facts.homeOf(object.unwrap() as Count))
 	end 'lookAtUse'
 
@@ -504,7 +524,7 @@ type FrameHomes implements InstrRewriter
 		var words = 0 as Count
 		for i in 0 upto facts.objects.count() 'objects'
 			let object = facts.objects.get(i).clone()
-			if facts.inArea(try i as ObjectID otherwise panic("backend: more objects than a number names")) 'area'
+			if facts.inArea(i) 'area'
 				table.setItemAt(offsets, at: i, value: next)
 				fn.areaObjects.push(AreaObject.make(object, offset: next))
 				next = addCounts(next, b: object.bytes as Count)
@@ -529,15 +549,15 @@ type FrameHomes implements InstrRewriter
 	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
 		if self.rewritesEmptying(fn, k: k) then return
 		if self.isFixedAt(k) 'fixed'
-			let disp = (try fixed.get(nextFixed) otherwise panic("backend: no address of the frame is next")).disp
+			let place = (try fixed.get(nextFixed) otherwise panic("backend: no address of the frame is next")).place.clone()
 			nextFixed = table.successor(nextFixed)
-			self.address(fn, dst: x.a, disp: disp)
+			self.address(fn, dst: x.a, place: place)
 			return
 		end 'fixed'
 		if self.definesObject(x) 'made'
-			let disp = facts.exactIn(x.a).unwrap()
-			if not self.isAreaAt(disp) and not (try near.get(vregIndex(x.a)) otherwise panic("backend: a virtual register past the function's")) then return
-			self.address(fn, dst: x.a, disp: disp)
+			let place = facts.placeIn(x.a).unwrap()
+			if not facts.inArea(place.object) and not (try near.get(vregIndex(x.a)) otherwise panic("backend: a virtual register past the function's")) then return
+			self.address(fn, dst: x.a, place: place)
 			self.leaveInstr(x)
 			return
 		end 'made'
@@ -550,7 +570,7 @@ type FrameHomes implements InstrRewriter
 				setOperand(y, index: i, r: self.reached(fn, r: r))
 			end 'virtual' else if x.kind == MKind.target and r == facts.stack.fp and x.ref == MRef.none and inMask(addressOperands(x.form), i: i) and self.isAreaAt(x.aux as FrameOffset) 'object'
 				setOperand(y, index: i, r: self.areaBase(fn))
-				y.aux = imm32Of(self.areaOffset(x.aux as FrameOffset))
+				y.aux = imm32Of(self.areaOffset(facts.placeAt(x.aux as FrameOffset).unwrap()))
 			end 'object'
 		end 'operands'
 		if x.ref == MRef.edge 'edge'
@@ -590,7 +610,7 @@ type FrameHomes implements InstrRewriter
 				let disp = try ((object.disp as FullRangeInt) + (w * wordBytes as FullRangeInt)) as FrameOffset otherwise panic("backend: a word past the frame")
 				let lies = self.isAreaAt(disp)
 				let from = self.areaBase(fn) if lies else facts.stack.fp
-				let at = imm32Of(self.areaOffset(disp)) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
+				let at = imm32Of(self.areaOffset(facts.placeAt(disp).unwrap())) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
 				fn.emit(newX64Target(X64Form.storeBaseDispReg, a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
 			end 'words'
 		end 'objects'
@@ -607,28 +627,29 @@ type FrameHomes implements InstrRewriter
 
 	// isAreaAt is whether the byte of the frame at disp is one of an object that lies in the area.
 	function isAreaAt(disp FrameOffset) returns bool
-		let object = facts.objectAt(disp)
+		let object = facts.indexAt(disp)
 		return object.isSome() and facts.inArea(object.unwrap())
 	end 'isAreaAt'
 
-	// areaOffset is how far into the area the byte lies that was at disp in the frame.
-	function areaOffset(disp FrameOffset) returns Count
-		let i = facts.indexAt(disp).unwrap()
-		let object = (try facts.objects.get(i) otherwise panic("backend: an object past the frame's")).clone()
-		return addCounts(table.itemAt(offsets, at: i), b: try (disp - object.disp) as Count otherwise panic("backend: a byte before its object"))
+	// areaOffset is how far from the area's base a place lies.
+	function areaOffset(place ObjectPlace) returns Count
+		let object = (try facts.objects.get(place.object) otherwise panic("backend: an object past the frame's")).clone()
+		return try (table.itemAt(offsets, at: place.object) as FullRangeInt + (place.disp - object.disp) as FullRangeInt) as Count otherwise panic("backend: a place before the area")
 	end 'areaOffset'
 
 	// reached is the register that the stretch being written reads for r: another one where r holds an address of the frame that
 	// was made in another stretch.
 	function reached(mutates self, mutates fn MirFunction, r MReg) returns MReg
-		let exact = facts.exactIn(r)
-		if not exact.isSome() or self.isMadeHere(r) then return r
-		let disp = exact.unwrap()
-		if self.isAreaAt(disp) then return r
-		let have = try made.findFirstWhere(function(address MadeAddress) gives address.disp == disp) otherwise 'new'
+		let known = facts.placeIn(r)
+		if not known.isSome() or self.isMadeHere(r) then return r
+		let place = known.unwrap()
+		if facts.inArea(place.object) then return r
+		let object = place.object
+		let disp = place.disp
+		let have = try made.findFirstWhere(function(address MadeAddress) gives address.place.object == object and address.place.disp == disp) otherwise 'new'
 			let d = fn.newVReg(RegClass.gpr)
-			self.address(fn, dst: d, disp: disp)
-			made.push(MadeAddress.make(disp, r: d))
+			self.address(fn, dst: d, place: place)
+			made.push(MadeAddress.make(place, r: d))
 			return d
 		end 'new'
 		return (try made.get(have) otherwise panic("backend: an address past the stretch's")).r
@@ -643,13 +664,14 @@ type FrameHomes implements InstrRewriter
 		return base
 	end 'areaBase'
 
-	// address sets dst to the address of the object's byte that was at disp in the frame, in the home that the object has.
-	function address(mutates self, mutates fn MirFunction, dst MReg, disp FrameOffset)
-		if not self.isAreaAt(disp) 'frame'
-			emitDisplaced(fn, dst: dst, src: facts.stack.fp, value: disp as FullRangeInt)
+	// address sets dst to the address of a place, in the home that its object has.
+	function address(mutates self, mutates fn MirFunction, dst MReg, place ObjectPlace)
+		if not facts.inArea(place.object) 'frame'
+			self.noteBorder(fn, place: place)
+			emitDisplaced(fn, dst: dst, src: facts.stack.fp, value: place.disp as FullRangeInt)
 			return
 		end 'frame'
-		let offset = self.areaOffset(disp)
+		let offset = self.areaOffset(place)
 		if offset == 0 'base'
 			fn.emit(newAreaBaseRead(dst))
 			if isVirtual(dst) then fn.noteAreaBase(dst)
@@ -658,6 +680,15 @@ type FrameHomes implements InstrRewriter
 		let from = self.areaBase(fn)
 		emitDisplaced(fn, dst: dst, src: from, value: try offset as FullRangeInt otherwise panic("backend: an area past memory"))
 	end 'address'
+
+	// noteBorder says of the object of the area whose place in the frame is the end of another one that the code has that address.
+	function noteBorder(mutates fn MirFunction, place ObjectPlace)
+		let there = facts.indexAt(place.disp)
+		if not there.isSome() or there.clone().unwrap() == place.object or not facts.inArea(there.clone().unwrap()) then return
+		for i in 0 upto fn.areaObjects.count() 'objects'
+			if fn.areaObjects.get(i).object.disp == place.disp then fn.areaObjects.get(i).borders = true
+		end 'objects'
+	end 'noteBorder'
 end 'FrameHomes'
 
 // settleHomes gives each of objects, the objects of fn's frame by where they start, its home, and writes fn over to them.
@@ -683,11 +714,12 @@ function areaPlaceOf(fn MirFunction, disp FrameOffset) returns Option with Count
 end 'areaPlaceOf'
 
 // framedAreas are the objects of the area that selection gave a place among the words that the frame still keeps for it, where no
-// instruction may look for them: the words past those are spill slots' and the area's address.
+// instruction may look for them: the words past those are spill slots' and the area's address, and the place of one may be the end of
+// an object that stays.
 function framedAreas(fn MirFunction) returns FrameObjects
 	var framed = FrameObjects.create(0)
 	for moved in fn.areaObjects 'objects'
-		if frameWordsTo(fn.arch, object: moved.object) < fn.fixedSlots then framed.push(moved.object.clone())
+		if not moved.borders and frameWordsTo(fn.arch, object: moved.object) < fn.fixedSlots then framed.push(moved.object.clone())
 	end 'objects'
 	return framed
 end 'framedAreas'

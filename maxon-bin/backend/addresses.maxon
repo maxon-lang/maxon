@@ -62,7 +62,8 @@ type StackAddress
 	var place as Count
 	var kind as AddressKind
 	var disp as FrameOffset
-	// object is the object of the frame that it names, once its offset is not known.
+	// object is the object of the frame that it was made for, which the address after its last byte still is for; or none before the
+	// object is known.
 	var object as Option with ObjectID
 	var madeAt as Count
 
@@ -218,6 +219,8 @@ function added(mutates pass P, x MInstr, left Option with StackAddress, right Op
 	var moved = address.clone()
 	let unit = try addressUnit(x.form) as FullRangeInt otherwise panic("backend: a unit past the words")
 	moved.disp = try ((address.disp as FullRangeInt) + sign * unit * x.imm + (x.aux as FullRangeInt)) as FrameOffset otherwise return blurred(pass, address: address)
+	// The first of arm64's two additions, which adds pages, only comes near the object that the second names.
+	if unit == 1 and not moved.object.isSome() then moved.object = pass.objectAt(moved.disp)
 	return moved
 end 'added'
 
@@ -232,8 +235,8 @@ end 'blurred'
 
 // objectOf is the object of the frame that an address names, of those the pass follows.
 function objectOf(pass P, address StackAddress) uses P returns Option with ObjectID where P implements AddressPass
-	if address.kind == AddressKind.offset then return pass.objectAt(address.disp)
-	return address.object.clone()
+	if address.object.isSome() or address.kind != AddressKind.offset then return address.object.clone()
+	return pass.objectAt(address.disp)
 end 'objectOf'
 
 // mixedOf is a word made of two of which at least one is an address.
@@ -271,6 +274,7 @@ function joined(mutates pass P, a Option with StackAddress, b Option with StackA
 	let left = a.clone().unwrap()
 	let right = b.clone().unwrap()
 	if left.kind == AddressKind.offset and right.kind == AddressKind.offset and left.disp == right.disp 'agree'
+		if not sameObject(objectOf(pass, address: left), b: objectOf(pass, address: right)) then return Option.some(mixedOf(pass, a: a, b: b))
 		var same = left.clone()
 		same.madeAt = min(left.madeAt, right.madeAt)
 		return Option.some(same)
