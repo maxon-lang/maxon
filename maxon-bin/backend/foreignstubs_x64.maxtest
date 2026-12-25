@@ -151,6 +151,75 @@ test 'a stub passes the float registers of the odd positions and the word regist
 	expectStubCode(alternateSignature(), golden: golden)
 end 'a stub passes the float registers of the odd positions and the word registers of the even ones'
 
+test 'a stub passes records in registers and on the stack by their size, copies the others into its frame, and stores a result from there'
+	let u8 = ast.CType.uint8
+	let u16 = ast.CType.uint16
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let args = [naturalRecord([u8, u8, u8]), naturalRecord([u16, u16]), naturalRecord([f, f, ast.CType.int32]), naturalRecord([f]), naturalRecord(repeated(i64, count: 9))]
+	var golden = ByteArray.create(0)
+	goldenPrefix(golden, frame: "48 81 ec c0 00 00 00")
+	// The copy of the first record, of 3 bytes, is 48 bytes above the stack pointer, over two stack arguments and the shadow space.
+	emitHex(golden, hex: "49 8b 72 20") // mov rsi, [r10+32]
+	emitHex(golden, hex: "48 8d 7c 24 30") // lea rdi, [rsp+48]
+	emitHex(golden, hex: "48 0f b7 06") // movzx rax, word ptr [rsi]
+	emitHex(golden, hex: "66 89 07") // mov word ptr [rdi], ax
+	emitHex(golden, hex: "48 0f b6 46 02") // movzx rax, byte ptr [rsi+2]
+	emitHex(golden, hex: "88 47 02") // mov byte ptr [rdi+2], al
+	// The third, of 12 bytes.
+	emitHex(golden, hex: "49 8b 72 30") // mov rsi, [r10+48]
+	emitHex(golden, hex: "48 8d 7c 24 40") // lea rdi, [rsp+64]
+	emitHex(golden, hex: "48 8b 06") // mov rax, [rsi]
+	emitHex(golden, hex: "48 89 07") // mov [rdi], rax
+	emitHex(golden, hex: "8b 46 08") // mov eax, dword ptr [rsi+8]
+	emitHex(golden, hex: "89 47 08") // mov dword ptr [rdi+8], eax
+	// The fifth, of 72 bytes.
+	emitHex(golden, hex: "49 8b 72 40") // mov rsi, [r10+64]
+	emitHex(golden, hex: "48 8d 7c 24 50") // lea rdi, [rsp+80]
+	emitHex(golden, hex: "b9 48 00 00 00") // mov ecx, 72
+	emitHex(golden, hex: "f3 a4") // rep movsb
+	// The fourth, of 4 bytes, is the first stack argument, and the address of the fifth's copy the second.
+	emitHex(golden, hex: "49 8b 42 38") // mov rax, [r10+56]
+	emitHex(golden, hex: "8b 00") // mov eax, dword ptr [rax]
+	emitHex(golden, hex: "48 89 44 24 20") // mov [rsp+32], rax
+	emitHex(golden, hex: "48 8d 44 24 50") // lea rax, [rsp+80]
+	emitHex(golden, hex: "48 89 44 24 28") // mov [rsp+40], rax
+	// The first three have the registers after the one of the room for the result.
+	emitHex(golden, hex: "48 8d 54 24 30") // lea rdx, [rsp+48]
+	emitHex(golden, hex: "4d 8b 42 28") // mov r8, [r10+40]
+	emitHex(golden, hex: "45 8b 00") // mov r8d, dword ptr [r8]
+	emitHex(golden, hex: "4c 8d 4c 24 40") // lea r9, [rsp+64]
+	emitHex(golden, hex: "48 8d 8c 24 a0 00 00 00") // lea rcx, [rsp+160]
+	emitHex(golden, hex: "41 ff d3") // call r11
+	goldenErrors(golden)
+	emitHex(golden, hex: "48 8b 7d f8") // mov rdi, [rbp-8]
+	emitHex(golden, hex: "48 8b 7f 48") // mov rdi, [rdi+72]
+	emitHex(golden, hex: "48 8d b4 24 a0 00 00 00") // lea rsi, [rsp+160]
+	emitHex(golden, hex: "48 8b 06") // mov rax, [rsi]
+	emitHex(golden, hex: "48 89 07") // mov [rdi], rax
+	emitHex(golden, hex: "48 8b 46 08") // mov rax, [rsi+8]
+	emitHex(golden, hex: "48 89 47 08") // mov [rdi+8], rax
+	emitHex(golden, hex: "4d 31 c0") // xor r8, r8
+	goldenEpilogue(golden)
+	expectStubCode(ast.ForeignSignature.make(args, result: Option.some(naturalRecord([i64, i64]))), golden: golden)
+end 'a stub passes records in registers and on the stack by their size, copies the others into its frame, and stores a result from there'
+
+test 'a stub stores a record that comes back in rax by its own bytes'
+	var golden = ByteArray.create(0)
+	goldenPrefix(golden, frame: "48 83 ec 30")
+	emitHex(golden, hex: "41 ff d3") // call r11
+	emitHex(golden, hex: keepWord)
+	goldenErrors(golden)
+	emitHex(golden, hex: "48 8b 7d f8") // mov rdi, [rbp-8]
+	emitHex(golden, hex: "48 8b 7f 20") // mov rdi, [rdi+32]
+	emitHex(golden, hex: "48 8d 75 f0") // lea rsi, [rbp-16]
+	emitHex(golden, hex: "8b 06") // mov eax, dword ptr [rsi]
+	emitHex(golden, hex: "89 07") // mov dword ptr [rdi], eax
+	emitHex(golden, hex: "4d 31 c0") // xor r8, r8
+	goldenEpilogue(golden)
+	expectStubCode(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.some(naturalRecord([ast.CType.float32]))), golden: golden)
+end 'a stub stores a record that comes back in rax by its own bytes'
+
 // StubTarget is the C function a check calls: one of a library, whose handle the program keeps in the data at slot, or one
 // the program defines itself, which answers in a way no library function does.
 union StubTarget
@@ -158,7 +227,7 @@ union StubTarget
 	own(symbol String)
 end 'StubTarget'
 
-// StubArg is an argument word: a value, or the address of the bytes of a text.
+// StubArg is an argument word: a value, or the address of the bytes of a text or a record, which lie where nothing can write.
 union StubArg
 	word(value FullRangeInt)
 	text(bytes String)
@@ -167,7 +236,7 @@ end 'StubArg'
 typealias StubArgs = Array with StubArg
 
 // RunCheck is a call through the stub of a signature and the words it must give: the result, and errno and GetLastError
-// after it where they are known.
+// after it where they are known. The bytes are those of a result that is a record.
 type RunCheck
 	var target as StubTarget
 	var signature as ast.ForeignSignature
@@ -175,10 +244,19 @@ type RunCheck
 	var result as FullRangeInt
 	var errnoAfter as Option with FullRangeInt
 	var lastErrorAfter as Option with FullRangeInt
+	var bytes as String
 
 	static function make(consumes target StubTarget, consumes signature ast.ForeignSignature, consumes args StubArgs, result FullRangeInt, consumes errnoAfter Option with FullRangeInt = Option.none, consumes lastErrorAfter Option with FullRangeInt = Option.none) returns RunCheck
-		return RunCheck{target: target, signature: signature, args: args, result: result, errnoAfter: errnoAfter, lastErrorAfter: lastErrorAfter}
+		return RunCheck{target: target, signature: signature, args: args, result: result, errnoAfter: errnoAfter, lastErrorAfter: lastErrorAfter, bytes: ""}
 	end 'make'
+
+	// ofRecords is the call of a function with argument values, whose result is a record of the bytes.
+	static function ofRecords(consumes target StubTarget, consumes values ast.CValues, consumes args StubArgs, result ast.CValue, bytes String) returns RunCheck
+		if bytes.byteLength() != result.size then panic("the bytes of a record are not as many as it has")
+		var check = RunCheck.make(target, signature: ast.ForeignSignature.make(values, result: Option.some(result.clone())), args: args, result: 0)
+		check.bytes = bytes.clone()
+		return check
+	end 'ofRecords'
 end 'RunCheck'
 
 typealias RunChecks = Array with RunCheck
@@ -192,6 +270,16 @@ let kernelSlot = "test.kernel"
 let errnoSlot = "test.errno"
 
 let recordSlot = "test.record"
+
+let placeSlot = "test.place"
+
+// The bytes of the longest record that a check passes and gets, whose copy and room take pages of the stack.
+let longRecord = 10000
+
+// The place of a result lies off every alignment, and what lies there before the call is still there past the record's end.
+let placeOffset = 1
+
+let placeMarks = "########"
 
 let loadLibrarySearchSystem32 = 0x800
 
@@ -264,6 +352,64 @@ let secondFloat = "test.secondFloat"
 
 let lastOfMany = "test.lastOfMany"
 
+let thirdByte = "test.thirdByte"
+
+let copyAlignment = "test.copyAlignment"
+
+let lastBytes = "test.lastBytes"
+
+let echoInMemory = "test.echoInMemory"
+
+let echoInWord = "test.echoInWord"
+
+// emitRecordFunctions writes the C functions of records: a record of 1, 2, 4 or 8 bytes is the word itself, any other its address.
+function emitRecordFunctions(mutates u CodeUnit)
+	// The third byte of a record, whose copy it then writes over, as C may.
+	beginOwn(u, symbol: thirdByte)
+	u.asm.loadByte(rax, base: rcx, disp: 2)
+	u.asm.storeByte(rcx, disp: 0, src: rax)
+	u.asm.ret()
+	beginOwn(u, symbol: copyAlignment)
+	u.asm.mov(rax, src: rcx)
+	u.asm.bitOr(rax, src: rdx)
+	u.asm.andImm(rax, imm: 15)
+	u.asm.ret()
+	// The sum of the last bytes of the records of (24 bytes, i64, 16 bytes, 8 bytes, 12 bytes, f64, 2 bytes), of the i64, and of the
+	// highest 16 bits of the f64.
+	beginOwn(u, symbol: lastBytes)
+	u.asm.loadByte(rax, base: rcx, disp: 23)
+	u.asm.add(rax, src: rdx)
+	u.asm.loadByte(r10, base: r8, disp: 15)
+	u.asm.add(rax, src: r10)
+	u.asm.shrImm(r9, imm: 56)
+	u.asm.add(rax, src: r9)
+	u.asm.load(r10, base: rsp, disp: 40)
+	u.asm.loadByte(r10, base: r10, disp: 11)
+	u.asm.add(rax, src: r10)
+	u.asm.loadWord16(r10, base: rsp, disp: 54)
+	u.asm.add(rax, src: r10)
+	u.asm.loadByte(r10, base: rsp, disp: 57)
+	u.asm.add(rax, src: r10)
+	u.asm.ret()
+	// (record, count) -> record, in memory: rcx has the room, rdx the copy.
+	beginOwn(u, symbol: echoInMemory)
+	u.asm.mov(rax, src: rcx)
+	u.asm.mov(r9, src: rdi)
+	u.asm.mov(r10, src: rsi)
+	u.asm.mov(rdi, src: rcx)
+	u.asm.mov(rsi, src: rdx)
+	u.asm.mov(rcx, src: r8)
+	u.asm.repMovsb()
+	u.asm.mov(rdi, src: r9)
+	u.asm.mov(rsi, src: r10)
+	u.asm.ret()
+	// (record, bits) -> record, in a word: the bits are set above the record, where a C function may leave any.
+	beginOwn(u, symbol: echoInWord)
+	u.asm.mov(rax, src: rcx)
+	u.asm.bitOr(rax, src: rdx)
+	u.asm.ret()
+end 'emitRecordFunctions'
+
 function beginOwn(mutates u CodeUnit, symbol String)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(symbol, instance: false)
@@ -330,6 +476,65 @@ function ordinalComparison(ignoreCase FullRangeInt, expected FullRangeInt) retur
 	return libraryCall(kernelSlot, name: "CompareStringOrdinal\0", args: [p, i, p, i, i], result: i, values: [StubArg.text("A\0b\0\0\0"), StubArg.word(-1), StubArg.text("a\0b\0\0\0"), StubArg.word(-1), StubArg.word(ignoreCase)], expected: expected)
 end 'ordinalComparison'
 
+function bytesRecord(count Count) returns ast.CValue
+	return naturalRecord(repeated(ast.CType.uint8, count: count))
+end 'bytesRecord'
+
+// letters are count bytes, each another than the ones beside it.
+function letters(count Count) returns String
+	var spelled = ByteArray.create(0)
+	while spelled.count() < count 'alphabets'
+		for letter in "abcdefghijklmnopqrstuvwxyz".toByteArray() 'each'
+			if spelled.count() < count then spelled.push(letter)
+		end 'each'
+	end 'alphabets'
+	return String.from(spelled)
+end 'letters'
+
+function pushRecordChecks(mutates checks RunChecks)
+	let i32 = ast.CType.int32
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let word = ast.CValue.scalar(i64)
+	let letterC = 99
+	checks.push(RunCheck.make(StubTarget.own(thirdByte.clone()), signature: ast.ForeignSignature.make([bytesRecord(3)], result: Option.some(word.clone())), args: [StubArg.text(letters(3))], result: letterC))
+	checks.push(RunCheck.make(StubTarget.own(copyAlignment.clone()), signature: ast.ForeignSignature.make([bytesRecord(3), bytesRecord(24)], result: Option.some(word.clone())), args: [StubArg.text(letters(3)), StubArg.text(letters(24))], result: 0))
+	let all = [bytesRecord(24), word.clone(), naturalRecord([i64, d]), naturalRecord([i32, f]), naturalRecord([f, f, f]), ast.CValue.scalar(d), bytesRecord(2)]
+	let given = [StubArg.text(letters(24)), StubArg.word(1000), StubArg.text("ABCDEFGHIJKLMNOP"), StubArg.text("01234567"), StubArg.text(letters(12)), StubArg.word(twoAndAHalfBits), StubArg.text("yz")]
+	// x, 1000, P, 7, l, 0x4004 and z.
+	checks.push(RunCheck.make(StubTarget.own(lastBytes.clone()), signature: ast.ForeignSignature.make(all, result: Option.some(word.clone())), args: given, result: 120 + 1000 + 80 + 55 + 108 + 0x4004 + 122))
+	for size in [3, 5, 16, 24, 63, 64, 65, longRecord] 'inMemory'
+		checks.push(RunCheck.ofRecords(StubTarget.own(echoInMemory.clone()), values: [bytesRecord(size), word.clone()], args: [StubArg.text(letters(size)), StubArg.word(size)], result: bytesRecord(size), bytes: letters(size)))
+	end 'inMemory'
+	checks.push(wordEcho(bytesRecord(1), above: -256))
+	checks.push(wordEcho(bytesRecord(2), above: -65536))
+	checks.push(wordEcho(naturalRecord([f]), above: -4294967296))
+	checks.push(wordEcho(naturalRecord([d]), above: 0))
+	checks.push(wordEcho(naturalRecord([f, f]), above: 0))
+	// div and lldiv of 33 * 35 + 34 by 35: 33 is the byte !, 34 the byte ".
+	checks.push(libraryRecord("div\0", values: [ast.CValue.scalar(i32), ast.CValue.scalar(i32)], args: wordArgs([1189, 35]), result: naturalRecord([i32, i32]), bytes: "!\0\0\0\"\0\0\0"))
+	checks.push(libraryRecord("lldiv\0", values: [word.clone(), word.clone()], args: wordArgs([1189, 35]), result: naturalRecord([i64, i64]), bytes: "!\0\0\0\0\0\0\0\"\0\0\0\0\0\0\0"))
+	// The complex number 24 + 32i, whose absolute value is 40, and 2 + 8i of 32-bit floats: cproj gives a finite number back.
+	let complex = "\0\0\0\0\0\08@\0\0\0\0\0\0@@"
+	let doubles = naturalRecord([d, d])
+	checks.push(RunCheck.make(StubTarget.imported(ucrtSlot.clone(), name: "cabs\0"), signature: ast.ForeignSignature.make([doubles.clone()], result: Option.some(ast.CValue.scalar(d))), args: [StubArg.text(complex.clone())], result: 0x4044000000000000))
+	checks.push(libraryRecord("cproj\0", values: [doubles.clone()], args: [StubArg.text(complex.clone())], result: doubles, bytes: complex))
+	let single = "\0\0\0@\0\0\0A"
+	let singles = naturalRecord([f, f])
+	checks.push(libraryRecord("cprojf\0", values: [singles.clone()], args: [StubArg.text(single.clone())], result: singles, bytes: single))
+end 'pushRecordChecks'
+
+// libraryRecord is the call of a function of ucrtbase.dll whose result is a record.
+function libraryRecord(name String, consumes values ast.CValues, consumes args StubArgs, result ast.CValue, bytes String) returns RunCheck
+	return RunCheck.ofRecords(StubTarget.imported(ucrtSlot.clone(), name: name.clone()), values: values, args: args, result: result, bytes: bytes)
+end 'libraryRecord'
+
+// wordEcho passes a record of a word at most to echoInWord, which sets bits above its bytes.
+function wordEcho(value ast.CValue, above FullRangeInt) returns RunCheck
+	return RunCheck.ofRecords(StubTarget.own(echoInWord.clone()), values: [value.clone(), ast.CValue.scalar(ast.CType.int64)], args: [StubArg.text(letters(value.size)), StubArg.word(above)], result: value, bytes: letters(value.size))
+end 'wordEcho'
+
 function runChecks() returns RunChecks
 	let d = ast.CType.float64
 	let f = ast.CType.float32
@@ -375,6 +580,7 @@ function runChecks() returns RunChecks
 	checks.push(ownCall(sixthDouble, args: [w, w, w, w, w, d], result: d, values: wordArgs([1, 2, 3, 4, 5, twoAndAHalfBits]), expected: twoAndAHalfBits))
 	checks.push(ownCall(secondFloat, args: [d, f], result: f, values: wordArgs([oneBits, twoAndAHalfBits]), expected: twoAndAHalfBits))
 	checks.push(manyArgumentsCall())
+	pushRecordChecks(checks)
 	return checks
 end 'runChecks'
 
@@ -399,6 +605,36 @@ function storeRecordWord(mutates u CodeUnit, disp Imm32)
 	u.asm.leaSymbol(r10, symbol: recordSlot)
 	u.asm.store(r10, disp: disp, src: rax)
 end 'storeRecordWord'
+
+// leaPlace puts the address of the place of a result in a register.
+function leaPlace(mutates u CodeUnit, into target.X64Register)
+	u.asm.leaSymbol(into, symbol: placeSlot)
+	u.asm.addImm(into, imm: placeOffset)
+end 'leaPlace'
+
+// besidePlace makes the string instructions work on the place and on bytes with the marks after them: rdi has the place, rsi the bytes
+// and rcx how many they are.
+function besidePlace(mutates u CodeUnit, bytes String)
+	leaPlace(u, into: rdi)
+	u.asm.leaData(rsi, dataOffset: u.data.textOffset("{bytes}{placeMarks}"))
+	u.asm.movImm(rcx, imm: imm32Of(addCounts(bytes.byteLength(), b: placeMarks.byteLength())) as FullRangeInt)
+end 'besidePlace'
+
+// givePlace marks the place, over as many bytes as the check's record has and past them, and gives the stub its address in the word
+// after the last argument's.
+function givePlace(mutates u CodeUnit, check RunCheck)
+	besidePlace(u, bytes: "#".repeated(check.bytes.byteLength()))
+	u.asm.repMovsb()
+	leaPlace(u, into: rax)
+	storeRecordWord(u, disp: stubArgumentDisp(check.args.count()))
+end 'givePlace'
+
+// expectPlace goes to fail where the place does not have the bytes of the check's record and then the marks.
+function expectPlace(mutates u CodeUnit, check RunCheck, fail LabelID)
+	besidePlace(u, bytes: check.bytes)
+	u.asm.repeCmpsb()
+	u.asm.jcc(MCond.notEqual, label: fail)
+end 'expectPlace'
 
 // expectRecordWord goes to fail where the word of the record at disp is not expected.
 function expectRecordWord(mutates u CodeUnit, disp Imm32, expected FullRangeInt, fail LabelID)
@@ -429,6 +665,7 @@ function emitRunCheck(mutates u CodeUnit, check RunCheck, index Count, fail Labe
 		end 'arg'
 		storeRecordWord(u, disp: stubArgumentDisp(k as Count))
 	end 'args'
+	if check.bytes != "" then givePlace(u, check: check)
 	u.asm.leaSymbol(rcx, symbol: recordSlot)
 	u.asm.leaSymbol(rax, symbol: foreignStubTableSymbol)
 	u.asm.addImm(rax, imm: imm32Of(try index * foreignStubEntryBytes otherwise panic("a table past memory")))
@@ -436,6 +673,7 @@ function emitRunCheck(mutates u CodeUnit, check RunCheck, index Count, fail Labe
 	u.asm.movImm(rax, imm: check.result)
 	u.asm.cmp(resultWord(), right: rax)
 	u.asm.jcc(MCond.notEqual, label: fail)
+	if check.bytes != "" then expectPlace(u, check: check, fail: fail)
 	expectAfter(u, disp: foreignCallErrnoOffset, expected: check.errnoAfter, fail: fail)
 	expectAfter(u, disp: foreignCallLastErrorOffset, expected: check.lastErrorAfter, fail: fail)
 end 'emitRunCheck'
@@ -467,6 +705,7 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 	u.asm.callRegister(rax)
 	u.asm.storeSymbol(errnoSlot, src: rax)
 	u.defineData(recordSlot, size: foreignCallArgumentsOffset + manyArguments * wordBytes)
+	u.defineData(placeSlot, size: placeOffset + longRecord + placeMarks.byteLength())
 	var failures = FailLabels.create(0)
 	for (index, check) in checks.enumerated() 'checks'
 		let fail = u.asm.newLabel()
@@ -479,6 +718,7 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 		exitWith(u, code: try (index as FullRangeInt) + 1 otherwise panic("a check past memory"))
 	end 'failures'
 	emitOwnFunctions(u)
+	emitRecordFunctions(u)
 	var signatures = ast.ForeignSignatures.create(0)
 	for check in checks 'signatures'
 		signatures.push(check.signature.clone())
@@ -487,10 +727,10 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 	return u
 end 'runProgramUnit'
 
-test 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'
+test 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, and pass and return records'
 	var own = UnitList.create(0)
 	own.push(runProgramUnit(runChecks()))
 	var ready = UnitList.create(0)
 	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	runWherePeLoads(linked.image, name: "maxon_foreign_stubs.exe", expectedCode: 0, expectedOutput: "")
-end 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'
+end 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, and pass and return records'

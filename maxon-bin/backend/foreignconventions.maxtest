@@ -1,6 +1,8 @@
-// The expected places are derived by hand from the document of each convention: Win64's is "x64 calling convention" of Microsoft's C++
-// documentation. A place is spelled by its class and its index in the convention's order (word1 is rdx on Win64, float1 xmm1), or as
-// stack+ and the bytes past the first stack argument, then the bytes of the value that lie there.
+// The expected places are derived by hand from the document of each convention, and each row was compared with the assembly that clang
+// makes of a C function of its signature. The documents: "x64 calling convention" of Microsoft's C++ documentation, "System V
+// Application Binary Interface, AMD64 Architecture Processor Supplement", "Procedure Call Standard for the Arm 64-bit Architecture"
+// and Apple's "Writing ARM64 code for Apple platforms". A place is spelled by its class and its index in the convention's order (word1
+// is rdx on Win64, float1 xmm1), or as stack+ and the bytes past the first stack argument, then the bytes of the value that lie there.
 
 function spelledPiece(piece CPiece) returns String
 	let place = match piece.place 'place'
@@ -22,31 +24,51 @@ function spelledAddress(place CPlace) returns String
 	return spelledPiece(CPiece.make(0, bytes: ast.CType.pointer.size(), place: place.clone()))
 end 'spelledAddress'
 
-// spelledPlaces is a row of the table: the arguments apart by commas, the result and the size of the stack arguments.
-function spelledPlaces(places CCallPlaces) returns String
+// spelledPlaces is a row of the table: the arguments from one on apart by commas, the result and the size of the stack arguments.
+function spelledPlaces(places CCallPlaces, from Count) returns String
 	var args = ast.StringList.create(0)
-	for passing in places.args 'args'
+	for (i, passing) in places.args.enumerated() 'args'
+		if i < from then continue 'args'
 		match passing 'passing'
 			pieces(pieces) then args.push(spelledPieces(pieces))
-			copyAddress(place) then args.push("the address of a copy in {spelledAddress(place)}")
+			copyAddress(place) then args.push(copyIn(spelledAddress(place)))
 		end 'passing'
 	end 'args'
 	let result = match places.result 'result'
 		nothing gives "nothing"
 		pieces(pieces) gives spelledPieces(pieces)
-		hiddenArgument(place) gives "memory at the address in {spelledAddress(place)}"
-		addressRegister gives "memory at the address in the register of its own"
+		hiddenArgument(place) gives memoryAt(spelledAddress(place))
+		addressRegister gives memoryAt(ownRegister)
 	end 'result'
 	return "{args.joined(separator: ", ")} -> {result}, stack {places.stackBytes}"
 end 'spelledPlaces'
 
-function expectPlaces(signature ast.ForeignSignature, platform ast.Target, expected String)
-	let got = spelledPlaces(foreignCallPlaces(signature, platform: platform))
+function copyIn(place String) returns String
+	return "the address of a copy in {place}"
+end 'copyIn'
+
+function memoryAt(place String) returns String
+	return "memory at the address in {place}"
+end 'memoryAt'
+
+let ownRegister = "the register of its own"
+
+// expectPlaces holds a row of the table to the places expected of its arguments from one on, of its result and of the stack.
+function expectPlaces(signature ast.ForeignSignature, platform ast.Target, from Count = 0, expected String)
+	let got = spelledPlaces(foreignCallPlaces(signature, platform: platform), from: from)
 	if got != expected then panic("{foreignStubSymbol(signature)} on {platform.name()}: expected {expected}, got {got}")
 end 'expectPlaces'
 
-// win64Scalar is the place on Win64 of the one argument, and of the result, of a C type.
-function win64Scalar(cType ast.CType) returns String
+// expectEverywhere holds the rows of a signature in the four conventions.
+function expectEverywhere(signature ast.ForeignSignature, from Count = 0, win64 String, sysV String, aapcs64 String, apple String)
+	expectPlaces(signature, platform: ast.Target.windowsX64(), from: from, expected: win64)
+	expectPlaces(signature, platform: ast.Target.linuxX64(), from: from, expected: sysV)
+	expectPlaces(signature, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), from: from, expected: aapcs64)
+	expectPlaces(signature, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), from: from, expected: apple)
+end 'expectEverywhere'
+
+// scalarAlone is the place, in every convention, of the one argument and of the result of a C type.
+function scalarAlone(cType ast.CType) returns String
 	return match cType 'type'
 		int8 or
 		uint8 or
@@ -61,14 +83,19 @@ function win64Scalar(cType ast.CType) returns String
 		float32 gives "float0[0..4]"
 		float64 gives "float0[0..8]"
 	end 'type'
-end 'win64Scalar'
+end 'scalarAlone'
 
-test 'each scalar of C has the first register of its class as an argument and as a result on Win64'
+// alike is the row of a signature whose one argument and whose result have the same places.
+function alike(place String) returns String
+	return "{place} -> {place}, stack 0"
+end 'alike'
+
+test 'each scalar of C has the first register of its class as an argument and as a result in every convention'
 	for cType in ast.CType.allCases 'types'
-		let place = win64Scalar(cType)
-		expectPlaces(stubSignature([cType], result: Option.some(cType)), platform: ast.Target.windowsX64(), expected: "{place} -> {place}, stack 0")
+		let expected = alike(scalarAlone(cType))
+		expectEverywhere(stubSignature([cType], result: Option.some(cType)), win64: expected, sysV: expected, aapcs64: expected, apple: expected)
 	end 'types'
-end 'each scalar of C has the first register of its class as an argument and as a result on Win64'
+end 'each scalar of C has the first register of its class as an argument and as a result in every convention'
 
 test 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'
 	let windows = ast.Target.windowsX64()
@@ -76,3 +103,221 @@ test 'an argument on Win64 has the register of its position, whichever its class
 	expectPlaces(alternateSignature(), platform: windows, expected: "word0[0..8], float1[0..4], word2[0..2], float3[0..8] -> word0[0..4], stack 0")
 	expectPlaces(mixedSignature(), platform: windows, expected: "float0[0..8], word1[0..4], float2[0..4], word3[0..8], stack+0[0..8], stack+8[0..4], stack+16[0..1] -> float0[0..4], stack 24")
 end 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'
+
+// run spells the pieces of a value of size bytes that lies whole at start past the first stack argument.
+function run(start Count, size Count) returns String
+	var spelled = ast.StringList.create(0)
+	var at = 0 as Count
+	while at < size 'pieces'
+		let next = addCounts(at, b: wordBytes)
+		spelled.push("stack+{addCounts(start, b: at)}[{at}..{size if next > size else next}]")
+		at = next
+	end 'pieces'
+	return spelled.joined(separator: " ")
+end 'run'
+
+// RecordRow is a record and where each convention has it: alone, as the one argument and as the result, by the row of the table; and
+// between two bytes where every register is taken, by whether its address goes in its place, where it starts and where the byte
+// after it lies.
+type RecordRow
+	var value as ast.CValue
+	var win64 as String
+	var sysV as String
+	var arm64 as String
+	var copiedOnWin64 as bool
+	var copiedOnArm64 as bool
+	var afterOnSysV as Count
+	var afterOnAapcs64 as Count
+	var startOnApple as Count
+	var afterOnApple as Count
+
+	// wholeNumbers is the row of a record of size bytes, 8 at most, that has whole numbers in it: a word in every convention that has
+	// it in a register.
+	static function wholeNumbers(value ast.CValue) returns RecordRow
+		let place = alike("word0[0..{value.size}]")
+		let copied = value.size != 1 and value.size != 2 and value.size != 4 and value.size != 8
+		return RecordRow{value: value.clone(), win64: onWin64InMemory if copied else place.clone(), sysV: place.clone(), arm64: place, copiedOnWin64: copied, copiedOnArm64: false, afterOnSysV: 32, afterOnAapcs64: 16, startOnApple: 8, afterOnApple: 16}
+	end 'wholeNumbers'
+
+	// twoWords is the row of a record of 12 or 16 bytes that is not of floats of one type alone: two words on arm64, and on System V
+	// the places given.
+	static function twoWords(value ast.CValue, sysV String) returns RecordRow
+		return RecordRow{value: value.clone(), win64: onWin64InMemory, sysV: alike(sysV), arm64: alike("word0[0..8] word1[8..{value.size}]"), copiedOnWin64: true, copiedOnArm64: false, afterOnSysV: 40, afterOnAapcs64: 24, startOnApple: 8, afterOnApple: 24}
+	end 'twoWords'
+
+	// inMemory is the row of a record of 20 or 24 bytes that is not of four floats at most.
+	static function inMemory(value ast.CValue) returns RecordRow
+		return RecordRow{value: value.clone(), win64: onWin64InMemory, sysV: onSysVInMemory(value.size), arm64: onArm64InMemory, copiedOnWin64: true, copiedOnArm64: true, afterOnSysV: 48, afterOnAapcs64: 16, startOnApple: 8, afterOnApple: 16}
+	end 'inMemory'
+
+	// floats is the row of a record of up to four floats of one type.
+	static function floats(value ast.CValue, win64 String, sysV String, arm64 String, afterOnSysV Count, afterOnAapcs64 Count, startOnApple Count, afterOnApple Count) returns RecordRow
+		return RecordRow{value: value.clone(), win64: win64.clone(), sysV: sysV.clone(), arm64: alike(arm64), copiedOnWin64: win64 == onWin64InMemory, copiedOnArm64: false, afterOnSysV: afterOnSysV, afterOnAapcs64: afterOnAapcs64, startOnApple: startOnApple, afterOnApple: afterOnApple}
+	end 'floats'
+end 'RecordRow'
+
+typealias RecordRows = Array with RecordRow
+
+// onWin64InMemory is the row of Win64 for every record that is not 1, 2, 4 or 8 bytes.
+let onWin64InMemory = "the address of a copy in word1[0..8] -> memory at the address in word0[0..8], stack 0"
+
+let onArm64InMemory = "the address of a copy in word0[0..8] -> memory at the address in the register of its own, stack 0"
+
+// onSysVInMemory is the row of System V for a record of size bytes that no register holds a part of.
+function onSysVInMemory(size Count) returns String
+	return "{run(0, size: size)} -> {memoryAt("word0[0..8]")}, stack {target.alignUp(size, alignment: wordBytes)}"
+end 'onSysVInMemory'
+
+// repeated is a fixed array of a type, which is as many fields of it.
+function repeated(t ast.CType, count Count) returns CTypes
+	return CTypes.filled(count, value: t)
+end 'repeated'
+
+function recordRows() returns RecordRows
+	let u8 = ast.CType.uint8
+	let u16 = ast.CType.uint16
+	let i32 = ast.CType.int32
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let twoFloatWords = "float0[0..8] float1[8..16]"
+	var rows = RecordRows.create(0)
+	for size in [1, 2, 3, 5] 'bytes'
+		rows.push(RecordRow.wholeNumbers(naturalRecord(repeated(u8, count: size))))
+	end 'bytes'
+	rows.push(RecordRow.wholeNumbers(naturalRecord([u16, u16])))
+	rows.push(RecordRow.wholeNumbers(naturalRecord([u16, u16, u16])))
+	rows.push(RecordRow.wholeNumbers(naturalRecord([i32, i32])))
+	rows.push(RecordRow.wholeNumbers(naturalRecord([i32, f])))
+	rows.push(RecordRow.twoWords(naturalRecord([i32, i32, i32]), sysV: "word0[0..8] word1[8..12]"))
+	rows.push(RecordRow.twoWords(naturalRecord([i64, i64]), sysV: "word0[0..8] word1[8..16]"))
+	rows.push(RecordRow.twoWords(naturalRecord([f, f, i32]), sysV: "float0[0..8] word0[8..12]"))
+	rows.push(RecordRow.twoWords(naturalRecord([i64, d]), sysV: "word0[0..8] float0[8..16]"))
+	rows.push(RecordRow.twoWords(naturalRecord([d, i64]), sysV: "float0[0..8] word0[8..16]"))
+	rows.push(RecordRow.twoWords(naturalRecord([f, d]), sysV: twoFloatWords))
+	// { { int32_t; float }; double } and { { int32_t; uint8_t }; uint8_t }, whose last byte no flat record of its fields has there.
+	rows.push(RecordRow.twoWords(naturalRecord([i32, f, d]), sysV: "word0[0..8] float0[8..16]"))
+	rows.push(RecordRow.twoWords(ast.CValue.make(true, size: 12, alignment: 4, leaves: [ast.CLeaf.make(0, cType: i32), ast.CLeaf.make(4, cType: u8), ast.CLeaf.make(8, cType: u8)]), sysV: "word0[0..8] word1[8..12]"))
+	rows.push(RecordRow.inMemory(naturalRecord([i64, i64, i64])))
+	rows.push(RecordRow.inMemory(keptRecord()))
+	rows.push(RecordRow.inMemory(naturalRecord(repeated(f, count: 5))))
+	rows.push(RecordRow.floats(naturalRecord([f]), win64: alike("word0[0..4]"), sysV: alike("float0[0..4]"), arm64: "float0[0..4]", afterOnSysV: 32, afterOnAapcs64: 16, startOnApple: 4, afterOnApple: 8))
+	rows.push(RecordRow.floats(naturalRecord([d]), win64: alike("word0[0..8]"), sysV: alike("float0[0..8]"), arm64: "float0[0..8]", afterOnSysV: 32, afterOnAapcs64: 16, startOnApple: 8, afterOnApple: 16))
+	rows.push(RecordRow.floats(naturalRecord([f, f]), win64: alike("word0[0..8]"), sysV: alike("float0[0..8]"), arm64: "float0[0..4] float1[4..8]", afterOnSysV: 32, afterOnAapcs64: 16, startOnApple: 4, afterOnApple: 12))
+	rows.push(RecordRow.floats(naturalRecord(repeated(f, count: 3)), win64: onWin64InMemory, sysV: alike("float0[0..8] float1[8..12]"), arm64: "float0[0..4] float1[4..8] float2[8..12]", afterOnSysV: 40, afterOnAapcs64: 24, startOnApple: 4, afterOnApple: 16))
+	rows.push(RecordRow.floats(naturalRecord([d, d]), win64: onWin64InMemory, sysV: alike(twoFloatWords), arm64: twoFloatWords, afterOnSysV: 40, afterOnAapcs64: 24, startOnApple: 8, afterOnApple: 24))
+	rows.push(RecordRow.floats(naturalRecord(repeated(f, count: 4)), win64: onWin64InMemory, sysV: alike(twoFloatWords), arm64: "float0[0..4] float1[4..8] float2[8..12] float3[12..16]", afterOnSysV: 40, afterOnAapcs64: 24, startOnApple: 4, afterOnApple: 20))
+	rows.push(RecordRow.floats(naturalRecord([d, d, d]), win64: onWin64InMemory, sysV: onSysVInMemory(24), arm64: "{twoFloatWords} float2[16..24]", afterOnSysV: 48, afterOnAapcs64: 32, startOnApple: 8, afterOnApple: 32))
+	rows.push(RecordRow.floats(naturalRecord(repeated(d, count: 4)), win64: onWin64InMemory, sysV: onSysVInMemory(32), arm64: "{twoFloatWords} float2[16..24] float3[24..32]", afterOnSysV: 56, afterOnAapcs64: 40, startOnApple: 8, afterOnApple: 40))
+	return rows
+end 'recordRows'
+
+function recordSignature(consumes args ast.CValues) returns ast.ForeignSignature
+	return ast.ForeignSignature.make(args, result: Option.none)
+end 'recordSignature'
+
+test 'a record alone, as the argument and as the result, has the places of its size and its fields in each convention'
+	for row in recordRows() 'rows'
+		let signature = ast.ForeignSignature.make([row.value.clone()], result: Option.some(row.value.clone()))
+		expectEverywhere(signature, win64: row.win64, sysV: row.sysV, aapcs64: row.arm64, apple: row.arm64)
+	end 'rows'
+end 'a record alone, as the argument and as the result, has the places of its size and its fields in each convention'
+
+// scalars are the values of whole numbers and then of doubles, and then of the types.
+function scalars(words Count, floats Count, then CTypes = CTypes.create(0)) returns ast.CValues
+	var values = ast.CValues.create(0)
+	for _ in 0 upto words 'words'
+		values.push(ast.CValue.scalar(ast.CType.int64))
+	end 'words'
+	for _ in 0 upto floats 'floats'
+		values.push(ast.CValue.scalar(ast.CType.float64))
+	end 'floats'
+	for t in then 'types'
+		values.push(ast.CValue.scalar(t))
+	end 'types'
+	return values
+end 'scalars'
+
+// betweenBytes is the row's end of a record between two bytes on the stack.
+function betweenBytes(value ast.CValue, copied bool, before Count, start Count, after Count) returns String
+	let record = copyIn("stack+{start}[0..8]") if copied else run(start, size: value.size)
+	return "stack+{before}[0..1], {record}, stack+{after}[0..1] -> nothing, stack {target.alignUp(addCounts(after, b: 1), alignment: wordBytes)}"
+end 'betweenBytes'
+
+test 'a record that finds every register taken lies whole on the stack, or its address does'
+	for row in recordRows() 'rows'
+		var args = scalars(8, floats: 8, then: [ast.CType.uint8])
+		args.push(row.value.clone())
+		args.push(ast.CValue.scalar(ast.CType.uint8))
+		let win64 = betweenBytes(row.value, copied: row.copiedOnWin64, before: 96, start: 104, after: 112)
+		let sysV = betweenBytes(row.value, copied: false, before: 16, start: 24, after: row.afterOnSysV)
+		let aapcs64 = betweenBytes(row.value, copied: row.copiedOnArm64, before: 0, start: 8, after: row.afterOnAapcs64)
+		let apple = betweenBytes(row.value, copied: row.copiedOnArm64, before: 0, start: row.startOnApple, after: row.afterOnApple)
+		expectEverywhere(recordSignature(args), from: 16, win64: win64, sysV: sysV, aapcs64: aapcs64, apple: apple)
+	end 'rows'
+end 'a record that finds every register taken lies whole on the stack, or its address does'
+
+// followed is the arguments, a record and then scalars.
+function followed(consumes before ast.CValues, record ast.CValue, by CTypes) returns ast.ForeignSignature
+	var args = before
+	args.push(record.clone())
+	args.append(scalars(0, floats: 0, then: by))
+	return recordSignature(args)
+end 'followed'
+
+test 'a record that does not find registers enough lies whole on the stack, and later arguments take the registers left on System V alone'
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let words = naturalRecord([i64, i64])
+	let fifth = "word5[0..8] word6[8..16], word7[0..8], stack+0[0..8] -> nothing, stack 8"
+	expectEverywhere(followed(scalars(5, floats: 0), record: words, by: [i64, i64]), from: 5, win64: "{copyIn("stack+8[0..8]")}, stack+16[0..8], stack+24[0..8] -> nothing, stack 32", sysV: "stack+0[0..8] stack+8[8..16], word5[0..8], stack+16[0..8] -> nothing, stack 24", aapcs64: fifth, apple: fifth)
+	let seventh = "stack+0[0..8] stack+8[8..16], stack+16[0..8] -> nothing, stack 24"
+	expectEverywhere(followed(scalars(7, floats: 0), record: words, by: [i64]), from: 7, win64: "{copyIn("stack+24[0..8]")}, stack+32[0..8] -> nothing, stack 40", sysV: "stack+8[0..8] stack+16[8..16], stack+24[0..8] -> nothing, stack 32", aapcs64: seventh, apple: seventh)
+	expectEverywhere(followed(scalars(0, floats: 7), record: naturalRecord([d, d]), by: [d]), from: 7, win64: "{copyIn("stack+24[0..8]")}, stack+32[0..8] -> nothing, stack 40", sysV: "stack+0[0..8] stack+8[8..16], float7[0..8] -> nothing, stack 16", aapcs64: seventh, apple: seventh)
+	expectEverywhere(followed(scalars(0, floats: 5), record: naturalRecord([f, f, f, f]), by: [f, f]), from: 5, win64: "{copyIn("stack+8[0..8]")}, stack+16[0..4], stack+24[0..4] -> nothing, stack 32", sysV: "float5[0..8] float6[8..16], float7[0..4], stack+0[0..4] -> nothing, stack 8", aapcs64: "stack+0[0..8] stack+8[8..16], stack+16[0..4], stack+24[0..4] -> nothing, stack 32", apple: "stack+0[0..8] stack+8[8..16], stack+16[0..4], stack+20[0..4] -> nothing, stack 24")
+end 'a record that does not find registers enough lies whole on the stack, and later arguments take the registers left on System V alone'
+
+test 'a record of words and floats takes registers of both classes, or none'
+	let i64 = ast.CType.int64
+	let d = ast.CType.float64
+	let mixed = naturalRecord([i64, d])
+	let sixth = "word6[0..8] word7[8..16], float0[0..8], stack+0[0..8] -> nothing, stack 8"
+	expectEverywhere(followed(scalars(6, floats: 0), record: mixed, by: [d, i64]), from: 6, win64: "{copyIn("stack+16[0..8]")}, stack+24[0..8], stack+32[0..8] -> nothing, stack 40", sysV: "stack+0[0..8] stack+8[8..16], float0[0..8], stack+16[0..8] -> nothing, stack 24", aapcs64: sixth, apple: sixth)
+	let eighth = "word0[0..8] word1[8..16], word2[0..8], stack+0[0..8] -> nothing, stack 8"
+	expectEverywhere(followed(scalars(0, floats: 8), record: mixed, by: [i64, d]), from: 8, win64: "{copyIn("stack+32[0..8]")}, stack+40[0..8], stack+48[0..8] -> nothing, stack 56", sysV: "stack+0[0..8] stack+8[8..16], word0[0..8], stack+16[0..8] -> nothing, stack 24", aapcs64: eighth, apple: eighth)
+	var args = scalars(8, floats: 0)
+	args.push(naturalRecord([d, d]))
+	args.push(naturalRecord([ast.CType.int32, ast.CType.int32]))
+	args.push(ast.CValue.scalar(ast.CType.float32))
+	let afterWords = "float0[0..8] float1[8..16], stack+0[0..8], float2[0..4] -> nothing, stack 8"
+	expectEverywhere(recordSignature(args), from: 8, win64: "{copyIn("stack+32[0..8]")}, stack+40[0..8], stack+48[0..4] -> nothing, stack 56", sysV: "float0[0..8] float1[8..16], stack+16[0..8], float2[0..4] -> nothing, stack 24", aapcs64: afterWords, apple: afterWords)
+end 'a record of words and floats takes registers of both classes, or none'
+
+test 'the address of a copy, and of the room for a result, takes the place of a word'
+	let i64 = ast.CType.int64
+	let d = ast.CType.float64
+	let large = naturalRecord([i64, i64, i64])
+	var args = scalars(7, floats: 0)
+	args.push(large.clone())
+	args.push(large.clone())
+	args.push(ast.CValue.scalar(d))
+	let lastWord = "{copyIn("word7[0..8]")}, {copyIn("stack+0[0..8]")}, float0[0..8] -> nothing, stack 8"
+	expectEverywhere(recordSignature(args), from: 7, win64: "{copyIn("stack+24[0..8]")}, {copyIn("stack+32[0..8]")}, stack+40[0..8] -> nothing, stack 48", sysV: "{run(8, size: 24)}, {run(32, size: 24)}, float0[0..8] -> nothing, stack 56", aapcs64: lastWord, apple: lastWord)
+	let hidden = ast.ForeignSignature.make([ast.CValue.scalar(i64), ast.CValue.scalar(d), large.clone(), naturalRecord([ast.CType.uint16, ast.CType.uint16]), ast.CValue.scalar(ast.CType.int32)], result: Option.some(large.clone()))
+	let inOwn = "word0[0..8], float0[0..8], {copyIn("word1[0..8]")}, word2[0..4], word3[0..4] -> {memoryAt(ownRegister)}, stack 0"
+	expectEverywhere(hidden, win64: "word1[0..8], float2[0..8], {copyIn("word3[0..8]")}, stack+0[0..4], stack+8[0..4] -> {memoryAt("word0[0..8]")}, stack 16", sysV: "word1[0..8], float0[0..8], {run(0, size: 24)}, word2[0..4], word3[0..4] -> {memoryAt("word0[0..8]")}, stack 24", aapcs64: inOwn, apple: inOwn)
+	let homogeneous = ast.ForeignSignature.make([naturalRecord(repeated(ast.CType.uint8, count: 3)), naturalRecord(repeated(ast.CType.float32, count: 3)), ast.CValue.scalar(ast.CType.int8)], result: Option.some(naturalRecord(repeated(d, count: 4))))
+	let inFloats = "word0[0..3], float0[0..4] float1[4..8] float2[8..12], word1[0..1] -> float0[0..8] float1[8..16] float2[16..24] float3[24..32], stack 0"
+	expectEverywhere(homogeneous, win64: "{copyIn("word1[0..8]")}, {copyIn("word2[0..8]")}, word3[0..1] -> {memoryAt("word0[0..8]")}, stack 0", sysV: "word1[0..3], float0[0..8] float1[8..12], word2[0..1] -> {memoryAt("word0[0..8]")}, stack 0", aapcs64: inFloats, apple: inFloats)
+end 'the address of a copy, and of the room for a result, takes the place of a word'
+
+test 'a scalar on the stack takes a word, and on Apple its own size alone'
+	let u8 = ast.CType.uint8
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let narrow = recordSignature(scalars(8, floats: 0, then: [u8, ast.CType.int16, u8, ast.CType.int32, ast.CType.pointer, ast.CType.int8, ast.CType.byteBool]))
+	expectEverywhere(narrow, from: 8, win64: "stack+32[0..1], stack+40[0..2], stack+48[0..1], stack+56[0..4], stack+64[0..8], stack+72[0..1], stack+80[0..1] -> nothing, stack 88", sysV: "stack+16[0..1], stack+24[0..2], stack+32[0..1], stack+40[0..4], stack+48[0..8], stack+56[0..1], stack+64[0..1] -> nothing, stack 72", aapcs64: "stack+0[0..1], stack+8[0..2], stack+16[0..1], stack+24[0..4], stack+32[0..8], stack+40[0..1], stack+48[0..1] -> nothing, stack 56", apple: "stack+0[0..1], stack+2[0..2], stack+4[0..1], stack+8[0..4], stack+16[0..8], stack+24[0..1], stack+25[0..1] -> nothing, stack 32")
+	let aWordEach = "stack+0[0..4], stack+8[0..8], stack+16[0..4], stack+24[0..4], word0[0..1] -> nothing, stack 32"
+	expectEverywhere(recordSignature(scalars(0, floats: 8, then: [f, d, f, f, ast.CType.int8])), from: 8, win64: "stack+32[0..4], stack+40[0..8], stack+48[0..4], stack+56[0..4], stack+64[0..1] -> nothing, stack 72", sysV: aWordEach, aapcs64: aWordEach, apple: "stack+0[0..4], stack+8[0..8], stack+16[0..4], stack+20[0..4], word0[0..1] -> nothing, stack 24")
+end 'a scalar on the stack takes a word, and on Apple its own size alone'

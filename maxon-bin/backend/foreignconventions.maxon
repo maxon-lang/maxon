@@ -41,6 +41,13 @@ typealias CPieces = Array with CPiece
 union CPassing
 	pieces(pieces CPieces)
 	copyAddress(place CPlace)
+
+	function isCopy() returns bool
+		return match self 'passing'
+			pieces(_) gives false
+			copyAddress(_) gives true
+		end 'passing'
+	end 'isCopy'
 end 'CPassing'
 
 typealias CPassings = Array with CPassing
@@ -66,11 +73,95 @@ type CCallPlaces
 	end 'make'
 end 'CCallPlaces'
 
+// CPart is a part of a value that goes in a register of a class where the value gets registers.
+type CPart
+	var offset as Count
+	var bytes as ast.CTypeBytes
+	var class as CRegisterClass
+
+	static function make(offset Count, bytes ast.CTypeBytes, class CRegisterClass) returns CPart
+		return CPart{offset: offset, bytes: bytes, class: class}
+	end 'make'
+end 'CPart'
+
+typealias CParts = Array with CPart
+
+// COffsets are the offsets of the words of a value.
+typealias COffsets = Array with Count
+
+// CTaken is how many of a convention's registers of each class, and of the bytes of the stack, the arguments placed so far have
+// taken.
+type CTaken
+	var wordRegisters as Count
+	var floatRegisters as Count
+	var words as Count
+	var floats as Count
+	var stackBytes as Count
+
+	static function make(wordRegisters Count, floatRegisters Count) returns CTaken
+		return CTaken{wordRegisters: wordRegisters, floatRegisters: floatRegisters, words: 0, floats: 0, stackBytes: 0}
+	end 'make'
+
+	// takeRegisters places each part in the next register of its class, or takes none where some part finds none left: no
+	// convention splits a value between registers and the stack.
+	function takeRegisters(mutates self, parts CParts) returns Option with CPieces
+		let before = (words, floats)
+		var pieces = CPieces.create(0)
+		for part in parts 'parts'
+			let index = self.next(part.class)
+			pieces.push(CPiece.make(part.offset, bytes: part.bytes, place: CPlace.register(part.class, index: index)))
+		end 'parts'
+		if words <= wordRegisters and floats <= floatRegisters then return Option.some(pieces)
+		words = before.0
+		floats = before.1
+		return Option.none
+	end 'takeRegisters'
+
+	// next is the index of the next register of a class, which it takes, whether or not the convention has it.
+	function next(mutates self, class CRegisterClass) returns Count
+		let index = match class 'index'
+			word gives words
+			float gives floats
+		end 'index'
+		match class 'taken'
+			word then words = addCounts(index, b: 1)
+			float then floats = addCounts(index, b: 1)
+		end 'taken'
+		return index
+	end 'next'
+
+	// takeRest leaves no register of a class to later arguments.
+	function takeRest(mutates self, class CRegisterClass)
+		match class 'class'
+			word then words = wordRegisters
+			float then floats = floatRegisters
+		end 'class'
+	end 'takeRest'
+
+	// takeStack takes size bytes of the stack, padded to an alignment, and gives how far past the first stack argument they start.
+	function takeStack(mutates self, size Count, alignment Count) returns Count
+		let offset = target.alignUp(stackBytes, alignment: alignment)
+		stackBytes = addCounts(offset, b: target.alignUp(size, alignment: alignment))
+		return offset
+	end 'takeStack'
+
+	// takeAddress is the place of an argument that is an address.
+	function takeAddress(mutates self) returns CPlace
+		if words < wordRegisters then return CPlace.register(CRegisterClass.word, index: self.next(CRegisterClass.word))
+		return CPlace.stack(self.takeStack(wordBytes, alignment: wordBytes))
+	end 'takeAddress'
+
+	// placed is the row of the arguments, whose stack is a number of words in every convention.
+	function placed(consumes args CPassings, consumes result CReturning) returns CCallPlaces
+		return CCallPlaces.make(args, result: result, stackBytes: target.alignUp(stackBytes, alignment: wordBytes))
+	end 'placed'
+end 'CTaken'
+
 // foreignCallPlaces is the row of a signature on a target.
 function foreignCallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
 	return match platform.arch 'arch'
 		x64 gives x64CallPlaces(signature, platform: platform)
-		arm64 or
+		arm64 gives arm64CallPlaces(signature, platform: platform)
 		wasm32 gives panic("backend: the table of C's conventions has none for {platform.name()}")
 	end 'arch'
 end 'foreignCallPlaces'
@@ -78,42 +169,235 @@ end 'foreignCallPlaces'
 function x64CallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
 	return match platform.system 'system'
 		windows gives win64CallPlaces(signature)
-		linux or
+		linux gives sysVCallPlaces(signature)
 		macos or
 		wasi gives panic("backend: the table of C's conventions has none for {platform.name()}")
 	end 'system'
 end 'x64CallPlaces'
 
-// win64CallPlaces is Win64's: an argument's position among all of them is the index of its register, of whichever class, or past the
-// registers its word of the stack.
+function arm64CallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
+	return match platform.system 'system'
+		linux gives aapcs64CallPlaces(signature, taken: CTaken.make(arm64LinuxHostArgCount, floatRegisters: arm64LinuxHostFloatArgCount), packsStack: false)
+		macos gives aapcs64CallPlaces(signature, taken: CTaken.make(arm64macOSHostArgCount, floatRegisters: arm64macOSHostFloatArgCount), packsStack: true)
+		windows or
+		wasi gives panic("backend: the table of C's conventions has none for {platform.name()}")
+	end 'system'
+end 'arm64CallPlaces'
+
+// win64CallPlaces is Win64's: an argument's position among all of them, the address of the room for a result in memory first, is the
+// index of its register, of whichever class, or past the registers its word of the stack.
 function win64CallPlaces(signature ast.ForeignSignature) returns CCallPlaces
-	var args = CPassings.create(0)
-	var stackBytes = 0 as Count
-	for (i, value) in signature.args.enumerated() 'args'
-		let class = win64Class(value)
-		if i < x64WindowsHostArgCount 'register'
-			args.push(CPassing.pieces([scalarPiece(value, place: CPlace.register(class, index: i as Count))]))
-			continue 'args'
-		end 'register'
-		args.push(CPassing.pieces([scalarPiece(value, place: CPlace.stack(stackBytes))]))
-		stackBytes = addCounts(stackBytes, b: wordBytes)
-	end 'args'
 	let result = match signature.result 'result'
-		some(value) gives CReturning.pieces([scalarPiece(value, place: CPlace.register(win64Class(value), index: 0))])
+		some(value) gives win64Returning(value)
 		none gives CReturning.nothing
 	end 'result'
-	return CCallPlaces.make(args, result: result, stackBytes: stackBytes)
+	var position = match result 'first'
+		hiddenArgument(_) gives 1 as Count
+		pieces(_) gives 0 as Count
+		nothing or
+		addressRegister gives 0 as Count
+	end 'first'
+	var args = CPassings.create(0)
+	for value in signature.args 'args'
+		args.push(win64Passing(value, position: position))
+		position = addCounts(position, b: 1)
+	end 'args'
+	return CCallPlaces.make(args, result: result, stackBytes: win64StackOffset(maxOf(position, b: x64WindowsHostArgCount)))
 end 'win64CallPlaces'
 
+function win64Returning(value ast.CValue) returns CReturning
+	if win64InWord(value) then return CReturning.pieces([wholePiece(value, place: win64Place(win64Class(value), position: 0))])
+	return CReturning.hiddenArgument(win64Place(CRegisterClass.word, position: 0))
+end 'win64Returning'
+
+function win64Passing(value ast.CValue, position Count) returns CPassing
+	if win64InWord(value) then return CPassing.pieces([wholePiece(value, place: win64Place(win64Class(value), position: position))])
+	return CPassing.copyAddress(win64Place(CRegisterClass.word, position: position))
+end 'win64Passing'
+
+// win64InWord is whether a register or a word of the stack holds the value itself: a scalar, or a record of 1, 2, 4 or 8 bytes.
+function win64InWord(value ast.CValue) returns bool
+	return match value.size 'size'
+		1 or
+		2 or
+		4 or
+		8 gives true
+		default gives false
+	end 'size'
+end 'win64InWord'
+
+// win64Class is word for every record, one of floats too.
 function win64Class(value ast.CValue) returns CRegisterClass
-	if value.isRecord then panic("backend: the table of C's conventions has no record by value of Win64")
-	return classOf(value.scalarType())
+	return CRegisterClass.word if value.isRecord else classOf(value.scalarType())
 end 'win64Class'
 
-// scalarPiece is the one piece of a scalar.
-function scalarPiece(value ast.CValue, consumes place CPlace) returns CPiece
-	return CPiece.make(0, bytes: value.scalarType().size(), place: place)
-end 'scalarPiece'
+function win64Place(class CRegisterClass, position Count) returns CPlace
+	if position < x64WindowsHostArgCount then return CPlace.register(class, index: position)
+	return CPlace.stack(win64StackOffset(position))
+end 'win64Place'
+
+// win64StackOffset is how far past the first stack argument the word of a position lies.
+function win64StackOffset(position Count) returns Count
+	return target.product(try position - x64WindowsHostArgCount otherwise panic("backend: the argument of a register on the stack"), b: wordBytes)
+end 'win64StackOffset'
+
+// The most bytes of a record that System V and AAPCS64 have in registers for their size alone.
+let mostRecordBytesInRegisters = 16 as Count
+
+// sysVCallPlaces is System V's: a record of 16 bytes at most goes in registers, each word of it by its own class, if all of it finds
+// them, and any other lies whole on the stack. A later argument still takes the registers that a record did not.
+function sysVCallPlaces(signature ast.ForeignSignature) returns CCallPlaces
+	var taken = CTaken.make(x64LinuxHostArgCount, floatRegisters: x64LinuxHostFloatArgCount)
+	// First, since the address of the room for a result takes the first register.
+	let result = match signature.result 'result'
+		some(value) gives sysVReturning(value, taken: taken)
+		none gives CReturning.nothing
+	end 'result'
+	var args = CPassings.create(0)
+	for value in signature.args 'args'
+		args.push(sysVPassing(value, taken: taken))
+	end 'args'
+	return taken.placed(args, result: result)
+end 'sysVCallPlaces'
+
+function sysVReturning(value ast.CValue, mutates taken CTaken) returns CReturning
+	if value.size > mostRecordBytesInRegisters then return CReturning.hiddenArgument(taken.takeAddress())
+	return CReturning.pieces(resultPieces(sysVParts(value)))
+end 'sysVReturning'
+
+function sysVPassing(value ast.CValue, mutates taken CTaken) returns CPassing
+	if value.size <= mostRecordBytesInRegisters 'small'
+		match consumes taken.takeRegisters(sysVParts(value)) 'registers'
+			some(pieces) then return CPassing.pieces(pieces)
+			none then break 'registers'
+		end 'registers'
+	end 'small'
+	return CPassing.pieces(stackPieces(value, start: taken.takeStack(value.size, alignment: wordBytes)))
+end 'sysVPassing'
+
+function sysVParts(value ast.CValue) returns CParts
+	var parts = CParts.create(0)
+	for offset in wordOffsets(value) 'words'
+		parts.push(CPart.make(offset, bytes: bytesInWord(value, offset: offset), class: sysVClass(value, offset: offset)))
+	end 'words'
+	return parts
+end 'sysVParts'
+
+// sysVClass is the class of the word of a value at an offset: float where all that lies in it is floats.
+function sysVClass(value ast.CValue, offset Count) returns CRegisterClass
+	for leaf in value.leaves 'leaves'
+		if target.alignDown(leaf.offset, alignment: wordBytes) == offset and classOf(leaf.cType) == CRegisterClass.word then return CRegisterClass.word
+	end 'leaves'
+	return CRegisterClass.float
+end 'sysVClass'
+
+// The most floats of one type that AAPCS64 has each in a register of its own.
+let mostHomogeneousFloats = 4 as Count
+
+// aapcs64CallPlaces is AAPCS64's: a record of up to four floats of one type has each in a float register, another of 16 bytes at most
+// is in word registers, and any other goes by the address of a copy. An argument that finds too few registers of its class ends that
+// class for the later ones. Where packsStack, as Apple has it, a scalar and a record of such floats take their own size and
+// alignment on the stack; otherwise every argument takes whole words of it.
+function aapcs64CallPlaces(signature ast.ForeignSignature, consumes taken CTaken, packsStack bool) returns CCallPlaces
+	var left = taken
+	var args = CPassings.create(0)
+	for value in signature.args 'args'
+		args.push(aapcs64Passing(value, taken: left, packsStack: packsStack))
+	end 'args'
+	let result = match signature.result 'result'
+		some(value) gives aapcs64Returning(value)
+		none gives CReturning.nothing
+	end 'result'
+	return left.placed(args, result: result)
+end 'aapcs64CallPlaces'
+
+function aapcs64Returning(value ast.CValue) returns CReturning
+	if aapcs64ByAddress(value) then return CReturning.addressRegister
+	return CReturning.pieces(resultPieces(aapcs64Parts(value)))
+end 'aapcs64Returning'
+
+function aapcs64Passing(value ast.CValue, mutates taken CTaken, packsStack bool) returns CPassing
+	if aapcs64ByAddress(value) then return CPassing.copyAddress(taken.takeAddress())
+	let parts = aapcs64Parts(value)
+	match consumes taken.takeRegisters(parts) 'registers'
+		some(pieces) then return CPassing.pieces(pieces)
+		// The parts of a value are of one class.
+		none then taken.takeRest((try parts.get(0) otherwise panic("backend: a value of C with no part")).class)
+	end 'registers'
+	let alignment = value.alignment if packsStack and aapcs64ByLeaves(value) else wordBytes
+	return CPassing.pieces(stackPieces(value, start: taken.takeStack(value.size, alignment: alignment)))
+end 'aapcs64Passing'
+
+function aapcs64ByAddress(value ast.CValue) returns bool
+	return value.size > mostRecordBytesInRegisters and not aapcs64ByLeaves(value)
+end 'aapcs64ByAddress'
+
+function aapcs64Parts(value ast.CValue) returns CParts
+	var parts = CParts.create(0)
+	if aapcs64ByLeaves(value) 'leaves'
+		for leaf in value.leaves 'each'
+			parts.push(CPart.make(leaf.offset, bytes: leaf.cType.size(), class: classOf(leaf.cType)))
+		end 'each'
+		return parts
+	end 'leaves'
+	for offset in wordOffsets(value) 'words'
+		parts.push(CPart.make(offset, bytes: bytesInWord(value, offset: offset), class: CRegisterClass.word))
+	end 'words'
+	return parts
+end 'aapcs64Parts'
+
+// aapcs64ByLeaves is whether each leaf of a value has a register of its own: a scalar, or a record of up to four floats of one type.
+function aapcs64ByLeaves(value ast.CValue) returns bool
+	if not value.isRecord then return true
+	if value.leaves.count() > mostHomogeneousFloats then return false
+	let first = leafAt(value.leaves, index: 0).cType
+	for leaf in value.leaves 'leaves'
+		if leaf.cType != first then return false
+	end 'leaves'
+	return classOf(first) == CRegisterClass.float
+end 'aapcs64ByLeaves'
+
+// resultPieces are the parts of a result in the first result registers of their classes, of which no convention returns more parts
+// than it has.
+function resultPieces(parts CParts) returns CPieces
+	var taken = CTaken.make(parts.count(), floatRegisters: parts.count())
+	return match consumes taken.takeRegisters(parts) 'registers'
+		some(pieces) gives pieces
+		none gives panic("backend: a result with more parts than itself")
+	end 'registers'
+end 'resultPieces'
+
+// stackPieces are the pieces of a value that lies whole on the stack.
+function stackPieces(value ast.CValue, start Count) returns CPieces
+	var pieces = CPieces.create(0)
+	for offset in wordOffsets(value) 'words'
+		pieces.push(CPiece.make(offset, bytes: bytesInWord(value, offset: offset), place: CPlace.stack(addCounts(start, b: offset))))
+	end 'words'
+	return pieces
+end 'stackPieces'
+
+// wholePiece is the one piece of a value of 8 bytes at most.
+function wholePiece(value ast.CValue, consumes place CPlace) returns CPiece
+	return CPiece.make(0, bytes: bytesInWord(value, offset: 0), place: place)
+end 'wholePiece'
+
+// wordOffsets are the offsets of the words of a value, the last of which may be less than whole.
+function wordOffsets(value ast.CValue) returns COffsets
+	var offsets = COffsets.create(0)
+	var at = 0 as Count
+	while at < value.size 'words'
+		offsets.push(at)
+		at = addCounts(at, b: wordBytes)
+	end 'words'
+	return offsets
+end 'wordOffsets'
+
+// bytesInWord is how many bytes of a value lie in its word at an offset.
+function bytesInWord(value ast.CValue, offset Count) returns ast.CTypeBytes
+	let rest = try value.size - offset otherwise panic("backend: a word past the end of a value of C")
+	if rest > wordBytes then return wordBytes as ast.CTypeBytes
+	return try rest as ast.CTypeBytes otherwise panic("backend: a word past the end of a value of C")
+end 'bytesInWord'
 
 // classOf is the class of the registers that every convention passes and returns a scalar of the type in.
 function classOf(t ast.CType) returns CRegisterClass

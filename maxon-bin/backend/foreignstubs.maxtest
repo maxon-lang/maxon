@@ -12,6 +12,21 @@ function stubSignature(args CTypes, consumes result Option with ast.CType) retur
 	end 'result'
 end 'stubSignature'
 
+// naturalRecord is the record of fields of the types, as C lays them out.
+function naturalRecord(fields CTypes) returns ast.CValue
+	var leaves = ast.CLeaves.create(0)
+	var at = 0 as Count
+	var alignment = 1 as Count
+	for t in fields 'fields'
+		let size = t.size() as Count
+		let offset = target.alignUp(at, alignment: size)
+		leaves.push(ast.CLeaf.make(offset, cType: t))
+		at = addCounts(offset, b: size)
+		alignment = maxOf(alignment, b: size)
+	end 'fields'
+	return ast.CValue.make(true, size: target.alignUp(at, alignment: alignment), alignment: alignment, leaves: leaves)
+end 'naturalRecord'
+
 // mixedSignature is (f64, i32, f32, p, f64, f32, u8) -> f32: words and floats in the four register positions and above
 // them, a 32-bit float in a register and on the stack.
 function mixedSignature() returns ast.ForeignSignature
@@ -24,8 +39,10 @@ function alternateSignature() returns ast.ForeignSignature
 end 'alternateSignature'
 
 test 'the link name of a stub spells the C type of each argument and of the result'
-	let symbols = [foreignStubSymbol(stubSignature(ast.CType.allCases, result: Option.none)), foreignStubSymbol(mixedSignature()), foreignStubSymbol(stubSignature(CTypes.create(0), result: Option.some(ast.CType.byteBool)))]
-	let expected = ["foreign stub (i8,i16,i32,i64,u8,u16,u32,u64,bool,f32,f64,ptr) void", "foreign stub (f64,i32,f32,ptr,f64,f32,u8) f32", "foreign stub () bool"]
+	let bytes = naturalRecord([ast.CType.uint8, ast.CType.uint8, ast.CType.uint8, ast.CType.int32, ast.CType.int32])
+	let records = ast.ForeignSignature.make([keptRecord(), ast.CValue.scalar(ast.CType.uint8), bytes], result: Option.some(naturalRecord([ast.CType.uint8])))
+	let symbols = [foreignStubSymbol(stubSignature(ast.CType.allCases, result: Option.none)), foreignStubSymbol(mixedSignature()), foreignStubSymbol(stubSignature(CTypes.create(0), result: Option.some(ast.CType.byteBool))), foreignStubSymbol(records)]
+	let expected = ["foreign stub (i8,i16,i32,i64,u8,u16,u32,u64,bool,f32,f64,ptr) void", "foreign stub (f64,i32,f32,ptr,f64,f32,u8) f32", "foreign stub () bool", "foreign stub ([24 u8@0 f64@8 i32@16],u8,[12 u8x3@0 i32x2@4]) [1 u8@0]"]
 	for (i, symbol) in symbols.enumerated() 'symbols'
 		if symbol != expected.get(i) then panic("expected {expected.get(i)}, got {symbol}")
 	end 'symbols'

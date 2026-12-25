@@ -6,6 +6,10 @@
 // of the target has an argument of its C type (foreignconventions.maxon), calls, writes the errors of the call into the record
 // before anything else runs, and widens the result by its C type. A function with no result gives 0. The code of a stub is
 // its processor's (foreignstubs_x64.maxon).
+//
+// The argument word of a record is the address of its bytes, which the stub reads and C never gets the address of. Where the
+// result is a record, one word more, after the last argument's, is the address of the place that the stub writes the result's
+// bytes to, as many as the record has and no more, and the result word is 0. Neither address need be aligned.
 
 // foreignStubTableSymbol names the table of the stubs of a program's foreign functions. Entry i, foreignStubEntryBytes
 // times i past the symbol, takes what a stub takes and runs the stub of function i: a word of the data cannot hold the
@@ -19,14 +23,47 @@ function foreignStubSymbol(signature ast.ForeignSignature) returns String
 	var args = ""
 	for (i, value) in signature.args.enumerated() 'args'
 		if i > 0 then args = "{args},"
-		args = "{args}{cTypeName(value.scalarType())}"
+		args = "{args}{cValueName(value)}"
 	end 'args'
 	let result = match signature.result 'result'
-		some(value) gives cTypeName(value.scalarType())
+		some(value) gives cValueName(value)
 		none gives "void"
 	end 'result'
 	return "foreign stub ({args}) {result}"
 end 'foreignStubSymbol'
+
+// cValueName spells a value of C: a scalar by its type, and a record by its size and its leaves with their offsets, a run of one type
+// with no room between as one.
+function cValueName(value ast.CValue) returns String
+	if not value.isRecord then return cTypeName(value.scalarType())
+	var spelled = "[{value.size}"
+	var at = 0 as Count
+	while at < value.leaves.count() 'leaves'
+		let leaf = leafAt(value.leaves, index: at)
+		let run = leafRun(value.leaves, at: at)
+		spelled = "{spelled} {cTypeName(leaf.cType)}{"x{run}" if run > 1 else ""}@{leaf.offset}"
+		at = addCounts(at, b: run)
+	end 'leaves'
+	return "{spelled}]"
+end 'cValueName'
+
+// leafRun is how many leaves from the one at an index on are of its type and follow each other with no room between.
+function leafRun(leaves ast.CLeaves, at Count) returns Count
+	let first = leafAt(leaves, index: at)
+	var run = 0 as Count
+	var next = first.offset
+	for i in at upto leaves.count() 'follow'
+		let leaf = leafAt(leaves, index: i as Count)
+		if leaf.cType != first.cType or leaf.offset != next then break 'follow'
+		run = addCounts(run, b: 1)
+		next = addCounts(next, b: first.cType.size() as Count)
+	end 'follow'
+	return run
+end 'leafRun'
+
+function leafAt(leaves ast.CLeaves, index Count) returns ast.CLeaf
+	return (try leaves.get(index) otherwise panic("backend: a value of C has no leaf {index}")).clone()
+end 'leafAt'
 
 function cTypeName(t ast.CType) returns String
 	return match t 'type'

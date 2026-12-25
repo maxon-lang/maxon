@@ -14,6 +14,9 @@ let stubResultSlot = -16
 
 let stubLocalBytes = 16 as Count
 
+// A block of more bytes than this is copied by the processor's own loop, and a shorter one word by word.
+let mostBytesCopiedByWords = 64 as Count
+
 // The bits of the C types narrower than a word.
 let cByteBits = 8 as Count
 
@@ -32,25 +35,82 @@ function emitX64ForeignStubEntry(mutates u CodeUnit, stub String)
 	end 'pad'
 end 'emitX64ForeignStubEntry'
 
+// StubArgument is an argument of the call: the index of its word, how C takes it, and where the copy that C takes the address of starts
+// from the stack pointer, or the next one's does if C takes no address of this.
+type StubArgument
+	var index as Count
+	var value as ast.CValue
+	var passing as CPassing
+	var copyStart as Count
+
+	static function make(index Count, value ast.CValue, consumes passing CPassing, copyStart Count) returns StubArgument
+		return StubArgument{index: index, value: value.clone(), passing: passing, copyStart: copyStart}
+	end 'make'
+end 'StubArgument'
+
+typealias StubArguments = Array with StubArgument
+
+// StubFrame is where the stub keeps the bytes of records in its own frame, above the outgoing arguments, as offsets from the stack
+// pointer: the copies, and then the room for a result that C writes in memory. Each starts at the stack's alignment, which Win64 asks
+// of a copy. bytes is all that the frame has.
+type StubFrame
+	var arguments as StubArguments
+	var resultRoom as Count
+	var bytes as Count
+
+	static function of(signature ast.ForeignSignature, places CCallPlaces) returns StubFrame
+		var arguments = StubArguments.create(0)
+		var at = target.alignUp(stubStackArgument(places.stackBytes), alignment: x64StackAlignment)
+		for (i, value) in signature.args.enumerated() 'args'
+			let passing = (try places.args.get(i) otherwise panic("backend: an argument with no place")).clone()
+			let isCopy = passing.isCopy()
+			arguments.push(StubArgument.make(i as Count, value: value, passing: passing, copyStart: at))
+			if isCopy then at = pastBlock(value, at: at)
+		end 'args'
+		let resultRoom = at
+		match signature.result 'result'
+			some(value) then at = pastBlock(value, at: at) if stubReturnsInMemory(places.result) else at
+			none then break 'result'
+		end 'result'
+		return StubFrame{arguments: arguments, resultRoom: resultRoom, bytes: addCounts(stubLocalBytes, b: at)}
+	end 'of'
+
+	static function pastBlock(value ast.CValue, at Count) returns Count
+		return target.alignUp(addCounts(at, b: value.size), alignment: x64StackAlignment)
+	end 'pastBlock'
+end 'StubFrame'
+
+function stubReturnsInMemory(result CReturning) returns bool
+	return match result 'result'
+		hiddenArgument(_) gives true
+		addressRegister gives panic("backend: x64 has no register for the address of a result")
+		pieces(_) gives false
+		nothing gives false
+	end 'result'
+end 'stubReturnsInMemory'
+
 // emitX64ForeignStub writes the code of the stub of a signature whose row of the table of conventions is places.
 function emitX64ForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, places CCallPlaces)
+	let frame = StubFrame.of(signature, places: places)
 	x64EnterFrame(u, start: u.asm.pos(), below: 0)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
-	let frame = target.alignUp(addCounts(stubLocalBytes, b: stubStackArgument(places.stackBytes)), alignment: x64StackAlignment)
-	x64ReserveStack(u.asm.code, bytes: frame, probes: frame > machinePageSize)
+	x64ReserveStack(u.asm.code, bytes: frame.bytes, probes: frame.bytes > machinePageSize)
 	u.asm.store(rbp, disp: stubRecordSlot, src: argWord())
 	u.asm.mov(r10, src: argWord())
 	u.asm.load(rax, base: r10, disp: foreignCallErrnoPlaceOffset)
 	u.asm.bitXor(rcx, src: rcx)
 	u.asm.storeWord32(rax, disp: 0, src: rcx)
 	u.asm.load(r11, base: r10, disp: foreignCallFunctionOffset)
-	// The stack arguments go first, since they pass through rax and xmm0, and xmm0 holds the first argument of a float.
-	stubPassArguments(u, signature: signature, places: places, onStack: true)
-	stubPassArguments(u, signature: signature, places: places, onStack: false)
+	// The copies go first, since the processor's loop takes rcx, and the stack arguments next, since they pass through rax and xmm0,
+	// and xmm0 holds the first argument of a float.
+	stubCopyArguments(u, arguments: frame.arguments)
+	stubPassArguments(u, arguments: frame.arguments, onStack: true)
+	stubPassArguments(u, arguments: frame.arguments, onStack: false)
+	stubPassResultRoom(u, result: places.result, room: frame.resultRoom)
 	stubCallC(u)
 	stubKeepResult(u, result: places.result)
 	stubKeepErrors(u)
-	stubGiveResult(u, result: signature.result)
+	stubGiveResult(u, signature: signature, inMemory: stubReturnsInMemory(places.result), room: frame.resultRoom)
 	x64LeaveFrame(u)
 	u.asm.ret()
 end 'emitX64ForeignStub'
@@ -71,21 +131,134 @@ function stubArgumentDisp(index Count) returns Imm32
 	return imm32Of(try foreignCallArgumentsOffset + index * wordBytes otherwise panic("backend: more arguments than memory"))
 end 'stubArgumentDisp'
 
-// stubPassArguments moves the arguments' pieces that lie on the stack, or those that do not, to their places: r10 holds the record.
-function stubPassArguments(mutates u CodeUnit, signature ast.ForeignSignature, places CCallPlaces, onStack bool)
-	for (i, value) in signature.args.enumerated() 'args'
-		match try places.args.get(i) otherwise panic("backend: an argument with no place") 'passing'
-			pieces(pieces) then stubPassPieces(u, value: value, index: i as Count, pieces: pieces, onStack: onStack)
-			copyAddress(_) panic("backend: the x64 stub makes no copy of an argument")
+// stubCopyArguments copies the records that C takes by address into the frame: r10 holds the record of the call.
+function stubCopyArguments(mutates u CodeUnit, arguments StubArguments)
+	for argument in arguments 'args'
+		if not argument.passing.isCopy() then continue 'args'
+		u.asm.load(rsi, base: r10, disp: stubArgumentDisp(argument.index))
+		u.asm.lea(rdi, base: rsp, disp: imm32Of(argument.copyStart))
+		stubCopyBytes(u, count: argument.value.size)
+	end 'args'
+end 'stubCopyArguments'
+
+// stubCopyBytes copies count bytes from the address in rsi to the one in rdi, and reads and writes no byte past them.
+function stubCopyBytes(mutates u CodeUnit, count Count)
+	if count > mostBytesCopiedByWords 'loop'
+		u.asm.movImm(rcx, imm: imm32Of(count) as FullRangeInt)
+		u.asm.repMovsb()
+		return
+	end 'loop'
+	var at = 0 as Count
+	while at < count 'parts'
+		let bytes = largestMove(count - at)
+		stubLoadBytes(u, into: rax, base: rsi, disp: imm32Of(at), bytes: bytes)
+		stubStoreBytes(u, base: rdi, disp: imm32Of(at), src: rax, bytes: bytes)
+		at = addCounts(at, b: bytes as Count)
+	end 'parts'
+end 'stubCopyBytes'
+
+// largestMove is the most bytes that one load and one store move of the rest of a block.
+function largestMove(rest Count) returns ast.CTypeBytes
+	if rest >= 8 then return 8
+	if rest >= 4 then return 4
+	if rest >= 2 then return 2
+	return 1
+end 'largestMove'
+
+// stubLoadBytes loads bytes, 1, 2, 4 or 8, into the low end of a register, whose other bits it clears.
+function stubLoadBytes(mutates u CodeUnit, into target.X64Register, base target.X64Register, disp Imm32, bytes ast.CTypeBytes)
+	match bytes 'bytes'
+		1 then u.asm.loadByte(into, base: base, disp: disp)
+		2 then u.asm.loadWord16(into, base: base, disp: disp)
+		4 then u.asm.loadWord32(into, base: base, disp: disp)
+		8 then u.asm.load(into, base: base, disp: disp)
+		default panic("backend: no load of {bytes} bytes")
+	end 'bytes'
+end 'stubLoadBytes'
+
+// stubStoreBytes stores the low bytes of a register, 1, 2, 4 or 8.
+function stubStoreBytes(mutates u CodeUnit, base target.X64Register, disp Imm32, src target.X64Register, bytes ast.CTypeBytes)
+	match bytes 'bytes'
+		1 then u.asm.storeByte(base, disp: disp, src: src)
+		2 then u.asm.storeWord16(base, disp: disp, src: src)
+		4 then u.asm.storeWord32(base, disp: disp, src: src)
+		8 then u.asm.store(base, disp: disp, src: src)
+		default panic("backend: no store of {bytes} bytes")
+	end 'bytes'
+end 'stubStoreBytes'
+
+// stubPassArguments moves what of the arguments lies on the stack, or what does not, to its place: r10 holds the record of the call.
+function stubPassArguments(mutates u CodeUnit, arguments StubArguments, onStack bool)
+	for argument in arguments 'args'
+		match argument.passing 'passing'
+			pieces(pieces) then stubPassPieces(u, value: argument.value, index: argument.index, pieces: pieces, onStack: onStack)
+			copyAddress(place) then stubPassCopy(u, copyStart: argument.copyStart, place: place, onStack: onStack)
 		end 'passing'
 	end 'args'
 end 'stubPassArguments'
 
+function stubPassCopy(mutates u CodeUnit, copyStart Count, place CPlace, onStack bool)
+	if place.onStack() == onStack then stubPassAddress(u, start: copyStart, place: place)
+end 'stubPassCopy'
+
+// stubPassAddress puts the address of what starts in the frame at an offset from the stack pointer where C takes it.
+function stubPassAddress(mutates u CodeUnit, start Count, place CPlace)
+	let through = stubPassingRegister(place)
+	u.asm.lea(through, base: rsp, disp: imm32Of(start))
+	stubStoreOnStack(u, place: place, src: through)
+end 'stubPassAddress'
+
+// stubPassingRegister is the register that a word passes to a place through: the place itself, or rax on the way to the stack.
+function stubPassingRegister(place CPlace) returns target.X64Register
+	return match place 'place'
+		register(class, number) gives stubWordRegister(class, number: number)
+		stack(_) gives rax
+	end 'place'
+end 'stubPassingRegister'
+
+function stubWordRegister(class CRegisterClass, number Count) returns target.X64Register
+	return match class 'class'
+		word gives x64WindowsHostArg(number)
+		float gives panic("backend: Win64 has a record in a float register")
+	end 'class'
+end 'stubWordRegister'
+
+// stubStoreOnStack stores a word in its place where that is on the stack.
+function stubStoreOnStack(mutates u CodeUnit, place CPlace, src target.X64Register)
+	match place 'place'
+		register(_, _) then return
+		stack(offset) then u.asm.store(rsp, disp: imm32Of(stubStackArgument(offset)), src: src)
+	end 'place'
+end 'stubStoreOnStack'
+
+// stubPassResultRoom gives C the address of the room for a result that it writes in memory.
+function stubPassResultRoom(mutates u CodeUnit, result CReturning, room Count)
+	match result 'result'
+		hiddenArgument(place) then stubPassAddress(u, start: room, place: place)
+		pieces(_) then return
+		nothing then return
+		addressRegister panic("backend: x64 has no register for the address of a result")
+	end 'result'
+end 'stubPassResultRoom'
+
 function stubPassPieces(mutates u CodeUnit, value ast.CValue, index Count, pieces CPieces, onStack bool)
 	for piece in pieces 'pieces'
-		if piece.place.onStack() == onStack then stubPassPiece(u, t: value.scalarType(), index: index, place: piece.place)
+		if piece.place.onStack() != onStack then continue 'pieces'
+		if value.isRecord 'record'
+			stubPassRecordPiece(u, piece: piece, index: index)
+		end 'record' else 'scalar'
+			stubPassPiece(u, t: value.scalarType(), index: index, place: piece.place)
+		end 'scalar'
 	end 'pieces'
 end 'stubPassPieces'
+
+// stubPassRecordPiece moves a piece of the record whose bytes the argument word index has the address of to its place.
+function stubPassRecordPiece(mutates u CodeUnit, piece CPiece, index Count)
+	let through = stubPassingRegister(piece.place)
+	u.asm.load(through, base: r10, disp: stubArgumentDisp(index))
+	stubLoadBytes(u, into: through, base: through, disp: imm32Of(piece.offset), bytes: piece.bytes)
+	stubStoreOnStack(u, place: piece.place, src: through)
+end 'stubPassRecordPiece'
 
 function stubPassPiece(mutates u CodeUnit, t ast.CType, index Count, place CPlace)
 	match place 'place'
@@ -123,13 +296,13 @@ function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, offset Co
 	u.asm.store(rsp, disp: imm32Of(stubStackArgument(offset)), src: rax)
 end 'stubPassOnStack'
 
-// stubKeepResult holds the C function's result, where it has one, in the frame while GetLastError is called.
+// stubKeepResult holds the C function's result, where it has one in a register, in the frame while GetLastError is called.
 function stubKeepResult(mutates u CodeUnit, result CReturning)
 	match result 'result'
-		nothing then return
+		hiddenArgument(_) then return
+		nothing or
+		addressRegister then return
 		pieces(pieces) then stubHoldResult(u, pieces: pieces)
-		hiddenArgument(_) panic("backend: the x64 stub has no room for a result in memory")
-		addressRegister panic("backend: the x64 stub has no room for a result in memory")
 	end 'result'
 end 'stubKeepResult'
 
@@ -169,13 +342,35 @@ function stubExtend(mutates u CodeUnit, reg target.X64Register, bits Count, sign
 end 'stubExtend'
 
 // stubGiveResult puts the result word in the internal convention's result register: the C function's result widened by its
-// type, or 0 where it has none.
-function stubGiveResult(mutates u CodeUnit, result Option with ast.CValue)
-	match result 'result'
-		some(value) then stubWidenResult(u, t: value.scalarType())
+// type, or 0 where it has none. The bytes of a record go to their place instead, and the word is 0.
+function stubGiveResult(mutates u CodeUnit, signature ast.ForeignSignature, inMemory bool, room Count)
+	match signature.result 'result'
+		some(value) then stubGiveValue(u, value: value, place: stubArgumentDisp(signature.args.count()), inMemory: inMemory, room: room)
 		none then u.asm.bitXor(resultWord(), src: resultWord())
 	end 'result'
 end 'stubGiveResult'
+
+function stubGiveValue(mutates u CodeUnit, value ast.CValue, place Imm32, inMemory bool, room Count)
+	if not value.isRecord 'scalar'
+		stubWidenResult(u, t: value.scalarType())
+		return
+	end 'scalar'
+	stubStoreRecord(u, size: value.size, place: place, inMemory: inMemory, room: room)
+	u.asm.bitXor(resultWord(), src: resultWord())
+end 'stubGiveValue'
+
+// stubStoreRecord copies the bytes of a record that C returned, in the room in memory or in the register that stubHoldResult kept, to
+// the address that the word of the record of the call at place has.
+function stubStoreRecord(mutates u CodeUnit, size Count, place Imm32, inMemory bool, room Count)
+	u.asm.load(rdi, base: rbp, disp: stubRecordSlot)
+	u.asm.load(rdi, base: rdi, disp: place)
+	if inMemory 'room'
+		u.asm.lea(rsi, base: rsp, disp: imm32Of(room))
+	end 'room' else 'register'
+		u.asm.lea(rsi, base: rbp, disp: stubResultSlot)
+	end 'register'
+	stubCopyBytes(u, count: size)
+end 'stubStoreRecord'
 
 function stubWidenResult(mutates u CodeUnit, t ast.CType)
 	let into = resultWord()

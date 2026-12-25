@@ -6103,9 +6103,17 @@ A program without one has neither, and its image has the bytes that it would hav
 A signature (`ast.ForeignSignature`, `maxon-bin/ast/ctypes.maxon`) has a `CValue` for each argument and for the result: a value as C lays
 it out, by its size, its alignment and its leaves, each a C type at an offset; a number, a `bool` and a text are one leaf. How C is given such values is
 in one table (`foreignCallPlaces`, `maxon-bin/backend/foreignconventions.maxon`): from a signature and a target to the place of every argument and of
-the result, in pieces of at most 8 bytes, each in a register of a class or at an offset of the stack arguments, and the size of those. It has
-Win64, for scalars. The code of a stub (`maxon-bin/backend/foreignstubs_x64.maxon`) moves the pieces to their places. One function of it
+the result, in pieces of at most 8 bytes, each in a register of a class or at an offset of the stack arguments, and the size of those. A
+record that C takes by address has the place of that address instead, and a result in memory says how C is given the room for it. The table
+has Win64, System V on x64, AAPCS64 and Apple's arm64, for scalars and for records of any size. The code of a stub
+(`maxon-bin/backend/foreignstubs_x64.maxon`) moves the pieces to their places, for Win64. One function of it
 calls C (`stubCallC`), and one says where the stack arguments start (`stubStackArgument`).
+
+A stub takes one word, the address of the record of the call, whose argument words follow its header (`foreignCallArgumentsOffset`). The
+argument word of a record is the address of its bytes. Where the result is a record, one word more, after the last argument's, is the
+address of the place for its bytes: the stub writes as many as the record has there, and gives 0 as the result word. C is given neither address: a record
+that goes by address is copied into the stub's own frame, above the outgoing arguments, at a multiple of 16, and a result in memory is written to room
+there first. A frame of more than a page touches each of its pages in order.
 
 The runtime's part is in two files: `runtime/foreign.maxon` has the request, the reading of the reply and the worker's loop, and
 `runtime/windows_foreign.maxon` what Windows does for them: the start and the end of the worker, the wake and the wait on each side, and the
