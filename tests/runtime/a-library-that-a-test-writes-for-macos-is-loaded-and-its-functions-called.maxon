@@ -1,0 +1,134 @@
+// The library of the support file dylibs is one that macOS loads: dyld finds each of its functions by name, with the code that
+// arm64_callees has for it, and those that take words alone give what their C does. So are its other shapes: it loads the libraries that
+// it needs or is refused without them, it is refused without a signature, and one with a wrong hash of a page ends the program that
+// loads it. The number of each argument's part is its place, so each sum is that of the squares of 1 to 14.
+// with: arm64_callees
+// with: dylibs
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> functions found with their code: 25
+//> which_copy: 7
+//> records in registers: 1015
+//> records by address: 1015
+//> with a library that it needs: 200
+//> without it: refused
+//> without a signature: refused
+//> with a wrong hash of a page: killed by the signal 9
+
+let loadNow = 2 as Count
+
+let loadDeadlineMs = 8000 as Count
+
+let wrongPath = "./wrong.dylib"
+
+let codeWordBytes = 4 as Count
+
+function place(path String, image ByteArray)
+	let room = allocUncounted(image.count())
+	for (i, b) in image.enumerated() 'bytes'
+		__Raw.storeByte(room, offset: i as Count, value: b)
+	end 'bytes'
+	let refused = writeFile(path, data: room, length: image.count(), executable: false)
+	freeUncounted(room)
+	if refused != 0 then panic("{path} was not written: {refused}")
+end 'place'
+
+function removed(path String)
+	var refused = 0 as Count
+	osDelete(path, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("{path} was not deleted: {refused}")
+end 'removed'
+
+// loaded is the handle of a library, 0 for one that is refused.
+function loaded(path String) returns Count
+	let text = cStringOf(path)
+	let library = __Raw.callImport2("dlopen", arg1: text, arg2: loadNow)
+	freeUncounted(text)
+	return library
+end 'loaded'
+
+function functionNamed(library Count, name String) returns Count
+	let text = cStringOf(name)
+	let address = __Raw.callImport2("dlsym", arg1: library, arg2: text)
+	freeUncounted(text)
+	if address == 0 then panic("the library has no {name}")
+	return address
+end 'functionNamed'
+
+function copyOf(library Count) returns Count
+	return __Raw.callHost0(functionNamed(library, name: "which_copy"))
+end 'copyOf'
+
+function outcomeOf(library Count) returns String
+	return "refused" if library == 0 else "{copyOf(library)}"
+end 'outcomeOf'
+
+// foundWithCode is how many functions the library has, each of which must be its code.
+function foundWithCode(library Count, callees Arm64Callees) returns Count
+	for callee in callees 'callees'
+		let address = functionNamed(library, name: callee.name)
+		var at = 0 as Count
+		for word in callee.words 'words'
+			if __Raw.loadWord32(address, offset: at) != word as Count then panic("{callee.name} has other code {at} bytes in")
+			at = __Raw.wrappingAdd(at, right: codeWordBytes)
+		end 'words'
+	end 'callees'
+	return callees.count()
+end 'foundWithCode'
+
+// threeWords is a record of three int64_t, the first a number and each other one more.
+function threeWords(first Count) returns Count
+	let record = alloc(3 * wordBytes)
+	__Raw.storeWord(record, offset: 0, value: first)
+	__Raw.storeWord(record, offset: wordBytes, value: __Raw.wrappingAdd(first, right: 1))
+	__Raw.storeWord(record, offset: 2 * wordBytes, value: __Raw.wrappingAdd(first, right: 2))
+	return record
+end 'threeWords'
+
+function endOfLoad() returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: wrongPath)
+	let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0), ms: loadDeadlineMs)
+	let kind = subprocessResultStatusKind(result)
+	let code = subprocessResultStatusCode(result)
+	subprocessResultRelease(result)
+	return "killed by the signal {code}" if kind == resultSignalled else "the status kind {kind} and the code {code}"
+end 'endOfLoad'
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: wrongPath) 'loader'
+		return 1 if loaded(wrongPath) == 0 else 0
+	end 'loader'
+	place("./which.dylib", image: dylibOf(7))
+	place("./needed.dylib", image: dylibOf(100))
+	place("./needs.dylib", image: dylibOf(200, installName: "@rpath/libneeds.dylib", needs: ["@loader_path/needed.dylib"]))
+	place("./lacks.dylib", image: dylibOf(201, needs: ["@loader_path/absent.dylib"]))
+	place("./unsigned.dylib", image: dylibOf(202, signature: DylibSignature.missing))
+	place(wrongPath, image: dylibOf(203, signature: DylibSignature.wrongPage))
+	let library = loaded("./which.dylib")
+	if library == 0 then panic("the library is refused")
+	var callees = bothCallees()
+	callees.append(appleCallees())
+	callees.push(whichCopy(7))
+	print("functions found with their code: {foundWithCode(library, callees: callees)}\n")
+	print("which_copy: {copyOf(library)}\n")
+	// Each record in the registers that its bytes fill, the lowest byte first.
+	let inRegisters = __Raw.callHost7(functionNamed(library, name: "records_in_registers"), arg1: 0x030201, arg2: 0x0807060504, arg3: 0x0000000A00000009, arg4: 11, arg5: 12, arg6: 13, arg7: 14)
+	print("records in registers: {inRegisters}\n")
+	let first = threeWords(1)
+	let second = threeWords(11)
+	let byAddress = __Raw.callHost10(functionNamed(library, name: "records_by_address"), arg1: first, arg2: 4, arg3: 5, arg4: 6, arg5: 7, arg6: 8, arg7: 9, arg8: 10, arg9: second, arg10: 14)
+	free(first)
+	free(second)
+	print("records by address: {byAddress}\n")
+	print("with a library that it needs: {outcomeOf(loaded("./needs.dylib"))}\n")
+	print("without it: {outcomeOf(loaded("./lacks.dylib"))}\n")
+	print("without a signature: {outcomeOf(loaded("./unsigned.dylib"))}\n")
+	print("with a wrong hash of a page: {endOfLoad()}\n")
+	for path in ["./which.dylib", "./needed.dylib", "./needs.dylib", "./lacks.dylib", "./unsigned.dylib", wrongPath] 'files'
+		removed(path)
+	end 'files'
+	return 0
+end 'main'

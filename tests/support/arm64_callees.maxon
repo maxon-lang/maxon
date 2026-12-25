@@ -1,0 +1,119 @@
+// C functions as their machine code for arm64, which a test puts in a library that it writes, since no test has a C compiler. Each has its C
+// above it, and its words are what Apple's clang 21 makes of that with -O2 -mcpu=generic and no vectorizer, so they hold a caller to the
+// convention as a compiler of C has it and not as Maxon does.
+//
+// The C has these records: r3 and r5, of so many uint8_t in an array b; r12, of three int32_t a, b and c; r16 and r24, of two and three
+// int64_t; q16, of one __int128 q, which aligns it to 16; f1 to f4, of so many float a, b, c and d; d2 and d4, of so many double.
+//
+// A function that takes them gives the sum, modulo 2 to the 64, of every part of its arguments times the part's place among all of them:
+// P(n, v) is (uint64_t)(int64_t)v * n, and R3, R5, R12, R16, Q16, R24, F2, F3 and F4 are that sum over a record's parts from the
+// place n on, the low half of a q first. So an argument read from another's place, or without its sign, shows as long as the parts are
+// neither 0 nor equal. The functions that give a record take its parts in another order than it has them where they could else be
+// left where they are.
+
+export typealias MachineWord = int(0 to u32.max)
+
+export typealias MachineWords = Array with MachineWord
+
+export type Arm64Callee
+	export let name as String
+	export let words as MachineWords
+
+	static function make(consumes name String, consumes words MachineWords) returns Arm64Callee
+		return Arm64Callee{name: name, words: words}
+	end 'make'
+end 'Arm64Callee'
+
+export typealias Arm64Callees = Array with Arm64Callee
+
+// CopyNumber is the number that tells one copy of a library from another.
+export typealias CopyNumber = int(0 to 255)
+
+let returnWord = 0xD65F03C0
+
+// mov w0, 0, whose number is the 16 bits from bit 5 on.
+let moveToResult = 0x52800000
+
+let movedNumberUnit = 0x20
+
+// whichCopy is int which_copy(void) { return number; }, the same under both conventions.
+export function whichCopy(number CopyNumber) returns Arm64Callee
+	return Arm64Callee.make("which_copy", words: [moveToResult + number * movedNumberUnit, returnWord])
+end 'whichCopy'
+
+// bothCallees are the functions whose code clang makes the same for macOS and Linux: none has a scalar narrower than 64 bits, a record of
+// floats on the stack or a q16 after an odd number of words.
+export function bothCallees() returns Arm64Callees
+	var callees = Arm64Callees.create(0)
+	// int64_t records_in_registers(r3 a, r5 b, r12 c, r16 d, int64_t e) { return R3(1, a) + R5(4, b) + R12(9, c) + R16(12, d) + P(14, e); }
+	callees.push(Arm64Callee.make("records_in_registers", words: [0xD347FC08, 0xD350FC09, 0xD3505C0A, 0xD348FC2B, 0xD3483C2C, 0xD35DFC2D, 0x927F1D08, 0x8B290549, 0xD37E1C2A, 0x8B2B098B, 0x8B200108, 0x927D1DAD, 0x8B0A0129, 0xD3505C2C, 0x528000CA, 0x8B090108, 0x8B0B01A9, 0x528001CB, 0x8B090108, 0xD358FC29, 0x9BAA2188, 0x528001AA, 0xCB290108, 0x8B290D08, 0x52800189, 0x9B0A20A8, 0x5280014A, 0x9B092088, 0x9360FC49, 0x9B2A2128, 0x93407C49, 0x5280016A, 0x9B0B20C8, 0x8B22CD29, 0x8B090108, 0x9B2A2060, 0xD65F03C0]))
+	// int64_t aligned_record_first(q16 a, int64_t b) { return Q16(1, a) + P(3, b); }
+	callees.push(Arm64Callee.make("aligned_record_first", words: [0x8B020448, 0x8B000108, 0x8B010500, 0xD65F03C0]))
+	// int64_t record_not_split(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, r16 h, int64_t i) { return P(1,
+	// a) + P(2, b) + P(3, c) + P(4, d) + P(5, e) + P(6, f) + P(7, g) + R16(8, h) + P(10, i); }
+	callees.push(Arm64Callee.make("record_not_split", words: [0x8B020448, 0x8B010409, 0x528000CA, 0xF9400BEB, 0x5280014C, 0x8B080128, 0x8B040889, 0x8B030908, 0x8B090108, 0x9B0A20A8, 0xA94027EA, 0x8B090D29, 0xCB060108, 0x8B060D08, 0x8B090108, 0x8B0A0D08, 0x9B0C2160, 0xD65F03C0]))
+	// int64_t floats_in_registers(f1 a, f3 b, f4 c) { return P(1, a.a) + F3(2, b) + F4(5, c); }
+	callees.push(Arm64Callee.make("floats_in_registers", words: [0x9E380048, 0x9E380009, 0x9E38002A, 0x9E38006B, 0x9E3800AC, 0x8B080508, 0x8B090108, 0x9E380089, 0x8B0A0508, 0x528000CA, 0x8B0B0908, 0x9E3800EB, 0x9B0A2188, 0x9E3800CA, 0x8B090929, 0x8B090108, 0xCB0A0108, 0x8B0A0D08, 0x8B0B0D00, 0xD65F03C0]))
+	// int64_t doubles_in_registers(f2 a, d2 b, d4 c) { return F2(1, a) + F2(3, b) + F4(5, c); }
+	callees.push(Arm64Callee.make("doubles_in_registers", words: [0x9E380008, 0x9E380029, 0x9E78004A, 0x9E78006B, 0x9E7800AC, 0x8B090508, 0x8B0A0549, 0x9E78008A, 0x8B0B0908, 0x528000CB, 0x8B090108, 0x9E7800C9, 0x8B0A094A, 0x9B0B2188, 0x9E7800EB, 0x8B0A0108, 0xCB090108, 0x8B090D08, 0x8B0B0D00, 0xD65F03C0]))
+	// int64_t records_by_address(r24 a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, r24 i, int64_t j) {
+	// return R24(1, a) + P(4, b) + P(5, c) + P(6, d) + P(7, e) + P(8, f) + P(9, g) + P(10, h) + R24(11, i) + P(14, j); }
+	callees.push(Arm64Callee.make("records_by_address", words: [0x8B020848, 0x528000C9, 0x5280014A, 0xF940080C, 0x8B010908, 0x9B092068, 0x8B060CC9, 0xCB040108, 0x8B040D08, 0x8B050D08, 0x8B090108, 0xA94027EB, 0x9B0A20E8, 0x528001CA, 0x9B0A2128, 0xA9402809, 0x8B090108, 0x8B0C0589, 0xA940356C, 0x8B0A0508, 0x5280016A, 0x8B090108, 0x52800189, 0x9B0A2188, 0x528001AA, 0x9B0921A8, 0xF9400969, 0x9B0A2120, 0xD65F03C0]))
+	// r24 gives_24_bytes(int64_t a, int64_t b, int64_t c) { return (r24){a, b, c}; }
+	callees.push(Arm64Callee.make("gives_24_bytes", words: [0xA9000500, 0xF9000902, 0xD65F03C0]))
+	// r3 gives_3_bytes(int64_t a, int64_t b, int64_t c) { return (r3){{a, b, c}}; }
+	callees.push(Arm64Callee.make("gives_3_bytes", words: [0x53181C28, 0x2A024108, 0x33001C08, 0x2A0803E0, 0xD65F03C0]))
+	// r5 gives_5_bytes(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) { return (r5){{a, b, c, d, e}}; }
+	callees.push(Arm64Callee.make("gives_5_bytes", words: [0x53081C68, 0xAA048108, 0xB3701C48, 0xB3781C28, 0xB3401C08, 0xAA0803E0, 0xD65F03C0]))
+	// r12 gives_12_bytes(int64_t a, int64_t b, int64_t c) { return (r12){a, b, c}; }
+	callees.push(Arm64Callee.make("gives_12_bytes", words: [0xB3607C20, 0x2A0203E1, 0xD65F03C0]))
+	// r16 gives_16_bytes(int64_t a, int64_t b) { return (r16){b, a}; }
+	callees.push(Arm64Callee.make("gives_16_bytes", words: [0xAA0003E8, 0xAA0103E0, 0xAA0803E1, 0xD65F03C0]))
+	// q16 gives_16_aligned_bytes(int64_t a, int64_t b) { return (q16){(__int128)(((unsigned __int128)(uint64_t)a << 64) | (uint64_t)b)}; }
+	callees.push(Arm64Callee.make("gives_16_aligned_bytes", words: [0xAA0003E8, 0xAA0103E0, 0xAA0803E1, 0xD65F03C0]))
+	// f1 gives_1_float(double a) { return (f1){a}; }
+	callees.push(Arm64Callee.make("gives_1_float", words: [0x1E624000, 0xD65F03C0]))
+	// f2 gives_2_floats(double a, double b) { return (f2){b, a}; }
+	callees.push(Arm64Callee.make("gives_2_floats", words: [0x1E624022, 0x1E624001, 0x1E204040, 0xD65F03C0]))
+	// f3 gives_3_floats(double a, double b, double c) { return (f3){c, a, b}; }
+	callees.push(Arm64Callee.make("gives_3_floats", words: [0x1E624044, 0x1E624003, 0x1E624022, 0x1E204080, 0x1E204061, 0xD65F03C0]))
+	// f4 gives_4_floats(double a, double b, double c, double d) { return (f4){d, a, b, c}; }
+	callees.push(Arm64Callee.make("gives_4_floats", words: [0x1E624066, 0x1E624004, 0x1E624025, 0x1E624043, 0x1E2040C0, 0x1E204081, 0x1E2040A2, 0xD65F03C0]))
+	// d2 gives_2_doubles(double a, double b) { return (d2){b, a}; }
+	callees.push(Arm64Callee.make("gives_2_doubles", words: [0x1E604002, 0x1E604020, 0x1E604041, 0xD65F03C0]))
+	// d4 gives_4_doubles(double a, double b, double c, double d) { return (d4){d, a, b, c}; }
+	callees.push(Arm64Callee.make("gives_4_doubles", words: [0x1E604044, 0x1E604022, 0x1E604001, 0x1E604060, 0x1E604083, 0xD65F03C0]))
+	return callees
+end 'bothCallees'
+
+// appleCallees are those that hold a caller to what Apple has of its own: scalars and records of floats at their own size and alignment on
+// the stack, a narrow argument extended by the caller to 32 bits, and a q16 in any two registers in a row.
+export function appleCallees() returns Arm64Callees
+	var callees = Arm64Callees.create(0)
+	// int64_t scalars(int8_t a, int16_t b, int8_t c, int32_t d, int8_t e, int64_t f, uint8_t g, bool h, float i, double j, float k, double l,
+	// float m, double n, float o, double p, int8_t q, int16_t r, int8_t s, int32_t t, float u, int8_t v, double w, int64_t x, uint8_t y, bool
+	// z) { return P(1, a) + P(2, b) + P(3, c) + P(4, d) + P(5, e) + P(6, f) + P(7, g) + P(8, h) + P(9, i) + P(10, j) + P(11, k) + P(12, l) +
+	// P(13, m) + P(14, n) + P(15, o) + P(16, p) + P(17, q) + P(18, r) + P(19, s) + P(20, t) + P(21, u) + P(22, v) + P(23, w) + P(24, x) +
+	// P(25, y) + P(26, z); }
+	callees.push(Arm64Callee.make("scalars", words: [0x937F7C28, 0x93407C49, 0x93407C8A, 0x710000FF, 0x5280010B, 0x9E38004C, 0x8B20C108, 0x8B22C529, 0x9A9F116B, 0x79C007ED, 0x8B090108, 0x8B24C949, 0x528000CA, 0x8B23C908, 0x8B090108, 0x9E380009, 0xBD400FE0, 0x9B0A20A8, 0x9E78002A, 0x9E38000E, 0xFD400FE0, 0x8B090D29, 0xCB264108, 0x8B090169, 0x5280014B, 0x8B264D08, 0x8B090108, 0x52800169, 0x9B0B2148, 0x9E78006A, 0x9E38008B, 0x9B092188, 0x52800189, 0xB9800BEC, 0x9B092148, 0x528001A9, 0x9E7800AA, 0x9B092168, 0x528001C9, 0x9E7800EB, 0x9B092148, 0x9E3800C9, 0x39C003EA, 0xCB090108, 0x8B091108, 0x93407D49, 0x8B0B1108, 0x8B2AD129, 0x39C013EA, 0x5280024B, 0x8B090108, 0x52800269, 0x9B2B21A8, 0x528002CB, 0x9B292148, 0x52800289, 0x39C043EA, 0x9B292188, 0x528002A9, 0x9B0921C8, 0x9E780009, 0x9B2B2148, 0x528002EA, 0x5280032B, 0x9B0A2128, 0xF94013E9, 0x5280030A, 0x9B0A2128, 0x3940A3E9, 0x3940A7EA, 0x7100015F, 0x9BAB2128, 0x52800349, 0x9A9F1129, 0x8B090100, 0xD65F03C0]))
+	// int64_t aligned_record_after_a_word(int64_t a, q16 b, int64_t c) { return P(1, a) + Q16(2, b) + P(4, c); }
+	callees.push(Arm64Callee.make("aligned_record_after_a_word", words: [0x8B010409, 0x8B020448, 0x8B030929, 0x8B080120, 0xD65F03C0]))
+	// int64_t records_on_the_stack(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int8_t i, int8_t
+	// j, r3 k, int8_t l, r5 m, int8_t n, int16_t o, r12 p, int8_t q, r16 r, int8_t s) { return P(1, a) + P(2, b) + P(3, c) + P(4, d) + P(5,
+	// e) + P(6, f) + P(7, g) + P(8, h) + P(9, i) + P(10, j) + R3(11, k) + P(14, l) + R5(15, m) + P(20, n) + P(21, o) + R12(22, p) + P(25, q)
+	// + R16(26, r) + P(28, s); }
+	callees.push(Arm64Callee.make("records_on_the_stack", words: [0x8B020448, 0x8B010409, 0x528000CA, 0xF94007EC, 0x39C007ED, 0x5280014F, 0x8B080128, 0x8B040889, 0xF9400FEB, 0x8B030908, 0xD3483D8E, 0x8B090108, 0x39C003E9, 0x9B0A20A8, 0x93407D2A, 0x8B29CD49, 0x92401D8A, 0xD3505D8C, 0xCB060108, 0x8B060D08, 0x8B070D08, 0x8B090108, 0x52800169, 0x9B2F21A8, 0xF94017ED, 0x9BA92148, 0x52800189, 0x39C043EA, 0x9BA921C8, 0x528001A9, 0x5280024E, 0x9BA92188, 0x528001C9, 0xD344FD6C, 0x9B292148, 0xD3505D6A, 0x927C1D89, 0x39C083EC, 0x8B090108, 0xD350FD69, 0xCB2B0108, 0x8B291149, 0x53187D6A, 0x8B2B1108, 0xD3609D6B, 0x8B090108, 0x52800269, 0x9BAE2148, 0x79C047EA, 0x9BA92168, 0x52800289, 0x9360FDAB, 0x9B292188, 0x528002A9, 0x39C0E3EC, 0x9B292148, 0x528002E9, 0x9B292168, 0x52800329, 0x5280036B, 0x9B292188, 0xA9442BE9, 0x9B0B2148, 0x5280034A, 0x39C143EB, 0x9B0A2128, 0xB98033E9, 0x528002CA, 0x9B2A21A8, 0x5280030A, 0x9B2A2128, 0x52800389, 0x9B292160, 0xD65F03C0]))
+	// int64_t aligned_record_on_the_stack(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int8_t i,
+	// q16 j, int8_t k, int8_t l) { return P(1, a) + P(2, b) + P(3, c) + P(4, d) + P(5, e) + P(6, f) + P(7, g) + P(8, h) + P(9, i) + Q16(10,
+	// j) + P(12, k) + P(13, l); }
+	callees.push(Arm64Callee.make("aligned_record_on_the_stack", words: [0x8B020448, 0x8B010409, 0x528000CA, 0xF9400BEB, 0x8B080128, 0x8B040889, 0x8B030908, 0x8B090108, 0x39C003E9, 0x9B0A20A8, 0x93407D2A, 0x8B29CD49, 0x5280014A, 0xCB060108, 0x8B060D08, 0x8B070D08, 0x8B090108, 0xF9400FE9, 0x9B0A2168, 0x5280016A, 0x5280018B, 0x9B0A2128, 0x39C083E9, 0x39C087EA, 0x9B2B2128, 0x528001A9, 0x9B292140, 0xD65F03C0]))
+	// int64_t floats_on_the_stack(double a, double b, double c, double d, double e, double f, double g, double h, int8_t i, f1 j, f3 k, float
+	// l, d2 m, float n, f2 o, f4 p, float q, d4 r, float s) { return P(1, a) + P(2, b) + P(3, c) + P(4, d) + P(5, e) + P(6, f) + P(7, g) +
+	// P(8, h) + P(9, i) + P(10, j.a) + F3(11, k) + P(14, l) + F2(15, m) + P(17, n) + F2(18, o) + F4(20, p) + P(24, q) + F4(25, r) + P(29, s);
+	// }
+	callees.push(Arm64Callee.make("floats_on_the_stack", words: [0x9E780008, 0x9E78002A, 0xBD4003E0, 0x9E78004C, 0x9E780069, 0x9E78008B, 0x8B0A0508, 0x9E7800AA, 0x8B0C058C, 0x8B0B096B, 0x8B0C0108, 0x8B090908, 0x528000C9, 0x8B0B0108, 0x93407C0B, 0x9B092148, 0x9E7800C9, 0x9E7800EA, 0x8B20CD6B, 0xCB090108, 0x8B090D08, 0x9E380009, 0x2D4087E0, 0x8B0A0D08, 0x5280014A, 0x9E38002C, 0x8B0B0108, 0x9B0A2128, 0x9E380009, 0x5280018A, 0x2D4183E1, 0x9B0A2188, 0x5280016A, 0x5280026C, 0x9E38002B, 0x9B0A2128, 0x528001A9, 0x9E38000A, 0x6D4183E1, 0x9B092168, 0x528001C9, 0x9B092148, 0x9E780009, 0x9E78002A, 0x2D4503E2, 0xBD4033E1, 0x9E38004B, 0x8B091108, 0x9E380029, 0xCB0A0108, 0x8B0B116B, 0x8B0A1108, 0x9E38000A, 0x2D4687E0, 0x8B0B0108, 0x9B0C2128, 0x52800249, 0x9E38002B, 0x9B092148, 0x9E380009, 0x528002AA, 0x2D4783E1, 0x9B0A2168, 0x5280028A, 0x9E38002B, 0x9B0A2128, 0x528002C9, 0x9E38000A, 0xBD4047E0, 0x9B092168, 0x528002E9, 0x9E38000B, 0x6D4483E1, 0x9B092148, 0x52800309, 0x9E78000A, 0x9B092168, 0x9E780029, 0x5280034B, 0x6D4583E1, 0x9B0B2148, 0x5280032A, 0x9E78002B, 0x9B0A2128, 0x52800369, 0x9E78000A, 0xBD406BE0, 0x9B092168, 0x52800389, 0x9E38000B, 0x9B092148, 0x528003A9, 0x9B092160, 0xD65F03C0]))
+	// int64_t floats_not_split(double a, double b, double c, double d, double e, double f, f3 g, float h) { return P(1, a) + P(2, b) + P(3,
+	// c) + P(4, d) + P(5, e) + P(6, f) + F3(7, g) + P(10, h); }
+	callees.push(Arm64Callee.make("floats_not_split", words: [0x9E780008, 0x9E780029, 0x9E78004A, 0x9E78006B, 0x2D4003E1, 0x9E78008C, 0x8B0A054A, 0x8B090508, 0x9E7800A9, 0x8B0A0108, 0x8B0C098A, 0x8B0B0908, 0x528000CB, 0x8B0A0108, 0x9E38002A, 0x9B0B2128, 0x9E380009, 0x2D4107E0, 0x9E38000B, 0x8B090D08, 0x9E380029, 0xCB0A0108, 0x8B0B0D6B, 0x8B0A0D08, 0x5280014A, 0x8B0B0108, 0x9B0A2120, 0xD65F03C0]))
+	return callees
+end 'appleCallees'

@@ -1,0 +1,403 @@
+// Dynamic libraries for arm64 macOS that a test writes from bytes, since no test has a C compiler: each has which_copy, which returns a
+// number of the test's choice, which tells one copy from another, and the functions of arm64_callees, which a test names beside this file.
+// How it is signed, its install name and the libraries it needs are the test's choice too. The compiler's own writer and signer make
+// programs alone, and are modules that no test of the corpus can name.
+//
+// macOS keeps what it checked of a signature with the file, so a test puts another library at a path as a new file: it deletes the old one
+// first, or a program that loads the new one can be killed.
+// with: arm64_callees
+
+// DylibSignature is how a library is signed.
+export enum DylibSignature
+	// Ad hoc, as the linker signs.
+	adHoc
+	// Ad hoc, with a wrong hash of the page that holds the load commands: macOS kills the process that loads the library.
+	wrongPage
+	// Not at all: the load is refused.
+	missing
+end 'DylibSignature'
+
+typealias CalleePlaces = Array with Count
+
+typealias MachAlignment = int(1 to 16384)
+
+typealias ShiftBits = int(0 to 56)
+
+let machMagic64 = 0xFEEDFACF
+
+let machCpuArm64 = 0x0100000C
+
+let machTypeDylib = 6
+
+// The library is bound by dyld, needs no name that it does not have and names the library of each name that it needs.
+let machDylibFlags = 0x85
+
+let loadSegment64 = 0x19
+
+let loadDylib = 0x0C
+
+let loadIdDylib = 0x0D
+
+let loadUuid = 0x1B
+
+let loadCodeSignature = 0x1D
+
+let loadBuildVersion = 0x32
+
+// The one command that holds the exports trie and that the dyld of macOS 13 takes without a symbol table: it refuses a library that has
+// neither this nor LC_DYSYMTAB, whatever else has the trie.
+let loadDyldInfoOnly = 0x80000022
+
+let machHeaderBytes = 32
+
+let segmentCommandBytes = 72
+
+let sectionBytes = 80
+
+let uuidCommandBytes = 24
+
+let buildVersionCommandBytes = 24
+
+let dyldInfoCommandBytes = 48
+
+// The places and sizes of the rebases and of the three kinds of binds, of which the library has none.
+let dyldInfoFixupBytes = 32
+
+let signatureCommandBytes = 16
+
+// A command of a library is its kind, its size, where its name starts, a timestamp and two versions.
+let dylibCommandBytes = 24
+
+let machNameBytes = 16
+
+let machUuidBytes = 16
+
+// The UUID is in the first load command, after its kind and size.
+let machUuidAt = machHeaderBytes + 8
+
+// Reading and running.
+let codeProtection = 5
+
+let readProtection = 1
+
+let codeSectionFlags = 0x80000400
+
+let platformOfMacos = 1
+
+// macOS 13.0, the oldest that Maxon's own programs run on.
+let oldestMacos = 0x000D0000
+
+// The page of arm64 macOS's memory, which the headers and the code share and the rest of the file follows.
+let machPageBytes = 0x4000
+
+// The code starts on the second page of the signature, so that the page of the load commands holds nothing else.
+let machCodeAt = 0x1000
+
+let systemLibrary = "/usr/lib/libSystem.B.dylib"
+
+// The fields of the signature are big-endian: an outer blob that holds one CodeDirectory, which hashes the file up to the signature.
+let signatureMagic = 0xFADE0CC0
+
+let directoryMagic = 0xFADE0C02
+
+// The outer blob's magic, size and count, then its one entry, a slot and an offset.
+let signatureHeadBytes = 20
+
+let directoryHeadBytes = 88
+
+let directoryVersion = 0x20400
+
+// Ad hoc, and signed by a linker.
+let directoryFlags = 0x20002
+
+let signedPageBytes = 0x1000
+
+let signedPageBits = 12
+
+let hashOfSha256 = 2
+
+let hashBytes = 32
+
+let signatureAlignment = 16
+
+let signedName = "maxon-test-library"
+
+// dylibOf is the file of a library whose which_copy returns a number. It needs libSystem, of which it uses nothing, since dyld refuses a
+// library that needs none, and the libraries of needs after it.
+export function dylibOf(number CopyNumber, signature DylibSignature = DylibSignature.adHoc, installName String = "@rpath/libwhich.dylib", needs StringArray = StringArray.create(0)) returns ByteArray
+	var callees = Arm64Callees.create(0)
+	callees.push(whichCopy(number))
+	callees.append(bothCallees())
+	callees.append(appleCallees())
+	var code = MachBytes.empty()
+	var places = CalleePlaces.create(0)
+	for callee in callees 'code'
+		places.push(placePast(machCodeAt, by: code.written.count()))
+		for word in callee.words 'words'
+			code.little(word as Count, bytes: 4)
+		end 'words'
+	end 'code'
+	let trie = exportsTrieOf(callees, places: places)
+	let signatureAt = roundedUp(placePast(machPageBytes, by: trie.count()), to: signatureAlignment)
+	let signatureBytes = match signature 'signed'
+		adHoc or
+		wrongPage gives signatureBytesOf(signatureAt)
+		missing gives 0 as Count
+	end 'signed'
+	var file = MachBytes.empty()
+	file.header(installName, needs: needs, codeBytes: code.written.count(), trieBytes: trie.count(), signatureAt: signatureAt, signatureBytes: signatureBytes)
+	file.zerosTo(machCodeAt)
+	file.written.append(code.written)
+	file.zerosTo(machPageBytes)
+	file.written.append(trie)
+	file.zerosTo(signatureAt)
+	file.identified()
+	if signatureBytes != 0 then file.signed(signature)
+	return file.written
+end 'dylibOf'
+
+// exportsTrieOf spells the names that dlsym finds: a root with an edge of each whole name, and a leaf for each. dyld takes the first edge
+// that begins the name it looks for, so no name may begin another.
+function exportsTrieOf(callees Arm64Callees, places CalleePlaces) returns ByteArray
+	var rootBytes = 2 as Count
+	for callee in callees 'edges'
+		for other in callees 'others'
+			if other.name != callee.name and other.name.startsWith(callee.name) then panic("the function {callee.name} hides {other.name}")
+		end 'others'
+		// The underscore, the name, its NUL and the leaf's place in two bytes.
+		rootBytes = placePast(rootBytes, by: placePast(callee.name.byteLength(), by: 4))
+	end 'edges'
+	var leaves = MachBytes.empty()
+	var root = MachBytes.empty()
+	root.little(0, bytes: 1)
+	root.little(callees.count(), bytes: 1)
+	for (i, callee) in callees.enumerated() 'names'
+		root.text("_{callee.name}")
+		root.uleb(placePast(rootBytes, by: leaves.written.count()))
+		var terminal = MachBytes.empty()
+		// A plain export, and its place from the start of the image.
+		terminal.uleb(0)
+		terminal.uleb(try places.get(i) otherwise panic("the function {callee.name} has no place"))
+		leaves.uleb(terminal.written.count())
+		leaves.written.append(terminal.written)
+		leaves.little(0, bytes: 1)
+	end 'names'
+	if root.written.count() != rootBytes then panic("a leaf's place in the exports trie is not two bytes")
+	root.written.append(leaves.written)
+	return root.written
+end 'exportsTrieOf'
+
+function signatureBytesOf(signedBytes Count) returns Count
+	return placePast(signatureHeadBytes, by: directoryBytesOf(signedBytes))
+end 'signatureBytesOf'
+
+function directoryBytesOf(signedBytes Count) returns Count
+	return placePast(hashesAt(), by: try signedPagesOf(signedBytes) * hashBytes otherwise panic("the library has too many pages"))
+end 'directoryBytesOf'
+
+function signedPagesOf(signedBytes Count) returns Count
+	return roundedUp(signedBytes, to: signedPageBytes) / signedPageBytes
+end 'signedPagesOf'
+
+// hashesAt is where the hashes of the pages start in the CodeDirectory, after the name and its NUL.
+function hashesAt() returns Count
+	return placePast(directoryHeadBytes, by: placePast(signedName.byteLength(), by: 1))
+end 'hashesAt'
+
+function roundedUp(size Count, to MachAlignment) returns Count
+	let over = size mod (to as Count)
+	if over == 0 then return size
+	return placePast(size, by: try (to as Count) - over otherwise panic("a remainder past its divisor"))
+end 'roundedUp'
+
+function placePast(at Count, by Count) returns Count
+	return try at + by otherwise panic("a part of the library is past its end")
+end 'placePast'
+
+// MachBytes is a part of a file, written from its start on.
+type MachBytes
+	var written as ByteArray
+	// How many load commands the part holds.
+	var commandCount as Count
+
+	static function empty() returns MachBytes
+		return MachBytes{written: ByteArray.create(0), commandCount: 0}
+	end 'empty'
+
+	function little(mutates self, value Count, bytes Count)
+		var rest = value
+		for _ in 0 upto bytes 'each'
+			self.written.push((rest and 0xFF) as Byte)
+			rest = rest shr 8
+		end 'each'
+	end 'little'
+
+	function big(mutates self, value Count, bytes Count)
+		for i in 0 upto bytes 'each'
+			let shift = try (bytes - 1 - i) * 8 as ShiftBits otherwise panic("a field of more than 8 bytes")
+			self.written.push(((value shr shift) and 0xFF) as Byte)
+		end 'each'
+	end 'big'
+
+	// uleb writes a number in groups of 7 bits, the lowest first, each but the last marked by its high bit.
+	function uleb(mutates self, value Count)
+		var rest = value
+		while rest > 0x7F 'more'
+			self.written.push((rest and 0x7F or 0x80) as Byte)
+			rest = rest shr 7
+		end 'more'
+		self.written.push(rest as Byte)
+	end 'uleb'
+
+	function text(mutates self, text String)
+		self.written.append(text.toByteArray())
+		self.written.push(0)
+	end 'text'
+
+	function zerosTo(mutates self, size Count)
+		if self.written.count() > size then panic("a part of the library is {self.written.count()} bytes where it has room for {size}")
+		self.written.resize(size)
+	end 'zerosTo'
+
+	function header(mutates self, installName String, needs StringArray, codeBytes Count, trieBytes Count, signatureAt Count, signatureBytes Count)
+		var commands = MachBytes.empty()
+		// First, so that its place is known; identified fills it in.
+		commands.command(loadUuid, bytes: uuidCommandBytes)
+		commands.zerosTo(uuidCommandBytes)
+		commands.segment("__TEXT", at: 0, bytes: machPageBytes, protection: codeProtection, sections: 1)
+		commands.codeSection(codeBytes)
+		commands.segment("__LINKEDIT", at: machPageBytes, bytes: try placePast(signatureAt, by: signatureBytes) - machPageBytes otherwise panic("the signature is before its segment"), protection: readProtection, sections: 0)
+		commands.library(loadIdDylib, name: installName)
+		commands.command(loadBuildVersion, bytes: buildVersionCommandBytes)
+		commands.little(platformOfMacos, bytes: 4)
+		commands.little(oldestMacos, bytes: 4)
+		// No SDK and no tool are named.
+		commands.little(0, bytes: 8)
+		commands.library(loadDylib, name: systemLibrary)
+		for name in needs 'needs'
+			commands.library(loadDylib, name: name)
+		end 'needs'
+		commands.command(loadDyldInfoOnly, bytes: dyldInfoCommandBytes)
+		commands.zerosTo(placePast(commands.written.count(), by: dyldInfoFixupBytes))
+		commands.little(machPageBytes, bytes: 4)
+		commands.little(trieBytes, bytes: 4)
+		if signatureBytes != 0 'signed'
+			commands.command(loadCodeSignature, bytes: signatureCommandBytes)
+			commands.little(signatureAt, bytes: 4)
+			commands.little(signatureBytes, bytes: 4)
+		end 'signed'
+		self.little(machMagic64, bytes: 4)
+		self.little(machCpuArm64, bytes: 4)
+		self.little(0, bytes: 4)
+		self.little(machTypeDylib, bytes: 4)
+		self.little(commands.commandCount, bytes: 4)
+		self.little(commands.written.count(), bytes: 4)
+		self.little(machDylibFlags, bytes: 4)
+		self.little(0, bytes: 4)
+		self.written.append(commands.written)
+	end 'header'
+
+	// command starts a load command of so many bytes in all.
+	function command(mutates self, kind Count, bytes Count)
+		self.commandCount = placePast(self.commandCount, by: 1)
+		self.little(kind, bytes: 4)
+		self.little(bytes, bytes: 4)
+	end 'command'
+
+	function segment(mutates self, name String, at Count, bytes Count, protection Count, sections Count)
+		self.command(loadSegment64, bytes: placePast(segmentCommandBytes, by: try sections * sectionBytes otherwise panic("a segment with too many sections")))
+		self.name(name)
+		self.little(at, bytes: 8)
+		self.little(roundedUp(bytes, to: machPageBytes), bytes: 8)
+		self.little(at, bytes: 8)
+		self.little(bytes, bytes: 8)
+		// The most and the first protection.
+		self.little(protection, bytes: 4)
+		self.little(protection, bytes: 4)
+		self.little(sections, bytes: 4)
+		self.little(0, bytes: 4)
+	end 'segment'
+
+	function codeSection(mutates self, codeBytes Count)
+		self.name("__text")
+		self.name("__TEXT")
+		self.little(machCodeAt, bytes: 8)
+		self.little(codeBytes, bytes: 8)
+		self.little(machCodeAt, bytes: 4)
+		// Aligned to 2 to the 2, and with no relocation.
+		self.little(2, bytes: 4)
+		self.little(0, bytes: 8)
+		self.little(codeSectionFlags, bytes: 4)
+		self.zerosTo(placePast(self.written.count(), by: 12))
+	end 'codeSection'
+
+	// name writes a segment's or a section's name, which fills its room with zeros.
+	function name(mutates self, name String)
+		let finish = placePast(self.written.count(), by: machNameBytes)
+		self.written.append(name.toByteArray())
+		self.zerosTo(finish)
+	end 'name'
+
+	function library(mutates self, kind Count, name String)
+		let size = roundedUp(placePast(dylibCommandBytes, by: placePast(name.byteLength(), by: 1)), to: 8)
+		let finish = placePast(self.written.count(), by: size)
+		self.command(kind, bytes: size)
+		self.little(dylibCommandBytes, bytes: 4)
+		// The timestamp and the two versions, which nothing holds this library to.
+		self.little(0, bytes: 8)
+		self.little(0, bytes: 4)
+		self.text(name)
+		self.zerosTo(finish)
+	end 'library'
+
+	// identified gives the library the UUID that every byte of it so far makes.
+	function identified(mutates self)
+		let digest = sha256(self.written)
+		for i in 0 upto machUuidBytes 'each'
+			try self.written.set(placePast(machUuidAt, by: i), value: digest.get(i)) otherwise panic("the library has no room for its UUID")
+		end 'each'
+	end 'identified'
+
+	// signed appends the signature of all the bytes so far.
+	function signed(mutates self, signature DylibSignature)
+		let limit = self.written.count()
+		let pages = signedPagesOf(limit)
+		var hashes = MachBytes.empty()
+		for page in 0 upto pages 'pages'
+			let start = try page * signedPageBytes otherwise panic("the library has too many pages")
+			let next = placePast(start, by: signedPageBytes)
+			let stop = next if next < limit else limit
+			hashes.written.append(sha256(try self.written.slice(start, endIndex: stop) otherwise panic("a page of the library is past its end")))
+		end 'pages'
+		if signature == DylibSignature.wrongPage then try hashes.written.set(0, value: hashes.written.get(0) xor 0xFF) otherwise panic("the signature has no hash")
+		self.big(signatureMagic, bytes: 4)
+		self.big(signatureBytesOf(limit), bytes: 4)
+		self.big(1, bytes: 4)
+		self.big(0, bytes: 4)
+		self.big(signatureHeadBytes, bytes: 4)
+		self.big(directoryMagic, bytes: 4)
+		self.big(directoryBytesOf(limit), bytes: 4)
+		self.big(directoryVersion, bytes: 4)
+		self.big(directoryFlags, bytes: 4)
+		self.big(hashesAt(), bytes: 4)
+		self.big(directoryHeadBytes, bytes: 4)
+		// No special slot, then the pages.
+		self.big(0, bytes: 4)
+		self.big(pages, bytes: 4)
+		self.big(limit, bytes: 4)
+		self.big(hashBytes, bytes: 1)
+		self.big(hashOfSha256, bytes: 1)
+		self.big(0, bytes: 1)
+		self.big(signedPageBits, bytes: 1)
+		// Nothing scattered, no team and no limit past 32 bits.
+		self.big(0, bytes: 8)
+		self.big(0, bytes: 8)
+		self.big(0, bytes: 8)
+		// The segment that runs, from the start of the file, and no flag, since the image is no main program.
+		self.big(0, bytes: 8)
+		self.big(machPageBytes, bytes: 8)
+		self.big(0, bytes: 8)
+		self.text(signedName)
+		self.written.append(hashes.written)
+	end 'signed'
+end 'MachBytes'
