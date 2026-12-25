@@ -499,7 +499,7 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 	sb = "{sb}// intrinsicRunsOnArch is whether a call of the intrinsic is lowered on the architecture (E3104): an intrinsic that names its architectures (arch) only on them, any other on every one.\nfunction intrinsicRunsOnArch(op Intrinsic, arch TargetArch) returns bool\n{loweredIfs(built, named: function(each Intrinsic) gives each.arch.clone(), variable: "arch", ty: "TargetArch")}\treturn true\nend 'intrinsicRunsOnArch'\n\n"
 	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}// intrinsicJudgedAtCall is whether the checker judges a call of the intrinsic on what only the call shows: its element,\n// its arguments, its receiver or the module and target that make it. A call through a bound shows none of these.\nfunction intrinsicJudgedAtCall(op Intrinsic) returns bool\n{trueIfs(judgedAtCall)}\treturn false\nend 'intrinsicJudgedAtCall'\n\n"
-	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{rawSurfaceText(t, built: built)}"
+	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{waitsText(built)}{rawSurfaceText(t, built: built)}"
 	sb = "{sb}{builtinHelpText(t, built: built)}"
 	var groups = StringArray.create(0)
 	for f in built.fns 'groups'
@@ -674,6 +674,29 @@ function columnOf(c Column, intrinsic Intrinsic) returns String
 	return intrinsic.measure.clone()
 end 'columnOf'
 
+typealias TextOfIntrinsic = function(Intrinsic) returns String
+
+// opMatch is the body of a function of an intrinsic: a match of every intrinsic with no default, so that a new one fails the
+// build until the table gives it a result. An arm is written for each of the results some intrinsic has, in their order, and
+// intrNone, which is no row's, takes the arm of none.
+function opMatch(built Built, results StringArray, none String, resultOf TextOfIntrinsic) returns String
+	var sb = "\treturn match op 'op'\n"
+	for result in results 'results'
+		var names = StringArray.create(0)
+		if result == none then names.push("intrNone")
+		for each in built.intrinsics 'intrinsics'
+			if resultOf(each) == result then names.push("intr{each.name}")
+		end 'intrinsics'
+		if names.count() > 0 then sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives {result}\n"
+	end 'results'
+	return "{sb}\tend 'op'\n"
+end 'opMatch'
+
+// caseOfColumn is the case of a column's enum that a value of the column is.
+function caseOfColumn(c Column, value String) returns String
+	return "{c.enumName}.{c.prefix}{output.upperFirst(value)}"
+end 'caseOfColumn'
+
 // columnsText is what the table says of what a call needs and does to a count: the three enums, a function from each intrinsic
 // to its value of each, which names every intrinsic so that a new one fails the build until the table gives it a value, the
 // widths, and provenTwin.
@@ -688,17 +711,13 @@ function columnsText(built Built) returns String
 		for v in c.values 'cases'
 			sb = "{sb}\t{c.prefix}{output.upperFirst(v)}\n"
 		end 'cases'
-		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nfunction {c.query}(op Intrinsic) returns {c.enumName}\n\treturn match op 'op'\n"
-		for (i, v) in c.values.enumerated() 'values'
-			// intrNone is no row's, and takes the value of a row that says nothing.
-			var names = StringArray.create(0)
-			if i == 0 then names.push("intrNone")
-			for each in built.intrinsics 'intrinsics'
-				if columnOf(c, intrinsic: each) == v then names.push("intr{each.name}")
-			end 'intrinsics'
-			if names.count() > 0 then sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives {c.enumName}.{c.prefix}{output.upperFirst(v)}\n"
-		end 'values'
-		sb = "{sb}\tend 'op'\nend '{c.query}'\n\n"
+		var results = StringArray.create(0)
+		for v in c.values 'results'
+			results.push(caseOfColumn(c, value: v))
+		end 'results'
+		let none = try results.get(0) otherwise panic("builtin: the column {c.enumName} has no value")
+		let arms = opMatch(built, results: results, none: none, resultOf: function(each Intrinsic) gives caseOfColumn(c, value: columnOf(c, intrinsic: each)))
+		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nfunction {c.query}(op Intrinsic) returns {c.enumName}\n{arms}end '{c.query}'\n\n"
 	end 'columns'
 	sb = "{sb}{widthsText(built)}"
 	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, or none for a row that has no such twin.\nfunction provenTwin(b Builtins, f FuncID) returns Option with FuncID\n"
@@ -711,8 +730,7 @@ function columnsText(built Built) returns String
 end 'columnsText'
 
 // widthsText is intrinsicWidth, how many elements a call of an intrinsic covers from its argument 0 on: a function from each
-// intrinsic to its width, named by the width so that a new intrinsic fails the build until the table gives it one. intrNone
-// covers the one element a row that says nothing does.
+// intrinsic to its width. intrNone covers the one element a row that says nothing does.
 function widthsText(built Built) returns String
 	var widths = Ints.create(0)
 	widths.push(defaultWidth)
@@ -720,17 +738,28 @@ function widthsText(built Built) returns String
 		if not widths.contains(each.width) then widths.push(each.width)
 	end 'intrinsics'
 	widths.sort()
-	var sb = "// intrinsicWidth is how many elements a call of an intrinsic covers from its argument 0 on.\nfunction intrinsicWidth(op Intrinsic) returns Count\n\treturn match op 'op'\n"
+	var results = StringArray.create(0)
 	for w in widths 'widths'
-		var names = StringArray.create(0)
-		if w == defaultWidth then names.push("intrNone")
-		for each in built.intrinsics 'intrinsics'
-			if each.width == w then names.push("intr{each.name}")
-		end 'intrinsics'
-		sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives {w}\n"
+		results.push("{w}")
 	end 'widths'
-	return "{sb}\tend 'op'\nend 'intrinsicWidth'\n\n"
+	let arms = opMatch(built, results: results, none: "{defaultWidth}", resultOf: function(each Intrinsic) gives "{each.width}")
+	return "// intrinsicWidth is how many elements a call of an intrinsic covers from its argument 0 on.\nfunction intrinsicWidth(op Intrinsic) returns Count\n{arms}end 'intrinsicWidth'\n\n"
 end 'widthsText'
+
+// waitingCase is the case of ast.Waiting that a word of the waits fact is.
+function waitingCase(word WaitWord) returns String
+	return "Waiting.{word.rawValue}"
+end 'waitingCase'
+
+// waitsText is intrinsicWaiting. A runtimeOnly row says no waits fact and a synthesized intrinsic has no row: both never wait.
+function waitsText(built Built) returns String
+	var results = StringArray.create(0)
+	for word in WaitWord.allCases 'words'
+		results.push(waitingCase(word))
+	end 'words'
+	let arms = opMatch(built, results: results, none: waitingCase(WaitWord.never), resultOf: function(each Intrinsic) gives waitingCase(each.waits))
+	return "// intrinsicWaiting is what a call of an intrinsic may wait for, as its rows say (waits). A runtimeOnly row says none and\n// a synthesized intrinsic has no row: neither waits.\nexport function intrinsicWaiting(op Intrinsic) returns Waiting\n{arms}end 'intrinsicWaiting'\n\n"
+end 'waitsText'
 
 // someSurface is a door of the raw surface as the Maxon of an Option that holds it.
 function someSurface(s Surface) returns String

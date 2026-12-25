@@ -86,6 +86,16 @@ let onFact = "on"
 
 let archFact = "arch"
 
+let waitsFact = "waits"
+
+// WaitWord is what the waits fact says a call of a row may wait for: a row spells a case's name, and its raw value is the
+// case of ast.Waiting that it is.
+enum WaitWord
+	never = "waitsNever"
+	parked = "waitsParked"
+	party = "waitsOnParty"
+end 'WaitWord'
+
 let rangeSeparator = ".."
 
 let listSeparator = ","
@@ -183,11 +193,12 @@ type FunctionRow
 	export var constant as Option with ConstantOperand
 	export var on as Option with StringArray
 	export var arch as Option with StringArray
+	export var waits as Option with String
 	export var familyFacts as StringArray
 
 	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
 		let help = row.text(10).trim().clone() if row.count() == 11 else ""
-		var f = FunctionRow{source: "{path}:{row.line}", help: help, message: "", owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, first: Option.none, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, reaches: Option.none, lower: Option.none, resultOf: Option.none, resultParts: Option.none, constant: Option.none, on: Option.none, arch: Option.none, familyFacts: StringArray.create(0)}
+		var f = FunctionRow{source: "{path}:{row.line}", help: help, message: "", owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, first: Option.none, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, reaches: Option.none, lower: Option.none, resultOf: Option.none, resultParts: Option.none, constant: Option.none, on: Option.none, arch: Option.none, waits: Option.none, familyFacts: StringArray.create(0)}
 		let receiverCell = row.column(3)
 		if receiverCell != tsv.noneCell 'receiver'
 			let receiver = try Receiver.fromRawValue(receiverCell) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(3, words: receiverWords()))
@@ -197,7 +208,11 @@ type FunctionRow
 				consumes then f.receiver = Option.some(receiver.rawValue.clone())
 			end 'taken'
 		end 'receiver'
+		var said = StringArray.create(0)
 		for w in tsv.words(row.column(8)) 'facts'
+			let key = Cut.of(w, separator: factSeparator).before.clone()
+			if said.contains(key) and not repeatedFacts.contains(key) then throw FunctionError.repeated(path.clone(), line: row.line, row: f.key(), key: key)
+			said.push(key)
 			try f.readFact(w, row: row, path: path)
 		end 'facts'
 		return f
@@ -223,7 +238,6 @@ type FunctionRow
 		if not filled(fact.after) then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
 		let value = fact.rest()
 		if key == messageFact 'message'
-			if message != "" then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
 			message = value.clone()
 			return
 		end 'message'
@@ -244,6 +258,7 @@ type FunctionRow
 		if key == constantFact then constant = Option.some(try ConstantOperand.parse(value, row: row, path: path))
 		if key == onFact then on = Option.some(try parseTargetNames(value, fact: onFact, row: row, path: path))
 		if key == archFact then arch = Option.some(try parseTargetNames(value, fact: archFact, row: row, path: path))
+		if key == waitsFact then waits = Option.some(value.clone())
 		if key == widthFact or key == wholeFact 'number'
 			let n = try tsv.integer(value, line: row.line) otherwise (error) 'integer'
 				throw FunctionError.cell(path.clone(), error: error)
@@ -335,10 +350,13 @@ end 'FunctionTables'
 
 typealias Ints = Array with FullRangeInt
 
-// flagFacts are the words a function row's facts may say alone, and valueFacts the ones they say before a value.
+// flagFacts are the words a function row's facts may say alone, and valueFacts the ones they say before a value. A row says
+// each key once, but for repeatedFacts, which it says once for each thing they name.
 let flagFacts = [checkedFact, mayOverlapFact, runtimeOnlyFact, divergesFact, needsAvx2Fact, atCallFact, lendsFact, placeFact]
 
-let valueFacts = [genericFact, boundFact, fieldFact, firstFact, requiresFact, countFact, measureFact, widthFact, provenFact, spansFact, wholeFact, entryFact, reachesFact, lowerFact, resultOfFact, resultPartsFact, constantFact, onFact, archFact]
+let valueFacts = [genericFact, boundFact, fieldFact, firstFact, requiresFact, countFact, measureFact, widthFact, provenFact, spansFact, wholeFact, entryFact, reachesFact, lowerFact, resultOfFact, resultPartsFact, constantFact, onFact, archFact, waitsFact]
+
+let repeatedFacts = [boundFact, wholeFact]
 
 // paramList is a cell of parameters apart by paramSeparator, a type's arguments in parentheses among them, none for tsv.noneCell.
 function paramList(text String) returns StringArray
@@ -365,6 +383,7 @@ export union FunctionError implements Error
 	file(error output.FileError)
 	cell(path String, error tsv.CellError)
 	fact(path String, line Count, word String)
+	repeated(path String, line Count, row String, key String)
 	strayRaw(path String, line Count)
 	family(error FamilyError)
 
@@ -373,6 +392,7 @@ export union FunctionError implements Error
 			file(error) gives error.text()
 			cell(path, error) gives "{path}:{error.text()}"
 			fact(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no fact of a function row"
+			repeated(path, line, row, key) gives "{path}:{line}: {row} says {key} twice"
 			strayRaw(path, line) gives "{path}:{line}: a raw row with no function row above it"
 			family(error) gives error.text()
 		end 'error'

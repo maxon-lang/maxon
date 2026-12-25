@@ -701,7 +701,10 @@ function noteCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.N
 		notePassedValues(c, p: p, ms: ms, at: at, callee: info.method, ordered: info.ordered)
 		return
 	end 'bound'
-	if not k.runsItsFunction() then return
+	if not k.runsItsFunction() 'rowless'
+		noteWaiting(c, w: k.rowlessWaiting())
+		return
+	end 'rowless'
 	noteCallee(c, p: p, ms: ms, callee: callee, args: calleeArgs(p, ms: ms, info: info), at: at)
 	notePassedValues(c, p: p, ms: ms, at: at, callee: callee, ordered: info.ordered)
 end 'noteCall'
@@ -1213,65 +1216,23 @@ function calleeArgs(p ast.Project, ms ast.ModuleState, info ast.CallInfo) return
 	return ast.TypeIDList.create(0)
 end 'calleeArgs'
 
+// noteWaiting notes what one call of the function being checked may wait for by itself.
+function noteWaiting(mutates c Checker, w ast.Waiting)
+	if w != ast.Waiting.waitsNever then c.waitNotes.push(WaitNote.waits)
+	if w == ast.Waiting.waitsOnParty then c.waitNotes.push(WaitNote.onParty)
+end 'noteWaiting'
+
 // noteCallee notes a call or an async start of a function, which the node at makes: a wait point among the built-ins, or an
 // edge to the function, which the walk follows.
 function noteCallee(mutates c Checker, p ast.Project, ms ast.ModuleState, callee ast.FuncID, consumes args ast.TypeIDList, at ast.NodeID)
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone 'intrinsic'
-		let w = intrinsicWaiting(intrinsic)
-		if w != ast.Waiting.waitsNever then c.waitNotes.push(WaitNote.waits)
-		if w == ast.Waiting.waitsOnParty then c.waitNotes.push(WaitNote.onParty)
+		noteWaiting(c, w: ast.intrinsicWaiting(intrinsic))
 		noteIntrinsicEntry(c, p: p, ms: ms, op: intrinsic, at: at)
 		return
 	end 'intrinsic'
 	c.waitCalls.push(WaitCall.call(callee, args: args, at: at))
 end 'noteCallee'
-
-// intrinsicWaiting is what a built-in may wait for, whether it is called by name or is the method a bound call reaches at an
-// instance's type argument: quiesce waits for every other green thread, so on another party, and awaitAny waits for promises,
-// each charged where it is made.
-function intrinsicWaiting(op ast.Intrinsic) returns ast.Waiting
-	if waitsOnParty(op) then return ast.Waiting.waitsOnParty
-	if waitingIntrinsic(op) then return ast.Waiting.waitsParked
-	return ast.Waiting.waitsNever
-end 'intrinsicWaiting'
-
-// waitsOnParty is whether a built-in waits on another party that the check cannot see: quiesce, on every other green thread.
-// awaitAny is judged as await is, by where its promises are made: a kept send charges its function, and an async start adds
-// a call edge to the coroutine.
-function waitsOnParty(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrSchedulerQuiesce
-end 'waitsOnParty'
-
-// waitingIntrinsic is whether a built-in parks the green thread that calls it: the sleeps and yield, awaitAny, a promise's cancel,
-// which waits for its coroutine, an owner's stop, which in a task waits for its service to end, the claim of the system's roots,
-// which waits for another's load of local files, and
-// file, directory and process I/O, the wait for a debuggee's event and for its exception port, the release of the claim of its
-// exceptions, which waits for a wait on that port to leave, the wait for a debug stream's doorbell and the waits of the
-// subprocess and socket rows.
-function waitingIntrinsic(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrSleep or op == ast.Intrinsic.intrSleepUntil or op == ast.Intrinsic.intrSchedulerYield or op == ast.Intrinsic.intrPromiseCancel or op == ast.Intrinsic.intrArrayAwaitAny or op == ast.Intrinsic.intrBuiltinsAwaitAny or op == ast.Intrinsic.intrServiceOwnerStop or op == ast.Intrinsic.intrSystemRootsClaim or op == ast.Intrinsic.intrFileReadText or op == ast.Intrinsic.intrFileReadBinary or op == ast.Intrinsic.intrFileWriteText or op == ast.Intrinsic.intrFileWriteBinary or op == ast.Intrinsic.intrFileRename or op == ast.Intrinsic.intrFileRenameNew or op == ast.Intrinsic.intrFileDelete or op == ast.Intrinsic.intrFileInfo or op == ast.Intrinsic.intrFileExists or op == ast.Intrinsic.intrDirectoryIsDirectory or op == ast.Intrinsic.intrDirectoryCreate or op == ast.Intrinsic.intrDirectoryDelete or op == ast.Intrinsic.intrDirectoryList or op == ast.Intrinsic.intrBuiltinsRunProcess or op == ast.Intrinsic.intrPortWaitEvent or op == ast.Intrinsic.intrMachExceptionAwait or op == ast.Intrinsic.intrMachExceptionsRelease or op == ast.Intrinsic.intrDebugStreamDoorWait or waitingSubprocessRow(op) or waitingHandleRow(op) or waitingSocketRow(op)
-end 'waitingIntrinsic'
-
-// waitingHandleRow is whether a row of an open file waits: an open, a read and a write, which park the green thread on a
-// handle that waits on the event queue, the lock, which waits for a lock that another holds, and the open to lock, the unlock,
-// file and directory sync, permission changes, the size, the position and the close, which are calls into the kernel that a file system may hold, and the resolve of a path, an open and a question of its handle.
-function waitingHandleRow(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrManagedFileOpenRead or op == ast.Intrinsic.intrManagedFileOpenWrite or op == ast.Intrinsic.intrManagedFileOpenWriteExecutable or op == ast.Intrinsic.intrManagedFileOpenCreateNew or op == ast.Intrinsic.intrManagedFileOpenCreateExecutable or op == ast.Intrinsic.intrManagedFileOpenCreatePrivate or op == ast.Intrinsic.intrManagedFileOpenAppend or op == ast.Intrinsic.intrManagedFileOpenLock or op == ast.Intrinsic.intrManagedFileLock or op == ast.Intrinsic.intrManagedFileUnlock or op == ast.Intrinsic.intrManagedFileReadAppending or op == ast.Intrinsic.intrManagedFileReadAt or op == ast.Intrinsic.intrManagedFileWrite or op == ast.Intrinsic.intrManagedFileSync or op == ast.Intrinsic.intrManagedFileSetPermissions or op == ast.Intrinsic.intrManagedFileSyncDirectory or op == ast.Intrinsic.intrManagedFileSize or op == ast.Intrinsic.intrManagedFilePosition or op == ast.Intrinsic.intrManagedFileClose or op == ast.Intrinsic.intrManagedDirectoryResolve
-end 'waitingHandleRow'
-
-// waitingSocketRow is whether a row of a socket waits: a connect, an accept, a read and a send (a datagram's read from and send to among them), which park the green thread on the
-// socket's event entry while the call would wait, the close, a call into the kernel in the blocking bracket, and a resolve, which
-// may wait on the network.
-function waitingSocketRow(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrManagedSocketConnect or op == ast.Intrinsic.intrManagedSocketAccept or op == ast.Intrinsic.intrManagedSocketReadAppending or op == ast.Intrinsic.intrManagedSocketSendFrom or op == ast.Intrinsic.intrManagedSocketClose or op == ast.Intrinsic.intrManagedSocketResolve or op == ast.Intrinsic.intrManagedSocketReadFrom or op == ast.Intrinsic.intrManagedSocketSendTo
-end 'waitingSocketRow'
-
-// waitingSubprocessRow is whether a row of maxon's subprocess surface parks the green thread that calls it: the waits for a child's
-// output and for its exit, the read of a streaming child's output, the wait until it can be read and the writes of its input.
-function waitingSubprocessRow(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrSubprocessWaitCollect or op == ast.Intrinsic.intrSubprocessWaitExit or op == ast.Intrinsic.intrSubprocessReadAvailable or op == ast.Intrinsic.intrSubprocessWriteStdinAll or op == ast.Intrinsic.intrSubprocessWriteStdinBytes or op == ast.Intrinsic.intrSubprocessAwaitStdinWritable or op == ast.Intrinsic.intrSubprocessAwaitReadable
-end 'waitingSubprocessRow'
 
 // mayWaitOnParty is whether a function may wait on another party, by its facts and those of the functions it calls.
 function mayWaitOnParty(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns bool
@@ -1433,7 +1394,7 @@ end 'runsBody'
 
 // noteBuiltIn is what the built-in f, op, may wait for, a wait on another party noted at f.
 function noteBuiltIn(op ast.Intrinsic, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
-	let w = intrinsicWaiting(op)
+	let w = ast.intrinsicWaiting(op)
 	if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: f)
 	return w
 end 'noteBuiltIn'

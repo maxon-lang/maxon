@@ -73,8 +73,10 @@ let primOwners = ["String", "Character", "Word64", "Word32", "Word16"]
 // synthesizedIntrinsics are what the methods that the checker gives a declaration of the program lower to, which no row
 // declares: a payload-free enum's hash() and equals(other), on its ordinal (check/enums.maxon), and the static
 // fromRawValue(raw) of an enum whose cases write raw values or none, and the static fromName(name) of an enum or a union
-// (check/enumlookup.maxon).
-let synthesizedIntrinsics = ["EnumHash", "EnumEquals", "EnumFromRawValue", "EnumFromName"]
+// (check/enumlookup.maxon). Having no row to say it, each is given here what its calls wait for.
+function synthesizedIntrinsics() returns Intrinsics
+	return [Intrinsic.synthesized("EnumHash", waits: WaitWord.never), Intrinsic.synthesized("EnumEquals", waits: WaitWord.never), Intrinsic.synthesized("EnumFromRawValue", waits: WaitWord.never), Intrinsic.synthesized("EnumFromName", waits: WaitWord.never)]
+end 'synthesizedIntrinsics'
 
 typealias IndexOfName = Map with String, Count
 
@@ -191,6 +193,7 @@ type Intrinsic
 	export var constant as Option with ConstantOperand
 	export var on as Option with StringArray
 	export var arch as Option with StringArray
+	export var waits as WaitWord
 	export var familyFacts as StringArray
 
 	// ofRows is the intrinsic of its first row, with what all its rows say.
@@ -199,11 +202,14 @@ type Intrinsic
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
 		if said.width.isSome() then width = said.width.clone().unwrap()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, first: textOr(f.first, fallback: firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), familyFacts: sortedFacts(f)}
+		// Only a runtimeOnly row says nothing of waiting (checkWaits).
+		var waits = WaitWord.never
+		if said.waits.isSome() then waits = try WaitWord.fromName(said.waits.clone().unwrap()) otherwise panic("builtin: a row's waits is no word, which loading refuses")
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, first: textOr(f.first, fallback: firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), waits: waits, familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
-	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, reaches: Option.none, constant: Option.none, on: Option.none, arch: Option.none, familyFacts: StringArray.create(0)}
+	static function synthesized(consumes name String, waits WaitWord) returns Intrinsic
+		return Intrinsic{name: name, checked: false, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, reaches: Option.none, constant: Option.none, on: Option.none, arch: Option.none, waits: waits, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -251,16 +257,18 @@ type Said
 	var width as Option with FullRangeInt
 	var spans as Option with String
 	var constant as Option with String
+	var waits as Option with String
 	var changesSelf as bool
 
 	static function ofRow(f FunctionRow) returns Said
-		return Said{requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width.clone(), spans: f.spans.clone(), constant: constantText(f), changesSelf: f.changesSelf()}
+		return Said{requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width.clone(), spans: f.spans.clone(), constant: constantText(f), waits: f.waits.clone(), changesSelf: f.changesSelf()}
 	end 'ofRow'
 
 	// merge adds what one more row of the intrinsic says: the rows that say a column say the same.
 	function merge(mutates self, f FunctionRow) throws FnError
 		spans = try mergeColumn(f.intrinsic, column: "Spans", have: spans, row: f.spans)
 		constant = try mergeColumn(f.intrinsic, column: "Constant", have: constant, row: constantText(f))
+		waits = try mergeColumn(f.intrinsic, column: waitsFact, have: waits, row: f.waits)
 		requirement = try mergeColumn(f.intrinsic, column: "Requires", have: requirement, row: f.requirement)
 		count = try mergeColumn(f.intrinsic, column: "Count", have: count, row: f.count)
 		measure = try mergeColumn(f.intrinsic, column: "Measure", have: measure, row: f.measure)
@@ -363,6 +371,8 @@ export union FnError implements Error
 	spansNoFunction(key String, spans String)
 	constantParam(key String, index Count)
 	constantChecked(key String)
+	waitsUnsaid(key String)
+	waitsExempt(key String)
 	onSystem(key String, system String)
 	onArch(key String, arch String)
 	firstParameter(key String, first String)
@@ -429,6 +439,8 @@ export union FnError implements Error
 			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
 			constantParam(key, index) gives "{key}: the constant operand is argument {index}, which is no Count parameter of the row"
 			constantChecked(key) gives "{key}: a row with a constant operand is not also checked, whose own check would refuse its arguments"
+			waitsUnsaid(key) gives "{key}: says no waits fact; every row but a runtimeOnly one says waits=never, waits=parked or waits=party"
+			waitsExempt(key) gives "{key}: a runtimeOnly row says no waits fact, since no program calls it"
 			onSystem(key, system) gives "{key}: on names {system}, which is no system of the target table"
 			onArch(key, arch) gives "{key}: arch names {arch}, which is no architecture of the target table"
 			firstParameter(key, first) gives "{key}: first={first} is of a row with no receiver whose first parameter it fits, a mutates one for place and a let String for text"
@@ -540,11 +552,11 @@ function loadAll(types Types, rows Functions, unprovided Unprovideds, families F
 		throw BuiltinError.functions(error)
 	end 'unprovided'
 	built.unprovided = unprovided.clone()
-	for name in synthesizedIntrinsics 'synthesized'
+	for made in synthesizedIntrinsics() 'synthesized'
 		for each in built.intrinsics 'intrinsics'
-			if each.name == name then throw BuiltinError.functions(FnError.synthesized(name.clone()))
+			if each.name == made.name then throw BuiltinError.functions(FnError.synthesized(made.name.clone()))
 		end 'intrinsics'
-		built.intrinsics.push(Intrinsic.synthesized(name.clone()))
+		built.intrinsics.push(made.clone())
 	end 'synthesized'
 	built.rtFuncs = try checkEntries(types, t: runtime) otherwise (error) 'entries'
 		throw BuiltinError.entries(error)
@@ -758,7 +770,20 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	try checkEntry(f, key: key, runtime: runtime)
 	try checkReaches(f, key: key, runtime: runtime)
 	try checkConstant(f, key: key)
+	try checkWaits(f, key: key)
 end 'checkColumns'
+
+// checkWaits holds every row to say what its calls may wait for, but a runtimeOnly one: no program calls it, and the check
+// finds a program's waits through the rows it calls, never through runtime/.
+function checkWaits(f Fn, key String) throws FnError
+	let row = f.row.clone()
+	if row.runtimeOnly 'exempt'
+		if row.waits.isSome() then throw FnError.waitsExempt(key.clone())
+		return
+	end 'exempt'
+	if not row.waits.isSome() then throw FnError.waitsUnsaid(key.clone())
+	try checkColumnValue(key, column: waitsFact, value: row.waits, values: WaitWord.allCaseNames)
+end 'checkWaits'
 
 // checkFirst holds how a row takes its first argument to the parameter it is of.
 function checkFirst(f Fn, key String) throws FnError
