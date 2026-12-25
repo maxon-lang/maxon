@@ -1,0 +1,51 @@
+// Started with the marker of a foreign library's worker by hand, with none of the descriptors that a program gives, this
+// program exits 127 with a message and never runs main. An argument that only begins with the control byte reaches main.
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> the marker alone: 127, main ran: false, it says why: true
+//> the marker with one number: 127, main ran: false, it says why: true
+//> an argument that begins with the control byte alone: 0, main ran: true, it says why: false
+
+let opensMode = "opens"
+
+let mainRan = "main ran"
+
+let markerArgument = "\u0001maxon-foreign"
+
+let refusalPart = "maxon: a foreign library's worker was started without"
+
+let runBoundMs = 15000 as Count
+
+function main() returns ExitCode
+	// Never taken by the test: the image serves a worker because its code can open one.
+	if streq(ownArgument(1), right: opensMode) then foreignClose(foreignOpen())
+	if stringLength(ownArgument(1)) != 0 'other'
+		print(mainRan)
+		return 0
+	end 'other'
+	byHand("the marker alone", first: markerArgument)
+	byHand("the marker with one number", first: markerArgument, second: "4")
+	byHand("an argument that begins with the control byte alone", first: "\u0001other")
+	return 0
+end 'main'
+
+// byHand runs this program with up to two arguments and says how it ended.
+function byHand(name String, first String, second String = "")
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: first)
+	var argc = 2 as Count
+	if stringLength(second) != 0 'second'
+		token(argv, text: second)
+		argc = 3
+	end 'second'
+	let result = runCollected(runStarted(argv, argc: argc, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+	let code = subprocessResultStatusCode(result)
+	let ran = streq(takenText(subprocessResultStdout(result)), right: mainRan)
+	let told = stringFind(takenText(subprocessResultStderr(result)), needle: refusalPart, from: 0) != 0
+	subprocessResultRelease(result)
+	print("{name}: {code}, main ran: {ran}, it says why: {told}\n")
+end 'byHand'

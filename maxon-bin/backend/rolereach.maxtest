@@ -330,3 +330,23 @@ test 'the role of a foreign worker is its entry, its main and every stub, and on
 	expectRole(u, role: RoleReach.ofForeignWorker(roleRoot, main: roleMiddle, callers: ast.StringList from [workerCaller], signatures: signatures), expected: "", label: "a role that says all")
 	expectRole(u, role: RoleReach.ofForeignWorker(roleRoot, main: roleMiddle, callers: ast.StringList.create(0), signatures: signatures), expected: "the foreign worker's role calls through a register, and nothing says where to: {roleMiddle} -> {workerCaller}", label: "a caller that is not named")
 end 'the role of a foreign worker is its entry, its main and every stub, and only the calls of stubs that it names'
+
+// A worker of a foreign library on macOS has its thread's context, so the link of its image asks nothing of what its role reads.
+test 'the link of a macOS image passes the role of a foreign worker that reads the context'
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	u.asm.arm64CallSymbol(foreignRoleSymbol)
+	u.asm.arm64Ret()
+	emitArm64MacosForeignRole(u)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtServeForeign))
+	emitArm64LoadContext(u, system: macos.system, dst: stubTemp)
+	u.asm.arm64Ret()
+	for global in [ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset] as ir.RtList 'globals'
+		u.defineData(ir.rtSymbol(global), size: globalBytes(global))
+	end 'globals'
+	u.asm.endLabels()
+	_ = linkedAlone(u, platform: macos)
+end 'the link of a macOS image passes the role of a foreign worker that reads the context'

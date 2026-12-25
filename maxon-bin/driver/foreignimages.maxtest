@@ -35,10 +35,21 @@ function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Targ
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("foreign images: {name} does not compile: {joinErrors(errs)}")
+	return imageRead(exe, name: name)
+end 'linkedImage'
+
+// runtimeTestImage is linkedImage of a test of the runtime, which may open a foreign library on a target that has no foreign type.
+function runtimeTestImage(made TestDirectory, platform ast.Target, name String, source String) returns LinkedImage
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	writeSource(file, text: source)
+	return imageRead(compileRuntimeTestAt(file, made: made, name: name, target: platform, countAllocations: false, mapsSymbols: true), name: name)
+end 'runtimeTestImage'
+
+function imageRead(exe String, name String) returns LinkedImage
 	let bytes = try File.readBinary(try FilePath.from(exe) otherwise panic("foreign images: {exe} is not a path")) otherwise panic("foreign images: cannot read {exe}")
 	let map = try File.readText(try FilePath.from("{exe}.map") otherwise panic("foreign images: {exe} has no map path")) otherwise panic("foreign images: cannot read the map of {exe}")
 	return LinkedImage.make(bytes, map: map)
-end 'linkedImage'
+end 'imageRead'
 
 // sharedFor is the runtime a program for platform links with.
 function sharedFor(made TestDirectory, platform ast.Target, switches ast.RuntimeSwitches = ast.RuntimeSwitches.none()) returns SharedRuntime
@@ -103,3 +114,20 @@ test 'a Linux program with a foreign type links its worker and what the loader b
 	end 'platforms'
 	made.ended()
 end 'a Linux program with a foreign type links its worker and what the loader binds, built with --sanitize too'
+
+// A test of the runtime that opens a worker, and one that opens none.
+let openingRuntimeSource = "function main() returns ExitCode\n\tforeignClose(foreignOpen())\n\treturn 0\nend 'main'\n"
+
+let plainRuntimeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let macosWorkerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " foreign worker's entry"]
+
+test 'a macOS program that opens no foreign library links nothing of the worker, and one that opens one links its role'
+	var made = TestDirectory.make("images", of: "foreign")
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	let opening = runtimeTestImage(made, platform: macos, name: "opening", source: openingRuntimeSource)
+	let plain = runtimeTestImage(made, platform: macos, name: "plain", source: plainRuntimeSource)
+	made.ended()
+	requireWorkerParts(opening, symbols: macosWorkerSymbols, names: StringArray.create(0), present: true, of: "a macOS image that opens a library")
+	requireWorkerParts(plain, symbols: macosWorkerSymbols, names: StringArray.create(0), present: false, of: "a macOS image that opens none")
+end 'a macOS program that opens no foreign library links nothing of the worker, and one that opens one links its role'

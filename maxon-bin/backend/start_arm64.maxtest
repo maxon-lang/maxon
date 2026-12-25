@@ -3,12 +3,17 @@
 
 let arm64Linux = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 
-test 'the entry of an arm64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
-	let plain = startUnitOf(arm64Linux, coverage: Option.none, heapProfile: Option.none)
+// plainAndServing is the start unit of a program without a foreign type, which holds nothing of the role, and of one with.
+function plainAndServing(platform ast.Target) returns (CodeUnit, CodeUnit)
+	let plain = startUnitOf(platform, coverage: Option.none, heapProfile: Option.none)
 	for symbol in [foreignRoleSymbol, foreignRoleMainSymbol, foreignSignalSymbol] 'symbols'
 		if codeDefined(plain, symbol: symbol) then panic("a plain build has the {symbol}")
 	end 'symbols'
-	let u = servingUnitOf(arm64Linux)
+	return (plain, servingUnitOf(platform))
+end 'plainAndServing'
+
+test 'the entry of an arm64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
+	let (plain, u) = plainAndServing(arm64Linux)
 	let call = namedAt(u, symbol: foreignRoleSymbol)
 	if call <= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtStderr)) or call >= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)) then panic("the entry does not call the role between the standard handles and the thread's context")
 	let entry = ir.rtSymbol(ir.Rt.rtEntry)
@@ -245,3 +250,59 @@ test 'an arm64 Linux program with the marker of a foreign worker is refused when
 		end 'others'
 	end 'starts'
 end 'an arm64 Linux program with the marker of a foreign worker is refused when started by hand and serves inside C under a loader, and else runs main'
+
+let arm64Macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+
+// A conditional branch on a whole register for not zero, and the step of its distance by one instruction.
+let branchIfNotZeroBits = 0xB5000000 as Count
+
+let branchIfNotZeroMask = 0xFF000000 as Count
+
+let branchDistanceStep = 0x20 as Count
+
+// Where the code of u first names the import of a library function.
+function importNamedAt(u CodeUnit, host ast.HostImport) returns Count
+	for fixup in u.asm.importFixups 'imports'
+		if fixup.name == ast.hostImportName(host) then return fixup.pos
+	end 'imports'
+	panic("the unit's code does not call {ast.hostImportName(host)}")
+end 'importNamedAt'
+
+// The call stands past the check of pthread_setspecific and before the mapping of the main stack. The branches before it that
+// go past it, one of pthread_key_create and one of pthread_setspecific, are a word farther from where they go.
+test 'the entry of an arm64 macOS program that can open a foreign library calls the role once the thread has its context, and is a plain one but for the call'
+	let (plain, u) = plainAndServing(arm64Macos)
+	let call = namedAt(u, symbol: foreignRoleSymbol)
+	if call <= importNamedAt(u, host: ast.HostImport.pthreadSetspecific) or call >= importNamedAt(u, host: ast.HostImport.mmap) then panic("the entry does not call the role between the thread's context and the main stack")
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	let serving = sectionCode(u, symbol: entry)
+	let ordinary = sectionCode(plain, symbol: entry)
+	let calledWord = call / arm64InstrBytes
+	if serving.count() != ordinary.count() + arm64InstrBytes or arm64WordAt(serving, i: calledWord) != 0x94000000 then panic("the entry that serves a worker is not the plain one and one bl")
+	var farther = 0 as Count
+	for i in 0 upto ordinary.count() / arm64InstrBytes 'words'
+		let word = arm64WordAt(serving, i: i if i < calledWord else i + 1)
+		let was = arm64WordAt(ordinary, i: i)
+		if word == was then continue 'words'
+		if i >= calledWord or (was and branchIfNotZeroMask) != branchIfNotZeroBits or word != was + branchDistanceStep then panic("word {i} of the entry that serves a worker differs from the plain one's")
+		farther = farther + 1
+	end 'words'
+	if farther != 2 then panic("{farther} branches of the entry go past the call of the role")
+end 'the entry of an arm64 macOS program that can open a foreign library calls the role once the thread has its context, and is a plain one but for the call'
+
+test 'the role of a foreign worker on arm64 macOS gives the main context its frame record as the top of the stack and calls the life of a worker'
+	let u = servingUnitOf(arm64Macos)
+	var golden = ByteArray.create(0)
+	target.pushU32(golden, v: 0xA9BF7BFD) // stp x29, x30, [sp, #-16]!
+	target.pushU32(golden, v: 0x910003FD) // mov x29, sp
+	target.pushU32(golden, v: 0x90000009) // adrp x9, g.mainContext
+	target.pushU32(golden, v: 0x91000129) // add x9, x9, :lo12:g.mainContext
+	target.pushU32(golden, v: 0xF900093D) // str x29, [x9, #16]
+	target.pushU32(golden, v: 0x90000011) // adrp x17, g.processStart
+	target.pushU32(golden, v: 0xF9400220) // ldr x0, [x17, :lo12:g.processStart]
+	target.pushU32(golden, v: 0xD2800001) // mov x1, #0
+	target.pushU32(golden, v: 0x94000000) // bl rt.serveForeign
+	target.pushU32(golden, v: 0xA8C17BFD) // ldp x29, x30, [sp], #16
+	target.pushU32(golden, v: 0xD65F03C0) // ret
+	expectSectionCode(u, symbol: foreignRoleSymbol, golden: golden)
+end 'the role of a foreign worker on arm64 macOS gives the main context its frame record as the top of the stack and calls the life of a worker'

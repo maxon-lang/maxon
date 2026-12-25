@@ -45,7 +45,8 @@ export type RuntimeOptions
 	export var attachable as bool
 	// forModel has the link keep the runtime's functions that the machine model calls and nothing of a program does (schedulerChoice).
 	export var forModel as bool
-	// servesForeign has the entry serve a process started as a foreign library's worker (emitForeignRole, emitLinuxForeignRole). It is set for a program that
+	// servesForeign has the entry serve a process started as a foreign library's worker (emitForeignRole, emitLinuxForeignRole,
+	// emitArm64MacosForeignRole). It is set for a program that
 	// can open one alone, so that every other program's entry is without the call.
 	export var servesForeign as bool
 	// forcedSharing is how a test has the link split its work (table.Shares).
@@ -108,7 +109,7 @@ function runtimeGlobals(stub EntryStub) returns ir.RtList
 		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
 		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
 		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
@@ -162,7 +163,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		x64Windows then emitEntry(u, start: entryStart, options: options)
 		x64Linux then emitLinuxEntry(u, count: count, servesForeign: options.servesForeign)
 		arm64Linux then emitArm64LinuxEntry(u, count: count, servesForeign: options.servesForeign)
-		arm64Macos then emitArm64MacosEntry(u, count: count)
+		arm64Macos then emitArm64MacosEntry(u, count: count, servesForeign: options.servesForeign)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'entry'
 	emitStartRoutines(u, target: target, calls: calls, count: count)
@@ -202,7 +203,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 			x64Windows then emitWorkerConsoleHandler(u)
 			x64Linux then emitLinuxForeignRole(u)
 			arm64Linux then emitArm64LinuxForeignRole(u)
-			arm64Macos or
+			arm64Macos then emitArm64MacosForeignRole(u)
 			wasm32Wasi then panic("backend: {stub.name} has no role of a foreign library's worker")
 		end 'role'
 	end 'foreign'
@@ -746,12 +747,24 @@ let frameUnwindInfo = 0x5000030005020001
 // exception that C leaves is to end the worker with its code. It is given the address of the unwind data of the program's frames, and
 // that of the worker's console handler, whose code (emitWorkerConsoleHandler) is in no other program.
 function emitForeignRole(mutates u CodeUnit)
-	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
+	emitForeignRoleStackRoot(u, a: ast.TargetArch.x64)
 	u.asm.leaData(argWord(), dataOffset: u.data.wordOffset(frameUnwindInfo))
 	u.asm.leaSymbol(x64InternalArg(1), symbol: workerConsoleSymbol)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
 end 'emitForeignRole'
+
+// emitForeignRoleStackRoot gives the main thread's context the running frame as the top of its stack, for a role that runs on
+// the stack the process started with: every frame record of the role lies below it.
+function emitForeignRoleStackRoot(mutates u CodeUnit, a ast.TargetArch)
+	if a == ast.TargetArch.wasm32 then panic("backend: wasm32 has no role of a foreign library's worker")
+	if a == ast.TargetArch.x64 'x64'
+		u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+		u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
+		return
+	end 'x64'
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Store(stubTemp, disp: contextStackRootOffset, src: arm64FramePointer)
+end 'emitForeignRoleStackRoot'
 
 // emitPreventErrorDialogs keeps the system from showing a dialog of its own for a program that fails, Go's preventErrorDialogs:
 // the error mode's bits and Windows Error Reporting's flag, each added to what the process has, in a frame of the entry's shape.

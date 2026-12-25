@@ -26,7 +26,7 @@ let keyRefused = "the runtime could not make the thread-specific key of the thre
 // emitArm64MacosEntry writes the executable's entry point. The kernel lays out the argument count, the arguments, a null
 // and the environment as it does on Linux, and dyld passes the address of the first argument, so the word before it is
 // the count, and that word is where the process's start is, as the runtime reads it on Linux (processStart).
-function emitArm64MacosEntry(mutates u CodeUnit, count bool)
+function emitArm64MacosEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	let unmapped = u.asm.newLabel()
 	let refused = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
@@ -50,6 +50,8 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool)
 	emitArm64MacosSetContext(u)
 	arm64IntOfResult(u, system: host)
 	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
+	// Before the stacks and the fault actions, none of which a worker has: a crash of C takes the signal's default action.
+	if servesForeign then u.asm.arm64CallSymbol(foreignRoleSymbol)
 	emitArm64MainStack(u, system: host, unmapped: unmapped)
 	emitArm64SignalStack(u, system: host, failed: unstacked)
 	emitArm64FaultActions(u, system: host)
@@ -58,6 +60,24 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool)
 	emitArm64ContextlessPanic(u, system: host, at: refused, message: keyRefused)
 	emitArm64ContextlessPanic(u, system: host, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64MacosEntry'
+
+// emitArm64MacosForeignRole writes what the entry of a program that can be a worker calls once the main thread has its context:
+// the runtime's life of a foreign library's worker, which returns in a process started as none. It stays on the stack that
+// dyld called the entry on, and its frame record ends a walk there.
+function emitArm64MacosForeignRole(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignRoleSymbol)
+	arm64EnterFrame(u, below: 0)
+	emitForeignRoleStackRoot(u, a: ast.TargetArch.arm64)
+	u.asm.arm64LoadSymbol(arm64InternalArg(0), symbol: ir.rtSymbol(ir.Rt.rtProcessStart))
+	u.asm.arm64MovImm(arm64InternalArg(1), value: noSignalHandler)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.arm64Leave()
+	u.asm.arm64Ret()
+end 'emitArm64MacosForeignRole'
+
+// rt.serveForeign's handler on macOS, whose worker sets none.
+let noSignalHandler = 0
 
 // emitArm64MacosSetContext makes the address in x1 the running thread's context: its value of the key, which
 // pthread_setspecific gives 0 for.
