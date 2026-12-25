@@ -1631,6 +1631,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 07:42:49 | d8392033 | An argument with no type of its own is read as what its parameter takes | 451785 | 8571 | 7298 | 7152 | 21402660 | 1688.8 | 1776.6 | eric-pc x64-windows | Lint +61.6% since f6d02133 | 4363 | 102619 | 0.9 | 0.5 | 1.2 | 31207 | — | 211806690724 (index 92.774756, eea663cc) |
 | 2026-12-25 08:09:25 | 0595ec9f | A request to a foreign library's worker keeps what it knows on its own frame, and a side is woken only where it sleeps | 451901 | 8635 | 7569 | 7049 | 21407460 | 1687.6 | 1773.9 | eric-pc x64-windows | Lint +60.9% since f6d02133 | 4374 | 102817 | 2.8 | 1.1 | 1.2 | 31105 | — | 211882713234 (index 92.755521, per 1000 lines) |
 | 2026-12-25 08:16:42 | d1789333 | A fault or a signal's handler never switches its green thread away from the thread's signal stack | 451901 | 8463 | 7315 | 7368 | 21407780 | 1670.6 | 1757.9 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4348 | 102858 | 5.3 | 1.0 | 2.3 | 30766 | — | 212026739544 (index 92.794403, 0595ec9f) |
+| 2026-12-25 08:18:31 | 4757232d | Every slow service that a service sends to holds it, and it goes on when none does | 451911 | 8497 | 7286 | 7242 | 21410788 | 1687.4 | 1776.8 | eric-pc x64-windows | Lint +58.4% since f6d02133 | 4381 | 103027 | 3.6 | 1.5 | 1.3 | 30627 | — | 211955089529 (index 92.775938, d1789333) |
 
 ## Accepted rises
 
@@ -2421,6 +2422,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 07:42:49 | d8392033 | eric-pc x64-windows | 6 | 49261026 | 10692.3 | 14140 | 1103.4 | 1.998 | 2.28 | 1.88 | — | 32694576 | 2.000 |
 | 2026-12-25 08:09:25 | 0595ec9f | eric-pc x64-windows | 6 | 49292036 | 10696.3 | 13953 | 1107.3 | 1.998 | 2.19 | 1.85 | — | 32694576 | 2.000 |
 | 2026-12-25 08:16:42 | d1789333 | eric-pc x64-windows | 6 | 49296494 | 10696.7 | 13968 | 1109.7 | 1.998 | 2.07 | 1.83 | — | 32694576 | 2.000 |
+| 2026-12-25 08:18:31 | 4757232d | eric-pc x64-windows | 6 | 49312291 | 10698.9 | 14000 | 1108.4 | 1.998 | 2.05 | 1.84 | — | 32694576 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
