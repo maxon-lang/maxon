@@ -5954,7 +5954,7 @@ may be the shared one.
   names the built-in or a requirement that the built-in meets through a bound: `ir.holdReceiver` decides what a call holds
   of its receiver, and `ir.recordedIntrinsic`, which lowers the call of every built-in but a fused append, reads it there.
   A call of a requirement that a built-in meets is lowered as a call of the built-in is, its arguments given as the built-in
-  takes them (`ir.builtinCall`).
+  takes them (`ir.builtinCall`), the contents of a frozen value where the requirement takes `Self` (`ir.takenType`).
 - *Checks.* The verifier refuses, in code as lowering leaves it (`ir.grownFaults`), an entry that may grow an array no own
   gave, a read of what an own read past it, a later turn of its loop included, and an `ownslot` of a slot that borrows. The
   driver holds the runtime's own code to the `grows` column ("What an entry grows").
@@ -7385,7 +7385,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and read them under its match, the union local or lent, with its case changed within the loop, in a loop around it or
   nowhere. Empty arrays may be one box (`sharesEmptyArrays` in `runtime/arrays.maxon`), so a growth that does not give its
   place a box of its own stops the executable, leaks a box or shows in the output: it takes `--native` to see one, the
-  interpreter's arrays being its own objects.
+  interpreter's arrays being its own objects. A step may instead print what generic code reads of frozen copies of an array
+  through built-ins that meet a bound: whether two are equal, their hashes, and a map that has them as keys.
   The program starts services and coroutines and gives one output under every schedule. It is written to be accepted, so a
   refusal, a broken rule or a stop of it fails the seed, and it is no program of the run's counts. `--keep` holds that of a
   failed seed as `seed<N>-emptied.maxon`.

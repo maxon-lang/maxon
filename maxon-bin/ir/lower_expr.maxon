@@ -1173,13 +1173,17 @@ function lentRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'lentRead'
 
 // lowerBuiltinWitness lowers a call through a bound that a built-in method meets (instances.witnessFor), as a call of that
-// method lowers: in place, on the receiver held (builtinCall).
+// method lowers: in place, on the receiver held (builtinCall). That call names the built-in and not the requirement, which alone
+// says which parameters take 'Self', so it holds the types that the requirement's parameters take.
 function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID, receiver HeldReceiver, mark Count, places Count) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
 	if firstOperand(op) != OperandForm.value then panic("lower: the built-in {op.name} meets a requirement but takes its first argument otherwise than by value")
 	var info = c.info(p).clone()
 	info.fn = target
 	info.kind = ast.CallKind.callMethod
+	for i in 0 upto info.paramSpecs.count() 'params'
+		info.paramSpecs.get(i).ty = takenType(l, p: p, ms: ms, c: c, index: i)
+	end 'params'
 	let site = CallSite.holding(c.node, info: info, receiver: c.receiver)
 	return builtinCall(l, p: p, ms: ms, op: op, c: site, receiver: receiver, mark: mark, places: places)
 end 'lowerBuiltinWitness'
@@ -1663,14 +1667,18 @@ end 'argValue'
 
 // convertedArgument is v, the value of the argument at index of the call c, as its parameter's type takes it.
 function convertedArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, v Reg) returns Reg
-	var target = c.info(p).paramSpecAt(index).ty
-	if takesSelfThroughBound(p, ms: ms, c: c, index: index) 'contents'
-		// The method of the type a frozen value holds takes its contents where it takes 'Self'.
-		let applied = applyType(l, p: p, ms: ms, t: target)
-		target = ast.contentType(ms.types, reads: p.types, t: applied)
-	end 'contents'
-	return converted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), lowered: v, target: target)
+	let taken = takenType(l, p: p, ms: ms, c: c, index: index)
+	return converted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), lowered: v, target: taken)
 end 'convertedArgument'
+
+// takenType is the type that the parameter at index of the call c takes. The method of the type a frozen value holds takes its
+// contents where it takes 'Self'.
+function takenType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns ast.TypeID
+	let declared = c.info(p).paramSpecAt(index).ty
+	if not takesSelfThroughBound(p, ms: ms, c: c, index: index) then return declared
+	let applied = applyType(l, p: p, ms: ms, t: declared)
+	return ast.contentType(ms.types, reads: p.types, t: applied)
+end 'takenType'
 
 // takesSelfThroughBound is whether the argument at index of a call goes to a let parameter declared of the type 'Self', by a
 // requirement called through a bound or by a method that an extension of an interface adds: the method of a frozen value's

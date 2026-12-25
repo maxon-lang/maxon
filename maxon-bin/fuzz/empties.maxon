@@ -139,7 +139,8 @@ enum EmptiesDialect
 	table
 end 'EmptiesDialect'
 
-// EmptiesGrowth is a way an array gets longer or gets room, or a method that reads 'self' before and after what it calls.
+// EmptiesGrowth is a way an array gets longer or gets room, a method that reads 'self' before and after what it calls, or a read
+// of frozen copies of the array.
 enum EmptiesGrowth
 	push = "push"
 	insert = "insert"
@@ -161,6 +162,7 @@ enum EmptiesGrowth
 	scanned = "scan"
 	aroundTwice = "read-push-twice-read"
 	aroundDeep = "read-push-deep-read"
+	frozenRead = "read-frozen"
 end 'EmptiesGrowth'
 
 typealias EmptiesGrowthList = Array with EmptiesGrowth
@@ -372,7 +374,7 @@ type EmptiesWriter
 			word then declarations.push("{kwTypealias} ZWords = Array {kwWith} Count")
 			byte then break
 			text then declarations.push("{kwTypealias} ZTexts = Array {kwWith} String")
-			record then declarations.append(["{kwTypealias} ZTiny = int(0 {kwTo} 255)", "", "{kwType} ZPair", "{tabs(1)}{kwLet} a {kwAs} ZTiny", "{tabs(1)}{kwLet} b {kwAs} bool", "", "{tabs(1)}{kwStatic} {kwFunction} make(a ZTiny, b bool) {kwReturns} ZPair", "{tabs(2)}{kwReturn} ZPair{openBrace}a: a, b: b{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZPair'", "", "{kwTypealias} ZPairs = Array {kwWith} ZPair"])
+			record then declarations.append(["{kwTypealias} ZTiny = int(0 {kwTo} 255)", "", "{kwType} ZPair {kwImplements} Equatable, Hashable", "{tabs(1)}{kwLet} a {kwAs} ZTiny", "{tabs(1)}{kwLet} b {kwAs} bool", "", "{tabs(1)}{kwStatic} {kwFunction} make(a ZTiny, b bool) {kwReturns} ZPair", "{tabs(2)}{kwReturn} ZPair{openBrace}a: a, b: b{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "", "{tabs(1)}{kwFunction} equals(other ZPair) {kwReturns} bool", "{tabs(2)}{kwReturn} a == other.a {kwAnd} b == other.b", "{tabs(1)}{kwEnd} 'equals'", "", "{tabs(1)}{kwFunction} hash() {kwReturns} HashValue", "{tabs(2)}{kwReturn} a.hash()", "{tabs(1)}{kwEnd} 'hash'", "{kwEnd} 'ZPair'", "", "{kwTypealias} ZPairs = Array {kwWith} ZPair"])
 			row then declarations.push("{kwTypealias} ZRows = Array {kwWith} ZWords")
 		end 'named'
 		let full = [self.value(element), self.value(element), self.value(element), self.value(element)]
@@ -383,7 +385,29 @@ type EmptiesWriter
 		for (name, call) in [("zPop", "xs.pop()"), ("zRemove", "xs.remove(0)"), ("zSwapRemove", "xs.swapRemove(0)")] 'emptiers'
 			declarations.append(["{kwFunction} {name}{k}({kwMutates} xs {array})", "{tabs(1)}{kwTry} {call} {kwOtherwise} {kwIgnore}", "{kwEnd} '{name}{k}'", ""])
 		end 'emptiers'
+		self.frozenDeclarations(element)
 	end 'elementDeclarations'
+
+	// frozenDeclarations are a function that gives what generic code reads of frozen copies of two arrays of the element, of the
+	// arrays themselves and, for String, of a frozen element, through built-ins that meet a bound: whether two are equal, as an
+	// operator, a call and a method that an interface adds, their hashes, and a map that has them as keys.
+	function frozenDeclarations(mutates self, element EmptiesElement)
+		if self.once("frozen") 'shared'
+			declarations.append(["{kwExtension} Equatable", "{tabs(1)}{kwFunction} zTwin(other Self) {kwReturns} bool", "{tabs(2)}{kwReturn} {kwSelf} == other", "{tabs(1)}{kwEnd} 'zTwin'", "{kwEnd} 'Equatable'", ""])
+			declarations.append(["{kwFunction} zAlike(a T, b T) {kwUses} T {kwReturns} String {kwWhere} T {kwImplements} Hashable {kwAnd} Equatable {kwAnd} Copyable {kwAnd} Droppable", "{tabs(1)}{kwVar} keyed = [a.clone(): 1 {kwAs} Count]", "{tabs(1)}keyed.upsert(b.clone(), value: 2)"])
+			let parts = [braced("a == b"), braced("a != b"), braced("a.equals(b)"), braced("a.zTwin(b)"), braced("a.hash() == b.hash()"), braced("keyed.count()"), braced("{kwTry} keyed.get(a) {kwOtherwise} 0")]
+			declarations.append(["{tabs(1)}{kwReturn} \"{parts.joined(separator: " ")}\"", "{kwEnd} 'zAlike'", ""])
+		end 'shared'
+		let k = element.rawValue
+		let array = element.arrayName()
+		declarations.append(["{kwFunction} zFrozen{k}(xs {array}, ys {array}) {kwReturns} String", "{tabs(1)}{kwLet} a = freeze(xs.clone())", "{tabs(1)}{kwLet} b = freeze(xs.clone())", "{tabs(1)}{kwLet} c = freeze(ys.clone())"])
+		var parts = [braced("zAlike(a, b: b)"), braced("zAlike(a, b: c)"), braced("zAlike(xs, b: ys)")]
+		if element == EmptiesElement.text 'texts'
+			let text = "freeze({quoted("a text longer than a word pair holds {self.next()}")}.clone())"
+			parts.push(braced("zAlike({text}, b: {text})"))
+		end 'texts'
+		declarations.append(["{tabs(1)}{kwReturn} \"{parts.joined(separator: " / ")}\"", "{kwEnd} 'zFrozen{k}'", ""])
+	end 'frozenDeclarations'
 
 	// boxDeclarations are a record of two arrays, with a method that lends one, and a record that holds that record.
 	function boxDeclarations(mutates self, element EmptiesElement)
@@ -515,12 +539,12 @@ type EmptiesWriter
 			all.append([EmptiesGrowth.pushedTwice, EmptiesGrowth.pushedMany, EmptiesGrowth.scanned, EmptiesGrowth.aroundTwice, EmptiesGrowth.aroundDeep])
 			if dialect == EmptiesDialect.required then all.push(EmptiesGrowth.bound)
 			// An interface value has no table entry for a built-in.
-			if dialect == EmptiesDialect.method then all.append([EmptiesGrowth.grown, EmptiesGrowth.boundGrown])
+			if dialect == EmptiesDialect.method then all.append([EmptiesGrowth.grown, EmptiesGrowth.boundGrown, EmptiesGrowth.frozenRead])
 			return all
 		end 'viaMethods'
 		if element.hasZero() then all.push(EmptiesGrowth.resized)
 		if element == EmptiesElement.byte then all.append([EmptiesGrowth.appendedText, EmptiesGrowth.appendedWord, EmptiesGrowth.appendedOrdered])
-		if dialect == EmptiesDialect.direct or dialect == EmptiesDialect.helper then all.push(EmptiesGrowth.put)
+		if dialect == EmptiesDialect.direct or dialect == EmptiesDialect.helper then all.append([EmptiesGrowth.put, EmptiesGrowth.frozenRead])
 		return all
 	end 'growths'
 
@@ -551,6 +575,7 @@ type EmptiesWriter
 			appendedText gives "{x}.append({quoted("text {self.next()}")}.toByteArray())"
 			appendedWord gives "{x}.appendWord{chosen(rng, from: ["16", "32", "64"])}({self.next()})"
 			appendedOrdered gives "__Builtins.append{chosen(rng, from: ["Big", "Little"])}Endian({x}, {self.next()}, {chosen(rng, from: ["2", "4", "8"])})"
+			frozenRead gives self.frozenReading(element, x: x)
 			pushedTwice or
 			pushedMany or
 			bound or
@@ -582,6 +607,7 @@ type EmptiesWriter
 			scanned gives self.reading("zScan", element: element, x: x, label: "probe", argument: "zOdd")
 			aroundTwice gives self.reading("zAroundTwice", element: element, x: x, label: "x", argument: value)
 			aroundDeep gives self.reading("zAroundDeep", element: element, x: x, label: "x", argument: value)
+			frozenRead gives self.frozenReading(element, x: x)
 			resized or
 			put or
 			appendedText or
@@ -595,6 +621,11 @@ type EmptiesWriter
 		let call = "{method}Bound{element.rawValue}({x}, {label}: {argument})" if rng.chance(emptiesBoundReadChance) else "{x}.{method}({argument})"
 		return printed(call)
 	end 'reading'
+
+	// frozenReading prints what generic code reads of frozen copies of the array and of another.
+	function frozenReading(mutates self, element EmptiesElement, x String) returns String
+		return printed("zFrozen{element.rawValue}({x}, ys: {self.otherArray(element)})")
+	end 'frozenReading'
 
 	// sliceAppend appends a run of a full array, which the call copies from the array with none made for the slice.
 	function sliceAppend(mutates self, element EmptiesElement, x String) returns String
