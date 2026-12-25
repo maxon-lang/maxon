@@ -1577,6 +1577,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 00:04:39 | 74e3c2f1 | A program calls a C library that runs in a worker process, on x64-windows | 438320 | 8515 | 8583 | 8565 | 20706404 | 1692.8 | 1784.9 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +34.5% since cf5def37, Lint +70.8% since f6d02133 | 5961 | 100667 | 1.0 | 1.6 | 0.8 | 32080 | — | 208470416592 (index 93.807484, ead8f754) |
 | 2026-12-25 00:06:33 | 3bbd4fb7 | The support file of the traced reports names the two files that it needs | 438320 | 8377 | 8596 | 8539 | 20706404 | 1707.7 | 1801.9 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +34.9% since cf5def37, Lint +70.4% since f6d02133 | 5982 | 100667 | 0.3 | 0.9 | 0.9 | 32007 | — | 208460064828 (index 93.766503, 74e3c2f1) |
 | 2026-12-25 00:13:11 | f8c05824 | A hot loop is refused with E5001 for its own values, not for a mask's scratch or the sanitizer's checks | 438882 | 8287 | 8552 | 8494 | 20736100 | 1713.4 | 1807.1 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +37.6% since cf5def37, Lint +69.5% since f6d02133 | 6104 | 100667 | 1.5 | 1.3 | 0.6 | 31861 | — | 208511039371 (index 93.635195, 3bbd4fb7) |
+| 2026-12-25 00:14:00 | 7ecb12c0 | The modules lane of the fuzzer edits what a module lays out from the code of others | 439256 | 8503 | 8490 | 8595 | 20759780 | 1710.4 | 1809.4 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +34.1% since cf5def37, Lint +71.4% since f6d02133 | 5957 | 100667 | 5.9 | 0.5 | 0.1 | 32241 | — | 208740696960 (index 93.645045, f8c05824) |
 
 ## Accepted rises
 
@@ -2313,6 +2314,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 00:04:39 | 74e3c2f1 | eric-pc x64-windows | 6 | 73264563 | 11242.5 | 14437 | 1168.1 | 1.999 | 2.12 | 1.85 | — | 50980426 | 2.000 |
 | 2026-12-25 00:06:33 | 3bbd4fb7 | eric-pc x64-windows | 6 | 73264563 | 11242.5 | 14421 | 1168.2 | 1.999 | 2.17 | 1.86 | — | 50980426 | 2.000 |
 | 2026-12-25 00:13:11 | f8c05824 | eric-pc x64-windows | 6 | 73264500 | 11242.5 | 14343 | 1170.2 | 1.999 | 1.92 | 1.79 | — | 50980426 | 2.000 |
+| 2026-12-25 00:14:00 | 7ecb12c0 | eric-pc x64-windows | 6 | 73264500 | 11242.5 | 14546 | 1166.6 | 1.999 | 2.09 | 1.83 | — | 50980426 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
