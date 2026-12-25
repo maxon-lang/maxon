@@ -443,6 +443,37 @@ test 'a service busy with posted messages lets a task go at about each start'
 	table.assertEqStr(out, expected: "40 41 42 ", label: "posted")
 end 'a service busy with posted messages lets a task go at about each start'
 
+// A drain is muted at what it held as it began, whatever comes since and however often it is asked anew, and one that is past begins again.
+test 'a listed service drains on until it has started what it held as it began'
+	var d = slowing(40, posted: 2, entries: [taskSender(1)] as project.CountList)
+	d.listedOn = 7
+	for b in 1 to 50 'queue'
+		d.queuePush(b)
+	end 'queue'
+	d.handled = 3
+	if not drains(d, turn: runtimeTurn) then panic("a listed service that a task waits on does not drain on")
+	drainBegins(d)
+	d.posted = 9
+	drainBegins(d)
+	if not d.behind or d.drainTo != 3 + 42 then panic("the drain ends at {d.drainTo}, not {3 + 42}")
+	d.handled = 45
+	if drains(d, turn: runtimeTurn) then panic("the drain goes on past what it held as it began")
+	d.handled = 46
+	if not drains(d, turn: runtimeTurn) then panic("no drain begins past the last")
+	drainBegins(d)
+	if d.drainTo != 46 + 49 then panic("the next drain ends at {d.drainTo}, not {46 + 49}")
+end 'a listed service drains on until it has started what it held as it began'
+
+// The service is the first on the list, and its second send comes behind the task.
+test 'a listed service that sends again goes behind those listed since'
+	var d = slowing(4, posted: 0, entries: [serviceSender(7)] as project.CountList)
+	d.gate = 6
+	listSender(d, entry: taskSender(2))
+	d.gate = 9
+	markAgain(d, entry: serviceSender(7))
+	table.assertEqStr(goneAt(d, starts: 9), expected: "6:1 9:1 ", label: "marks")
+end 'a listed service that sends again goes behind those listed since'
+
 test 'a list that holds a service goes by its marks'
 	var d = slowing(64, posted: 0, entries: [taskSender(1)] as project.CountList)
 	d.gate = 66

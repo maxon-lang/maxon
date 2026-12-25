@@ -1,0 +1,129 @@
+// Three relays that their receiver lets go in the middle of a drain, and which send to it again while it is far behind once more.
+//
+// The first still has a turn's worth queued, and more was sent to it meanwhile: it is muted as it has started what it held when the drain began,
+// and not what it holds now. Were each listing to begin a drain anew, a receiver that let the relay go inside each handler would keep it from
+// ever being muted, and its tasks waiting.
+//
+// The second has too few queued to drain on, and is muted at once, short of the count that its drain was to end at. Its next drain goes on for all
+// that it holds then, and not to the old count: what a mute let come is behind that one.
+//
+// The third is let go in the message that its drain was to end at, so it goes on. Its next drain ends at what it held as that one began too, though
+// it has started more than the first drain counted.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+//> the first relay was muted at the count its drain began with, and the second drained all it held after its mute
+//> the third was muted at the count its second drain began with
+
+// ahead is how many messages a relay runs in its drain before the one it is let go in.
+let ahead = 20 as Count
+
+// late is how many are sent to the first relay after its drain began, and to the third after its second.
+let late = 10 as Count
+
+// few is how many the second holds as it is muted without a drain, with the one that sends again among them.
+let few = 5 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	keepsItsCount()
+	beginsAnew()
+	print("the first relay was muted at the count its drain began with, and the second drained all it held after its mute\n")
+	goesPastItsCount()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the third was muted at the count its second drain began with\n")
+	return 0
+end 'main'
+
+function passes(relay Count, receiver Count)
+	handPlace(relay, code: __Raw.codeAddress("passesOn"), word: receiver)
+end 'passes'
+
+function expectStarted(relay Count, due Count, what String)
+	awaitMuted(relay)
+	if startedOf(relay) != due then panic("{what} was muted after {startedOf(relay)} messages, not {due}")
+end 'expectStarted'
+
+function keepsItsCount()
+	var far = FarBehind.make()
+	let relay = newHandService()
+	let start = heldBy(relay)
+	passes(relay, receiver: far.svc)
+	fills(relay, n: ahead)
+	let middle = Hold.queued(relay)
+	passes(relay, receiver: far.svc)
+	fills(relay, n: slowingLine)
+	let due = __Raw.wrappingAdd(startedOf(relay), right: countedAhead(relay))
+	start.ends()
+	middle.awaits()
+	far = far.steps()
+	if __Raw.loadAcquire(relay, offset: serviceOnOffset) != noService then panic("the receiver keeps the relay past its mark")
+	fills(relay, n: late)
+	middle.ends()
+	expectStarted(relay, due: due, what: "a relay let go as it drained")
+	if countedAhead(relay) != late then panic("the muted relay holds {countedAhead(relay)} messages")
+	endsWith(far, relay: relay)
+	start.forget()
+	middle.forget()
+end 'keepsItsCount'
+
+function beginsAnew()
+	var far = FarBehind.make()
+	let relay = newHandService()
+	let start = heldBy(relay)
+	passes(relay, receiver: far.svc)
+	fills(relay, n: slowingLine - few)
+	let middle = Hold.queued(relay)
+	passes(relay, receiver: far.svc)
+	passes(relay, receiver: far.svc)
+	fills(relay, n: few - 1)
+	let drainsTo = __Raw.wrappingAdd(startedOf(relay), right: countedAhead(relay))
+	start.ends()
+	middle.awaits()
+	far = far.steps()
+	middle.ends()
+	expectStarted(relay, due: __Raw.wrappingSub(drainsTo, right: few), what: "a relay with nobody to slow")
+	fills(relay, n: slowingLine)
+	let due = __Raw.wrappingAdd(startedOf(relay), right: countedAhead(relay))
+	far = far.steps()
+	expectStarted(relay, due: due, what: "a relay that a mute refilled")
+	endsWith(far, relay: relay)
+	start.forget()
+	middle.forget()
+end 'beginsAnew'
+
+function goesPastItsCount()
+	var far = FarBehind.make()
+	let relay = newHandService()
+	let start = heldBy(relay)
+	passes(relay, receiver: far.svc)
+	fills(relay, n: slowingLine)
+	let last = Hold.queued(relay)
+	start.ends()
+	last.awaits()
+	far = far.steps()
+	passes(relay, receiver: far.svc)
+	fills(relay, n: slowingLine)
+	let second = Hold.queued(relay)
+	let due = __Raw.wrappingAdd(startedOf(relay), right: countedAhead(relay))
+	last.ends()
+	second.awaits()
+	if __Raw.loadAcquire(relay, offset: serviceOnOffset) != far.svc then panic("a relay past its first drain's count is not listed again")
+	fills(relay, n: late)
+	second.ends()
+	expectStarted(relay, due: due, what: "a relay past its first drain's count")
+	endsWith(far, relay: relay)
+	start.forget()
+	last.forget()
+	second.forget()
+end 'goesPastItsCount'
+
+function endsWith(consumes far FarBehind, relay Count)
+	far.goes()
+	endsByLast(relay)
+	far.ends()
+end 'endsWith'
+
+// unsupported-targets: wasm32-wasi

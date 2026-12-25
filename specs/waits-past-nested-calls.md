@@ -826,7 +826,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop.maxon:55:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -912,7 +912,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop-split.maxon:57:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -1276,7 +1276,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop.maxon:91:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes past a call of 'entry' at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -1398,7 +1398,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop-split.maxon:93:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes past a call at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -1583,7 +1583,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep.maxon:55:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -1661,7 +1661,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:57:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -2427,7 +2427,7 @@ end 'main'
 ```maxoncstderr
 error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:85:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
 error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:85:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send that 'awaits' makes past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the header of 'export function value' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -2545,7 +2545,7 @@ end 'main'
 ```maxoncstderr
 error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:87:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
 error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:87:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send that 'awaits' makes past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the header of 'export function value' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5539,7 +5539,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep.maxon:47:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5619,7 +5619,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-within.maxon:47:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5701,7 +5701,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-split.maxon:49:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'settle' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5780,7 +5780,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep.maxon:59:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5859,7 +5859,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-within.maxon:59:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -5940,7 +5940,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-split.maxon:61:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -6035,7 +6035,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep.maxon:59:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -6130,7 +6130,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-within.maxon:59:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -6227,7 +6227,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-split.maxon:61:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'settle' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7368,13 +7368,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7478,13 +7478,13 @@ export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7590,13 +7590,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7700,13 +7700,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7810,13 +7810,13 @@ export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -7922,13 +7922,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8037,13 +8037,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send.maxon:76:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send.maxon:76:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8152,13 +8152,13 @@ export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8269,13 +8269,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-split.maxon:78:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-split.maxon:78:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8403,13 +8403,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named.maxon:95:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named.maxon:95:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8537,13 +8537,13 @@ export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
@@ -8673,13 +8673,13 @@ end 'main'
 ```
 ```maxoncstderr
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-split.maxon:97:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'Loud.tap' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   has backlogPolicy Latest       only the newest message is kept; an older undelivered one is replaced
 error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-split.maxon:97:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'Loud.rap' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the header of 'export function record' (or your own, 'has backlogPolicy YourType', a type that implements 'BacklogPolicy'):
-  has backlogPolicy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  has backlogPolicy Keep         every message is handled; the source waits for the first slow service it sends to (clients wait, the kernel's buffers fill)
   has backlogPolicy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   has backlogPolicy DropNewest   a new message is thrown away and counted; for telemetry
   has backlogPolicy DropOldest   the longest-waiting message is thrown away, so the newest is handled

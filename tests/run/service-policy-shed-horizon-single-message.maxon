@@ -1,15 +1,18 @@
 // A shedding view that opens on a single queued message (last == first) clears the horizon when the view finishes instead
 // of leaving it wedged on that message, so subsequent bursts while behind still trigger shedding. A service is behind as it starts its last
-// message only where it drains on while it is listed on another: the target's first message sends to a receiver that is far behind until the
-// second burst is queued.
+// message only where it drains on while it is listed on another, which it does for what it held as the drain began. So the first burst's
+// view ends at the last of a crowd of messages of a kind with no policy, and the target, held ahead of the crowd in a message that sends to a
+// receiver far behind, is sent one message more before it drains on: that one starts alone, past every view.
 // schedules: 6
 // with: waiters
 // with: behind
 //> the receiver took 0 parcels behind 201 fills
 //> burst1 handled: 0, burst2 handled: 0, shed: 400, non-empty views: 2, saw empty view: true
 
-// More than a turn, so that the target slows its senders as its first message ends, and drains on.
 let burstSize = 200 as Amount
+
+// More than a turn, so that the target slows its senders as the message ahead of the crowd ends, and drains on.
+let crowdSize = 100 as Amount
 
 let holdMs = 150 as Milliseconds
 
@@ -81,6 +84,9 @@ service Target has stopPolicy Drain
 		sleep(ms)
 	end 'listedHold'
 
+	export function fill()
+	end 'fill'
+
 	export function work(mutates self, burst Amount) has backlogPolicy self.policy
 		if burst == 1 'first'
 			self.burst1Handled = try self.burst1Handled + 1 otherwise 0
@@ -99,12 +105,15 @@ service Sender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function sendBurstAndHold(target Target.handle, burst Amount, ms Milliseconds, ready Stage.handle)
+	export function sendBurstAndCrowd(target Target.handle, burst Amount, ms Milliseconds, ready Stage.handle, receiver Behind.handle)
 		for _ in 0 upto burstSize 'burst'
 			try target.work(burst) otherwise ignore
 		end 'burst'
-		try target.hold(ms, ready: ready.clone()) otherwise ignore
-	end 'sendBurstAndHold'
+		try target.listedHold(ms, ready: ready.clone(), receiver: receiver.clone()) otherwise ignore
+		for _ in 0 upto crowdSize 'crowd'
+			try target.fill() otherwise ignore
+		end 'crowd'
+	end 'sendBurstAndCrowd'
 
 	export function sendHold(target Target.handle, ms Milliseconds, ready Stage.handle)
 		try target.hold(ms, ready: ready.clone()) otherwise ignore
@@ -130,9 +139,9 @@ function main() returns ExitCode
 	let sender2 = spawn Sender.create()
 	let sender3 = spawn Sender.create()
 	let far = FarBehind.filled("the target")
-	try target.listedHold(holdMs, ready: ready.handle, receiver: far.receiver.handle) otherwise ignore
+	try target.hold(holdMs, ready: ready.handle) otherwise ignore
 	waitStage(ready.handle, target: 1)
-	try sender1.sendBurstAndHold(target.handle, burst: 1, ms: holdMs, ready: ready.handle) otherwise ignore
+	try sender1.sendBurstAndCrowd(target.handle, burst: 1, ms: holdMs, ready: ready.handle, receiver: far.receiver.handle) otherwise ignore
 	waitStage(ready.handle, target: 2)
 	try sender2.sendHold(target.handle, ms: holdMs, ready: ready.handle) otherwise ignore
 	waitStage(ready.handle, target: 3)

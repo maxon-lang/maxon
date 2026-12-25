@@ -1,0 +1,164 @@
+// A relay is stopped while its receiver is held far behind: in the middle of a drain, and muted at the end of one, with sent and posted messages
+// queued that came once the drain had begun. The stop takes it off the receiver's list, so it ends while the receiver is held still, and each message
+// it held is handled, runs its unrun body or is dropped, once and in the order it was queued. One posted behind its end is dropped.
+// Each of the ways to stop, as the compiled code takes them: by Drain, by Discard, and by a policy of the program's own, which drops every other
+// message here.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+//> Drain: 1 2 3 4 5 6 7x; once muted: 1 2 3 4 5 6 7x
+//> Discard: 1 2 3u 4u 5x 6x 7x; once muted: 1 2 3u 4u 5x 6x 7x
+//> own: 1 2 3x 4 5x 6 7x; once muted: 1 2 3x 4 5x 6 7x
+
+enum Way
+	drain = "Drain"
+	discard = "Discard"
+	own = "own"
+end 'Way'
+
+typealias Marks = Array with Count
+
+// A message's number in the log times markUnit, with what became of it.
+let markUnit = 4 as Count
+
+let wasHandled = 0 as Count
+
+let ranUnrun = 1 as Count
+
+let wasDropped = 2 as Count
+
+let messages = 7 as Count
+
+// The words of a run: its receiver, its way to stop, how many of its messages are over, and what became of each, in that order.
+let toAt = 0 as Count
+
+let wayAt = 8 as Count
+
+let overAt = 16 as Count
+
+let firstAt = 24 as Count
+
+let logWords = 10 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	for way in Way.allCases 'ways'
+		print("{way.rawValue}: {stopped(way, muted: false)}; once muted: {stopped(way, muted: true)}\n")
+	end 'ways'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// A message of the run, its number and the run's words.
+function numbered(log Count, number Count) returns Count
+	let words = alloc(2 * wordBytes)
+	__Raw.storeWord(words, offset: 0, value: log)
+	__Raw.storeWord(words, offset: wordBytes, value: number)
+	return words
+end 'numbered'
+
+function sends(relay Count, log Count, number Count)
+	handPlace(relay, code: __Raw.codeAddress("isSent"), word: numbered(log, number: number))
+end 'sends'
+
+function posts(relay Count, log Count, number Count)
+	handPost(relay, code: __Raw.codeAddress("isPosted"), word: numbered(log, number: number))
+end 'posts'
+
+function stopped(way Way, muted bool) returns String
+	let far = FarBehind.make()
+	let relay = newHandService()
+	let log = alloc(logWords * wordBytes)
+	__Raw.storeWord(log, offset: toAt, value: far.svc)
+	__Raw.storeWord(log, offset: wayAt, value: way.ordinal)
+	__Raw.storeWord(log, offset: overAt, value: 0)
+	let start = heldBy(relay)
+	sends(relay, log: log, number: 1)
+	posts(relay, log: log, number: 2)
+	fills(relay, n: slowingLine)
+	let middle = Hold.queued(relay)
+	start.ends()
+	middle.awaits()
+	posts(relay, log: log, number: 3)
+	posts(relay, log: log, number: 4)
+	sends(relay, log: log, number: 5)
+	sends(relay, log: log, number: 6)
+	if muted 'mutes'
+		middle.ends()
+		awaitMuted(relay)
+		if __Raw.loadAcquire(log, offset: overAt) != 2 then panic("the relay went on past what it held as its drain began")
+	end 'mutes'
+	let ended = serviceStopped(handleOf(relay))
+	let closes = stopNowRecord(relay) if way == Way.discard else shutdownRecord(relay)
+	if not closes then panic("the relay was closed before")
+	if __Raw.loadAcquire(relay, offset: serviceOnOffset) != noService then panic("a stopped relay is on its receiver's list")
+	handEndQueued(relay)
+	posts(relay, log: log, number: messages)
+	if not muted then middle.ends()
+	_ = asyncAwait(ended)
+	watchUntil(__Raw.codeAddress("allAreOver"), argument: log)
+	var seen = ""
+	for i in 0 upto messages 'messages'
+		let mark = __Raw.loadWord(log, offset: logOffset(i))
+		seen = "{seen}{" " if i > 0 else ""}{mark / markUnit}{endingOf(mark mod markUnit)}"
+	end 'messages'
+	far.ends()
+	start.forget()
+	middle.forget()
+	free(log)
+	return seen
+end 'stopped'
+
+function endingOf(ending Count) returns String
+	if ending == wasHandled then return ""
+	return "u" if ending == ranUnrun else "x"
+end 'endingOf'
+
+function logOffset(index Count) returns Count
+	return __Raw.wrappingAdd(firstAt, right: try index * wordBytes otherwise panic("a log past memory"))
+end 'logOffset'
+
+function allAreOver(log Count) returns Count
+	return set if __Raw.loadAcquire(log, offset: overAt) == messages else unset
+end 'allAreOver'
+
+function isSent(record Count) returns Count
+	let state = __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+	let dropped = serviceStopStart(state) == stopStopped
+	return isOver(record, ending: wasDropped if dropped else wasHandled)
+end 'isSent'
+
+function isPosted(record Count) returns Count
+	let state = __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+	let status = servicePostedStart(state, horizon: 0)
+	if status == postedUnrun then return isOver(record, ending: ranUnrun)
+	return isOver(record, ending: wasHandled if status == postedRun else wasDropped)
+end 'isPosted'
+
+// isOver logs a message that has started and what became of it, and sends the receiver one for each that is handled.
+function isOver(record Count, ending Count) returns Count
+	let words = handWord(record)
+	let log = __Raw.loadWord(words, offset: 0)
+	let number = __Raw.loadWord(words, offset: wordBytes)
+	let relay = __Raw.loadWord(record, offset: recordWordOffset(0))
+	var found = ending
+	if ending == wasHandled 'handled'
+		let asks = __Raw.loadWord(log, offset: wayAt) == Way.own.ordinal and serviceStopAsked(__Raw.wrappingAdd(relay, right: serviceStateOffset))
+		if asks and number mod 2 == 1 'drops'
+			found = wasDropped
+		end 'drops' else if not handSend(__Raw.loadWord(log, offset: toAt), code: __Raw.codeAddress("doesNothing")) 'refused'
+			panic("a send of a service is never refused")
+		end 'refused'
+	end 'handled'
+	let index = __Raw.loadWord(log, offset: overAt)
+	__Raw.storeWord(log, offset: logOffset(index), value: __Raw.wrappingAdd(try number * markUnit otherwise panic("a log past a word"), right: found))
+	_ = __Raw.atomicAdd(log, offset: overAt, value: 1)
+	testStateChanged(schedulerOfThread())
+	free(words)
+	handEnds(record)
+	return 0
+end 'isOver'
+
+// unsupported-targets: wasm32-wasi

@@ -93,14 +93,23 @@ export function handClose(svc Count)
 	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
 end 'handClose'
 
-// handEnds is the end of a message: its release, the drop of its hold where the release did not pass it on, and its record's.
+// handEnds is the end of a message: its release, the drop of its hold where the release did not pass it on, and its record's. Where its
+// service is muted, that is done once it is let go.
 export function handEnds(record Count)
+	let answer = behaviourRelease(record, finish: __Raw.codeAddress("handGoesOn"))
+	if answer != releaseMuted then handReleased(record, answer: answer)
+end 'handEnds'
+
+function handGoesOn(record Count) returns Count
+	handReleased(record, answer: behaviourResumed(record))
+	return 0
+end 'handGoesOn'
+
+function handReleased(record Count, answer Count)
 	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
-	let answer = behaviourRelease(record, finish: 0)
-	if answer == releaseMuted then panic("a message of the test was muted")
 	if answer == releaseHolds and __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold then serviceFreed(svc)
 	freeUncounted(record)
-end 'handEnds'
+end 'handReleased'
 
 // fireTimersOfTheHour fires every timer due within two hours, on every processor's heap, from the running green thread. No stop lands
 // between a read of its thread's context and the end of what takes it (stopHeldOff): a green thread that is stopped there goes on on

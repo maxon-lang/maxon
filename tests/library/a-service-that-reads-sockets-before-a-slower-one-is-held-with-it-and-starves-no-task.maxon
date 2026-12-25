@@ -1,0 +1,117 @@
+// A service whose sockets are readable again by the time its handlers arm them always has a message queued. Before a service slower than itself
+// it is held all the same, once it has handled what it held as the slower one fell behind: that one's queue stays within its bound, and a task
+// that sends to the service has its turns while the sockets go on.
+// with: waiters
+// with: sources
+// schedules: 4
+//> the task's last message was taken while the sources posted
+//> both queues stayed within their bounds
+
+typealias Clients = Array with TcpClient
+
+// The most a handler reads, of which its peer has written one byte.
+let readAtMost = 64
+
+service Relay implements Ends has stopPolicy Drain
+	let to as Slower.handle
+	var mine as Clients
+	var theirs as Clients
+	var arrived as ByteArray
+	var handled as Amount
+	var waiting as Waiters
+
+	static function create(to Slower.handle, consumes mine Clients, consumes theirs Clients) returns Self
+		return Self{to: to.clone(), mine: mine, theirs: theirs, arrived: ByteArray.create(readAtMost, zeroed: false), handled: 0, waiting: Waiters.none()}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto sources 'sockets'
+			self.arms(i)
+		end 'sockets'
+	end 'begin'
+
+	// arms has the peer write a byte and asks to be told of it.
+	export function arms(mutates self, at ElementIndex)
+		var peer = try self.theirs.remove(at) otherwise panic("no peer")
+		_ = try peer.trySend("!") otherwise panic("the peer sends")
+		self.theirs.insert(at, value: peer)
+		var one = try self.mine.remove(at) otherwise panic("no connection")
+		one.notifyReadable(self.handle.post(Relay.Message.readable(at)))
+		self.mine.insert(at, value: one)
+	end 'arms'
+
+	export function readable(mutates self, at ElementIndex)
+		if self.handled == postedInAll then return
+		self.handled = try self.handled + 1 otherwise panic("more than were posted")
+		var one = try self.mine.remove(at) otherwise panic("no connection")
+		_ = try one.readAvailableInto(self.arrived, most: readAtMost) otherwise panic("the byte is read")
+		self.arrived.truncate(0)
+		self.mine.insert(at, value: one)
+		sleep(relayMs)
+		try self.to.take() otherwise ignore
+		self.arms(at)
+		self.waiting.reached(self.handled)
+	end 'readable'
+
+	export function pass()
+		try self.to.take() otherwise ignore
+	end 'pass'
+
+	export function toCome() returns Amount
+		return try postedInAll - self.handled otherwise 0
+	end 'toCome'
+
+	// reach answers once n of the posted messages are handled.
+	export function reach(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.handled)
+		return
+	end 'reach'
+
+	function finish(consumes self)
+		closesAll(self.mine)
+		closesAll(self.theirs)
+	end 'finish'
+end 'Relay'
+
+function closesAll(consumes clients Clients)
+	var rest = clients
+	while rest.count() > 0 'close'
+		var one = rest.pop()
+		try one.close() otherwise ignore
+	end 'close'
+	rest.dropEmpty()
+end 'closesAll'
+
+function awaitHandled(relay Relay.handle, n Amount)
+	let reached = try relay.reach(n) otherwise panic("a running service takes the send")
+	_ = try await reached otherwise panic("the relay ended before its last byte")
+end 'awaitHandled'
+
+function main() returns ExitCode
+	let slower = spawn Slower.create()
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	var mine = Clients.create(0)
+	var theirs = Clients.create(0)
+	for _ in 0 upto sources 'pairs'
+		theirs.push(try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the peer connects"))
+		mine.push(try listener.accept() otherwise panic("the connection is accepted"))
+	end 'pairs'
+	try listener.close() otherwise ignore
+	let relay = spawn Relay.create(slower.handle, mine: mine, theirs: theirs)
+	try relay.begin() otherwise panic("a running service takes the send")
+	awaitHandled(relay.handle, n: beforeFeeds)
+	for _ in 0 upto fed 'feeds'
+		try relay.pass() otherwise panic("a running service takes the send")
+	end 'feeds'
+	let toCome = try relay.toCome() otherwise panic("a running service takes the send")
+	let left = await toCome
+	awaitHandled(relay.handle, n: postedInAll)
+	let relayMost = relay.mostQueued()
+	relay.stop()
+	reports(left, relayMost: relayMost, slowerMost: slower.mostQueued())
+	slower.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -26,10 +26,10 @@
 // program fails a run in which the service does not end or the parcels do not arrive once each and in order, and the lane
 // fails when one of those never sent one (EndTally).
 //
-// And every run makes the two shapes of slowed senders that no walk of a graph makes: a backlog's senders among coroutines of
-// main's strand while main holds it, each number of them and a backlog filled once or twice in turn, and a relay that one task
-// alone sends to, whose sink sleeps. The lane fails when the relay, or its sink, never handled a message while behind
-// (SlowedTally).
+// And every run makes the shapes of slowed senders that no walk of a graph makes: a backlog's senders among coroutines of
+// main's strand while main holds it, each number of them and a backlog filled once or twice in turn; a relay that one task
+// alone sends to, whose sink sleeps; and such a relay whose tickers or whose sockets, in turn, keep it from ever being empty. The lane fails when
+// one of the relays, or a sink, never handled a message while behind (SlowedTally).
 //
 // Before the graphs the lane checks its conditioned programs, of services whose 'where' keeps a kind from some instances
 // (fuzzconditioned.maxon).
@@ -89,12 +89,14 @@ let leaverWaiting = 4 as Count
 let leaverDraws = (leaverSends * leaverStops * leaverWaiting) as Count
 
 // The slowed senders that the program's standard input draws, a digit each: how many coroutines of main's strand send to the
-// backlog, and whether it is filled again after the first.
+// backlog, whether it is filled again after the first, and which sources post to the relay that never empties.
 let slowedMembers = 3 as Count
 
 let slowedWaves = 2 as Count
 
-let slowedDraws = (slowedMembers * slowedWaves) as Count
+let slowedSources = 2 as Count
+
+let slowedDraws = (slowedMembers * slowedWaves * slowedSources) as Count
 
 // DoorEndCase is the end that the services under test are declared with, one for each copy of the program. The raw value of
 // discards is the clause as the program writes it, and of drains as that copy does.
@@ -176,10 +178,13 @@ let endCasesPrefix = "end cases"
 
 let slowedCasesPrefix = "slowed cases "
 
-// SlowedCase is which of the second shape's services handled a message while behind, named as the program prints it.
+// SlowedCase is which of the slowed shapes' services handled a message while behind, named as the program prints it: the relay, a sink, and the
+// relay that never empties, by its tickers or its sockets, whose posted messages alone count.
 enum SlowedCase
 	relay
 	sink
+	tickers
+	sockets
 end 'SlowedCase'
 
 // SentByCase is what of an ending service sent a parcel to a receiver that is behind, named as the program's own enum names
@@ -269,7 +274,7 @@ type EndTally
 	end 'report'
 end 'EndTally'
 
-// SlowedTally is how many messages the relay and its sink handled while behind, over the runs.
+// SlowedTally is how many messages the relays and their sinks handled while behind, over the runs.
 type SlowedTally
 	var counts as project.CountList
 
@@ -277,7 +282,7 @@ type SlowedTally
 		return SlowedTally{counts: project.CountList.filled(SlowedCase.allCases.count() as Count, value: 0)}
 	end 'new'
 
-	// add takes in the counts that a run printed, a line for each service.
+	// add takes in the counts that a run printed: a line for each relay, and one for the sink of each of the two that ran.
 	function add(mutates self, printed String)
 		var counted = 0 as Count
 		for line in printed.split(newlineText) 'lines'
@@ -288,17 +293,17 @@ type SlowedTally
 			try counts.set(which.ordinal, value: total) otherwise panic("fuzz: a service past the lane's")
 			counted = table.successor(counted)
 		end 'lines'
-		if counted != SlowedCase.allCases.count() as Count then panic("fuzz: the services lane's program printed {counted} counts of its slowed senders")
+		if counted != SlowedCase.allCases.count() + 1 as Count then panic("fuzz: the services lane's program printed {counted} counts of its slowed senders")
 	end 'add'
 
 	function behind(which SlowedCase) returns Count
 		return try counts.get(which.ordinal) otherwise panic("fuzz: a service past the lane's")
 	end 'behind'
 
-	// starved names the first of the two that was never behind.
+	// starved names the first of them that was never behind.
 	function starved() returns Option with String
 		for which in SlowedCase.allCases 'services'
-			if self.behind(which) == 0 then return Option.some("a message handled by the {which.name} of the slowed senders while it was behind")
+			if self.behind(which) == 0 then return Option.some("a message handled by the {which.name} of the slowed senders while behind")
 		end 'services'
 		return Option.none
 	end 'starved'
@@ -682,7 +687,8 @@ type SendGraph
 		let timed = draw / doorStops
 		let delayed = timed / doorTimings
 		let stopped = leaver / leaverSends
-		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}{slowed mod slowedMembers}{slowed / slowedMembers}"
+		let waves = slowed / slowedMembers
+		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}{slowed mod slowedMembers}{waves mod slowedWaves}{waves / slowedWaves}"
 	end 'input'
 end 'SendGraph'
 

@@ -19,7 +19,7 @@
 // end ("The end's receiver", below): what the leaver's first message does, '0' to '2', how it is stopped, '0' or '1', and how
 // many messages that send a parcel wait behind the first, '0' to '3', and after those two of the slowed senders ("The slowed
 // senders", below): how many coroutines of main's strand send, '0' to '2' for one to three, and whether the backlog is filled
-// again after the first, '0' or '1'. main starts a walk of the graph at service 0 a few
+// again after the first, '0' or '1', and last what posts to the relay that never empties, '0' for tickers and '1' for sockets. main starts a walk of the graph at service 0 a few
 // times, and a service
 // that is handed a walk with hops left passes it on along each of its edges, so a cycle carries a walk round until its hops are
 // spent. A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind
@@ -2760,19 +2760,30 @@ function leaves(first FirstSend, way LeaveWay, waiting Amount, phase Count) retu
 	return 0 if all else faulted(Fault.parcelsWrong)
 end 'leaves'
 
-// The slowed senders. Two shapes that no walk of a graph makes. In the first, main starts coroutines of its own strand that
+// The slowed senders. Three shapes that no walk of a graph makes. In the first, main starts coroutines of its own strand that
 // send to a backlog that is behind, then a parallel loop's part that does, and holds the strand without giving it up until the
 // part's send has returned: a coroutine that is let go cannot send while main holds the strand, so the part goes past it or
 // never. With two waves the backlog is filled again after the first coroutine has parked, so those that park after it wait for
 // more than it did, and the pace alone would let one go too soon. In the second, one task alone sends to a relay that passes
 // each message to a sink that sleeps over it, so the relay runs on while it is listed on the sink, and the bound of the
-// sink's queue holds only where the relay lets the task go by no start of its own.
+// sink's queue holds only where the relay lets the task go by no start of its own. The third is the second with a source that posts to the relay
+// again as each of its messages is handled, its tickers or its sockets, so the relay's queue is not empty before they have posted all they
+// are to. The bound of the sink's queue, and the task's turns, hold only where the relay is held to the sink all the same. The relay
+// is stopped with some of them still to come.
 
 // backlogFills is how many messages a wave queues on the backlog, more than the largest turn the interpreter draws.
 let backlogFills = 8 as Amount
 
 // relayedMessages is how many messages the relay's one sender sends, many times the bound of the sink's queue.
 let relayedMessages = 40 as Amount
+
+// The relay that never empties holds postingSources tickers or sockets, which post postedInAll messages, more than the bound of the sink's
+// queue, and its one sender sends it postedFeeds, each past the first turn's of which it waits for.
+let postingSources = 2 as ElementIndex
+
+let postedInAll = 16 as Amount
+
+let postedFeeds = 4 as Amount
 
 // strandedReads is how many readings of the clock main waits through for the part's send, far more than the run takes to get
 // there where the part is let go.
@@ -2864,7 +2875,7 @@ function strands(members Amount, refilled bool) returns ExitCode
 	return faulted(Fault.senderStranded) if stranded else 0
 end 'strands'
 
-// Sink counts the messages it handled while it was behind, as Relay does, and each prints its count as it ends: a message
+// Sink counts the messages it handled while it was behind, as each relay does, and each prints its count under its name as it ends: a message
 // that asked for it would be a second sender, and the bound holds only for the one.
 service Sink implements Ends has stopPolicy Drain
 	var behind as Amount
@@ -2873,7 +2884,7 @@ service Sink implements Ends has stopPolicy Drain
 		return Self{behind: 0}
 	end 'create'
 
-	export function take(mutates self)
+	export function take(mutates self) has backlogPolicy Keep
 		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
 		sleep(1)
 	end 'take'
@@ -2911,6 +2922,141 @@ function relayed()
 	sink.stop()
 end 'relayed'
 
+typealias Clocks = Array with Ticker
+
+typealias Clients = Array with TcpClient
+
+// Ticked is the relay whose tickers post to it.
+service Ticked implements Ends has stopPolicy Drain
+	let to as Sink.handle
+	var clocks as Clocks
+	var posted as Amount
+	var behind as Amount
+
+	static function create(to Sink.handle) returns Self
+		return Self{to: to.clone(), clocks: Clocks.create(0), posted: 0, behind: 0}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto postingSources 'tickers'
+			self.clocks.push(Ticker.notifyEvery(0, message: self.handle.post(Ticked.Message.tick(i))))
+		end 'tickers'
+	end 'begin'
+
+	export function tick(mutates self, at ElementIndex)
+		if self.posted == postedInAll then return
+		self.posted = try self.posted + 1 otherwise panic("services: more ticks than a word")
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+		var clock = try self.clocks.remove(at) otherwise panic("services: a tick of no ticker")
+		clock.next(self.handle.post(Ticked.Message.tick(at)))
+		self.clocks.insert(at, value: clock)
+	end 'tick'
+
+	export function pass()
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+	end 'pass'
+
+	function finish(consumes self)
+		var rest = self.clocks
+		while rest.count() > 0 'cancel'
+			let clock = rest.pop()
+			clock.cancel()
+		end 'cancel'
+		rest.dropEmpty()
+		print("slowed cases tickers={self.behind}\n")
+	end 'finish'
+end 'Ticked'
+
+// ReadsSockets is the relay whose sockets post to it: it writes each a byte by the peer it holds, and asks to be told of it.
+service ReadsSockets implements Ends has stopPolicy Drain
+	let to as Sink.handle
+	var mine as Clients
+	var theirs as Clients
+	var posted as Amount
+	var behind as Amount
+
+	static function create(to Sink.handle, consumes mine Clients, consumes theirs Clients) returns Self
+		return Self{to: to.clone(), mine: mine, theirs: theirs, posted: 0, behind: 0}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto postingSources 'sockets'
+			self.arms(i)
+		end 'sockets'
+	end 'begin'
+
+	export function arms(mutates self, at ElementIndex)
+		var peer = try self.theirs.remove(at) otherwise panic("services: a socket of no peer")
+		_ = try peer.trySend("!") otherwise panic("services: a byte that no buffer takes")
+		self.theirs.insert(at, value: peer)
+		var one = try self.mine.remove(at) otherwise panic("services: an arm of no socket")
+		one.notifyReadable(self.handle.post(ReadsSockets.Message.readable(at)))
+		self.mine.insert(at, value: one)
+	end 'arms'
+
+	export function readable(mutates self, at ElementIndex)
+		if self.posted == postedInAll then return
+		self.posted = try self.posted + 1 otherwise panic("services: more bytes than a word")
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+		var one = try self.mine.remove(at) otherwise panic("services: a byte of no socket")
+		var arrived = ByteArray.create(1, zeroed: false)
+		_ = try one.readAvailableInto(arrived, most: 1) otherwise panic("services: a socket told of a byte has none")
+		self.mine.insert(at, value: one)
+		self.arms(at)
+	end 'readable'
+
+	export function pass()
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+	end 'pass'
+
+	function finish(consumes self)
+		closesAll(self.mine)
+		closesAll(self.theirs)
+		print("slowed cases sockets={self.behind}\n")
+	end 'finish'
+end 'ReadsSockets'
+
+function closesAll(consumes clients Clients)
+	var rest = clients
+	while rest.count() > 0 'close'
+		var one = rest.pop()
+		try one.close() otherwise ignore
+	end 'close'
+	rest.dropEmpty()
+end 'closesAll'
+
+// neverEmpties runs the third shape, with the relay's tickers or its sockets, and prints a count of 0 for the relay that did not run.
+function neverEmpties(sockets bool)
+	let sink = spawn Sink.create()
+	if sockets 'sockets'
+		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("services: no port of the loopback is free")
+		var mine = Clients.create(0)
+		var theirs = Clients.create(0)
+		for _ in 0 upto postingSources 'pairs'
+			theirs.push(try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("services: a listener that no peer reaches"))
+			mine.push(try listener.accept() otherwise panic("services: a connection that is not accepted"))
+		end 'pairs'
+		try listener.close() otherwise ignore
+		let relay = spawn ReadsSockets.create(sink.handle, mine: mine, theirs: theirs)
+		try relay.begin() otherwise panic("services: the relay is stopped only later")
+		for _ in 0 upto postedFeeds 'feeds'
+			try relay.pass() otherwise panic("services: the relay is stopped only later")
+		end 'feeds'
+		relay.stop()
+	end 'sockets' else 'tickers'
+		let relay = spawn Ticked.create(sink.handle)
+		try relay.begin() otherwise panic("services: the relay is stopped only later")
+		for _ in 0 upto postedFeeds 'feeds'
+			try relay.pass() otherwise panic("services: the relay is stopped only later")
+		end 'feeds'
+		relay.stop()
+	end 'tickers'
+	sink.stop()
+	print("slowed cases {"tickers" if sockets else "sockets"}=0\n")
+end 'neverEmpties'
+
 // digitAt is what one byte of the input after the edges says.
 function digitAt(read ByteArray, at Amount) returns Amount throws Fault
 	let byte = try read.get(at as ElementIndex) otherwise throw Fault.noSendGraph
@@ -2933,7 +3079,7 @@ end 'asksAsWalker'
 function main() returns ExitCode
 	var input = Console.stdin()
 	let read = try input.readToEnd() otherwise return faulted(Fault.unreadableInput)
-	if read.count() <= nodes * nodes + 11 'malformed'
+	if read.count() <= nodes * nodes + 12 'malformed'
 		return faulted(Fault.noSendGraph)
 	end 'malformed'
 	let edges = try read.slice(0, endIndex: nodes * nodes) otherwise return faulted(Fault.noSendGraph)
@@ -2949,6 +3095,7 @@ function main() returns ExitCode
 	let waiting = try digitAt(read, at: nodes * nodes + 9) otherwise return faulted(Fault.noSendGraph)
 	let members = try digitAt(read, at: nodes * nodes + 10) otherwise return faulted(Fault.noSendGraph)
 	let refills = try digitAt(read, at: nodes * nodes + 11) otherwise return faulted(Fault.noSendGraph)
+	let postedBy = try digitAt(read, at: nodes * nodes + 12) otherwise return faulted(Fault.noSendGraph)
 	let doorStop = try DoorStop.fromRawValue(stopDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorTiming = try DoorTiming.fromRawValue(timingDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorPair = try DoorPair.fromRawValue(pair) otherwise return faulted(Fault.noSendGraph)
@@ -3034,6 +3181,7 @@ function main() returns ExitCode
 	let leftFound = leaves(firstSend, way: leaveWay, waiting: waiting, phase: phase)
 	let strandedFound = strands(try (members + 1) as Amount otherwise panic("services: more members than a word"), refilled: refills > 0)
 	relayed()
+	neverEmpties(postedBy > 0)
 	if found != 0 then return found
 	if doorFound != 0 then return doorFound
 	return leftFound if leftFound != 0 else strandedFound

@@ -1,0 +1,87 @@
+// A relay listed on a receiver held far behind drains on for a task that it slows, while each of its posted messages queues itself again, as a
+// timer that its handler arms anew does. Its queue does not empty, and it is muted all the same as it has started what it held when its drain
+// began: the receiver has one message for each of those, the task is let go, and what was posted meanwhile waits. Let go, each is handled, and the
+// most that either service ever held is within the bound that the runtime proves.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+//> the relay was muted with every source queued again, its task let go, and both queues stayed within their bounds
+
+let sources = 6 as Count
+
+// How many times the sources queue themselves again, all together.
+let refills = 400 as Count
+
+let receiverAt = 0 as Count
+
+let refillsAt = 8 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let far = FarBehind.make()
+	let receiver = far.svc
+	let relay = newHandService()
+	let start = heldBy(relay)
+	let refill = alloc(2 * wordBytes)
+	__Raw.storeWord(refill, offset: receiverAt, value: receiver)
+	__Raw.storeWord(refill, offset: refillsAt, value: refills)
+	handPlace(relay, code: __Raw.codeAddress("passesOn"), word: receiver)
+	for _ in 0 upto sources 'sources'
+		handPost(relay, code: __Raw.codeAddress("postsAgain"), word: refill)
+	end 'sources'
+	fills(relay, n: slowingLine - 1)
+	let tally = Tally.make(1)
+	let task = startSender(relay, tally: tally)
+	let before = placesOf(receiver)
+	let due = __Raw.wrappingAdd(startedOf(relay), right: countedAhead(relay))
+	start.ends()
+	awaitMuted(relay)
+	if startedOf(relay) != due then panic("the relay was muted after {startedOf(relay)} messages, and held {due} as its drain began")
+	let sent = __Raw.wrappingSub(placesOf(receiver), right: before)
+	if sent != sources + 1 then panic("the receiver was sent {sent} messages")
+	if __Raw.loadAcquire(relay, offset: servicePostedOffset) != sources then panic("a source is not queued on the muted relay")
+	if waitsOn(relay, g: task) then panic("the mute kept the task")
+	_ = greenAwait(task)
+	far.goes()
+	watchUntil(__Raw.codeAddress("noneIsLeft"), argument: refill)
+	endsByLast(relay)
+	if tally.count() != 1 then panic("the task's message was handled {tally.count()} times")
+	let passedOn = serviceMostOf(receiver)
+	far.ends()
+	let most = serviceMostOf(relay)
+	if most > slowingLine + 2 then panic("the relay held {most} sent messages")
+	// A line of 64 found by an unslowed send, one for the message that lists the relay, and what it holds as its drain begins.
+	if passedOn > 2 * slowingLine + 4 + sources then panic("the receiver held {passedOn} sent messages")
+	start.forget()
+	tally.forget()
+	free(refill)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the relay was muted with every source queued again, its task let go, and both queues stayed within their bounds\n")
+	return 0
+end 'main'
+
+function serviceMostOf(svc Count) returns Count
+	return __Raw.loadAcquire(svc, offset: serviceMostOffset)
+end 'serviceMostOf'
+
+// postsAgain is a posted message that sends one to the receiver and queues itself again.
+function postsAgain(record Count) returns Count
+	let refill = handWord(record)
+	let relay = __Raw.loadWord(record, offset: recordWordOffset(0))
+	if handTimerStarts(record) and __Raw.loadWord(refill, offset: refillsAt) != 0 'again'
+		_ = __Raw.atomicAdd(refill, offset: refillsAt, value: stepDown)
+		if __Raw.loadWord(refill, offset: refillsAt) == 0 then testStateChanged(schedulerOfThread())
+		if not handSend(__Raw.loadWord(refill, offset: receiverAt), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+		handPost(relay, code: __Raw.codeAddress("postsAgain"), word: refill)
+	end 'again'
+	handEnds(record)
+	return 0
+end 'postsAgain'
+
+function noneIsLeft(refill Count) returns Count
+	return set if __Raw.loadAcquire(refill, offset: refillsAt) == 0 else unset
+end 'noneIsLeft'
+
+// unsupported-targets: wasm32-wasi

@@ -819,7 +819,10 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   **E3016**, whatever an extension adds.
 - **Backpressure is the runtime's.** A service that falls a turn (64 messages) behind slows its senders: a
   task (`main`, and the coroutines and parallel loops it runs) parks at the send, and a sending service is held after its
-  handler, until the receiver lets it go. A service is behind while a turn of sent messages waits, and, once a turn of its
+  handler, until the receiver lets it go. A service that is behind itself, or has senders waiting, first handles what it holds. While
+  it is held it handles nothing, so its timers and sockets are handled later than they were due: none is lost, and a ticker skips the ticks it missed.
+  A service whose timers must not wait for a slower one names another policy than `Keep` on the message it sends it. Of several slow services
+  that it sends to, the first holds it, and nothing holds it to the others, whose queues may grow while it sends to them. A service is behind while a turn of sent messages waits, and, once a turn of its
   messages has run without catching up, until it has caught up: half a turn (32 messages) or fewer are left, those its timers and
   sockets post among them. The tasks it slowed go the oldest first, and while one waits, no other sends more than its share, about
   20 microseconds of the service's time and at least one message, before it waits its turn behind them, though the service is not behind: the

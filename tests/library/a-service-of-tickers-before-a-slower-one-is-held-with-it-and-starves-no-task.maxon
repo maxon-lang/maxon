@@ -1,0 +1,87 @@
+// A service whose tickers its handlers arm again always has a message queued. Before a service slower than itself it is held all the same, once it
+// has handled what it held as the slower one fell behind: that one's queue stays within its bound, and a task that sends to the service
+// has its turns while the tickers go on.
+// with: waiters
+// with: sources
+// schedules: 4
+//> the task's last message was taken while the sources posted
+//> both queues stayed within their bounds
+
+typealias Clocks = Array with Ticker
+
+service Relay implements Ends has stopPolicy Drain
+	let to as Slower.handle
+	var clocks as Clocks
+	var handled as Amount
+	var waiting as Waiters
+
+	static function create(to Slower.handle) returns Self
+		return Self{to: to.clone(), clocks: Clocks.create(0), handled: 0, waiting: Waiters.none()}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto sources 'timers'
+			self.clocks.push(Ticker.notifyEvery(0, message: self.handle.post(Relay.Message.tick(i))))
+		end 'timers'
+	end 'begin'
+
+	export function tick(mutates self, at ElementIndex)
+		if self.handled == postedInAll then return
+		self.handled = try self.handled + 1 otherwise panic("more than were posted")
+		sleep(relayMs)
+		try self.to.take() otherwise ignore
+		var clock = try self.clocks.remove(at) otherwise panic("no ticker")
+		clock.next(self.handle.post(Relay.Message.tick(at)))
+		self.clocks.insert(at, value: clock)
+		self.waiting.reached(self.handled)
+	end 'tick'
+
+	export function pass()
+		try self.to.take() otherwise ignore
+	end 'pass'
+
+	export function toCome() returns Amount
+		return try postedInAll - self.handled otherwise 0
+	end 'toCome'
+
+	// reach answers once n of the posted messages are handled.
+	export function reach(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.handled)
+		return
+	end 'reach'
+
+	function finish(consumes self)
+		var rest = self.clocks
+		while rest.count() > 0 'cancel'
+			let clock = rest.pop()
+			clock.cancel()
+		end 'cancel'
+		rest.dropEmpty()
+	end 'finish'
+end 'Relay'
+
+function awaitHandled(relay Relay.handle, n Amount)
+	let reached = try relay.reach(n) otherwise panic("a running service takes the send")
+	_ = try await reached otherwise panic("the relay ended before its last tick")
+end 'awaitHandled'
+
+function main() returns ExitCode
+	let slower = spawn Slower.create()
+	let relay = spawn Relay.create(slower.handle)
+	try relay.begin() otherwise panic("a running service takes the send")
+	awaitHandled(relay.handle, n: beforeFeeds)
+	for _ in 0 upto fed 'feeds'
+		try relay.pass() otherwise panic("a running service takes the send")
+	end 'feeds'
+	let toCome = try relay.toCome() otherwise panic("a running service takes the send")
+	let left = await toCome
+	awaitHandled(relay.handle, n: postedInAll)
+	let relayMost = relay.mostQueued()
+	relay.stop()
+	reports(left, relayMost: relayMost, slowerMost: slower.mostQueued())
+	slower.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

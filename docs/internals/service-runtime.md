@@ -47,7 +47,7 @@ sender reads the record and compares the generation in runtime code with no park
 | `serviceGateOffset` | The gate word (below) |
 | `serviceHandleOffset` | The service's own handle |
 | `serviceHandledOffset` | How many of its messages have started |
-| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceRingServicesOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
+| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceRingServicesOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceDrainToOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
 | `serviceArmedOffset`, `servicePostedOffset`, `serviceSpareOffset` | Posted messages (below) |
 | `serviceWatchesOffset`, `serviceWatchLockOffset` | The watches of the service's stop that nothing has taken, and their lock (below) |
 | `serviceChildrenOffset`, `serviceParentOffset` | Completion: the services this one ended as their owner that have not completed |
@@ -110,7 +110,7 @@ service's tail.
 | --- | --- | --- |
 | 63 | `serviceEndStarted` | With `serviceClosed`: the behaviour that ends the state has started, so what starts from then on was queued behind the end |
 | 62 | `serviceClosed` | The service has been asked to stop; later sends fail `serviceStopped` |
-| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with more than `slackLine` (32) messages left, sent and posted, until a start leaves that many or fewer; or the service drains on while it is listed on another, until its queue empties |
+| 61 | `serviceBehind` | A turn ended at `turnBehaviours` with more than `slackLine` (32) messages left, sent and posted, until a start leaves that many or fewer; or the service drains on while it is listed on another, until such a start once it is listed on none, or an empty queue |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
 | 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `Discard` stop has it |
 | 32 to 58 | `serviceParked` | The places of slowed tasks that have not run on from their sends, let go or not: while there is one, another task has only its share |
@@ -169,8 +169,12 @@ muting never stops the program; in short:
   from it to the thread that runs the message.
 - A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
-  (`behaviourResumed`). A listed service that slows its own senders or has some on its list drains on until it is empty before
-  it is muted (`drainsOn`), and is behind from then on, so it passes on no refill, and no start lets its own senders go. Where several
+  (`behaviourResumed`). A listed service that slows its own senders or has some on its list drains on before
+  it is muted (`drainsOn`): it is made behind and then notes how many messages will have started once those it holds have (`serviceDrainToOffset`,
+  `drainLeft`), and is muted at that count, whatever is queued then. So it passes on no refill, though timers and sockets post to it, and no start lets its
+  own senders go meanwhile. The count stands where the receiver lets the service go and it is listed again, and any mute spends it. A listed service
+  that sends to its receiver again has its mark raised where it stands on the list, and the start that comes to it puts it at the end (`raisedGoBack`), so
+  one listed behind it goes at its own mark. A service that sends to several slow receivers is listed on the first alone. Where several
   entries go at once, a turn's worth at a time goes onto the global run queue in one batch (`unmuteFrom`).
 - A **closed** service is slowed by no receiver. The stop takes it off the list of the receiver that slows it and unmutes
   it (`letGoOfReceiver`), and a send of it lists it nowhere. A stop may also come between that send's look at the gate and

@@ -321,7 +321,7 @@ to a service that keeps up costs what it does without one. In each policy type `
 | `CoalescingPolicy` | interface, extends `BacklogPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
 | `SheddingPolicy` | interface, extends `BacklogPolicy`, requires `service` | A policy that also sheds, on the receiver. |
 | `ClientKey` | interface, requires `service` | What names the client of a message for `PerClientFair`. |
-| `Keep` | `BacklogPolicy` | Handles every message: the senders of a service that is behind are slowed. It is what a message kind with no policy does. |
+| `Keep` | `BacklogPolicy` | Handles every message: the senders of a service that is behind are slowed, a service with timers or sockets of its own too, which are handled later then. It is what a message kind with no policy does. |
 | `Refuse` | `BacklogPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
 | `DropNewest` | `BacklogPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
 | `DropOldest` | `SheddingPolicy` | Queues every message, and while its service is behind sheds the oldest of its kinds until a turn of them is left, so the newest are handled. |

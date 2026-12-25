@@ -1,0 +1,70 @@
+// Relays made by hand: services whose messages send to a receiver that a test holds far behind. For a test that has set testWatch.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+
+// FarBehind is a receiver held in a message with a turn's worth queued behind it, by the length of which alone it is behind.
+export type FarBehind
+	export let svc as Count
+	let hold as Hold
+
+	export static function make() returns Self
+		let svc = newHandService()
+		return Self{svc: svc, hold: heldBy(svc)}.filled()
+	end 'make'
+
+	function filled(consumes self) returns Self
+		fills(self.svc, n: slowingLine)
+		return self
+	end 'filled'
+
+	// steps has the receiver handle all it holds, with what a relay has sent it, and holds it anew, a turn's worth behind it.
+	export function steps(consumes self) returns Self
+		let next = Hold.queued(self.svc)
+		fills(self.svc, n: slowingLine)
+		self.hold.ends()
+		next.awaits()
+		self.hold.forget()
+		return Self{svc: self.svc, hold: next}
+	end 'steps'
+
+	// goes lets the receiver go for good.
+	export function goes()
+		self.hold.ends()
+	end 'goes'
+
+	// ends ends the receiver once its relays have ended.
+	export function ends(consumes self)
+		self.hold.ends()
+		endsByLast(self.svc)
+		self.hold.forget()
+	end 'ends'
+end 'FarBehind'
+
+// passesOn is a message that sends one to the receiver its word names.
+export function passesOn(record Count) returns Count
+	handStarts(record)
+	if not handSend(handWord(record), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+	handEnds(record)
+	return 0
+end 'passesOn'
+
+// awaitMuted waits until a service is muted, its message's release kept.
+export function awaitMuted(svc Count)
+	watchUntil(__Raw.codeAddress("isMuted"), argument: svc)
+end 'awaitMuted'
+
+function isMuted(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed else unset
+end 'isMuted'
+
+// startedOf is how many messages a service has started.
+export function startedOf(svc Count) returns Count
+	return __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+end 'startedOf'
+
+// placesOf is how many places the sends of a service's gate hold.
+export function placesOf(svc Count) returns Count
+	return __Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceQueued
+end 'placesOf'

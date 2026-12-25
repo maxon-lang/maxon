@@ -141,6 +141,21 @@ test 'a pair has a place from its first message and none before it'
 end 'a pair has a place from its first message and none before it'
 
 // The bounds of runtime/service.maxon's header, by the shape of a service's senders and receivers: none where it states none.
+test 'the queue bound counts the tasks of a relay and what is posted to it'
+	var d = Deliveries.new()
+	let turn = 3 as Count
+	_ = d.pairOf(taskSender(1), to: 7)
+	_ = d.pairOf(serviceSender(7), to: 8)
+	d.notePosted(7, queued: 6)
+	d.notePosted(7, queued: 2)
+	d.notePostedLate(7)
+	if statedBound(d, svc: 7, turn: turn) != turn + 2 or statedBound(d, svc: 8, turn: turn) != 2 * turn + 4 + 6 then panic("the bounds of a relay with 6 posted messages at once, and of its consumer, are wrong")
+	d.noteClosed(7)
+	if statedBound(d, svc: 8, turn: turn) != 2 * turn + 5 + 6 + 1 then panic("the consumer of a closed relay does not count the posted messages it started since")
+	_ = d.pairOf(taskSender(2), to: 7)
+	if statedBound(d, svc: 7, turn: turn) != turn + 5 or statedBound(d, svc: 8, turn: turn) != 0 then panic("a relay of two tasks has no bound of a turn and 5, or its consumer has one")
+end 'the queue bound counts the tasks of a relay and what is posted to it'
+
 test 'the queue bound follows the shape of the senders'
 	var d = Deliveries.new()
 	let turn = 3 as Count
@@ -269,6 +284,33 @@ test 'a closed service that is listed or muted fails progress'
 	checkClosedUnheld(s.vm, svc: svc)
 	expectFailures(s.vm, oracle: Oracle.progress, said: says("is closed and still listed on", b: "is closed and still muted", c: "", d: ""))
 end 'a closed service that is listed or muted fails progress'
+
+// The model lets every sender go in time, so what a start left is made by hand: a mark passed on a list that holds a service, a listed service
+// that has run past all it ever held, and a list of tasks whose next release is a turn away.
+test 'a start that leaves a sender past its mark fails progress'
+	var s = Sending.start()
+	let svc = s.service()
+	let at = s.vm.h.oDataAt(svc)
+	let receiver = s.service()
+	listSender(s.vm.h.sharedAt(at), entry: serviceSender(receiver))
+	s.vm.h.sharedAt(at).handled = 5
+	checkMarksKept(s.vm, svc: svc)
+	s.vm.h.sharedAt(at).listedOn = receiver
+	s.vm.h.sharedAt(at).listedStarts = 4
+	s.vm.h.sharedAt(at).mostHeld = 4
+	checkMarksKept(s.vm, svc: svc)
+	s.vm.h.sharedAt(at).listedStarts = 5
+	checkMarksKept(s.vm, svc: svc)
+	s.vm.h.sharedAt(at).listedOn = 0
+	removeSender(s.vm.h.sharedAt(at), entry: serviceSender(receiver))
+	listSender(s.vm.h.sharedAt(at), entry: taskSender(1))
+	s.vm.h.sharedAt(at).handled = 6
+	s.vm.h.sharedAt(at).releaseAt = 7
+	checkMarksKept(s.vm, svc: svc)
+	s.vm.h.sharedAt(at).releaseAt = 6 + s.vm.turnLimit + 1
+	checkMarksKept(s.vm, svc: svc)
+	expectFailures(s.vm, oracle: Oracle.progress, said: says("its mark is 0, and 5 messages", b: "has started 5 messages and is not muted, though it never held more than 4", c: "its mark is 5, and 6 messages", d: ""))
+end 'a start that leaves a sender past its mark fails progress'
 
 // The model decides no start that fails these, so what a start did is made by hand: a task let go before its mark with more
 // than half a turn left, and a listed service whose start let a sender go and ended its being behind.

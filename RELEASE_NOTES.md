@@ -472,6 +472,14 @@ release's version as its heading when the release is cut.
   Fix: a program that wants "until nothing is left" keeps a field of its own, such as a count of the messages it expects,
   and asks that.
 
+- A service that sends to a slower one is held to its speed though its own timers, sockets or watches keep posting to it. 0.7.0 let such a
+  service handle its messages for as long as its queue was not empty, so the slower one's queue grew without end and the tasks that sent to either could
+  wait for good. Now the service handles what it held as the slower one fell behind, and then nothing until that one has caught up
+  with what it was sent. So its timers are handled later than they were due while it is held, and a ticker skips the ticks it
+  missed. A service that sends to several slow ones is held by the first of them alone.
+  Fix: where a service's timers must not wait for the one it sends to, name `has backlogPolicy DropNewest`, `Latest` or `Refuse` on the message it
+  sends: such a send never holds its sender while it is dropped, replaced or refused.
+
 #### Promises, cancellation and parallel loops
 
 - A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after

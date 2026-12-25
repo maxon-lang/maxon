@@ -1,0 +1,140 @@
+// A service listed on a receiver sends to it again before its handler ends, once a task has been listed behind it: its own mark is then the
+// receiver's newest message, and the task goes at its own mark all the same, while the service waits on for its later one. A second service is listed
+// behind both, at the mark of a later message still. In one round another task stands ahead of the first service, and in the other nobody does.
+//
+// And a mark never goes back: one that a start between the reads of the counts made longer is kept by a later send.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+//> the task went at its own mark before the service ahead of it, with a task ahead of both and without
+//> a mark kept what a start made it longer by
+
+// The messages between two marks.
+let apart = 3 as Count
+
+let toAt = 0 as Count
+
+let sentAt = 8 as Count
+
+let goesAt = 16 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	goesAtItsMark(true)
+	goesAtItsMark(false)
+	print("the task went at its own mark before the service ahead of it, with a task ahead of both and without\n")
+	keepsTheLater()
+	print("a mark kept what a start made it longer by\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// Twice is a service that sends to a receiver, is held, and sends to it again, all in one message.
+type Twice
+	let svc as Count
+	let words as Count
+
+	static function sending(to Count) returns Self
+		let svc = newHandService()
+		let words = alloc(3 * wordBytes)
+		__Raw.storeWord(words, offset: toAt, value: to)
+		__Raw.storeWord(words, offset: sentAt, value: unset)
+		__Raw.storeWord(words, offset: goesAt, value: unset)
+		handPlace(svc, code: __Raw.codeAddress("sendsTwice"), word: words)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(words, right: sentAt))
+		return Self{svc: svc, words: words}
+	end 'sending'
+
+	function sendsAgain()
+		opens(__Raw.wrappingAdd(self.words, right: goesAt))
+		awaitMuted(self.svc)
+	end 'sendsAgain'
+
+	function ends(consumes self)
+		endsByLast(self.svc)
+		free(self.words)
+	end 'ends'
+end 'Twice'
+
+function sendsTwice(record Count) returns Count
+	let words = handWord(record)
+	handStarts(record)
+	passesTo(words)
+	inCallUntilSet(__Raw.wrappingAdd(words, right: sentAt), goes: __Raw.wrappingAdd(words, right: goesAt))
+	passesTo(words)
+	handEnds(record)
+	return 0
+end 'sendsTwice'
+
+function passesTo(words Count)
+	if not handSend(__Raw.loadWord(words, offset: toAt), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+end 'passesTo'
+
+function listedOn(sender Count, receiver Count) returns bool
+	return __Raw.loadAcquire(sender, offset: serviceOnOffset) == receiver
+end 'listedOn'
+
+function goesAtItsMark(taskAhead bool)
+	let receiver = newHandService()
+	let start = heldBy(receiver)
+	fills(receiver, n: slowingLine)
+	let tally = Tally.make(2)
+	let first = startSender(receiver, tally: tally) if taskAhead else noGreen
+	let twice = Twice.sending(receiver)
+	fills(receiver, n: apart)
+	let atTask = Hold.queued(receiver)
+	let task = startSender(receiver, tally: tally)
+	fills(receiver, n: apart)
+	let beforeService = Hold.queued(receiver)
+	twice.sendsAgain()
+	let once = newHandService()
+	handPlace(once, code: __Raw.codeAddress("passesOn"), word: receiver)
+	awaitMuted(once)
+	let atLast = Hold.queued(receiver)
+	// More than half a turn is left at each start up to there, so that a start looks at the list for a mark alone.
+	fills(receiver, n: slowingLine)
+	start.ends()
+	atTask.awaits()
+	if taskAhead and waitsOn(receiver, g: first) then panic("the task ahead waits past its mark")
+	if waitsOn(receiver, g: task) then panic("the task waits at its mark for the service ahead of it")
+	if not listedOn(twice.svc, receiver: receiver) then panic("the service that sent again went before its later mark")
+	atTask.ends()
+	beforeService.awaits()
+	if not listedOn(twice.svc, receiver: receiver) then panic("the service that sent again went before its later mark")
+	if not listedOn(once, receiver: receiver) then panic("the last service went before its mark")
+	beforeService.ends()
+	atLast.awaits()
+	if listedOn(twice.svc, receiver: receiver) or listedOn(once, receiver: receiver) then panic("a service waits past its mark")
+	atLast.ends()
+	if taskAhead then _ = greenAwait(first)
+	_ = greenAwait(task)
+	twice.ends()
+	endsByLast(once)
+	endsByLast(receiver)
+	start.forget()
+	atTask.forget()
+	beforeService.forget()
+	atLast.forget()
+	tally.forget()
+end 'goesAtItsMark'
+
+function keepsTheLater()
+	let receiver = newHandService()
+	let start = heldBy(receiver)
+	fills(receiver, n: slowingLine)
+	let twice = Twice.sending(receiver)
+	let longer = __Raw.wrappingAdd(__Raw.loadWord(twice.svc, offset: serviceMarkOffset), right: apart)
+	__Raw.storeWord(twice.svc, offset: serviceMarkOffset, value: longer)
+	twice.sendsAgain()
+	let kept = entryMark(__Raw.wrappingAdd(twice.svc, right: senderService))
+	if kept != longer then panic("a later send took the mark {longer} back to {kept}")
+	fills(receiver, n: apart)
+	start.ends()
+	twice.ends()
+	endsByLast(receiver)
+	start.forget()
+end 'keepsTheLater'
+
+// unsupported-targets: wasm32-wasi
