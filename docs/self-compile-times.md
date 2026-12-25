@@ -1648,6 +1648,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 11:12:56 | 53d28c0f | A function value holds what its closure borrows wherever it waits, and until the await of a coroutine that has it | 452836 | 8671 | 7352 | 7138 | 21462884 | 1674.9 | 1762.6 | eric-pc x64-windows | Lint +60.7% since f6d02133 | 4376 | 103883 | 3.7 | 0.7 | 1.4 | 31167 | — | 212531972859 (index 92.468310, 995a7a41) |
 | 2026-12-25 11:46:04 | 6fe573da | The runtime lets C call a function of the program while a call of C runs, on x64-windows | 455485 | 8475 | 7396 | 7163 | 21524964 | 1698.4 | 1785.3 | eric-pc x64-windows | Lint +58.5% since f6d02133 | 4412 | 104830 | 0.7 | 1.7 | 2.3 | 30946 | — | 213611415472 (index 92.341494, per 1000 lines) |
 | 2026-12-25 11:51:58 | 43b3aade | The start of a foreign library's worker on macOS frees no text through a counted door | 455485 | 8526 | 7394 | 7201 | 21524964 | 1684.0 | 1765.4 | eric-pc x64-windows | Lint +58.3% since f6d02133 | 4376 | 104831 | 5.4 | 0.6 | 1.7 | 30913 | — | 213584428761 (index 92.450148, 6fe573da) |
+| 2026-12-25 12:07:11 | 6dab508b | The case of a jump over a callback takes its frame from the worker's record | 455486 | 8461 | 7332 | 7193 | 21524964 | 1678.5 | 1765.5 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4402 | 104979 | 1.1 | 1.6 | 1.7 | 31052 | — | 213483662291 (index 92.474510, 43b3aade) |
 
 ## Accepted rises
 
@@ -2455,6 +2456,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 11:12:56 | 53d28c0f | eric-pc x64-windows | 6 | 49449522 | 10708.0 | 14250 | 1113.6 | 1.998 | 2.70 | 1.91 | — | 32820324 | 2.000 |
 | 2026-12-25 11:46:04 | 6fe573da | eric-pc x64-windows | 6 | 49633786 | 10733.1 | 13937 | 1116.7 | 1.998 | 2.20 | 1.85 | — | 32818287 | 2.000 |
 | 2026-12-25 11:51:58 | 43b3aade | eric-pc x64-windows | 6 | 49633784 | 10733.1 | 13968 | 1118.9 | 1.998 | 2.10 | 1.83 | — | 32818287 | 2.000 |
+| 2026-12-25 12:07:11 | 6dab508b | eric-pc x64-windows | 6 | 49635773 | 10733.3 | 14093 | 1109.9 | 1.998 | 2.27 | 1.85 | — | 32818287 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
