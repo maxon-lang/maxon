@@ -1606,6 +1606,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 03:53:57 | 20e237a1 | A stop that the Linux debugger takes for itself leaves the thread's step and its signal as they were | 444542 | 8346 | 7277 | 7083 | 21099556 | 1652.3 | 1734.5 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4349 | 101440 | 3.0 | 0.8 | 1.5 | 30507 | — | 208675672459 (index 92.327773, cd3c9125) |
 | 2026-12-25 04:13:41 | ef41e085 | A cancelled task's send is refused only where it would wait, and the pace of slowed tasks holds at half a turn | 444563 | 8385 | 7191 | 6972 | 21099556 | 1645.5 | 1728.4 | eric-pc x64-windows | Lint +59.1% since f6d02133 | 4346 | 101453 | 0.2 | 1.8 | 1.3 | 30263 | — | 208797336013 (index 92.421162, 20e237a1) |
 | 2026-12-25 04:22:31 | 3e3aa58d | maxon dap sends a program's output at once after a quiet time, and then at most once in 10 ms or 64 KiB | 444643 | 8405 | 7222 | 7058 | 21101028 | 1665.3 | 1752.4 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4372 | 101453 | 2.1 | 2.3 | 0.3 | 30195 | — | 208820284451 (index 92.329508, ef41e085) |
+| 2026-12-25 04:27:35 | b3b01968 | Records, arrays, out parameters and C's own pointers cross to C and back | 446419 | 8626 | 7643 | 7432 | 21160932 | 1652.6 | 1740.1 | eric-pc x64-windows | Lint +62.9% since f6d02133 | 4358 | 101578 | 1.4 | 1.9 | 0.5 | 31101 | — | 209290235762 (index 92.275957, 3e3aa58d) |
 
 ## Accepted rises
 
@@ -2371,6 +2372,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 03:53:57 | 20e237a1 | eric-pc x64-windows | 6 | 49142465 | 10679.3 | 14000 | 1107.5 | 1.998 | 2.12 | 1.84 | — | 32656503 | 2.000 |
 | 2026-12-25 04:13:41 | ef41e085 | eric-pc x64-windows | 6 | 49144203 | 10679.3 | 13968 | 1107.3 | 1.998 | 2.06 | 1.82 | — | 32656503 | 2.000 |
 | 2026-12-25 04:22:31 | 3e3aa58d | eric-pc x64-windows | 6 | 49144203 | 10679.3 | 14390 | 1108.7 | 1.998 | 2.00 | 1.83 | — | 32656503 | 2.000 |
+| 2026-12-25 04:27:35 | b3b01968 | eric-pc x64-windows | 6 | 49161954 | 10680.9 | 13984 | 1103.4 | 1.998 | 2.26 | 1.86 | — | 32656627 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
