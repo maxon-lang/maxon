@@ -10129,8 +10129,16 @@ a C library: the worker is the same file, started by the loader of the system's 
 - there is no loader: neither glibc's (`/lib64/ld-linux-x86-64.so.2`, on arm64 `/lib/ld-linux-aarch64.so.1`) nor musl's
   (`/lib/ld-musl-x86_64.so.1`, on arm64 `/lib/ld-musl-aarch64.so.1`);
 - `/proc` is not mounted, so that the program cannot read the path of its own file;
+- `/dev/null` is missing, without which no program is started on Linux but a detached one;
 - an emulator runs the program, as `qemu-user` does: an emulated program cannot open a foreign type;
-- the program's file was replaced or removed while it ran.
+- the program's file was replaced or removed while it ran;
+- a limit of the process is too low: below 1 GiB for the length of a file (`ulimit -f`) or for the address space
+  (`ulimit -v`), of which hardly any is ever stored, or too few files or processes;
+- the program is set-user-id or set-group-id and `LD_LIBRARY_PATH` is set, where the system's loader may end the worker as
+  it starts. Remove the variable from the environment first.
+
+A worker is one process. Where a C function forks on Linux and returns in the new process too, that process ends there and
+answers nothing.
 
 ### Many Small Calls Made One
 
