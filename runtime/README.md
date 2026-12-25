@@ -415,7 +415,7 @@ goroutine's is. Where it differs from Go, and why:
   monitor sleeps on a high-resolution waitable timer (Go's usleep2HighRes), without which its sleeps and asks again would
   come no faster than 15.6 ms apart, and on macOS on a critical kqueue timer, without which xnu's timer coalescing could
   stretch a 10 ms sleep up to ~100 ms. A stop is taken only with at least `asyncPreemptStackBytes` (an ABI table row, which the
-  link holds `rt.asyncPreempt`'s frame and what a stop reaches before the stack switch to) between the stack pointer, or the
+  link holds `rt.asyncPreempt`'s frame with its switch to the worker's stack to) between the stack pointer, or the
   one a changed return leaves, and the guard (`stopHasRoom`, Go's `isAsyncSafePoint` test of `asyncPreemptStack`). On Windows
   the monitor redirects a thread only where `GetThreadContext` reports it outside the kernel's exception and system-call
   handling (`redirectable`, Go's `preemptM`), and changes a return of one in a system call by the record of the call alone

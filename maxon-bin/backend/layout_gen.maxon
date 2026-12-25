@@ -201,11 +201,29 @@ let contextGreenOffset = 48
 // contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
 let contextSchedSwitchOffset = 56
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
-let asyncPreemptStackBytes = 2048
+// contextSwitchFromOffset is where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
+let contextSwitchFromOffset = 64
 
-// contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
-let contextPreemptCodeOffset = 128
+// contextSwitchToOffset is where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
+let contextSwitchToOffset = 72
+
+// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, finish it or, for intentAsked, to judge the ask that stopped it.
+let contextIntentOffset = 80
+
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+let asyncPreemptStackBytes = 512
+
+// asyncPreemptJudgeBytes is the most of the worker's stack that rt.asyncPreempted, which judges a stop there, and its deepest calls may take: the link fails a program in which they need more or recurse.
+let asyncPreemptJudgeBytes = 1024
+
+// intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
+let intentAsked = 7
+
+// preemptVectorsBytes is the room of arm64's vector registers, v0 to v31 whole, that rt.asyncPreempt saves in the thread's block and the scheduler keeps for a stopped green thread.
+let preemptVectorsBytes = 512
+
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 128
 
 // contextSignalCodeOffset is where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 let contextSignalCodeOffset = 136
@@ -234,14 +252,11 @@ let contextSignalStackOffset = 232
 // contextDyingOffset is where a thread's context holds how many faults the fatal door of the fault handler has counted on the thread, Go's m.dying: the first goes through the door, and a later one is inside it and ends the process at once.
 let contextDyingOffset = 240
 
-// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
-let contextEndOffset = 256
-
 // threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
 let threadEndGone = 2
 
 // contextBytes is the size of a thread's context.
-let contextBytes = 264
+let contextBytes = 256
 
 // slotBytes is the size of a slot; a zeroed slot beside its handle is undecided with nothing held.
 let slotBytes = 32
@@ -530,6 +545,9 @@ let codeLeaf = 3
 
 // codeOpaque is the kind of code whose return nothing says the place of: the entry stub's code, rt.asyncPreempt, rt.returnPreempt and rt.stackSwitch among it.
 let codeOpaque = 4
+
+// threadBlockVectorsOffset is where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
+let threadBlockVectorsOffset = 2568
 
 // heapProfileBuildIdBelow is how far below the path at rt.heapProfilePath the start unit of a build given --heap-profile holds the build id of the code, which the link stamps there and the exit door copies to mxheapBuildIdOffset.
 let heapProfileBuildIdBelow = 8

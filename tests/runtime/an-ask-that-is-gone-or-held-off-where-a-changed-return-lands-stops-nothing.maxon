@@ -1,0 +1,64 @@
+// A return into the program's code that an ask changed goes to the worker's stack, where the ask is looked at again: one that is gone, or
+// that a test holds off, or that finds a blocking call begun, lets the green thread go on with what the call gave, on its thread. The ask
+// that stands is taken by the next return that finds nothing in its way, and by the blocking call's own end.
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the ask is gone: 1 went on, stops 0
+//> a test holds it off: 2 went on, stops 0
+//> and holds it no more: 3 went on, stops 1
+//> a blocking call has begun: 4 went on, stops 0
+//> and ends: stops 1
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	let g = greenCurrent()
+	var before = stopsTaken()
+	var gave = testGone(1)
+	testReport("the ask is gone", gave: gave, before: before)
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	before = stopsTaken()
+	gave = testAsked(2)
+	testReport("a test holds it off", gave: gave, before: before)
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then panic("an ask that was held off is gone")
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	before = stopsTaken()
+	gave = testAsked(3)
+	testReport("and holds it no more", gave: gave, before: before)
+	before = stopsTaken()
+	gave = testEnters(4)
+	let within = stopsTaken()
+	exitBlocking()
+	let ended = stopsTaken()
+	print("a blocking call has begun: {gave} went on, stops {__Raw.wrappingSub(within, right: before)}\n")
+	print("and ends: stops {__Raw.wrappingSub(ended, right: within)}\n")
+	releaseMonitor(scheduler)
+	return 0
+end 'main'
+
+function testReport(what String, gave Count, before Count)
+	print("{what}: {gave} went on, stops {__Raw.wrappingSub(stopsTaken(), right: before)}\n")
+end 'testReport'
+
+// Each of these has its own return changed by an ask, and gives a word back through it.
+
+function testAsked(word Count) returns Count
+	stopAsReturned(__Raw.framePointer())
+	return word
+end 'testAsked'
+
+function testGone(word Count) returns Count
+	stopAsReturned(__Raw.framePointer())
+	__Raw.storeRelease(greenCurrent(), offset: greenPreemptOffset, value: unset)
+	return word
+end 'testGone'
+
+function testEnters(word Count) returns Count
+	stopAsReturned(__Raw.framePointer())
+	enterBlocking()
+	return word
+end 'testEnters'

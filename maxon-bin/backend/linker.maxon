@@ -1135,6 +1135,11 @@ type StackDepths
 		return most
 	end 'below'
 
+	// taken is the most of the stack that the code of a live section and its calls may take below its caller's stack pointer.
+	function taken(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, at LinkTarget, symbol String) returns Count
+		return try sectionStack(links, at: at) + self.below(links, units: units, defined: defined, unit: at.unit, section: at.part, symbol: symbol) otherwise panic("link: a stack depth past memory")
+	end 'taken'
+
 	// recursion is the refusal of a call of symbol that reaches a section already on the chain: the cycle, and the function
 	// whose depth was asked for.
 	function recursion(unit Count, section Count, symbol String) returns String
@@ -1153,31 +1158,30 @@ typealias CountLists = Array with project.CountList
 // requireAsyncPreemptRoom fails the link of a program in which a stop of a green thread could take more of its stack than
 // asyncPreemptStackBytes, the room above the guard that the runtime's stopFinding asks of a stop. Go computes its
 // asyncPreemptStack from the linked code (funcMaxSPDelta of asyncPreempt and asyncPreempt2); here the link adds the same
-// parts: rt.asyncPreempt's frame, which lies on the stopped code's stack, rt.asyncPreempted, which it calls
-// through the thread's context, and the deepest of that code's calls, a chain that ends the process among them, since it
-// runs on that stack all the same. A stop at a return that the runtime changed runs rt.returnPreempt first, on the same room, all of
+// parts: rt.asyncPreempt's frame, which lies on the stopped code's stack, and the deepest of its calls, which is the switch to the
+// worker's stack. A stop at a return that the runtime changed runs rt.returnPreempt first, on the same room, all of
 // which it gives back before it goes on to rt.asyncPreempt.
+//
+// What judges the stop on the worker's stack, rt.asyncPreempted, takes nothing of that room, and is held to asyncPreemptJudgeBytes.
 function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
 	var stubAt as LinkTarget
 	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
 		some(at) then stubAt = at
 		none then return
 	end 'stub'
-	var parked as LinkTarget
-	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'parked'
-		some(at) then parked = at
-		// Only the scheduler puts rt.asyncPreempted in a context, so in a program without one nothing stops a green thread.
-		none then return
-	end 'parked'
-	let frames = try sectionStack(links, at: stubAt) + sectionStack(links, at: parked) otherwise panic("link: a stack depth past memory")
 	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain)
-	let stop = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) otherwise panic("link: a stack depth past memory")
+	let stop = depths.taken(links, units: units, defined: defined, at: stubAt, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 	let atReturn = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt)) 'atReturn'
 		some(at) gives sectionStack(links, at: at)
 		none gives 0
 	end 'atReturn'
 	let taken = maxOf(stop, b: atReturn)
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
+	let judged = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'judged'
+		some(at) gives depths.taken(links, units: units, defined: defined, at: at, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted))
+		none gives 0
+	end 'judged'
+	if judged > asyncPreemptJudgeBytes then panic("link: the judgement of a stop takes {judged} bytes of the worker's stack, past asyncPreemptJudgeBytes, which must grow")
 end 'requireAsyncPreemptRoom'
 
 // sectionStack is what the code of a live section takes of the stack below its caller's stack pointer.
