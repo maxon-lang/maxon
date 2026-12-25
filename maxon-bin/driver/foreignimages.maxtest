@@ -10,12 +10,19 @@ let callingImageSource = "typealias Real = float(f64.min to f64.max) implements 
 
 // Symbols of the runtime that only a program with a foreign type links: the worker's entry and what starts it, and on Windows its
 // console handler.
-let workerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " runtime::foreignSectionMade", " runtime::foreignCallbackMet"]
+let workerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " runtime::foreignSectionMade", " runtime::foreignCallbackUnmet"]
 
 let consoleHandlerSymbol = " foreign worker's console handler"
 
 // The functions of Windows that the foreign runtime calls and a program as plain as plainImageSource calls nowhere else.
 let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMappingW", "CreateJobObjectW"]
+
+// What only a program links which gives C a function of its own: the table of the functions, the slots that C calls them by with their entry, what
+// each side does of a callback, and the routines of the function's type.
+let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignSlotsDescribed", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::servedEnded", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
+
+// calledBackImageSource is a test of the runtime that gives C a function, as no program can yet.
+let calledBackImageSource = "foreign type Calls has library \"none.dll\"\n\tforeign function none()\nend 'Calls'\n\ntypealias OfWord = function(mutates Calls, CInt64) returns CInt64\n\nfunction sameWord(mutates _ Calls, n CInt64) returns CInt64\n\treturn n\nend 'sameWord'\n\nfunction main() returns ExitCode\n\tlet same = sameWord as OfWord\n\tlet record = allocUncounted(foreignCallbackTypeBytes)\n\tlet value = __Raw.foreignCallbackType(same, record: record)\n\tlet worker = foreignOpen()\n\tprint(\"\{foreignLoad(worker, library: \"none.dll\")\} \{foreignCallbackLent(worker, at: 0, box: value, library: 0, callbackType: record)\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // LinkedImage is a linked executable's text and the map of its code's symbols.
 type LinkedImage
@@ -81,6 +88,61 @@ test 'a program without a foreign type links nothing of the foreign runtime and 
 	requireWorkerParts(plain, symbols: symbols, names: workerImports, present: false, of: "a program without one")
 end 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
 
+let calledBackName = "called-back"
+
+// calledBackErrors are the errors of calledBackImageSource for a platform. Without one its executable is staged in made as calledBackName,
+// its map beside it.
+function calledBackErrors(made TestDirectory, platform ast.Target, sanitizes bool = false) returns diag.ErrorList
+	var options = testBuildOptions(made.process.options(project.findHome()))
+	options.target = platform.clone()
+	options.verifyIr = true
+	options.emitMap = true
+	options.runtimeSwitches.sanitizes = sanitizes
+	return runtimeTestErrors(made, name: calledBackName, source: calledBackImageSource, options: options)
+end 'calledBackErrors'
+
+test 'a program links the slots that C calls it by and what serves them where it has a type of function for C to call, and nowhere else'
+	var made = TestDirectory.make("images", of: "callbacks")
+	let windows = ast.Target.windowsX64()
+	let calling = linkedImage(made, shared: sharedFor(made, platform: windows), platform: windows, name: "calling", source: callingImageSource)
+	let exe = stagedExecutable(made.path, name: calledBackName, target: windows)
+	let errs = calledBackErrors(made, platform: windows)
+	if errs.count() > 0 then panic("foreign images: a program that C calls a function of does not compile: {joinErrors(errs)}")
+	let calledBack = try File.readText(try FilePath.from("{exe}.map") otherwise panic("foreign images: {exe} has no map path")) otherwise panic("foreign images: cannot read the map of {exe}")
+	made.ended()
+	for symbol in callbackSymbols 'symbols'
+		if calling.map.contains(symbol) then panic("foreign images: the map of a program that C calls no function of has{symbol}")
+		if not calledBack.contains(symbol) then panic("foreign images: the map of a program that C calls a function of lacks{symbol}")
+	end 'symbols'
+end 'a program links the slots that C calls it by and what serves them where it has a type of function for C to call, and nowhere else'
+
+// The link refuses an image in which the code between C and the runtime could reach the context of a thread (backend, requireCallbackReach),
+// which the runtime of a build given --sanitize asks for in more places.
+test 'a program that C calls a function of links built with --sanitize'
+	var made = TestDirectory.make("images", of: "callbacks")
+	let errs = calledBackErrors(made, platform: ast.Target.windowsX64(), sanitizes: true)
+	made.ended()
+	if errs.count() > 0 then panic("foreign images: a program that C calls a function of does not compile with --sanitize: {joinErrors(errs)}")
+end 'a program that C calls a function of links built with --sanitize'
+
+test 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
+	var made = TestDirectory.make("images", of: "callbacks")
+	for platform in ast.knownTargets() 'platforms'
+		if ir.entryMissingOn(ir.Rt.rtServeForeign, system: platform.system) then continue 'platforms'
+		let errs = calledBackErrors(made, platform: platform)
+		var refusals = 0 as Count
+		for i in 0 upto errs.count() 'errors'
+			if errs.get(i).code == diag.errTargetUnsupported and errs.get(i).message.contains("foreignCallbackType' is not available for {platform.name()}") then refusals = refusals + 1
+		end 'errors'
+		// The foreign type of the program is an error of its own where a program may have none.
+		let ofType = 0 if ast.targetIndex(ast.foreignTargets(), target: platform).isSome() else 1
+		let refused = refusals == 1 and errs.count() == refusals + ofType
+		if errs.count() == 0 and ast.hasCallbacks(platform) or refused and not ast.hasCallbacks(platform) then continue 'platforms'
+		panic("foreign images: a program for {platform.name()} that C calls a function of is refused, or not, against ast.hasCallbacks: {joinErrors(errs)}")
+	end 'platforms'
+	made.ended()
+end 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
+
 // What an image that the system's loader binds names: the loader's libraries and two of the functions a worker calls.
 let loaderNames = ["libc.so.6", "__libc_start_main", "__errno_location"]
 
@@ -110,6 +172,7 @@ test 'a Linux program with a foreign type links its worker and what the loader b
 		for switches in [ast.RuntimeSwitches.none(), sanitizing.clone()] 'builds'
 			let calling = linkedImage(made, shared: sharedFor(made, platform: platform, switches: switches), platform: platform, name: "calling", source: callingImageSource)
 			requireWorkerParts(calling, symbols: workerSymbols, names: loaderNames, present: true, of: "a program with a foreign type for {platform.name()}")
+			requireWorkerParts(calling, symbols: callbackSymbols, names: StringArray.create(0), present: false, of: "a program that C calls no function of for {platform.name()}")
 		end 'builds'
 	end 'platforms'
 	made.ended()

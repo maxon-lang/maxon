@@ -1,0 +1,306 @@
+// What goes past the frame of a callback's entry, in the worker of a foreign library that the program calls within the callback. An exception that the
+// library raises there, one of C++ among them, and an unwind to a frame of C's before the callback end the worker as one that broke the rules of a
+// callback, before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
+// elsewhere, and a text that the section has no room for as too large. A jump by hand that unwinds nothing gives no sign then: the next callback finds
+// that C is no deeper in the stack than the callback it left, and ends the worker, while two callbacks one after the other come from one depth too.
+// The system's own walk of the stack goes from the library's function through the entry to the code of C that called it.
+// Windows alone has the entry of a callback.
+// with: runtime/foreigners
+// with: runtime/callbacks
+// with: runtime/sharedwriting
+// with: callbackcode
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a walk of the stack: from the entry to C: true, with its stack pointer: true, returned 0, around it: returned 0
+//> two callbacks from one frame: at one depth: true, returned 2
+//> a jump by hand: protocol broken, around it: ended
+//> an exception: protocol broken, around it: ended
+//> an exception of C++: protocol broken, around it: ended
+//> an unwind: protocol broken, around it: ended
+//> a fault: crashed 3221225477, around it: ended
+//> a pointer at nothing: crashed 3221225477
+//> a text without room: too large
+//> left nothing behind
+
+#if os(Windows)
+	foreign type Calls has library "none.dll"
+		foreign function none()
+	end 'Calls'
+
+	typealias OfNothing = function(mutates Calls)
+
+	typealias OfWord = function(mutates Calls, CInt64) returns CInt64
+
+	typealias OfWords = function(mutates Calls, CInt64, CInt64)
+
+	typealias OfText = function(mutates Calls, String)
+
+	// The scene that is played within a function of the program, by its index.
+	let withinScene = 1 as Count
+
+	let exceptionOfTest = 0xE0000001 as Count
+
+	let exceptionOfCpp = 0xE06D7363 as Count
+
+	// An exception that a program says it cannot go on after.
+	let notContinuable = 1 as Count
+
+	let nowhere = 8 as Count
+
+	let mostFrames = 60 as Count
+
+	// The size of a CONTEXT and its alignment, and where it holds the stack pointer and the instruction pointer.
+	let contextBytes = 1232 as Count
+
+	let contextAlignment = 16 as Count
+
+	let contextStackPointer = 0x98 as Count
+
+	let contextInstruction = 0xF8 as Count
+
+	// How much of the section the scene of a text without room leaves for the callback, and a longer text.
+	let leftBytes = 0x10000 as Count
+
+	let hugeBytes = 0x20000 as Count
+
+	function systemFunction(name String) returns Count
+		let address = libraryFunction(libraryLoad("kernel32.dll"), name: name)
+		if address == 0 then panic("Windows has no {name}")
+		return address
+	end 'systemFunction'
+
+	// callsOnce is a scene: C calls a function with nothing.
+	function callsOnce(record Count) returns Count
+		let call = callMade()
+		_ = called(calledFunction(record), address: sceneFunction(record, index: 0), call: call)
+		callFreed(call)
+		return answered(record, result: 0)
+	end 'callsOnce'
+
+	// playedWithin has the worker play the other scene, in a function of the program that C called, and says how that ended.
+	function playedWithin(worker Count, part Count)
+		let scene = sceneBegun(worker, functions: 0, part: part)
+		let status = scenePlayed(scene, index: withinScene)
+		print("{outcomeName(worker, status: status)}, around it: ")
+		sceneLeft(scene)
+	end 'playedWithin'
+
+	// left has C call a function of the program that plays a scene within, in a new worker, and tells how both calls ended.
+	function left(name String, library String, within Count)
+		print("{name}: ")
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsOnce"))
+		sceneKnown(worker, index: withinScene, scene: within)
+		let leaving = (function(mutates _ Calls) gives playedWithin(worker, part: 0)) as OfNothing
+		let scene = sceneBegun(worker, functions: 1)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(leaving, record: typeOf(scene, index: 0)))
+		sceneEnded(scene, worker: worker)
+	end 'left'
+
+	// sceneEnded plays the scene that is begun, tells how that ended, and closes the worker.
+	function sceneEnded(scene Count, worker Count)
+		let status = scenePlayed(scene, index: 0)
+		print("{outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+	end 'sceneEnded'
+
+	function raises(code Count)
+		_ = __Raw.callHost4(systemFunction("RaiseException"), arg1: code, arg2: notContinuable, arg3: 0, arg4: 0)
+	end 'raises'
+
+	function raisesOfTest(record Count) returns Count
+		raises(exceptionOfTest)
+		return answered(record, result: 0)
+	end 'raisesOfTest'
+
+	function raisesOfCpp(record Count) returns Count
+		raises(exceptionOfCpp)
+		return answered(record, result: 0)
+	end 'raisesOfCpp'
+
+	function unwinds(record Count) returns Count
+		_ = __Raw.callHost4(systemFunction("RtlUnwind"), arg1: stackPointerNow(), arg2: 0, arg3: 0, arg4: 0)
+		return answered(record, result: 0)
+	end 'unwinds'
+
+	function faults(record Count) returns Count
+		return answered(record, result: __Raw.loadWord(nowhere, offset: 0))
+	end 'faults'
+
+	// frameNow is the record of the entry that C waits in, in the worker, and stackPointerNow the stack pointer that C entered the slot with, where its
+	// return address lies.
+	function frameNow() returns Count
+		return wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedFrame)
+	end 'frameNow'
+
+	function stackPointerNow() returns Count
+		return wordAt(frameNow(), offset: foreignFrameStackPointerOffset)
+	end 'stackPointerNow'
+
+	function takesText(mutates _ Calls, text String)
+		print("{text}")
+	end 'takesText'
+
+	// givesText is a scene: C gives a function a text, by the part of the scene one that points at nothing, or one that is longer than what the section
+	// has left past the request, whose area the scene has end there.
+	function givesText(record Count) returns Count
+		var text = nowhere
+		if scenePart(record) != 0 'huge'
+			text = allocUncounted(hugeBytes + 1)
+			fillBytes(text, count: hugeBytes, value: 0x61)
+			__Raw.storeByte(text, offset: hugeBytes, value: 0)
+			let serving = wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRunning)
+			__Raw.storeWord(serving, offset: servingEnd, value: foreignAreaBytes - leftBytes)
+		end 'huge'
+		let call = callMade()
+		passed(call, index: 0, value: text)
+		_ = called(calledFunction(record), address: sceneFunction(record, index: 0), call: call)
+		return answered(record, result: 0)
+	end 'givesText'
+
+	function textGiven(name String, library String, part Count)
+		print("{name}: ")
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("givesText"))
+		let taking = takesText as OfText
+		let scene = sceneBegun(worker, functions: 1, part: part)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(taking, record: typeOf(scene, index: 0)))
+		sceneEnded(scene, worker: worker)
+	end 'textGiven'
+
+	// callsTwice is a scene: C calls two functions one after the other from one frame.
+	function callsTwice(record Count) returns Count
+		let code = calledFunction(record)
+		var given = 0 as Count
+		for index in 0 upto 2 'functions'
+			let call = callMade()
+			passed(call, index: 0, value: given)
+			_ = called(code, address: sceneFunction(record, index: index as Count), call: call)
+			given = resultWord(call)
+			callFreed(call)
+		end 'functions'
+		return answered(record, result: given)
+	end 'callsTwice'
+
+	// tellsDepth is the scene that both functions play: it gives where the record of the entry lies that C waits in.
+	function tellsDepth(record Count) returns Count
+		return answered(record, result: frameNow())
+	end 'tellsDepth'
+
+	function depthTold(n CInt64, worker Count, depths Count) returns CInt64
+		let scene = sceneBegun(worker, functions: 0)
+		done(worker, status: scenePlayed(scene, index: withinScene), step: "the call that tells the depth")
+		__Raw.storeWord(depths, offset: wordAt(depths, offset: wordBytes * 2), value: foreignResult(worker))
+		__Raw.storeWord(depths, offset: wordBytes * 2, value: wordBytes)
+		sceneLeft(scene)
+		return try n + 1 otherwise 0
+	end 'depthTold'
+
+	function twiceFromOneFrame(library String)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsTwice"))
+		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("tellsDepth"))
+		// The two depths, and where the next one goes.
+		let depths = allocUncounted(wordBytes * 3)
+		let first = (function(mutates _ Calls, n CInt64) returns CInt64 gives depthTold(n, worker: worker, depths: depths)) as OfWord
+		let second = (function(mutates _ Calls, n CInt64) returns CInt64 gives depthTold(n, worker: worker, depths: depths)) as OfWord
+		let scene = sceneBegun(worker, functions: 2)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(first, record: typeOf(scene, index: 0)))
+		functionLent(scene, index: 1, value: __Raw.foreignCallbackType(second, record: typeOf(scene, index: 1)))
+		let status = scenePlayed(scene, index: 0)
+		print("two callbacks from one frame: at one depth: {wordAt(depths, offset: 0) != 0 and wordAt(depths, offset: 0) == wordAt(depths, offset: wordBytes)}, {outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+		freeUncounted(depths)
+	end 'twiceFromOneFrame'
+
+	// callsAndJumps is a scene: C calls a function with a place that it can jump back to, and the next function from there after a jump.
+	function callsAndJumps(record Count) returns Count
+		let save = allocUncounted(wordBytes * 2)
+		return answered(record, result: __Raw.callHost3(fieldAt(calledFunction(record), offset: jumpedAt), arg1: sceneFunction(record, index: 0), arg2: save, arg3: sceneFunction(record, index: 1)))
+	end 'callsAndJumps'
+
+	// leaps is the scene of the jump, to the place that is its part.
+	function leaps(record Count) returns Count
+		_ = __Raw.callHost1(fieldAt(calledFunction(record), offset: leapsAt), arg1: scenePart(record))
+		return answered(record, result: 0)
+	end 'leaps'
+
+	function jumps(worker Count, save CInt64)
+		playedWithin(worker, part: try save as Count otherwise panic("C has no such address"))
+	end 'jumps'
+
+	function comesNext(mutates _ Calls, n CInt64) returns CInt64
+		print("[the next one ran] ")
+		return n
+	end 'comesNext'
+
+	function jumpedOut(library String)
+		print("a jump by hand: ")
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsAndJumps"))
+		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("leaps"))
+		let leaving = (function(mutates _ Calls, _ CInt64, save CInt64) gives jumps(worker, save: save)) as OfWords
+		let next = comesNext as OfWord
+		let scene = sceneBegun(worker, functions: 2)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(leaving, record: typeOf(scene, index: 0)))
+		functionLent(scene, index: 1, value: __Raw.foreignCallbackType(next, record: typeOf(scene, index: 1)))
+		sceneEnded(scene, worker: worker)
+	end 'jumpedOut'
+
+	// walks tells whether the frame after the entry's is that of the code of C that calls a slot, with the stack pointer it had there. It goes by the
+	// unwind data as a debugger and the dispatch of an exception do: RtlCaptureStackBackTrace knows no table that was added while the process runs.
+	function walks(record Count) returns Count
+		let code = calledFunction(record)
+		let room = allocUncounted(contextBytes + contextAlignment)
+		let context = foreignRounded(room, step: contextAlignment)
+		_ = __Raw.callHost1(systemFunction("RtlCaptureContext"), arg1: context)
+		let slots = __Raw.foreignSlotsAddress()
+		for _ in 0 upto mostFrames 'frames'
+			let from = wordAt(context, offset: contextInstruction)
+			let isEntry = from > slots and from < fieldAt(slots, offset: foreignSlotHandlerOffset)
+			if not steppedOut(context) then break 'frames'
+			if not isEntry then continue 'frames'
+			let caller = wordAt(context, offset: contextInstruction)
+			let isCaller = caller > code and caller < fieldAt(code, offset: jumpedAt)
+			print("from the entry to C: {isCaller}, with its stack pointer: {wordAt(context, offset: contextStackPointer) == fieldAt(stackPointerNow(), offset: wordBytes)}, ")
+			break 'frames'
+		end 'frames'
+		freeUncounted(room)
+		return answered(record, result: 0)
+	end 'walks'
+
+	// steppedOut makes a context that of the caller of its function, or gives false where no unwind data covers the function.
+	function steppedOut(context Count) returns bool
+		let from = wordAt(context, offset: contextInstruction)
+		var base = 0 as Count
+		var data = 0 as Count
+		var frame = 0 as Count
+		let entry = __Raw.callHost3(systemFunction("RtlLookupFunctionEntry"), arg1: from, arg2: __Raw.addressOf(base), arg3: 0)
+		if entry == 0 then return false
+		_ = __Raw.callHost8(systemFunction("RtlVirtualUnwind"), arg1: 0, arg2: base, arg3: from, arg4: entry, arg5: context, arg6: __Raw.addressOf(data), arg7: __Raw.addressOf(frame), arg8: 0)
+		return true
+	end 'steppedOut'
+
+	function harness() returns ExitCode
+		let library = callersWritten()
+		left("a walk of the stack", library: library, within: __Raw.codeAddress("walks"))
+		twiceFromOneFrame(library)
+		jumpedOut(library)
+		left("an exception", library: library, within: __Raw.codeAddress("raisesOfTest"))
+		left("an exception of C++", library: library, within: __Raw.codeAddress("raisesOfCpp"))
+		left("an unwind", library: library, within: __Raw.codeAddress("unwinds"))
+		left("a fault", library: library, within: __Raw.codeAddress("faults"))
+		textGiven("a pointer at nothing", library: library, part: 0)
+		textGiven("a text without room", library: library, part: 1)
+		print("{callersDeleted(library)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

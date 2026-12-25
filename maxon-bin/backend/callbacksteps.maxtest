@@ -1,0 +1,83 @@
+// The steps are held for the convention of every system that C may call the program on, and those of a system without an entry of its own too: what a
+// file with its stubs and its entry adds then finds them right.
+
+typealias StepNames = Array with String
+
+let stepNames = ["register", "stack", "copied", "record", "text", "wide", "result", "record of the result"]
+
+// stepsText is a constant's steps, a line each: the action, the source, the target and the length.
+function stepsText(words project.CountList) returns String
+	var text = "{table.itemAt(words, at: 0)} bytes"
+	for i in 0 upto table.itemAt(words, at: 1) 'steps'
+		let first = addCounts(2, b: target.product(i as Count, b: 4))
+		text = "{text}\n{table.itemAt(stepNames as StepNames, at: table.itemAt(words, at: first))}"
+		for past in 1 to 3 'numbers'
+			text = "{text} {table.itemAt(words, at: addCounts(first, b: past as Count))}"
+		end 'numbers'
+	end 'steps'
+	return text
+end 'stepsText'
+
+function given(consumes crossing ast.ForeignCrossing, word Count, record Count = 0) returns ast.CallbackArgument
+	return ast.CallbackArgument.make(ast.noType, conv: ast.Convention.convLet, crossing: crossing, word: word, record: record)
+end 'given'
+
+function layoutOf(consumes arguments ast.CallbackArguments, consumes texts ast.CallbackTexts, consumes result ast.CValue, fixedBytes Count) returns ast.CallbackLayout
+	var unrecorded = ast.TargetReads.none()
+	// The steps are made of what crosses alone, which the layout has: its scope is never asked.
+	let scope = ast.ForeignScope.of(ast.Project.new("", home: ast.Home.none(), target: ast.Target.windowsX64()), module: 0 as diag.ModuleID, reads: unrecorded)
+	return ast.CallbackLayout.make(ast.noType, from: scope, arguments: arguments, texts: texts, resultTy: ast.noType, result: Option.some(ast.ForeignCrossing.byValue(result)), fixedBytes: fixedBytes)
+end 'layoutOf'
+
+// numbersLayout is of nine i32, a u8, an i16 and an f32, more words than any convention has registers for, with an f32 for the result.
+function numbersLayout() returns ast.CallbackLayout
+	var arguments = ast.CallbackArguments.create(0)
+	for i in 0 upto 9 'words'
+		arguments.push(given(ast.ForeignCrossing.byValue(ast.CValue.scalar(ast.CType.int32)), word: addCounts(16, b: target.product(i as Count, b: wordBytes))))
+	end 'words'
+	arguments.push(given(ast.ForeignCrossing.byValue(ast.CValue.scalar(ast.CType.uint8)), word: 88))
+	arguments.push(given(ast.ForeignCrossing.byValue(ast.CValue.scalar(ast.CType.int16)), word: 96))
+	arguments.push(given(ast.ForeignCrossing.byValue(ast.CValue.scalar(ast.CType.float32)), word: 104))
+	return layoutOf(arguments, texts: ast.CallbackTexts.create(0), result: ast.CValue.scalar(ast.CType.float32), fixedBytes: 112)
+end 'numbersLayout'
+
+// recordsLayout is of a record of an f64 and an i64 and one of three i64, both by value, one of three i32 behind a pointer, and a wide text, with a
+// record of three i64 for the result.
+function recordsLayout() returns ast.CallbackLayout
+	let three = naturalRecord([ast.CType.int64, ast.CType.int64, ast.CType.int64])
+	var arguments = ast.CallbackArguments.create(0)
+	arguments.push(given(ast.ForeignCrossing.byValue(naturalRecord([ast.CType.float64, ast.CType.int64])), word: 32, record: 64))
+	arguments.push(given(ast.ForeignCrossing.byValue(three.clone()), word: 40, record: 80))
+	arguments.push(given(ast.ForeignCrossing.address(naturalRecord([ast.CType.int32, ast.CType.int32, ast.CType.int32]), nullable: false), word: 48, record: 112))
+	arguments.push(given(ast.ForeignCrossing.text(true, nullable: false), word: 56))
+	var texts = ast.CallbackTexts.create(0)
+	texts.push(ast.CallbackText.make(56, wide: true))
+	return layoutOf(arguments, texts: texts, result: three, fixedBytes: 128)
+end 'recordsLayout'
+
+function expectSteps(layout ast.CallbackLayout, platform ast.Target, arguments String, result String)
+	table.assertEqStr(stepsText(argumentSteps(layout, platform: platform)), expected: arguments, label: "the arguments on {platform.name()}")
+	table.assertEqStr(stepsText(resultSteps(layout, platform: platform)), expected: result, label: "the result on {platform.name()}")
+end 'expectSteps'
+
+let singleResult = "0 bytes\nresult 0 168 4"
+
+test 'the steps of numbers copy as many bytes as each has, from its register or from where the convention has it on the stack'
+	let layout = numbersLayout()
+	let four = "112 bytes\nregister 0 16 4\nregister 8 24 4\nregister 16 32 4\nregister 24 40 4"
+	let eight = "{four}\nregister 32 48 4\nregister 40 56 4\nregister 48 64 4\nregister 56 72 4"
+	expectSteps(layout, platform: ast.Target.windowsX64(), arguments: "{four}\nstack 0 48 4\nstack 8 56 4\nstack 16 64 4\nstack 24 72 4\nstack 32 80 4\nstack 40 88 1\nstack 48 96 2\nstack 56 104 4", result: singleResult)
+	expectSteps(layout, platform: ast.Target.linuxX64(), arguments: "{four}\nregister 32 48 4\nregister 40 56 4\nstack 0 64 4\nstack 8 72 4\nstack 16 80 4\nstack 24 88 1\nstack 32 96 2\nregister 64 104 4", result: singleResult)
+	expectSteps(layout, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), arguments: "{eight}\nstack 0 80 4\nstack 8 88 1\nstack 16 96 2\nregister 64 104 4", result: singleResult)
+	// Apple's arm64 packs the arguments of the stack, so that a byte more than a number has is one of the next.
+	expectSteps(layout, platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), arguments: "{eight}\nstack 0 80 4\nstack 4 88 1\nstack 6 96 2\nregister 64 104 4", result: singleResult)
+end 'the steps of numbers copy as many bytes as each has, from its register or from where the convention has it on the stack'
+
+test 'the steps of records take them from registers, from the stack or through the address of a copy, as the convention passes them'
+	let layout = recordsLayout()
+	expectSteps(layout, platform: ast.Target.windowsX64(), arguments: "128 bytes\nregister 8 32 8\ncopied 32 64 16\nregister 16 40 8\ncopied 40 80 24\nregister 24 48 8\nrecord 48 112 12\nstack 0 56 8\nwide 56 0 0", result: "0 bytes\nrecord of the result 0 152 24")
+	expectSteps(layout, platform: ast.Target.linuxX64(), arguments: "128 bytes\nregister 64 64 8\nregister 8 72 8\nstack 0 80 8\nstack 8 88 8\nstack 16 96 8\nregister 16 48 8\nrecord 48 112 12\nregister 24 56 8\nwide 56 0 0", result: "0 bytes\nrecord of the result 0 152 24")
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'arm64'
+		expectSteps(layout, platform: ast.Target.make(ast.TargetArch.arm64, system: system), arguments: "128 bytes\nregister 0 64 8\nregister 8 72 8\nregister 16 40 8\ncopied 40 80 24\nregister 24 48 8\nrecord 48 112 12\nregister 32 56 8\nwide 56 0 0", result: "0 bytes\nrecord of the result 144 152 24")
+	end 'arm64'
+end 'the steps of records take them from registers, from the stack or through the address of a copy, as the convention passes them'

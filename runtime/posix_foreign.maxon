@@ -5,8 +5,8 @@
 // What is the system's own is in the file of the system (linux_foreign.maxon and macos_foreign.maxon), which defines, besides what
 // foreign.maxon asks of it:
 //   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled and foreignProcessLimits;
-//   - in the worker: loaderReason;
-//   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived.
+//   - in the worker: loaderReason, and foreignThread for callbacks;
+//   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
 #if os(Linux) or os(macOS)
 	// The first words of the program's record of a worker, after the section, a descriptor: the program's end of the socket pair and
@@ -335,4 +335,27 @@
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: 0)
 		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: reason, length: 0 if reason == 0 else terminatedLength(reason))
 	end 'notFoundTold'
+
+	// foreignSpinTicks is how much of foreignTicks a spin takes at the most (foreigncallbacks.maxon).
+	function foreignSpinTicks() returns Count
+		return foreignSpinNanos
+	end 'foreignSpinTicks'
+
+	// servedEnded ends the worker for a reason that the program finds in the section, at once: C's exit would run code of the libraries.
+	function servedEnded(served Count, reason Count)
+		servedUnlessForked(served)
+		__Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: reason)
+		__Raw.exitProcess(startRefusedExitCode)
+	end 'servedEnded'
+
+	// foreignErrorsHeld comes first in a callback, so it asks what foreignEntered does: a forked process has nothing of a callback to go on with.
+	function foreignErrorsHeld() returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		servedUnlessForked(served)
+		return __Raw.loadWord32(wordAt(served, offset: servedErrnoPlace), offset: 0)
+	end 'foreignErrorsHeld'
+
+	function foreignErrorsPutBack(held Count)
+		__Raw.storeWord32(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedErrnoPlace), offset: 0, value: held)
+	end 'foreignErrorsPutBack'
 #endif

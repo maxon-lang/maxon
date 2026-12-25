@@ -1,0 +1,319 @@
+// C calls functions of the program with records: three of each size by value, in registers and on the stack among numbers, which Win64 passes as a word where a
+// register holds one and by the address of a copy where none does, and a record of the size back, in rax or where C has room for it, whose address rax then
+// is, and nothing past it is written. A record behind a pointer is read as C lays it out, and none is where the parameter says it may be. A null one is the
+// function's nowhere else, and one with a number that its field does not hold nowhere: the function does not run.
+// Windows alone has the entry of a callback.
+// with: runtime/foreigners
+// with: runtime/callbacks
+// with: runtime/sharedwriting
+// with: callbackcode
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> 1 bytes: [1 | 0.5 | 33 | -7 | 65] all kept: 65, nothing past it
+//> 2 bytes: [1 2 | 0.5 | 33 34 | -7 | 65 66] all kept: 65 66, nothing past it
+//> 3 bytes: [1 2 3 | 0.5 | 33 34 35 | -7 | 65 66 67] all kept: 65 66 67, nothing past it
+//> 4 bytes: [1 2 3 4 | 0.5 | 33 34 35 36 | -7 | 65 66 67 68] all kept: 65 66 67 68, nothing past it
+//> 8 bytes: [1 2 3 4 5 6 7 8 | 0.5 | 33 34 35 36 37 38 39 40 | -7 | 65 66 67 68 69 70 71 72] all kept: 65 66 67 68 69 70 71 72, nothing past it
+//> 12 bytes: [1 2 3 4 5 6 7 8 9 10 11 12 | 0.5 | 33 34 35 36 37 38 39 40 41 42 43 44 | -7 | 65 66 67 68 69 70 71 72 73 74 75 76] all kept: 65 66 67 68 69 70 71 72 73 74 75 76, nothing past it
+//> 24 bytes: [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 | 0.5 | 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 | -7 | 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88] all kept: 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88, nothing past it
+//> a point: [-3 0.1 9 300] all kept, 0x9
+//> perhaps a point: [-3 0.1 9 300] all kept, 0x1
+//> perhaps no point: [none] all kept, 0x0
+//> returned 0
+//> a point with 10 for its digit: a number outside its type (OfPoint)
+//> no point: a null pointer (OfPoint)
+//> perhaps a point with 10 for its digit: a number outside its type (OfMaybePoint)
+//> left nothing behind
+
+#if os(Windows)
+	foreign type Calls has library "none.dll"
+		foreign function none()
+	end 'Calls'
+
+	typealias Digit = int(0 to 9) implements CInt
+
+	typealias OneByte = FixedArray with 1 CUint8
+
+	typealias TwoBytes = FixedArray with 2 CUint8
+
+	typealias ThreeBytes = FixedArray with 3 CUint8
+
+	typealias FourBytes = FixedArray with 4 CUint8
+
+	typealias EightBytes = FixedArray with 8 CUint8
+
+	typealias TwelveBytes = FixedArray with 12 CUint8
+
+	typealias TwentyFourBytes = FixedArray with 24 CUint8
+
+	type One
+		export var bytes as OneByte
+	end 'One'
+
+	type Two
+		export var bytes as TwoBytes
+	end 'Two'
+
+	type Three
+		export var bytes as ThreeBytes
+	end 'Three'
+
+	type Four
+		export var bytes as FourBytes
+	end 'Four'
+
+	type Eight
+		export var bytes as EightBytes
+	end 'Eight'
+
+	type Twelve
+		export var bytes as TwelveBytes
+	end 'Twelve'
+
+	type TwentyFour
+		export var bytes as TwentyFourBytes
+	end 'TwentyFour'
+
+	typealias OfOne = function(mutates Calls, consumes One, CDouble, consumes One, CInt8, consumes One) returns One
+
+	typealias OfTwo = function(mutates Calls, consumes Two, CDouble, consumes Two, CInt8, consumes Two) returns Two
+
+	typealias OfThree = function(mutates Calls, consumes Three, CDouble, consumes Three, CInt8, consumes Three) returns Three
+
+	typealias OfFour = function(mutates Calls, consumes Four, CDouble, consumes Four, CInt8, consumes Four) returns Four
+
+	typealias OfEight = function(mutates Calls, consumes Eight, CDouble, consumes Eight, CInt8, consumes Eight) returns Eight
+
+	typealias OfTwelve = function(mutates Calls, consumes Twelve, CDouble, consumes Twelve, CInt8, consumes Twelve) returns Twelve
+
+	typealias OfTwentyFour = function(mutates Calls, consumes TwentyFour, CDouble, consumes TwentyFour, CInt8, consumes TwentyFour) returns TwentyFour
+
+	// Point is, in C, { int8_t left; float weight; int digit; int16_t right; }, of 16 bytes.
+	type Point
+		export var left as CInt8
+		export var weight as CFloat
+		export var digit as Digit
+		export var right as CInt16
+	end 'Point'
+
+	typealias OfPoint = function(mutates Calls, Point) returns Digit
+
+	typealias OfMaybePoint = function(mutates Calls, Option with Point) returns bool
+
+	// The functions of the scene: first those of each size of recordSizes, in their order, then the two of a point.
+	let pointFunction = 7 as Count
+
+	let maybePointFunction = 8 as Count
+
+	let functionCount = 9 as Count
+
+	// The parts of the scene: all that comes back to C, and each call that does not.
+	let everyPart = 0 as Count
+
+	let tenPart = 1 as Count
+
+	let nowherePart = 2 as Count
+
+	let maybeTenPart = 3 as Count
+
+	let partCount = 4 as Count
+
+	let doubleHalf = 0x3FE0000000000000 as Count
+
+	let singleTenth = 0x3DCCCCCD as Count
+
+	// The bytes of the three records start at 1, at 33 and at 65.
+	let recordStep = 32 as Count
+
+	let recordRoom = 40 as Count
+
+	let pointBytes = 16 as Count
+
+	function got(first String, x CDouble, second String, n CInt8, third String)
+		print("[{first} | {x} | {second} | {n} | {third}] ")
+	end 'got'
+
+	function takesOnes(mutates _ Calls, consumes a One, x CDouble, consumes b One, n CInt8, consumes c One) returns One
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesOnes'
+
+	function takesTwos(mutates _ Calls, consumes a Two, x CDouble, consumes b Two, n CInt8, consumes c Two) returns Two
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesTwos'
+
+	function takesThrees(mutates _ Calls, consumes a Three, x CDouble, consumes b Three, n CInt8, consumes c Three) returns Three
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesThrees'
+
+	function takesFours(mutates _ Calls, consumes a Four, x CDouble, consumes b Four, n CInt8, consumes c Four) returns Four
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesFours'
+
+	function takesEights(mutates _ Calls, consumes a Eight, x CDouble, consumes b Eight, n CInt8, consumes c Eight) returns Eight
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesEights'
+
+	function takesTwelves(mutates _ Calls, consumes a Twelve, x CDouble, consumes b Twelve, n CInt8, consumes c Twelve) returns Twelve
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesTwelves'
+
+	function takesTwentyFours(mutates _ Calls, consumes a TwentyFour, x CDouble, consumes b TwentyFour, n CInt8, consumes c TwentyFour) returns TwentyFour
+		got(a.bytes.listed(), x: x, second: b.bytes.listed(), n: n, third: c.bytes.listed())
+		return c
+	end 'takesTwentyFours'
+
+	function takesPoint(mutates _ Calls, p Point) returns Digit
+		print("[{p.left} {p.weight:.1f} {p.digit} {p.right}] ")
+		return p.digit
+	end 'takesPoint'
+
+	function takesMaybePoint(mutates c Calls, p Option with Point) returns bool
+		match p 'point'
+			some(held) then _ = takesPoint(c, p: held)
+			none then print("[none] ")
+		end 'point'
+		return p.isSome()
+	end 'takesMaybePoint'
+
+	// inRegister is whether Win64 passes a record of a number of bytes as a word.
+	function inRegister(size Count) returns bool
+		return size == 1 or size == 2 or size == 4 or size == 8
+	end 'inRegister'
+
+	// passedRecord gives the argument of an index the record whose bytes start at first, of which rubbish follows in the register or in room.
+	function passedRecord(call Count, index Count, size Count, first Count, room Count)
+		for i in 0 upto recordRoom 'bytes'
+			__Raw.storeByte(room, offset: i, value: (__Raw.wrappingAdd(first, right: i) and 0xFF) as Byte if i < size else rubbishByte)
+		end 'bytes'
+		passed(call, index: index, value: wordAt(room, offset: 0) if inRegister(size) else room)
+	end 'passedRecord'
+
+	// moved has C pass three records of a size, and tells the record that it gets back.
+	function moved(code Count, address Count, size Count)
+		let call = callMade()
+		let rooms = allocUncounted(entriesBytes(recordRoom, each: 4))
+		fillBytes(rooms, count: entriesBytes(recordRoom, each: 4), value: rubbishByte)
+		let hidden = 0 as Count if inRegister(size) else 1
+		if hidden != 0 then passed(call, index: 0, value: rooms)
+		let first = fieldAt(rooms, offset: recordRoom)
+		let second = fieldAt(first, offset: recordRoom)
+		passedRecord(call, index: hidden, size: size, first: 1, room: first)
+		passed(call, index: __Raw.wrappingAdd(hidden, right: 1), value: doubleHalf, float: true)
+		passedRecord(call, index: __Raw.wrappingAdd(hidden, right: 2), size: size, first: 1 + recordStep, room: second)
+		passed(call, index: __Raw.wrappingAdd(hidden, right: 3), value: low(0xF9, bytes: 1))
+		passedRecord(call, index: __Raw.wrappingAdd(hidden, right: 4), size: size, first: 1 + recordStep * 2, room: fieldAt(second, offset: recordRoom))
+		print("{size} bytes: ")
+		let kept = called(code, address: address, call: call)
+		if hidden == 0 then __Raw.storeWord(rooms, offset: 0, value: resultWord(call))
+		var text = "{kept}:"
+		for i in 0 upto size 'result'
+			text = "{text} {__Raw.loadByte(rooms, offset: i)}"
+		end 'result'
+		print("{text}, {pastRecord(call, hidden: hidden, room: rooms, size: size)}\n")
+		freeUncounted(rooms)
+		callFreed(call)
+	end 'moved'
+
+	function pastRecord(call Count, hidden Count, room Count, size Count) returns String
+		if hidden == 0 then return "nothing past it"
+		if resultWord(call) != room then return "at another place than C's"
+		return "nothing past it" if __Raw.loadByte(room, offset: size) == rubbishByte else "a byte past it"
+	end 'pastRecord'
+
+	// pointed has C pass a pointer to a point of a digit.
+	function pointed(name String, code Count, address Count, digit Count, bytes Count)
+		let point = allocUncounted(pointBytes)
+		__Raw.storeWord(point, offset: 0, value: low(0xFD, bytes: 1))
+		__Raw.storeWord32(point, offset: 4, value: singleTenth)
+		__Raw.storeWord32(point, offset: 8, value: digit)
+		__Raw.storeWord32(point, offset: 12, value: low(300, bytes: 2) and 0xFFFFFFFF)
+		let call = callMade()
+		passed(call, index: 0, value: point)
+		told(name, code: code, address: address, call: call, bytes: bytes)
+		freeUncounted(point)
+	end 'pointed'
+
+	// nowhere has C pass null.
+	function nowhere(name String, code Count, address Count)
+		let call = callMade()
+		passed(call, index: 0, value: 0)
+		told(name, code: code, address: address, call: call, bytes: 1)
+	end 'nowhere'
+
+	function recordSizes() returns Array with Count
+		return [1 as Count, 2, 3, 4, 8, 12, 24]
+	end 'recordSizes'
+
+	// records is a scene: what C calls the functions with.
+	function records(record Count) returns Count
+		let code = calledFunction(record)
+		let part = scenePart(record)
+		let point = sceneFunction(record, index: pointFunction)
+		let maybePoint = sceneFunction(record, index: maybePointFunction)
+		if part == tenPart then pointed("a point with 10 for its digit", code: code, address: point, digit: 10, bytes: 4)
+		if part == nowherePart then nowhere("no point", code: code, address: point)
+		if part == maybeTenPart then pointed("perhaps a point with 10 for its digit", code: code, address: maybePoint, digit: 10, bytes: 1)
+		if part != everyPart then return answered(record, result: part)
+		for (i, size) in recordSizes().enumerated() 'sizes'
+			moved(code, address: sceneFunction(record, index: i as Count), size: size)
+		end 'sizes'
+		pointed("a point", code: code, address: point, digit: 9, bytes: 4)
+		pointed("perhaps a point", code: code, address: maybePoint, digit: 9, bytes: 1)
+		nowhere("perhaps no point", code: code, address: maybePoint)
+		return answered(record, result: 0)
+	end 'records'
+
+	// recordsPlayed has a new worker play a part of the scene, and tells how the call ended.
+	function recordsPlayed(library String, part Count)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("records"))
+		let ones = takesOnes as OfOne
+		let twos = takesTwos as OfTwo
+		let threes = takesThrees as OfThree
+		let fours = takesFours as OfFour
+		let eights = takesEights as OfEight
+		let twelves = takesTwelves as OfTwelve
+		let twentyFours = takesTwentyFours as OfTwentyFour
+		let point = takesPoint as OfPoint
+		let maybePoint = takesMaybePoint as OfMaybePoint
+		let scene = sceneBegun(worker, functions: functionCount, part: part)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(ones, record: typeOf(scene, index: 0)))
+		functionLent(scene, index: 1, value: __Raw.foreignCallbackType(twos, record: typeOf(scene, index: 1)))
+		functionLent(scene, index: 2, value: __Raw.foreignCallbackType(threes, record: typeOf(scene, index: 2)))
+		functionLent(scene, index: 3, value: __Raw.foreignCallbackType(fours, record: typeOf(scene, index: 3)))
+		functionLent(scene, index: 4, value: __Raw.foreignCallbackType(eights, record: typeOf(scene, index: 4)))
+		functionLent(scene, index: 5, value: __Raw.foreignCallbackType(twelves, record: typeOf(scene, index: 5)))
+		functionLent(scene, index: 6, value: __Raw.foreignCallbackType(twentyFours, record: typeOf(scene, index: 6)))
+		functionLent(scene, index: pointFunction, value: __Raw.foreignCallbackType(point, record: typeOf(scene, index: pointFunction)))
+		functionLent(scene, index: maybePointFunction, value: __Raw.foreignCallbackType(maybePoint, record: typeOf(scene, index: maybePointFunction)))
+		let status = scenePlayed(scene, index: 0)
+		print("{outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+	end 'recordsPlayed'
+
+	function harness() returns ExitCode
+		let library = callersWritten()
+		for part in 0 upto partCount 'parts'
+			recordsPlayed(library, part: part)
+		end 'parts'
+		print("{callersDeleted(library)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

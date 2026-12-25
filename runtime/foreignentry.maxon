@@ -1,0 +1,132 @@
+// What crosses at a call of a function of the program by C, in both processes. In the worker, the routines of the function's type copy what C passed to
+// the callback's area and lay the answer out for C, by the steps that the compiler made of the type (maxon-bin/backend/callbacksteps.maxon):
+// they copy bits, follow the pointers that C gave as far as the type says, and convert and check nothing, as Go's callbackWrap
+// (runtime/syscall_windows.go) moves the words of a frame by the abiDesc of a callback's type. In the program, the thunk of the type
+// (maxon-bin/ir/foreigncallback.maxon) reads its own copy of the area.
+//
+// The worker's part reads no thread context and takes no heap (foreign.maxon). ast.CallbackLayout says how an area lies.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// foreignArgumentsCopied copies what C passed, which the record of the entry says, to the area at an address, and gives the address of the area's
+	// end. A pointer that points at nothing ends the worker as any fault of C's does. The area gets its memory first, by foreignEntryRoom, which
+	// ends the worker where the section has no room for it.
+	function foreignArgumentsCopied(frame Count, area Count, steps Count) returns Count
+		let until = fieldAt(area, offset: wordAt(steps, offset: foreignStepsFixedOffset))
+		foreignEntryRoom(until)
+		fillBytes(area, count: __Raw.wrappingSub(until, right: area), value: 0)
+		return foreignStepsDone(steps, frame: frame, area: area, targets: area, until: until)
+	end 'foreignArgumentsCopied'
+
+	// foreignStepsDone does the steps of a constant, whose targets are offsets from targets, for an area that ends at until, and gives its new end.
+	function foreignStepsDone(steps Count, frame Count, area Count, targets Count, until Count) returns Count
+		var past = until
+		for i in 0 upto wordAt(steps, offset: foreignStepsCountOffset) 'steps'
+			let step = fieldAt(steps, offset: __Raw.wrappingAdd(foreignStepsStartOffset, right: servedEntries(i, each: foreignStepBytes)))
+			let target = fieldAt(targets, offset: wordAt(step, offset: foreignStepTargetOffset))
+			past = foreignStepDone(step, frame: frame, area: area, target: target, until: past)
+		end 'steps'
+		return past
+	end 'foreignStepsDone'
+
+	function foreignStepDone(step Count, frame Count, area Count, target Count, until Count) returns Count
+		let action = wordAt(step, offset: foreignStepActionOffset)
+		let source = wordAt(step, offset: foreignStepSourceOffset)
+		let length = wordAt(step, offset: foreignStepLengthOffset)
+		if action == foreignStepRegister 'register'
+			servedCopied(fieldAt(frame, offset: source), target: target, count: length)
+			return until
+		end 'register'
+		if action == foreignStepStack 'stack'
+			servedCopied(fieldAt(wordAt(frame, offset: foreignFrameStackOffset), offset: source), target: target, count: length)
+			return until
+		end 'stack'
+		if action == foreignStepResult 'result'
+			servedCopied(fieldAt(area, offset: source), target: target, count: length)
+			return until
+		end 'result'
+		if action == foreignStepResultRecord 'resultRecord'
+			let room = wordAt(frame, offset: source)
+			servedCopied(area, target: room, count: length)
+			__Raw.storeWord(target, offset: 0, value: room)
+			return until
+		end 'resultRecord'
+		let pointer = wordAt(area, offset: source)
+		if action == foreignStepCopied or action == foreignStepRecord 'record'
+			if pointer != 0 or action == foreignStepCopied then servedCopied(pointer, target: target, count: length)
+			return until
+		end 'record'
+		if action != foreignStepText and action != foreignStepWideText then servedRefused("maxon: a foreign library's worker does not know a step of a callback\n")
+		if pointer == 0 then return until
+		let bytes = terminatedLength(pointer) if action == foreignStepText else servedEntries(wideLength(pointer), each: wideUnitBytes)
+		__Raw.storeWord(area, offset: source, value: __Raw.wrappingSub(until, right: area))
+		return foreignTextCopied(pointer, bytes: bytes, target: until)
+	end 'foreignStepDone'
+
+	// foreignTextCopied writes the length of a text and its bytes at the end of the area, and gives the new end.
+	function foreignTextCopied(text Count, bytes Count, target Count) returns Count
+		let start = fieldAt(target, offset: wordBytes)
+		let until = foreignRounded(fieldAt(start, offset: bytes), step: wordBytes)
+		foreignEntryRoom(until)
+		// The word that the text ends in is whole, so that nothing of an earlier use of the section lies in the area.
+		__Raw.storeWord(__Raw.wrappingSub(until, right: wordBytes), offset: 0, value: 0)
+		__Raw.storeWord(target, offset: 0, value: bytes)
+		if bytes != 0 then servedCopied(text, target: start, count: bytes)
+		return until
+	end 'foreignTextCopied'
+
+	// foreignResultLaid copies the answer, which lies in the area at an address, to where C finds it, and gives the word that the convention's first
+	// result register gets.
+	function foreignResultLaid(frame Count, area Count, steps Count) returns Count
+		fillBytes(fieldAt(frame, offset: foreignFrameResultWordsOffset), count: foreignFrameBytes - foreignFrameResultWordsOffset, value: 0)
+		_ = foreignStepsDone(steps, frame: frame, area: area, targets: frame, until: area)
+		return wordAt(frame, offset: foreignFrameResultWordsOffset)
+	end 'foreignResultLaid'
+
+	// foreignCallbackNamed keeps the name of a callback type in the record of the type.
+	function foreignCallbackNamed(record Count, name Count, bytes Count)
+		__Raw.storeWord(record, offset: foreignCallbackTypeNameOffset, value: name)
+		__Raw.storeWord(record, offset: foreignCallbackTypeNameBytesOffset, value: bytes)
+	end 'foreignCallbackNamed'
+
+	// foreignGiven copies the area of the callback that the worker asked for last, at an address of the program's view, to the program's own memory
+	// (foreignTaken), and gives the address of the copy, or 0 where the area has less than fixed bytes, as no worker leaves it. The first word
+	// of the copy, which is the room of the result in the area itself, holds the length of the copy.
+	function foreignGiven(worker Count, area Count, fixed Count) returns Count
+		let start = __Raw.wrappingSub(area, right: foreignAreaOf(worker))
+		let until = foreignRequested(worker)
+		if until < start or __Raw.wrappingSub(until, right: start) < fixed then return 0
+		let given = fieldAt(foreignTaken(worker, start: start, until: until), offset: start)
+		__Raw.storeWord(given, offset: 0, value: __Raw.wrappingSub(until, right: start))
+		return given
+	end 'foreignGiven'
+
+	// foreignGivenTextFits is 1 where a text lies whole in the copy, or none does since its word is 0, and 0 where the worker says one that does not. A copy
+	// has room for a word at least.
+	function foreignGivenTextFits(given Count, word Count, wide Count) returns Count
+		let at = wordAt(given, offset: word)
+		if at == 0 then return 1
+		let last = __Raw.wrappingSub(wordAt(given, offset: 0), right: wordBytes)
+		if at > last then return 0
+		let bytes = wordAt(given, offset: at)
+		if bytes > __Raw.wrappingSub(last, right: at) then return 0
+		return 0 if wide != 0 and bytes mod wideUnitBytes != 0 else 1
+	end 'foreignGivenTextFits'
+
+	// foreignGivenText is the text of a word of the copy that is not 0. A String holds any bytes, and reads one that is of no UTF-8 sequence as U+FFFD.
+	function foreignGivenText(given Count, word Count) returns String
+		let text = fieldAt(given, offset: wordAt(given, offset: word))
+		return stringOfBytes(fieldAt(text, offset: wordBytes), length: wordAt(text, offset: 0))
+	end 'foreignGivenText'
+
+	// foreignGivenUnits is a new byte array of the UTF-16 text of a word of the copy that is not 0, with the unit of 0 that a WideText keeps at its end.
+	function foreignGivenUnits(given Count, word Count) returns Count
+		let text = fieldAt(given, offset: wordAt(given, offset: word))
+		let bytes = wordAt(text, offset: 0)
+		let total = __Raw.wrappingAdd(bytes, right: wideUnitBytes)
+		let units = bytesWithOwnBox()
+		let room = collectionExtend(units, count: total, elementBytes: byteBytes)
+		if bytes != 0 then copyBytes(fieldAt(text, offset: wordBytes), target: room, count: bytes)
+		__Raw.storeWord16(room, offset: bytes, value: 0)
+		return units
+	end 'foreignGivenUnits'
+#endif

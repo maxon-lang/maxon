@@ -1,0 +1,279 @@
+// A library writes a message to the program by itself, as the worker would, and wakes the program: 200 from a fixed seed, in a call and in a call
+// that a callback of another makes. Each word of it is right or wrong by the draw: the number, whether it is a callback, a reply or neither, the
+// call that it says it is of, how many callbacks wait, the slot, and where the arguments end. The rules are written out once more here
+// (expected), and each message ends the call as they say: what is of another live call, or has another count of callbacks, is C leaving a call
+// that others run in; a callback of a slot without a binding has its own error; anything else that is wrong is no message at all; and only a
+// reply that is right in every word is one, which nothing tells from the worker's own. The worker's own comes after it then, by a number that
+// the program no longer waits for once it has gone on, and ends the call around as no message does: C holds the worker there, whose next message
+// would else stand in its place. The call around a call that ended the worker says that it has ended.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> 200 forged messages: 0 ended a call otherwise than by the rules
+//> each way to end was met: true, half of them or so in a callback: true
+
+#if os(Windows) or os(Linux)
+	let rounds = 200 as Count
+
+	let forgesIndex = 0 as Count
+
+	let callsIndex = 1 as Count
+
+	let seed = 0x9E3779B97F4A7C15 as RandomBits
+
+	// The argument words of the C function that forges: a callback's address, which only the function that calls has, and the words of the message.
+	let addressArgument = 0 as Count
+
+	let numberArgument = 1 as Count
+
+	let statusArgument = 2 as Count
+
+	let requestArgument = 3 as Count
+
+	let depthArgument = 4 as Count
+
+	let slotArgument = 5 as Count
+
+	let endArgument = 6 as Count
+
+	let argumentCount = 7 as Count
+
+	// How an end of a call is drawn: as the worker would write it, short of the area's start, no multiple of a word, or past the section.
+	let endRight = 0 as Count
+
+	let endShort = 1 as Count
+
+	let endUneven = 2 as Count
+
+	let endPast = 3 as Count
+
+	// What the words of a message are drawn from: the number, the request and the depth are 0 where they are right.
+	let requestOuter = 1 as Count
+
+	let requestUnknown = 2 as Count
+
+	let unknownNumber = 0xDEAD0000 as Count
+
+	let garbageStatus = 77 as Count
+
+	let forgedResult = 41 as Count
+
+	let deadSlot = 0 as Count
+
+	// The words of a drawn message, in a record.
+	let drawnNumber = 0 as Count
+
+	let drawnStatus = 8 as Count
+
+	let drawnRequest = 16 as Count
+
+	let drawnDepth = 24 as Count
+
+	let drawnSlot = 32 as Count
+
+	let drawnEnd = 40 as Count
+
+	let drawnNested = 48 as Count
+
+	// How the call with the message ended, by what it was to be: 1 where it was not so.
+	let drawnWrong = 56 as Count
+
+	let drawnBytes = 64 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchDrawn = 16 as Count
+
+	let benchBytes = 24 as Count
+
+	// forges is the C function: it writes the message, and then waits as the entry of a callback does where it is one, for its end where it is no
+	// message, and comes back where it is a reply, after the program's next message. In a callback it sends the worker's own reply then, and goes no
+	// further.
+	function forges(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let running = wordAt(served, offset: servedRunning)
+		let view = wordAt(served, offset: servedView)
+		let status = handArgument(call, index: statusArgument)
+		let request = handArgument(call, index: requestArgument)
+		let last = wordAt(served, offset: servedLastNumber)
+		let start = foreignRounded(wordAt(running, offset: servingEnd), step: foreignBlockAlignment)
+		let asked = 1 if status == foreignCallbackAsked else 0
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: forgedResult)
+		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: wordAt(running, offset: servingNumber) if request == 0 else request)
+		__Raw.storeWord(view, offset: foreignCallbackDepthOffset, value: __Raw.wrappingAdd(__Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: asked), right: handArgument(call, index: depthArgument)))
+		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: handArgument(call, index: slotArgument))
+		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: endOf(handArgument(call, index: endArgument), start: start))
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: __Raw.wrappingAdd(last, right: handArgument(call, index: numberArgument)))
+		programWoken(served)
+		if status == foreignOk and handArgument(call, index: numberArgument) == 0 and request == 0 and handArgument(call, index: depthArgument) == 0 'passes'
+			while __Raw.loadAcquire(view, offset: foreignNumberOffset) == last 'next'
+				__Raw.spinPause()
+			end 'next'
+			if wordAt(served, offset: servedDepth) == 0 then return forgedResult
+			requestReplied(served, number: wordAt(running, offset: servingNumber), status: foreignOk)
+			waitsForItsEnd()
+		end 'passes'
+		if status == foreignCallbackAsked then answerAwaited(served)
+		if status == foreignCallbackAsked then servedEnded(served, reason: foreignEndingRefused)
+		waitsForItsEnd()
+		return 0
+	end 'forges'
+
+	function waitsForItsEnd()
+		while true 'waits'
+			__Raw.spinPause()
+		end 'waits'
+	end 'waitsForItsEnd'
+
+	function endOf(kind Count, start Count) returns Count
+		if kind == endRight then return start
+		if kind == endShort then return __Raw.wrappingSub(start, right: foreignBlockAlignment)
+		if kind == endUneven then return __Raw.wrappingAdd(start, right: 4)
+		return __Raw.wrappingAdd(foreignAreaBytes, right: wordBytes)
+	end 'endOf'
+
+	// callsBack is the C function that calls the callback, without a word.
+	function callsBack(call Count) returns Count
+		return handCalled(handArgument(call, index: addressArgument), words: 0, count: 0)
+	end 'callsBack'
+
+	// expected is how a call ends in which C forges a drawn message.
+	function expected(message Count) returns String
+		let malformed = "crashed {foreignReplyMalformed}"
+		let request = wordAt(message, offset: drawnRequest)
+		let status = wordAt(message, offset: drawnStatus)
+		if request == requestOuter and wordAt(message, offset: drawnNested) != 0 then return "protocol broken"
+		if request != 0 then return malformed
+		if wordAt(message, offset: drawnDepth) != 0 then return "protocol broken"
+		if wordAt(message, offset: drawnNumber) != 0 then return malformed
+		if status == foreignOk then return "returned {forgedResult}"
+		if status != foreignCallbackAsked or wordAt(message, offset: drawnSlot) != deadSlot or wordAt(message, offset: drawnEnd) != endRight then return malformed
+		return "callback ended (Forged)"
+	end 'expected'
+
+	// drawnMessage draws a message, whose words are more often right than not, so that many are wrong in one alone, and gives the next state.
+	function drawnMessage(message Count, state RandomBits) returns RandomBits
+		let bits = drawn(state)
+		let word = bits as Count
+		let statusDraw = (word / 16) as Count mod 4
+		let requestDraw = (word / 256) as Count mod 6
+		__Raw.storeWord(message, offset: drawnNumber, value: 1 if word mod 8 == 0 else 0)
+		__Raw.storeWord(message, offset: drawnStatus, value: foreignCallbackAsked if statusDraw < 2 else foreignOk if statusDraw == 2 else garbageStatus)
+		__Raw.storeWord(message, offset: drawnRequest, value: requestDraw if requestDraw <= requestUnknown else 0)
+		__Raw.storeWord(message, offset: drawnDepth, value: 1 if (word / 4096) as Count mod 6 == 0 else 0)
+		__Raw.storeWord(message, offset: drawnSlot, value: deadSlot if (word / 65536) as Count mod 4 != 0 else 5 if (word / 1048576) as Count mod 2 == 0 else 0xFFFFFFFFFFFFFFFF)
+		let endDraw = (word / 16777216) as Count mod 9
+		__Raw.storeWord(message, offset: drawnEnd, value: endDraw if endDraw <= endPast else endRight)
+		__Raw.storeWord(message, offset: drawnNested, value: (word / 4294967296) as Count mod 2)
+		return bits
+	end 'drawnMessage'
+
+	// forgedCall makes the call in which C forges the drawn message, and notes whether it ended as expected. outer is the number of the call around it,
+	// or an unknown one.
+	function forgedCall(bench Count, outer Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		let message = wordAt(bench, offset: benchDrawn)
+		let request = wordAt(message, offset: drawnRequest)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		foreignWord(worker, at: argumentAt(addressArgument), value: 0)
+		foreignWord(worker, at: argumentAt(numberArgument), value: wordAt(message, offset: drawnNumber))
+		foreignWord(worker, at: argumentAt(statusArgument), value: wordAt(message, offset: drawnStatus))
+		foreignWord(worker, at: argumentAt(requestArgument), value: 0 if request == 0 else outer if request == requestOuter else unknownNumber)
+		foreignWord(worker, at: argumentAt(depthArgument), value: wordAt(message, offset: drawnDepth))
+		foreignWord(worker, at: argumentAt(slotArgument), value: wordAt(message, offset: drawnSlot))
+		foreignWord(worker, at: argumentAt(endArgument), value: wordAt(message, offset: drawnEnd))
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: forgesIndex, givesText: 0))
+		foreignLeave(worker)
+		if outcome == expected(message) then return
+		__Raw.storeWord(message, offset: drawnWrong, value: 1)
+		print("{outcome} and not {expected(message)}: number {wordAt(message, offset: drawnNumber)}, status {wordAt(message, offset: drawnStatus)}, request {request}, depth {wordAt(message, offset: drawnDepth)}, slot {wordAt(message, offset: drawnSlot)}, end {wordAt(message, offset: drawnEnd)}, nested {wordAt(message, offset: drawnNested)}\n")
+	end 'forgedCall'
+
+	function forgedThunk(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		if wordAt(bench, offset: benchDrawn) != 0 then forgedCall(bench, outer: wordAt(wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksLevel), offset: levelNumber))
+		gives(area, result: 1)
+		return foreignOk
+	end 'forgedThunk'
+
+	// calledAround makes a call that calls back, in which forgedThunk makes the drawn one, and gives how it ended.
+	function calledAround(bench Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call around another")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: callsIndex, givesText: 0))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'calledAround'
+
+	// round draws a message, has C forge it in a worker of its own, whose first slot had a binding once, and is whether all ended as expected.
+	function round(bench Count, message Count) returns bool
+		let worker = handWorker()
+		handKnown(worker, index: forgesIndex, code: __Raw.codeAddress("forges"))
+		handKnown(worker, index: callsIndex, code: __Raw.codeAddress("callsBack"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchDrawn, value: 0)
+		__Raw.storeWord(message, offset: drawnWrong, value: 0)
+		var right = calledAround(bench) == "returned 1"
+		__Raw.storeWord(bench, offset: benchDrawn, value: message)
+		if wordAt(message, offset: drawnNested) == 0 'alone'
+			forgedCall(bench, outer: unknownNumber)
+		end 'alone' else 'inside'
+			let outcome = calledAround(bench)
+			let passed = expected(message) == "returned {forgedResult}"
+			if outcome != ("crashed {foreignReplyMalformed}" if passed else "ended") 'around'
+				print("the call around a call that ended with {expected(message)}: {outcome}\n")
+				right = false
+			end 'around'
+		end 'inside'
+		foreignClose(worker)
+		return right and wordAt(message, offset: drawnWrong) == 0
+	end 'round'
+
+	function harness() returns ExitCode
+		let bench = allocUncounted(benchBytes)
+		let message = allocUncounted(drawnBytes)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("forgedThunk"), name: "Forged"))
+		var state = seed
+		var wrong = 0 as Count
+		var nested = 0 as Count
+		var broken = false
+		var malformed = false
+		var ended = false
+		var returned = false
+		for _ in 0 upto rounds 'rounds'
+			state = drawnMessage(message, state: state)
+			nested = __Raw.wrappingAdd(nested, right: wordAt(message, offset: drawnNested))
+			if not round(bench, message: message) then wrong = __Raw.wrappingAdd(wrong, right: 1)
+			let how = expected(message)
+			broken = broken or how == "protocol broken"
+			malformed = malformed or how == "crashed {foreignReplyMalformed}"
+			ended = ended or how == "callback ended (Forged)"
+			returned = returned or how == "returned {forgedResult}"
+		end 'rounds'
+		print("{rounds} forged messages: {wrong} ended a call otherwise than by the rules\n")
+		print("each way to end was met: {broken and malformed and ended and returned}, half of them or so in a callback: {nested > 80 and nested < 120}\n")
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(message)
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -1,0 +1,323 @@
+// C calls functions of the program with numbers of each kind: more of them than registers, whole ones and floats mixed, narrow ones with rubbish in the
+// bytes past them, and gets the results. A number that the parameter's type does not hold is one that the function never sees: it ends the call of the
+// library, whose worker ends. After every call C has the
+// registers that Win64 has a callee keep, all sixteen bytes of xmm6 to xmm15 too, its direction flag, and how it rounds and treats denormals. The
+// error and the float modes that C had at its call are there after it, whatever a library that the function called in between made of them, and the last
+// of the slots is as good as the first.
+// Windows alone has the entry of a callback.
+// with: runtime/foreigners
+// with: runtime/callbacks
+// with: runtime/sharedwriting
+// with: callbackcode
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> mixed: [a closure's -5 1.5 65535 2.5 -2 -0.5 true 0.5 -2147483648] all kept, 0x4004000000000000
+//> many: [1 2 3 4 5 6 7 8 9 10 11 12] all kept, 0x4e
+//> small: [255 0.10000000149011612 false] all kept, 0xfb
+//> single: [3.0] all kept, 0x3dcccccd
+//> nothing: [called] all kept
+//> 9 for a digit: [9] all kept, 0x9
+//> 1.0 for a share: [1.0] all kept, 0x3ff0000000000000
+//> no number for a float: [nan] all kept, 0x3dcccccd
+//> infinity for a float: [inf] all kept, 0x3dcccccd
+//> 2 for a truth: [true] all kept, 0x1
+//> returned 0
+//> 10 for a digit: a number outside its type (OfDigit)
+//> -1 for a digit: a number outside its type (OfDigit)
+//> 1.5 for a share: a number outside its type (OfShare)
+//> no number for a share: a number outside its type (OfShare)
+//> the last slot: [7 of a closure] all kept, 0x7
+//> returned 1023
+//> left nothing behind
+
+#if os(Windows)
+	foreign type Calls has library "none.dll"
+		foreign function none()
+	end 'Calls'
+
+	typealias Digit = int(0 to 9) implements CInt
+
+	typealias Share = float(0.0 to 1.0) implements CDouble
+
+	typealias Mixed = function(mutates Calls, CInt8, CFloat, CUint16, CDouble, CInt64, CFloat, bool, CDouble, CInt32) returns CDouble
+
+	typealias Many = function(mutates Calls, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64) returns CInt64
+
+	typealias Small = function(mutates Calls, CUint8, CFloat, bool) returns CInt8
+
+	typealias Single = function(mutates Calls, CFloat) returns CFloat
+
+	typealias Nothing = function(mutates Calls)
+
+	typealias OfDigit = function(mutates Calls, Digit) returns Digit
+
+	typealias OfShare = function(mutates Calls, Share) returns Share
+
+	typealias OfTruth = function(mutates Calls, bool) returns bool
+
+	// The functions of the scene.
+	let mixedFunction = 0 as Count
+
+	let manyFunction = 1 as Count
+
+	let smallFunction = 2 as Count
+
+	let singleFunction = 3 as Count
+
+	let nothingFunction = 4 as Count
+
+	let digitFunction = 5 as Count
+
+	let shareFunction = 6 as Count
+
+	let truthFunction = 7 as Count
+
+	let functionCount = 8 as Count
+
+	// The parts of the scene: all that comes back to C, and each call that does not.
+	let everyPart = 0 as Count
+
+	let tenPart = 1 as Count
+
+	let minusPart = 2 as Count
+
+	let tooMuchPart = 3 as Count
+
+	let noNumberPart = 4 as Count
+
+	let partCount = 5 as Count
+
+	// The scene in which a library sets the float modes and its error, by its index.
+	let modesScene = 1 as Count
+
+	// The last slot that there is.
+	let lastSlot = 1023 as Count
+
+	// The bits of C's numbers.
+	let singleOneAndHalf = 0x3FC00000 as Count
+
+	let singleMinusHalf = 0xBF000000 as Count
+
+	let singleTenth = 0x3DCCCCCD as Count
+
+	let singleThree = 0x40400000 as Count
+
+	let singleNoNumber = 0x7FC00000 as Count
+
+	let singleInfinity = 0x7F800000 as Count
+
+	let doubleTwoAndHalf = 0x4004000000000000 as Count
+
+	let doubleHalf = 0x3FE0000000000000 as Count
+
+	let doubleOne = 0x3FF0000000000000 as Count
+
+	let doubleOneAndHalf = 0x3FF8000000000000 as Count
+
+	let doubleNoNumber = 0x7FF8000000000000 as Count
+
+	let minusOne = 0xFFFFFFFF as Count
+
+	let minusTwo = 0xFFFFFFFFFFFFFFFE as Count
+
+	let manyArguments = 12 as Count
+
+	let errorOfFunction = 99 as Count
+
+	// The float modes that Windows starts a thread with.
+	let modesOfStart = 0x0000037F00001F80 as Count
+
+	function got(text String)
+		print("[{text}] ")
+	end 'got'
+
+	function mixes(a CInt8, b CFloat, e CUint16, d CDouble, f CInt64, g CFloat, h bool, i CDouble, j CInt32, label String) returns CDouble
+		got("{label} {a} {b} {e} {d} {f} {g} {h} {i} {j}")
+		return d
+	end 'mixes'
+
+	function takesMany(mutates _ Calls, a CInt32, b CInt64, d CInt32, e CInt64, f CInt32, g CInt64, h CInt32, i CInt64, j CInt32, k CInt64, m CInt32, n CInt64) returns CInt64
+		got("{a} {b} {d} {e} {f} {g} {h} {i} {j} {k} {m} {n}")
+		return 78
+	end 'takesMany'
+
+	function takesSmall(mutates _ Calls, a CUint8, b CFloat, d bool) returns CInt8
+		got("{a} {b} {d}")
+		return -5
+	end 'takesSmall'
+
+	function takesSingle(mutates _ Calls, a CFloat) returns CFloat
+		got("{a}")
+		return 0.1
+	end 'takesSingle'
+
+	// takesNothing calls the library, which changes what C has for its callback too.
+	function takesNothing(worker Count)
+		got("called")
+		let scene = sceneBegun(worker, functions: 0)
+		done(worker, status: scenePlayed(scene, index: modesScene), step: "the call that sets the modes")
+		sceneLeft(scene)
+	end 'takesNothing'
+
+	// setsModes is the scene that this has the worker play.
+	function setsModes(record Count) returns Count
+		_ = __Raw.callHost1(fieldAt(calledFunction(record), offset: settingModesAt), arg1: modesOfStart)
+		_ = __Raw.callImport1("SetLastError", arg1: errorOfFunction)
+		return answered(record, result: 0)
+	end 'setsModes'
+
+	function takesDigit(mutates _ Calls, a Digit) returns Digit
+		got("{a}")
+		return a
+	end 'takesDigit'
+
+	function digitOf(a Digit, label String) returns Digit
+		got("{a} {label}")
+		return a
+	end 'digitOf'
+
+	function takesShare(mutates _ Calls, a Share) returns Share
+		got("{a}")
+		return a
+	end 'takesShare'
+
+	function takesTruth(mutates _ Calls, a bool) returns bool
+		got("{a}")
+		return a
+	end 'takesTruth'
+
+	// ofOne is a call with one argument.
+	function ofOne(value Count, float bool = false) returns Count
+		let call = callMade()
+		passed(call, index: 0, value: value, float: float)
+		return call
+	end 'ofOne'
+
+	// mixedCall gives every register and three words of the stack their arguments.
+	function mixedCall() returns Count
+		let call = callMade()
+		passed(call, index: 0, value: low(0xFB, bytes: 1))
+		passed(call, index: 1, value: low(singleOneAndHalf, bytes: 4), float: true)
+		passed(call, index: 2, value: low(0xFFFF, bytes: 2))
+		passed(call, index: 3, value: doubleTwoAndHalf, float: true)
+		passed(call, index: 4, value: minusTwo)
+		passed(call, index: 5, value: low(singleMinusHalf, bytes: 4))
+		passed(call, index: 6, value: low(1, bytes: 1))
+		passed(call, index: 7, value: doubleHalf)
+		passed(call, index: 8, value: low(0x80000000, bytes: 4))
+		return call
+	end 'mixedCall'
+
+	function manyCall() returns Count
+		let call = callMade()
+		for i in 0 upto manyArguments 'arguments'
+			let value = __Raw.wrappingAdd(i, right: 1)
+			passed(call, index: i, value: low(value, bytes: 4) if i mod 2 == 0 else value)
+		end 'arguments'
+		return call
+	end 'manyCall'
+
+	function smallCall() returns Count
+		let call = callMade()
+		passed(call, index: 0, value: low(0xFF, bytes: 1))
+		passed(call, index: 1, value: low(singleTenth, bytes: 4), float: true)
+		passed(call, index: 2, value: low(0, bytes: 1))
+		return call
+	end 'smallCall'
+
+	// numbers is a scene: what C calls the functions with.
+	function numbers(record Count) returns Count
+		let code = calledFunction(record)
+		let part = scenePart(record)
+		let digit = sceneFunction(record, index: digitFunction)
+		let share = sceneFunction(record, index: shareFunction)
+		let single = sceneFunction(record, index: singleFunction)
+		if part == tenPart then told("10 for a digit", code: code, address: digit, call: ofOne(low(10, bytes: 4)), bytes: 4)
+		if part == minusPart then told("-1 for a digit", code: code, address: digit, call: ofOne(low(minusOne, bytes: 4)), bytes: 4)
+		if part == tooMuchPart then told("1.5 for a share", code: code, address: share, call: ofOne(doubleOneAndHalf, float: true), bytes: 8, float: true)
+		if part == noNumberPart then told("no number for a share", code: code, address: share, call: ofOne(doubleNoNumber, float: true), bytes: 8, float: true)
+		if part != everyPart then return answered(record, result: part)
+		told("mixed", code: code, address: sceneFunction(record, index: mixedFunction), call: mixedCall(), bytes: 8, float: true)
+		told("many", code: code, address: sceneFunction(record, index: manyFunction), call: manyCall(), bytes: 8)
+		told("small", code: code, address: sceneFunction(record, index: smallFunction), call: smallCall(), bytes: 1)
+		told("single", code: code, address: single, call: ofOne(low(singleThree, bytes: 4), float: true), bytes: 4, float: true)
+		told("nothing", code: code, address: sceneFunction(record, index: nothingFunction), call: callMade(), bytes: 0)
+		told("9 for a digit", code: code, address: digit, call: ofOne(low(9, bytes: 4)), bytes: 4)
+		told("1.0 for a share", code: code, address: share, call: ofOne(doubleOne, float: true), bytes: 8, float: true)
+		told("no number for a float", code: code, address: single, call: ofOne(low(singleNoNumber, bytes: 4), float: true), bytes: 4, float: true)
+		told("infinity for a float", code: code, address: single, call: ofOne(low(singleInfinity, bytes: 4), float: true), bytes: 4, float: true)
+		told("2 for a truth", code: code, address: sceneFunction(record, index: truthFunction), call: ofOne(low(2, bytes: 1)), bytes: 1)
+		return answered(record, result: 0)
+	end 'numbers'
+
+	// numbersPlayed has a new worker play a part of that scene, and tells how the call ended.
+	function numbersPlayed(library String, part Count)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("numbers"))
+		sceneKnown(worker, index: modesScene, scene: __Raw.codeAddress("setsModes"))
+		let label = "a closure's"
+		let mixed = (function(mutates _ Calls, a CInt8, b CFloat, e CUint16, d CDouble, f CInt64, g CFloat, h bool, i CDouble, j CInt32) returns CDouble gives mixes(a, b: b, e: e, d: d, f: f, g: g, h: h, i: i, j: j, label: label)) as Mixed
+		let many = takesMany as Many
+		let small = takesSmall as Small
+		let single = takesSingle as Single
+		let nothing = (function(mutates _ Calls) gives takesNothing(worker)) as Nothing
+		let digit = takesDigit as OfDigit
+		let share = takesShare as OfShare
+		let truth = takesTruth as OfTruth
+		let scene = sceneBegun(worker, functions: functionCount, part: part)
+		functionLent(scene, index: mixedFunction, value: __Raw.foreignCallbackType(mixed, record: typeOf(scene, index: mixedFunction)))
+		functionLent(scene, index: manyFunction, value: __Raw.foreignCallbackType(many, record: typeOf(scene, index: manyFunction)))
+		functionLent(scene, index: smallFunction, value: __Raw.foreignCallbackType(small, record: typeOf(scene, index: smallFunction)))
+		functionLent(scene, index: singleFunction, value: __Raw.foreignCallbackType(single, record: typeOf(scene, index: singleFunction)))
+		functionLent(scene, index: nothingFunction, value: __Raw.foreignCallbackType(nothing, record: typeOf(scene, index: nothingFunction)))
+		functionLent(scene, index: digitFunction, value: __Raw.foreignCallbackType(digit, record: typeOf(scene, index: digitFunction)))
+		functionLent(scene, index: shareFunction, value: __Raw.foreignCallbackType(share, record: typeOf(scene, index: shareFunction)))
+		functionLent(scene, index: truthFunction, value: __Raw.foreignCallbackType(truth, record: typeOf(scene, index: truthFunction)))
+		let status = scenePlayed(scene, index: 0)
+		print("{outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+	end 'numbersPlayed'
+
+	// lastCalled is a scene: C calls a function, and the scene gives which slot that has.
+	function lastCalled(record Count) returns Count
+		let address = sceneFunction(record, index: 0)
+		told("the last slot", code: calledFunction(record), address: address, call: ofOne(low(7, bytes: 4)), bytes: 4)
+		return answered(record, result: __Raw.wrappingSub(address, right: __Raw.foreignSlotsAddress()) / foreignSlotStubBytes)
+	end 'lastCalled'
+
+	// lastSlotPlayed binds a closure to every slot but the last, each binding of one having a slot of its own, and another to that.
+	function lastSlotPlayed(library String)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("lastCalled"))
+		let label = "of a closure"
+		let digit = (function(mutates _ Calls, a Digit) returns Digit gives digitOf(a, label: label)) as OfDigit
+		let scene = sceneBegun(worker, functions: 1)
+		let value = __Raw.foreignCallbackType(digit, record: typeOf(scene, index: 0))
+		for _ in 0 upto lastSlot + 1 'slots'
+			functionLent(scene, index: 0, value: value)
+		end 'slots'
+		let status = scenePlayed(scene, index: 0)
+		print("{outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+	end 'lastSlotPlayed'
+
+	function harness() returns ExitCode
+		let library = callersWritten()
+		for part in 0 upto partCount 'parts'
+			numbersPlayed(library, part: part)
+		end 'parts'
+		lastSlotPlayed(library)
+		print("{callersDeleted(library)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

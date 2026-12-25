@@ -1,0 +1,169 @@
+// The code that C calls the functions of the program by, in the worker of a foreign library on x64-windows (rt.foreign.slots): a stub for each
+// slot, the entry that all of them call, and the handler that the system asks as it unwinds past the entry, as Go has them for its
+// callbacks (runtime/zcallback_windows.s, callbackasm1 of runtime/sys_windows_amd64.s, and PUSH_REGS_HOST_TO_ABI0 of
+// runtime/cgo/abi_amd64.h). The link keeps the section only where the program names it, which a callback type alone does.
+//
+// The worker's image says neither that it is made for a shadow stack nor that it has a table of the targets of indirect calls (pe.maxon), so C may call
+// a stub, and the entry may drop the return address that the stub pushed.
+//
+// Another system has a file of its own for this: its stubs, its entry with the order of its convention's registers, and what its unwinder reads.
+// Everything else of a callback asks foreignCallPlaces.
+
+// The entry's frame from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
+// arguments; below it the flags and the registers that Win64 has a callee keep and the internal convention does not, C's two words of
+// float modes, the word of its errors, and the record of its registers at the stack pointer.
+let slotStubReturn = 8
+
+let slotCallerStack = slotStubReturn + 8
+
+let slotHomeSpace = slotCallerStack + 8
+
+// entrySaves are the registers that the entry pushes below the flags, and entryRestores the same ones, the last pushed first.
+let entrySaves = [target.X64Register.rsi, target.X64Register.rdi]
+
+let entryRestores = [target.X64Register.rdi, target.X64Register.rsi]
+
+let slotSavedDisp = -24
+
+let slotSseModes = slotSavedDisp - 4
+
+let slotX87Modes = slotSseModes - 4
+
+let slotErrors = slotX87Modes - 8
+
+let slotLocalBytes = 16 as Count
+
+// The state of the flags and of an exception record that the handler reads: EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_TARGET_UNWIND
+// and EXCEPTION_COLLIDED_UNWIND, any of which says that frames are being left, and the bit of a code that says a program raised it and not the system.
+let exceptionFlagsDisp = 4
+
+let exceptionLeavesFrames = 0x66
+
+let exceptionOfProgram = 0x20000000
+
+let exceptionContinueSearch = 1
+
+// slotUnwindInfo is the UNWIND_INFO of the entry up to its handler: version 1 with a handler for both phases, a prologue of four bytes, three
+// codes and rbp the frame's register; then the codes, the last first undone: UWOP_SET_FPREG at the end of `mov rbp, rsp`, UWOP_PUSH_NONVOL of
+// rbp, and UWOP_ALLOC_SMALL of the stub's return address, so that the frame above the entry's is C's.
+let slotUnwindInfo = [0x19, 0x04, 0x03, 0x05, 0x04, 0x03, 0x01, 0x50, 0x00, 0x02, 0x00, 0x00]
+
+// slotLeafUnwindInfo is that of code without a frame.
+let slotLeafUnwindInfo = [0x01, 0x00, 0x00, 0x00]
+
+// emitWindowsForeignSlots writes the section, whose offsets from its symbol are constants of the runtime's too.
+function emitWindowsForeignSlots(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtForeignSlots))
+	let start = u.asm.pos()
+	let entry = u.asm.newLabel()
+	for slot in 0 upto foreignSlots 'stubs'
+		u.asm.call(entry)
+		padWithTraps(u, start: start, until: target.product(table.successor(slot as Count), b: foreignSlotStubBytes))
+	end 'stubs'
+	padWithTraps(u, start: start, until: foreignSlotEntryOffset)
+	u.asm.bind(entry)
+	emitSlotEntry(u)
+	padWithTraps(u, start: start, until: foreignSlotHandlerOffset)
+	emitSlotHandler(u)
+	padWithTraps(u, start: start, until: foreignSlotUnwindOffset)
+	pushInfo(u, info: slotUnwindInfo)
+	for shift in [0, 8, 16, 24] as project.CountList 'handler'
+		u.asm.code.push((foreignSlotHandlerOffset shr shift) and lowByteMask as Byte)
+	end 'handler'
+	padWithTraps(u, start: start, until: foreignSlotLeafUnwindOffset)
+	pushInfo(u, info: slotLeafUnwindInfo)
+	padWithTraps(u, start: start, until: foreignSlotCodeBytes)
+end 'emitWindowsForeignSlots'
+
+typealias InfoBytes = Array with Byte
+
+function pushInfo(mutates u CodeUnit, info InfoBytes)
+	for byte in info 'info'
+		u.asm.code.push(byte)
+	end 'info'
+end 'pushInfo'
+
+// padWithTraps fills the section, which starts at start, up to an offset that a constant of the runtime's says.
+function padWithTraps(mutates u CodeUnit, start Count, until Count)
+	let finish = addCounts(start, b: until)
+	if u.asm.pos() > finish then panic("backend: the code of the callbacks' slots is longer than its room up to {until}")
+	while u.asm.pos() < finish 'traps'
+		encodeInt3(u.asm.code)
+	end 'traps'
+end 'padWithTraps'
+
+// emitSlotEntry writes the entry, which a stub calls: it is a callee of Win64 to C, and calls the runtime by the internal convention, which keeps
+// rbx, r12 to r15 and all of xmm6 to xmm15 as Win64 does. The two words of float modes are C's again at the end, whatever a function
+// that the program called in between made of them.
+function emitSlotEntry(mutates u CodeUnit)
+	let start = u.asm.pos()
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.pushFlags()
+	for register in entrySaves 'saves'
+		u.asm.push(register)
+	end 'saves'
+	u.asm.clearDirection()
+	let below = addCounts(foreignFrameBytes, b: slotLocalBytes)
+	u.asm.subImm(rsp, imm: imm32Of(below))
+	u.asm.storeFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
+	_ = describeWrittenFrame(u, start: start, size: addCounts(below, b: -slotSavedDisp as Count))
+	for index in 0 upto x64WindowsHostArgCount 'registers'
+		let past = target.product(index as Count, b: wordBytes)
+		u.asm.store(rsp, disp: imm32Of(addCounts(foreignFrameWordsOffset, b: past)), src: x64WindowsHostArg(index as Count))
+		u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64WindowsHostFloatArg(index as Count)))
+		u.asm.store(rsp, disp: imm32Of(addCounts(foreignFrameFloatsOffset, b: past)), src: rax)
+	end 'registers'
+	u.asm.lea(rax, base: rbp, disp: imm32Of(addCounts(slotHomeSpace, b: x64WindowsHostShadowBytes)))
+	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
+	u.asm.lea(rax, base: rbp, disp: slotCallerStack)
+	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
+	u.asm.store(rbp, disp: slotErrors, src: resultWord())
+	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
+	u.asm.load(argWord(), base: rbp, disp: slotStubReturn)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
+	u.asm.sub(argWord(), src: rax)
+	u.asm.shrImm(argWord(), imm: slotStubShift)
+	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
+	u.asm.load(argWord(), base: rbp, disp: slotErrors)
+	u.asm.store(rbp, disp: slotErrors, src: resultWord())
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
+	u.asm.load(rax, base: rbp, disp: slotErrors)
+	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
+	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
+	u.asm.lea(rsp, base: rbp, disp: slotSavedDisp)
+	for register in entryRestores 'restores'
+		u.asm.pop(register)
+	end 'restores'
+	u.asm.popFlags()
+	u.asm.pop(rbp)
+	u.asm.pop(rcx)
+	u.asm.ret()
+end 'emitSlotEntry'
+
+// slotStubShift divides by foreignSlotStubBytes.
+let slotStubShift = 3
+
+// emitSlotHandler writes the handler of the entry's frame, which the system calls by Win64 with the exception's record in rcx. A frame above C's is
+// never gone on in while the program still runs the function that C called, so what leaves the entry's frame ends the worker as broken: an unwind, by
+// whatever began it, and an exception that a program raises, as C++ does, whose handler lies past the frame if it has one. The search for a handler
+// of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does.
+function emitSlotHandler(mutates u CodeUnit)
+	let leaves = u.asm.newLabel()
+	u.asm.loadWord32(rax, base: rcx, disp: exceptionFlagsDisp)
+	u.asm.andImm(rax, imm: exceptionLeavesFrames)
+	u.asm.jumpIfNotZero(rax, label: leaves)
+	u.asm.loadWord32(rax, base: rcx, disp: 0)
+	u.asm.andImm(rax, imm: exceptionOfProgram)
+	u.asm.jumpIfNotZero(rax, label: leaves)
+	u.asm.movImm(x64WindowsHostResult, imm: exceptionContinueSearch)
+	u.asm.ret()
+	u.asm.bind(leaves)
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
+	u.asm.ud2()
+end 'emitSlotHandler'

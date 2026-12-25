@@ -1,0 +1,181 @@
+// A function that C calls runs on the green thread that made the call, which is in no blocking call then: at one processor another green thread runs
+// while it is parked, and takes the processor from one that computes. The other one here calls a library of its own, whose C calls back and
+// parks too. The function grows its stack by megabytes, yields, and then calls its library again, and C gets what each of them gives. A side
+// looks for a message for a while before it sleeps only where the other side has a processor to run on meanwhile.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> awaits another that is called back too: returned 23
+//> computes until another has run: returned 5
+//> a hundred thousand calls deep: returned 100000
+//> yields and calls the library again: returned 24
+//> looks only with a processor for the other side: true
+//> at one processor:
+//> awaits another that is called back too: returned 23
+//> computes until another has run: returned 5
+//> a hundred thousand calls deep: returned 100000
+//> yields and calls the library again: returned 24
+//> looks only with a processor for the other side: true
+
+let oneProcessorMode = "one"
+
+#if os(Windows) or os(Linux)
+	let functionIndex = 0 as Count
+
+	// What the function of the program does, the word that C gives it.
+	let asksPlain = 0 as Count
+
+	let asksAwait = 1 as Count
+
+	let asksCompute = 2 as Count
+
+	let asksDepth = 3 as Count
+
+	let asksYield = 4 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchOther = 16 as Count
+
+	let benchFlag = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	let depth = 100000 as Count
+
+	let runBoundMs = 20000 as Count
+
+	// calls is the C function: it calls the callback with its second word.
+	function calls(call Count) returns Count
+		let words = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(words, offset: 0, value: handArgument(call, index: 1))
+		return handCalled(handArgument(call, index: 0), words: words, count: 1)
+	end 'calls'
+
+	function thunk(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let asks = given(area, index: 0)
+		if asks == asksPlain then gives(area, result: 20)
+		if asks == asksAwait 'awaits'
+			let helper = greenSpawn(__Raw.codeAddress("callsOther"))
+			greenSetArgument(helper, index: 0, value: wordAt(bench, offset: benchOther))
+			greenReady(helper)
+			gives(area, result: __Raw.wrappingAdd(greenAwait(helper), right: 2))
+		end 'awaits'
+		if asks == asksCompute 'computes'
+			__Raw.storeRelease(bench, offset: benchFlag, value: 0)
+			let setter = greenSpawn(__Raw.codeAddress("setsFlag"))
+			greenSetArgument(setter, index: 0, value: bench)
+			greenReady(setter)
+			while __Raw.loadAcquire(bench, offset: benchFlag) == 0 'computing'
+				__Raw.spinPause()
+			end 'computing'
+			gives(area, result: greenAwait(setter))
+		end 'computes'
+		if asks == asksDepth then gives(area, result: deep(depth))
+		if asks == asksYield 'yields'
+			greenYield()
+			let inner = called(bench, asks: asksPlain)
+			greenYield()
+			gives(area, result: __Raw.wrappingAdd(inner, right: 4))
+		end 'yields'
+		return foreignOk
+	end 'thunk'
+
+	// callsOther makes a call of another library, whose callback yields and calls again.
+	function callsOther(g Count) returns Count
+		let inner = called(greenArgument(g, index: 0), asks: asksPlain)
+		greenYield()
+		return __Raw.wrappingAdd(inner, right: 1)
+	end 'callsOther'
+
+	function setsFlag(g Count) returns Count
+		__Raw.storeRelease(greenArgument(g, index: 0), offset: benchFlag, value: 1)
+		return 5
+	end 'setsFlag'
+
+	function deep(left Count) returns Count
+		if left == 0 then return 0
+		return __Raw.wrappingAdd(deep(__Raw.wrappingSub(left, right: 1)), right: 1)
+	end 'deep'
+
+	// called makes a call of the C function with a callback of its own, and gives the result.
+	function called(bench Count, asks Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(0), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: argumentAt(1), value: asks)
+		done(worker, status: foreignCall(worker, index: functionIndex, givesText: 0), step: "a call")
+		let result = foreignResult(worker)
+		foreignLeave(worker)
+		freeUncounted(box)
+		return result
+	end 'called'
+
+	function benchOf(other Count) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("calls"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Waits"))
+		__Raw.storeWord(bench, offset: benchOther, value: other)
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	function harness()
+		let other = benchOf(0)
+		let bench = benchOf(other)
+		print("awaits another that is called back too: returned {called(bench, asks: asksAwait)}\n")
+		print("computes until another has run: returned {called(bench, asks: asksCompute)}\n")
+		print("a hundred thousand calls deep: returned {called(bench, asks: asksDepth)}\n")
+		print("yields and calls the library again: returned {called(bench, asks: asksYield)}\n")
+		let looks = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksSpin) != 0
+		let workerLooks = wordAt(wordAt(wordAt(bench, offset: benchWorker), offset: foreignView), offset: foreignSpinOffset) != 0
+		let shared = availableProcessors() != 1 and not streq(ownArgument(1), right: oneProcessorMode)
+		print("looks only with a processor for the other side: {looks == shared and workerLooks == shared}\n")
+		benchEnded(bench)
+		benchEnded(other)
+	end 'harness'
+
+	// allowedProcessor is a processor that the process may run on.
+	function allowedProcessor() returns Count
+		#if os(Linux)
+			return runningProcessor()
+		#else
+			return 0
+		#endif
+	end 'allowedProcessor'
+
+	function modeRun() returns ExitCode
+		harness()
+		if streq(ownArgument(1), right: oneProcessorMode) then return 0
+		if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "1") or not osSetEnvironmentVariable("MAXON_AFFINITY", value: "{allowedProcessor()}") then panic("the processor was not set")
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: oneProcessorMode)
+		print("at one processor:\n{runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs)}")
+		return 0
+	end 'modeRun'
+#else
+	function modeRun() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'modeRun'
+#endif
+
+function main() returns ExitCode
+	return modeRun()
+end 'main'

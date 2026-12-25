@@ -132,6 +132,15 @@ let largeBoxPadBytes = 16 as Count
 // closureCountOffset is where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
 let closureCountOffset = 0 as Count
 
+// closureCodeOffset is where the box of a closure holds the address of its code, which a call through the value calls with the box first.
+let closureCodeOffset = 8 as Count
+
+// closureCapturesOffset is where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
+let closureCapturesOffset = 24 as Count
+
+// closureCaptureBytes is the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
+let closureCaptureBytes = 16 as Count
+
 // frozenCountOffset is where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
 let frozenCountOffset = 0 as Count
 
@@ -1914,6 +1923,9 @@ let foreignProgramSleepOffset = 120 as Count
 // foreignWorkerSleepOffset is where the section says whether the worker sleeps until the next request, as foreignProgramSleepOffset does of the program.
 let foreignWorkerSleepOffset = 128 as Count
 
+// foreignEndingReasonOffset is where the worker says why it ends itself, before it does: foreignEndingUnsaid for an end that is C's own.
+let foreignEndingReasonOffset = 136 as Count
+
 // foreignAreaOffset is where the areas start, a multiple of foreignBlockAlignment.
 let foreignAreaOffset = 144 as Count
 
@@ -1956,6 +1968,9 @@ let foreignKindCallText = 4 as Count
 // foreignKindClose is a request to end by the C runtime's exit(0), which nothing answers.
 let foreignKindClose = 5 as Count
 
+// foreignKindAnswer is the kind of the program's answer to a callback, which lies in the callback's area.
+let foreignKindAnswer = 6 as Count
+
 // foreignOk is the status of a request that was done.
 let foreignOk = 0 as Count
 
@@ -1985,6 +2000,201 @@ let foreignNotStarted = 8 as Count
 
 // foreignCallbackAsked is the status of a message of the worker that is no reply: C calls the program back.
 let foreignCallbackAsked = 9 as Count
+
+// foreignProtocolBroken is the status of a call during which C broke the rules of a callback, or a message of the worker was of another call than the running one.
+let foreignProtocolBroken = 10 as Count
+
+// foreignCallbackEnded is the status of a call during which C called a function whose binding has ended, whose text is the name of the callback type.
+let foreignCallbackEnded = 11 as Count
+
+// foreignCallbacksFull is the status of a call or a keep that needs a slot when every slot is taken, which reaches no C function.
+let foreignCallbacksFull = 12 as Count
+
+// foreignCallbackOutside is the status of a call during which C gave a callback a number that is none of its declared type.
+let foreignCallbackOutside = 13 as Count
+
+// foreignCallbackNull is the status of a call during which C gave a callback a null pointer where its type has no Option.
+let foreignCallbackNull = 14 as Count
+
+// foreignCallbackOther is the status of a call during which a callback gave C a pointer of another library value.
+let foreignCallbackOther = 15 as Count
+
+// foreignCallbackRequestOffset is where a message of the worker holds the number of the request that it is of: the one it answers, or the call during which C called back.
+let foreignCallbackRequestOffset = 144 as Count
+
+// foreignCallbackDepthOffset is where a message of the worker holds how many callbacks C waits for, the one that it asks for among them.
+let foreignCallbackDepthOffset = 152 as Count
+
+// foreignCallbackSlotOffset is where a callback holds its slot, below foreignSlots.
+let foreignCallbackSlotOffset = 160 as Count
+
+// foreignCallbackEndOffset is where a callback holds the end of its area, in bytes from foreignAreaOffset, whose start is the first multiple of foreignBlockAlignment past the area of its request.
+let foreignCallbackEndOffset = 168 as Count
+
+// foreignAnswerStatusOffset is where the answer to a callback holds foreignOk, or anything else where the program refuses it and the worker ends.
+let foreignAnswerStatusOffset = 176 as Count
+
+// foreignBindingCountOffset is where a call and an answer to a callback hold how many bindings come with them.
+let foreignBindingCountOffset = 184 as Count
+
+// foreignBindingStartOffset is where a call and an answer to a callback hold where the list of their bindings starts, in bytes from foreignAreaOffset.
+let foreignBindingStartOffset = 192 as Count
+
+// foreignSpinOffset is where the program says for how long a side looks for a message of a callback before it sleeps, in the ticks of foreignTicks, and 0 on a machine of one processor.
+let foreignSpinOffset = 200 as Count
+
+// foreignCodeStartOffset is where the worker says at its start where its image has the code, by which the program knows the address that a slot's stub has in the worker.
+let foreignCodeStartOffset = 208 as Count
+
+// foreignCallbackHeadBytes is what the words of callbacks take, a multiple of foreignBlockAlignment.
+let foreignCallbackHeadBytes = 128 as Count
+
+// foreignBindingSlotOffset is where a binding holds its slot.
+let foreignBindingSlotOffset = 0 as Count
+
+// foreignBindingEntryOffset is where a binding holds the entry routine of the slot, as an offset in the program's code.
+let foreignBindingEntryOffset = 8 as Count
+
+// foreignBindingResultOffset is where a binding holds the result routine of the slot, as an offset in the program's code.
+let foreignBindingResultOffset = 16 as Count
+
+// foreignBindingBytes is the size of a binding.
+let foreignBindingBytes = 24 as Count
+
+// foreignSlots is how many functions of the program C can have the addresses of at once, for one worker: the stubs that the worker's image has for them.
+let foreignSlots = 1024 as Count
+
+// foreignEndingUnsaid is the reason of an end that is C's own, as a new section says.
+let foreignEndingUnsaid = 0 as Count
+
+// foreignEndingBroken is the reason of a worker that found C to break the rules of a callback: a thread of C's own called back, or C jumped over a callback.
+let foreignEndingBroken = 1 as Count
+
+// foreignEndingOutside is the reason of a worker that C called back in while no call of a C function ran: during a load, a look up or the close.
+let foreignEndingOutside = 2 as Count
+
+// foreignEndingTooLarge is the reason of a worker that had no room for the arguments of a callback.
+let foreignEndingTooLarge = 3 as Count
+
+// foreignEndingRefused is the reason of a worker whose callback the program refused.
+let foreignEndingRefused = 4 as Count
+
+// foreignCallbackTypeThunkOffset is where the record of a callback type holds the address of its thunk, which runs the function in the program: (box, address of the library value's word, area) -> foreignOk, or the status that refuses the callback.
+let foreignCallbackTypeThunkOffset = 0 as Count
+
+// foreignCallbackTypeEntryOffset is where the record of a callback type holds the address of its entry routine, which copies C's arguments in the worker: (frame, area) -> the address of the area's end.
+let foreignCallbackTypeEntryOffset = 8 as Count
+
+// foreignCallbackTypeResultOffset is where the record of a callback type holds the address of its result routine, which lays the result out for C in the worker: (frame, area) -> the result word.
+let foreignCallbackTypeResultOffset = 16 as Count
+
+// foreignCallbackTypeStubsOffset is where the record of a callback type holds the address of the stub of slot 0 in the program's code.
+let foreignCallbackTypeStubsOffset = 24 as Count
+
+// foreignCallbackTypeStubBytesOffset is where the record of a callback type holds how far apart the stubs of two slots are.
+let foreignCallbackTypeStubBytesOffset = 32 as Count
+
+// foreignCallbackTypeNameOffset is where the record of a callback type holds the address of the type's name, which lies in the program's image.
+let foreignCallbackTypeNameOffset = 40 as Count
+
+// foreignCallbackTypeNameBytesOffset is where the record of a callback type holds the length in bytes of the type's name.
+let foreignCallbackTypeNameBytesOffset = 48 as Count
+
+// foreignCallbackTypeWritesOffset is where the record of a callback type holds 1 for a type whose functions write what they capture, which run once at a time, and 0 for any other.
+let foreignCallbackTypeWritesOffset = 56 as Count
+
+// foreignCallbackTypeDropOffset is where the record of a callback type holds the address of the routine that drops a function value: (box).
+let foreignCallbackTypeDropOffset = 64 as Count
+
+// foreignCallbackTypeBytes is the size of the record of a callback type.
+let foreignCallbackTypeBytes = 72 as Count
+
+// foreignSlotStubBytes is how far apart the stubs of two slots are: a call of the entry, whose return address says which slot it is, padded so that no low bit of a function's address is set.
+let foreignSlotStubBytes = 8 as Count
+
+// foreignSlotEntryOffset is where the entry starts, past the last stub.
+let foreignSlotEntryOffset = 8192 as Count
+
+// foreignSlotHandlerOffset is where the entry ends and its handler starts, a multiple of 4.
+let foreignSlotHandlerOffset = 8448 as Count
+
+// foreignSlotUnwindOffset is where the UNWIND_INFO of the entry lies, a multiple of 4.
+let foreignSlotUnwindOffset = 8512 as Count
+
+// foreignSlotLeafUnwindOffset is where the UNWIND_INFO of the stubs lies, which have no frame.
+let foreignSlotLeafUnwindOffset = 8528 as Count
+
+// foreignFrameWordsOffset is where the record of an entry holds the registers of whole numbers and addresses that C passes arguments in, up to eight.
+let foreignFrameWordsOffset = 0 as Count
+
+// foreignFrameFloatsOffset is where the record of an entry holds the low 8 bytes of the registers of floats that C passes arguments in, up to eight.
+let foreignFrameFloatsOffset = 64 as Count
+
+// foreignFrameStackOffset is where the record of an entry holds the address of the arguments that C passed on the stack.
+let foreignFrameStackOffset = 128 as Count
+
+// foreignFrameStackPointerOffset is where the record of an entry holds the stack pointer as C entered the slot, on x64 the address of C's return address.
+let foreignFrameStackPointerOffset = 136 as Count
+
+// foreignFrameResultPlaceOffset is where the record of an entry holds the register that a convention keeps for the address of a result.
+let foreignFrameResultPlaceOffset = 144 as Count
+
+// foreignFrameResultWordsOffset is where the record of an entry holds the registers of whole numbers and addresses that C gets a result in, up to two.
+let foreignFrameResultWordsOffset = 152 as Count
+
+// foreignFrameResultFloatsOffset is where the record of an entry holds the low 8 bytes of the registers of floats that C gets a result in, up to four.
+let foreignFrameResultFloatsOffset = 168 as Count
+
+// foreignFrameBytes is the size of the record of an entry, a multiple of the stack's alignment.
+let foreignFrameBytes = 208 as Count
+
+// foreignStepsFixedOffset is where a list of steps holds the bytes of the area before the first text, 0 for the steps of a result.
+let foreignStepsFixedOffset = 0 as Count
+
+// foreignStepsCountOffset is where a list of steps holds how many there are.
+let foreignStepsCountOffset = 8 as Count
+
+// foreignStepsStartOffset is where a list of steps holds the first of them.
+let foreignStepsStartOffset = 16 as Count
+
+// foreignStepActionOffset is where a step holds its action.
+let foreignStepActionOffset = 0 as Count
+
+// foreignStepSourceOffset is where a step holds the offset of what it reads.
+let foreignStepSourceOffset = 8 as Count
+
+// foreignStepTargetOffset is where a step holds the offset of what it writes.
+let foreignStepTargetOffset = 16 as Count
+
+// foreignStepLengthOffset is where a step holds how many bytes it copies.
+let foreignStepLengthOffset = 24 as Count
+
+// foreignStepBytes is the size of a step.
+let foreignStepBytes = 32 as Count
+
+// foreignStepRegister is the step that copies an argument from the record of the entry to the area.
+let foreignStepRegister = 0 as Count
+
+// foreignStepStack is the step that copies an argument from C's stack to the area.
+let foreignStepStack = 1 as Count
+
+// foreignStepCopied is the step that copies to the area the record whose address a word of the area has, as C passes a record by value whose convention passes the address of a copy.
+let foreignStepCopied = 2 as Count
+
+// foreignStepRecord is foreignStepCopied of a record that C gives the address of, which may be null: nothing is copied then.
+let foreignStepRecord = 3 as Count
+
+// foreignStepText is the step that copies to the end of the area the text whose address a word of the area has, and writes its offset there; a null address stays 0.
+let foreignStepText = 4 as Count
+
+// foreignStepWideText is foreignStepText of a text of UTF-16.
+let foreignStepWideText = 5 as Count
+
+// foreignStepResult is the step that copies a part of the result from the area to the record of the entry.
+let foreignStepResult = 6 as Count
+
+// foreignStepResultRecord is the step that copies the result from the area to the address that a word of the record of the entry has, which C gets as the result word.
+let foreignStepResultRecord = 7 as Count
 
 // foreignRequestParentOffset is where the record of a request holds the address of the one that it is made during, or of the worker's own.
 let foreignRequestParentOffset = 0 as Count

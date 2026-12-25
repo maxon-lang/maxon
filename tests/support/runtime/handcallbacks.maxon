@@ -1,0 +1,139 @@
+// What a test of the callbacks of a foreign library (runtime/foreigncallbacks.maxon) stands in for the compiler's code and for C with. A C function
+// is a function of the test that the worker calls as its stub, in the worker's process, and C's call of a callback is handCalled, which takes
+// the slot from the address and calls foreignEntered with a frame of its own: the count of the words that C gives, their address and
+// nothing else.
+// with: runtime/foreigners
+// with: runtime/members
+
+#if os(Windows) or os(Linux)
+	// The stubs of the slots lie nowhere: an address of one is told apart from another by its distance from the code's start, as it is by the stub of
+	// a real one.
+	let handStubBytes = 16 as Count
+
+	// A frame of C's: how many words it gives, and where they are.
+	let handCount = 0 as Count
+
+	let handWords = 8 as Count
+
+	let handFrameBytes = 16
+
+	// The area of a callback: the word of the result, how many words C gave, and the words.
+	let givenResult = 0 as Count
+
+	let givenCount = 8 as Count
+
+	let givenWords = 16 as Count
+
+	// The box of a function value that captures nothing, and that of one that captures one word.
+	let plainBoxBytes = closureCapturesOffset
+
+	let capturingBoxBytes = closureCapturesOffset + closureCaptureBytes
+
+	// callbackTypeOf is a new record of a callback type of a thunk of the test, which callbackTypeDropped gives back.
+	export function callbackTypeOf(thunk Count, name String, writes bool = false) returns Count
+		let made = allocUncounted(foreignCallbackTypeBytes)
+		__Raw.storeWord(made, offset: foreignCallbackTypeThunkOffset, value: thunk)
+		__Raw.storeWord(made, offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("handArguments"))
+		__Raw.storeWord(made, offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("handResult"))
+		__Raw.storeWord(made, offset: foreignCallbackTypeStubsOffset, value: __Raw.codeStartAddress())
+		__Raw.storeWord(made, offset: foreignCallbackTypeStubBytesOffset, value: handStubBytes)
+		__Raw.storeWord(made, offset: foreignCallbackTypeNameOffset, value: cStringOf(name))
+		__Raw.storeWord(made, offset: foreignCallbackTypeNameBytesOffset, value: __Raw.stringLength(name))
+		__Raw.storeWord(made, offset: foreignCallbackTypeWritesOffset, value: 1 if writes else 0)
+		__Raw.storeWord(made, offset: foreignCallbackTypeDropOffset, value: __Raw.codeAddress("boxDropped"))
+		return made
+	end 'callbackTypeOf'
+
+	export function callbackTypeDropped(made Count)
+		freeUncounted(wordAt(made, offset: foreignCallbackTypeNameOffset))
+		freeUncounted(made)
+	end 'callbackTypeDropped'
+
+	// boxOf is a new box of a function value with a code of the test's, which captures one word unless captures is false.
+	export function boxOf(code Count, captured Count, captures bool = true) returns Count
+		let box = allocUncounted(capturingBoxBytes if captures else plainBoxBytes)
+		__Raw.storeWord(box, offset: closureCodeOffset, value: code)
+		if captures then __Raw.storeWord(box, offset: closureCapturesOffset, value: captured)
+		return box
+	end 'boxOf'
+
+	// capturedBy is the word that a box of boxOf captured.
+	export function capturedBy(box Count) returns Count
+		return wordAt(box, offset: closureCapturesOffset)
+	end 'capturedBy'
+
+	// boxDropped is the routine that drops a box, which has the word that a capture of the box is the address of say how often, where it is one.
+	function boxDropped(box Count) returns Count
+		if boxCapacity(box) >= capturingBoxBytes and capturedBy(box) != 0 'counted'
+			__Raw.storeWord(capturedBy(box), offset: 0, value: __Raw.wrappingAdd(wordAt(capturedBy(box), offset: 0), right: 1))
+		end 'counted'
+		freeUncounted(box)
+		return 0
+	end 'boxDropped'
+
+	// handKnown has the function of an index be a function of the test, by its address in this process, under the name of a function of C.
+	export function handKnown(worker Count, index Count, code Count)
+		done(worker, status: lookUpNamed(worker, index: index, name: "abs", stub: code), step: "the look up of a function of the test")
+	end 'handKnown'
+
+	// handWorker is a worker with the C library loaded.
+	export function handWorker() returns Count
+		#if os(Windows)
+			return workerOf("ucrtbase.dll")
+		#else
+			return clibrary()
+		#endif
+	end 'handWorker'
+
+	// handArgument is an argument word of the record that the worker calls a function of the test with.
+	export function handArgument(call Count, index Count) returns Count
+		return wordAt(call, offset: __Raw.wrappingAdd(foreignCallArgumentsOffset, right: servedEntries(index, each: wordBytes)))
+	end 'handArgument'
+
+	// handCalled is C's call of a callback by its address, with count words at an address.
+	export function handCalled(address Count, words Count, count Count) returns Count
+		let frame = __Raw.frameBuffer(handFrameBytes)
+		return handCalledIn(address, frame: frame, words: words, count: count)
+	end 'handCalled'
+
+	// handCalledIn is handCalled with a frame at an address, which a jump of C's would have left too high. It keeps the errors of C before anything
+	// else and puts them back last, as an entry does.
+	export function handCalledIn(address Count, frame Count, words Count, count Count) returns Count
+		__Raw.storeWord(frame, offset: handCount, value: count)
+		__Raw.storeWord(frame, offset: handWords, value: words)
+		let held = foreignErrorsHeld()
+		let result = foreignEntered(handSlot(address), frame: frame)
+		foreignErrorsPutBack(held)
+		return result
+	end 'handCalledIn'
+
+	// handSlot is the slot of an address that C got, in the worker.
+	export function handSlot(address Count) returns Count
+		return __Raw.wrappingSub(address, right: __Raw.codeStartAddress()) / handStubBytes
+	end 'handSlot'
+
+	// handArguments is the entry routine of every callback type of a test.
+	function handArguments(frame Count, area Count) returns Count
+		let count = wordAt(frame, offset: handCount)
+		let until = __Raw.wrappingAdd(fieldAt(area, offset: givenWords), right: servedEntries(count, each: wordBytes))
+		foreignEntryRoom(until)
+		__Raw.storeWord(area, offset: givenResult, value: 0)
+		__Raw.storeWord(area, offset: givenCount, value: count)
+		if count != 0 then copyBytes(wordAt(frame, offset: handWords), target: fieldAt(area, offset: givenWords), count: servedEntries(count, each: wordBytes))
+		return until
+	end 'handArguments'
+
+	// handResult is the result routine of every callback type of a test.
+	function handResult(frame Count, area Count) returns Count
+		return wordAt(area, offset: givenResult)
+	end 'handResult'
+
+	// given is a word that C gave a callback, and gives writes its result.
+	export function given(area Count, index Count) returns Count
+		return wordAt(area, offset: headedBytes(givenWords, count: index, each: wordBytes))
+	end 'given'
+
+	export function gives(area Count, result Count)
+		__Raw.storeWord(area, offset: givenResult, value: result)
+	end 'gives'
+#endif

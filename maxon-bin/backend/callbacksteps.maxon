@@ -1,0 +1,127 @@
+// The steps by which the worker copies what C gave a function of the program, and lays its result out for C (runtime/foreignentry.maxon): a constant for
+// each of the two of a callback type, which says for the target's convention (foreignCallPlaces) where each piece lies in the record of the entry, on C's
+// stack and in the callback's area. They are data, so that one routine of the runtime does them on every processor.
+
+// filledDatum is the constant d of a function whose callback type is t, with the words that the back end knows.
+function filledDatum(p ast.Project, ms ast.ModuleState, d ir.Datum, t ast.TypeID) returns ir.Datum
+	var unrecorded = ast.TargetReads.none()
+	return match d.fill 'fill'
+		lowered gives d.clone()
+		callbackArguments gives stepsDatum(d, words: argumentSteps(ast.CallbackLayout.of(p, ms: ms, t: t, reads: unrecorded), platform: p.targetReadBy(unrecorded)))
+		callbackResult gives stepsDatum(d, words: resultSteps(ast.CallbackLayout.of(p, ms: ms, t: t, reads: unrecorded), platform: p.targetReadBy(unrecorded)))
+	end 'fill'
+end 'filledDatum'
+
+function stepsDatum(d ir.Datum, words project.CountList) returns ir.Datum
+	var filled = d.clone()
+	for word in words 'words'
+		filled.words.push(ir.DatumWord.make(ir.DatumPart.scalar, value: ir.wordOf(ast.I128.fromCount(word))))
+	end 'words'
+	filled.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: 0, count: words.count()))
+	return filled
+end 'stepsDatum'
+
+// CallbackSteps are the steps of one constant, in the order that the worker does them.
+type CallbackSteps
+	var words as project.CountList
+	var count as Count
+
+	static function new() returns CallbackSteps
+		return CallbackSteps{words: project.CountList.create(0), count: 0}
+	end 'new'
+
+	function add(mutates self, action Count, source Count, target Count, length Count)
+		words.push(action)
+		words.push(source)
+		words.push(target)
+		words.push(length)
+		count = addCounts(count, b: 1)
+	end 'add'
+
+	// listed is the constant: the bytes of the area before the first text, how many steps there are, and the steps.
+	function listed(fixedBytes Count) returns project.CountList
+		var list = [fixedBytes, count] as project.CountList
+		list.append(words.clone())
+		return list
+	end 'listed'
+
+	// addPiece copies to an offset of the area the piece of an argument that C passed at place.
+	function addPiece(mutates self, place CPlace, target Count, length Count)
+		match place 'place'
+			register(class, index) then self.add(foreignStepRegister, source: frameRegister(class, index: index, words: foreignFrameWordsOffset, floats: foreignFrameFloatsOffset), target: target, length: length)
+			stack(offset) then self.add(foreignStepStack, source: offset, target: target, length: length)
+		end 'place'
+	end 'addPiece'
+end 'CallbackSteps'
+
+// frameRegister is where the record of an entry has the register at index of a class, of those whose first lies at words or at floats.
+function frameRegister(class CRegisterClass, index Count, words Count, floats Count) returns Count
+	let first = match class 'class'
+		word gives words
+		float gives floats
+	end 'class'
+	return addCounts(first, b: target.product(index, b: wordBytes))
+end 'frameRegister'
+
+function argumentSteps(layout ast.CallbackLayout, platform ast.Target) returns project.CountList
+	let places = foreignCallPlaces(layout.signature(), platform: platform)
+	var steps = CallbackSteps.new()
+	for (i, argument) in layout.arguments.enumerated() 'arguments'
+		addArgument(steps, argument: argument, passing: try places.args.get(i as Count) otherwise panic("backend: an argument without its place"))
+	end 'arguments'
+	// The texts that a record holds have their addresses in the area once the record is copied.
+	for text in layout.texts 'texts'
+		steps.add(foreignStepWideText if text.wide else foreignStepText, source: text.word, target: 0, length: 0)
+	end 'texts'
+	return steps.listed(layout.fixedBytes)
+end 'argumentSteps'
+
+function addArgument(mutates steps CallbackSteps, argument ast.CallbackArgument, passing CPassing)
+	match passing 'passing'
+		pieces(pieces) then addPieces(steps, argument: argument, pieces: pieces)
+		copyAddress(place) then addCopied(steps, argument: argument, place: place)
+	end 'passing'
+end 'addArgument'
+
+function addPieces(mutates steps CallbackSteps, argument ast.CallbackArgument, pieces CPieces)
+	let isByValue = argument.crossing.passed().isRecord
+	let start = argument.record if isByValue else argument.word
+	for piece in pieces 'pieces'
+		steps.addPiece(piece.place, target: addCounts(start, b: piece.offset), length: piece.bytes as Count)
+	end 'pieces'
+	if isByValue then return
+	match argument.recordInC() 'record'
+		some(value) then steps.add(foreignStepRecord, source: argument.word, target: argument.record, length: value.size)
+		none then break
+	end 'record'
+end 'addPieces'
+
+function addCopied(mutates steps CallbackSteps, argument ast.CallbackArgument, place CPlace)
+	steps.addPiece(place, target: argument.word, length: wordBytes)
+	match argument.recordInC() 'record'
+		some(value) then steps.add(foreignStepCopied, source: argument.word, target: argument.record, length: value.size)
+		none then panic("backend: a value that is no record passed by the address of a copy")
+	end 'record'
+end 'addCopied'
+
+function resultSteps(layout ast.CallbackLayout, platform ast.Target) returns project.CountList
+	var steps = CallbackSteps.new()
+	match foreignCallPlaces(layout.signature(), platform: platform).result 'result'
+		nothing then break
+		pieces(pieces) then addResult(steps, pieces: pieces)
+		hiddenArgument(place) then addResultRecord(steps, address: frameRegister(place.registerClass(), index: place.registerIndex(), words: foreignFrameWordsOffset, floats: foreignFrameFloatsOffset), bytes: layout.resultBytes())
+		addressRegister then addResultRecord(steps, address: foreignFrameResultPlaceOffset, bytes: layout.resultBytes())
+	end 'result'
+	return steps.listed(0)
+end 'resultSteps'
+
+function addResult(mutates steps CallbackSteps, pieces CPieces)
+	for piece in pieces 'pieces'
+		let register = frameRegister(piece.place.registerClass(), index: piece.place.registerIndex(), words: foreignFrameResultWordsOffset, floats: foreignFrameResultFloatsOffset)
+		steps.add(foreignStepResult, source: piece.offset, target: register, length: piece.bytes as Count)
+	end 'pieces'
+end 'addResult'
+
+function addResultRecord(mutates steps CallbackSteps, address Count, bytes Count)
+	steps.add(foreignStepResultRecord, source: address, target: foreignFrameResultWordsOffset, length: bytes)
+end 'addResultRecord'

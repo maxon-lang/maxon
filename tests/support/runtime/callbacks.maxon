@@ -1,0 +1,235 @@
+// What a test of the code that C calls the program by (rt.foreign.slots and the routines of a callback's type) stands in for: C, whose calls
+// callersCode makes in the worker. The worker calls a function of the test, a scene, as the stub of the DLL's function, and the scene has C call
+// what the program bound to slots for the call (sceneBegun, functionLent, scenePlayed).
+// with: callbackcode
+// with: dlls
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/sharedwriting
+// with: sharedobjects
+// with: recorded_c
+
+#if os(Windows)
+	// The argument words of the call of a scene: the part of it that is played, and the addresses of the functions that C may call.
+	let partArgument = 0 as Count
+
+	let leadingArguments = 1 as Count
+
+	// What the program keeps of the call of a scene: the record of the request, then the library value, a foreign one without a field, and the
+	// records of the types of the functions.
+	let sceneLibrary = foreignRequestBytes
+
+	let sceneTypes = sceneLibrary + wordBytes * 2
+
+	// The words of the record of callingCode, and what it starts with: each kept register has a number of its own, the direction flag is set, and the
+	// float modes round toward zero, with denormals as zero, all exceptions masked, and the x87's precision of a double.
+	let recordWords = 72 as Count
+
+	let recordFloats = 4 as Count
+
+	let recordStackCount = 8 as Count
+
+	let recordStack = 9 as Count
+
+	let recordWord = 10 as Count
+
+	let recordFloat = 11 as Count
+
+	let recordStackPointer = 12 as Count
+
+	let recordFlags = 14 as Count
+
+	let recordModes = 16 as Count
+
+	let recordKept = 18 as Count
+
+	let recordKeptWords = 7 as Count
+
+	let recordVectors = 32 as Count
+
+	let recordVectorWords = 20 as Count
+
+	let flagsWithDirection = 0x602 as Count
+
+	let directionFlag = 0x400 as Count
+
+	let modesOfTest = 0x00000E7F0000FFC0 as Count
+
+	// What GetLastError gives C before each of its calls.
+	let errorOfC = 1234 as Count
+
+	let registerWords = 4 as Count
+
+	let mostStackWords = 32 as Count
+
+	// What the bytes that no argument has are filled with.
+	let rubbish = 0xA5A5A5A5A5A5A5A5 as Count
+
+	export let rubbishByte = 0xA5 as Byte
+
+	// callersWritten writes the DLL of callersCode and gives its path, which callersDeleted takes.
+	export function callersWritten() returns String
+		var unset = 0 as Count
+		let path = "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-callers-{itoa(osProcessId(), unsigned: true)}.dll"
+		imageWritten(path, image: dllRunning(callersCode()))
+		return path
+	end 'callersWritten'
+
+	export function callersDeleted(path String) returns String
+		var refused = 0 as Count
+		osDelete(path, errorAddress: __Raw.addressOf(refused))
+		return "left nothing behind" if refused == 0 else "left its DLL behind: {refused}"
+	end 'callersDeleted'
+
+	// sceneWorker is a new worker of the DLL whose function of the index 0 is a scene, a function of the test by its address, and sceneKnown makes one of
+	// another index.
+	export function sceneWorker(library String, scene Count) returns Count
+		let worker = workerOf(library)
+		sceneKnown(worker, index: 0, scene: scene)
+		return worker
+	end 'sceneWorker'
+
+	export function sceneKnown(worker Count, index Count, scene Count)
+		done(worker, status: lookUpNamed(worker, index: index, name: "which_copy", stub: scene), step: "the look up of C's callers")
+	end 'sceneKnown'
+
+	// sceneBegun begins the call of a scene, also while a function of the program runs for C, and gives what sceneLeft takes back.
+	export function sceneBegun(worker Count, functions Count, part Count = 0) returns Count
+		let scene = allocUncounted(headedBytes(sceneTypes, count: functions, each: foreignCallbackTypeBytes))
+		__Raw.storeWord(scene, offset: sceneLibrary, value: worker)
+		__Raw.storeWord(scene, offset: sceneLibrary + wordBytes, value: worker)
+		foreignEnter(worker, request: scene)
+		done(worker, status: foreignBegin(worker, arguments: __Raw.wrappingAdd(functions, right: leadingArguments), places: 0), step: "the begin of a scene")
+		foreignWord(worker, at: argumentAt(partArgument), value: part)
+		return scene
+	end 'sceneBegun'
+
+	// typeOf is where the record of the type of the function of an index goes, and functionLent binds the word of the function, which the caller has to
+	// hold until the scene is left.
+	export function typeOf(scene Count, index Count) returns Count
+		return fieldAt(scene, offset: headedBytes(sceneTypes, count: index, each: foreignCallbackTypeBytes))
+	end 'typeOf'
+
+	export function functionLent(scene Count, index Count, value Count)
+		let worker = wordAt(scene, offset: sceneLibrary)
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(__Raw.wrappingAdd(index, right: leadingArguments)), box: value, library: fieldAt(scene, offset: sceneLibrary), callbackType: typeOf(scene, index: index)), step: "the binding of a function")
+	end 'functionLent'
+
+	// scenePlayed has the worker play the scene of an index, and gives the status of the call.
+	export function scenePlayed(scene Count, index Count) returns Count
+		return foreignCall(wordAt(scene, offset: sceneLibrary), index: index, givesText: 0)
+	end 'scenePlayed'
+
+	export function sceneLeft(scene Count)
+		foreignLeave(wordAt(scene, offset: sceneLibrary))
+		freeUncounted(scene)
+	end 'sceneLeft'
+
+	// scenePart is the part that a scene is to play, and sceneFunction the address by which C calls the function of an index. A scene is given the
+	// record of its call.
+	export function scenePart(record Count) returns Count
+		return stubArgument(record, index: partArgument)
+	end 'scenePart'
+
+	export function sceneFunction(record Count, index Count) returns Count
+		return stubArgument(record, index: __Raw.wrappingAdd(index, right: leadingArguments))
+	end 'sceneFunction'
+
+	// callMade is a new record of a call of callingCode, with rubbish for every argument, and callFreed gives it back.
+	export function callMade() returns Count
+		let call = allocUncounted(entriesBytes(recordWords, each: wordBytes))
+		for i in 0 upto recordStackCount 'registers'
+			wordSet(call, index: i, value: rubbish)
+		end 'registers'
+		wordSet(call, index: recordStack, value: allocUncounted(entriesBytes(mostStackWords, each: wordBytes)))
+		wordSet(call, index: recordFlags, value: flagsWithDirection)
+		wordSet(call, index: recordModes, value: modesOfTest)
+		for i in 0 upto recordKeptWords 'kept'
+			wordSet(call, index: __Raw.wrappingAdd(recordKept, right: i), value: __Raw.wrappingAdd(0x1111000000000000, right: i))
+		end 'kept'
+		for i in 0 upto recordVectorWords 'vectors'
+			wordSet(call, index: __Raw.wrappingAdd(recordVectors, right: i), value: __Raw.wrappingAdd(0x2222000000000000, right: i))
+		end 'vectors'
+		return call
+	end 'callMade'
+
+	export function callFreed(call Count)
+		freeUncounted(wordOf(call, index: recordStack))
+		freeUncounted(call)
+	end 'callFreed'
+
+	function wordSet(call Count, index Count, value Count)
+		__Raw.storeWord(call, offset: entriesBytes(index, each: wordBytes), value: value)
+	end 'wordSet'
+
+	export function wordOf(call Count, index Count) returns Count
+		return wordAt(call, offset: entriesBytes(index, each: wordBytes))
+	end 'wordOf'
+
+	// passed gives the argument of an index a word that Win64 passes as a whole number, or as a float where float is true: the registers of the other
+	// kind keep their rubbish.
+	export function passed(call Count, index Count, value Count, float bool = false)
+		if index < registerWords 'register'
+			wordSet(call, index: __Raw.wrappingAdd(index, right: recordFloats) if float else index, value: value)
+			return
+		end 'register'
+		let at = __Raw.wrappingSub(index, right: registerWords)
+		let stack = wordOf(call, index: recordStack)
+		let count = wordOf(call, index: recordStackCount)
+		__Raw.storeWord(stack, offset: entriesBytes(at, each: wordBytes), value: value)
+		if at >= count then wordSet(call, index: recordStackCount, value: __Raw.wrappingAdd(at, right: 1))
+	end 'passed'
+
+	// low is the word of a number whose C type has a number of bytes, with rubbish past them.
+	export function low(value Count, bytes Count) returns Count
+		var word = rubbish
+		var narrow = value
+		copyBytes(__Raw.addressOf(narrow), target: __Raw.addressOf(word), count: bytes)
+		return word
+	end 'low'
+
+	// called has C call a function by its address, and gives what the call left of what C expects kept.
+	export function called(code Count, address Count, call Count) returns String
+		_ = __Raw.callImport1("SetLastError", arg1: errorOfC)
+		_ = __Raw.callHost2(fieldAt(code, offset: callsAt), arg1: address, arg2: call)
+		let error = win32Error()
+		return keptOf(call) if error == errorOfC else "another error {error}"
+	end 'called'
+
+	export function resultWord(call Count) returns Count
+		return wordOf(call, index: recordWord)
+	end 'resultWord'
+
+	// told has C call a function, says what C has kept, and the result where it is one of a number of bytes, a float where float is true, and gives the
+	// record of the call back.
+	export function told(name String, code Count, address Count, call Count, bytes Count, float bool = false)
+		print("{name}: ")
+		print(called(code, address: address, call: call))
+		if bytes != 0 'result'
+			var word = 0 as Count
+			var given = wordOf(call, index: recordFloat if float else recordWord)
+			copyBytes(__Raw.addressOf(given), target: __Raw.addressOf(word), count: bytes)
+			print(", 0x{word:x}")
+		end 'result'
+		print("\n")
+		callFreed(call)
+	end 'told'
+
+	function keptOf(call Count) returns String
+		if wordOf(call, index: recordStackPointer) != wordOf(call, index: __Raw.wrappingAdd(recordStackPointer, right: 1)) then return "another stack pointer"
+		if (wordOf(call, index: __Raw.wrappingAdd(recordFlags, right: 1)) and directionFlag) == 0 then return "another direction"
+		let modes = wordOf(call, index: __Raw.wrappingAdd(recordModes, right: 1))
+		if modes != wordOf(call, index: recordModes) then return "the float modes {modes}"
+		for i in 0 upto recordKeptWords 'registers'
+			if not isKept(call, index: __Raw.wrappingAdd(recordKept, right: i), past: recordKeptWords) then return "another register {i}"
+		end 'registers'
+		for i in 0 upto recordVectorWords 'vectors'
+			if not isKept(call, index: __Raw.wrappingAdd(recordVectors, right: i), past: recordVectorWords) then return "another half vector {i}"
+		end 'vectors'
+		return "all kept"
+	end 'keptOf'
+
+	function isKept(call Count, index Count, past Count) returns bool
+		return wordOf(call, index: index) == wordOf(call, index: __Raw.wrappingAdd(index, right: past))
+	end 'isKept'
+#endif

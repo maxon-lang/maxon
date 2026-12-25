@@ -6148,8 +6148,8 @@ has Win64, System V on x64, AAPCS64 and Apple's arm64, for scalars and for recor
 less than 32 bits to them. One walk over the pieces makes the plan of a stub for every processor and convention (`StubPlan`): the copies of
 records into the frame, the arguments on the stack, those in registers, the call, and what it gave, as steps (`StubStep`) whose places are the
 table's. A processor's emitter writes each step (`maxon-bin/backend/foreignstubs_x64.maxon`, for Win64 and System V, and
-`maxon-bin/backend/foreignstubs_arm64.maxon`, for Linux's AAPCS64, which refuses macOS, whose convention packs the arguments on the stack and passes
-the variadic ones there). One step of it calls C, by a plain call on Linux too and never through `rt.hostCall`, which reads the thread's
+`maxon-bin/backend/foreignstubs_arm64.maxon`, for Linux's AAPCS64 and for Apple's, which stores an argument on the stack by its own size and passes
+the variadic ones there, where such a function does not find them). One step of it calls C, by a plain call on Linux too and never through `rt.hostCall`, which reads the thread's
 context: in the worker that word is libc's. A stub is called by the internal convention, so on System V, where C keeps no vector register, it saves
 those that its caller may hold values in; on AAPCS64 C keeps every register that the internal convention does.
 
@@ -6220,9 +6220,94 @@ is a wake too many, which may end the worker; a library that writes that a side 
 function never returns does.
 
 A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAsked`, the one
-place that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. No program gives C a
-function to call, and that function answers nothing, so the message is a malformed reply. The inliner copies it into no caller
-(`isLinkReplaced`, `maxon-bin/ir/linkswaps.maxon`), so that a link can put another in its place.
+place that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. All that the two sides do for
+callbacks is in `runtime/foreigncallbacks.maxon`, and is linked only where the live code binds a function to a slot (`rt.foreign.slotTaken`, the
+witness of an option of `ir.linkOptions`). A function of `runtime/foreign.maxon` that does more with callbacks has two forms: the full one
+under the name that its callers use, and one whose name ends in `Plain`, which knows of none and which the full one calls. A link without the
+witness puts the plain form in the place of the full one (`foreignCallbackSwaps`, `maxon-bin/ir/linkswaps.maxon`), so a program that gives C
+no function has the code that it would have if there were no callbacks, and a message that asks for one is a malformed reply there. The inliner
+copies none of these functions into a caller (`isLinkReplaced`).
+
+The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding. A slot is a number that a stub of
+the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
+gives it to C for one call (`rt.foreign.callbackLent`, undone by the record of the request on every way out: `foreignLeave`), or until its
+release or the worker's end (`rt.foreign.callbackKept`, `rt.foreign.callbackReleased`). A function that captures nothing has one slot, found
+again by its code, and keeps it, as Go's `compileCallback` does (`syscall_windows.go` of its runtime). A closure's slot is free again after its last
+binding and its last run, and the slot that has been free for longest is given out first, once each was taken, so that an address that C still
+has after its binding ended is told as such for as long as there are others: `callbackEnded`, with the name of the callback type. With no
+slot left the binding gives `callbacksFull`, before C is called. A kept function value belongs to the table, which drops it once. A release while the function runs ends the
+binding at once, and the last run drops the value: a slot counts its bindings and its runs, since a run may call C, which may enter the
+function again. A callback type says whether the function writes what it captured. Such a function is not entered while it runs: that is
+`protocolBroken`.
+
+The worker is told of new bindings by the next message of the program, past the end of its area: for each the slot and two routines of the
+program's code, by their offsets in it. The **entry routine** gets the registers that C called with, as the stub saved them on the stack, and the
+address of the callback's area, moves the arguments there and gives the address where they end; the **result routine** gets the same two
+and gives what C gets. Both move bits: a number is converted and held to its range in the program.
+
+A callback goes so. The stub calls `rt.foreign.entered` with the slot and the saved registers. It has the arguments written past the
+area of the running request, asks the program, and then serves the program's requests until the answer comes (`answerAwaited`), since the
+function may call the library again, as deep as the stacks go. The program runs the callback type's **thunk** on the green thread that waits in
+the call, as Go's `cgocallbackg` does (`cgocall.go` of its runtime). The wait for the message has left the system's call, so the function parks,
+is preempted and grows its stack as any other, and the next wait enters the call again. The end of the request's area is that of the callback's
+while the thunk runs, so what it asks lies past both. The state of the worker is looked at before the answer is written: where a call of the function ended the
+worker, the call around it says `libraryEnded`, whatever the thunk gave. Any status but `foreignOk` of the thunk refuses the callback: the
+worker ends, and the call ends with that status.
+
+Every message of the worker has the number of the program's latest message, a request or an answer, and each message of the program the next number, so
+that each side waits for one number alone, however deep the calls are. Which call the worker's message is of and how many callbacks C waits for
+are words of their own (`foreignCallbackRequestOffset`, `foreignCallbackDepthOffset`), which the program compares with what it knows. A message of
+another call that runs, or with another count, is `protocolBroken`: C left a call in which others run. Anything else that does not fit, an
+unknown number, a slot that was never taken or an area past its bounds, is a malformed reply.
+
+What the program cannot answer ends the worker at once: `rt.foreign.entered` looks whether the thread is the one that serves the requests,
+whether a call runs at all (none does during a load, a look up and the close), whether the stack is deeper than at the callback that C still
+waits for, and whether the slot has routines; `stubCalled` looks, as C comes back, whether as many callbacks are waited for as when it was called. The worker writes the
+reason into the section and ends with the code 127 (`servedEnded`), and the program believes the reason of that code alone (`foreignDied`): a
+library that ends the worker is reported by its own code. In a process that the library forked, `servedUnlessForked` comes before all of these and
+ends that process, without a word in the section that it shares with the worker.
+
+A side that has asked for a callback or answered one looks for the next message for about as long as a wake takes, 20 microseconds, before it sleeps
+(`foreignSpun`), as C often calls again at once. It does not where the program has one processor, on which the other side could not run meanwhile. The wait
+for the reply to a request that no callback came in sleeps at once.
+
+The stubs of the slots lie in the program's own code (`rt.foreign.slots`), which the worker has as well, being the same
+image. The check still refuses a parameter of a function type (`E3934`), so only a test of the runtime has one, by
+`__Raw.foreignCallbackType`. That writes the **record of the callback type** (the `foreignCallbackType` rows of `abi.tsv`), what the
+runtime binds a function to a slot by, and makes the type's four bodies (`maxon-bin/ir/foreigncallback.maxon`), of which an executable has one each
+however many functions name the type. Two of them run in the worker around the message to the program, the routine of the arguments and
+that of the result; the **thunk** runs in the program; the last drops a function value. One description says where each part of a
+callback lies in its area (`ast.CallbackLayout`): the room of the result, a word for each argument, the records at multiples of 16, and then the texts, each
+its length and its bytes.
+
+- **The routines of the worker** know nothing of types. Each does the steps of a constant of the type (`maxon-bin/backend/callbacksteps.maxon`,
+  `runtime/foreignentry.maxon`), which the back end makes from the table of the conventions, `foreignCallPlaces`, that the stubs of calls are made from: copy
+  so many bytes from a register or from an offset of C's stack, copy a record that an address points at, copy a text up to its end. A step
+  copies the bytes that the C type has and no more, and the area is zero elsewhere: what C leaves in the rest of a register or of a word of
+  the stack never reaches the program, and Apple's arm64 has the next argument there. A pointer that points at nothing faults in the
+  worker, which ends it with `crashed` as C's own faults do.
+- **The thunk** copies the area out of the shared memory once and then checks all of it before it makes a value: a number by the range of its
+  declared type, a null where the type has no `Option`, and each text to lie whole in the copy. It converts a `CFloat`, makes the
+  values, calls the function with the library value it may change, and writes the result to the start of the area. It gives `foreignOk`, or
+  why the function did not run (`foreignCallbackOutside`, `foreignCallbackNull`, `foreignCallbackOther` for a pointer of another worker that the function
+  gave, and `foreignCrashed` for an area that is malformed, which ends the call as a malformed reply does). What it made for the function it drops on every way.
+- **The entry**, which every stub calls (`maxon-bin/backend/foreignslots_x64.maxon`), is a callee of Win64 to C. The internal convention keeps `rbx`,
+  `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does; the entry keeps `rsi`, `rdi`, the flags, the two words of float modes and C's
+  `errno` and `GetLastError` besides, and clears the direction flag. It fills the record of the entry on its frame (the `foreignFrame`
+  rows): the registers of the arguments, where C's stack arguments start, and C's stack pointer, and calls `rt.foreign.entered`
+  with the slot's number, which the stub's return address says.
+- **Nothing goes on past the entry.** Its unwind data has a handler for both phases. An exception that a program raises, C++'s among them, and an unwind, by
+  whatever began it, end the worker there (`rt.foreign.jumped`), before a frame of the program is left. An exception that C raises and handles
+  within one callback never gets so far, and a fault goes on to what ends the worker at any other. The unwind data is given to the system
+  as the worker starts (`foreignSlotsDescribed`), and with it a debugger and the dispatch of an exception walk from the program's
+  code through the entry to C's. A jump that unwinds nothing gives no sign then: the next callback tells it, whose record lies no deeper in the stack than
+  that of the entry which was left, or else C's return to the worker, with a callback too many waited for.
+
+The link keeps the slots where a callback type names them and nowhere else, so an image without one has nothing of this. Where it has them, it also holds
+that their code and the two routines of each type reach no thread context (`RoleReach.ofCallbacks`), as far as the functions with which the worker
+talks to the program or ends. The slots are x64 Windows's alone (`ast.hasCallbacks`): on Linux
+and macOS, whose runtime has the worker too, the use of a callback type is refused as that of any entry which a target lacks is (`E3104`). Another
+system brings a file of its stubs, its entry with its convention's registers, and what its unwinder reads, and shares the rest.
 
 The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
 C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to
@@ -8660,6 +8745,7 @@ are a `Count`:
 | `__Raw.copyBytes(source, target: t, count: n)` | copies `n` bytes from `source` to `t` with the copy routines' copy (`RoutineOp.copyBytes`: Go's memmove plan on arm64, `rep movsb` on x64), which the entry stub's `rt.copyBytes` calls by the internal convention. The contract is the caller's to keep, and nothing checks it: `n` is above 0, so a caller that may have nothing to copy decides so with an `if` of its own and does not call; and the two places do not overlap, so it is no move within one buffer: an array's gaps move with the runtime's loops `copyForward` and `copyBackward`. The runtime's `copyBytes` calls it for a copy of more than 64 bytes (`longCopyBytes`) and runs `copyForward` for a shorter one, which a call would only slow (`tests/runtime/raw-copy-bytes.maxon` tests it) |
 | `__Raw.threadContext()` | the running thread's context: the word in the runtime's thread-local slot |
 | `__Raw.callCode1(code, arg1: a)` | calls the code at the address `code` with one word by the internal convention, as a behaviour's thunk is called with its record, and gives what it returns |
+| `__Raw.callCode2(code, arg1: a, arg2: b)`, `callCode3(code, arg1: a, arg2: b, arg3: c)` | the same with two and with three words, as the routines and the thunk of a callback of C are called (see "Foreign types") |
 | `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryExA`, `GetProcAddress`), on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), and on Linux, by System V on x64 and AAPCS64 on arm64, the vDSO's clock, whose call goes through `rt.hostCall` (see "Green threads"); a call built for wasm32-wasi is E3104; words only, no float argument |
 | `__Raw.vdsoClockAddress()` | the address of `g.vdsoClock`, where a Linux program that reads a clock keeps the address of the vDSO's `clock_gettime`, 0 where the kernel offers none (`runtime/linux_vdso.maxon`); on any other system E3104 |
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
@@ -8679,6 +8765,8 @@ are a `Count`:
 | `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
 | `__Raw.foreignRoleStubsAddress()` | the address of `g.foreignRoleStubs`, the link's table of the stubs that the worker of a foreign library calls C through itself (see "Foreign types"), of a program that serves foreign types |
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
+| `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows |
+| `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |

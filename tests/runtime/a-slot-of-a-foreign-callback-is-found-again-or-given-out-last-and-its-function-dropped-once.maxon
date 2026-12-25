@@ -1,0 +1,371 @@
+// What C calls a function of the program by, a slot of the table of its worker. A function that captures nothing has one slot, however often it is
+// given. A closure's is free again after its call or its release, and is given out again after every other slot. C's call of a slot with no
+// binding ends the worker, and the call says so with the name of the callback type. With all 1,024 slots taken a call fails before C runs,
+// and the worker goes on. A binding is undone with its call, also where that was never made; one that is kept goes to C with whatever message
+// is next, the answer to a callback among them. The function value of a kept one is dropped once: by its release, by the close, by a keep that
+// fails, or, where it runs as it is released, by the end of its last run, which reads what it captured until then.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> a named function 3000 times: one slot true, all right true
+//> its address after the calls: callback ended (Named), then ended
+//> its address while it is given again: returned 43
+//> a closure's address after its call: callback ended (Closure), then ended
+//> 1024 closures have a slot each: true, the next one the first's: true
+//> the table full: callbacks full, C not called: true, a keep: callbacks full and dropped 1, the worker goes on: returned 8
+//> after one release: returned 9 by the slot that was released: true
+//> the close dropped each once: true
+//> kept and called in two calls: returned 11, returned 12, dropped 0; released: dropped 1; then callback ended (Closure), then ended
+//> given and not called: returned 0; a look up after that: looked up true, then returned 6
+//> kept in a callback and called before any other request: returned 21
+//> a call that was begun and never made: 0 bindings more, then returned 5
+//> released while it runs: dropped 0 in its run, returned 31, dropped 1, free again: true
+//> released while it runs twice: dropped 0 in the inner run, 0 after it, returned 31, dropped 1
+//> called in its run, after its release: callback ended (Closure)
+//> released and called again while it runs: ended, dropped 0 in its run, dropped 1
+//> called in its run: protocol broken
+//> one that writes its captures, in turn: returned 2; called again while it runs: ended
+//> released on a worker that has ended: dropped 1
+
+#if os(Windows) or os(Linux)
+	let functionIndex = 0 as Count
+
+	// The argument words of the C function: two addresses, of which 0 is not called, and the word that each callback gets.
+	let firstArgument = 0 as Count
+
+	let secondArgument = 1 as Count
+
+	let wordArgument = 2 as Count
+
+	let argumentCount = 3 as Count
+
+	// What a callback of the test is asked to do, the word that C gives it: to give a word of its own, or one of these.
+	let asksKept = 1000 as Count
+
+	let asksRelease = 1001 as Count
+
+	let asksReleaseAndCall = 1002 as Count
+
+	let asksAgain = 1003 as Count
+
+	let asksUnmade = 1004 as Count
+
+	let asksReleaseInside = 1005 as Count
+
+	let asksReleaseNow = 1006 as Count
+
+	// The word for which C calls nothing.
+	let callsNothing = 1007 as Count
+
+	// What the program keeps for the callbacks of the test: the worker, the callback type of the closures, the kept binding and its address,
+	// what the callback saw, and what it saw later.
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchKept = 16 as Count
+
+	let benchPointer = 24 as Count
+
+	let benchSeen = 32 as Count
+
+	let benchLater = 40 as Count
+
+	let benchDrops = 48 as Count
+
+	let benchBytes = 56 as Count
+
+	// calls is the C function: it calls the first address and then the second with the word, each where it is one, and gives the last answer. A first
+	// callback that answers with an address of the program's has that called.
+	function calls(call Count) returns Count
+		if handArgument(call, index: wordArgument) == callsNothing then return 0
+		let words = __Raw.frameBuffer(wordBytes)
+		let second = handArgument(call, index: secondArgument)
+		__Raw.storeWord(words, offset: 0, value: handArgument(call, index: wordArgument))
+		var answer = handCalled(handArgument(call, index: firstArgument), words: words, count: 1)
+		if handArgument(call, index: wordArgument) == asksKept 'given'
+			__Raw.storeWord(words, offset: 0, value: 20)
+			answer = handCalled(answer, words: words, count: 1)
+		end 'given'
+		if second != 0 then answer = handCalled(second, words: words, count: 1)
+		return answer
+	end 'calls'
+
+	// closureThunk gives the word after the one that C gives, or does what that asks.
+	function closureThunk(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		let word = given(area, index: 0)
+		if word == asksKept 'kept'
+			keepIn(bench, box: boxOf(0, captured: 0))
+			gives(area, result: wordAt(bench, offset: benchPointer))
+			return foreignOk
+		end 'kept'
+		if word == asksRelease or word == asksReleaseInside or word == asksReleaseAndCall 'release'
+			// A run in the run of the function itself releases it, or one of another function does.
+			let inner = asksRelease if word == asksReleaseInside else asksReleaseNow
+			let address = wordAt(bench, offset: benchPointer) if word == asksReleaseInside else 0
+			_ = nested(bench, address: address, word: inner)
+			__Raw.storeWord(bench, offset: benchLater, value: wordAt(capturedBy(box), offset: 0))
+			if word == asksReleaseAndCall then print("called in its run, after its release: {outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: 1)}\n")
+			gives(area, result: 31)
+			return foreignOk
+		end 'release'
+		if word == asksReleaseNow 'now'
+			foreignCallbackReleased(worker, kept: wordAt(bench, offset: benchKept))
+			__Raw.storeWord(bench, offset: benchSeen, value: wordAt(bench, offset: benchDrops))
+			return foreignOk
+		end 'now'
+		if word == asksAgain 'again'
+			print("called in its run: {outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: 1)}\n")
+			return foreignOk
+		end 'again'
+		if word == asksUnmade 'unmade'
+			let before = wordAt(foreignCallbacks(worker), offset: callbacksLentCount)
+			let other = boxOf(0, captured: 0)
+			foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+			done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 1), step: "the begin of a call that is not made")
+			done(worker, status: foreignCallbackLent(worker, at: argumentAt(firstArgument), box: other, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "its binding")
+			if foreignText(worker, at: argumentAt(secondArgument), text: "a\0b") != foreignHoldsZero then panic("a text with a zero was lent")
+			foreignLeave(worker)
+			freeUncounted(other)
+			__Raw.storeWord(bench, offset: benchSeen, value: __Raw.wrappingSub(wordAt(foreignCallbacks(worker), offset: callbacksLentCount), right: before))
+			gives(area, result: 5)
+			return foreignOk
+		end 'unmade'
+		gives(area, result: __Raw.wrappingAdd(word, right: 1))
+		return foreignOk
+	end 'closureThunk'
+
+	// nested makes a call of the C function with an address, or with a closure of its own for 0, and gives the status.
+	function nested(bench Count, address Count, word Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = lentCall(bench, box: box, address: address, word: word)
+		foreignLeave(worker)
+		freeUncounted(box)
+		return status
+	end 'nested'
+
+	// lentCall makes a call of the C function in the request that was entered, with an address, or with a box bound for the call where that is 0.
+	function lentCall(bench Count, box Count, address Count, word Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let begun = foreignBegin(worker, arguments: argumentCount, places: 0)
+		if begun != foreignOk then return begun
+		foreignWord(worker, at: argumentAt(firstArgument), value: address)
+		foreignWord(worker, at: argumentAt(secondArgument), value: 0)
+		foreignWord(worker, at: argumentAt(wordArgument), value: word)
+		if address == 0 'bound'
+			let bound = foreignCallbackLent(worker, at: argumentAt(firstArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType))
+			if bound != foreignOk then return bound
+		end 'bound'
+		return foreignCall(worker, index: functionIndex, givesText: 0)
+	end 'lentCall'
+
+	// outcomeOf is lentCall in a request of its own, by its outcome.
+	function outcomeOf(bench Count, box Count, address Count, word Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let outcome = outcomeName(worker, status: lentCall(bench, box: box, address: address, word: word))
+		foreignLeave(worker)
+		return outcome
+	end 'outcomeOf'
+
+	// keepIn keeps a box, whose binding and address the bench then has.
+	function keepIn(bench Count, box Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		done(worker, status: foreignCallbackKept(worker, box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "a keep")
+		__Raw.storeWord(bench, offset: benchKept, value: foreignKept(worker))
+		__Raw.storeWord(bench, offset: benchPointer, value: foreignKeptPointer(worker, kept: foreignKept(worker)))
+	end 'keepIn'
+
+	// counted is a new box whose drop the bench counts.
+	function counted(bench Count) returns Count
+		return boxOf(0, captured: fieldAt(bench, offset: benchDrops))
+	end 'counted'
+
+	function drops(bench Count) returns Count
+		return wordAt(bench, offset: benchDrops)
+	end 'drops'
+
+	// benchOf is what the program keeps for a new worker, and benchEnded gives it back.
+	function benchOf(name String, writes bool = false) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("calls"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("closureThunk"), name: name, writes: writes))
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	// taken is how many slots of a worker were ever taken.
+	function taken(bench Count) returns Count
+		return wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksTaken)
+	end 'taken'
+
+	// pointerOf is the address of the slot at an index.
+	function pointerOf(bench Count, index Count) returns Count
+		return wordAt(foreignSlotAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), index: index), offset: boundSlotPointer)
+	end 'pointerOf'
+
+	function named()
+		let bench = benchOf("Named")
+		var right = true
+		for word in 0 upto 3000 'calls'
+			let box = boxOf(77, captured: 0, captures: false)
+			let outcome = outcomeOf(bench, box: box, address: 0, word: word mod 100)
+			if right and outcome != "returned {word mod 100 + 1}" 'wrong'
+				print("the call {word}: {outcome}\n")
+				right = false
+			end 'wrong'
+			freeUncounted(box)
+		end 'calls'
+		print("a named function 3000 times: one slot {taken(bench) == 1}, all right {right}\n")
+		let address = pointerOf(bench, index: 0)
+		let stale = outcomeOf(bench, box: 0, address: address, word: 1)
+		print("its address after the calls: {stale}, then {outcomeOf(bench, box: 0, address: address, word: 1)}\n")
+		benchEnded(bench)
+		let again = benchOf("Named")
+		let box = boxOf(77, captured: 0, captures: false)
+		let worker = wordAt(again, offset: benchWorker)
+		_ = outcomeOf(again, box: box, address: 0, word: 1)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(secondArgument), box: box, library: again, callbackType: wordAt(again, offset: benchType)), step: "its binding")
+		foreignWord(worker, at: argumentAt(firstArgument), value: pointerOf(again, index: 0))
+		foreignWord(worker, at: argumentAt(wordArgument), value: 42)
+		print("its address while it is given again: {outcomeName(worker, status: foreignCall(worker, index: functionIndex, givesText: 0))}\n")
+		foreignLeave(worker)
+		freeUncounted(box)
+		benchEnded(again)
+	end 'named'
+
+	function closures()
+		let bench = benchOf("Closure")
+		let box = boxOf(0, captured: 0)
+		_ = outcomeOf(bench, box: box, address: 0, word: 1)
+		let stale = outcomeOf(bench, box: box, address: pointerOf(bench, index: 0), word: 1)
+		print("a closure's address after its call: {stale}, then {outcomeOf(bench, box: box, address: 0, word: 1)}\n")
+		benchEnded(bench)
+		let queue = benchOf("Closure")
+		var own = true
+		for index in 0 upto foreignSlots 'each'
+			_ = outcomeOf(queue, box: box, address: 0, word: 1)
+			if taken(queue) != __Raw.wrappingAdd(index, right: 1) then own = false
+		end 'each'
+		let first = foreignSlotAt(foreignCallbacks(wordAt(queue, offset: benchWorker)), index: 0)
+		let before = wordAt(first, offset: boundSlotGeneration)
+		_ = outcomeOf(queue, box: box, address: 0, word: 1)
+		print("1024 closures have a slot each: {own}, the next one the first's: {wordAt(first, offset: boundSlotGeneration) == __Raw.wrappingAdd(before, right: 1)}\n")
+		freeUncounted(box)
+		benchEnded(queue)
+	end 'closures'
+
+	function full()
+		let bench = benchOf("Closure")
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		let kept = allocUncounted(entriesBytes(foreignSlots, each: wordBytes))
+		for index in 0 upto foreignSlots 'keeps'
+			keepIn(bench, box: counted(bench))
+			__Raw.storeWord(kept, offset: entriesBytes(index, each: wordBytes), value: wordAt(bench, offset: benchKept))
+		end 'keeps'
+		let number = wordAt(worker, offset: foreignLastNumber)
+		let refused = outcomeOf(bench, box: box, address: 0, word: 1)
+		let unasked = wordAt(worker, offset: foreignLastNumber) == number
+		let more = outcomeName(worker, status: foreignCallbackKept(worker, box: counted(bench), library: bench, callbackType: wordAt(bench, offset: benchType)))
+		print("the table full: {refused}, C not called: {unasked}, a keep: {more} and dropped {drops(bench)}, the worker goes on: {outcomeOf(bench, box: 0, address: pointerOf(bench, index: 1023), word: 7)}\n")
+		foreignCallbackReleased(worker, kept: wordAt(kept, offset: entriesBytes(500, each: wordBytes)))
+		let slot = foreignSlotAt(foreignCallbacks(worker), index: 500)
+		let after = outcomeOf(bench, box: box, address: 0, word: 8)
+		print("after one release: {after} by the slot that was released: {wordAt(slot, offset: boundSlotGeneration) == 2}\n")
+		foreignClose(worker)
+		print("the close dropped each once: {drops(bench) == foreignSlots + 1}\n")
+		freeUncounted(kept)
+		freeUncounted(box)
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'full'
+
+	function keeps()
+		let bench = benchOf("Closure")
+		let worker = wordAt(bench, offset: benchWorker)
+		keepIn(bench, box: counted(bench))
+		let address = wordAt(bench, offset: benchPointer)
+		let first = outcomeOf(bench, box: 0, address: address, word: 10)
+		let second = outcomeOf(bench, box: 0, address: address, word: 11)
+		let before = drops(bench)
+		foreignCallbackReleased(worker, kept: wordAt(bench, offset: benchKept))
+		let released = drops(bench)
+		let stale = outcomeOf(bench, box: 0, address: address, word: 1)
+		print("kept and called in two calls: {first}, {second}, dropped {before}; released: dropped {released}; then {stale}, then {outcomeOf(bench, box: 0, address: address, word: 1)}\n")
+		benchEnded(bench)
+		let inner = benchOf("Closure")
+		let box = boxOf(0, captured: 0)
+		let unused = outcomeOf(inner, box: box, address: 0, word: callsNothing)
+		let found = lookUpNamed(wordAt(inner, offset: benchWorker), index: functionIndex, name: "a_name_that_covers_the_bindings_of_the_call_before", stub: __Raw.codeAddress("calls")) == foreignNotFound
+		print("given and not called: {unused}; a look up after that: looked up {found}, then {outcomeOf(inner, box: box, address: 0, word: 5)}\n")
+		print("kept in a callback and called before any other request: {outcomeOf(inner, box: box, address: 0, word: asksKept)}\n")
+		let unmade = outcomeOf(inner, box: box, address: 0, word: asksUnmade)
+		print("a call that was begun and never made: {wordAt(inner, offset: benchSeen)} bindings more, then {unmade}\n")
+		freeUncounted(box)
+		benchEnded(inner)
+	end 'keeps'
+
+	// releases has a kept function run, which has it released.
+	function releases(word Count) returns Count
+		let bench = benchOf("Closure")
+		keepIn(bench, box: counted(bench))
+		let outcome = outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: word)
+		let seen = wordAt(bench, offset: benchSeen)
+		let later = wordAt(bench, offset: benchLater)
+		let callbacks = foreignCallbacks(wordAt(bench, offset: benchWorker))
+		if word == asksRelease then print("released while it runs: dropped {later} in its run, {outcome}, dropped {drops(bench)}, free again: {wordAt(callbacks, offset: callbacksFreeLast) == foreignSlotAt(callbacks, index: 0)}\n")
+		if word == asksReleaseInside then print("released while it runs twice: dropped {seen} in the inner run, {later} after it, {outcome}, dropped {drops(bench)}\n")
+		if word == asksReleaseAndCall then print("released and called again while it runs: {outcome}, dropped {later} in its run, dropped {drops(bench)}\n")
+		benchEnded(bench)
+		return 0
+	end 'releases'
+
+	function writers()
+		let bench = benchOf("Closure", writes: true)
+		keepIn(bench, box: counted(bench))
+		_ = outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: 1)
+		let turn = outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: 1)
+		let again = outcomeOf(bench, box: 0, address: wordAt(bench, offset: benchPointer), word: asksAgain)
+		print("one that writes its captures, in turn: {turn}; called again while it runs: {again}\n")
+		foreignCallbackReleased(wordAt(bench, offset: benchWorker), kept: wordAt(bench, offset: benchKept))
+		print("released on a worker that has ended: dropped {drops(bench)}\n")
+		benchEnded(bench)
+	end 'writers'
+
+	function harness() returns ExitCode
+		named()
+		closures()
+		full()
+		keeps()
+		_ = releases(asksRelease)
+		_ = releases(asksReleaseInside)
+		_ = releases(asksReleaseAndCall)
+		writers()
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

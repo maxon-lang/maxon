@@ -1,0 +1,163 @@
+// Three green threads call libraries of their own, 2,000 times each, whose C calls back up to three times in a call, and some callbacks call the
+// library again. C, the callback and the code around both take a random time before each step: none, less than a side looks for a message before
+// it sleeps, about as long, or longer. So each message meets the other side looking, just asleep and long asleep. Once the sides look as they do
+// by themselves, and once they sleep at once. A wake that is lost leaves a call without an end, which ends the test by its deadline, and one that
+// comes with no message ends a worker. The times are drawn from fixed seeds.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> 3 libraries, sides that look first: 6000 calls, wrong 0
+//> 3 libraries, sides that sleep at once: 6000 calls, wrong 0
+
+#if os(Windows) or os(Linux)
+	typealias HoldLength = int(1 to 50000)
+
+	let functionIndex = 0 as Count
+
+	let libraries = 3 as Count
+
+	let calls = 2000 as Count
+
+	let mostCallbacks = 3 as Count
+
+	// The argument words of the C function: the callback's address, a seed, and how many times it calls back.
+	let addressArgument = 0 as Count
+
+	let seedArgument = 1 as Count
+
+	let countArgument = 2 as Count
+
+	let argumentCount = 3 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchBytes = 16 as Count
+
+	// held takes a time that is drawn from a seed, and gives the next seed.
+	function held(seed Count) returns Count
+		let state = drawn(seed as RandomBits) as Count
+		let most = holdOf(state)
+		var step = state as RandomBits
+		for _ in 0 upto (state / 1024) as Count mod (most as Count) 'steps'
+			step = drawn(step)
+		end 'steps'
+		if step == 0 then return 1
+		return drawn(state as RandomBits) as Count
+	end 'held'
+
+	// holdOf is the most steps that a draw takes. A step takes about a nanosecond, and a side looks for 20,000 before it sleeps.
+	function holdOf(state Count) returns HoldLength
+		let kind = (state / 16) as Count mod 8
+		if kind < 3 then return 1
+		if kind < 5 then return 1000
+		if kind < 7 then return 20000
+		return 50000
+	end 'holdOf'
+
+	// answerOf is what a callback gives for a seed.
+	function answerOf(seed Count) returns Count
+		return drawn((seed xor 0x5555) as RandomBits) as Count
+	end 'answerOf'
+
+	// callsBack is the C function: it is 1 where each callback gave its own answer.
+	function callsBack(call Count) returns Count
+		let words = __Raw.frameBuffer(wordBytes)
+		var seed = handArgument(call, index: seedArgument)
+		var right = 1 as Count
+		for _ in 0 upto handArgument(call, index: countArgument) 'callbacks'
+			seed = held(seed)
+			__Raw.storeWord(words, offset: 0, value: seed)
+			if handCalled(handArgument(call, index: addressArgument), words: words, count: 1) != answerOf(seed) then right = 0
+		end 'callbacks'
+		_ = held(seed)
+		return right
+	end 'callsBack'
+
+	// thunk is the function of the program: it calls the library again for one seed in eight, without a callback in that.
+	function thunk(box Count, library Count, area Count) returns Count
+		let seed = given(area, index: 0)
+		let next = held(seed)
+		if next mod 8 == 0 and not calledRight(wordAt(library, offset: 0), seed: next, callbacks: 0) then return foreignOk
+		gives(area, result: answerOf(seed))
+		return foreignOk
+	end 'thunk'
+
+	// calledRight makes a call of the C function, and is whether its callbacks were answered right.
+	function calledRight(bench Count, seed Count, callbacks Count) returns bool
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: argumentAt(seedArgument), value: seed)
+		foreignWord(worker, at: argumentAt(countArgument), value: callbacks)
+		done(worker, status: foreignCall(worker, index: functionIndex, givesText: 0), step: "a call with {callbacks} callbacks")
+		let right = foreignResult(worker) == 1
+		foreignLeave(worker)
+		freeUncounted(box)
+		return right
+	end 'calledRight'
+
+	// callsMany makes the calls of one library, and gives how many went wrong.
+	function callsMany(g Count) returns Count
+		let bench = greenArgument(g, index: 0)
+		var seed = greenArgument(g, index: 1)
+		var wrong = 0 as Count
+		for _ in 0 upto calls 'calls'
+			seed = held(seed)
+			if not calledRight(bench, seed: seed, callbacks: seed mod (mostCallbacks + 1)) then wrong = __Raw.wrappingAdd(wrong, right: 1)
+		end 'calls'
+		return wrong
+	end 'callsMany'
+
+	// round has all the libraries called at once, whose sides look for a message before they sleep or do not.
+	function round(looks bool) returns Count
+		let benches = allocUncounted(entriesBytes(libraries, each: benchBytes))
+		let greens = allocUncounted(entriesBytes(libraries, each: wordBytes))
+		for i in 0 upto libraries 'starts'
+			let bench = __Raw.wrappingAdd(benches, right: entriesBytes(i, each: benchBytes))
+			let worker = handWorker()
+			handKnown(worker, index: functionIndex, code: __Raw.codeAddress("callsBack"))
+			if not looks 'sleeps'
+				__Raw.storeWord(foreignCallbacks(worker), offset: callbacksSpin, value: 0)
+				__Raw.storeWord(wordAt(worker, offset: foreignView), offset: foreignSpinOffset, value: 0)
+			end 'sleeps'
+			__Raw.storeWord(bench, offset: benchWorker, value: worker)
+			__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Held"))
+			let green = greenSpawn(__Raw.codeAddress("callsMany"))
+			greenSetArgument(green, index: 0, value: bench)
+			greenSetArgument(green, index: 1, value: __Raw.wrappingAdd(0x9E3779B97F4A7C15, right: i))
+			__Raw.storeWord(greens, offset: entriesBytes(i, each: wordBytes), value: green)
+			greenReady(green)
+		end 'starts'
+		var wrong = 0 as Count
+		for i in 0 upto libraries 'ends'
+			let bench = __Raw.wrappingAdd(benches, right: entriesBytes(i, each: benchBytes))
+			wrong = __Raw.wrappingAdd(wrong, right: greenAwait(wordAt(greens, offset: entriesBytes(i, each: wordBytes))))
+			foreignClose(wordAt(bench, offset: benchWorker))
+			callbackTypeDropped(wordAt(bench, offset: benchType))
+		end 'ends'
+		freeUncounted(greens)
+		freeUncounted(benches)
+		return wrong
+	end 'round'
+
+	function harness() returns ExitCode
+		print("{libraries} libraries, sides that look first: {libraries * calls} calls, wrong {round(true)}\n")
+		print("{libraries} libraries, sides that sleep at once: {libraries * calls} calls, wrong {round(false)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

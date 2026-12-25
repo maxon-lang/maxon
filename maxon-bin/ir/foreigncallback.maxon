@@ -1,0 +1,325 @@
+// What a program has for each type of function that C calls, of which there is one in the executable however many functions make it
+// (IrFunction.callbackType): the thunk, which runs a function of the type in the program on its own copy of what C gave, the two routines that the
+// worker runs around it (runtime/foreignentry.maxon), and the routine that drops a function value of the type.
+
+// CallbackBody is one of the bodies of a callback type, by the first words of its link name.
+enum CallbackBody
+	thunk = "callback thunk"
+	arguments = "callback arguments"
+	result = "callback result"
+	drop = "callback drop"
+end 'CallbackBody'
+
+// isWorkerCallbackSymbol is whether a link name is of one of the routines that the worker runs for a callback type.
+export function isWorkerCallbackSymbol(symbol String) returns bool
+	return symbol.startsWith(CallbackBody.arguments.rawValue) or symbol.startsWith(CallbackBody.result.rawValue)
+end 'isWorkerCallbackSymbol'
+
+// callbackTypeRecord writes, at the address record, what the runtime binds a function of the callback type t to a slot by (foreignCallbackType... of
+// maxon-bin/backend/abi.tsv).
+function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, record Reg)
+	let thunk = callbackAddress(l, p: p, ms: ms, body: CallbackBody.thunk, t: t)
+	let arguments = callbackAddress(l, p: p, ms: ms, body: CallbackBody.arguments, t: t)
+	let result = callbackAddress(l, p: p, ms: ms, body: CallbackBody.result, t: t)
+	let drop = callbackAddress(l, p: p, ms: ms, body: CallbackBody.drop, t: t)
+	let stubs = globalAddress(l, symbol: Rt.rtForeignSlots)
+	let stubBytes = countReg(l, value: foreignSlotStubBytes)
+	let name = ast.typeName(ms.types, reads: p.types, t: t)
+	let nameAt = bytesAddress(l, text: name)
+	let nameBytes = countReg(l, value: name.byteLength())
+	let writes = konst(l, value: 1 as Word) if ast.funcMutatesCaptures(ms.types, reads: p.types, t: t) else konst(l, value: 0 as Word)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeThunkOffset, v: thunk)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeEntryOffset, v: arguments)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeResultOffset, v: result)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeStubsOffset, v: stubs)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeStubBytesOffset, v: stubBytes)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignCallbackNamed, args: argsOf3(record, b: nameAt, c: nameBytes), routine: ast.noFunc)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeWritesOffset, v: writes)
+	storeRecordWord(l, record: record, offset: foreignCallbackTypeDropOffset, v: drop)
+end 'callbackTypeRecord'
+
+function storeRecordWord(mutates l Lowerer, record Reg, offset Count, v Reg)
+	storePlaced(l, place: ForeignPlace.at(record, offset: offset), cType: ast.CType.uint64, v: v)
+end 'storeRecordWord'
+
+// bytesAddress is the address of the bytes of a text in the executable's data, where they lie for as long as the program runs.
+function bytesAddress(mutates l Lowerer, text String) returns Reg
+	var d = Datum.make("bytes {text}")
+	for byte in text.toByteArray() 'bytes'
+		d.words.push(DatumWord.make(DatumPart.scalar, value: byte as Word))
+	end 'bytes'
+	d.boxes.push(DatumBox.make(DatumShape.bytes, first: 0, count: d.words.count()))
+	let box = datumReg(l, d: d)
+	let at = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(at, obj: box, offset: arrayHeaderBytes))
+	return at
+end 'bytesAddress'
+
+// callbackAddress is the address of the code of a body of the callback type t, which the function being lowered makes at its first use of it.
+function callbackAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID) returns Reg
+	let name = "{body.rawValue} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)}"
+	let made = match bodyNamed(l.b.f, name: name) 'made'
+		some(index) gives index
+		none gives callbackBody(l, p: p, ms: ms, body: body, t: t, name: name)
+	end 'made'
+	let code = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBodyAddress(code, body: made))
+	return code
+end 'callbackAddress'
+
+function bodyNamed(f IrFunction, name String) returns Option with Count
+	for (i, body) in f.bodies.enumerated() 'bodies'
+		if body.name == name then return Option.some(i as Count)
+	end 'bodies'
+	return Option.none
+end 'bodyNamed'
+
+function callbackBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID, name String) returns Count
+	let params = match body 'params'
+		thunk gives 3 as Count
+		arguments or
+		result gives 2 as Count
+		drop gives 1 as Count
+	end 'params'
+	var c = bodyLowerer(l, name: name.clone(), paramCount: params)
+	c.b.f.callbackType = t
+	c.cur = c.b.newBlock()
+	let valueKind = kindOf(c, p: p, ms: ms, t: t)
+	let given = match body 'body'
+		thunk gives runCallback(c, p: p, ms: ms, t: t)
+		arguments gives workerSteps(c, name: name, fill: DatumFill.callbackArguments, symbol: Rt.rtForeignArgumentsCopied)
+		result gives workerSteps(c, name: name, fill: DatumFill.callbackResult, symbol: Rt.rtForeignResultLaid)
+		drop gives droppedParam(c, p: p, ms: ms, t: t, kind: valueKind)
+	end 'body'
+	c.b.terminate(c.cur, t: newRet(given))
+	let adopted = adoptBody(l, inner: c)
+	return l.b.body(adopted)
+end 'callbackBody'
+
+function wordParam(mutates l Lowerer, index Count, kind IrKind = IrKind.kindScalar) returns Reg
+	let v = newReg(l, kind: kind)
+	emit(l, i: newLoadParam(v, param: index))
+	return v
+end 'wordParam'
+
+// workerSteps does the steps that fill says of the frame and the area it is given, by the runtime function symbol.
+function workerSteps(mutates l Lowerer, name String, fill DatumFill, symbol Rt) returns Reg
+	let frame = wordParam(l, index: 0)
+	let area = wordParam(l, index: 1)
+	var steps = Datum.make("steps {name}")
+	steps.fill = fill
+	let box = datumReg(l, d: steps)
+	let at = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(at, obj: box, offset: 0))
+	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf3(frame, b: area, c: at))
+end 'workerSteps'
+
+// runCallback runs the function value of its first word, of the type t, for C: its second word is the address of the word that holds the library value
+// that the function may change, and its third the callback's area as the program has it. It gives foreignOk where the function ran and its answer
+// lies in the area, and otherwise the status that the running call of C ends with. Everything that C gave is copied out of the shared memory once and
+// checked before any of it is made a value, so a function never runs on a part of its arguments.
+function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	let layout = ast.CallbackLayout.of(p, ms: ms, t: t, reads: l.targetReads())
+	let box = wordParam(l, index: 0, kind: kindOf(l, p: p, ms: ms, t: t))
+	let library = wordParam(l, index: 1)
+	let area = wordParam(l, index: 2)
+	pushScope(l, block: true)
+	let status = l.b.f.newSlot(IrKind.kindScalar)
+	storeStatus(l, slot: status, value: foreignOk)
+	let done = l.b.newBlock()
+	let value = lentWordAt(l, addr: library, kind: IrKind.kindManaged)
+	let worker = workerOf(l, p: p, ms: ms, value: value, owner: layout.library)
+	var call = ForeignCall.make(worker, cName: noReg, from: layout.from.clone())
+	call.area = area
+	if callbackCrossesPointer(layout) then call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let fixed = countReg(l, value: layout.fixedBytes)
+	call.given = runtime(l, symbol: Rt.rtForeignGiven, kind: IrKind.kindScalar, args: argsOf3(worker, b: area, c: fixed))
+	let whole = compareWith(l, op: CmpOp.cmpNe, a: call.given, value: 0 as Word, unsigned: true)
+	call.require(whole, failure: ForeignFailure.malformed, l: l)
+	for argument in layout.arguments 'checked'
+		requireCallbackArgument(l, p: p, ms: ms, call: call, argument: argument)
+	end 'checked'
+	var args = argsOf1(library)
+	for argument in layout.arguments 'values'
+		args.push(givenArgumentOf(l, p: p, ms: ms, call: call, argument: argument))
+	end 'values'
+	let result = callFunctionValue(l, p: p, ms: ms, target: box, t: t, args: args)
+	match layout.result.clone() 'result'
+		some(crossing) then answerCallback(l, p: p, ms: ms, call: call, crossing: crossing, t: layout.resultTy, v: result)
+		none then break
+	end 'result'
+	goTo(l, target: done)
+	failCallback(l, call: call, status: status, done: done)
+	l.cur = done
+	popScope(l, p: p, ms: ms)
+	return load(l, slot: status)
+end 'runCallback'
+
+function callbackCrossesPointer(layout ast.CallbackLayout) returns bool
+	for argument in layout.arguments 'arguments'
+		if crossesPointer(argument.crossing) then return true
+	end 'arguments'
+	return match layout.result 'result'
+		some(crossing) gives crossesPointer(crossing)
+		none gives false
+	end 'result'
+end 'callbackCrossesPointer'
+
+function storeStatus(mutates l Lowerer, slot Count, value Count)
+	let v = countReg(l, value: value)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+end 'storeStatus'
+
+// failCallback ends each block that a failure of the callback goes to with the status of the failure.
+function failCallback(mutates l Lowerer, call ForeignCall, status Count, done BlockID)
+	for failure in ForeignFailure.allCases 'failures'
+		let block = table.itemAt(call.failures, at: failure.ordinal)
+		if block == noBlock then continue 'failures'
+		l.cur = block
+		storeStatus(l, slot: status, value: callbackStatus(failure))
+		goTo(l, target: done)
+	end 'failures'
+end 'failCallback'
+
+function callbackStatus(failure ForeignFailure) returns Count
+	return match failure 'failure'
+		outOfRange gives foreignCallbackOutside
+		nullPointer gives foreignCallbackNull
+		pointerOfAnother gives foreignCallbackOther
+		malformed gives foreignCrashed
+	end 'failure'
+end 'callbackStatus'
+
+// callFunctionValue calls the function value target of the type t, which has no type parameter, with args, the closure's own left out, and gives its result,
+// noReg for nothing.
+function callFunctionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target Reg, t ast.TypeID, consumes args RegList) returns Reg
+	var all = args
+	let resultTy = ast.funcResult(ms.types, reads: p.types, t: t)
+	let result = noReg if resultTy == p.builtins.voidTy else newReg(l, kind: kindOf(l, p: p, ms: ms, t: resultTy))
+	if result != noReg then pushResultArea(l, p: p, ms: ms, args: all, t: resultTy)
+	emitValueCall(l, p: p, ms: ms, dst: result, target: target, t: t, args: all)
+	return result
+end 'callFunctionValue'
+
+// answerCallback writes v, the result of the type t that the function gave and the thunk owns, to the start of the area for C.
+function answerCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, crossing ast.ForeignCrossing, t ast.TypeID, v Reg)
+	let held = heldForCallback(l, p: p, ms: ms, v: v, t: t)
+	let place = ForeignPlace.at(call.area)
+	match crossing 'crossing'
+		byValue(_) then writeValue(l, p: p, ms: ms, call: call, place: place, t: t, v: held)
+		pointer(nullable) then answerPointer(l, p: p, ms: ms, call: call, place: place, t: t, v: held, nullable: nullable)
+		address(_, _) then panic("ir: a callback that gives an address of no foreign pointer")
+		text(_, _) then panic("ir: a callback that gives a text")
+		elements(_) then panic("ir: a callback that gives an array")
+		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		refused(fault) then panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'answerCallback'
+
+function answerPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg, nullable bool)
+	if not nullable 'pointer'
+		let address = checkedPointer(l, p: p, ms: ms, call: call, t: t, box: v)
+		storePlaced(l, place: place, cType: ast.CType.pointer, v: address)
+		return
+	end 'pointer'
+	let null = konst(l, value: 0 as Word)
+	storePlaced(l, place: place, cType: ast.CType.pointer, v: null)
+	let given = optionIsGiven(l, p: p, ms: ms, t: t, v: v)
+	let after = branchAround(l, cond: given)
+	let pointer = givenValue(l, p: p, ms: ms, t: t, v: v)
+	let address = checkedPointer(l, p: p, ms: ms, call: call, t: ast.heldCrossing(p, ms: ms, t: t), box: pointer)
+	storePlaced(l, place: place, cType: ast.CType.pointer, v: address)
+	goTo(l, target: after)
+end 'answerPointer'
+
+// heldForCallback is v, a new value of the type t, lent from the slot that drops it as the thunk ends.
+function heldForCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	if not owning(kind) then return v
+	let slot = ownedSlot(l, p: p, ms: ms, v: v, kind: kind, t: t)
+	return load(l, slot: slot)
+end 'heldForCallback'
+
+// givenPlace is where the word of an argument lies in the program's copy of the area, and givenRecord where its record does.
+function givenPlace(call ForeignCall, argument ast.CallbackArgument) returns ForeignPlace
+	return ForeignPlace.at(call.given, offset: argument.word)
+end 'givenPlace'
+
+function givenRecord(call ForeignCall, argument ast.CallbackArgument) returns ForeignPlace
+	return ForeignPlace.at(call.given, offset: argument.record)
+end 'givenRecord'
+
+// requireCallbackArgument has the callback fail where what C gave for the argument is no value of its type.
+function requireCallbackArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ast.CallbackArgument)
+	let place = givenPlace(call, argument: argument)
+	match argument.crossing 'crossing'
+		byValue(value) then requireByValue(l, p: p, ms: ms, call: call, argument: argument, value: value)
+		address(_, nullable) then requireRecord(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
+		text(wide, nullable) then requireText(l, call: call, place: place, wide: wide, nullable: nullable)
+		pointer(nullable) then requireWritten(l, call: call, place: place, nullable: nullable)
+		elements(_) then panic("ir: an array that C gives a callback")
+		callback(fault) then panic("ir: {fault.place} does not cross to a callback")
+		refused(fault) then panic("ir: {fault.place} does not cross to a callback")
+	end 'crossing'
+end 'requireCallbackArgument'
+
+function requireByValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ast.CallbackArgument, value ast.CValue)
+	if value.isRecord 'record'
+		requireValue(l, p: p, ms: ms, call: call, place: givenRecord(call, argument: argument), t: argument.ty)
+		return
+	end 'record'
+	if value.scalarType() == ast.CType.float32 'float'
+		let outside = call.failing(ForeignFailure.outOfRange, l: l)
+		let word = loadPlaced(l, place: givenPlace(call, argument: argument), cType: ast.CType.uint64)
+		requireSingle(l, word: word, outside: outside)
+	end 'float'
+	requireValue(l, p: p, ms: ms, call: call, place: givenPlace(call, argument: argument), t: argument.ty)
+end 'requireByValue'
+
+function requireRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ast.CallbackArgument, nullable bool)
+	let address = loadPlaced(l, place: givenPlace(call, argument: argument), cType: ast.CType.pointer)
+	requirePointer(l, call: call, address: address, nullable: nullable)
+	let record = ast.heldCrossing(p, ms: ms, t: argument.ty)
+	if not nullable 'given'
+		requireValue(l, p: p, ms: ms, call: call, place: givenRecord(call, argument: argument), t: record)
+		return
+	end 'given'
+	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
+	let after = branchAround(l, cond: present)
+	requireValue(l, p: p, ms: ms, call: call, place: givenRecord(call, argument: argument), t: record)
+	goTo(l, target: after)
+end 'requireRecord'
+
+// givenArgumentOf is a new value of the argument, as the function takes it: lent from the thunk, or, for a record that the function consumes, its own.
+function givenArgumentOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ast.CallbackArgument) returns Reg
+	let v = givenArgumentValue(l, p: p, ms: ms, call: call, argument: argument)
+	if ast.ownsValue(argument.conv) then return boxed(l, p: p, ms: ms, v: v, t: argument.ty)
+	return heldForCallback(l, p: p, ms: ms, v: v, t: argument.ty)
+end 'givenArgumentOf'
+
+function givenArgumentValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ast.CallbackArgument) returns Reg
+	let place = givenPlace(call, argument: argument)
+	return match argument.crossing 'crossing'
+		byValue(value) gives readValue(l, p: p, ms: ms, call: call, place: givenRecord(call, argument: argument) if value.isRecord else place, t: argument.ty)
+		address(_, nullable) gives recordGiven(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
+		text(wide, nullable) gives textValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty, wide: wide, nullable: nullable)
+		pointer(nullable) gives pointerGiven(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
+		elements(_) gives panic("ir: an array that C gives a callback")
+		callback(fault) gives panic("ir: {fault.place} does not cross to a callback")
+		refused(fault) gives panic("ir: {fault.place} does not cross to a callback")
+	end 'crossing'
+end 'givenArgumentValue'
+
+function pointerGiven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ast.CallbackArgument, nullable bool) returns Reg
+	let address = loadPlaced(l, place: givenPlace(call, argument: argument), cType: ast.CType.pointer)
+	return pointerValue(l, p: p, ms: ms, call: call, address: address, t: argument.ty, nullable: nullable)
+end 'pointerGiven'
+
+function recordGiven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ast.CallbackArgument, nullable bool) returns Reg
+	let place = givenRecord(call, argument: argument)
+	if not nullable then return readValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty)
+	let address = loadPlaced(l, place: givenPlace(call, argument: argument), cType: ast.CType.pointer)
+	let some = NullableValue.begin(l, p: p, ms: ms, address: address, t: argument.ty)
+	let record = readValue(l, p: p, ms: ms, call: call, place: place, t: some.held)
+	return some.finish(l, p: p, ms: ms, v: record)
+end 'recordGiven'

@@ -1,0 +1,666 @@
+// Callbacks: functions of the program that C calls, in the worker of a foreign library (foreign.maxon).
+//
+// C gets the address of a stub, one for each of foreignSlots slots, in the worker's image. The stub calls foreignEntered, which asks the program by
+// a message in the section and then serves the program's requests until the answer comes: the function may call the library again, as deep as
+// the stacks go. The program has a table of what each slot is bound to, for each worker one, and answers on the green thread that waits
+// in the call, which is no longer in a blocking call then: the function parks, grows its stack and is preempted as any other.
+//
+// A message of the worker carries the number of the program's latest message, a request or an answer, and each message of the program takes
+// the next number. So each side waits for one number alone, and no message is ever read as another. Which request a message of the worker
+// is of, and how many callbacks C waits for, are words of their own: one that disagrees with the program is no message that C and the worker
+// can have come to by the rules of a callback (foreignProtocolBroken).
+//
+// All of it is linked only where the live code binds a function to a slot (ir.linkOptions, whose witness foreignSlotTaken is).
+//
+// Each system's files define foreignTicks, foreignSpinTicks, foreignThread, servedEnded, foreignErrorsHeld and foreignErrorsPutBack.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// What the program keeps of the callbacks of a worker, a box of its own: the record of a worker names it where its own request, which is made
+	// during none, would have the one around it.
+	//
+	// The first two words are the level of the running call (foreignCall) and how many callbacks are being answered. Then come the status that the
+	// running call ends with in place of foreignEnded, or foreignOk; the word of the library value; the address of the code in the worker; how long
+	// a side spins; the table and how many of its slots were ever taken; the named functions' slots; the queue of the closures' slots that are free
+	// again, its first and its last; the slots whose binding the worker has not been told of and their count; the room (foreignRoomOf) of the
+	// bindings that end with a call and their count; and the word that foreignKept gives.
+	let callbacksLevel = 0 as Count
+
+	let callbacksDepth = 8 as Count
+
+	let callbacksOutcome = 16 as Count
+
+	let callbacksLibrary = 24 as Count
+
+	let callbacksCodeStart = 32 as Count
+
+	let callbacksSpin = 40 as Count
+
+	let callbacksTable = 48 as Count
+
+	let callbacksTaken = 56 as Count
+
+	let callbacksNamed = 64 as Count
+
+	let callbacksFreeFirst = 72 as Count
+
+	let callbacksFreeLast = 80 as Count
+
+	let callbacksUntold = 88 as Count
+
+	let callbacksUntoldCount = 96 as Count
+
+	let callbacksLent = 104 as Count
+
+	let callbacksLentCount = 120 as Count
+
+	let callbacksKept = 128 as Count
+
+	let callbacksBytes = 136 as Count
+
+	// The level of a running call, on the frame of foreignCall: the one around it, and the number that its request got.
+	let levelOuter = 0 as Count
+
+	let levelNumber = 8 as Count
+
+	let levelBytes = 16
+
+	// A slot of the table: the next one of the list that it is on, the function value's box, what its callback type says (foreignCallbackType... of
+	// abi.tsv), the address that C calls it by, how many bindings and how many runs of it there are, its generation, the code of a
+	// function that captures nothing, or 0, the routine that drops a box that the table owns, or 0, the entry routine that the worker was
+	// last told, the next of the slots that it is yet to be told of and whether this is one, and room for a box of no captures.
+	let boundSlotNext = 0 as Count
+
+	let boundSlotBox = 8 as Count
+
+	let boundSlotThunk = 16 as Count
+
+	let boundSlotEntry = 24 as Count
+
+	let boundSlotResult = 32 as Count
+
+	let boundSlotName = 40 as Count
+
+	let boundSlotNameBytes = 48 as Count
+
+	let boundSlotWrites = 56 as Count
+
+	let boundSlotPointer = 64 as Count
+
+	let boundSlotLive = 72 as Count
+
+	let boundSlotRuns = 80 as Count
+
+	let boundSlotGeneration = 88 as Count
+
+	let boundSlotCode = 96 as Count
+
+	let boundSlotDrop = 104 as Count
+
+	let boundSlotTold = 112 as Count
+
+	let boundSlotUntoldNext = 120 as Count
+
+	let boundSlotUntold = 128 as Count
+
+	let boundSlotOwnBox = 136 as Count
+
+	let boundSlotBytes = boundSlotOwnBox + closureCapturesOffset
+
+	// A binding that ends with a call: the record of its request, and the slot.
+	let lentRequest = 0 as Count
+
+	let lentSlot = 8 as Count
+
+	let lentBytes = 16 as Count
+
+	// About what the wake of a side takes, for which a side looks for a message before it sleeps.
+	let foreignSpinNanos = 20000 as Count
+
+	// How often a side looks at a message that it spins for between two looks at the clock, and how many times it looks at the clock at the most,
+	// whatever the section says of the time.
+	let spinPauses = 16 as Count
+
+	let spinRounds = 4096 as Count
+
+	function foreignCallbacks(worker Count) returns Count
+		return wordAt(worker, offset: foreignOwnRequest + foreignRequestParentOffset)
+	end 'foreignCallbacks'
+
+	// foreignRecord is foreignRecordPlain with what the program keeps of callbacks.
+	function foreignRecord() returns Count
+		let worker = foreignRecordPlain()
+		__Raw.storeWord(worker, offset: foreignOwnRequest + foreignRequestParentOffset, value: allocUncounted(callbacksBytes))
+		return worker
+	end 'foreignRecord'
+
+	// foreignGreeted is foreignGreetedPlain, after which the areas start past the words of callbacks. No library is loaded yet, so what the worker says
+	// of its code is the worker's own.
+	function foreignGreeted(worker Count, refused Count)
+		foreignGreetedPlain(worker, refused: refused)
+		if wordAt(worker, offset: foreignState) != foreignOk then return
+		let callbacks = foreignCallbacks(worker)
+		let view = wordAt(worker, offset: foreignView)
+		let spin = 0 if availableProcessors() == 1 else foreignSpinTicks()
+		__Raw.storeWord(callbacks, offset: callbacksCodeStart, value: wordAt(view, offset: foreignCodeStartOffset))
+		__Raw.storeWord(callbacks, offset: callbacksSpin, value: spin)
+		__Raw.storeWord(view, offset: foreignSpinOffset, value: spin)
+		foreignRequestSet(worker, offset: foreignRequestStartOffset, value: foreignCallbackHeadBytes)
+	end 'foreignGreeted'
+
+	// foreignEnter is foreignEnterPlain, the area of the outermost call past the words of callbacks. The end of a call's area is that of the callback's
+	// area while a callback is answered, so a request that is made then has an area past both.
+	function foreignEnter(worker Count, request Count)
+		foreignEnterPlain(worker, request: request)
+		if wordAt(request, offset: foreignRequestStartOffset) == 0 then __Raw.storeWord(request, offset: foreignRequestStartOffset, value: foreignCallbackHeadBytes)
+	end 'foreignEnter'
+
+	// foreignLeave ends the bindings of the running request, whichever way its call ended, and then is foreignLeavePlain.
+	function foreignLeave(worker Count)
+		let callbacks = foreignCallbacks(worker)
+		let request = wordAt(worker, offset: foreignRunning)
+		var left = wordAt(callbacks, offset: callbacksLentCount)
+		while left != 0 'bindings'
+			left = __Raw.wrappingSub(left, right: 1)
+			let lent = __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksLent), right: entriesBytes(left, each: lentBytes))
+			if wordAt(lent, offset: lentRequest) != request then break 'bindings'
+			__Raw.storeWord(callbacks, offset: callbacksLentCount, value: left)
+			foreignSlotLeft(callbacks, slot: wordAt(lent, offset: lentSlot))
+		end 'bindings'
+		foreignLeavePlain(worker)
+	end 'foreignLeave'
+
+	// foreignCall is foreignCallPlain, which C may call back in: the bindings that the worker has not been told of go with the request.
+	function foreignCall(worker Count, index Count, givesText Count) returns Count
+		let state = wordAt(worker, offset: foreignState)
+		if state != foreignOk then return state
+		let callbacks = foreignCallbacks(worker)
+		if not foreignBindingsTold(worker, callbacks: callbacks) then return foreignTooLarge
+		let level = __Raw.frameBuffer(levelBytes)
+		let outer = wordAt(callbacks, offset: callbacksLevel)
+		__Raw.storeWord(level, offset: levelOuter, value: outer)
+		__Raw.storeWord(level, offset: levelNumber, value: __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1))
+		__Raw.storeWord(callbacks, offset: callbacksLevel, value: level)
+		let status = foreignCallPlain(worker, index: index, givesText: givesText)
+		__Raw.storeWord(callbacks, offset: callbacksLevel, value: outer)
+		let outcome = wordAt(callbacks, offset: callbacksOutcome)
+		if outcome == foreignOk then return status
+		__Raw.storeWord(callbacks, offset: callbacksOutcome, value: foreignOk)
+		return outcome
+	end 'foreignCall'
+
+	// foreignCallbackMet runs the function that C called and answers, as Go's cgocallbackg does for a C function that calls Go (runtime/cgocall.go):
+	// the wait for the worker's message has left the system's call (exitBlocking), the function runs on the green thread that made the call,
+	// and the next wait enters the call again. It gives 0 for a message that is no callback of the running call, and 1 for one that is met,
+	// also where that ended the worker, which the state of the worker then says.
+	//
+	// Every word of the worker's is read once and held to its bounds, and the state is looked at before the answer: a call that the function made
+	// may have ended the worker.
+	function foreignCallbackMet(worker Count) returns Count
+		let callbacks = foreignCallbacks(worker)
+		let level = wordAt(callbacks, offset: callbacksLevel)
+		let view = wordAt(worker, offset: foreignView)
+		let depth = __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksDepth), right: 1)
+		if level == 0 or wordAt(view, offset: foreignCallbackRequestOffset) != wordAt(level, offset: levelNumber) then return 0
+		if wordAt(view, offset: foreignCallbackDepthOffset) != depth then return 0
+		let index = wordAt(view, offset: foreignCallbackSlotOffset)
+		let until = wordAt(view, offset: foreignCallbackEndOffset)
+		let requestStart = foreignRequestWord(worker, offset: foreignRequestStartOffset)
+		let requestEnd = foreignRequested(worker)
+		let start = foreignRounded(__Raw.wrappingAdd(requestStart, right: requestEnd), step: foreignBlockAlignment)
+		if index >= wordAt(callbacks, offset: callbacksTaken) or until < start or until > foreignAreaBytes or (until and wordAlignMask) != 0 then return 0
+		let slot = foreignSlotAt(callbacks, index: index)
+		if wordAt(slot, offset: boundSlotLive) == 0 then return foreignCallbackRefused(worker, callbacks: callbacks, slot: slot, outcome: foreignCallbackEnded)
+		let runs = wordAt(slot, offset: boundSlotRuns)
+		if runs != 0 and wordAt(slot, offset: boundSlotWrites) != 0 then return foreignCallbackRefused(worker, callbacks: callbacks, slot: slot, outcome: foreignProtocolBroken)
+		if not foreignRoomIn(worker, until: __Raw.wrappingAdd(foreignAreaOffset, right: until)) then return foreignCallbackRefused(worker, callbacks: callbacks, slot: slot, outcome: foreignTooLarge)
+		foreignRequestSet(worker, offset: foreignRequestEndOffset, value: __Raw.wrappingSub(until, right: requestStart))
+		__Raw.storeWord(callbacks, offset: callbacksDepth, value: depth)
+		__Raw.storeWord(slot, offset: boundSlotRuns, value: __Raw.wrappingAdd(runs, right: 1))
+		var library = wordAt(callbacks, offset: callbacksLibrary)
+		let status = __Raw.callCode3(wordAt(slot, offset: boundSlotThunk), arg1: wordAt(slot, offset: boundSlotBox), arg2: __Raw.addressOf(library), arg3: fieldAt(foreignArea(view), offset: start))
+		__Raw.storeWord(callbacks, offset: callbacksDepth, value: __Raw.wrappingSub(depth, right: 1))
+		let goesOn = wordAt(worker, offset: foreignState) == foreignOk
+		let told = goesOn and status == foreignOk and foreignBindingsTold(worker, callbacks: callbacks)
+		foreignRequestSet(worker, offset: foreignRequestEndOffset, value: requestEnd)
+		let refused = goesOn and not told
+		if refused then _ = foreignCallbackRefused(worker, callbacks: callbacks, slot: slot, outcome: foreignTooLarge if status == foreignOk else status)
+		foreignRunLeft(callbacks, slot: slot)
+		if not goesOn or refused then return 1
+		__Raw.storeWord(view, offset: foreignAnswerStatusOffset, value: foreignOk)
+		foreignPosted(worker, kind: foreignKindAnswer, index: 0)
+		foreignSpun(view, message: foreignReplyNumberOffset, number: wordAt(worker, offset: foreignLastNumber), most: wordAt(callbacks, offset: callbacksSpin))
+		return 1
+	end 'foreignCallbackMet'
+
+	// foreignCallbackRefused answers a callback by a refusal, which ends the worker, and has the running call end with outcome, its text the name of
+	// the callback type.
+	function foreignCallbackRefused(worker Count, callbacks Count, slot Count, outcome Count) returns Count
+		let view = wordAt(worker, offset: foreignView)
+		__Raw.storeWord(view, offset: foreignAnswerStatusOffset, value: outcome)
+		__Raw.storeWord(view, offset: foreignBindingCountOffset, value: 0)
+		foreignPosted(worker, kind: foreignKindAnswer, index: 0)
+		if not foreignEndAwaited(worker, millis: foreignCloseMillis) then foreignEndedByForce(worker)
+		foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		foreignSaidBytes(worker, bytes: wordAt(slot, offset: boundSlotName), length: wordAt(slot, offset: boundSlotNameBytes))
+		// A thunk that finds the area to hold no arguments of its type says foreignCrashed.
+		if outcome == foreignCrashed then _ = foreignMalformed(fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestAnswerOffset))
+		__Raw.storeWord(callbacks, offset: callbacksOutcome, value: outcome)
+		return 1
+	end 'foreignCallbackRefused'
+
+	// foreignReplied is foreignRepliedPlain for a reply that says it is of the running call. One of another call that still runs, or with another count
+	// of callbacks than are being answered, has C leaving a call that others run in.
+	function foreignReplied(worker Count, kind Count) returns Count
+		if not isForeignCall(kind) then return foreignRepliedPlain(worker, kind: kind)
+		let callbacks = foreignCallbacks(worker)
+		let view = wordAt(worker, offset: foreignView)
+		let request = wordAt(view, offset: foreignCallbackRequestOffset)
+		let asked = 1 if wordAt(view, offset: foreignStatusOffset) == foreignCallbackAsked else 0
+		let depth = __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksDepth), right: asked)
+		let level = wordAt(callbacks, offset: callbacksLevel)
+		let isRunning = level != 0 and request == wordAt(level, offset: levelNumber)
+		if isRunning and wordAt(view, offset: foreignCallbackDepthOffset) == depth then return foreignRepliedPlain(worker, kind: kind)
+		foreignEndedByForce(worker)
+		foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		if foreignRuns(level, number: request) then return foreignProtocolBroken
+		return foreignMalformed(fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestAnswerOffset))
+	end 'foreignReplied'
+
+	// foreignRuns is whether a number is that of a call that runs, the one of a level or one around it.
+	function foreignRuns(level Count, number Count) returns bool
+		var at = level
+		while at != 0 'levels'
+			if wordAt(at, offset: levelNumber) == number then return true
+			at = wordAt(at, offset: levelOuter)
+		end 'levels'
+		return false
+	end 'foreignRuns'
+
+	// foreignDied is foreignDiedPlain, but for a worker that ended itself, which wrote why. The reason is believed only of the exit code that such
+	// an end has, since C may write in the section and end by itself.
+	function foreignDied(worker Count) returns Count
+		let reason = __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignEndingReasonOffset)
+		let status = foreignDiedPlain(worker)
+		if status != foreignExited or foreignDetail(worker) != startRefusedExitCode then return status
+		if reason == foreignEndingBroken then return foreignProtocolBroken
+		if reason == foreignEndingTooLarge then return foreignTooLarge
+		if reason != foreignEndingOutside then return status
+		foreignAnswerSet(worker, offset: foreignAnswerDetailOffset, value: 0)
+		foreignSaid(worker, text: "a callback during the library's load")
+		return foreignNotStarted
+	end 'foreignDied'
+
+	// foreignClose drops every function that the table owns, once, and then is foreignClosePlain. No function runs: the library value is lent to the
+	// call that it would run in.
+	function foreignClose(worker Count)
+		let callbacks = foreignCallbacks(worker)
+		let table = wordAt(callbacks, offset: callbacksTable)
+		for index in 0 upto wordAt(callbacks, offset: callbacksTaken) 'slots'
+			foreignBoxDropped(foreignSlotAt(callbacks, index: index))
+		end 'slots'
+		if table != 0 then servedPagesFreed(table, bytes: foreignSlots * boundSlotBytes)
+		foreignRoomLetGo(fieldAt(callbacks, offset: callbacksLent))
+		freeUncounted(callbacks)
+		foreignClosePlain(worker)
+	end 'foreignClose'
+
+	// foreignCallbackLent binds a function value to a slot for the running call, whose word at an offset of the area C gets as the function. The
+	// caller keeps the box, which outlives the call.
+	function foreignCallbackLent(worker Count, at Count, box Count, library Count, callbackType Count) returns Count
+		let state = wordAt(worker, offset: foreignState)
+		if state != foreignOk then return state
+		let callbacks = foreignCallbacks(worker)
+		let count = wordAt(callbacks, offset: callbacksLentCount)
+		let next = __Raw.wrappingAdd(count, right: 1)
+		let lent = foreignRoomOf(fieldAt(callbacks, offset: callbacksLent), bytes: entriesBytes(next, each: lentBytes))
+		if lent == 0 then return foreignTooLarge
+		let slot = foreignSlotTaken(worker, box: box, callbackType: callbackType)
+		if slot == 0 then return foreignCallbacksFull
+		let entry = __Raw.wrappingAdd(lent, right: entriesBytes(count, each: lentBytes))
+		__Raw.storeWord(entry, offset: lentRequest, value: wordAt(worker, offset: foreignRunning))
+		__Raw.storeWord(entry, offset: lentSlot, value: slot)
+		__Raw.storeWord(callbacks, offset: callbacksLentCount, value: next)
+		__Raw.storeWord(callbacks, offset: callbacksLibrary, value: library)
+		foreignWord(worker, at: at, value: wordAt(slot, offset: boundSlotPointer))
+		return foreignOk
+	end 'foreignCallbackLent'
+
+	// foreignCallbackKept binds a function value to a slot until its release or the close, and takes the box either way. A function that captures
+	// nothing runs from the slot's own box, so the one given is dropped at once.
+	function foreignCallbackKept(worker Count, box Count, library Count, callbackType Count) returns Count
+		let drop = wordAt(callbackType, offset: foreignCallbackTypeDropOffset)
+		let state = wordAt(worker, offset: foreignState)
+		let slot = foreignSlotTaken(worker, box: box, callbackType: callbackType) if state == foreignOk else 0
+		if slot != 0 and wordAt(slot, offset: boundSlotCode) == 0 'owned'
+			__Raw.storeWord(slot, offset: boundSlotDrop, value: drop)
+		end 'owned' else 'given'
+			_ = __Raw.callCode1(drop, arg1: box)
+		end 'given'
+		if state != foreignOk then return state
+		if slot == 0 then return foreignCallbacksFull
+		let callbacks = foreignCallbacks(worker)
+		let index = __Raw.wrappingSub(slot, right: wordAt(callbacks, offset: callbacksTable)) / boundSlotBytes
+		__Raw.storeWord(callbacks, offset: callbacksKept, value: __Raw.wrappingAdd(entriesBytes(wordAt(slot, offset: boundSlotGeneration), each: foreignSlots), right: index))
+		__Raw.storeWord(callbacks, offset: callbacksLibrary, value: library)
+		return foreignOk
+	end 'foreignCallbackKept'
+
+	function foreignKept(worker Count) returns Count
+		return wordAt(foreignCallbacks(worker), offset: callbacksKept)
+	end 'foreignKept'
+
+	function foreignKeptPointer(worker Count, kept Count) returns Count
+		return wordAt(foreignKeptSlot(foreignCallbacks(worker), kept: kept), offset: boundSlotPointer)
+	end 'foreignKeptPointer'
+
+	// foreignCallbackReleased ends a binding of foreignCallbackKept, on a worker that has ended too: C's next call of it is refused. A run that goes on
+	// still uses the function value, which the last one then drops (foreignRunLeft).
+	function foreignCallbackReleased(worker Count, kept Count)
+		let callbacks = foreignCallbacks(worker)
+		foreignSlotLeft(callbacks, slot: foreignKeptSlot(callbacks, kept: kept))
+	end 'foreignCallbackReleased'
+
+	// foreignKeptSlot is the slot of a binding that foreignKept named. The program has no two values of one binding, so another generation is the
+	// runtime's own mistake.
+	function foreignKeptSlot(callbacks Count, kept Count) returns Count
+		let index = kept mod foreignSlots
+		if index >= wordAt(callbacks, offset: callbacksTaken) then panic("a kept callback of no slot")
+		let slot = foreignSlotAt(callbacks, index: index)
+		if wordAt(slot, offset: boundSlotGeneration) != kept / foreignSlots or wordAt(slot, offset: boundSlotLive) == 0 then panic("a kept callback that was released")
+		return slot
+	end 'foreignKeptSlot'
+
+	function foreignSlotAt(callbacks Count, index Count) returns Count
+		return __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksTable), right: entriesBytes(index, each: boundSlotBytes))
+	end 'foreignSlotAt'
+
+	// foreignSlotTaken binds a function value to a slot, or gives 0 where every slot is taken. A function that captures nothing has one slot, found
+	// again by its code and never given to another, as Go's compileCallback finds one by cbs.index (runtime/syscall_windows.go): C may
+	// hold its address for as long as the worker lives, and each closure would use a slot up for good. A closure's slot is free
+	// again after its last binding, and is the last to be given out then, so that the address that C still holds is told apart
+	// for as long as there are others.
+	function foreignSlotTaken(worker Count, box Count, callbackType Count) returns Count
+		let callbacks = foreignCallbacks(worker)
+		if wordAt(callbacks, offset: callbacksTable) == 0 'first'
+			let made = servedPages(foreignSlots * boundSlotBytes)
+			if made == 0 then panic("the system has no memory for the callbacks of a foreign library")
+			__Raw.storeWord(callbacks, offset: callbacksTable, value: made)
+		end 'first'
+		let thunk = wordAt(callbackType, offset: foreignCallbackTypeThunkOffset)
+		let capturesNothing = boxCapacity(box) < closureCapturesOffset + closureCaptureBytes
+		let code = wordAt(box, offset: closureCodeOffset) if capturesNothing else 0
+		if capturesNothing 'known'
+			var at = wordAt(callbacks, offset: callbacksNamed)
+			while at != listEnd 'named'
+				if wordAt(at, offset: boundSlotCode) == code and wordAt(at, offset: boundSlotThunk) == thunk 'same'
+					__Raw.storeWord(at, offset: boundSlotLive, value: __Raw.wrappingAdd(wordAt(at, offset: boundSlotLive), right: 1))
+					return at
+				end 'same'
+				at = wordAt(at, offset: boundSlotNext)
+			end 'named'
+		end 'known'
+		let slot = foreignSlotFree(callbacks, callbackType: callbackType)
+		if slot == 0 then return 0
+		let entry = wordAt(callbackType, offset: foreignCallbackTypeEntryOffset)
+		__Raw.storeWord(slot, offset: boundSlotBox, value: box)
+		__Raw.storeWord(slot, offset: boundSlotThunk, value: thunk)
+		__Raw.storeWord(slot, offset: boundSlotEntry, value: entry)
+		__Raw.storeWord(slot, offset: boundSlotResult, value: wordAt(callbackType, offset: foreignCallbackTypeResultOffset))
+		__Raw.storeWord(slot, offset: boundSlotName, value: wordAt(callbackType, offset: foreignCallbackTypeNameOffset))
+		__Raw.storeWord(slot, offset: boundSlotNameBytes, value: wordAt(callbackType, offset: foreignCallbackTypeNameBytesOffset))
+		__Raw.storeWord(slot, offset: boundSlotWrites, value: wordAt(callbackType, offset: foreignCallbackTypeWritesOffset))
+		__Raw.storeWord(slot, offset: boundSlotCode, value: code)
+		__Raw.storeWord(slot, offset: boundSlotLive, value: 1)
+		if capturesNothing 'own'
+			// Such a box may go with the binding that gave it, while another binding of the function goes on.
+			let own = fieldAt(slot, offset: boundSlotOwnBox)
+			copyBytes(box, target: own, count: closureCapturesOffset)
+			__Raw.storeWord(slot, offset: boundSlotBox, value: own)
+			listPush(callbacks, head: callbacksNamed, item: slot, link: boundSlotNext)
+		end 'own'
+		if wordAt(slot, offset: boundSlotTold) != entry and wordAt(slot, offset: boundSlotUntold) == 0 'untold'
+			listPush(callbacks, head: callbacksUntold, item: slot, link: boundSlotUntoldNext)
+			__Raw.storeWord(slot, offset: boundSlotUntold, value: 1)
+			__Raw.storeWord(callbacks, offset: callbacksUntoldCount, value: __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksUntoldCount), right: 1))
+		end 'untold'
+		return slot
+	end 'foreignSlotTaken'
+
+	// foreignSlotFree takes a slot that was never taken, with the address that C calls it by, or else the one that has been free for longest, or gives 0.
+	function foreignSlotFree(callbacks Count, callbackType Count) returns Count
+		let taken = wordAt(callbacks, offset: callbacksTaken)
+		if taken == foreignSlots then return fifoTake(callbacks, head: callbacksFreeFirst, tail: callbacksFreeLast, link: boundSlotNext)
+		__Raw.storeWord(callbacks, offset: callbacksTaken, value: __Raw.wrappingAdd(taken, right: 1))
+		let slot = foreignSlotAt(callbacks, index: taken)
+		let stub = __Raw.wrappingAdd(wordAt(callbackType, offset: foreignCallbackTypeStubsOffset), right: entriesBytes(taken, each: wordAt(callbackType, offset: foreignCallbackTypeStubBytesOffset)))
+		__Raw.storeWord(slot, offset: boundSlotPointer, value: __Raw.wrappingAdd(wordAt(callbacks, offset: callbacksCodeStart), right: __Raw.wrappingSub(stub, right: __Raw.codeStartAddress())))
+		return slot
+	end 'foreignSlotFree'
+
+	// foreignSlotLeft ends one binding of a slot.
+	function foreignSlotLeft(callbacks Count, slot Count)
+		__Raw.storeWord(slot, offset: boundSlotLive, value: __Raw.wrappingSub(wordAt(slot, offset: boundSlotLive), right: 1))
+		foreignSlotSettled(callbacks, slot: slot)
+	end 'foreignSlotLeft'
+
+	// foreignRunLeft ends one run of the function of a slot, before anything else can use what the run did.
+	function foreignRunLeft(callbacks Count, slot Count)
+		__Raw.storeWord(slot, offset: boundSlotRuns, value: __Raw.wrappingSub(wordAt(slot, offset: boundSlotRuns), right: 1))
+		foreignSlotSettled(callbacks, slot: slot)
+	end 'foreignRunLeft'
+
+	// foreignSlotSettled has a closure's slot free again once it has neither a binding nor a run, whichever of the two went last, and drops the box
+	// that the table owns, last of all: a drop runs the program's code.
+	function foreignSlotSettled(callbacks Count, slot Count)
+		if wordAt(slot, offset: boundSlotLive) != 0 or wordAt(slot, offset: boundSlotRuns) != 0 or wordAt(slot, offset: boundSlotCode) != 0 then return
+		__Raw.storeWord(slot, offset: boundSlotGeneration, value: __Raw.wrappingAdd(wordAt(slot, offset: boundSlotGeneration), right: 1))
+		__Raw.storeWord(slot, offset: boundSlotNext, value: listEnd)
+		fifoAppend(callbacks, head: callbacksFreeFirst, tail: callbacksFreeLast, first: slot, last: slot, link: boundSlotNext)
+		foreignBoxDropped(slot)
+	end 'foreignSlotSettled'
+
+	// foreignBoxDropped drops the box of a slot that the table owns.
+	function foreignBoxDropped(slot Count)
+		let drop = wordAt(slot, offset: boundSlotDrop)
+		if drop == 0 then return
+		__Raw.storeWord(slot, offset: boundSlotDrop, value: 0)
+		_ = __Raw.callCode1(drop, arg1: wordAt(slot, offset: boundSlotBox))
+	end 'foreignBoxDropped'
+
+	// foreignBindingsTold writes the bindings that the worker has not been told of past the area of the running request, for the message that is posted
+	// next, and is false where there is no room for them.
+	function foreignBindingsTold(worker Count, callbacks Count) returns bool
+		let view = wordAt(worker, offset: foreignView)
+		let count = wordAt(callbacks, offset: callbacksUntoldCount)
+		let start = foreignRounded(__Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: foreignRequested(worker)), step: foreignBlockAlignment)
+		if count != 0 and not foreignRoomIn(worker, until: __Raw.wrappingAdd(foreignAreaOffset, right: headedBytes(start, count: count, each: foreignBindingBytes))) then return false
+		let code = __Raw.codeStartAddress()
+		var slot = wordAt(callbacks, offset: callbacksUntold)
+		var at = fieldAt(foreignArea(view), offset: start)
+		while slot != listEnd 'slots'
+			let entry = wordAt(slot, offset: boundSlotEntry)
+			__Raw.storeWord(at, offset: foreignBindingSlotOffset, value: __Raw.wrappingSub(slot, right: wordAt(callbacks, offset: callbacksTable)) / boundSlotBytes)
+			__Raw.storeWord(at, offset: foreignBindingEntryOffset, value: __Raw.wrappingSub(entry, right: code))
+			__Raw.storeWord(at, offset: foreignBindingResultOffset, value: __Raw.wrappingSub(wordAt(slot, offset: boundSlotResult), right: code))
+			__Raw.storeWord(slot, offset: boundSlotTold, value: entry)
+			__Raw.storeWord(slot, offset: boundSlotUntold, value: 0)
+			at = __Raw.wrappingAdd(at, right: foreignBindingBytes)
+			slot = wordAt(slot, offset: boundSlotUntoldNext)
+		end 'slots'
+		__Raw.storeWord(callbacks, offset: callbacksUntold, value: listEnd)
+		__Raw.storeWord(callbacks, offset: callbacksUntoldCount, value: 0)
+		__Raw.storeWord(view, offset: foreignBindingStartOffset, value: start)
+		__Raw.storeWord(view, offset: foreignBindingCountOffset, value: count)
+		return true
+	end 'foreignBindingsTold'
+
+	// foreignSpun looks for the message of a number for a time, at the most, so that a side that is answered soon does not sleep: the next message is
+	// often there within the time that a wake takes. A time of 0 looks not at all, and what is not found is waited for as ever.
+	function foreignSpun(view Count, message Count, number Count, most Count)
+		if most == 0 then return
+		let start = foreignTicks()
+		for _ in 0 upto spinRounds 'rounds'
+			for _ in 0 upto spinPauses 'pauses'
+				if __Raw.loadAcquire(view, offset: message) == number then return
+				__Raw.spinPause()
+			end 'pauses'
+			if __Raw.wrappingSub(foreignTicks(), right: start) >= most then return
+		end 'rounds'
+	end 'foreignSpun'
+
+	// The worker's side, on the thread that serves the requests and in C's frames. It takes no box of the heap and panics nowhere, as foreign.maxon
+	// says of the whole role.
+
+	// What the worker keeps of callbacks, past the words of its record that every worker has, in the same pages: the record of the request
+	// during which C runs, or 0 while it runs in none; the frame of the innermost callback that C waits for, or 0, and how many it waits for;
+	// the thread that serves; and the room of the routines that the slots are bound to.
+	let servedRunning = 104 as Count
+
+	let servedFrame = 112 as Count
+
+	let servedDepth = 120 as Count
+
+	let servedThread = 128 as Count
+
+	let servedRoutines = 136 as Count
+
+	// The routines of a slot: the entry routine, 0 for a slot that was never bound, and the result routine.
+	let servedRoutineBytes = 16 as Count
+
+	let servedResultOffset = 8 as Count
+
+	// requestReplied is requestRepliedPlain with what the program checks a message by: a reply names the request that it answers, and a callback the one
+	// that C runs in. The first message, the answer to the start, keeps for a callback what it finds the worker by, and has the system know the
+	// frames of the slots' code, before a library is loaded.
+	function requestReplied(served Count, number Count, status Count)
+		let view = wordAt(served, offset: servedView)
+		if number == 0 'started'
+			__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
+			__Raw.storeWord(served, offset: servedThread, value: foreignThread())
+			__Raw.storeWord(view, offset: foreignCodeStartOffset, value: __Raw.codeStartAddress())
+			#if os(Windows) and arch(x64)
+				foreignSlotsDescribed()
+			#endif
+		end 'started'
+		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: number)
+		__Raw.storeWord(view, offset: foreignCallbackDepthOffset, value: wordAt(served, offset: servedDepth))
+		requestRepliedPlain(served, number: wordAt(served, offset: servedLastNumber), status: status)
+	end 'requestReplied'
+
+	// argumentsTaken takes the bindings that came with a request, before C can use one, and then is argumentsTakenPlain.
+	function argumentsTaken(served Count, serving Count, room Count)
+		bindingsTaken(served)
+		argumentsTakenPlain(served, serving: serving, room: room)
+	end 'argumentsTaken'
+
+	// bindingsTaken keeps the routines of the slots that the last message of the program tells of, and has the section tell of none, since a load and a
+	// look up that come next say nothing of bindings and write their texts over these. A slot that is free again keeps its routines: the program
+	// refuses what C asks for by it.
+	function bindingsTaken(served Count)
+		let view = wordAt(served, offset: servedView)
+		let count = wordAt(view, offset: foreignBindingCountOffset)
+		if count == 0 then return
+		__Raw.storeWord(view, offset: foreignBindingCountOffset, value: 0)
+		let start = wordAt(view, offset: foreignBindingStartOffset)
+		if count > foreignSlots or start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes then servedRefused(foreignRequestRefused)
+		let until = __Raw.wrappingAdd(start, right: servedEntries(count, each: foreignBindingBytes))
+		if until > foreignAreaBytes then servedRefused(foreignRequestRefused)
+		if not servedRoomIn(served, until: __Raw.wrappingAdd(foreignAreaOffset, right: until)) then servedRefused(foreignNoMemoryRefused)
+		let routines = servedRoomOf(fieldAt(served, offset: servedRoutines), bytes: foreignSlots * servedRoutineBytes)
+		let code = __Raw.codeStartAddress()
+		for i in 0 upto count 'bindings'
+			let binding = fieldAt(foreignArea(view), offset: __Raw.wrappingAdd(start, right: servedEntries(i, each: foreignBindingBytes)))
+			let slot = wordAt(binding, offset: foreignBindingSlotOffset)
+			if slot >= foreignSlots then servedRefused(foreignRequestRefused)
+			let entry = servedEntries(slot, each: servedRoutineBytes)
+			__Raw.storeWord(routines, offset: entry, value: __Raw.wrappingAdd(code, right: wordAt(binding, offset: foreignBindingEntryOffset)))
+			__Raw.storeWord(routines, offset: __Raw.wrappingAdd(entry, right: servedResultOffset), value: __Raw.wrappingAdd(code, right: wordAt(binding, offset: foreignBindingResultOffset)))
+		end 'bindings'
+	end 'bindingsTaken'
+
+	// callServed is callServedPlain, during which C may call back.
+	function callServed(served Count, serving Count) returns Count
+		let outer = wordAt(served, offset: servedRunning)
+		__Raw.storeWord(served, offset: servedRunning, value: serving)
+		let result = callServedPlain(served, serving: serving)
+		__Raw.storeWord(served, offset: servedRunning, value: outer)
+		return result
+	end 'callServed'
+
+	// stubCalled is stubCalledPlain, to which C has to come back with as many callbacks waited for as it began with: with more, C jumped over one.
+	function stubCalled(served Count, stub Count, call Count, address Count) returns Count
+		let depth = wordAt(served, offset: servedDepth)
+		let result = stubCalledPlain(served, stub: stub, call: call, address: address)
+		if wordAt(served, offset: servedDepth) != depth then servedEnded(served, reason: foreignEndingBroken)
+		return result
+	end 'stubCalled'
+
+	// foreignEntered is what the stub of a slot calls, on C's stack: it gives the program C's arguments and gives C the answer. frame is the record of
+	// C's registers, which the entry made on the stack, and so also tells how deep the stack is: an entry that C still waits for lies above
+	// each later one, unless C jumped over it.
+	//
+	// A callback that no program answers ends the worker at once, by its reason, and says nothing: a thread that C made may not read what the
+	// serving thread writes, and a load, a look up and the close have nobody to serve a request.
+	function foreignEntered(slot Count, frame Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		servedUnlessForked(served)
+		if foreignThread() != wordAt(served, offset: servedThread) then servedEnded(served, reason: foreignEndingBroken)
+		let running = wordAt(served, offset: servedRunning)
+		if running == 0 then servedEnded(served, reason: foreignEndingOutside)
+		let outer = wordAt(served, offset: servedFrame)
+		let routine = servedEntries(slot, each: servedRoutineBytes)
+		if (outer != 0 and frame >= outer) or routine >= wordAt(served, offset: servedRoutines + wordBytes) then servedEnded(served, reason: foreignEndingBroken)
+		let routines = wordAt(served, offset: servedRoutines)
+		let entryRoutine = wordAt(routines, offset: routine)
+		if entryRoutine == 0 then servedEnded(served, reason: foreignEndingBroken)
+		let view = wordAt(served, offset: servedView)
+		let depth = wordAt(served, offset: servedDepth)
+		let area = fieldAt(foreignArea(view), offset: foreignRounded(wordAt(running, offset: servingEnd), step: foreignBlockAlignment))
+		__Raw.storeWord(served, offset: servedRunning, value: 0)
+		__Raw.storeWord(served, offset: servedFrame, value: frame)
+		__Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(depth, right: 1))
+		foreignEntryRoom(area)
+		let until = __Raw.callCode2(entryRoutine, arg1: frame, arg2: area)
+		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: slot)
+		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: __Raw.wrappingSub(until, right: foreignArea(view)))
+		requestReplied(served, number: wordAt(running, offset: servingNumber), status: foreignCallbackAsked)
+		answerAwaited(served)
+		if wordAt(view, offset: foreignAnswerStatusOffset) != foreignOk then servedEnded(served, reason: foreignEndingRefused)
+		__Raw.storeWord(served, offset: servedDepth, value: depth)
+		__Raw.storeWord(served, offset: servedFrame, value: outer)
+		__Raw.storeWord(served, offset: servedRunning, value: running)
+		return __Raw.callCode2(wordAt(routines, offset: __Raw.wrappingAdd(routine, right: servedResultOffset)), arg1: frame, arg2: area)
+	end 'foreignEntered'
+
+	// answerAwaited serves the requests that the program makes while it runs the function that C called, each as requestServed does, until the answer
+	// comes.
+	function answerAwaited(served Count)
+		let serving = __Raw.frameBuffer(servingBytes)
+		let room = __Raw.frameBuffer(servingCallRoom)
+		let view = wordAt(served, offset: servedView)
+		while true 'requests'
+			foreignSpun(view, message: foreignNumberOffset, number: __Raw.wrappingAdd(wordAt(served, offset: servedLastNumber), right: 1), most: wordAt(view, offset: foreignSpinOffset))
+			requestTaken(served, serving: serving)
+			if wordAt(serving, offset: servingKind) == foreignKindAnswer 'answered'
+				bindingsTaken(served)
+				return
+			end 'answered'
+			argumentsTaken(served, serving: serving, room: room)
+			let status = requestDone(served, serving: serving)
+			let pages = wordAt(serving, offset: servingCallPages)
+			if pages != 0 then servedPagesFreed(wordAt(serving, offset: servingCall), bytes: pages)
+			requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
+		end 'requests'
+	end 'answerAwaited'
+
+	// foreignJumped ends the worker for the handler of the entry, which the system asks as an exception or a jump of C's unwinds past it.
+	function foreignJumped()
+		servedEnded(wordAt(__Raw.foreignWorkersAddress(), offset: 0), reason: foreignEndingBroken)
+	end 'foreignJumped'
+
+	// foreignEntryRoom gives the callback's area its memory up to an address, before the entry routine writes there.
+	function foreignEntryRoom(until Count)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		if not servedRoomIn(served, until: __Raw.wrappingSub(until, right: wordAt(served, offset: servedView))) then servedEnded(served, reason: foreignEndingTooLarge)
+	end 'foreignEntryRoom'
+#endif

@@ -22,20 +22,23 @@ test 'the description of E3104 names the targets of the list and the condition t
 	if not described.contains(wanted) then panic("the row of E3104 in codes.tsv is to hold: {wanted}")
 end 'the description of E3104 names the targets of the list and the condition that holds on them'
 
-test 'the runtime has every entry of a foreign worker on the systems of the list and none on the others'
+// A system may have the worker before its targets are of the list, as macOS does.
+test 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
 	var entries = 0 as Count
 	for target in ast.knownTargets() 'targets'
-		let calls = ast.targetIndex(ast.foreignTargets(), target: target).isSome()
-		if ast.intrinsicRunsOn(ast.Intrinsic.intrRawForeignWorkersAddress, system: target.system) != calls then panic("foreignWorkersAddress is lowered on {target.name()}, or not, against the list")
+		let serves = not ir.entryMissingOn(ir.Rt.rtServeForeign, system: target.system)
+		if ast.targetIndex(ast.foreignTargets(), target: target).isSome() and not serves then panic("{target.name()} has foreign types and no worker")
+		if ast.intrinsicRunsOn(ast.Intrinsic.intrRawForeignWorkersAddress, system: target.system) != serves then panic("foreignWorkersAddress is lowered on {target.name()}, or not, against the worker's entry")
 		for entry in ir.Rt.allCases 'entries'
 			if entry == ir.Rt.rtNone then continue 'entries'
 			if not ir.rtText(entry).startsWith("rt.foreign.") and entry != ir.Rt.rtServeForeign then continue 'entries'
 			entries = entries + 1
-			if ir.entryMissingOn(entry, system: target.system) == calls then panic("the runtime of {target.name()} has {ir.rtText(entry)}, or not, against the list")
+			let due = ast.hasCallbacks(target) if entry == ir.Rt.rtForeignSlots else serves
+			if ir.entryMissingOn(entry, system: target.system) == due then panic("the runtime of {target.name()} has {ir.rtText(entry)}, or not, against the worker's entry")
 		end 'entries'
 	end 'targets'
 	if entries < 100 then panic("the table has {entries} entries of a foreign worker")
-end 'the runtime has every entry of a foreign worker on the systems of the list and none on the others'
+end 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
 
 let widthsSource = "typealias Longs = Array with CLong\n\ntype Pair\n\tvar tag as CUint8\n\tvar long as CLong\n\tvar next as CUint8\n\tvar unsigned as CUlong\nend 'Pair'\n\nforeign type Maths has library \"m\"\n\tforeign function fixed(a CInt32, b CUint32, c CInt64, d CUint64)\n\tforeign function named(a CInt, b CUint, c CLong, d CUlong, e CSize) returns CLong\n\tforeign function held(consumes p Pair) returns Pair\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 

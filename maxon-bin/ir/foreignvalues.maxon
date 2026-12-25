@@ -7,21 +7,25 @@ enum ForeignFailure
 	outOfRange
 	nullPointer
 	pointerOfAnother
+	// malformed is an area of a callback that no worker leaves, which only a thunk finds (callbackStatus).
+	malformed
 end 'ForeignFailure'
 
 // ForeignCall is a call of C that is being lowered: the word of its worker, the name of the C function, the scope that declares it, the
 // address of its request's area, the number of its worker, which is noReg where no pointer crosses, and the block of each failure,
-// noBlock for one that nothing meets yet.
+// noBlock for one that nothing meets yet. The call of a function of the program by C is one too (runCallback), whose cName is noReg, since its failures
+// are statuses, and whose given is the program's copy of the callback's area, noReg for any other call.
 type ForeignCall
 	var worker as Reg
 	var cName as Reg
 	var from as ast.ForeignScope
 	var area as Reg
+	var given as Reg
 	var number as Reg
 	var failures as BlockIDList
 
 	static function make(worker Reg, cName Reg, consumes from ast.ForeignScope) returns ForeignCall
-		return ForeignCall{worker: worker, cName: cName, from: from, area: noReg, number: noReg, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
+		return ForeignCall{worker: worker, cName: cName, from: from, area: noReg, given: noReg, number: noReg, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
 	end 'make'
 
 	// failing is the block that a failure of the call goes to.
@@ -198,12 +202,12 @@ function copiesWhole(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t
 	return true
 end 'copiesWhole'
 
-// mayBeOutside is whether some bytes that C can write are no value of the type t.
+// mayBeOutside is whether some bytes that C can write are no value of the type t: of a text, those of a null, or that say more than C gave.
 function mayBeOutside(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns bool
 	match ast.foreignShape(p, ms: ms, from: from, t: t) 'shape'
 		scalar(cType) then return not ast.spansCType(p, ms: ms, from: from, t: t, cType: cType)
 		address then return false
-		text(_, _) then panic("ir: a text that C writes")
+		text(_, _) then return true
 		repeated(element, _, _) then return mayBeOutside(p, ms: ms, from: from, t: element)
 		record(offsets) then return anyMayBeOutside(p, ms: ms, from: from, t: t, fields: offsets.count())
 	end 'shape'
@@ -368,7 +372,7 @@ function requireValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
 		scalar(cType) then requirePlaced(l, p: p, ms: ms, call: call, place: place, t: t, cType: cType)
 		address then panic("ir: every address of C's is one")
-		text(_, _) then panic("ir: a text that C writes")
+		text(wide, nullable) then requireText(l, call: call, place: place, wide: wide, nullable: nullable)
 		record(offsets) then requireFields(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets)
 		repeated(_, count, step) then requireFixed(l, p: p, ms: ms, call: call, place: place, t: t, count: count, step: step)
 	end 'shape'
@@ -379,6 +383,44 @@ function requirePlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let outside = call.failing(ForeignFailure.outOfRange, l: l)
 	requireNumber(l, p: p, ms: ms, word: word, t: t, crossed: cType, outside: outside)
 end 'requirePlaced'
+
+// givenOffset is how far into the program's copy of a callback's area place lies, whose word there is of a text: C gives texts to callbacks alone.
+function givenOffset(mutates l Lowerer, call ForeignCall, place ForeignPlace) returns Reg
+	if call.given == noReg then panic("ir: a text that C writes")
+	let address = place.address(l)
+	return wrappingBin(l, op: BinOp.binSub, a: address, b: call.given, unsigned: true)
+end 'givenOffset'
+
+// requireText has the callback fail where the word at place, of a text that C gave it, is null and that is not nullable, or names a text that does not
+// lie in the copy whole.
+function requireText(mutates l Lowerer, mutates call ForeignCall, place ForeignPlace, wide bool, nullable bool)
+	requireWritten(l, call: call, place: place, nullable: nullable)
+	let at = givenOffset(l, call: call, place: place)
+	let isWide = konst(l, value: 1 as Word) if wide else konst(l, value: 0 as Word)
+	let fits = runtime(l, symbol: Rt.rtForeignGivenTextFits, kind: IrKind.kindScalar, args: argsOf3(call.given, b: at, c: isWide))
+	call.require(fits, failure: ForeignFailure.malformed, l: l)
+end 'requireText'
+
+// textValue is a new value of the type t of the text that C gave a callback, whose word is at place.
+function textValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, wide bool, nullable bool) returns Reg
+	if not nullable then return newText(l, p: p, ms: ms, call: call, place: place, t: t, wide: wide)
+	let word = loadPlaced(l, place: place, cType: ast.CType.pointer)
+	let some = NullableValue.begin(l, p: p, ms: ms, address: word, t: t)
+	let text = newText(l, p: p, ms: ms, call: call, place: place, t: some.held, wide: wide)
+	return some.finish(l, p: p, ms: ms, v: text)
+end 'textValue'
+
+function newText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, wide bool) returns Reg
+	let at = givenOffset(l, call: call, place: place)
+	if not wide then return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.given, b: at))
+	let units = runtime(l, symbol: Rt.rtForeignGivenUnits, kind: IrKind.kindManaged, args: argsOf2(call.given, b: at))
+	let text = unfilledRecord(l, p: p, ms: ms, t: t)
+	placePart(l, p: p, ms: ms, record: text, t: t, index: wideTextUnitsField, v: units)
+	return text
+end 'newText'
+
+// The field of a WideText (stdlib/foreign/pointers.maxon).
+let wideTextUnitsField = 0 as Count
 
 function requireFixed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, count Count, step Count)
 	let elements = ForeignElements.fixed(l, p: p, ms: ms, t: t, count: count, step: step)
@@ -404,7 +446,7 @@ function readValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
 		scalar(cType) then return loadNumber(l, p: p, ms: ms, place: place, t: t, cType: cType)
 		address then return readAddress(l, p: p, ms: ms, call: call, place: place, t: t)
-		text(_, _) then panic("ir: a text that C writes")
+		text(wide, nullable) then return textValue(l, p: p, ms: ms, call: call, place: place, t: t, wide: wide, nullable: nullable)
 		record(offsets) then return readRecord(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets)
 		repeated(_, count, step) then return readFixed(l, p: p, ms: ms, call: call, place: place, t: t, count: count, step: step)
 	end 'shape'
@@ -474,19 +516,33 @@ end 'addressValue'
 // pointerValue is a value of the type t, a foreign pointer or an Option with one, of an address that the call gave, null only for
 // an Option.
 function pointerValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
-	let pointer = ast.heldCrossing(p, ms: ms, t: t)
-	if not nullable then return newPointer(l, p: p, ms: ms, call: call, address: address, t: pointer)
-	let kind = kindOf(l, p: p, ms: ms, t: t)
-	let slot = l.b.f.newSlot(kind)
-	let none = emptyCaseValue(l, p: p, ms: ms, t: t)
-	emit(l, i: newStoreSlot(slot, src: none, borrow: false))
-	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
-	let after = branchAround(l, cond: present)
-	let box = newPointer(l, p: p, ms: ms, call: call, address: address, t: pointer)
-	emit(l, i: newStoreSlot(slot, src: box, borrow: false))
-	goTo(l, target: after)
-	return movedOut(l, slot: slot)
+	if not nullable then return newPointer(l, p: p, ms: ms, call: call, address: address, t: t)
+	let some = NullableValue.begin(l, p: p, ms: ms, address: address, t: t)
+	let box = newPointer(l, p: p, ms: ms, call: call, address: address, t: some.held)
+	return some.finish(l, p: p, ms: ms, v: box)
 end 'pointerValue'
+
+// NullableValue is a new value of an `Option`, whose none is C's null, of what C has at an address or by it. The code that makes the value of the type
+// held is written between begin and finish, and runs only where the address is not null.
+type NullableValue
+	export let held as ast.TypeID
+	let slot as Count
+	let after as BlockID
+
+	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, address Reg, t ast.TypeID) returns NullableValue
+		let slot = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: t))
+		let none = emptyCaseValue(l, p: p, ms: ms, t: t)
+		emit(l, i: newStoreSlot(slot, src: none, borrow: false))
+		let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
+		return NullableValue{held: ast.heldCrossing(p, ms: ms, t: t), slot: slot, after: branchAround(l, cond: present)}
+	end 'begin'
+
+	// finish gives the `Option`, which owns v.
+	function finish(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg) returns Reg
+		storeBoxed(l, p: p, ms: ms, slot: slot, v: v, t: held, after: after)
+		return movedOut(l, slot: slot)
+	end 'finish'
+end 'NullableValue'
 
 function newPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID) returns Reg
 	let box = recordAlloc(l, p: p, ms: ms, t: t)

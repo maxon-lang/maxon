@@ -2793,7 +2793,7 @@ function nameTablesAndDatums(mutates u CodeUnit, p ast.Project, mutates ms ast.M
 		end 'new'
 	end 'tables'
 	for i in 0 upto f.datums.count() 'datums'
-		if firstNamed(datums, symbol: f.datums.get(i).symbol, item: f.datums.get(i)) then u.defineDatum(f.datums.get(i))
+		if firstNamed(datums, symbol: f.datums.get(i).symbol, item: f.datums.get(i)) then u.defineDatum(filledDatum(p, ms: ms, d: f.datums.get(i), t: f.callbackType))
 	end 'datums'
 end 'nameTablesAndDatums'
 
@@ -2841,6 +2841,7 @@ end 'droppedTy'
 
 // bodySymbol is the link name of the body at index of the function f, whose link name is enclosing.
 export function bodySymbol(enclosing String, f ir.IrFunction, index Count) returns String
+	if f.bodyAt(index).isCallbackBody() then return f.bodyAt(index).name.clone()
 	return ast.startName(enclosing, index: index) if f.bodyAt(index).startBody.isStart else ast.closureName(enclosing, index: index)
 end 'bodySymbol'
 
@@ -2888,10 +2889,10 @@ export function isBehaviourBody(body ir.IrFunction) returns bool
 	return body.serviceType != ast.noType
 end 'isBehaviourBody'
 
-// isClosureBody is whether a body is called through a function value, or as one is (a parallel loop's chunk), rather than by a
+// isClosureBody is whether a body is called through a function value, or as one is (a parallel loop's chunk), rather than by its address or by a
 // thunk of its own.
 export function isClosureBody(body ir.IrFunction) returns bool
-	return not isBehaviourBody(body) and not body.startBody.isStart
+	return not isBehaviourBody(body) and not body.startBody.isStart and not body.isCallbackBody()
 end 'isClosureBody'
 
 // ownsCaptures is whether a closure of the body owns a value it captured, which its drop routine then drops.
@@ -2919,9 +2920,15 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 	let posted = postedBodies(f)
 	for i in 0 upto f.bodies.count() 'bodies'
 		let body = bodySymbol(symbol, f: f, index: i)
+		let isCallback = f.bodies.get(i).isCallbackBody()
+		if isCallback and not firstSeen(sel.thunks, symbol: body) then continue 'bodies'
+		// The worker runs some of the bodies of a callback type, where nothing stops a thread, and one body serves the functions of every module.
+		let around = sel.u.preemptible
+		if isCallback then sel.u.preemptible = false
 		path.push(i)
-		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: isClosureBody(f.bodies.get(i)), errs: errs)
+		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance or isCallback, closure: isClosureBody(f.bodies.get(i)), errs: errs)
 		try path.pop() otherwise panic("backend: the path of a body ran out")
+		sel.u.preemptible = around
 		if isBehaviourBody(f.bodies.get(i)) 'behaviour'
 			emitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: table.itemAt(posted, at: i))
 		end 'behaviour' else if f.bodies.get(i).startBody.isStart 'start'

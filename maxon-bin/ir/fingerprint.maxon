@@ -48,7 +48,9 @@ export function addFunction(mutates h table.Hasher, p ast.Project, ms ast.Module
 		h.addBool(owned)
 	end 'captures'
 	addNamedType(h, p: p, ms: ms, t: f.serviceType)
-	addNamedType(h, p: p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).errTy)
+	addNamedType(h, p: p, ms: ms, t: f.callbackType)
+	// What the function around a body throws says nothing of a body that every function with a callback of its type makes.
+	addNamedType(h, p: p, ms: ms, t: ast.noType if f.isCallbackBody() else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).errTy)
 	addStart(h, p: p, ms: ms, start: f.threadStart)
 	h.addBool(f.startBody.isStart)
 	addNamedType(h, p: p, ms: ms, t: f.startBody.errTy)
@@ -123,12 +125,18 @@ end 'addNamedFunction'
 // rightly differs from one module to another.
 export function noteLowered(p ast.Project, ms ast.ModuleState, mutates fns IrFunctionList)
 	for i in 0 upto fns.count() 'functions'
-		if not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl)) then continue 'functions'
-		var h = table.Hasher.new()
-		addFunction(h, p: p, ms: ms, f: fns.get(i))
-		markLowered(fns.get(i), digest: h.digest())
+		if ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl)) 'instance'
+			markLowered(fns.get(i), digest: loweredDigest(p, ms: ms, f: fns.get(i)))
+		end 'instance'
+		noteCallbackBodies(p, ms: ms, f: fns.get(i))
 	end 'functions'
 end 'noteLowered'
+
+function loweredDigest(p ast.Project, ms ast.ModuleState, f IrFunction) returns table.Digest
+	var h = table.Hasher.new()
+	addFunction(h, p: p, ms: ms, f: f)
+	return h.digest()
+end 'loweredDigest'
 
 function markLowered(mutates f IrFunction, digest table.Digest)
 	f.loweredAs = LoweredForm.shared(digest.clone())
@@ -136,3 +144,15 @@ function markLowered(mutates f IrFunction, digest table.Digest)
 		markLowered(f.bodies.get(i), digest: digest)
 	end 'bodies'
 end 'markLowered'
+
+// noteCallbackBodies gives each body of a callback type in f, whether or not f is linked once, the digest of itself alone.
+function noteCallbackBodies(p ast.Project, ms ast.ModuleState, mutates f IrFunction)
+	for i in 0 upto f.bodies.count() 'bodies'
+		if not f.bodies.get(i).isCallbackBody() 'nested'
+			noteCallbackBodies(p, ms: ms, f: f.bodies.get(i))
+			continue 'bodies'
+		end 'nested'
+		let digest = loweredDigest(p, ms: ms, f: f.bodies.get(i))
+		markLowered(f.bodies.get(i), digest: digest)
+	end 'bodies'
+end 'noteCallbackBodies'

@@ -1,0 +1,172 @@
+// C calls the program back, which calls the library again, up to fifty deep, in the worker's process: 60 calls from a fixed seed, each with up
+// to 400 argument words and each callback with up to 3,000. Every side finds its own words once what it called is done: C its arguments, in the
+// record of its call, and the program what C gave it, in the callback's area, which the areas of the later calls and callbacks lie past. Each
+// result comes back to the one that asked for it. Between two of them C calls back a second time, whose area starts where the first one's
+// did.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> 60 calls and 1733 in them each got their own result: true
+//> fifty deep: true
+//> no binding is left: true
+
+#if os(Windows) or os(Linux)
+	let rounds = 60 as Count
+
+	let mostDepth = 50 as Count
+
+	let mostArguments = 400 as Count
+
+	let mostGiven = 3000 as Count
+
+	let seed = 0x9E3779B97F4A7C15 as RandomBits
+
+	let functionIndex = 0 as Count
+
+	// The argument words of the C function: the callback's address, how many more calls are to be made in it, how many words follow, and what they are
+	// made of.
+	let addressArgument = 0 as Count
+
+	let depthArgument = 1 as Count
+
+	let countArgument = 2 as Count
+
+	let keyArgument = 3 as Count
+
+	let leadingArguments = 4 as Count
+
+	// What the program keeps for the test, which the callbacks get as the library value: the worker, the record of the callback type, how many calls were
+	// made in others, how deep the calls are and were at the most, and whether something was not what it should be.
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchCalls = 16 as Count
+
+	let benchDepth = 24 as Count
+
+	let benchDeepest = 32 as Count
+
+	let benchWrong = 40 as Count
+
+	let benchBytes = 48 as Count
+
+	// wordOf is the word at index of those that are made of a key.
+	function wordOf(key Count, index Count) returns Count
+		return drawn((key xor index or 1) as RandomBits) as Count
+	end 'wordOf'
+
+	// answerOf is what a call or a callback of a key and a count gives.
+	function answerOf(key Count, count Count) returns Count
+		return wordOf(__Raw.wrappingAdd(key, right: count), index: 7)
+	end 'answerOf'
+
+	// madeOf is whether count words at an address are those that are made of a key.
+	function madeOf(words Count, count Count, key Count) returns bool
+		for i in 0 upto count 'words'
+			if wordAt(words, offset: servedEntries(i, each: wordBytes)) != wordOf(key, index: i) then return false
+		end 'words'
+		return true
+	end 'madeOf'
+
+	// deepC is the C function: it calls back with words of its own, and once more with none to call, and gives its answer where all was right.
+	function deepC(call Count) returns Count
+		let key = handArgument(call, index: keyArgument)
+		let count = handArgument(call, index: countArgument)
+		let words = fieldAt(call, offset: foreignCallArgumentsOffset + leadingArguments * wordBytes)
+		var right = madeOf(words, count: count, key: key)
+		let depth = handArgument(call, index: depthArgument)
+		if depth != 0 then right = right and calledWith(handArgument(call, index: addressArgument), depth: depth, key: wordOf(key, index: 1))
+		right = calledWith(handArgument(call, index: addressArgument), depth: 0, key: wordOf(key, index: 2)) and right
+		return answerOf(key, count: count) if right and madeOf(words, count: count, key: key) else 0
+	end 'deepC'
+
+	// calledWith calls the callback with words made of a key, after the depth, the key and the count, and is whether its answer is right.
+	function calledWith(address Count, depth Count, key Count) returns bool
+		let count = key mod mostGiven
+		let bytes = foreignRounded(servedEntries(__Raw.wrappingAdd(count, right: 3), each: wordBytes), step: foreignCommitStep)
+		let words = servedPages(bytes)
+		__Raw.storeWord(words, offset: 0, value: depth)
+		__Raw.storeWord(words, offset: wordBytes, value: key)
+		__Raw.storeWord(words, offset: 2 * wordBytes, value: count)
+		for i in 0 upto count 'words'
+			__Raw.storeWord(words, offset: servedEntries(__Raw.wrappingAdd(i, right: 3), each: wordBytes), value: wordOf(key, index: i))
+		end 'words'
+		let answer = handCalled(address, words: words, count: __Raw.wrappingAdd(count, right: 3))
+		let kept = madeOf(fieldAt(words, offset: 3 * wordBytes), count: count, key: key)
+		servedPagesFreed(words, bytes: bytes)
+		return kept and answer == answerOf(key, count: count)
+	end 'calledWith'
+
+	// deepThunk is the function that C calls: it calls the library again unless C says that it is not to.
+	function deepThunk(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let depth = given(area, index: 0)
+		let key = given(area, index: 1)
+		let count = given(area, index: 2)
+		let words = fieldAt(area, offset: givenWords + 3 * wordBytes)
+		if wordAt(area, offset: givenCount) != __Raw.wrappingAdd(count, right: 3) or not madeOf(words, count: count, key: key) or capturedBy(box) != wordAt(bench, offset: benchDepth) then __Raw.storeWord(bench, offset: benchWrong, value: 1)
+		if depth != 0 'deeper'
+			__Raw.storeWord(bench, offset: benchCalls, value: __Raw.wrappingAdd(wordAt(bench, offset: benchCalls), right: 1))
+			called(bench, depth: __Raw.wrappingSub(depth, right: 1), key: wordOf(key, index: 3))
+			if not madeOf(words, count: count, key: key) then __Raw.storeWord(bench, offset: benchWrong, value: 1)
+		end 'deeper'
+		gives(area, result: answerOf(key, count: count))
+		return foreignOk
+	end 'deepThunk'
+
+	// called makes a call of the C function in which depth more are made, with a callback of its own that captures how deep it is.
+	function called(bench Count, depth Count, key Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		let level = __Raw.wrappingAdd(wordAt(bench, offset: benchDepth), right: 1)
+		let count = key mod mostArguments
+		let box = boxOf(0, captured: level)
+		__Raw.storeWord(bench, offset: benchDepth, value: level)
+		if level > wordAt(bench, offset: benchDeepest) then __Raw.storeWord(bench, offset: benchDeepest, value: level)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: __Raw.wrappingAdd(count, right: leadingArguments), places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: argumentAt(depthArgument), value: depth)
+		foreignWord(worker, at: argumentAt(countArgument), value: count)
+		foreignWord(worker, at: argumentAt(keyArgument), value: key)
+		for i in 0 upto count 'words'
+			foreignWord(worker, at: argumentAt(__Raw.wrappingAdd(i, right: leadingArguments)), value: wordOf(key, index: i))
+		end 'words'
+		done(worker, status: foreignCall(worker, index: functionIndex, givesText: 0), step: "a call {level} deep")
+		if foreignResult(worker) != answerOf(key, count: count) then __Raw.storeWord(bench, offset: benchWrong, value: 1)
+		foreignLeave(worker)
+		freeUncounted(box)
+		__Raw.storeWord(bench, offset: benchDepth, value: __Raw.wrappingSub(level, right: 1))
+	end 'called'
+
+	function harness() returns ExitCode
+		let worker = handWorker()
+		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("deepC"))
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("deepThunk"), name: "Deep"))
+		var state = seed
+		for round in 0 upto rounds 'rounds'
+			state = drawn(state)
+			called(bench, depth: __Raw.wrappingSub(mostDepth, right: 1) if round == 0 else (state / 1024) as Count mod mostDepth, key: state as Count)
+		end 'rounds'
+		print("{rounds} calls and {wordAt(bench, offset: benchCalls)} in them each got their own result: {wordAt(bench, offset: benchWrong) == 0}\n")
+		print("fifty deep: {wordAt(bench, offset: benchDeepest) == mostDepth}\n")
+		print("no binding is left: {wordAt(foreignCallbacks(worker), offset: callbacksLentCount) == 0}\n")
+		foreignClose(worker)
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

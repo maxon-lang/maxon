@@ -192,10 +192,10 @@ const	largeBoxPadBytes	16	plain	runtime ir model	-	what a large box's run holds 
 
 # A closure is a counted box: a function value is one word, the address of it, and copying the value shares the box.
 const	closureCountOffset	0	words	backend runtime	-	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
-const	closureCodeOffset	1	words	backend model	-	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
+const	closureCodeOffset	1	words	backend model runtime	-	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
 const	closureDropOffset	2	words	backend	-	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
-const	closureCapturesOffset	3	words	ir backend	-	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
-const	closureCaptureBytes	2	words	ir backend	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
+const	closureCapturesOffset	3	words	ir backend runtime	-	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
+const	closureCaptureBytes	2	words	ir backend runtime	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
 
 # An interface value is the box of a value of a type that implements the interface, and the address of the table of
 # that type's code for the interface, the box owned like a record's: the address a word, and the value as many as it
@@ -1138,6 +1138,7 @@ const	foreignStampOffset	13	words	runtime	-	where the section holds the build ID
 const	foreignAreaStartOffset	14	words	runtime	-	where a request holds where its area starts, in bytes from foreignAreaOffset and a multiple of foreignBlockAlignment: past the area of the request that it is made during, and 0 where it is made during none.
 const	foreignProgramSleepOffset	15	words	runtime	-	where the section says whether the program sleeps until the worker's next message: foreignSideAsleep, foreignSideAwake or foreignSideWoken.
 const	foreignWorkerSleepOffset	16	words	runtime	-	where the section says whether the worker sleeps until the next request, as foreignProgramSleepOffset does of the program.
+const	foreignEndingReasonOffset	17	words	runtime	-	where the worker says why it ends itself, before it does: foreignEndingUnsaid for an end that is C's own.
 const	foreignAreaOffset	18	words	runtime	-	where the areas start, a multiple of foreignBlockAlignment.
 const	foreignBlockAlignment	16	plain	runtime	-	what the offset of a block in the area is a multiple of: the alignment of what C's malloc gives.
 const	foreignSideAsleep	3	plain	runtime	-	what a side writes in its word, with the number of the message added, before it looks for that message a last time and sleeps.
@@ -1152,16 +1153,99 @@ const	foreignKindLookUp	2	plain	runtime	-	a request to find the function of an i
 const	foreignKindCallWord	3	plain	runtime	-	a request to call the function of an index, whose result is a word.
 const	foreignKindCallText	4	plain	runtime	-	a request to call the function of an index, whose result is C's text, copied into the section.
 const	foreignKindClose	5	plain	runtime	-	a request to end by the C runtime's exit(0), which nothing answers.
-const	foreignOk	0	plain	runtime	-	the status of a request that was done.
+const	foreignKindAnswer	6	plain	runtime	-	the kind of the program's answer to a callback, which lies in the callback's area.
+const	foreignOk	0	plain	runtime ir	-	the status of a request that was done.
 const	foreignNullText	1	plain	runtime	-	the status of a call for a text that gave a null pointer.
 const	foreignNotFound	2	plain	runtime	-	the status of a load or a look up that found nothing, whose reason is the system's error, or its text where the system gives one.
 const	foreignTooLarge	3	plain	runtime	-	the status of a call whose texts the section or the memory of the machine has no room for.
 const	foreignHoldsZero	4	plain	runtime	-	the status of a lent text that holds a zero byte, where C would end it.
-const	foreignCrashed	5	plain	runtime	-	the status of the request during which the worker died of an exception or a signal, whose detail is the exception's code or the signal's number.
+const	foreignCrashed	5	plain	runtime ir	-	the status of the request during which the worker died of an exception or a signal, whose detail is the exception's code or the signal's number.
 const	foreignExited	6	plain	runtime	-	the status of the request during which the library ended the worker, whose detail is the exit code.
 const	foreignEnded	7	plain	runtime	-	the status of every request after the worker died.
 const	foreignNotStarted	8	plain	runtime	-	the status of a worker's reply that it serves no request, whose text says why, and of every request to a worker that was not started, whose detail is the system's error of the step that failed.
 const	foreignCallbackAsked	9	plain	runtime	-	the status of a message of the worker that is no reply: C calls the program back.
+const	foreignProtocolBroken	10	plain	runtime	-	the status of a call during which C broke the rules of a callback, or a message of the worker was of another call than the running one.
+const	foreignCallbackEnded	11	plain	runtime	-	the status of a call during which C called a function whose binding has ended, whose text is the name of the callback type.
+const	foreignCallbacksFull	12	plain	runtime	-	the status of a call or a keep that needs a slot when every slot is taken, which reaches no C function.
+const	foreignCallbackOutside	13	plain	runtime ir	-	the status of a call during which C gave a callback a number that is none of its declared type.
+const	foreignCallbackNull	14	plain	runtime ir	-	the status of a call during which C gave a callback a null pointer where its type has no Option.
+const	foreignCallbackOther	15	plain	runtime ir	-	the status of a call during which a callback gave C a pointer of another library value.
+
+# What the two sides say of callbacks (runtime/foreigncallbacks.maxon), in words from the start of the section: the start of the areas, which a
+# program whose C calls it back leaves free of them (foreignCallbackHeadBytes), and which one without a callback has none of. The worker writes
+# the first four with each message, and the program the others but the code's start.
+const	foreignCallbackRequestOffset	18	words	runtime	-	where a message of the worker holds the number of the request that it is of: the one it answers, or the call during which C called back.
+const	foreignCallbackDepthOffset	19	words	runtime	-	where a message of the worker holds how many callbacks C waits for, the one that it asks for among them.
+const	foreignCallbackSlotOffset	20	words	runtime	-	where a callback holds its slot, below foreignSlots.
+const	foreignCallbackEndOffset	21	words	runtime	-	where a callback holds the end of its area, in bytes from foreignAreaOffset, whose start is the first multiple of foreignBlockAlignment past the area of its request.
+const	foreignAnswerStatusOffset	22	words	runtime	-	where the answer to a callback holds foreignOk, or anything else where the program refuses it and the worker ends.
+const	foreignBindingCountOffset	23	words	runtime	-	where a call and an answer to a callback hold how many bindings come with them.
+const	foreignBindingStartOffset	24	words	runtime	-	where a call and an answer to a callback hold where the list of their bindings starts, in bytes from foreignAreaOffset.
+const	foreignSpinOffset	25	words	runtime	-	where the program says for how long a side looks for a message of a callback before it sleeps, in the ticks of foreignTicks, and 0 on a machine of one processor.
+const	foreignCodeStartOffset	26	words	runtime	-	where the worker says at its start where its image has the code, by which the program knows the address that a slot's stub has in the worker.
+const	foreignCallbackHeadBytes	16	words	runtime	-	what the words of callbacks take, a multiple of foreignBlockAlignment.
+const	foreignBindingSlotOffset	0	words	runtime	-	where a binding holds its slot.
+const	foreignBindingEntryOffset	1	words	runtime	-	where a binding holds the entry routine of the slot, as an offset in the program's code.
+const	foreignBindingResultOffset	2	words	runtime	-	where a binding holds the result routine of the slot, as an offset in the program's code.
+const	foreignBindingBytes	3	words	runtime	-	the size of a binding.
+const	foreignSlots	1024	plain	runtime backend	-	how many functions of the program C can have the addresses of at once, for one worker: the stubs that the worker's image has for them.
+const	foreignEndingUnsaid	0	plain	runtime	-	the reason of an end that is C's own, as a new section says.
+const	foreignEndingBroken	1	plain	runtime	-	the reason of a worker that found C to break the rules of a callback: a thread of C's own called back, or C jumped over a callback.
+const	foreignEndingOutside	2	plain	runtime	-	the reason of a worker that C called back in while no call of a C function ran: during a load, a look up or the close.
+const	foreignEndingTooLarge	3	plain	runtime	-	the reason of a worker that had no room for the arguments of a callback.
+const	foreignEndingRefused	4	plain	runtime	-	the reason of a worker whose callback the program refused.
+
+# What the program's code says of a callback type to the entries that bind a function to a slot (runtime/foreigncallbacks.maxon), in words from its
+# start, on the frame of the caller.
+const	foreignCallbackTypeThunkOffset	0	words	runtime ir	-	where the record of a callback type holds the address of its thunk, which runs the function in the program: (box, address of the library value's word, area) -> foreignOk, or the status that refuses the callback.
+const	foreignCallbackTypeEntryOffset	1	words	runtime ir	-	where the record of a callback type holds the address of its entry routine, which copies C's arguments in the worker: (frame, area) -> the address of the area's end.
+const	foreignCallbackTypeResultOffset	2	words	runtime ir	-	where the record of a callback type holds the address of its result routine, which lays the result out for C in the worker: (frame, area) -> the result word.
+const	foreignCallbackTypeStubsOffset	3	words	runtime ir	-	where the record of a callback type holds the address of the stub of slot 0 in the program's code.
+const	foreignCallbackTypeStubBytesOffset	4	words	runtime ir	-	where the record of a callback type holds how far apart the stubs of two slots are.
+const	foreignCallbackTypeNameOffset	5	words	runtime	-	where the record of a callback type holds the address of the type's name, which lies in the program's image.
+const	foreignCallbackTypeNameBytesOffset	6	words	runtime	-	where the record of a callback type holds the length in bytes of the type's name.
+const	foreignCallbackTypeWritesOffset	7	words	runtime ir	-	where the record of a callback type holds 1 for a type whose functions write what they capture, which run once at a time, and 0 for any other.
+const	foreignCallbackTypeDropOffset	8	words	runtime ir	-	where the record of a callback type holds the address of the routine that drops a function value: (box).
+const	foreignCallbackTypeBytes	9	words	runtime	-	the size of the record of a callback type.
+
+# The code that C calls the program by (rt.foreign.slots): the stubs of the slots, the entry that each calls, the handler that the system asks as it
+# unwinds past the entry, and on Windows the unwind data of the two (runtime/windows_foreign.maxon, foreignSlotsDescribed).
+const	foreignSlotStubBytes	8	plain	runtime backend ir	-	how far apart the stubs of two slots are: a call of the entry, whose return address says which slot it is, padded so that no low bit of a function's address is set.
+const	foreignSlotEntryOffset	8192	plain	runtime backend	-	where the entry starts, past the last stub.
+const	foreignSlotHandlerOffset	8448	plain	runtime backend	-	where the entry ends and its handler starts, a multiple of 4.
+const	foreignSlotUnwindOffset	8512	plain	runtime backend	-	where the UNWIND_INFO of the entry lies, a multiple of 4.
+const	foreignSlotLeafUnwindOffset	8528	plain	runtime backend	-	where the UNWIND_INFO of the stubs lies, which have no frame.
+const	foreignSlotCodeBytes	8532	plain	backend	-	the size of the stubs, the entry, the handler and the unwind data.
+
+# The record that the entry of a callback makes on C's stack, in words from its start: what C passed in registers, by their number in the
+# order of the convention (backend/foreignconventions.maxon), and what it gets back in them.
+const	foreignFrameWordsOffset	0	words	runtime backend	-	where the record of an entry holds the registers of whole numbers and addresses that C passes arguments in, up to eight.
+const	foreignFrameFloatsOffset	8	words	runtime backend	-	where the record of an entry holds the low 8 bytes of the registers of floats that C passes arguments in, up to eight.
+const	foreignFrameStackOffset	16	words	runtime backend	-	where the record of an entry holds the address of the arguments that C passed on the stack.
+const	foreignFrameStackPointerOffset	17	words	runtime backend	-	where the record of an entry holds the stack pointer as C entered the slot, on x64 the address of C's return address.
+const	foreignFrameResultPlaceOffset	18	words	runtime backend	-	where the record of an entry holds the register that a convention keeps for the address of a result.
+const	foreignFrameResultWordsOffset	19	words	runtime backend	-	where the record of an entry holds the registers of whole numbers and addresses that C gets a result in, up to two.
+const	foreignFrameResultFloatsOffset	21	words	runtime backend	-	where the record of an entry holds the low 8 bytes of the registers of floats that C gets a result in, up to four.
+const	foreignFrameBytes	26	words	runtime backend	-	the size of the record of an entry, a multiple of the stack's alignment.
+
+# What the routines of a callback type are told to do in the worker (backend/callbacksteps.maxon, runtime/foreignentry.maxon), in the image's
+# constants: how many bytes the area of a callback has before the first text, how many steps there are, and the steps.
+const	foreignStepsFixedOffset	0	words	runtime	-	where a list of steps holds the bytes of the area before the first text, 0 for the steps of a result.
+const	foreignStepsCountOffset	1	words	runtime	-	where a list of steps holds how many there are.
+const	foreignStepsStartOffset	2	words	runtime	-	where a list of steps holds the first of them.
+const	foreignStepActionOffset	0	words	runtime	-	where a step holds its action.
+const	foreignStepSourceOffset	1	words	runtime	-	where a step holds the offset of what it reads.
+const	foreignStepTargetOffset	2	words	runtime	-	where a step holds the offset of what it writes.
+const	foreignStepLengthOffset	3	words	runtime	-	where a step holds how many bytes it copies.
+const	foreignStepBytes	4	words	runtime	-	the size of a step.
+const	foreignStepRegister	0	plain	runtime backend	-	the step that copies an argument from the record of the entry to the area.
+const	foreignStepStack	1	plain	runtime backend	-	the step that copies an argument from C's stack to the area.
+const	foreignStepCopied	2	plain	runtime backend	-	the step that copies to the area the record whose address a word of the area has, as C passes a record by value whose convention passes the address of a copy.
+const	foreignStepRecord	3	plain	runtime backend	-	foreignStepCopied of a record that C gives the address of, which may be null: nothing is copied then.
+const	foreignStepText	4	plain	runtime backend	-	the step that copies to the end of the area the text whose address a word of the area has, and writes its offset there; a null address stays 0.
+const	foreignStepWideText	5	plain	runtime backend	-	foreignStepText of a text of UTF-16.
+const	foreignStepResult	6	plain	runtime backend	-	the step that copies a part of the result from the area to the record of the entry.
+const	foreignStepResultRecord	7	plain	runtime backend	-	the step that copies the result from the area to the address that a word of the record of the entry has, which C gets as the result word.
 
 # The program's record of a request, in words from its start (runtime/foreign.maxon, foreignEnter): on the frame of the code of a C function
 # for a call, so that a request that is made while C runs has another, and within the worker's record for any other request.
@@ -2523,6 +2607,7 @@ import	windows	GetCurrentDirectoryW	-	-
 import	windows	GetCurrentProcess	-	-
 import	windows	GetCurrentProcessId	-	-
 import	windows	GetCurrentThread	-	-
+import	windows	GetCurrentThreadId	-	-
 import	windows	GetEnabledXStateFeatures	-	-
 import	windows	GetEnvironmentStringsW	-	-
 import	windows	GetEnvironmentVariableW	-	-
@@ -2595,6 +2680,8 @@ import	windows	RemoveDirectoryW	-	-
 import	windows	ResetEvent	-	-
 import	windows	ResumeThread	-	-
 import	windows	RtlAddFunctionTable	-	-
+import	windows	RtlDeleteFunctionTable	-	-
+import	windows	RtlLookupFunctionEntry	-	-
 import	windows	SetConsoleCP	-	-
 import	windows	SetConsoleCtrlHandler	-	-
 import	windows	SetConsoleMode	-	-
@@ -2609,6 +2696,7 @@ import	windows	SetFilePointerEx	-	-
 import	windows	SetFileTime	-	-
 import	windows	SetHandleInformation	-	-
 import	windows	SetInformationJobObject	-	-
+import	windows	SetLastError	-	-
 import	windows	SetPriorityClass	-	-
 import	windows	SetProcessAffinityMask	-	-
 import	windows	SetThreadContext	-	-

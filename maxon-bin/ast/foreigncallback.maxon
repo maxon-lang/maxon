@@ -1,0 +1,201 @@
+// What C gives a function of the program that it calls, and where each part lies in the callback's area (runtime/foreignentry.maxon): the one
+// description that the worker's routines of the type copy by (backend/callbacksteps.maxon) and that its thunk in the program reads by
+// (ir/foreigncallback.maxon).
+//
+// The area starts with the room of the result, as C has it, at least a word. The word of each argument follows: a number as the register or
+// the stack had it, of which only the bytes of its C type say anything, the address that a foreign pointer has, 0 for the null of a record or
+// a text, the offset of a text in the area, and any other word for a record that is there. Then come the records, and past them each
+// text, wherever it was: its length in bytes, and its bytes.
+
+// CallbackArgument is an argument that C gives: its type and how it crosses, where its word lies, and where its record does, 0 for an
+// argument that is no record.
+export type CallbackArgument
+	export var ty as TypeID
+	export var conv as Convention
+	export var crossing as ForeignCrossing
+	export var word as Count
+	export var record as Count
+
+	export static function make(ty TypeID, conv Convention, consumes crossing ForeignCrossing, word Count, record Count) returns CallbackArgument
+		return CallbackArgument{ty: ty, conv: conv, crossing: crossing, word: word, record: record}
+	end 'make'
+
+	// recordInC is the record that C has for the argument, by value or behind an address, or none for any other.
+	export function recordInC() returns Option with CValue
+		return match crossing 'crossing'
+			byValue(value) gives Option.some(value.clone()) if value.isRecord else Option.none
+			address(value, _) gives Option.some(value.clone())
+			text(_, _) gives Option.none
+			pointer(_) gives Option.none
+			elements(_) gives panic("ast: an array that C gives a callback")
+			callback(fault) gives panic("ast: {fault.place} does not cross to a callback")
+			refused(fault) gives panic("ast: {fault.place} does not cross to a callback")
+		end 'crossing'
+	end 'recordInC'
+end 'CallbackArgument'
+
+export typealias CallbackArguments = Array with CallbackArgument
+
+// CallbackText is a word of the area where C has the address of a text.
+export type CallbackText
+	export var word as Count
+	export var wide as bool
+
+	export static function make(word Count, wide bool) returns CallbackText
+		return CallbackText{word: word, wide: wide}
+	end 'make'
+end 'CallbackText'
+
+export typealias CallbackTexts = Array with CallbackText
+
+// isCallbackType is whether C could call a function of the type t: its first parameter is a library value, which it may change, C can give each
+// other one, and take its result. reads is the target's record of the module that asks.
+export function isCallbackType(p Project, ms ModuleState, t TypeID, mutates reads TargetReads) returns bool
+	if not hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.funcTy) or funcParamCount(ms.types, reads: p.types, t: t) == 0 then return false
+	let library = funcParamType(ms.types, reads: p.types, t: t, index: 0)
+	if funcParamConv(ms.types, reads: p.types, t: t, index: 0) != Convention.convMutates or foreignKindOf(p, ms: ms, t: library) != ForeignKind.library then return false
+	let from = scopeOf(p, ms: ms, library: library, reads: reads)
+	for i in 1 upto funcParamCount(ms.types, reads: p.types, t: t) 'params'
+		if not isCallbackParameter(p, ms: ms, from: from, t: t, index: i as Count) then return false
+	end 'params'
+	return match foreignResult(p, ms: ms, from: from, name: "", t: funcResult(ms.types, reads: p.types, t: t)) 'result'
+		some(crossing) gives isCallbackResult(crossing)
+		none gives true
+	end 'result'
+end 'isCallbackType'
+
+// scopeOf is what the module that declares the foreign type library sees of C, by which the callbacks of the type cross.
+function scopeOf(p Project, ms ModuleState, library TypeID, mutates reads TargetReads) returns ForeignScope
+	return ForeignScope.of(p, module: typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: library)).decl.module, reads: reads)
+end 'scopeOf'
+
+function isCallbackParameter(p Project, ms ModuleState, from ForeignScope, t TypeID, index Count) returns bool
+	let conv = funcParamConv(ms.types, reads: p.types, t: t, index: index)
+	if conv != Convention.convLet and conv != Convention.convConsumes then return false
+	return match foreignParameter(p, ms: ms, from: from, param: ParamSpec.make("", ty: funcParamType(ms.types, reads: p.types, t: t, index: index), conv: conv)) 'crossing'
+		byValue or
+		address or
+		text or
+		pointer gives true
+		elements or
+		callback or
+		refused gives false
+	end 'crossing'
+end 'isCallbackParameter'
+
+function isCallbackResult(crossing ForeignCrossing) returns bool
+	return match crossing 'crossing'
+		byValue or
+		pointer gives true
+		address or
+		text or
+		elements or
+		callback or
+		refused gives false
+	end 'crossing'
+end 'isCallbackResult'
+
+// CallbackLayout is the layout of the area of a callback type: the foreign type of its library, the scope that declares that one, by
+// which what crosses is laid out, the arguments past the library value, the texts in the order that the worker copies them,
+// the result, and how many bytes lie before the first text.
+export type CallbackLayout
+	export var library as TypeID
+	export var from as ForeignScope
+	export var arguments as CallbackArguments
+	export var texts as CallbackTexts
+	export var resultTy as TypeID
+	export var result as Option with ForeignCrossing
+	export var fixedBytes as Count
+
+	export static function make(library TypeID, consumes from ForeignScope, consumes arguments CallbackArguments, consumes texts CallbackTexts, resultTy TypeID, consumes result Option with ForeignCrossing, fixedBytes Count) returns CallbackLayout
+		return CallbackLayout{library: library, from: from, arguments: arguments, texts: texts, resultTy: resultTy, result: result, fixedBytes: fixedBytes}
+	end 'make'
+
+	// of is the layout of the callback type t, a function type whose first parameter is the library value.
+	export static function of(p Project, ms ModuleState, t TypeID, mutates reads TargetReads) returns CallbackLayout
+		let library = funcParamType(ms.types, reads: p.types, t: t, index: 0)
+		let from = scopeOf(p, ms: ms, library: library, reads: reads)
+		let resultTy = funcResult(ms.types, reads: p.types, t: t)
+		let result = foreignResult(p, ms: ms, from: from, name: "", t: resultTy)
+		var layout = CallbackLayout.make(library, from: from, arguments: CallbackArguments.create(0), texts: CallbackTexts.create(0), resultTy: resultTy, result: result, fixedBytes: 0)
+		let room = layout.resultBytes()
+		let words = alignedUp(room if room > sizeofWord else sizeofWord, alignment: callbackRecordAlignment)
+		let count = table.predecessor(funcParamCount(ms.types, reads: p.types, t: t))
+		layout.fixedBytes = leafOffset(count, size: sizeofWord, within: words)
+		for i in 0 upto count 'arguments'
+			layout.place(p, ms: ms, t: t, index: table.successor(i as Count), word: leafOffset(i as Count, size: sizeofWord, within: words))
+		end 'arguments'
+		return layout
+	end 'of'
+
+	// place gives the parameter of an index its place in the area.
+	function place(mutates self, p Project, ms ModuleState, t TypeID, index Count, word Count)
+		let ty = funcParamType(ms.types, reads: p.types, t: t, index: index)
+		let conv = funcParamConv(ms.types, reads: p.types, t: t, index: index)
+		var argument = CallbackArgument.make(ty, conv: conv, crossing: foreignParameter(p, ms: ms, from: from, param: ParamSpec.make("", ty: ty, conv: conv)), word: word, record: 0)
+		match argument.recordInC() 'record'
+			some(value) then argument.record = self.recordRoom(value)
+			none then break
+		end 'record'
+		match argument.crossing 'text'
+			text(wide, _) then texts.push(CallbackText.make(word, wide: wide))
+			byValue or
+			address or
+			elements or
+			pointer or
+			callback or
+			refused then break
+		end 'text'
+		if argument.record != 0 then self.placeTexts(p, ms: ms, t: heldCrossing(p, ms: ms, t: ty), at: argument.record)
+		arguments.push(argument)
+	end 'place'
+
+	// recordRoom takes the room of a record at the end of what lies in the area so far, and gives its offset.
+	function recordRoom(mutates self, value CValue) returns Count
+		let at = alignedUp(fixedBytes, alignment: callbackRecordAlignment)
+		fixedBytes = alignedUp(leafOffset(1, size: value.size, within: at), alignment: sizeofWord)
+		return at
+	end 'recordRoom'
+
+	// placeTexts adds each text of a value of the type t whose bytes lie at an offset of the area.
+	function placeTexts(mutates self, p Project, ms ModuleState, t TypeID, at Count)
+		match foreignShape(p, ms: ms, from: from, t: t) 'shape'
+			text(wide, _) then texts.push(CallbackText.make(at, wide: wide))
+			record(offsets) then self.placeFieldTexts(p, ms: ms, t: t, offsets: offsets, at: at)
+			// An element of an array holds no text.
+			repeated(_, _, _) then return
+			scalar(_) then return
+			address then return
+		end 'shape'
+	end 'placeTexts'
+
+	function placeFieldTexts(mutates self, p Project, ms ModuleState, t TypeID, offsets COffsets, at Count)
+		let origin = originOf(ms.types, reads: p.types, t: t)
+		for (i, offset) in offsets.enumerated() 'fields'
+			self.placeTexts(p, ms: ms, t: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i as Count).ty, at: leafOffset(1, size: offset, within: at))
+		end 'fields'
+	end 'placeFieldTexts'
+
+	// signature is what crosses at C's call.
+	export function signature() returns ForeignSignature
+		var args = CValues.create(0)
+		for argument in arguments 'arguments'
+			args.push(argument.crossing.passed())
+		end 'arguments'
+		return match result 'result'
+			some(crossing) gives ForeignSignature.make(args, result: Option.some(crossing.passed()))
+			none gives ForeignSignature.make(args, result: Option.none)
+		end 'result'
+	end 'signature'
+
+	// resultBytes is how many bytes C has for the result.
+	export function resultBytes() returns Count
+		return match result 'result'
+			some(crossing) gives crossing.passed().size
+			none gives 0 as Count
+		end 'result'
+	end 'resultBytes'
+end 'CallbackLayout'
+
+// callbackRecordAlignment is what the offset of a record in the area is a multiple of: the alignment of what C's malloc gives.
+let callbackRecordAlignment = 16 as Count

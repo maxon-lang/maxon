@@ -239,6 +239,12 @@
 
 	let functionTableUnwind = 8 as Count
 
+	// The rows of the code from the callbacks' slots on: the stubs, their entry, and all that follows it.
+	let slotTableRows = 3
+
+	// A place in no table of functions.
+	let noFunctionTable = 0 as Count
+
 	// serveForeign is the life of a worker, in a process that the marker says is one. startData is the address of the unwind data of a
 	// function that keeps the chain of frame pointers, and handler that of the worker's console handler.
 	function serveForeign(startData Count, handler Count)
@@ -325,6 +331,49 @@
 		if dword(__Raw.callImport3("RtlAddFunctionTable", arg1: table, arg2: 1, arg3: start)) == 0 then refuse("maxon: Windows refused the unwind data of a foreign library's worker\n")
 	end 'framesDescribed'
 
+	#if arch(x64)
+		// foreignSlotsDescribed gives the system the unwind data of the code that C calls the program by, once in a worker whose program has callbacks and
+		// before C has the address of a slot. The entry's names the handler that ends the worker as C unwinds past a callback, and is written, as is the stubs',
+		// in the code beside them, at places from the slots on that never change. So a table of its own, based at the slots, takes over from the one of
+		// framesDescribed there. The system reads a table where it lies for as long as it has it.
+		function foreignSlotsDescribed()
+			let start = __Raw.codeStartAddress()
+			let slots = __Raw.foreignSlotsAddress()
+			var base = 0 as Count
+			let whole = __Raw.callImport3("RtlLookupFunctionEntry", arg1: start, arg2: __Raw.addressOf(base), arg3: 0)
+			if whole == noFunctionTable or not said(__Raw.callImport1("RtlDeleteFunctionTable", arg1: whole)) then refuse(foreignUnwindRefused)
+			let unwind = __Raw.wrappingAdd(start, right: __Raw.loadWord32(whole, offset: functionTableUnwind))
+			let last = __Raw.wrappingAdd(start, right: __Raw.loadWord32(whole, offset: functionTableEnd))
+			__Raw.storeWord32(whole, offset: functionTableEnd, value: __Raw.wrappingSub(slots, right: start))
+			if slots != start then functionsAdded(whole, rows: 1, base: start)
+			let rows = allocUncounted(functionTableBytes * slotTableRows)
+			functionRow(rows, start: 0, until: foreignSlotEntryOffset, unwind: foreignSlotLeafUnwindOffset)
+			functionRow(__Raw.wrappingAdd(rows, right: functionTableBytes), start: foreignSlotEntryOffset, until: foreignSlotHandlerOffset, unwind: foreignSlotUnwindOffset)
+			functionRow(__Raw.wrappingAdd(rows, right: functionTableBytes * 2), start: foreignSlotHandlerOffset, until: __Raw.wrappingSub(last, right: slots), unwind: __Raw.wrappingSub(unwind, right: slots))
+			functionsAdded(rows, rows: slotTableRows, base: slots)
+		end 'foreignSlotsDescribed'
+
+		function functionRow(row Count, start Count, until Count, unwind Count)
+			__Raw.storeWord32(row, offset: 0, value: start)
+			__Raw.storeWord32(row, offset: functionTableEnd, value: until)
+			__Raw.storeWord32(row, offset: functionTableUnwind, value: unwind)
+		end 'functionRow'
+	#endif
+
+	// functionsAdded gives the system the rows of a table, whose offsets are from a base.
+	function functionsAdded(table Count, rows Count, base Count)
+		if not said(__Raw.callImport3("RtlAddFunctionTable", arg1: table, arg2: rows, arg3: base)) then refuse(foreignUnwindRefused)
+	end 'functionsAdded'
+
+	// said is what a function that gives a BOOLEAN, a byte, says.
+	function said(boolean Count) returns bool
+		return (boolean and booleanMask) != 0
+	end 'said'
+
+	let booleanMask = 0xFF as Count
+
+	let foreignUnwindRefused = "maxon: Windows refused the unwind data of a foreign library's worker\n"
+
 	// consoleKeysTaken has the worker go on after Ctrl-C and Ctrl-Break, which go to every process of the console and are the program's to act
 	// on: a handler answers for both that they are handled, as Go's ctrlHandler (runtime/os_windows.go) does for a signal that is wanted. The
 	// system asks the handler that was set last first, so this comes before the first library is loaded, whose own handler then comes before
@@ -359,4 +408,41 @@
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: dword(win32Error()))
 		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: 0, length: 0)
 	end 'notFoundTold'
+
+	// foreignTicks is a clock that both sides measure a spin by (foreigncallbacks.maxon), and foreignSpinTicks how much of it a spin takes at the
+	// most.
+	function foreignTicks() returns Count
+		var ticks = 0 as Count
+		_ = __Raw.callImport1("QueryPerformanceCounter", arg1: __Raw.addressOf(ticks))
+		return ticks
+	end 'foreignTicks'
+
+	function foreignSpinTicks() returns Count
+		var frequency = 0 as Count
+		_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
+		return frequency / (nanosPerSecond / foreignSpinNanos)
+	end 'foreignSpinTicks'
+
+	function foreignThread() returns Count
+		return dword(__Raw.callImport0("GetCurrentThreadId"))
+	end 'foreignThread'
+
+	// servedEnded ends the worker for a reason that the program finds in the section, at once: C's exit would run code of the libraries, and so would
+	// Windows's own ExitProcess, by the DLLs' detach.
+	function servedEnded(served Count, reason Count)
+		__Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: reason)
+		_ = __Raw.callImport2("TerminateProcess", arg1: currentProcess, arg2: startRefusedExitCode)
+	end 'servedEnded'
+
+	function foreignErrorsHeld() returns Count
+		let lastError = win32Error() and foreignErrorBits
+		return (lastError shl foreignLastErrorShift) or __Raw.loadWord32(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedErrnoPlace), offset: 0)
+	end 'foreignErrorsHeld'
+
+	function foreignErrorsPutBack(held Count)
+		__Raw.storeWord32(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedErrnoPlace), offset: 0, value: held and foreignErrorBits)
+		_ = __Raw.callImport1("SetLastError", arg1: held shr foreignLastErrorShift)
+	end 'foreignErrorsPutBack'
+
+	let foreignLastErrorShift = 32
 #endif

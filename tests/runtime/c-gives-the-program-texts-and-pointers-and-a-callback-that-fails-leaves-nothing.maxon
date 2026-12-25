@@ -1,0 +1,505 @@
+// C calls functions of the program with texts, in bytes and in UTF-16, that lie in its own memory, of any length, in arguments and in the fields of a
+// record, and with pointers of its own. Null is none where the parameter says that it may be, and elsewhere the function does not run, nor does C get
+// a pointer of another library's worker from it: the call of the library ends, and its worker. A function of the program calls C again, which calls the
+// program again. What the worker says of a text is not trusted: one that does not lie in the area whole ends the call as a malformed reply does. However
+// a callback ends, the values that were made for it are gone, and a function that C keeps is the program's alone again after its release. Windows alone has the entry of a callback.
+// with: runtime/foreigners
+// with: runtime/callbacks
+// with: runtime/sharedwriting
+// with: callbackcode
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> two texts: ['a naïve text' of 13, 'wide ö𝄞' of 8 units] all kept
+//> two empty texts: ['' of 0, '' of 0 units] all kept
+//> long texts: ['aaaaaaaa...' of 3001, 'bbbbbbbb...' of 2002 units] all kept
+//> perhaps two texts: ['one' of 3, 'two' of 3 units] all kept
+//> perhaps no texts: [none, none] all kept
+//> a record's texts: ['a name' of 6, 5, 'wide' of 4 units] all kept
+//> a record without its second text: ['a name' of 6, 5, none] all kept
+//> a record's texts by value: ['a name' of 6, 5, 'wide' of 4 units] all kept
+//> pointers: [the same true, there true, null false] all kept, 0x1230
+//> perhaps null: [there false] all kept, 0x0
+//> around a call: [
+//> within it: all kept, 0x4560
+//> returned 0] all kept, 0x4560
+//> returned 0
+//> no text: a null pointer (OfTexts)
+//> no wide text: a null pointer (OfTexts)
+//> a record without its first text: a null pointer (OfNamed)
+//> null among the pointers: a null pointer (OfPointers)
+//> around a call: [
+//> within it: a pointer of another's (OfAddress)] ended
+//> a text past the area: crashed 3221225534
+//> a text longer than the area: crashed 3221225534
+//> a wide text of half a unit: crashed 3221225534
+//> an area cut short: crashed 3221225534
+//> a kept function: [kept] all kept, 0x4560
+//> a kept function: [kept] all kept, 0x4560
+//> C has a share of it: true, and none after the release: true
+//> no box is left of 50 callbacks that ran and 50 that did not: true
+//> left nothing behind
+
+#if os(Windows)
+	foreign pointer Stream
+
+	foreign type Calls has library "none.dll"
+		foreign function none()
+	end 'Calls'
+
+	typealias Digit = int(0 to 9) implements CInt
+
+	// Named is, in C, { const char *name; int digit; const wchar_t *wide; }.
+	type Named
+		export var name as String
+		export var digit as Digit
+		export var wide as Option with WideText
+	end 'Named'
+
+	typealias OfTexts = function(mutates Calls, String, WideText)
+
+	typealias OfMaybeTexts = function(mutates Calls, Option with String, Option with WideText)
+
+	typealias OfNamed = function(mutates Calls, Named)
+
+	typealias OfNamedValue = function(mutates Calls, consumes Named)
+
+	typealias OfPointers = function(mutates Calls, consumes Stream, ForeignPointer, consumes Option with Stream) returns Stream
+
+	typealias OfMaybePointer = function(mutates Calls, consumes Option with Stream) returns Option with Stream
+
+	typealias OfAddress = function(mutates Calls, ForeignPointer) returns ForeignPointer
+
+	typealias OfAll = function(mutates Calls, String, WideText, Named, Option with String, ForeignPointer, Digit) returns ForeignPointer
+
+	// The functions of the scene. That of the texts has the first slot, whose routine the spoiled ones call.
+	let textsFunction = 0 as Count
+
+	let maybeTextsFunction = 1 as Count
+
+	let namedFunction = 2 as Count
+
+	let namedValueFunction = 3 as Count
+
+	let pointersFunction = 4 as Count
+
+	let maybePointerFunction = 5 as Count
+
+	let addressFunction = 6 as Count
+
+	let spoiltFunction = 7 as Count
+
+	let functionCount = 8 as Count
+
+	// The parts of the scene: all that comes back to C, and each call that does not.
+	let everyPart = 0 as Count
+
+	let noTextPart = 1 as Count
+
+	let noWideTextPart = 2 as Count
+
+	let noNamePart = 3 as Count
+
+	let noPointerPart = 4 as Count
+
+	let anotherPart = 5 as Count
+
+	let pastPart = 6 as Count
+
+	let longerPart = 7 as Count
+
+	let halfPart = 8 as Count
+
+	let shortPart = 9 as Count
+
+	let partCount = 10 as Count
+
+	// The scene that is played within a function of the program, by its index.
+	let withinScene = 1 as Count
+
+	let namedBytes = 24 as Count
+
+	let laps = 50 as Count
+
+	// Texts that need more of the section than a page.
+	let longBytes = 3001 as Count
+
+	let longUnits = 2002 as Count
+
+	let mostShown = 8 as Count
+
+	// The number that a worker has besides that of the test.
+	let anotherWorker = 77 as Count
+
+	function shown(text String) returns String
+		let length = __Raw.stringLength(text)
+		if length <= 40 then return "'{text}' of {length}"
+		return "'{stringOfBytes(__Raw.stringBytes(text), length: mostShown)}...' of {length}"
+	end 'shown'
+
+	// wideShown lends the text to a call that is never made, within the callback's, and shows it as it lies there.
+	function wideShown(text WideText, worker Count) returns String
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of a call within a callback")
+		try __ForeignWorker.lendWide(worker, at: 0, text: text, cName: "a callback") otherwise panic("no room for the text")
+		let units = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+		let count = wideLength(units)
+		let shown = "'{stringOfUnits(units, units: count if count <= 20 else mostShown)}{"" if count <= 20 else "..."}' of {count} units"
+		foreignLeave(worker)
+		return shown
+	end 'wideShown'
+
+	function maybeShown(text Option with String) returns String
+		return match text 'text'
+			some(given) gives shown(given)
+			none gives "none"
+		end 'text'
+	end 'maybeShown'
+
+	function maybeWideShown(text Option with WideText, worker Count) returns String
+		return match text 'text'
+			some(given) gives wideShown(given, worker: worker)
+			none gives "none"
+		end 'text'
+	end 'maybeWideShown'
+
+	function takesTexts(text String, wide WideText, worker Count)
+		print("[{shown(text)}, {wideShown(wide, worker: worker)}] ")
+	end 'takesTexts'
+
+	function takesMaybeTexts(text Option with String, wide Option with WideText, worker Count)
+		print("[{maybeShown(text)}, {maybeWideShown(wide, worker: worker)}] ")
+	end 'takesMaybeTexts'
+
+	function takesNamed(named Named, worker Count)
+		print("[{shown(named.name)}, {named.digit}, {maybeWideShown(named.wide, worker: worker)}] ")
+	end 'takesNamed'
+
+	function takesNamedValue(consumes named Named, worker Count)
+		takesNamed(named, worker: worker)
+	end 'takesNamedValue'
+
+	function isThere(consumes stream Option with Stream) returns bool
+		return match consumes stream 'stream'
+			some(given) gives ended(given)
+			none gives false
+		end 'stream'
+	end 'isThere'
+
+	function ended(consumes stream Stream) returns bool
+		stream.abandon()
+		return true
+	end 'ended'
+
+	function takesPointers(mutates _ Calls, consumes stream Stream, address ForeignPointer, consumes other Option with Stream) returns Stream
+		let isSame = stream.pointer() == address
+		let isNull = address == ForeignPointer.none
+		print("[the same {isSame}, there {isThere(other)}, null {isNull}] ")
+		return stream
+	end 'takesPointers'
+
+	function takesMaybePointer(mutates _ Calls, consumes stream Option with Stream) returns Option with Stream
+		print("[there {isThere(stream)}] ")
+		return Option.none
+	end 'takesMaybePointer'
+
+	// goesOn has C call a function that gives it the address of this worker's pointer, where isAnother is true as one of another worker, as far as the
+	// worker's number says.
+	function goesOn(address ForeignPointer, worker Count, isAnother bool) returns ForeignPointer
+		print("[\n")
+		let own = address.clone()
+		let within = (function(mutates _ Calls, _ ForeignPointer) returns ForeignPointer gives own.clone()) as OfAddress
+		let scene = sceneBegun(worker, functions: 1)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(within, record: typeOf(scene, index: 0)))
+		let number = wordAt(worker, offset: foreignWorkerNumber)
+		if isAnother then __Raw.storeWord(worker, offset: foreignWorkerNumber, value: anotherWorker)
+		let status = scenePlayed(scene, index: withinScene)
+		__Raw.storeWord(worker, offset: foreignWorkerNumber, value: number)
+		print("{outcomeName(worker, status: status)}] ")
+		sceneLeft(scene)
+		return address.clone()
+	end 'goesOn'
+
+	// callsWithin is the scene that this has the worker play.
+	function callsWithin(record Count) returns Count
+		told("within it", code: calledFunction(record), address: sceneFunction(record, index: 0), call: ofWords(0x4560), bytes: 8)
+		return answered(record, result: 0)
+	end 'callsWithin'
+
+	function takesAll(mutates _ Calls, _ String, _ WideText, _ Named, _ Option with String, address ForeignPointer, _ Digit) returns ForeignPointer
+		return address.clone()
+	end 'takesAll'
+
+	function ofWords(first Count, second Count = 0, third Count = 0) returns Count
+		let call = callMade()
+		passed(call, index: 0, value: first)
+		passed(call, index: 1, value: second)
+		passed(call, index: 2, value: third)
+		return call
+	end 'ofWords'
+
+	// bytesOfC is a new text of C's, and wideOf (runtime/text.maxon) one in UTF-16.
+	function bytesOfC(text String) returns Count
+		let length = __Raw.stringLength(text)
+		let bytes = allocUncounted(__Raw.wrappingAdd(length, right: 1))
+		copyBytes(__Raw.stringBytes(text), target: bytes, count: length)
+		__Raw.storeByte(bytes, offset: length, value: 0)
+		return bytes
+	end 'bytesOfC'
+
+	function textsGiven(name String, code Count, address Count, text String, wide String)
+		let bytes = bytesOfC(text)
+		let units = wideOf(wide)
+		told(name, code: code, address: address, call: ofWords(bytes, second: units), bytes: 0)
+		freeUncounted(bytes)
+		freeUncounted(units)
+	end 'textsGiven'
+
+	function longGiven(code Count, address Count)
+		let bytes = allocUncounted(longBytes + 1)
+		fillBytes(bytes, count: longBytes, value: 0x61)
+		__Raw.storeByte(bytes, offset: longBytes, value: 0)
+		let units = allocUncounted(longUnits * 2 + 2)
+		for i in 0 upto longUnits 'units'
+			__Raw.storeWord16(units, offset: entriesBytes(i, each: wideUnitBytes), value: 0x62)
+		end 'units'
+		__Raw.storeWord16(units, offset: longUnits * 2, value: 0)
+		told("long texts", code: code, address: address, call: ofWords(bytes, second: units), bytes: 0)
+		freeUncounted(bytes)
+		freeUncounted(units)
+	end 'longGiven'
+
+	// namedOfC is a new record of C's, with rubbish where no field lies.
+	function namedOfC(name Count, wide Count) returns Count
+		let named = allocUncounted(namedBytes)
+		__Raw.storeWord(named, offset: 0, value: name)
+		__Raw.storeWord(named, offset: 8, value: low(5, bytes: 4))
+		__Raw.storeWord(named, offset: 16, value: wide)
+		return named
+	end 'namedOfC'
+
+	function namedGiven(title String, code Count, address Count, hasName bool = true, hasWide bool = true)
+		let name = bytesOfC("a name")
+		let wide = wideOf("wide")
+		let named = namedOfC(name if hasName else 0, wide: wide if hasWide else 0)
+		told(title, code: code, address: address, call: ofWords(named), bytes: 0)
+		freeUncounted(named)
+		freeUncounted(name)
+		freeUncounted(wide)
+	end 'namedGiven'
+
+	// The offsets in the area of the words of the two texts, which the word of the result comes before.
+	let firstText = 16 as Count
+
+	let secondText = 24 as Count
+
+	// spoiltOf is a routine that copies the arguments of two texts to an area and then says something else of them than it copied, by the part of the scene
+	// that has it.
+	function spoiltOf(part Count) returns Count
+		if part == longerPart then return __Raw.codeAddress("lengthSpoilt")
+		if part == halfPart then return __Raw.codeAddress("unitSpoilt")
+		if part == shortPart then return __Raw.codeAddress("endSpoilt")
+		return __Raw.codeAddress("wordSpoilt")
+	end 'spoiltOf'
+
+	// copied has the routine of the first slot copy the arguments, in the worker, and gives the end of the area.
+	function copied(frame Count, area Count) returns Count
+		return __Raw.callCode2(wordAt(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRoutines), offset: 0), arg1: frame, arg2: area)
+	end 'copied'
+
+	function wordSpoilt(frame Count, area Count) returns Count
+		let until = copied(frame, area: area)
+		__Raw.storeWord(area, offset: firstText, value: __Raw.wrappingSub(until, right: area))
+		return until
+	end 'wordSpoilt'
+
+	function lengthSpoilt(frame Count, area Count) returns Count
+		let until = copied(frame, area: area)
+		__Raw.storeWord(area, offset: wordAt(area, offset: firstText), value: 0xFFFFFFFFFFFFFFF0)
+		return until
+	end 'lengthSpoilt'
+
+	function unitSpoilt(frame Count, area Count) returns Count
+		let until = copied(frame, area: area)
+		__Raw.storeWord(area, offset: wordAt(area, offset: secondText), value: 5)
+		return until
+	end 'unitSpoilt'
+
+	function endSpoilt(frame Count, area Count) returns Count
+		_ = copied(frame, area: area)
+		return fieldAt(area, offset: firstText)
+	end 'endSpoilt'
+
+	// allGiven is a scene: C calls a function with a value of each kind, and with a digit, the scene's part, that ends the callback where it is
+	// none, after every other argument was checked.
+	function allGiven(record Count) returns Count
+		let bytes = bytesOfC("a text that is longer than what a String holds in itself")
+		let units = wideOf("wide")
+		let named = namedOfC(bytes, wide: units)
+		let call = callMade()
+		passed(call, index: 0, value: bytes)
+		passed(call, index: 1, value: units)
+		passed(call, index: 2, value: named)
+		passed(call, index: 3, value: bytes)
+		passed(call, index: 4, value: 0x1230)
+		passed(call, index: 5, value: scenePart(record))
+		_ = called(calledFunction(record), address: sceneFunction(record, index: 0), call: call)
+		callFreed(call)
+		freeUncounted(named)
+		freeUncounted(units)
+		freeUncounted(bytes)
+		return answered(record, result: 0)
+	end 'allGiven'
+
+	// allLeft has a new worker play that scene once for a callback that runs and once for one that does not, and gives how many boxes live after it.
+	function allLeft(library String) returns Count
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("allGiven"))
+		let all = takesAll as OfAll
+		for digit in [9 as Count, 10] 'digits'
+			let scene = sceneBegun(worker, functions: 1, part: digit)
+			functionLent(scene, index: 0, value: __Raw.foreignCallbackType(all, record: typeOf(scene, index: 0)))
+			let status = scenePlayed(scene, index: 0)
+			sceneLeft(scene)
+			if status != (foreignOk if digit < 10 else foreignCallbackOutside) then panic("the callback ended otherwise")
+		end 'digits'
+		foreignClose(worker)
+		return liveBoxes()
+	end 'allLeft'
+
+	function leavesNone(library String) returns bool
+		let before = allLeft(library)
+		var left = before
+		for _ in 0 upto laps 'laps'
+			left = allLeft(library)
+		end 'laps'
+		return left == before
+	end 'leavesNone'
+
+	// texts is a scene: what C calls the functions with.
+	function texts(record Count) returns Count
+		let code = calledFunction(record)
+		let part = scenePart(record)
+		if part == everyPart then return everyText(record, code: code)
+		let taking = sceneFunction(record, index: textsFunction)
+		let named = sceneFunction(record, index: namedFunction)
+		let pointers = sceneFunction(record, index: pointersFunction)
+		let spoilt = sceneFunction(record, index: spoiltFunction)
+		let wide = wideOf("wide")
+		if part == noTextPart then told("no text", code: code, address: taking, call: ofWords(0, second: wide), bytes: 0)
+		if part == noWideTextPart then told("no wide text", code: code, address: taking, call: ofWords(wide, second: 0), bytes: 0)
+		if part == noNamePart then namedGiven("a record without its first text", code: code, address: named, hasName: false)
+		if part == noPointerPart then told("null among the pointers", code: code, address: pointers, call: ofWords(0, second: 0x1230, third: 0x4560), bytes: 8)
+		if part == anotherPart then told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(0x4560), bytes: 8)
+		if part == pastPart then textsGiven("a text past the area", code: code, address: spoilt, text: "one", wide: "two")
+		if part == longerPart then textsGiven("a text longer than the area", code: code, address: spoilt, text: "one", wide: "two")
+		if part == halfPart then textsGiven("a wide text of half a unit", code: code, address: spoilt, text: "one", wide: "two")
+		if part == shortPart then textsGiven("an area cut short", code: code, address: spoilt, text: "one", wide: "two")
+		return answered(record, result: part)
+	end 'texts'
+
+	function everyText(record Count, code Count) returns Count
+		let taking = sceneFunction(record, index: textsFunction)
+		let maybeTexts = sceneFunction(record, index: maybeTextsFunction)
+		let named = sceneFunction(record, index: namedFunction)
+		textsGiven("two texts", code: code, address: taking, text: "a naïve text", wide: "wide ö𝄞")
+		textsGiven("two empty texts", code: code, address: taking, text: "", wide: "")
+		longGiven(code, address: taking)
+		textsGiven("perhaps two texts", code: code, address: maybeTexts, text: "one", wide: "two")
+		told("perhaps no texts", code: code, address: maybeTexts, call: ofWords(0), bytes: 0)
+		namedGiven("a record's texts", code: code, address: named)
+		namedGiven("a record without its second text", code: code, address: named, hasWide: false)
+		namedGiven("a record's texts by value", code: code, address: sceneFunction(record, index: namedValueFunction))
+		told("pointers", code: code, address: sceneFunction(record, index: pointersFunction), call: ofWords(0x1230, second: 0x1230, third: 0x4560), bytes: 8)
+		told("perhaps null", code: code, address: sceneFunction(record, index: maybePointerFunction), call: ofWords(0), bytes: 8)
+		told("around a call", code: code, address: sceneFunction(record, index: addressFunction), call: ofWords(0x4560), bytes: 8)
+		return answered(record, result: 0)
+	end 'everyText'
+
+	// textsPlayed has a new worker play a part of the scene, and tells how the call ended.
+	function textsPlayed(library String, part Count)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("texts"))
+		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("callsWithin"))
+		let isAnother = part == anotherPart
+		let taking = (function(mutates _ Calls, text String, wide WideText) gives takesTexts(text, wide: wide, worker: worker)) as OfTexts
+		let maybeTexts = (function(mutates _ Calls, text Option with String, wide Option with WideText) gives takesMaybeTexts(text, wide: wide, worker: worker)) as OfMaybeTexts
+		let named = (function(mutates _ Calls, given Named) gives takesNamed(given, worker: worker)) as OfNamed
+		let namedValue = (function(mutates _ Calls, consumes given Named) gives takesNamedValue(given, worker: worker)) as OfNamedValue
+		let pointers = takesPointers as OfPointers
+		let maybePointer = takesMaybePointer as OfMaybePointer
+		let address = (function(mutates _ Calls, given ForeignPointer) returns ForeignPointer gives goesOn(given, worker: worker, isAnother: isAnother)) as OfAddress
+		let scene = sceneBegun(worker, functions: functionCount, part: part)
+		functionLent(scene, index: textsFunction, value: __Raw.foreignCallbackType(taking, record: typeOf(scene, index: textsFunction)))
+		functionLent(scene, index: maybeTextsFunction, value: __Raw.foreignCallbackType(maybeTexts, record: typeOf(scene, index: maybeTextsFunction)))
+		functionLent(scene, index: namedFunction, value: __Raw.foreignCallbackType(named, record: typeOf(scene, index: namedFunction)))
+		functionLent(scene, index: namedValueFunction, value: __Raw.foreignCallbackType(namedValue, record: typeOf(scene, index: namedValueFunction)))
+		functionLent(scene, index: pointersFunction, value: __Raw.foreignCallbackType(pointers, record: typeOf(scene, index: pointersFunction)))
+		functionLent(scene, index: maybePointerFunction, value: __Raw.foreignCallbackType(maybePointer, record: typeOf(scene, index: maybePointerFunction)))
+		functionLent(scene, index: addressFunction, value: __Raw.foreignCallbackType(address, record: typeOf(scene, index: addressFunction)))
+		let spoilt = __Raw.foreignCallbackType(taking, record: typeOf(scene, index: spoiltFunction))
+		__Raw.storeWord(typeOf(scene, index: spoiltFunction), offset: foreignCallbackTypeEntryOffset, value: spoiltOf(part))
+		functionLent(scene, index: spoiltFunction, value: spoilt)
+		let status = scenePlayed(scene, index: 0)
+		print("{outcomeName(worker, status: status)}\n")
+		sceneLeft(scene)
+		foreignClose(worker)
+	end 'textsPlayed'
+
+	// callsKept is a scene: C calls the function whose address is the part.
+	function callsKept(record Count) returns Count
+		told("a kept function", code: calledFunction(record), address: scenePart(record), call: ofWords(0x4560), bytes: 8)
+		return answered(record, result: 0)
+	end 'callsKept'
+
+	function named(address ForeignPointer, label String) returns ForeignPointer
+		print("[{label}] ")
+		return address.clone()
+	end 'named'
+
+	// keptPlayed keeps a function for C, whose share of the function value the table drops at the release, and has C call it in two calls.
+	function keptPlayed(library String)
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsKept"))
+		let label = "kept"
+		let keptFunction = (function(mutates _ Calls, given ForeignPointer) returns ForeignPointer gives named(given, label: label)) as OfAddress
+		let record = allocUncounted(foreignCallbackTypeBytes)
+		let value = __Raw.foreignCallbackType(keptFunction, record: record)
+		let shares = wordAt(value, offset: closureCountOffset)
+		__Raw.storeWord(value, offset: closureCountOffset, value: __Raw.wrappingAdd(shares, right: 1))
+		// The library value, which has no field.
+		let calls = allocUncounted(wordBytes * 2)
+		__Raw.storeWord(calls, offset: 0, value: worker)
+		__Raw.storeWord(calls, offset: wordBytes, value: worker)
+		done(worker, status: foreignCallbackKept(worker, box: value, library: calls, callbackType: record), step: "the keep of a function")
+		let kept = foreignKept(worker)
+		for _ in 0 upto 2 'calls'
+			let scene = sceneBegun(worker, functions: 0, part: foreignKeptPointer(worker, kept: kept))
+			done(worker, status: scenePlayed(scene, index: 0), step: "a call of a kept function")
+			sceneLeft(scene)
+		end 'calls'
+		print("C has a share of it: {wordAt(value, offset: closureCountOffset) != shares}, ")
+		foreignCallbackReleased(worker, kept: kept)
+		print("and none after the release: {wordAt(value, offset: closureCountOffset) == shares}\n")
+		foreignClose(worker)
+		freeUncounted(calls)
+		freeUncounted(record)
+	end 'keptPlayed'
+
+	function harness() returns ExitCode
+		let library = callersWritten()
+		for part in 0 upto partCount 'parts'
+			textsPlayed(library, part: part)
+		end 'parts'
+		keptPlayed(library)
+		print("no box is left of {laps} callbacks that ran and {laps} that did not: {leavesNone(library)}\n")
+		print("{callersDeleted(library)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

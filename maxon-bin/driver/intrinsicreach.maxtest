@@ -41,6 +41,14 @@ let avx2Marker = "\t__Raw.avx2Level()\n"
 
 let codeAddressTarget = "probeTarget"
 
+// functionName stands for the type of a parameter that takes any function value.
+let functionName = "AnyFunction"
+
+// The function value of a call that takes one is of a type that C could call.
+let probedCallback = "probedCallback as ProbedCallback"
+
+let callbackDeclarations = "foreign type ProbedLibrary has library \"none.dll\"\n\tforeign function none()\nend 'ProbedLibrary'\n\ntypealias ProbedCallback = function(mutates ProbedLibrary)\n\nfunction probedCallback(mutates _ ProbedLibrary)\nend 'probedCallback'\n\n"
+
 // runtimeReferrer starts the link name of a function of the runtime, in a refusal of the link.
 let runtimeReferrer = "runtime::"
 
@@ -59,7 +67,11 @@ function rawIntrinsics() returns RawIntrinsics
 		let entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: method.func).clone()
 		for param in entry.params 'params'
 			names.push(param.name.clone())
-			types.push(placeName if param.conv == ast.Convention.convMutates else ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: param.ty).name.clone())
+			var word = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: param.ty).name.clone()
+			if param.conv == ast.Convention.convMutates then word = placeName
+			// The type of a parameter that the check judges by itself is a placeholder: the one such intrinsic takes a function value.
+			if param.has(ast.ParamFlag.judged) then word = functionName
+			types.push(word)
 		end 'params'
 		var result = ""
 		if entry.retTy != p.builtins.voidTy then result = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: entry.retTy).name.clone()
@@ -88,18 +100,27 @@ function takesWords(host ast.HostImport, words Count) returns bool
 	end 'signature'
 end 'takesWords'
 
-// probeCall is a call of the intrinsic on system, none for a call of an import that no function of the system takes.
-function probeCall(intrinsic RawIntrinsic, system ast.TargetSystem) returns Option with String
+// hasForeignTypes is whether a program for target can declare a foreign type.
+function hasForeignTypes(target ast.Target) returns bool
+	var unrecorded = ast.TargetReads.none()
+	return ast.foreignCallsAvailable(ast.Project.new("", home: ast.Home.none(), target: target.clone()), reads: unrecorded)
+end 'hasForeignTypes'
+
+// probeCall is a call of the intrinsic on target, none for a call of an import that no function of its system takes, and for one of a function
+// value that C could call where no program has a foreign type.
+function probeCall(intrinsic RawIntrinsic, target ast.Target) returns Option with String
+	if intrinsic.paramTypes.contains(functionName) and not hasForeignTypes(target) then return Option.none
 	var args = ProbeWords.create(0)
 	for (i, ty) in intrinsic.paramTypes.enumerated() 'params'
 		var argument = "1"
 		if ty == "bool" then argument = "true"
+		if ty == functionName then argument = probedCallback
 		if ty == placeName then argument = placeName
 		if ty == vector128Name then argument = "__Raw.vectorZero()"
 		if ty == vector256Name then argument = "__Raw.vector256OfWords(1, w1: 1, w2: 1, w3: 1)"
 		if ty == "String" then argument = "\"{codeAddressTarget}\""
 		if intrinsic.isImport() and i == 0 'name'
-			let imported = importOfWords(system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
+			let imported = importOfWords(target.system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
 			if not imported.isSome() then return Option.none
 			argument = "\"{imported.unwrap()}\""
 		end 'name'
@@ -137,7 +158,7 @@ function lacksOn(directory TestDirectory, probed RawIntrinsics, target ast.Targe
 	var calls = ""
 	var made = 0 as Count
 	for intrinsic in probed 'probed'
-		let call = probeCall(intrinsic, system: target.system)
+		let call = probeCall(intrinsic, target: target)
 		if not call.isSome() then continue 'probed'
 		functions = "{functions}{probeFunction(intrinsic, call: call.unwrap())}"
 		// Each call stands under a condition of its own, so that none is dead after one that does not come back.
@@ -148,16 +169,14 @@ function lacksOn(directory TestDirectory, probed RawIntrinsics, target ast.Targe
 	for intrinsic in probed 'levels'
 		if intrinsic.isWide() then marker = avx2Marker
 	end 'levels'
-	let source = "{functions}function {codeAddressTarget}(word Count)\n\t__Raw.storeWord(word, offset: 0, value: word)\nend '{codeAddressTarget}'\n\nfunction main() returns ExitCode\n{marker}\tlet chosen = __Raw.loadWord(__Raw.cpuFeaturesAddress(), offset: 0)\n{calls}\treturn 0\nend 'main'\n"
-	let file = FilePath.joinedSpelling(directory.path, name: "{name}{sourceExtension}")
-	writeSource(file, text: source)
+	let declarations = callbackDeclarations if hasForeignTypes(target) else ""
+	let source = "{declarations}{functions}function {codeAddressTarget}(word Count)\n\t__Raw.storeWord(word, offset: 0, value: word)\nend '{codeAddressTarget}'\n\nfunction main() returns ExitCode\n{marker}\tlet chosen = __Raw.loadWord(__Raw.cpuFeaturesAddress(), offset: 0)\n{calls}\treturn 0\nend 'main'\n"
 	var options = testBuildOptions(directory.process.options(project.findHome()))
 	options.target = target.clone()
 	options.runtimeSwitches.excusesReach = true
 	// The path of the .mxheap file is a word that only a build given --heap-profile defines, which a WebAssembly one refuses.
 	options.runtimeSwitches.profilesHeap = not target.isWasm()
-	var errs = diag.ErrorList.create(0)
-	_ = compileRuntimeTest(file, output: stagedExecutable(directory.path, name: name, target: target), options: options, errs: errs)
+	let errs = runtimeTestErrors(directory, name: name, source: source, options: options)
 	var lacked = ProbeWords.create(0)
 	for i in 0 upto errs.count() 'errors'
 		let code = errs.get(i).code.clone()
@@ -190,8 +209,9 @@ test 'each __Raw intrinsic is refused by the back end or the link on the targets
 		var lacked = lacksOn(made, probed: together, target: target, name: "reach-{target.name()}")
 		if apart.count() > 0 then lacked.append(lacksOn(made, probed: apart, target: target, name: "reach-{target.name()}-wide"))
 		for intrinsic in every 'compare'
-			// A system of components has no function of some numbers of words, so no program there calls an import of them.
-			if not probeCall(intrinsic, system: target.system).isSome() then continue 'compare'
+			// A system of components has no function of some numbers of words, so no program there calls an import of them, and no program without a
+			// foreign type has a function that C could call.
+			if not probeCall(intrinsic, target: target).isSome() then continue 'compare'
 			let listed = ast.intrinsicRunsOn(intrinsic.op, system: target.system) and ast.intrinsicRunsOnArch(intrinsic.op, arch: target.arch)
 			if listed != lacked.contains(intrinsic.name) then continue 'compare'
 			disagreements.push("{intrinsic.name} on {target.name()}: builtins_raw.tsv says it is {"lowered" if listed else "not lowered"}")

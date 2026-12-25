@@ -1,0 +1,361 @@
+// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one after which C
+// jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
+// a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
+// whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
+// a reason that C wrote. A worker that ends in a call that a callback made tells that call how, once, and the call around it that it has ended,
+// also where the callback then refuses. One that is killed while the callback runs tells the call itself. After each of them the next call says that the worker has ended.
+//
+// The process that a library forks is not the worker: a callback there ends it alone, and the worker's own call goes on.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> answered: returned 8, then returned 8
+//> a thread of C's: protocol broken, then ended
+//> a jump over a callback, the call in it: protocol broken, the call around it: ended, then ended
+//> a return with another depth: protocol broken, then ended
+//> the unwind handler: protocol broken, then ended
+//> a gigabyte of arguments: too large, then ended
+//> C's own end with 127: exited 127, then ended
+//> C's own end with a reason of the worker's: exited 3, then ended
+//> the call in the callback: exited 3, the call around it: ended, then ended
+//> the call in the callback: exited 3, the call around it, whose callback refuses: ended, then ended
+//> killed while the callback runs: by a kill true, then ended
+//> during a load: not started (a callback during the library's load), then ended
+//> during the close: within a second true
+//> the errors of C are kept: returned 1, then returned 1
+//> in a forked process: returned 8, then returned 8
+
+#if os(Windows) or os(Linux)
+	let actsIndex = 0 as Count
+
+	let otherIndex = 1 as Count
+
+	// The argument words of the C function: the callback's address, what it does, and a word for that.
+	let addressArgument = 0 as Count
+
+	let kindArgument = 1 as Count
+
+	let wordArgument = 2 as Count
+
+	let argumentCount = 3 as Count
+
+	// What the C function does.
+	let kindCalls = 0 as Count
+
+	let kindThread = 1 as Count
+
+	let kindJumps = 2 as Count
+
+	let kindJumpsInside = 3 as Count
+
+	let kindDepth = 4 as Count
+
+	let kindUnwinds = 5 as Count
+
+	let kindLarge = 6 as Count
+
+	let kindEnds = 7 as Count
+
+	let kindErrors = 8 as Count
+
+	let kindForks = 9 as Count
+
+	let kindAtLoad = 10 as Count
+
+	let kindAtExit = 11 as Count
+
+	let kindClaims = 12 as Count
+
+	// What the callback does, the first word that C gives it: to give the second plus 1, or one of these.
+	let asksAnswer = 0 as Count
+
+	let asksEnd = 1 as Count
+
+	let asksKill = 2 as Count
+
+	let asksJump = 3 as Count
+
+	let asksEndAndRefuse = 4 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchBytes = 16 as Count
+
+	// More words than the areas of a section have room for.
+	let largeCount = 134217728 as Count
+
+	let ownEnd = 3 as Count
+
+	let changedErrno = 11 as Count
+
+	let keptErrno = 7 as Count
+
+	// acts is the C function.
+	function acts(call Count) returns Count
+		let address = handArgument(call, index: addressArgument)
+		let kind = handArgument(call, index: kindArgument)
+		let word = handArgument(call, index: wordArgument)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let words = __Raw.frameBuffer(2 * wordBytes)
+		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
+		if kind == kindThread then startsThread()
+		if kind == kindJumps 'jumps'
+			// The frame lies above that of the callback that the inner call is made in.
+			let above = __Raw.frameBuffer(handFrameBytes)
+			return asked(address, words: words, first: asksJump, second: above)
+		end 'jumps'
+		if kind == kindJumpsInside then return handCalledIn(address, frame: word, words: words, count: 0)
+		if kind == kindDepth then __Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: 1))
+		if kind == kindUnwinds then foreignJumped()
+		if kind == kindLarge then return handCalled(address, words: words, count: largeCount)
+		if kind == kindClaims then __Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: foreignEndingBroken)
+		if kind == kindEnds or kind == kindClaims then __Raw.exitProcess(word)
+		if kind == kindErrors then return errorsKept(served)
+		if kind == kindForks 'forks'
+			if not forkedEnds(address, words: words) then return 0
+			return asked(address, words: words, first: asksAnswer, second: 7)
+		end 'forks'
+		if kind == kindAtLoad then callsAtLoad()
+		if kind == kindAtExit then return __Raw.codeAddress("callsLate")
+		return 0
+	end 'acts'
+
+	// asked is a callback with two words.
+	function asked(address Count, words Count, first Count, second Count) returns Count
+		__Raw.storeWord(words, offset: 0, value: first)
+		__Raw.storeWord(words, offset: wordBytes, value: second)
+		return handCalled(address, words: words, count: 2)
+	end 'asked'
+
+	// callsLate is what C calls where no call of the program's runs, or on a thread of its own: it calls the first slot.
+	function callsLate() returns Count
+		return handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
+	end 'callsLate'
+
+	// errorsKept is 1 where the errors that C had are back after others were set.
+	function errorsKept(served Count) returns Count
+		let place = wordAt(served, offset: servedErrnoPlace)
+		__Raw.storeWord32(place, offset: 0, value: keptErrno)
+		lastErrorSet(keptErrno)
+		let held = foreignErrorsHeld()
+		__Raw.storeWord32(place, offset: 0, value: changedErrno)
+		lastErrorSet(changedErrno)
+		foreignErrorsPutBack(held)
+		return 1 if lastErrorIs(keptErrno) and __Raw.loadWord32(place, offset: 0) == keptErrno else 0
+	end 'errorsKept'
+
+	#if os(Windows)
+		function startsThread()
+			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: __Raw.codeAddress("callsLate"), arg4: 0, arg5: 0, arg6: 0)
+			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
+		end 'startsThread'
+
+		// callsAtLoad has the loader call callsLate for the next DLL that is loaded.
+		function callsAtLoad()
+			let name = wideOf("ntdll.dll")
+			var cookie = 0 as Count
+			let register = libraryFunction(libraryFrom(name, places: loadLibrarySearchSystem32), name: "LdrRegisterDllNotification")
+			_ = __Raw.callHost4(register, arg1: 0, arg2: __Raw.codeAddress("callsLate"), arg3: 0, arg4: __Raw.addressOf(cookie))
+			freeUncounted(name)
+		end 'callsAtLoad'
+
+		function lastErrorSet(code Count)
+			_ = __Raw.callImport1("SetLastError", arg1: code)
+		end 'lastErrorSet'
+
+		function lastErrorIs(code Count) returns bool
+			return dword(win32Error()) == code
+		end 'lastErrorIs'
+
+		// No process of Windows is a copy of another.
+		function forkedEnds(address Count, words Count) returns bool
+			return true
+		end 'forkedEnds'
+
+		function killed(worker Count)
+			killChild(wordAt(worker, offset: foreignProcess))
+		end 'killed'
+
+		let exitRegistrar = "_crt_atexit"
+
+		let killedStatus = foreignExited
+	#endif
+
+	#if os(Linux)
+		// startsThread starts a thread as C does, and waits for the end of the worker.
+		function startsThread()
+			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+			let create = foreignFunctionIn(served, library: 0, name: __Raw.stringBytes("thrd_create"))
+			let place = servedPages(servedBytes)
+			// The stub of dlsym gives C two words. The third, what the thread's function gets, is not read.
+			_ = roleCalled(served, kind: workerImportDlsym, address: create, first: place, second: __Raw.codeAddress("callsLate"))
+			while true 'waits'
+				_ = __Raw.syscall0(linuxSysSchedYield)
+			end 'waits'
+		end 'startsThread'
+
+		// No library of the test has code that runs as it is loaded, so the worker says itself that no call of the program's runs.
+		function callsAtLoad()
+			__Raw.storeWord(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRunning, value: 0)
+			_ = callsLate()
+		end 'callsAtLoad'
+
+		function lastErrorSet(code Count)
+		end 'lastErrorSet'
+
+		function lastErrorIs(code Count) returns bool
+			return true
+		end 'lastErrorIs'
+
+		// forkedEnds forks and has the new process call back, and is whether that ended with 0, having made nothing of it.
+		function forkedEnds(address Count, words Count) returns bool
+			let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+			if child == 0 'copy'
+				_ = asked(address, words: words, first: asksAnswer, second: 40)
+				__Raw.exitProcess(ownEnd)
+			end 'copy'
+			var status = 1 as Count
+			while interrupted(__Raw.syscall4(linuxSysWait4, arg1: child, arg2: __Raw.addressOf(status), arg3: 0, arg4: noUsage)) 'waits'
+				status = 1
+			end 'waits'
+			return (status and lowHalfMask) == 0
+		end 'forkedEnds'
+
+		function killed(worker Count)
+			_ = signalProcess(workerPid(worker), signal: killSignal)
+		end 'killed'
+
+		let exitRegistrar = "on_exit"
+
+		let killedStatus = foreignCrashed
+	#endif
+
+	// actsThunk is the function of the program that C calls.
+	function actsThunk(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		let asks = given(area, index: 0)
+		if asks == asksEnd then print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it: ")
+		if asks == asksEndAndRefuse 'refuses'
+			print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it, whose callback refuses: ")
+			return foreignTooLarge
+		end 'refuses'
+		if asks == asksJump then print("a jump over a callback, the call in it: {outcomeOf(bench, kind: kindJumpsInside, word: given(area, index: 1))}, the call around it: ")
+		if asks == asksKill then killed(worker)
+		gives(area, result: __Raw.wrappingAdd(given(area, index: 1), right: 1))
+		return foreignOk
+	end 'actsThunk'
+
+	// asksOf makes a call of the C function with a callback of its own, and gives the status.
+	function asksOf(bench Count, kind Count, word Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let begun = foreignBegin(worker, arguments: argumentCount, places: 0)
+		if begun != foreignOk then return begun
+		let box = boxOf(0, captured: 0)
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: argumentAt(kindArgument), value: kind)
+		foreignWord(worker, at: argumentAt(wordArgument), value: word)
+		let status = foreignCall(worker, index: actsIndex, givesText: 0)
+		freeUncounted(box)
+		return status
+	end 'asksOf'
+
+	function outcomeOf(bench Count, kind Count, word Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let outcome = outcomeName(worker, status: asksOf(bench, kind: kind, word: word))
+		foreignLeave(worker)
+		return outcome
+	end 'outcomeOf'
+
+	function benchOf() returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: actsIndex, code: __Raw.codeAddress("acts"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("actsThunk"), name: "Acts"))
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	// tells prints how a call of the C function ended, and then the next.
+	function tells(what String, kind Count, word Count = 0)
+		let bench = benchOf()
+		let first = outcomeOf(bench, kind: kind, word: word)
+		print("{what}{first}, then {outcomeOf(bench, kind: kind, word: word)}\n")
+		benchEnded(bench)
+	end 'tells'
+
+	function tellsKill()
+		let bench = benchOf()
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = asksOf(bench, kind: kindCalls, word: asksKill)
+		foreignLeave(worker)
+		print("killed while the callback runs: by a kill {status == killedStatus}, then {outcomeOf(bench, kind: kindCalls, word: asksAnswer)}\n")
+		benchEnded(bench)
+	end 'tellsKill'
+
+	// tellsLoad has a library's own code call back as another library is loaded: on Windows the loader tells of each, and on Linux see callsAtLoad.
+	function tellsLoad()
+		let bench = benchOf()
+		let worker = wordAt(bench, offset: benchWorker)
+		var outcome = outcomeOf(bench, kind: kindAtLoad, word: 0)
+		#if os(Windows)
+			outcome = outcomeName(worker, status: foreignLoad(worker, library: "version.dll"))
+		#endif
+		print("during a load: {outcome}, then {outcomeOf(bench, kind: kindCalls, word: asksAnswer)}\n")
+		benchEnded(bench)
+	end 'tellsLoad'
+
+	function tellsClose()
+		let bench = benchOf()
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: asksOf(bench, kind: kindAtExit, word: 0), step: "the address of what the exit is to call")
+		let late = foreignResult(worker)
+		foreignLeave(worker)
+		known(worker, index: otherIndex, name: exitRegistrar, words: 2)
+		done(worker, status: callOfWords(worker, index: otherIndex, words: 2, first: late), step: exitRegistrar)
+		let begun = monotonicNanos()
+		benchEnded(bench)
+		print("during the close: within a second {__Raw.wrappingSub(monotonicNanos(), right: begun) < nanosPerSecond}\n")
+	end 'tellsClose'
+
+	function harness() returns ExitCode
+		tells("answered: ", kind: kindCalls)
+		tells("a thread of C's: ", kind: kindThread)
+		tells("", kind: kindJumps)
+		tells("a return with another depth: ", kind: kindDepth)
+		tells("the unwind handler: ", kind: kindUnwinds)
+		tells("a gigabyte of arguments: ", kind: kindLarge)
+		tells("C's own end with 127: ", kind: kindEnds, word: startRefusedExitCode)
+		tells("C's own end with a reason of the worker's: ", kind: kindClaims, word: ownEnd)
+		tells("", kind: kindCalls, word: asksEnd)
+		tells("", kind: kindCalls, word: asksEndAndRefuse)
+		tellsKill()
+		tellsLoad()
+		tellsClose()
+		tells("the errors of C are kept: ", kind: kindErrors)
+		tells("in a forked process: ", kind: kindForks)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

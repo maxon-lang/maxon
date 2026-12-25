@@ -1,0 +1,79 @@
+// The expected code is derived from the Win64 convention by hand and assembled with LLVM: clang assembled the instructions written in the
+// comments, and llvm-objdump gave their bytes.
+
+function slotsUnit() returns CodeUnit
+	var u = CodeUnit.new()
+	emitWindowsForeignSlots(u)
+	return u
+end 'slotsUnit'
+
+// expectAt holds the bytes of the section from an offset on to the golden ones.
+function expectAt(u CodeUnit, offset Count, golden ByteArray, label String)
+	var found = ByteArray.create(0)
+	for i in 0 upto golden.count() 'bytes'
+		found.push(try u.asm.code.get(addCounts(offset, b: i as Count)) otherwise panic("{label}: the section ends"))
+	end 'bytes'
+	table.assertEqStr(Hex.encode(found), expected: Hex.encode(golden), label: label)
+end 'expectAt'
+
+test 'each slot has a stub that calls the entry, with the next one a stub further'
+	let u = slotsUnit()
+	table.assertEqStr("{u.asm.code.count()}", expected: "{foreignSlotCodeBytes}", label: "the section")
+	for slot in [0 as Count, 1, foreignSlots - 1] 'slots'
+		let at = target.product(slot, b: foreignSlotStubBytes)
+		var golden = ByteArray.create(0)
+		emitHex(golden, hex: "e8") // call entry
+		let distance = foreignSlotEntryOffset - at - 5
+		for shift in [0, 8, 16, 24] as project.CountList 'distance'
+			golden.push((distance shr shift) and lowByteMask as Byte)
+		end 'distance'
+		emitHex(golden, hex: "cc cc cc")
+		expectAt(u, offset: at, golden: golden, label: "the stub of slot {slot}")
+	end 'slots'
+end 'each slot has a stub that calls the entry, with the next one a stub further'
+
+test 'the entry of the slots keeps for C what Win64 has a callee keep, and gives the runtime its registers and the slot'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "55 48 89 e5") // push rbp; mov rbp, rsp
+	emitHex(golden, hex: "9c 56 57 fc") // pushfq; push rsi; push rdi; cld
+	emitHex(golden, hex: "48 81 ec e0 00 00 00") // sub rsp, 224
+	emitHex(golden, hex: "0f ae 5d e4 d9 7d e0") // stmxcsr [rbp-28]; fnstcw [rbp-32]
+	emitHex(golden, hex: "48 89 0c 24") // mov [rsp], rcx
+	emitHex(golden, hex: "66 48 0f 7e c0 48 89 44 24 40") // movq rax, xmm0; mov [rsp+64], rax
+	emitHex(golden, hex: "48 89 54 24 08") // mov [rsp+8], rdx
+	emitHex(golden, hex: "66 48 0f 7e c8 48 89 44 24 48") // movq rax, xmm1; mov [rsp+72], rax
+	emitHex(golden, hex: "4c 89 44 24 10") // mov [rsp+16], r8
+	emitHex(golden, hex: "66 48 0f 7e d0 48 89 44 24 50") // movq rax, xmm2; mov [rsp+80], rax
+	emitHex(golden, hex: "4c 89 4c 24 18") // mov [rsp+24], r9
+	emitHex(golden, hex: "66 48 0f 7e d8 48 89 44 24 58") // movq rax, xmm3; mov [rsp+88], rax
+	emitHex(golden, hex: "48 8d 45 38 48 89 84 24 80 00 00 00") // lea rax, [rbp+56]; mov [rsp+128], rax
+	emitHex(golden, hex: "48 8d 45 10 48 89 84 24 88 00 00 00") // lea rax, [rbp+16]; mov [rsp+136], rax
+	emitHex(golden, hex: "e8 00 00 00 00 4c 89 45 d8") // call rt.foreign.errorsHeld; mov [rbp-40], r8
+	emitHex(golden, hex: "48 8b 4d 08 48 8d 05 00 00 00 00") // mov rcx, [rbp+8]; lea rax, [rip + rt.foreign.slots]
+	emitHex(golden, hex: "48 29 c1 48 c1 e9 03 48 89 e2") // sub rcx, rax; shr rcx, 3; mov rdx, rsp
+	emitHex(golden, hex: "e8 00 00 00 00") // call rt.foreign.entered
+	emitHex(golden, hex: "48 8b 4d d8 4c 89 45 d8") // mov rcx, [rbp-40]; mov [rbp-40], r8
+	emitHex(golden, hex: "e8 00 00 00 00 48 8b 45 d8") // call rt.foreign.errorsPutBack; mov rax, [rbp-40]
+	emitHex(golden, hex: "f2 0f 10 84 24 a8 00 00 00") // movsd xmm0, [rsp+168]
+	emitHex(golden, hex: "0f ae 55 e4 d9 6d e0") // ldmxcsr [rbp-28]; fldcw [rbp-32]
+	emitHex(golden, hex: "48 8d 65 e8 5f 5e 9d 5d 59 c3") // lea rsp, [rbp-24]; pop rdi; pop rsi; popfq; pop rbp; pop rcx; ret
+	expectAt(slotsUnit(), offset: foreignSlotEntryOffset, golden: golden, label: "the entry")
+end 'the entry of the slots keeps for C what Win64 has a callee keep, and gives the runtime its registers and the slot'
+
+test 'the unwind data of the slots names the handler, which ends the worker where an unwind or an exception of a program leaves the entry'
+	let u = slotsUnit()
+	var handler = ByteArray.create(0)
+	emitHex(handler, hex: "8b 41 04 48 83 e0 66") // mov eax, [rcx+4]; and rax, 0x66
+	emitHex(handler, hex: "48 85 c0 0f 85 18 00 00 00") // test rax, rax; jne leaves
+	emitHex(handler, hex: "8b 01 48 81 e0 00 00 00 20") // mov eax, [rcx]; and rax, 0x20000000
+	emitHex(handler, hex: "48 85 c0 0f 85 06 00 00 00") // test rax, rax; jne leaves
+	emitHex(handler, hex: "b8 01 00 00 00 c3") // mov eax, 1; ret
+	emitHex(handler, hex: "55 48 89 e5 e8 00 00 00 00 0f 0b") // leaves: push rbp; mov rbp, rsp; call rt.foreign.jumped; ud2
+	expectAt(u, offset: foreignSlotHandlerOffset, golden: handler, label: "the handler")
+	var info = ByteArray.create(0)
+	emitHex(info, hex: "19 04 03 05") // version 1, UNW_FLAG_EHANDLER and UNW_FLAG_UHANDLER; 4 bytes of prologue; 3 codes; rbp
+	emitHex(info, hex: "04 03 01 50 00 02 00 00") // at 4 UWOP_SET_FPREG; at 1 UWOP_PUSH_NONVOL rbp; at 0 UWOP_ALLOC_SMALL 8
+	emitHex(info, hex: "00 21 00 00") // the handler's offset, 8448
+	expectAt(u, offset: foreignSlotUnwindOffset, golden: info, label: "the entry's unwind data")
+	expectAt(u, offset: foreignSlotLeafUnwindOffset, golden: [1, 0, 0, 0], label: "the stubs' unwind data")
+end 'the unwind data of the slots names the handler, which ends the worker where an unwind or an exception of a program leaves the entry'
