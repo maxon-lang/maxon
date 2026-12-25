@@ -7,6 +7,8 @@ typealias Words = Array with MxdbgIndex
 typealias Figures = Array with MxdbgRecordFigure
 
 export type MxdbgWriter
+	// shares splits the writing of the tables.
+	export var shares as table.Shares
 	var stringPool as ByteArray
 	// The names: each text interned once, at nameOffs in the pool and nameLens long, by its index, which the tables hold; the
 	// empty name is the first, at 0 and of no length.
@@ -90,7 +92,7 @@ export type MxdbgWriter
 		nameOffs.push(0)
 		var nameLens = Words.create(0)
 		nameLens.push(0)
-		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), funcLocalFirsts: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), heldStarts: Words.create(0), heldEnds: Words.create(0), heldBaseKinds: Words.create(0), heldBaseValues: Figures.create(0), heldOffsets: Words.create(0), heldElementKinds: Words.create(0), heldElementValues: Figures.create(0), heldElementFlags: Words.create(0), placeOffsets: Words.create(0), placeFiles: Words.create(0), placeLines: Words.create(0), placeCols: Words.create(0), placeSites: Words.create(0), placeFlags: Words.create(0), placeUnsettled: Words.create(0), unsettledNames: Words.create(0), unsettledSites: Words.create(0), localParts: LocalParts from [MxdbgLocalColumns.create()], types: MxdbgTypeColumns.create()}
+		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), funcLocalFirsts: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), heldStarts: Words.create(0), heldEnds: Words.create(0), heldBaseKinds: Words.create(0), heldBaseValues: Figures.create(0), heldOffsets: Words.create(0), heldElementKinds: Words.create(0), heldElementValues: Figures.create(0), heldElementFlags: Words.create(0), placeOffsets: Words.create(0), placeFiles: Words.create(0), placeLines: Words.create(0), placeCols: Words.create(0), placeSites: Words.create(0), placeFlags: Words.create(0), placeUnsettled: Words.create(0), unsettledNames: Words.create(0), unsettledSites: Words.create(0), localParts: LocalParts from [MxdbgLocalColumns.create()], types: MxdbgTypeColumns.create(), shares: table.Shares.make(Option.none)}
 	end 'create'
 
 	// intern is the index of the name text: the empty one writes nothing to the pool.
@@ -411,7 +413,7 @@ export type MxdbgWriter
 	end 'build'
 
 	// tableRuns are the runs of the tables' records in the order of the file.
-	function tableRuns() returns TableRuns
+	function tableRuns(mutates self) returns TableRuns
 		var runs = TableRuns.create(0)
 		for tab in WrittenTable.allCases 'tables'
 			match tab 'table'
@@ -430,15 +432,15 @@ export type MxdbgWriter
 				globals or
 				figures or
 				places or
-				unsettled then addRuns(runs, tab: tab, count: self.recordCount(tab), part: 0)
+				unsettled then addRuns(runs, shares: shares, tab: tab, count: self.recordCount(tab), part: 0)
 			end 'table'
 		end 'tables'
 		return runs
 	end 'tableRuns'
 
-	function addLocalRuns(mutates runs TableRuns)
+	function addLocalRuns(mutates self, mutates runs TableRuns)
 		for i in 0 upto localParts.count() 'parts'
-			addRuns(runs, tab: WrittenTable.locals, count: localParts.get(i).localNames.count(), part: i)
+			addRuns(runs, shares: shares, tab: WrittenTable.locals, count: localParts.get(i).localNames.count(), part: i)
 		end 'parts'
 	end 'addLocalRuns'
 
@@ -707,9 +709,12 @@ enum WrittenTable
 	end 'recordBytes'
 end 'WrittenTable'
 
-// runRecords is how many records of a table a run holds at most, and runsPerProcessor how many runs are written at once for each
-// processor.
+// runRecords is how many records of a table a run holds at most: about a millisecond of writing, some hundred times what a
+// task's start and join cost, and few enough that a large table is written by many processors.
 let runRecords = 16384 as Count
+
+// A wave is joined before the next begins, so it holds several runs for each processor, which keeps them from waiting often on
+// its last run while other runs are left.
 
 let runsPerProcessor = 8 as Count
 
@@ -752,10 +757,11 @@ end 'TableRun'
 typealias TableRuns = Array with TableRun
 
 // addRuns adds the runs of count records of tab, of the locals those of the part at part.
-function addRuns(mutates runs TableRuns, tab WrittenTable, count Count, part Count)
+function addRuns(mutates runs TableRuns, mutates shares table.Shares, tab WrittenTable, count Count, part Count)
+	let size = shares.runSize(table.SharedWork.tables, count: count, usual: runRecords)
 	var first = 0 as Count
 	while first < count 'runs'
-		let stop = min(count, sumOf(first, b: runRecords))
+		let stop = min(count, sumOf(first, b: size))
 		runs.push(TableRun.make(tab, first: first, stop: stop, part: part))
 		first = stop
 	end 'runs'

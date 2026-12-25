@@ -7,7 +7,7 @@
 let compilerStamp = "maxon"
 
 // sidecarBytes is the sidecar of the executable whose code lines describes, the files of whose shells shells holds.
-function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLines) returns ByteArray
+function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLines, mutates shares table.Shares) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
 	let places = sourcePlacesOf(p)
 	var firstFile = project.CountList.create(0)
@@ -21,14 +21,14 @@ function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLin
 	let ids = lines.types.types.writeInto(w)
 	let siteSpans = siteSpansOf(lines)
 	let shown = DisplayNames.of(p)
-	describeFunctions(w, p: p, lines: lines, shown: shown, ids: ids)
+	describeFunctions(w, p: p, lines: lines, shown: shown, ids: ids, shares: shares)
 	// The writer has the locals now, the most of what the description holds.
 	var described = lines
 	described.locals = DebugLocalList.create(0)
-	let rowPlaces = PlacedSpans.of(p, shells: shells, spans: described.rowSpans, origins: described.origins, firstFile: firstFile)
-	let callPlaces = PlacedSpans.of(p, shells: shells, spans: described.siteCalls, origins: described.origins, firstFile: firstFile)
+	let rowPlaces = PlacedSpans.of(p, shells: shells, spans: described.rowSpans, origins: described.origins, firstFile: firstFile, shares: shares)
+	let callPlaces = PlacedSpans.of(p, shells: shells, spans: described.siteCalls, origins: described.origins, firstFile: firstFile, shares: shares)
 	var covered = CoveredSpans.new()
-	let statementPlaces = PlacedSpans.of(p, shells: shells, spans: statementSpansOf(described), origins: described.origins, firstFile: firstFile)
+	let statementPlaces = PlacedSpans.of(p, shells: shells, spans: statementSpansOf(described), origins: described.origins, firstFile: firstFile, shares: shares)
 	// writeRows notes the first live row of each point's span, which writeCoverage reads.
 	writeRows(w, p: p, lines: described, rowPlaces: rowPlaces, callPlaces: callPlaces, statementPlaces: statementPlaces, covered: covered)
 	writeCoverage(w, p: p, shells: shells, firstFile: firstFile, covered: covered)
@@ -53,7 +53,10 @@ function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLin
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'contract'
 	var unrecorded = ast.TargetReads.none()
-	return w.build(described.buildId, targetTriple: p.targetReadBy(unrecorded).name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
+	w.shares = exchange(shares, value: table.Shares.make(Option.none))
+	let bytes = w.build(described.buildId, targetTriple: p.targetReadBy(unrecorded).name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
+	shares = exchange(w.shares, value: table.Shares.make(Option.none))
+	return bytes
 end 'sidecarBytes'
 
 // leastShareRecords is how many functions and locals, or spans to place, a share holds at least: about a millisecond of work.
@@ -108,14 +111,13 @@ type FunctionShare
 end 'FunctionShare'
 
 // describeFunctions adds the functions of lines with their locals and held elements, described in shares.
-function describeFunctions(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, shown DisplayNames, ids project.CountList)
+function describeFunctions(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, shown DisplayNames, ids project.CountList, mutates shares table.Shares)
 	var weights = project.CountList.filled(lines.functions.count(), value: 1)
 	for owner in lines.localFunctions 'locals'
 		table.countUp(weights, at: owner)
 	end 'locals'
-	let whole = target.sum(lines.functions.count(), b: lines.locals.count())
-	let starts = table.shareStarts(weights, shares: table.worthwhileShares(whole, leastShare: leastShareRecords))
-	var shares = Array.create(0) as Array with FunctionShare
+	let starts = shares.starts(table.SharedWork.functions, weights: weights, first: 0, leastShare: leastShareRecords)
+	var runs = Array.create(0) as Array with FunctionShare
 	var local = 0 as Count
 	var held = 0 as Count
 	for s in 1 upto starts.count() 'shares'
@@ -129,13 +131,13 @@ function describeFunctions(mutates w mxdbg.MxdbgWriter, p ast.Project, lines Cod
 		while held < lines.held.count() and stop > 0 and lines.held.get(held).start < lines.endAt(stop - 1) 'held'
 			held = held + 1
 		end 'held'
-		shares.push(FunctionShare.make(first, stop: stop, localFirst: localFirst, localStop: local, heldFirst: heldFirst, heldStop: held))
+		runs.push(FunctionShare.make(first, stop: stop, localFirst: localFirst, localStop: local, heldFirst: heldFirst, heldStop: held))
 	end 'shares'
 	if held != lines.held.count() then panic("backend: the debug info holds elements past its last function")
-	parallel share in shares 'describe'
+	parallel share in runs 'describe'
 		share.describe(p, lines: lines, shown: shown, ids: ids)
 	end 'describe'
-	for mutates share in shares 'join'
+	for mutates share in runs 'join'
 		w.addFunctionsOf(exchange(share.w, value: mxdbg.MxdbgWriter.create()))
 	end 'join'
 end 'describeFunctions'
@@ -275,19 +277,19 @@ type PlacedSpans
 	end 'none'
 
 	// of places the spans in shares, which are joined in their order.
-	static function of(p ast.Project, shells ShellSources, spans ir.SpanList, origins ir.SpanOrigins, firstFile project.CountList) returns PlacedSpans
-		let starts = table.evenShareStarts(spans.count(), leastShare: leastShareRecords)
-		var shares = Array.create(0) as Array with PlacedSpans
+	static function of(p ast.Project, shells ShellSources, spans ir.SpanList, origins ir.SpanOrigins, firstFile project.CountList, mutates shares table.Shares) returns PlacedSpans
+		let starts = shares.evenStarts(table.SharedWork.places, count: spans.count(), leastShare: leastShareRecords)
+		var runs = Array.create(0) as Array with PlacedSpans
 		for _ in 1 upto starts.count() 'shares'
-			shares.push(PlacedSpans.none())
+			runs.push(PlacedSpans.none())
 		end 'shares'
-		parallel (s, share) in shares.enumerated() 'place'
+		parallel (s, share) in runs.enumerated() 'place'
 			for at in table.itemAt(starts, at: s as Count) upto table.itemAt(starts, at: table.successor(s as Count)) 'spans'
 				share.add(SourcePlace.of(p, shells: shells, span: try spans.get(at) otherwise panic("spans: index out of range"), origins: origins, firstFile: firstFile))
 			end 'spans'
 		end 'place'
 		var whole = PlacedSpans.none()
-		for mutates share in shares 'join'
+		for mutates share in runs 'join'
 			whole.files.append(exchange(share.files, value: SidecarWords.create(0)))
 			whole.lines.append(exchange(share.lines, value: SidecarWords.create(0)))
 			whole.columns.append(exchange(share.columns, value: SidecarWords.create(0)))

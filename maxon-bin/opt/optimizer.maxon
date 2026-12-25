@@ -120,10 +120,12 @@ export type Optimizer
 	var debugFlow as ir.Flow
 	// clock times the passes for --timings.
 	export var clock as table.PhaseClock
+	// shares splits a module's functions among passes of their own (onEachFunction).
+	export var shares as table.Shares
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), clock: table.PhaseClock.off()}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.
@@ -161,9 +163,11 @@ end 'optimizeModule'
 // FunctionPass is a run of passes that changes a function by nothing but the function and tables no pass writes.
 typealias FunctionPass = function(mutates Optimizer, mutates ir.IrFunction)
 
-// leastShareInstrs is how many instructions a share of a module's functions holds at least: a few milliseconds of passes, which
-// the passes' state that each share grows anew is little beside.
-let leastShareInstrs = 10000 as Count
+// leastPassShareInstrs is how many instructions of the IR a share of a run of passes over a module holds at least. An
+// instruction costs a run of the passes about a microsecond, several times less than it costs the emit, and a task's start and
+// join some ten, so a share of this many takes some ten milliseconds, beside which its start and the Optimizer it grows anew
+// are little.
+let leastPassShareInstrs = 10000 as Count
 
 // OptimizerShare is some of a module's functions, one after another, and what the passes that ran on them took.
 type OptimizerShare
@@ -180,7 +184,8 @@ typealias OptimizerShares = Array with OptimizerShare
 // onEachFunction runs pass on each of fns, in shares where processors are idle. The ownership verifier learned the module
 // whole and tells what it cannot judge in the functions' order, so under --verify-ir there is one share.
 function onEachFunction(mutates o Optimizer, mutates fns ir.IrFunctionList, pass FunctionPass)
-	let starts = [0, fns.count()] if o.verifies else table.worthwhileShareStarts(ir.functionWeights(fns), first: 0, leastShare: leastShareInstrs)
+	var starts = [0, fns.count()]
+	if not o.verifies then starts = o.shares.starts(table.SharedWork.optimizing, weights: ir.functionWeights(fns), first: 0, leastShare: leastPassShareInstrs)
 	inShares(o, fns: fns, starts: starts, pass: pass)
 end 'onEachFunction'
 

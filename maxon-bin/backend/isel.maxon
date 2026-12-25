@@ -2957,27 +2957,24 @@ end 'unitOrigin'
 
 // emitModule is the unit with the code of a module's functions, and the hot loops E5001 refuses in errs. forms gives the
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
-// its invariants. split says when the functions are made in shares, each by a worker of its own, which the unit does not show
+// its invariants. shares says when the functions are made in shares, each by a worker of its own, which the unit does not show
 // (emitShares). clock is charged the time of each phase.
-export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, split EmitSplit, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms
+export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns)
 	let weights = ir.functionWeights(fns)
 	var sel = moduleSelector(p, ms: ms, verifies: verifies)
 	beginClock(sel, clock: clock)
 	// The tasks that a module's emit starts beside are often short, so the emit looks again for idle processors as it goes on.
-	var unlooked = leastShareInstrs
+	var unlooked = leastEmitShareInstrs
 	for at in 0 upto fns.count() 'each'
-		if unlooked >= leastShareInstrs 'look'
+		if unlooked >= leastEmitShareInstrs 'look'
 			unlooked = 0
-			let starts = match split 'split'
-				whereIdle gives table.worthwhileShareStarts(weights, first: at, leastShare: leastShareInstrs)
-				always gives table.shareStarts(weights, shares: sharesAlways)
-			end 'split'
+			let starts = shares.starts(table.SharedWork.emitting, weights: weights, first: at, leastShare: leastEmitShareInstrs)
 			if starts.count() > 2 'split'
 				var join = UnitJoin.empty()
 				if at > 0 then join.append(finishedUnit(sel, clock: clock))
-				emitShares(join, p: p, ms: ms, fns: fns, starts: starts, forms: forms, verifies: verifies, clock: clock, errs: errs)
+				emitShares(join, p: p, ms: ms, fns: fns, starts: starts, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs)
 				return join.finish()
 			end 'split'
 		end 'look'
@@ -2987,19 +2984,10 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 	return finishedUnit(sel, clock: clock)
 end 'emitModule'
 
-// EmitSplit is when the emit of a module splits its functions into shares: where other processors are idle and the module is large enough,
-// or, for a test, always.
-export enum EmitSplit
-	whereIdle
-	always
-end 'EmitSplit'
-
-// sharesAlways is how many shares EmitSplit.always asks for.
-let sharesAlways = 7 as Count
-
-// leastShareInstrs is how many instructions of the IR a share of a module's emit holds at least: some milliseconds of it, which what
-// each share grows anew, and the join of its unit, are little beside.
-let leastShareInstrs = 2000 as Count
+// leastEmitShareInstrs is how many instructions of the IR a share of a module's emit holds at least. An instruction costs the emit
+// some microseconds and a task's start and join some ten, so a share of this many takes over ten milliseconds, beside which its
+// start, the selector it grows anew and the join of its unit are little.
+let leastEmitShareInstrs = 2000 as Count
 
 // EmitShare is a run of a module's functions, from first up to past, and what one worker made of them.
 type EmitShare
@@ -3045,12 +3033,12 @@ end 'NoForms'
 // emitShares adds to join the code of the functions, each share of them from one of starts to the next made by a worker of its own. The
 // joined unit does not tell how they were split: a share's functions are selected as in one run of them all, and the join gives what that run
 // gives. The task makes again, in its turn, a share that asked for a source form, with forms and the state that the shares before it left.
-function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses F where F implements SourceForms
-	var shares = EmitShares.create(0)
+function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList) uses F where F implements SourceForms
+	var runs = EmitShares.create(0)
 	for i in 1 upto starts.count() 'shares'
-		shares.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
+		runs.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
 	end 'shares'
-	parallel share in shares 'shares'
+	parallel share in runs 'shares'
 		var own = ast.stateBeside(ms)
 		var none = NoForms.new()
 		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, forms: none, verifies: verifies, clock: share.clock, errs: share.errs)
@@ -3060,10 +3048,11 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 	// The shares' clocks hold the time since the last lap.
 	clock.restart()
 	// Each unit is let go of as it is joined, so that the module's code is held twice no more than one share of it is.
-	for mutates share in shares 'join'
+	for mutates share in runs 'join'
 		clock.add(share.clock)
 		var unit = exchange(share.unit, value: CodeUnit.new())
 		if share.asked 'again'
+			shares.note(table.SharedWork.reEmitting)
 			clock.lap(EmitPhase.encoding)
 			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, forms: forms, verifies: verifies, clock: clock, errs: errs)
 		end 'again' else 'made'

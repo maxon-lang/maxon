@@ -725,14 +725,16 @@ type TaskTiming
 	var lowered as bool
 	var lines as Count
 	var kept as bool
+	// shares splits the task's work and counts what it split.
+	var shares as table.Shares
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
 		let traced = options.trace != ""
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, shares: table.Shares.make(options.forcedSharing)}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, shares: table.Shares.make(options.forcedSharing)}
 	end 'of'
 
 	// startClock reads the clock as the task starts, where its wall time is timed.
@@ -1584,16 +1586,29 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 		if not c.options.keepsLowered then opt.expandModule(lowered)
 	end 'interpreted' else if makesCode(c.goal) and found.count() == 0 'optimize'
 		if c.options.verifyIr then verifyFunctions(view, ms: ms, fns: lowered, optimized: false)
-		var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch)
-		optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+		var optimizer = timedOptimizer(c, timing: timing)
 		optimizer.lap(opt.OptPhase.lowering)
 		opt.optimizeModule(optimizer, fns: lowered, tt: ms.types, types: view.types, b: view.builtins, ft: ms.funcs, funcReads: view.funcs)
-		timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
+		giveTiming(optimizer, timing: timing)
 	end 'optimize'
 	work.lowered = lowered
 	appendErrors(errs, found: found)
 	return giveTask(work, ms: ms, stage: Stage.lower)
 end 'lowerModule'
+
+// timedOptimizer is the passes of a task of c, which charge the task's clock and split their work by its shares until giveTiming
+// gives both back.
+function timedOptimizer(c Compile, mutates timing TaskTiming) returns opt.Optimizer
+	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch)
+	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+	optimizer.shares = exchange(timing.shares, value: table.Shares.make(Option.none))
+	return optimizer
+end 'timedOptimizer'
+
+function giveTiming(mutates optimizer opt.Optimizer, mutates timing TaskTiming)
+	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
+	timing.shares = exchange(optimizer.shares, value: table.Shares.make(Option.none))
+end 'giveTiming'
 
 // dropUsesOnly leaves out of functions, of the module that ms holds, those declared where the module is read only for its uses
 // (ast.Module.readForUsesOnly), which its lower then lowers none of. Those are checked, and their references count, in every
@@ -1616,8 +1631,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	var view as ast.Project
 	var ms = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, view: view, timing: timing)
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
-	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch)
-	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+	var optimizer = timedOptimizer(c, timing: timing)
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
 	if c.cache.enabled() 'summary'
 		opt.nameSites(view, ms: ms, fns: fns, leaves: work.leaves)
@@ -1631,7 +1645,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 		work.code = share(work.inlineSource)
 	end 'plain'
 	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(Option.some(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
-	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
+	giveTiming(optimizer, timing: timing)
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
 	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work, reads: view.types))
 	return product
@@ -1765,7 +1779,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		end 'hit'
 	end 'probe'
 	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource), sanitized: ast.sanitizesModule(view, m: work.home.module))
-	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, split: backend.EmitSplit.always if c.options.splitsEmit else backend.EmitSplit.whereIdle, clock: timing.emit, errs: errs)
+	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, shares: timing.shares, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
 	if isRuntimeSource(view, m: m) then work.unit.shellAnchors = view.moduleAt(m).anchors.starts.clone()
@@ -2387,6 +2401,7 @@ function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns
 	// --sanitize reports a box still live at the end of the program as a leak, which only the entry's check at exit finds.
 	var options = backend.RuntimeOptions.make(c.options.checksLiveness())
 	options.countsInstanceCopies = c.options.timings
+	options.forcedSharing = c.options.forcedSharing.clone()
 	options.countsBoundsTests = c.options.countsBoundsTests
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable

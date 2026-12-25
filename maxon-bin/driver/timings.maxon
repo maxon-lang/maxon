@@ -85,6 +85,8 @@ type Timings
 	// same build before this one wrote (a compile done again, a retry), whose reports are dropped: the gate's step cache reads it,
 	// never the cache's files, whose layout is the compiler's alone.
 	var checkedKept as Count
+	// shares counts the runs of work that were split into shares, which varies with the processors that were idle.
+	var split as table.Shares
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
 	var ranges as table.PhaseClock
 	// copies are the instance copies that the program's link dropped, which the report's first line gives.
@@ -93,7 +95,7 @@ type Timings
 	var started as MetricsMark
 
 	static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none(), split: table.Shares.make(Option.none)}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules, whose count of checked states kept starts at
@@ -109,7 +111,7 @@ type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now(), split: table.Shares.make(Option.none)}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -130,7 +132,8 @@ type Timings
 	// addTask charges what one task timed besides its wall time: the phases of a lower and of an emit, the calls an inline
 	// replaced, the range analysis of a verify, whether it lowered its module, whose lines are lines, and whether it wrote the
 	// module's checked state.
-	function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool, lines Count, keptChecked bool)
+	function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool, lines Count, keptChecked bool, shares table.Shares)
+		split.add(shares)
 		lower.add(lowered)
 		ranges.add(ranged)
 		emit.phases.add(emitted.phases)
@@ -143,9 +146,10 @@ type Timings
 		if keptChecked then checkedKept = try checkedKept + 1 otherwise panic("driver: more checked states kept than memory")
 	end 'addTask'
 
-	// addLink takes what the program's link found of the instance copies it dropped.
+	// addLink takes what the program's link found of the instance copies it dropped, and the work it split.
 	function addLink(mutates self, mutates linked backend.LinkFacts)
 		copies = exchange(linked.copies, value: backend.InstanceCopies.make(false))
+		split.add(linked.shares)
 	end 'addLink'
 
 	// total is the time of every task.
@@ -235,6 +239,9 @@ type Timings
 		rows.push(metricsRow(metricsCountRow, columns: ["checkedKept", "{checkedKept}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["inlinedCalls", "{inlinedCalls}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["spilledLoops", "{emit.spilledLoops}"]))
+		for work in table.SharedWork.allCases 'shared'
+			rows.push(metricsRow(metricsCountRow, columns: ["{metricsSplit}{work.name}", "{split.splitsOf(work)}"]))
+		end 'shared'
 		rows.push("")
 		return rows.joined(separator: "\n")
 	end 'metrics'
@@ -337,6 +344,8 @@ let metricsCountRow = "count"
 let metricsLowerPhase = "lower/"
 
 let metricsEmitPhase = "emit/"
+
+let metricsSplit = "split/"
 
 let metricsRangesPhase = "verify/ranges"
 

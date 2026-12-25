@@ -1,7 +1,8 @@
-// A compile that splits the functions of every module into shares for its emit (Options.splitsEmit) held to one that emits each module in one
-// run: the runtime, the library, the programs of the corpus below and crossedProgram. Their functions share constants, tables of
+// A compile that splits every run of work into shares (Options.forcedSharing) held to one that splits none: the runtime, the library, the
+// programs of the corpus below and crossedProgram. Their functions share constants, tables of
 // interface values and thunks, start services and coroutines, and hold closures and copies of callees, and one program has a hot loop
-// that only its source form decides on.
+// that only its source form decides on. Each test reads from the metrics of its builds that the work it is about was split
+// (table.SharedWork), since two builds that split none are alike whatever splitting does.
 
 let sharingPrograms = [crossedName, "a-coroutine-and-a-service-given-many-float-and-string-arguments-get-each-as-what-it-is", "a-generic-service-stopped-with-messages-waiting-drops-each-once", "clones-every-part-beside-the-one-that-leads-back", "constants-that-read-one-another-again-are-each-lowered-once", "a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized"]
 
@@ -24,6 +25,14 @@ function sourceOfProgram(name String) returns String
 	return try File.readText(FilePath.init("../../tests/run/{name}.maxon")) otherwise panic("the program {name} cannot be read")
 end 'sourceOfProgram'
 
+// splittingOptions are a test's build options with no build cache, which a compile told how to split its work refuses, since a unit
+// the cache holds is not emitted again.
+function splittingOptions(made TestDirectory) returns Options
+	var given = made.process.options(project.findHome())
+	given.cacheDir = ""
+	return testBuildOptions(given)
+end 'splittingOptions'
+
 // builtParts builds each of names on a runtime and a library made by options, and gives the bytes of each executable and of its
 // debug info where it has any.
 function builtParts(made TestDirectory, names ast.StringList, options Options) returns Array with ByteArray
@@ -37,46 +46,74 @@ function builtParts(made TestDirectory, names ast.StringList, options Options) r
 	return parts
 end 'builtParts'
 
+// splitsIn is how many runs of work of the kind the builds of a metrics file split.
+function splitsIn(metrics String, work table.SharedWork) returns Count
+	var splits = 0 as Count
+	let prefix = "{metricsCountRow}{metricsColumnSeparator}{metricsSplit}{work.name}{metricsColumnSeparator}"
+	for rest in metricsRest(FilePath.init(metrics), prefix: prefix) 'rows'
+		splits = target.sum(splits, b: try Count.fromString(trimSpace(rest)) otherwise panic("the metrics row {rest} counts no shares"))
+	end 'rows'
+	return splits
+end 'splitsIn'
+
+typealias SharedWorks = Array with table.SharedWork
+
 // SplitKind is a kind of build, which differs from the others in what the emit adds to each function.
 enum SplitKind
+	plain
 	verified
 	counted
 	sanitized
 	arm64
 end 'SplitKind'
 
-// requireSplitAlike holds the builds of names of the kind and of the same with the emit split to the same bytes.
-function requireSplitAlike(kind SplitKind, names ast.StringList)
+// requireSplitAlike holds the builds of names of the kind with every run of work split to the bytes of those with none split, and
+// each of works to having been split in the first and not in the second.
+function requireSplitAlike(kind SplitKind, names ast.StringList, works SharedWorks)
 	let of = kind.name
 	var made = TestDirectory.make("split-emit", of: of)
-	var options = testBuildOptions(made.process.options(project.findHome()))
+	var options = splittingOptions(made)
 	options.debugInfo = true
 	match kind 'kind'
+		plain then break
 		verified then options.verifyIr = true
 		counted then options.coverage = true
 		sanitized then options.runtimeSwitches.sanitizes = true
 		arm64 then options.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 	end 'kind'
+	options.forcedSharing = Option.some(table.ForcedSharing.never)
+	options.metrics = "{made.path}/whole.metrics"
 	let whole = builtParts(made, names: names, options: options)
-	options.splitsEmit = true
+	let wholeMetrics = options.metrics.clone()
+	options.forcedSharing = Option.some(table.ForcedSharing.always)
+	options.metrics = "{made.path}/split.metrics"
 	let shares = builtParts(made, names: names, options: options)
+	for work in works 'works'
+		if splitsIn(wholeMetrics, work: work) != 0 then panic("{of}: a build told to split nothing split {work.name}")
+		if splitsIn(options.metrics, work: work) == 0 then panic("{of}: a build told to split everything never split {work.name}")
+	end 'works'
 	for (at, part) in whole.enumerated() 'parts'
 		let differs = differingOffset(part, other: try shares.get(at) otherwise panic("{of}: a split build of fewer parts"))
-		if differs.isSome() then panic("{of}: part {at} of the builds of {names.joined(separator: ", ")} differs at {differs.unwrap()} where the emit is split into shares")
+		if differs.isSome() then panic("{of}: part {at} of the builds of {names.joined(separator: ", ")} differs at {differs.unwrap()} where the work is split into shares")
 	end 'parts'
 	made.ended()
 end 'requireSplitAlike'
 
 test 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
-	requireSplitAlike(SplitKind.verified, names: sharingPrograms)
+	requireSplitAlike(SplitKind.verified, names: sharingPrograms, works: [table.SharedWork.emitting])
 end 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
 
 test 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
 	let two = [crossedName, table.itemAt(sharingPrograms, at: 1).clone()]
-	requireSplitAlike(SplitKind.counted, names: two)
-	requireSplitAlike(SplitKind.sanitized, names: two)
-	requireSplitAlike(SplitKind.arm64, names: two)
+	requireSplitAlike(SplitKind.counted, names: two, works: [table.SharedWork.emitting])
+	requireSplitAlike(SplitKind.sanitized, names: two, works: [table.SharedWork.emitting])
+	requireSplitAlike(SplitKind.arm64, names: two, works: [table.SharedWork.emitting])
 end 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
+
+test 'a build that splits the optimizer\'s passes, the emit and the link writes what one of a single share does'
+	let works = [table.SharedWork.optimizing, table.SharedWork.emitting, table.SharedWork.lines, table.SharedWork.functions, table.SharedWork.places, table.SharedWork.tables]
+	requireSplitAlike(SplitKind.plain, names: [crossedName], works: works)
+end 'a build that splits the optimizer\'s passes, the emit and the link writes what one of a single share does'
 
 // refusedLoops is a program of two functions that each hold a loop past x64's registers, one of them generic with two instances.
 function refusedLoops() returns String
@@ -90,16 +127,19 @@ end 'refusedLoops'
 
 test 'the loops that a program is refused for are told alike and in one order where the emit is split'
 	var made = TestDirectory.make("split-emit", of: "refused")
-	var options = testBuildOptions(made.process.options(project.findHome()))
+	var options = splittingOptions(made)
 	options.target = ast.Target.linuxX64()
 	var told = ast.StringList.create(0)
-	for split in [false, true] 'emits'
-		options.splitsEmit = split
+	for how in [table.ForcedSharing.never, table.ForcedSharing.always] 'emits'
+		options.forcedSharing = Option.some(how)
+		options.metrics = "{made.path}/{how.name}.metrics"
 		var errs = diag.ErrorList.create(0)
 		let exe = stagedExecutable(made.path, name: "refused", target: options.target)
 		_ = compileSourceWith(compiledRuntime(options), path: "refused.maxon", text: refusedLoops(), output: exe, options: options, errs: errs)
 		if errs.count() != 2 then panic("a program of two functions with a loop past the registers is refused for {errs.count()}: {joinErrors(errs)}")
 		told.push(joinErrors(errs))
+		let redone = splitsIn(options.metrics, work: table.SharedWork.reEmitting)
+		if (redone > 0) != (how == table.ForcedSharing.always) then panic("a build of refused loops told to split {how.name} emitted {redone} shares again")
 	end 'emits'
 	table.assertEqStr(table.itemAt(told, at: 1), expected: table.itemAt(told, at: 0), label: "the refusals of a split emit")
 	made.ended()

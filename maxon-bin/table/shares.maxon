@@ -5,21 +5,131 @@
 // while a long one runs.
 let sharesPerProcessor = 2 as Count
 
-// worthwhileShares is how many shares to split work of the weight given into, of leastShare each at least: 1 where fewer than half
-// of the processors are idle, since the others have work already and a share is only memory. What it gives differs from run to
-// run.
-export function worthwhileShares(weight Count, leastShare Count) returns Count
+// sharesForced is how many shares ForcedSharing.always asks for.
+let sharesForced = 7 as Count
+
+// ForcedSharing is how a compile that a test makes splits its runs of work, whatever their weights and the processors are.
+export enum ForcedSharing
+	always
+	never
+end 'ForcedSharing'
+
+// SharedWork is a kind of work that is split into shares, or, for reEmitting, a share that is made a second time.
+export enum SharedWork
+	optimizing
+	emitting
+	reEmitting
+	lines
+	functions
+	places
+	tables
+end 'SharedWork'
+
+// Shares decides how each run of work of a compile is split, the one place that does, and counts those it split.
+export type Shares
+	var forced as Option with ForcedSharing
+	// splits is by kind of work (SharedWork.ordinal).
+	var splits as Array with Count
+
+	export static function make(forced Option with ForcedSharing) returns Shares
+		var splits = Array.create(0) as Array with Count
+		for _ in SharedWork.allCases 'kinds'
+			splits.push(0)
+		end 'kinds'
+		return Shares{forced: forced.clone(), splits: splits}
+	end 'make'
+
+	// splitsOf is how many runs of work of the kind were split.
+	export function splitsOf(work SharedWork) returns Count
+		return try splits.get(work.ordinal) otherwise panic("table: a kind of work with no count")
+	end 'splitsOf'
+
+	export function add(mutates self, other Shares)
+		for work in SharedWork.allCases 'kinds'
+			try splits.set(work.ordinal, value: try self.splitsOf(work) + other.splitsOf(work) otherwise panic("table: more shares than a count holds")) otherwise panic("table: a kind of work with no count")
+		end 'kinds'
+	end 'add'
+
+	export function note(mutates self, work SharedWork)
+		countUp(splits, at: work.ordinal)
+	end 'note'
+
+	// starts is shareStarts of the items from first on, in as many shares of leastShare weight as are worthwhile.
+	export function starts(mutates self, work SharedWork, weights Array with Count, first Count, leastShare Count) returns Array with Count
+		let starts = shareStarts(weights, shares: self.wanted(weightFrom(weights, first: first), leastShare: leastShare), first: first)
+		self.noteStarts(work, starts: starts)
+		return starts
+	end 'starts'
+
+	// evenStarts is starts of count items of one weight.
+	export function evenStarts(mutates self, work SharedWork, count Count, leastShare Count) returns Array with Count
+		let shares = self.wanted(count, leastShare: leastShare)
+		var starts = Places.create(0)
+		for s in 0 to shares 'shares'
+			starts.push(try count * s / shares otherwise panic("table: work past a count"))
+		end 'shares'
+		self.noteStarts(work, starts: starts)
+		return starts
+	end 'evenStarts'
+
+	// apart is whether count items, each a share of its own to a parallel loop, are run by one.
+	export function apart(mutates self, work SharedWork, count Count) returns bool
+		var apart = count > 1
+		match forced 'forced'
+			some(how) then apart = apart and how == ForcedSharing.always
+			none then break
+		end 'forced'
+		if apart then self.note(work)
+		return apart
+	end 'apart'
+
+	// runSize is how many of count items a run holds at most, where usual is the size of a run that no test forces.
+	export function runSize(mutates self, work SharedWork, count Count, usual Count) returns Count
+		var size = usual
+		match forced 'forced'
+			some then size = self.forcedRunSize(count)
+			none then break
+		end 'forced'
+		if count > size then self.note(work)
+		return size
+	end 'runSize'
+
+	// forcedRunSize is the size of the runs that make as many of count items as a test asks for.
+	function forcedRunSize(count Count) returns Count
+		let runs = self.wanted(count, leastShare: 1)
+		return max(1, try (count + runs - 1) / runs otherwise panic("table: work split into no shares"))
+	end 'forcedRunSize'
+
+	function noteStarts(mutates self, work SharedWork, starts Array with Count)
+		if starts.count() > 2 then self.note(work)
+	end 'noteStarts'
+
+	function wanted(weight Count, leastShare Count) returns Count
+		return match forced 'forced'
+			some(how) gives match how 'how'
+				always gives max(1, min(sharesForced, weight))
+				never gives 1
+			end 'how'
+			none gives worthwhileShares(weight, leastShare: leastShare)
+		end 'forced'
+	end 'wanted'
+end 'Shares'
+
+// worthwhileShares is how many shares to split work of the weight given into, of leastShare each at least. What it gives differs
+// from run to run.
+function worthwhileShares(weight Count, leastShare Count) returns Count
 	let most = try weight / leastShare otherwise panic("table: a share of no weight")
 	if most < 2 then return 1
 	let idle = Scheduler.counters().idleProcessors as Count
 	let half = try (Scheduler.processorCount() as Count + 1) / 2 otherwise 1
+	// With most processors busy on other tasks, too few would take the shares to repay the state each share makes anew.
 	if idle < half then return 1
 	return min(most, try successor(idle) * sharesPerProcessor otherwise panic("table: more processors than a count holds"))
 end 'worthwhileShares'
 
 // shareStarts is where each of at most shares runs of the items of the weights given from first on begins, and then the count of all: runs
 // of about one weight, none empty but the one of no items.
-export function shareStarts(weights Array with Count, shares Count, first Count = 0) returns Array with Count
+function shareStarts(weights Array with Count, shares Count, first Count = 0) returns Array with Count
 	let total = weightFrom(weights, first: first)
 	var starts = Places.create(0)
 	starts.push(first)
@@ -41,18 +151,3 @@ function weightFrom(weights Array with Count, first Count) returns Count
 	end 'total'
 	return total
 end 'weightFrom'
-
-// worthwhileShareStarts is shareStarts in as many shares of leastShare weight as are worthwhile.
-export function worthwhileShareStarts(weights Array with Count, first Count, leastShare Count) returns Array with Count
-	return shareStarts(weights, shares: worthwhileShares(weightFrom(weights, first: first), leastShare: leastShare), first: first)
-end 'worthwhileShareStarts'
-
-// evenShareStarts is shareStarts of count items of one weight, in as many shares of leastShare items as are worthwhile.
-export function evenShareStarts(count Count, leastShare Count) returns Array with Count
-	let shares = worthwhileShares(count, leastShare: leastShare)
-	var starts = Places.create(0)
-	for s in 0 to shares 'shares'
-		starts.push(try count * s / shares otherwise panic("table: work past a count"))
-	end 'shares'
-	return starts
-end 'evenShareStarts'

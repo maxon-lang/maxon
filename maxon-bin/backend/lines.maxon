@@ -117,7 +117,7 @@ end 'codeBuildId'
 // describeLines is the lines of the code that the link laid out: the live sections of every unit, in the order of the code,
 // and the rows of each that fall in one, with the globals a debugger reads. The units are described at once, each by numbers of
 // its own, which joinUnits moves past those of the units before it.
-function describeLines(links LinkUnitList, mutates units LinkUnits, code ByteArray, buildId ByteArray, image Image, symbols SymbolIds, defined LinkTargetList, target ast.Target) returns CodeLines
+function describeLines(links LinkUnitList, mutates units LinkUnits, code ByteArray, buildId ByteArray, image Image, symbols SymbolIds, defined LinkTargetList, target ast.Target, mutates shares table.Shares) returns CodeLines
 	var lines = CodeLines.new(image.base, textRva: image.textRva, codeSize: code.count(), buildId: buildId.clone())
 	var described = UnitLinesList.create(0)
 	for u in 0 upto links.count() 'units'
@@ -125,9 +125,17 @@ function describeLines(links LinkUnitList, mutates units LinkUnits, code ByteArr
 		unit.lines.locals = units.takeLocals(u)
 		described.push(unit)
 	end 'units'
-	parallel (u, unit) in described.enumerated() 'describe'
-		describeUnit(unit, l: try links.get(u) otherwise panic("links: index out of range"), u: units.at(u as Count))
-	end 'describe'
+	if shares.apart(table.SharedWork.lines, count: described.count()) 'apart'
+		parallel (u, unit) in described.enumerated() 'describe'
+			describeUnit(unit, l: try links.get(u) otherwise panic("links: index out of range"), u: units.at(u as Count))
+		end 'describe'
+	end 'apart' else 'alone'
+		var u = 0 as Count
+		for mutates unit in described 'each'
+			describeUnit(unit, l: try links.get(u) otherwise panic("links: index out of range"), u: units.at(u))
+			u = table.successor(u)
+		end 'each'
+	end 'alone'
 	joinUnits(lines, described: described, units: units)
 	describeGlobals(lines, links: links, symbols: symbols, defined: defined, image: image, target: target)
 	return lines
