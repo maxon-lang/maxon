@@ -1642,6 +1642,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 10:14:59 | ed144a42 | A program calls a C library on Linux | 452100 | 8471 | 7293 | 7118 | 21421348 | 1690.4 | 1777.6 | eric-pc x64-windows | Lint +60.6% since f6d02133 | 4449 | 103355 | 1.9 | 3.3 | 1.5 | 31080 | — | 212217960652 (index 92.631978, bb976f31) |
 | 2026-12-25 10:28:42 | c0a435e3 | The reference says what else keeps a foreign library's worker from starting on Linux | 452100 | 8509 | 7649 | 7165 | 21421348 | 1667.5 | 1756.1 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4396 | 103355 | 2.0 | 0.9 | 2.5 | 30969 | — | 211872478783 (index 92.482351, ed144a42) |
 | 2026-12-25 10:31:20 | 7e3a7635 | The case of the libraries that a test writes asks the system whether it holds them to their signature | 452100 | 8612 | 7369 | 7231 | 21421348 | 1667.8 | 1757.5 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4359 | 103355 | 8.1 | 1.0 | 1.4 | 30958 | — | 212163640997 (index 92.540293, c0a435e3) |
+| 2026-12-25 10:44:45 | 8799f6a3 | A run on macOS whose anchor has ended before its image is read is not told that the program's file was replaced | 452100 | 8399 | 7208 | 7285 | 21421348 | 1692.7 | 1779.9 | eric-pc x64-windows | Lint +58.6% since f6d02133 | 4354 | 103391 | 4.2 | 1.5 | 0.3 | 30689 | — | 211969534759 (index 92.492664, 7e3a7635) |
 
 ## Accepted rises
 
@@ -2443,6 +2444,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 10:14:59 | ed144a42 | eric-pc x64-windows | 6 | 49320249 | 10701.5 | 14546 | 1102.6 | 1.998 | 1.86 | 1.80 | — | 32694612 | 2.000 |
 | 2026-12-25 10:28:42 | c0a435e3 | eric-pc x64-windows | 6 | 49320249 | 10701.5 | 13890 | 1119.1 | 1.998 | 2.24 | 1.87 | — | 32694612 | 2.000 |
 | 2026-12-25 10:31:20 | 7e3a7635 | eric-pc x64-windows | 6 | 49320249 | 10701.5 | 13781 | 1109.4 | 1.998 | 2.17 | 1.83 | — | 32694612 | 2.000 |
+| 2026-12-25 10:44:45 | 8799f6a3 | eric-pc x64-windows | 6 | 49320252 | 10701.5 | 14031 | 1114.3 | 1.998 | 2.25 | 1.87 | — | 32694612 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
