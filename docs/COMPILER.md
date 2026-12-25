@@ -9434,14 +9434,17 @@ growth, so it doubles the first stack eleven times (`g.stackDoublings`).
   to read.
 - **Stops, dumps and faults meanwhile.** `contextMovingOffset` says how far a move is. An ask that comes during one is refused (`stopFinding`) and
   made again. While the words are copied the old stack is whole and the green thread's, so a dump or a fault lists its calls; while the
-  records change they are not followed, and the listing says that the stack is unavailable.
+  records change they are not followed, and the listing says that the stack is unavailable. The bounds in the record hold
+  no address until both are of the new stack (`stackIs`), since a door asks them whether it stands on that stack, and a handler of a signal may use one
+  between the stores.
 - **The stack that is left** goes back to the system, but not once the world is frozen (`stacksStand`): the dump may be reading it. The green
   thread goes on to its stop then, from where the dump lists it.
 - **`MAXON_MOVE_STACKS=<n>`** has every limit above every stack pointer, so that each check comes to `rt.moreStack`, and moves the stack at
   every nth of a thread's, whether it has the room or not, as Go's `stackForceMove`. The stack that is left cannot be read or written any
   more, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks
   out, so `corpus` and `spec-test` take `--move-stacks=<n>`, which builds each program with `--keep-entry-checks` and sets the variable for it
-  alone.
+  alone. A green thread that is asked to stop moves no more until the ask has changed a return of it: a signal comes as a system call returns, which
+  a move is made of, so one that moved at each call would refuse nearly every ask.
 - **The mode and a function that asks for its whole depth.** No growth comes while such a function runs, so the mode makes no move then: a
   check walks its callers, and the map of the code says which asked (`underAsked`, `codeRowAsks`). The checks and the takes under it
   come to the runtime all the same, which a real run's do not, and keep registers below what the function's calls take, words of a key among

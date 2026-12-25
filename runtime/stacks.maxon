@@ -81,7 +81,8 @@ end 'stackMoves'
 
 // How far a move of a stack is (contextMovingOffset). While the words are copied, the old stack is the green thread's as it was, and a
 // walk of it finds all of it. Only a stop that came at a return meanwhile would change a word that is copied already (stopFinding). While
-// the records go over, some name the old stack and some the new, and none may be followed.
+// the records go over, some name the old stack and some the new, and none may be followed. README.md lists the words of a stack that are not written
+// at once, and what a handler, a debugger or another processor finds between them.
 let stackStays = 0 as Count
 
 let stackCopied = 1 as Count
@@ -116,6 +117,9 @@ let stackChanges = 2 as Count
 		let moves = stackMoves(scheduler)
 		if hasRoom(span, wanted: wanted, top: spanEnd(span)) 'fits'
 			if moves == 0 then runtimeFatal(checkFailed)
+			// A signal comes as a call into the system returns, which most of a move is, and no stop is taken in one: a green thread that moved at
+			// every check would hardly ever be stopped. So one that is asked to stop stays where it is, until the ask has changed a return of it.
+			if askPending(g) and __Raw.loadWord(g, offset: greenReturnSlotOffset) == noReturnSlot then return 0
 			if addWord(context, offset: contextMoveChecksOffset, change: 1) < moves then return 0
 			// No growth comes under a function that asked for its whole depth, so no move of the mode's does.
 			if underAsked(context, g: g, lowest: lowest, top: spanEnd(span)) then return 0
@@ -258,12 +262,16 @@ let stackChanges = 2 as Count
 			at = next
 		end 'records'
 		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+		let called = __Raw.loadWord(system, offset: systemRecordPcOffset)
 		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackChanges)
+		// The place that the green thread left its stack at tells nothing until it is on the new one, with all that goes with it.
+		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: 0)
 		if slot >= lowest and slot < top then __Raw.storeRelease(g, offset: greenReturnSlotOffset, value: __Raw.wrappingAdd(slot, right: distance))
 		stackIs(record, span: onto, limit: movedLimit(__Raw.loadWord(context, offset: contextSchedulerOffset), span: onto))
 		__Raw.storeRelease(g, offset: greenStackOffset, value: onto)
-		__Raw.storeWord(system, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(door, right: distance))
-		__Raw.storeWord(system, offset: systemRecordFpOffset, value: __Raw.wrappingAdd(caller, right: distance))
+		__Raw.storeRelease(system, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(door, right: distance))
+		__Raw.storeRelease(system, offset: systemRecordFpOffset, value: __Raw.wrappingAdd(caller, right: distance))
+		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: called)
 		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackStays)
 		return distance
 	end 'stackMoved'
@@ -288,10 +296,13 @@ let stackChanges = 2 as Count
 #endif
 
 // stackIs has the record of a green thread's stack be of the stack of a span, with the limit that its checks meet. The span is what others
-// look at (switchedStackSpan), and is written whole.
+// look at (switchedStackSpan), and is written whole. The bounds are what a door asks whether it stands on the stack (backend/workerstack.maxon), also
+// one in a signal's handler that comes between two of these stores: they hold nothing until both are of the new stack. From the low end of
+// one to the high end of the other they could hold the signal's stack, and the door would leave it for the frames that the thread has in use.
 function stackIs(record Count, span Count, limit Count)
-	__Raw.storeWord(record, offset: switchStackBaseOffset, value: spanEnd(span))
-	__Raw.storeWord(record, offset: switchStackLowOffset, value: spanLow(span))
+	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: 0)
+	__Raw.storeRelease(record, offset: switchStackLowOffset, value: spanLow(span))
+	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: spanEnd(span))
 	__Raw.storeRelease(record, offset: stackRecordSpanOffset, value: span)
 	limitStack(record, limit: limit)
 end 'stackIs'

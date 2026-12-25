@@ -3,7 +3,10 @@
 // one after the other, by the processor's own steps. In its handler a walk from the registers, as the ones of a fault, of a dump and of a
 // sample are, ends with the callers of the function. And an ask of the monitor's that comes at any one of them stops the green thread
 // there, at a return, or not at all, and it goes on as if nothing had come. Only while the records change, which is a few stores, is there
-// no walk: the listing says that the stack is unavailable.
+// no walk: the listing says that the stack is unavailable. What is written in more words than one is told whole at each instruction, or not at all, to
+// a handler and to a debugger that has the thread suspended there: the bounds in the record are those of one stack or of none, since a
+// handler whose own stack lay between two would leave it by a door, for the frames that the thread has in use; and the place where the thread
+// left the green thread's stack is on the stack that the green thread has.
 // with: runtime/moves
 // with: runtime/frames
 // with: runtime/signals
@@ -12,6 +15,7 @@
 // model-gap: growth
 // deadline-ms: 60000
 //> every walk ends with the callers: yes
+//> what is told is of one stack or of none: yes
 //> a stop at each instruction: every sum is right, a changed return moves along yes, some were asked at a return, some not at all
 
 // Where a ucontext_t of x64 holds the flags, and the one that has the processor raise a trap after the next instruction.
@@ -41,6 +45,9 @@ let testCountOffset = 64 as Count
 
 let testReturnsOffset = 72 as Count
 
+// testMixedOffset is how many steps found words of two stacks.
+let testMixedOffset = (9 + 32 + 64) * wordBytes
+
 // testAskEvery is how many steps lie between two asks of a round, each of which asks one step later than the one before.
 let testAskEvery = 25 as Count
 
@@ -48,9 +55,13 @@ let testAskEvery = 25 as Count
 // a round goes through, and about one run in ten comes by none in the first.
 let testMostTimes = 20 as Count
 
+// testLeastRounds is more than the stacks that a move leaves are kept: once the first of them has gone back to the system, a stack goes over to
+// one above it, where all before went down.
+let testLeastRounds = 80 as Count
+
 let testMostReturns = 32 as Count
 
-let testRoomBytes = (9 + 32 + 64) * wordBytes
+let testRoomBytes = (9 + 32 + 64 + 1) * wordBytes
 
 // testFoundOffset is where the handler puts what a walk finds, of testMostFound at most.
 let testFoundOffset = (9 + 32) * wordBytes
@@ -80,11 +91,12 @@ end 'main'
 		if failed != 0 then print("{failed} of {__Raw.loadWord(room, offset: testStepsOffset)}, the first at {__Raw.loadWord(room, offset: testFailedAtOffset)}\n")
 		var right = true
 		for round in 0 upto testAskEvery * testMostTimes 'rounds'
-			if round >= testAskEvery and __Raw.loadWord(room, offset: testSeenOffset) > 0 then break 'rounds'
+			if round >= testLeastRounds and __Raw.loadWord(room, offset: testSeenOffset) > 0 then break 'rounds'
 			_ = testRound(room, askAt: round mod testAskEvery + 1)
 			right = right and __Raw.loadWord(greenCurrent(), offset: greenReturnSlotOffset) == noReturnSlot
 		end 'rounds'
 		schedUnpin()
+		print("what is told is of one stack or of none: {"yes" if __Raw.loadWord(room, offset: testMixedOffset) == 0 else "no"}\n")
 		print("a stop at each instruction: every sum is {"right" if right else "wrong"}, a changed return moves along {"yes" if __Raw.loadWord(room, offset: testFailedOffset) == 0 and __Raw.loadWord(room, offset: testSeenOffset) > 0 else "no"}, {"some" if __Raw.loadWord(room, offset: testAskedOffset) > 0 else "none"} were asked at a return, {"some" if __Raw.loadWord(room, offset: testRefusedOffset) > 0 else "none"} not at all\n")
 		return 0
 	end 'testMoved'
@@ -124,6 +136,7 @@ end 'main'
 		end 'done'
 		__Raw.storeWord(signalContext, offset: testFlagsOffset, value: flags or testTrapFlag)
 		let steps = addWord(room, offset: testStepsOffset, change: 1)
+		if not testToldWhole(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)) then _ = addWord(room, offset: testMixedOffset, change: 1)
 		let askAt = __Raw.loadWord(room, offset: testAskAtOffset)
 		if askAt == 0 'walks'
 			if testWalked(signalContext, room: room) then return
@@ -141,6 +154,33 @@ end 'main'
 			_ = addWord(room, offset: testAskedOffset if changed else testRefusedOffset, change: 1)
 		end 'asks'
 	end 'testStep'
+
+	// testToldWhole is whether the words of a green thread's stack agree: the bounds alone, and where the thread's system record tells of a place that
+	// it left the green thread's stack at, that place, its frame and a changed return with the stack that the green thread has.
+	function testToldWhole(g Count) returns bool
+		let context = __Raw.threadContext()
+		let record = greenArea(g)
+		if not testOneStack(record) then return false
+		if not recordedCall(context) then return true
+		let sp = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+		if sp >= __Raw.loadWord(context, offset: contextStackGuardOffset) and sp < __Raw.loadWord(context, offset: contextStackRootOffset) then return true
+		let span = switchedStackSpan(g)
+		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+		if __Raw.loadWord(record, offset: switchStackLowOffset) != spanLow(span) or __Raw.loadWord(record, offset: switchStackBaseOffset) != spanEnd(span) then return false
+		return onStackOf(g, address: sp) and onStackOf(g, address: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset)) and (slot == noReturnSlot or onStackOf(g, address: slot))
+	end 'testToldWhole'
+
+	// testOneStack is whether the bounds in the record of a green thread's stack hold nothing, or as much as a stack of some size.
+	function testOneStack(record Count) returns bool
+		let low = __Raw.loadWord(record, offset: switchStackLowOffset)
+		let high = __Raw.loadWord(record, offset: switchStackBaseOffset)
+		if high <= low then return true
+		var bytes = stackClassBytes(0)
+		while bytes < high - low 'sizes'
+			bytes = __Raw.wrappingAdd(bytes, right: bytes)
+		end 'sizes'
+		return bytes == high - low
+	end 'testOneStack'
 
 	// testHeldRight is whether the return that a stop has changed is where the green thread's record says, once a move in the call has gone by,
 	// and no stop would change one as the stack moves.

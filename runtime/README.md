@@ -369,6 +369,40 @@ kernel call that never parks the strand (`sizeOfFileHandle`, `positionOfFileHand
 `SEEK_CUR` on Linux (8 and 62 on x64 and arm64) and macOS, `GetFileSizeEx` and a `SetFilePointerEx` of 0 from `FILE_CURRENT` on
 Windows. A server reads them to state the length of the rest of a file it sends (`HttpExchange.respondFile`).
 
+## What of a stack is written in more words than one
+
+A green thread's stack is known by several words, which nobody writes at once. Who looks at them does not ask for a lock:
+
+- **a handler** of a signal runs on the thread itself between any two instructions, in the runtime's own code too: a stop of the monitor's on Linux and
+  macOS, a dump's, a fault's. It sees the words in the order in which the code writes them. The functions that it calls use the doors of the worker's
+  stack (`maxon-bin/backend/workerstack.maxon`);
+- **a suspended thread's reader** finds the same as a handler would, on another thread: the monitor's stop on Windows, and on every system the
+  debugger and the profiler, which hold the thread anywhere and read its registers, its records and its stack (`maxon-bin/debugger`);
+- **another processor** reads while the thread runs: a dump, of a green thread that by its status is on no thread. Only this one needs the
+  order of the stores to hold for others (`__Raw.storeRelease`, as on arm64).
+
+So whatever takes more than one store has a state between that is the old one, the new one, or says that there is nothing to tell. A
+word that is added to one of these groups goes into the table, and where a handler or a suspended thread's reader looks at it, into
+`tests/runtime/a-signal-at-each-instruction-of-a-move-of-a-stack-...`, which has the processor trap at each instruction and checks what may be seen
+there.
+
+| The words | Written by | Who reads them | What is seen between two stores |
+|---|---|---|---|
+| the bounds of the stack, `switchStackLowOffset` and `switchStackBaseOffset` of the switch record | `stackIs`: a growth, a shrink, a start | a door, in a handler too; the debugger, for whose stack a frame is on | nothing: the end is 0, so the bounds hold no address, until both are of the new stack. A mix would hold what lies between two stacks |
+| the span, `stackRecordSpanOffset`, and the bounds | `stackIs` | a stop, a walk, by the span alone (`switchedStackSpan`) | each is whole. Nobody reads both |
+| the green thread's stack, `greenStackOffset`, and its record | `giveStack`, `stackMoved` | a dump on another processor, the debugger | written last by a start, so the record is whole where there is a stack. A dump reads the status before it, so a green thread that left its thread has the stack that it left on |
+| the place where a thread left the green thread's stack, the system record's `sp`, `fp` and `pc` | the doors | a handler's walk and stop (`recordedCall`), the debugger's walk, the dump | `pc` is written last and cleared first, and tells that there is one. A handler's own door finds `sp` set and leaves all three alone |
+| the same, the stack, its bounds and the place of a changed return, as a stack moves | `stackMoved` | the same | `pc` is 0 from before the first of them changes until after the last, so nothing is told of the green thread's calls. For a stop and a dump, `contextMovingOffset` says so as well |
+| a changed return: `greenReturnToOffset`, `greenReturnSlotOffset`, the return itself | `stopAtReturn`, by the monitor for a suspended thread | a walk of any kind (`returnHeld`, the debugger's `originalReturn`) | the return is changed last and put back first, and a walk asks the return, not the slot. Where it is changed, the word that it had is there |
+| the registers and the stack pointer of the switch record, as a green thread leaves its stack | `rt.stackSwitch` | the thread that switches onto it; a dump and the debugger, of a green thread that no thread's context names | nobody reads them then: the context names the green thread until the thread is on its own stack (`leaveGreen`), and the status is stored after the registers |
+| `contextSwitchFromOffset` and `contextSwitchToOffset` | `switchStacks` | `rt.stackSwitch`, and the debugger where a thread stands in it | nobody reads them before the call |
+| the word for the running stack and the word of its limit (x64) | `rt.stackSwitch`, the doors, the entries from C and from the system | the entry checks, `rt.runningStackRecord` | no check, no take and no stop is in the code between the two (`maxon-bin/backend/stackrecord.maxon`). A handler puts its own record in use and gives both words back as it found them; no reader of a suspended thread looks at them |
+| the record of an entry from C | `emitX64EnterFromC`, `emitArm64EnterFromC` | the code under the entry | nobody: the word for the running stack names the record once it is whole |
+| the area's top, end, block and kept block | a function's take and give, the crossings, the slow path, a park (`shrinkStack`) | the code of that stack alone | nobody: a handler has an area of its own (`contextHandlerRecordOffset`), an entry from C too, and no debugger, dump or monitor reads them. A stop between the load of the top and its store leaves a take half done, and what runs meanwhile on the stack gives back all that it takes |
+| the green thread that a thread runs, `contextGreenOffset`, and the green thread's stack | `execute`, `leaveGreen`, `finished` | a door, the monitor, the debugger | named after a start has given it its stack, and no longer named before its end gives the stack up: so the bounds of a green thread that a context names are of a stack that is its own |
+| `greenShrinkAtOffset` and `greenShrinkRestOffset` | a growth, a park | the parks of the green thread alone | nobody |
+| the guard, the root and the areas of a thread's own stack | `startThread`, `rt.threadStart`, the entry | a handler on that thread, the debugger | on Linux they are written before the thread is made; on macOS by the thread before the context is its own, without which a handler has an area in its own frame. The main thread sets its handlers after them |
+
 ## The scheduler and Go's
 
 The scheduler is Go's (`runtime/proc.go`, Go 1.14 on for preemption), starting from maxon's runtime, which implements the
