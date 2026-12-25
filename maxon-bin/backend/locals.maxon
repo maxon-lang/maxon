@@ -383,11 +383,13 @@ type LocalHarvest
 	var heldHarvest as HeldHarvest
 	// exits says where each block's edges leave it.
 	var exits as BlockExits
+	// areaCode is where the function's area is taken.
+	var areaCode as AreaStretches
 	// reportsReach is whether finish also records the reach of each local (ast.Project.reportsReach).
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -851,14 +853,27 @@ type LocalHarvest
 		end 'ranges'
 	end 'pendWithinBody'
 
+	// pend makes a record pending over the code from start up to stop, and one of a place in the area where the area is taken alone.
 	function pend(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
+		if areaCode.everywhere or not (kind == mxdbg.MxdbgLocKind.areaSlot or kind == mxdbg.MxdbgLocKind.areaAddress) 'whole'
+			self.pendWhole(binding, def: def, kind: kind, value: value, start: start, stop: stop)
+			return
+		end 'whole'
+		for i in firstAtLeast(areaCode.stops, from: 0, to: areaCode.stops.count(), value: table.successor(start)) upto areaCode.stops.count() 'stretches'
+			let from = table.itemAt(areaCode.starts, at: i)
+			if from >= stop then return
+			self.pendWhole(binding, def: def, kind: kind, value: value, start: max(from, start), stop: min(table.itemAt(areaCode.stops, at: i), stop))
+		end 'stretches'
+	end 'pend'
+
+	function pendWhole(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
 		pendingBinding.push(binding)
 		pendingDef.push(def)
 		pendingKind.push(kind)
 		pendingValue.push(value)
 		pendingStart.push(start)
 		pendingStop.push(stop)
-	end 'pend'
+	end 'pendWhole'
 
 	function clearPending(mutates self)
 		pendingBinding.clear()
