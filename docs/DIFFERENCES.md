@@ -656,7 +656,8 @@
   program with maxon's runtime abort 123 (`schedulerQuiesceWaiterTaken`, exit 2). The thread that is counted idle when no
   thread runs and nothing is pending (`checkDead`, below) claims the waiter under the scheduler's lock (`claimQuiescer`,
   `runtime/quiesce.maxon`), and puts it on the global queue with the count; a wait is never cut short, so a thread inside a
-  blocking call, which runs, holds the answer back until it returns. A
+  blocking call, which runs, holds the answer back until it returns; a wait for a file's lock that the program itself
+  holds is a park and no such call. A
   cancel or drop of the waiting coroutine readies it with the count as it stands (`cancelQuiesce`), and one cancelled before it
   waits does not wait. The interpreter answers it when no thread can run and no timer is set, and ends a second waiter the
   same way. The library tiers have maxon's floors `__Builtins.gtQuiesce` (`quiesce()`), `gtIsComplete` (a promise's
@@ -677,7 +678,9 @@
   decision is made in the hold that counts a thread idle or ended (`stopThread`, `incidleLocked`, `endThread`). A thread in a blocking call, the one
   that waits in the event queue, one that a waker has taken off the list, one that has taken events and not queued them, and the
   monitor's hold of a processor it retakes, are running or bracketed as running (`incidleLocked`, `decidleLocked`, as Go brackets
-  `retake` and its poll), so no thread has a flag of its own. When none runs, a timer or an event waiter that is still pending
+  `retake` and its poll), so no thread has a flag of its own. A wait for a file's lock that the program itself holds is none
+  of these but a park of its green thread (`runtime/filelocks.maxon`), so a program whose every green thread waits for such
+  a lock is a deadlock, where Go's `cmd/go` waits for it in `flock` on Linux and macOS, and hangs. When none runs, a timer or an event waiter that is still pending
   keeps the program alive, as in maxon; with none the program is a deadlock. A thread that waits for its pinned green thread is
   counted idle once its processor is handed off (`stopPinned`, `startPinned`), as Go's idle locked threads are. The
   last event waiter to go while a thread waits in the event queue and no timer is armed breaks its wait (`breakIdlePoller`,
@@ -3369,13 +3372,16 @@
   lock of a file itself, and `UnlockFileEx` gives up only the range a lock took), on Linux and macOS `flock`, the lock of the open
   file description, which no close of another descriptor of the file gives up as a POSIX record lock of `fcntl` would, made again
   after `EINTR`. A try is `LOCKFILE_FAIL_IMMEDIATELY` or `LOCK_NB`, whose `ERROR_LOCK_VIOLATION` or `EWOULDBLOCK` is
-  `heldByAnother`; a wait is in the blocking bracket, so the processor's other green threads run meanwhile. A second lock of the
-  same file in one process is kept out as another process's is, and the system gives a lock up when its handle is closed,
+  `heldByAnother`. A wait for a lock that the program itself holds parks its green thread, so that its coroutines run
+  meanwhile and the program's deadlock check sees it; a wait for another process's lock is in the blocking bracket, so the
+  processor's other green threads run meanwhile. A wait that is in the system behind another process's lock stays there when
+  the program then gets the lock by another wait or try, and a deadlock from then on is not reported. A second
+  lock of the same file in one process is kept out as another process's is, and the system gives a lock up when its handle is closed,
   however the process ends, so a killed holder leaves no stale lock, which is why it is a lock of a file and not a named mutex.
   It holds a `__ManagedFileLock` (`managedFileLock.maxon` beside it, of the library tiers), over the rows
   `__Builtins.fileOpenLock`, `fileLock` and `fileUnlock` (`rt.file.open`, `rt.file.lock`, `rt.file.unlock`), a module of its
   own so that a program that locks nothing compiles none of it; the interpreter runs the rows on its own model of a lock of a
-  file ("The interpreter" in COMPILER.md), whose wait parks the green thread until the holder unlocks or closes.
+  file ("The interpreter" in COMPILER.md), where every wait parks the green thread until the holder unlocks or closes.
   A program that must know its bytes are on the device asks for it, as it asks for the bytes to reach the file by its close. The
   interpreter's sync succeeds, as its files have no device, and on Windows fails for a handle not opened to write.
 - **There is no `SharedValue`.** maxon's `SharedValue with T` is a cell that every thread reads and writes, and no atomic

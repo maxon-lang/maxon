@@ -518,16 +518,21 @@ function parkOnFileLock(mutates net Net)
 	_ = lockedOpen(net, exclusive: false, wait: true)
 end 'parkOnFileLock'
 
-// parkRuns runs a main that, holding the first sink's lock where holdsSink says, sends the message ask to a service given the
-// handle of a second, under each seed of the test: ask sends get there, lets it park, and awaits its reply while it holds its
-// service.
-function parkRuns(mutates p ast.Project, get ir.IrFunction, holdsSink bool) returns OutcomeList
+// asksAndAwaits is the message sAsk, which sends get to the service of its handle, lets it park, and awaits its reply.
+function asksAndAwaits(mutates p ast.Project, get ir.IrFunction) returns ir.IrFunction
 	var ask = asker(p, name: "sAsk")
 	let t = ask.param(1, kind: ir.IrKind.kindScalar)
 	let reply = asks(ask, body: get, handle: t)
 	ask.sleep(1)
 	awaitPromise(ask, promise: reply)
-	let askFn = ask.idle()
+	return ask.idle()
+end 'asksAndAwaits'
+
+// parkRuns runs a main that, holding the first sink's lock where holdsSink says, sends the message ask to a service given the
+// handle of a second, under each seed of the test: ask sends get there, lets it park, and awaits its reply while it holds its
+// service.
+function parkRuns(mutates p ast.Project, get ir.IrFunction, holdsSink bool) returns OutcomeList
+	let askFn = asksAndAwaits(p, get: get)
 	var outs = OutcomeList.create(0)
 	for seed in 0 upto seedsToTry 'seeds'
 		var b = Fn.main(p)
@@ -555,11 +560,11 @@ function expectParkedHeldWait(label String, on ParkedOn, waitsFor String)
 end 'expectParkedHeldWait'
 
 test 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
-	expectParkedHeldWait("socket", on: ParkedOn.socket, waitsFor: "a socket to be ready or a lock of a file that another handle holds")
+	expectParkedHeldWait("socket", on: ParkedOn.socket, waitsFor: "a socket to be ready")
 end 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
 
 test 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
-	expectParkedHeldWait("file lock", on: ParkedOn.fileLock, waitsFor: "a socket to be ready or a lock of a file that another handle holds")
+	expectParkedHeldWait("file lock", on: ParkedOn.fileLock, waitsFor: "the lock of the file locked, which this program holds")
 end 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
 
 test 'a message that awaits a behaviour parked on a log sink fails held wait naming the lock'

@@ -1,0 +1,63 @@
+// Services take the lock of one file again and again, and under it add one byte to a second file, whose length is the count. Every third
+// turn reads the count under a shared lock, twice. No step is lost and no reader sees the count change, so no two held an exclusive lock
+// at once.
+// with: lockkeepers
+// schedules: 4
+//> the count is 256, and 16 services read it unchanged
+
+typealias Runs = Array with Promise with bool
+
+let ServicesCount = 16
+
+let StepsEach = 16
+
+service Counter has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run() returns bool
+		var unchanged = true
+		for i in 0 upto StepsEach 'steps'
+			let lock = takenLock("contended.lock", kind: FileLockKind.exclusive)
+			try File.writeText(lockPathOf("contended.count"), content: "{written()}+") otherwise panic("the count cannot be written")
+			lockLetGo(lock)
+			if i mod 3 != 0 then continue 'steps'
+			let shared = takenLock("contended.lock", kind: FileLockKind.shared)
+			let seen = written()
+			unchanged = unchanged and written() == seen
+			lockLetGo(shared)
+		end 'steps'
+		return unchanged
+	end 'run'
+end 'Counter'
+
+function written() returns String
+	return try File.readText(lockPathOf("contended.count")) otherwise panic("the count cannot be read")
+end 'written'
+
+function counterRun() returns bool
+	let counter = spawn Counter.create()
+	let unchanged = try await counter.run() otherwise panic("the counter runs")
+	counter.stop()
+	return unchanged
+end 'counterRun'
+
+function main() returns ExitCode
+	try File.writeText(lockPathOf("contended.count"), content: "") otherwise panic("the count cannot be written")
+	var runs = Runs.create(0)
+	for _ in 0 upto ServicesCount 'services'
+		runs.push(async counterRun())
+	end 'services'
+	var sound = 0 as Count
+	while runs.count() > 0 'ends'
+		let one = runs.pop()
+		if await one then sound = try sound + 1 otherwise panic("too many")
+	end 'ends'
+	runs.dropEmpty()
+	print("the count is {written().byteLength()}, and {sound} services read it unchanged\n")
+	deleteFiles(["contended.lock", "contended.count"])
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

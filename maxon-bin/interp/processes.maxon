@@ -45,7 +45,7 @@ function haltAtOtherProcessWait(mutates vm Vm) returns bool
 	if vm.depth == 0 then return false
 	var t = vm.live.nextAt(0)
 	while t != 0 'threads'
-		if vm.threadAt(t).parked and vm.threadAt(t).parkedOn == ParkKind.event and eventWaitOutside(vm, t: t) 'outside'
+		if vm.threadAt(t).parked and waitOutside(vm, t: t) 'outside'
 			_ = unmodelled(vm, why: HaltReason.crossProcessWait, row: ir.rtText(vm.threadAt(t).parkRow), reached: Option.none)
 			return true
 		end 'outside'
@@ -54,12 +54,13 @@ function haltAtOtherProcessWait(mutates vm Vm) returns bool
 	return false
 end 'haltAtOtherProcessWait'
 
-// eventWaitOutside is whether the wait of thread t, parked on a socket or on a lock of a file, ends only by what another process
-// does.
-function eventWaitOutside(vm Vm, t Count) returns bool
-	if vm.socketWaits.endOf(t) == WaitEnd.parked then return socketWaitOutside(vm, s: vm.socketWaits.socketOf(t))
-	return lockWaitOutside(vm, t: t)
-end 'eventWaitOutside'
+// waitOutside is whether the parked thread t waits on a socket or on a lock of a file and only what another process does ends
+// the wait.
+function waitOutside(vm Vm, t Count) returns bool
+	let reason = vm.threadAt(t).parkedOn
+	if reason == ParkKind.event then return socketWaitOutside(vm, s: vm.socketWaits.socketOf(t))
+	return reason == ParkKind.fileLock and lockWaitOutside(vm, t: t)
+end 'waitOutside'
 
 // entryOsProcessOpen opens the process that runs it and gives the word of its descriptor: any other id, a child's or its
 // parent's, ends the run, and a start that is asked for and is not the process's is no such process.

@@ -6978,9 +6978,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `Asker.ask`, a coroutine by its function, main by `main`), and what it waits on, read of the reason and the subject its park
   recorded (`ParkKind`, `parkThread`): `awaits <target>`, `awaits any of <target>, <target>` in the array's order,
   `drops and waits for <target>`, `joins <target>, ...` and, for a reason that takes no promise, the reason's own words
-  (`sleeps`, `is slowed at a send`, `waits in quiesce for every other green thread to idle`, `waits for a socket to be ready
-  or a lock of a file that another handle holds`, `waits for a signal on an interrupt watch`, `waits for the lock of a log
-  sink`, `waits for its log record to be written`). A target is a coroutine by its name, `the stop of Idle` or `a reply of Asker.ask`, a reply being named by the
+  (`sleeps`, `is slowed at a send`, `waits in quiesce for every other green thread to idle`, `waits for a socket to be ready`,
+  `waits for the lock of the file <path>, which this program holds`, `waits for a signal on an interrupt watch`, `waits for the
+  lock of a log sink`, `waits for its log record to be written`). A target is a coroutine by its name, `the stop of Idle` or `a reply of Asker.ask`, a reply being named by the
   service and the body its cell holds (`rt.reply.new`); what holds the service follows as `, which Asker.put holds`, or
   `, which its muted behaviour holds`, or nothing where it holds nothing, and a walk that returns to a thread on its path
   ends the clause with ` (a cycle)`. Of two instances of one service type the first is bare and each further one, in the
@@ -7109,8 +7109,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   interpreter models, below) fails `readFailed` and reads nothing. An open to read of a directory succeeds on POSIX, whose
   reads of it fail, and is refused on Windows. A close retires the handle's word. A lock is its handle's, as `flock`'s is: shared
   locks keep only an exclusive one out, a lock asked for without waiting gives 0 where it is kept out, and one that waits parks its
-  thread until the holder unlocks or closes (or its process ends), so a wait that nothing can end is the run's deadlock, and a child's
-  wait that only another process's handle could end stops the run (see "Children"). `__Builtins.directoryResolve`
+  thread until the holder unlocks or closes (or its process ends), so a wait that nothing can end is the run's deadlock, whose line
+  names the file by the path that the waiter wrote, as the runtime's does ("A wait for a file's lock"); `quiesce` is answered beside
+  such a wait; and a child's wait that only another process's handle could end stops the run (see "Children"). `__Builtins.directoryResolve`
   gives the path from the root, `.` and `..` walked (the machine holds no link), `\\?\` before it on Windows.
 - **The process opens itself, and the signals it sends itself run** (the interpreter's `processes.maxon`
   and `interrupts.maxon`). `rt.os.processOpen` of the process id the machine gives (`Process.id()`) opens a handle in the descriptor
@@ -9100,7 +9101,24 @@ behaviour holds`, and ending in ` (a cycle)` where it names a thread on the walk
 that the report names is `T#2`, up to 64 services, and a name over 160 bytes is cut with `...`. The walk runs with every thread
 idle, takes no lock, allocates nothing and does not recurse: a line is made in the frame of the writer (written in pieces
 where it outgrows the dump's `dumpLineBytes`), and a green thread's own `greenWalkOffset` holds the thread it was reached from
-and whether the walk has left it.
+and whether the walk has left it. The line of a wait for a file's lock names the file after the reason's text, by the path that the
+waiter wrote (`main waits for the lock of the file two-locks.lock, which this program holds`), read of the record that is the
+park's subject.
+
+**A wait for a file's lock** that the program itself holds is a park and no call into the system (`runtime/filelocks.maxon`, Go's
+`filelock_fcntl.go`): `checkDead` counts a thread in a blocking call as running, so a wait made there would never be reported. A file
+opened to be locked has a record with the identity of its file (device and inode, or volume serial and file index), so that two
+paths and a link to one file are one lock, and the path as written. A table of the records that are asking for a lock, hold one or
+wait for one is a data word of the program (`g.fileLocks`), under a runtime lock that is held over no system call, park or wake.
+`fileLockAcquire` parks behind a hold of the program's that keeps it out, on the record's semaphore, with the park reason
+`fileLock`. Otherwise it puts its try in the table and asks the system without waiting. A lock granted makes the record a hold.
+One refused while the program neither holds a lock that keeps it out nor has a try in hand is another process's: the thread waits
+for it in the system, in the blocking bracket, at most one for a file and kind, behind which the others of that kind park.
+Release and close let the lock go in the system first, then take the hold off the table and wake all that wait for the file, which
+look again; a try or a wait in the system wakes them too as it ends. A file whose identity the system does not give is in no
+table, and its lock is waited for in the system. An exclusive wait in the system keeps no shared one of the program out, and a
+`tryAcquire` passes a waiter too, so a wait can be left in the system behind the program's own lock: a deadlock from then on is
+not reported.
 
 **The scheduler** (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`, `timers.maxon`, `eventqueue.maxon`) is Go's: green
 threads (G) run by threads (M) that each hold a processor (P) while they run one. There are as many processors as
@@ -9326,7 +9344,8 @@ as maxon's does, so a program that only prints and asks counts its print's brack
 exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
 processor or stop one, `Process.setExitCode`, which keeps its code in the stub's `g.exitCode` (`rt.setExitCodeAlone`)
 rather than in the scheduler's record, the semaphores' doors (`rt.sem.acquireAlone`, `rt.sem.acquireUntilAlone`,
-`rt.sem.releaseAlone`), whose one thread nobody else gives a unit, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
+`rt.sem.releaseAlone`), whose one thread nobody else gives a unit, so that an acquire with no deadline that finds none ends the
+program with the report of a deadlock, its one line `main` and the reason (`deadlockAlone`, `runtime/deadlock.maxon`), and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
 one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
 that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
 bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls

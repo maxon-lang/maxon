@@ -6,7 +6,8 @@
 // thread's parent link and a mark that it is finished are in its own record (greenWalkOffset), and a line is made in the frame
 // of the writer and written whole, or in pieces where it outgrows the dump's room (dumpLineBytes).
 //
-// A line is `<thread> <reason's text>`, and where the reason waits on promises, ` <target>, <target>...`. A promise is named by what it
+// A line is `<thread> <reason's text>`, for the lock of a file with the path that the thread's program wrote (chainReason), and where the
+// reason waits on promises, ` <target>, <target>...`. A promise is named by what it
 // is: a coroutine by its start's name, a reply by the behaviour it answers (`a reply of T.get`), the stop of a service by its type
 // (`the stop of T`); a reply or a stop is followed by the behaviour that holds the service meanwhile (`, which T.put holds`), or the
 // muted one it kept, and the walk goes on to the thread that holds it. A thread the walk finds again on its path ends with `(a
@@ -36,6 +37,9 @@ let noTargetCursor = 0xFFFFFFFFFFFFFFFF as Count
 // noOrdinal is the ordinal of a service that the report has no room to tell from the others of its type.
 let noOrdinal = 0 as Count
 
+// waitMainName names the one thread of a program without the scheduler, which has no start in the table of names (writeWaitAlone).
+let waitMainName = "main"
+
 // noBody is the body of a stop's wait, which no message answers.
 let noBody = 0 as Count
 
@@ -49,6 +53,7 @@ enum WaitTargets
 end 'WaitTargets'
 
 function waitTargetsOf(reason Count) returns WaitTargets
+	if reason == fileLockWaitReason then return WaitTargets.nothing
 	if reason == awaitsWaitReason or reason == dropsWaitReason then return WaitTargets.awaited
 	if reason == awaitsAnyWaitReason then return WaitTargets.selected
 	if reason == joinsWaitReason then return WaitTargets.joined
@@ -59,9 +64,7 @@ end 'waitTargetsOf'
 // writeWaitChain writes the blank line and the chain that follow the fatal error of a deadlock.
 function writeWaitChain(scheduler Count)
 	let report = __Raw.frameBuffer(chainFrameBytes)
-	__Raw.storeWord(report, offset: chainAtOffset, value: 0)
-	__Raw.storeWord(report, offset: chainServicesOffset, value: 0)
-	chainEnd(report)
+	chainBegins(report)
 	let mainGreen = __Raw.loadAcquire(scheduler, offset: schedMainGreenOffset)
 	if mainGreen != noGreen and chainWaits(mainGreen) then walkFrom(report, root: mainGreen)
 	let roots = __Raw.frameBuffer(chainRootsBytes)
@@ -76,6 +79,33 @@ function writeWaitChain(scheduler Count)
 		after = greenId(rootAt(roots, slot: __Raw.wrappingSub(count, right: 1)))
 	end 'batches'
 end 'writeWaitChain'
+
+// writeWaitAlone writes the blank line and the one line that follow the fatal error of a deadlock in a program of one thread, which has no
+// green thread and so no start to name it by, and waits on nothing that has a target.
+function writeWaitAlone(reason Count, subject Count)
+	let report = __Raw.frameBuffer(chainFrameBytes)
+	chainBegins(report)
+	chainText(report, text: waitMainName)
+	chainReason(report, reason: reason, subject: subject)
+	chainEnd(report)
+end 'writeWaitAlone'
+
+// chainBegins makes a report's frame empty and writes the blank line before the chain.
+function chainBegins(report Count)
+	__Raw.storeWord(report, offset: chainAtOffset, value: 0)
+	__Raw.storeWord(report, offset: chainServicesOffset, value: 0)
+	chainEnd(report)
+end 'chainBegins'
+
+// chainReason writes what follows a thread's name: the text of the reason it waits for, and the file where that is a file's lock.
+function chainReason(report Count, reason Count, subject Count)
+	chainText(report, text: " ")
+	chainText(report, text: waitReasonText(reason))
+	if reason != fileLockWaitReason then return
+	chainText(report, text: " ")
+	chainPut(report, bytes: __Raw.wrappingAdd(subject, right: fileLockPathOffset), length: __Raw.loadWord(subject, offset: fileLockPathLengthOffset))
+	chainText(report, text: waitFileLockEnd)
+end 'chainReason'
 
 // walkFrom writes the line of root and of each green thread that waits for what it waits for, depth first: each one's line comes
 // before the lines of the threads it names, which the walk takes in the order the line names them, and a thread that an earlier branch
@@ -241,10 +271,8 @@ end 'chainChild'
 
 // chainClause writes the line of a green thread that waits.
 function chainClause(report Count, g Count)
-	let reason = __Raw.loadWord(g, offset: greenParkReasonOffset)
 	chainThread(report, g: g)
-	chainText(report, text: " ")
-	chainText(report, text: waitReasonText(reason))
+	chainReason(report, reason: __Raw.loadWord(g, offset: greenParkReasonOffset), subject: __Raw.loadWord(g, offset: greenParkSubjectOffset))
 	var cursor = waitTargetCursor(g, from: 0)
 	var listed = 0 as Count
 	var left = 0 as Count

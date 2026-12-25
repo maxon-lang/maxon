@@ -1,0 +1,25 @@
+// Shared locks of one file stand together, and an exclusive one waits until the last of them is let go: main lets one of two go and keeps
+// the other.
+// expect-deadlock: main awaits a reply of LockKeeper.take
+// expect-deadlock: LockKeeper.take waits for the lock of the file shared.lock, which this program holds
+// with: lockkeepers
+//> two shared locks are held
+//> one shared lock is held
+
+function main() returns ExitCode
+	let first = takenLock("shared.lock", kind: FileLockKind.shared)
+	let last = takenLock("shared.lock", kind: FileLockKind.shared)
+	print("two shared locks are held\n")
+	let keeper = spawn LockKeeper.create()
+	let asked = try keeper.take("shared.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	lockLetGo(first)
+	print("one shared lock is held\n")
+	let deleting = async deletesOnceAllWait(["shared.lock"])
+	print("unreached {await asked}\n")
+	lockLetGo(last)
+	keeper.stop()
+	await deleting
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

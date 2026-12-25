@@ -776,6 +776,14 @@ release's version as its heading when the release is cut.
   0.7.0 panicked.
   Fix: write `try Directory.currentPath() otherwise ...` at each call, with the handling the program wants, such as
   `panic("no working directory")`.
+- A `FileLock.acquire` or `acquireAnnouncing` that waits for a lock the program itself holds parks its green thread. A program
+  in which nothing can run any longer ends with `fatal error: all green threads are asleep - deadlock!`, a line such as
+  `main waits for the lock of the file two-locks.lock, which this program holds` and exit code 2, where 0.7.0 hung: a second
+  `acquire` by the holder of a file's exclusive lock is one. The other coroutines of a waiting green thread also run
+  meanwhile, where 0.7.0 ran none of them until the lock was taken, so what they do can come in another order. A wait for a lock
+  that another process holds is as in 0.7.0.
+  Fix: release the lock before asking for the same file again, or ask with `tryAcquire`, which never waits. Where code relied
+  on a coroutine having its lock before the next line ran, `await` that coroutine before that line.
 
 #### Maps, sets and HTTP
 

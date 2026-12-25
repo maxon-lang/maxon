@@ -1,0 +1,33 @@
+// Another process and a service of this one each hold a shared lock of a file, and a second service asks for an exclusive one. While the
+// first sleeps only its timer can run anything here, and that is no deadlock; once it has let go, the other process alone keeps the
+// second out, which has the lock when that has ended.
+// native-only: streams
+// with: lockkeepers
+//> the lock here is let go: true
+//> the exclusive lock is taken: true
+
+let AskedMs = 50
+
+let HeldMs = 200
+
+function main() returns ExitCode
+	holdsLockElsewhere()
+	var other = OtherHolder.start("both.lock", kind: FileLockKind.shared)
+	let holder = spawn LockKeeper.create()
+	_ = try await holder.take("both.lock", kind: FileLockKind.shared) otherwise panic("the keeper runs")
+	let waiter = spawn LockKeeper.create()
+	let asked = try waiter.take("both.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	sleep(AskedMs)
+	let gone = try holder.letGoAfter(HeldMs) otherwise panic("the keeper runs")
+	print("the lock here is let go: {await gone}\n")
+	sleep(AskedMs)
+	other.letGo()
+	print("the exclusive lock is taken: {await asked}\n")
+	holder.stop()
+	waiter.stop()
+	other.end()
+	deleteFiles(["both.lock"])
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

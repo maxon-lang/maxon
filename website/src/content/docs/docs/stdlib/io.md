@@ -292,6 +292,17 @@ releases it or moves it on (E3919), and the system gives it up besides when the 
 | `FileLock.acquireAnnouncing(path FilePath, kind FileLockKind, line String, stream LogStream)` | `FileLock` | `FileWriteError` | Take the lock as `acquire` does; where another holds one, write `line` and a newline once to `stream` before waiting, so a caller that finds the lock free says nothing. |
 | `release(destructs self)` | — | `FileWriteError` | Give the lock up and close the file. The lock is given up whether or not this throws. |
 
+Where the program itself holds the lock that keeps `acquire` out, by whichever path or link to the file, the waiting green thread parks
+as at an `await`: its coroutines run meanwhile, `Scheduler.quiesce()` does not wait for it, and a program in which nothing can run any
+longer ends with exit code 2 and the report of a deadlock, whose line names the file by the path that the waiter wrote
+(`main waits for the lock of the file two-locks.lock, which this program holds`). A second `acquire` of a file by the holder of its
+exclusive lock, with nothing else to release the first, ends so. A wait for a lock that another process holds lasts until that process releases it or ends, and may be a
+call into the system, during which the coroutines of the waiting green thread do not run.
+
+One deadlock is not reported. A wait that is already in the system behind another process's lock stays there when this program then gets
+the lock, as a shared `acquire` can beside a waiting exclusive one and a `tryAcquire` can once the other process lets go: where nothing
+lets the program's own lock go after that, the program hangs.
+
 ### FileLockKind
 
 ```maxon

@@ -32,10 +32,12 @@ type WaitChain
 		return WaitChain{lines: ast.StringList.create(0), seen: project.CountList.create(0), path: project.CountList.create(0), instances: project.CountList.create(0)}
 	end 'new'
 
-	// walk names what thread t waits on, and then what each thread it waits on waits on, depth first.
+	// walk names what thread t waits on, and then what each thread it waits on waits on, depth first. A wait for a lock that only
+	// another process holds has no line, being natively no park but a blocking call (runtime/filelocks.maxon).
 	function walk(mutates self, vm Vm, t Count)
 		seen.push(t)
 		if not vm.threadAt(t).parked then return
+		if vm.threadAt(t).parkedOn == ParkKind.fileLock and lockWaitOutside(vm, t: t) then return
 		path.push(t)
 		var next = project.CountList.create(0)
 		let clause = self.clause(vm, t: t, next: next)
@@ -68,6 +70,7 @@ type WaitChain
 			processExit or
 			semaphore or
 			logRecord gives "{who} {why}"
+			fileLock gives "{who} {why} {vm.files.rowAt(vm.threadAt(t).parkSubject).path}{ir.waitFileLockEnd}"
 		end 'reason'
 	end 'clause'
 
@@ -224,7 +227,8 @@ function promiseRows(vm Vm, t Count) returns project.CountList
 		strand or
 		processExit or
 		semaphore or
-		logRecord gives panic("interp: a thread that {parkKindText(reason)} waits on no promise")
+		logRecord or
+		fileLock gives panic("interp: a thread that {parkKindText(reason)} waits on no promise")
 	end 'reason'
 end 'promiseRows'
 

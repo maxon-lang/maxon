@@ -16,7 +16,9 @@ A message or a `spawn` factory that calls a library operation which waits on ano
 `HttpServer.serve` or `Scheduler.quiesce`, is
 E3221; the reference names each such operation. A service
 that makes a file, socket, subprocess or `HttpClient` call, or reads `stdin`, is held for as long as the peer
-takes, and messages queue behind it.
+takes, and messages queue behind it. So is one that waits for a file's lock (`FileLock.acquire`), which is no E3221
+though another service may hold the lock: no check knows which file a path names, so services that wait for each
+other's locks are found as the program runs, by the report of a deadlock ([FileLock](#filelock)).
 
 Generic types are used through a type alias that names the element type:
 
@@ -2051,6 +2053,17 @@ releases it or moves it on (E3919), and the system gives it up besides when the 
 | `FileLock.tryAcquire(path FilePath, kind FileLockKind)` | `FileLockAttempt` | `FileWriteError` | Take the lock if no other holds one that keeps it out, without waiting. |
 | `FileLock.acquireAnnouncing(path FilePath, kind FileLockKind, line String, stream LogStream)` | `FileLock` | `FileWriteError` | Take the lock as `acquire` does; where another holds one, write `line` and a newline once to `stream` before waiting, so a caller that finds the lock free says nothing. |
 | `release(destructs self)` | — | `FileWriteError` | Give the lock up and close the file. The lock is given up whether or not this throws. |
+
+Where the program itself holds the lock that keeps `acquire` out, by whichever path or link to the file, the waiting green thread parks
+as at an `await`: its coroutines run meanwhile, `Scheduler.quiesce()` does not wait for it, and a program in which nothing can run any
+longer ends with exit code 2 and the report of a deadlock, whose line names the file by the path that the waiter wrote
+(`main waits for the lock of the file two-locks.lock, which this program holds`). A second `acquire` of a file by the holder of its
+exclusive lock, with nothing else to release the first, ends so. A wait for a lock that another process holds lasts until that process releases it or ends, and may be a
+call into the system, during which the coroutines of the waiting green thread do not run.
+
+One deadlock is not reported. A wait that is already in the system behind another process's lock stays there when this program then gets
+the lock, as a shared `acquire` can beside a waiting exclusive one and a `tryAcquire` can once the other process lets go: where nothing
+lets the program's own lock go after that, the program hangs.
 
 ### FileLockKind
 

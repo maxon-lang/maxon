@@ -1,0 +1,169 @@
+// What the tests of a wait for a file's lock share: a service that takes locks, each asked for by a message, and keeps them until it is
+// told to let them go; and another process that holds one until this one lets it go.
+
+typealias Locks = Array with FileLock
+
+export typealias Names = Array with String
+
+export service LockKeeper implements Ends has stopPolicy Drain
+	var held as Locks
+
+	static function create() returns Self
+		return Self{held: Locks.create(0)}
+	end 'create'
+
+	export function take(mutates self, path String, kind FileLockKind) returns bool
+		self.held.push(takenLock(path, kind: kind))
+		return true
+	end 'take'
+
+	export function letGo(mutates self) returns bool
+		return allLetGo(self.held)
+	end 'letGo'
+
+	// letGoLater is letGo for a service's code, which waits for no reply.
+	export function letGoLater(mutates self) has backlogPolicy Keep
+		_ = allLetGo(self.held)
+	end 'letGoLater'
+
+	export function letGoAfter(mutates self, ms Milliseconds) returns bool
+		sleep(ms)
+		return allLetGo(self.held)
+	end 'letGoAfter'
+
+	function finish(consumes self)
+		var left = self.held
+		_ = allLetGo(left)
+		left.dropEmpty()
+	end 'finish'
+end 'LockKeeper'
+
+function allLetGo(mutates locks Locks) returns bool
+	while locks.count() > 0 'each'
+		let lock = locks.pop()
+		lockLetGo(lock)
+	end 'each'
+	return true
+end 'allLetGo'
+
+// deletesOnceAllWait deletes files once every green thread but its own waits: a program that a deadlock then ends leaves none behind, and
+// the waits, made by then, are for the files' own locks all the same.
+export function deletesOnceAllWait(names Names)
+	_ = Scheduler.quiesce()
+	deleteFiles(names)
+end 'deletesOnceAllWait'
+
+export function deleteFiles(names Names)
+	for name in names 'names'
+		try File.delete(lockPathOf(name)) otherwise panic("{name} cannot be deleted")
+	end 'names'
+end 'deleteFiles'
+
+export function lockPathOf(path String) returns FilePath
+	return try FilePath.from(path) otherwise panic("not a path")
+end 'lockPathOf'
+
+export function takenLock(path String, kind FileLockKind) returns FileLock
+	return try FileLock.acquire(lockPathOf(path), kind: kind) otherwise panic("the lock of {path} cannot be asked for")
+end 'takenLock'
+
+// triedLock says what a try of a lock found, and lets go what it took.
+export function triedLock(path String, kind FileLockKind) returns String
+	let attempt = try FileLock.tryAcquire(lockPathOf(path), kind: kind) otherwise panic("the lock of {path} cannot be asked for")
+	return match consumes attempt 'attempt'
+		acquired(lock) gives letGoAcquired(lock)
+		heldByAnother gives "held"
+	end 'attempt'
+end 'triedLock'
+
+function letGoAcquired(consumes lock FileLock) returns String
+	lockLetGo(lock)
+	return "acquired"
+end 'letGoAcquired'
+
+export function lockLetGo(consumes lock FileLock)
+	try lock.release() otherwise panic("a lock is let go")
+end 'lockLetGo'
+
+// The word that has this program, run again, make the deadlock of a test (secondRunNaming).
+let SecondRole = "second"
+
+let SecondRunDeadlineMs = 60000
+
+export function isSecondRun() returns bool
+	let args = CommandLine.args()
+	return args.count() == 2 and args.get(1) == SecondRole
+end 'isSecondRun'
+
+// secondRunNaming runs this program again, for a deadlock that comes while the first run does something else, and is how the second ended
+// and whether its report has the line of a waiter for the lock of a file.
+export function secondRunNaming(waiter String, path String) returns String
+	let own = try Process.executablePath() otherwise panic("this program has no path")
+	let out = try Subprocess.run(Executable.path(own), arguments: [SecondRole.clone()], deadline: SecondRunDeadlineMs) otherwise panic("the second run did not start")
+	let line = "\n{waiter} waits for the lock of the file {path}, which this program holds\n"
+	return "{out.status.description()}, names the file: {out.stderr.contains(line)}"
+end 'secondRunNaming'
+
+// The word that has this program, run again, hold a lock (holdsLockElsewhere).
+let HoldRole = "hold-lock"
+
+export function kindName(kind FileLockKind) returns String
+	return match kind 'kind'
+		exclusive gives "exclusive"
+		shared gives "shared"
+	end 'kind'
+end 'kindName'
+
+// OtherHolder is a process that holds the lock of a file until this one lets it go.
+export type OtherHolder
+	var child as StreamingSubprocess
+
+	// start returns once the process holds the lock.
+	export static function start(path String, kind FileLockKind) returns Self
+		let own = try Process.executablePath() otherwise panic("this program has no path")
+		var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [HoldRole.clone(), path.clone(), kindName(kind)]) otherwise panic("the other process did not start")
+		var out = try child.takeStdout() otherwise panic("the other process has no output")
+		let said = try out.readLine() otherwise panic("the other process cannot be read")
+		match said 'said'
+			line(text) then requireHeld(text)
+			ended then panic("the other process ended without the lock")
+		end 'said'
+		return Self{child: child}
+	end 'start'
+
+	// letGo has the process end with the lock, and returns at once.
+	export function letGo(mutates self)
+		self.child.closeStdin()
+	end 'letGo'
+
+	// end waits until the process has ended.
+	export function end(destructs self)
+		self.child.closeStdin()
+		let status = try self.child.wait() otherwise panic("the other process cannot be waited for")
+		self.child.release()
+		if not status.isSuccess() then panic("the other process {status.description()}")
+	end 'end'
+end 'OtherHolder'
+
+function requireHeld(said String)
+	if said != "held" then panic("the other process said {said}")
+end 'requireHeld'
+
+// holdsLockElsewhere is the whole of the other process: it takes the lock, says so, and ends with it held once its input has ended. In
+// this one it returns.
+export function holdsLockElsewhere()
+	let args = CommandLine.args()
+	if args.count() < 4 or args.get(1) != HoldRole then return
+	let lock = takenLock(args.get(2), kind: FileLockKind.shared if args.get(3) == kindName(FileLockKind.shared) else FileLockKind.exclusive)
+	print("held\n")
+	var input = Console.stdin()
+	var reading = true
+	while reading 'lines'
+		let read = try input.readLine() otherwise panic("the input cannot be read")
+		match read 'read'
+			line(_) then reading = true
+			ended then reading = false
+		end 'read'
+	end 'lines'
+	Process.exit(0)
+end 'holdsLockElsewhere'

@@ -606,6 +606,15 @@ let hashTierOffset = 32 as Count
 // hashStateBytes is the size of the hash state, g.hashState.
 let hashStateBytes = 40 as Count
 
+// fileLocksLockOffset is where the table of file locks has its lock, a runtime lock (lock2).
+let fileLocksLockOffset = 0 as Count
+
+// fileLocksFirstOffset is where the table of file locks has the first of its records, 0 for none.
+let fileLocksFirstOffset = 8 as Count
+
+// fileLocksBytes is the size of the table of file locks, g.fileLocks.
+let fileLocksBytes = 16 as Count
+
 // foreignCallFunctionOffset is where the record of a foreign call holds the address of the C function.
 let foreignCallFunctionOffset = 0 as Count
 
@@ -5695,6 +5704,9 @@ let waitMoreStart = ", and "
 // waitMoreEnd is the text after how many targets a clause leaves out past waitMostTargets.
 let waitMoreEnd = " more"
 
+// waitFileLockEnd is the text after the path of the file whose lock a green thread waits for, as the program wrote the path; a space goes between the reason's text and the path.
+let waitFileLockEnd = ", which this program holds"
+
 // waitCutMark is the text that ends a name cut to waitNameBytes.
 let waitCutMark = "..."
 
@@ -5955,7 +5967,7 @@ let quiesceWaitReason = 6 as Count
 // sendWaitReason is the park reason of a green thread that waits for the receiver of a send to start the messages queued ahead of it; its subject is the receiver.
 let sendWaitReason = 7 as Count
 
-// eventWaitReason is the park reason of a green thread that waits for an event entry: readiness of a socket or a lock of a file that another handle keeps out.
+// eventWaitReason is the park reason of a green thread that waits for an event entry: readiness of a socket.
 let eventWaitReason = 8 as Count
 
 // interruptWatchWaitReason is the park reason of a green thread that waits for a signal on an interrupt watch.
@@ -5979,6 +5991,9 @@ let semaphoreWaitReason = 14 as Count
 // logRecordWaitReason is the park reason of a green thread that waits for the record it sent a custom log sink's hand to be written; its subject is the turn.
 let logRecordWaitReason = 15 as Count
 
+// fileLockWaitReason is the park reason of a green thread that waits for the lock of a file that this program holds; its subject is, in the runtime, the record of the lock that it asks for, which holds the path.
+let fileLockWaitReason = 16 as Count
+
 // waitReasonText is the text of a park reason that follows the green thread's name in a line of the report of a deadlock.
 function waitReasonText(reason Count) returns String
 	return match reason 'reason'
@@ -5989,7 +6004,7 @@ function waitReasonText(reason Count) returns String
 		5 gives "sleeps"
 		6 gives "waits in quiesce for every other green thread to idle"
 		7 gives "is slowed at a send"
-		8 gives "waits for a socket to be ready or a lock of a file that another handle holds"
+		8 gives "waits for a socket to be ready"
 		9 gives "waits for a signal on an interrupt watch"
 		10 gives "waits for the lock of a log sink"
 		11 gives "waits for a mutex"
@@ -5997,6 +6012,7 @@ function waitReasonText(reason Count) returns String
 		13 gives "waits for a process to exit"
 		14 gives "waits for a semaphore"
 		15 gives "waits for its log record to be written"
+		16 gives "waits for the lock of the file"
 		default gives panic("runtime: {reason} is no park reason")
 	end 'reason'
 end 'waitReasonText'
@@ -6324,6 +6340,12 @@ let testRefuseQueueTimer = 144132780261900288 as Count
 
 // testHoldPendingTransfer is a bit of schedTestHoldsOffset: holds a green thread on Windows between the issue of an operation whose end it is to wait for, a pipe's read or write that is pending (transferMade), and its wait (endHold): the operation then completes and the wait's deadline passes before the wait looks, which no timing reaches for certain.
 let testHoldPendingTransfer = 144150372447944704 as Count
+
+// testHoldFileLockTaken is a bit of schedTestHoldsOffset: holds a green thread to which the system has granted the lock of a file, or whose try of it failed otherwise than by another's lock, before the table of locks has that (fileLockAcquire), as endHold holds it: another that asks for the lock meanwhile is refused by the system and finds no hold, which no timing reaches for certain.
+let testHoldFileLockTaken = 144185556820033536 as Count
+
+// testHoldFileLockRefused is a bit of schedTestHoldsOffset: holds a green thread whose try of the lock of a file the system refused before it looks at the table of locks, and again before it waits in the system (fileLockAcquire), as endHold holds it: what kept it out is let go meanwhile, or another asks for the lock, which no timing reaches for certain.
+let testHoldFileLockRefused = 144255925564211200 as Count
 
 // testHoldPieceAway is a bit of schedTestHoldsOffset: holds a release of the page heap whose piece is taken, once the page heap's lock is let go and before the system call that gives the piece back (holdPieceAway), until the test clears testPieceAwayHeld; one release at a time, a release that finds one held going on.
 let testHoldPieceAway = 144115462953762816 as Count

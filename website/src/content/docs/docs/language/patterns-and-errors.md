@@ -268,7 +268,7 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 | integer division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
-| deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`), and exit code **2** |
+| deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`, `main waits for the lock of the file data.lock, which this program holds`), and exit code **2** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](/docs/cli/).
 

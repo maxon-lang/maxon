@@ -1,0 +1,69 @@
+// What the tests of the table of file locks share: a file opened to be locked by its box, a green thread that asks for its lock, and the
+// watch of one that has parked for it.
+// with: runtime/drains
+// with: runtime/watches
+
+// wasm32-wasi has no locks of files.
+#if os(Windows) or os(Linux) or os(macOS)
+	export function lockableFile(path Count) returns Count
+		var error = 0 as Count
+		let file = fileOpen(path, how: openToLock, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+		return file
+	end 'lockableFile'
+
+	export function pathOfLocked(text String) returns Count
+		let path = bytesWithOwnBox()
+		bytesAppendStr(path, text: text)
+		return path
+	end 'pathOfLocked'
+
+	// locks is the code of a green thread that waits for the exclusive lock of the file whose box is its first argument, and gives set.
+	export function locks(g Count) returns Count
+		var error = 0 as Count
+		let taken = fileLock(greenArgument(g, index: 0), exclusive: set, wait: set, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+		return set if taken else unset
+	end 'locks'
+
+	export function requireTaken(g Count)
+		if greenAwait(g) != set then panic("a lock that was waited for was not taken")
+	end 'requireTaken'
+
+	export function givesUp(file Count)
+		var error = 0 as Count
+		fileUnlock(file, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'givesUp'
+
+	export function closes(file Count)
+		var error = 0 as Count
+		fileClose(file, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'closes'
+
+	// awaitLockParked sleeps until a green thread waits in a park for the lock of a file, and fails where it parked for something else.
+	export function awaitLockParked(g Count)
+		awaitParked(g)
+		if __Raw.loadWord(g, offset: greenParkReasonOffset) != fileLockWaitReason then panic("the green thread waits for something else than the lock of a file")
+	end 'awaitLockParked'
+
+	// parksFor starts a green thread that asks for the lock of a file, and gives it once it waits for the lock in a park.
+	export function parksFor(file Count) returns Count
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let waiter = startParty(__Raw.codeAddress("locks"), argument: file)
+		awaitLockParked(waiter)
+		return waiter
+	end 'parksFor'
+
+	export function deletesLocked(name String, path Count)
+		var error = 0 as Count
+		dropBytes(path)
+		osDelete(name, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'deletesLocked'
+
+	function requireNone(error Count)
+		if error != 0 then panic("a call of a file that is locked failed")
+	end 'requireNone'
+#endif

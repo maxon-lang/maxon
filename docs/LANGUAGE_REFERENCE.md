@@ -7859,7 +7859,7 @@ total=5
 
 ### Holders Never Wait
 
-A message or a factory holds its service until it returns, so it never waits on another party: were it to wait for a
+A message or a factory holds its service until it returns, so it may not wait on another party: were it to wait for a
 reply, two services could each wait for the other for ever. A message or a factory that may wait is **E3221**:
 
 ```text
@@ -7878,6 +7878,11 @@ no other party it is allowed. A closure written as the argument of a call (`sort
 code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and the coroutines they start hold no service and may wait.
+
+A wait for a file's lock (`FileLock.acquire`) is no E3221, though another service may hold the lock: no check knows
+which file a path names, so a report as the program runs covers it. Two services that take the locks of two files in
+turn can each come to wait for the other's; once nothing in the program can run, it ends with the
+[report of a deadlock](#exit-codes), which names the files.
 
 Code that is stored runs where it is read: the default of a parameter or of a field that is left out, the value of a
 constant, and the raw value of a case that is a record or a function. A message or a factory that runs one whose code waits
@@ -8064,14 +8069,15 @@ the runtime does.
 
 | Line on stderr | Cause |
 |----------------|-------|
-| `fatal error: all green threads are asleep - deadlock!`, then a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`) | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
+| `fatal error: all green threads are asleep - deadlock!`, then a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`, `main waits for the lock of the file data.lock, which this program holds`) | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
 | `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` | `MAXON_PREEMPT` holds a value other than `on` or `off` |
 | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
 as it does for a leak. A green thread that runs as `main` returns goes on until it finishes or parks first, and one in a blocking
-call (a read of standard input, a file operation, a wait for a file's lock) goes on from it, so such a program ends only once the
-call has returned. While such a call lasts, events and timers still wake the other green threads. A message still queued as
+call (a read of standard input, a file operation, a wait for a file's lock that another process holds) goes on from it, so such a
+program ends only once the call has returned; a wait for a file's lock that the program itself holds is a park. While such a
+call lasts, events and timers still wake the other green threads. A message still queued as
 `main` returns never starts, and the program exits with 99, so a call that waits for such a message keeps the program from ending. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
@@ -10699,7 +10705,7 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 | integer division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
 | a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
 | a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
-| deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`), and exit code **2** |
+| deadlock | `fatal error: all green threads are asleep - deadlock!`, a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`, `main waits for the lock of the file data.lock, which this program holds`), and exit code **2** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](CLI_REFERENCE.md).
 

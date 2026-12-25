@@ -22,7 +22,9 @@ A message or a `spawn` factory that calls a library operation which waits on ano
 `HttpServer.serve` or `Scheduler.quiesce`, is
 E3221; the reference names each such operation. A service
 that makes a file, socket, subprocess or `HttpClient` call, or reads `stdin`, is held for as long as the peer
-takes, and messages queue behind it.
+takes, and messages queue behind it. So is one that waits for a file's lock (`FileLock.acquire`), which is no E3221
+though another service may hold the lock: no check knows which file a path names, so services that wait for each
+other's locks are found as the program runs, by the report of a deadlock ([FileLock](/docs/stdlib/io/#filelock)).
 
 Generic types are used through a type alias that names the element type:
 

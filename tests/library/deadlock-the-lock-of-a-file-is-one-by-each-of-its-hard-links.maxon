@@ -1,0 +1,32 @@
+// Two names of one file have one lock: a second run of this program holds it by the first and asks for it by the second. The first run has
+// the system's tool make the second name.
+// native-only: foreignProgram
+// with: lockkeepers
+//> the second run: exited with 2, names the file: true
+
+let ToolDeadlineMs = 60000
+
+function main() returns ExitCode
+	if isSecondRun() then locksBothNames()
+	try File.writeText(lockPathOf("first-name.lock"), content: "") otherwise panic("the file cannot be written")
+	#if os(Windows)
+		let out = try Subprocess.run(Executable.name("fsutil"), arguments: ["hardlink", "create", "second-name.lock", "first-name.lock"], deadline: ToolDeadlineMs) otherwise panic("fsutil cannot run")
+	#else
+		let out = try Subprocess.run(Executable.name("ln"), arguments: ["first-name.lock", "second-name.lock"], deadline: ToolDeadlineMs) otherwise panic("ln cannot run")
+	#endif
+	if not out.succeeded() then panic("no second name was made: {out.stdout}{out.stderr}")
+	print("the second run: {secondRunNaming("main", path: "second-name.lock")}\n")
+	deleteFiles(["first-name.lock", "second-name.lock"])
+	return 0
+end 'main'
+
+function locksBothNames()
+	let first = takenLock("first-name.lock", kind: FileLockKind.exclusive)
+	let second = takenLock("second-name.lock", kind: FileLockKind.exclusive)
+	print("unreached\n")
+	lockLetGo(second)
+	lockLetGo(first)
+	Process.exit(1)
+end 'locksBothNames'
+
+// unsupported-targets: wasm32-wasi

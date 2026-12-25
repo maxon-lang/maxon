@@ -1,0 +1,23 @@
+// Two services each hold the lock of a file and ask for the other's: each waits for a lock that the program holds, and the report names
+// for each the file it waits for.
+// expect-deadlock: main awaits a reply of LockKeeper.take
+// expect-deadlock: LockKeeper.take waits for the lock of the file second.lock, which this program holds
+// expect-deadlock: LockKeeper#2.take waits for the lock of the file first.lock, which this program holds
+// with: lockkeepers
+
+function main() returns ExitCode
+	let one = spawn LockKeeper.create()
+	let other = spawn LockKeeper.create()
+	_ = try await one.take("first.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	_ = try await other.take("second.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	let crossed = try one.take("second.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	let back = try other.take("first.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	let deleting = async deletesOnceAllWait(["first.lock", "second.lock"])
+	print("unreached {await crossed} {await back}\n")
+	one.stop()
+	other.stop()
+	await deleting
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
