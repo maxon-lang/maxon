@@ -50,6 +50,12 @@ let intentNoProc = 5 as Count
 
 let intentGoyield = 6 as Count
 
+// What a green thread's greenResultOffset holds while no frame of rt.asyncPreempt is on its stack, and on x64, whose frame holds every
+// register, while one is.
+let notStopped = 0 as Count
+
+let stoppedWhole = 1 as Count
+
 // A processor keeps up to freeGreensKept free green threads' records and freeStacksKept free stacks, and sends half of
 // them to the scheduler's lists when it has more, as Go's gfput does. A green thread's record is kept for good, as Go keeps
 // its gs; a stack is not: the scheduler's list holds at most schedStacksKept, and a stack spilled past that goes back to
@@ -466,32 +472,20 @@ function switchToScheduler(context Count, intent Count)
 	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
 	// go on over it.
 	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
-	leaveForScheduler(context, intent: intent)
-end 'switchToScheduler'
-
-// leaveForScheduler is the switch without switchToScheduler's checks, for a stop alone: a stop is refused to a thread that holds a lock or
-// is off its green thread's stack (stopFinding, honourAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would pass.
-function leaveForScheduler(context Count, intent Count)
-	#if os(Windows) or os(Linux) or os(macOS)
-		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
-		let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-		shiftGreenHeap(context, g: g, arriving: false)
-		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
-			switchStacks(context, from: from, onto: threadBlockSwitch(context))
-			shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
-			return
-		end 'unkept'
-		let left = threadCpuTime()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
+	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	shiftGreenHeap(context, g: g, arriving: false)
+	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
 		switchStacks(context, from: from, onto: threadBlockSwitch(context))
-		let gap = __Raw.wrappingSub(left, right: threadCpuTime())
-		_ = addWord(g, offset: greenCpuClockOffset, change: gap)
 		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'leaveForScheduler'
+		return
+	end 'unkept'
+	shiftGreenClock(g, arriving: false)
+	switchStacks(context, from: from, onto: threadBlockSwitch(context))
+	shiftGreenClock(g, arriving: true)
+	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+end 'switchToScheduler'
 
 // offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
 // rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
@@ -520,19 +514,18 @@ end 'shiftGreenWord'
 // clock does not move between them, the reading before added to greenCpuClockOffset and the reading after taken out. Both
 // run on the same thread with no switch between them, and read the clock only for a green thread that keeps it.
 function setGreenClockAside(context Count)
-	shiftGreenClock(context, ending: false)
+	shiftGreenClock(__Raw.loadWord(context, offset: contextGreenOffset), arriving: false)
 end 'setGreenClockAside'
 
 function takeGreenClockBack(context Count)
-	shiftGreenClock(context, ending: true)
+	shiftGreenClock(__Raw.loadWord(context, offset: contextGreenOffset), arriving: true)
 end 'takeGreenClockBack'
 
-function shiftGreenClock(context Count, ending bool)
+function shiftGreenClock(g Count, arriving bool)
 	#if os(Windows) or os(Linux) or os(macOS)
-		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		if g == noGreen then return
 		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
-		shiftGreenWord(g, offset: greenCpuClockOffset, count: threadCpuTime(), arriving: ending)
+		shiftGreenWord(g, offset: greenCpuClockOffset, count: threadCpuTime(), arriving: arriving)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -596,6 +589,7 @@ function execute(context Count, entry Count, inherit bool)
 		stepProgress(proc)
 		if not inherits then stepCount(proc, offset: procSchedTickOffset)
 		if __Raw.loadWord(g, offset: greenStackOffset) == noStack then giveStack(thread, g: g)
+		if __Raw.loadWord(g, offset: greenResultOffset) != notStopped then resumeStopped(thread, scheduler: scheduler, g: g)
 		schedTrace(traceGoStart, subject: g)
 		runLogOpen(scheduler, proc: proc, g: g)
 		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set if inherits and sliceAsked(proc) else unset)
@@ -604,12 +598,17 @@ function execute(context Count, entry Count, inherit bool)
 			// A ready that came while the green thread ran or waited on a queue is still its permit (markReady, leaveGreen).
 			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenNotified)
 		end 'permit'
-		switchStacks(thread, from: threadBlockSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+		var intent = intentAsked
+		while true 'onStack'
+			switchStacks(thread, from: threadBlockSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+			intent = __Raw.loadWord(thread, offset: contextIntentOffset)
+			// An ask that stops nothing leaves the green thread on the thread and its processor, as Go's asyncPreempt2 returns.
+			if intent != intentAsked or asyncPreempted(thread, g: g) then break 'onStack'
+		end 'onStack'
 		let held = __Raw.loadWord(thread, offset: contextProcOffset)
 		// Whatever the intent, the run ends here (Go's traceGoStop); one that lost its processor in a blocking call holds none,
 		// and the monitor ended its run as it took it (retake).
 		if held != noProc then runLogClose(scheduler, proc: held)
-		let intent = __Raw.loadWord(thread, offset: contextIntentOffset)
 		let waits = leaveGreen(thread, g: g, intent: intent)
 		if intent == intentPark 'park'
 			if waits 'waits'
@@ -626,7 +625,8 @@ function execute(context Count, entry Count, inherit bool)
 		end 'park' else if intent == intentYield 'yield'
 			schedTrace(traceGoSched, subject: g)
 			queueGlobal(thread, g: g)
-		end 'yield' else if intent == intentPreempted 'preempted'
+		end 'yield' else if intent == intentPreempted or intent == intentAsked 'preempted'
+			if intent == intentAsked then keepStopped(thread, scheduler: scheduler, g: g)
 			schedTrace(traceGoPreempt, subject: g)
 			queueGlobal(thread, g: g)
 		end 'preempted' else if intent == intentGoyield 'goyield'
@@ -654,6 +654,66 @@ function execute(context Count, entry Count, inherit bool)
 		return
 	end 'runs'
 end 'execute'
+
+// keepStopped takes over from a thread what it holds of a green thread that it was made to stop anywhere in its code (rt.asyncPreempt),
+// once the thread names it no longer, and resumeStopped gives that to the thread that the green thread goes on on, before the thread names
+// it: the figures that switchToScheduler keeps for one that switches by itself, and on arm64 the vector registers, for which the green
+// thread's stack need not have the room. The green thread holds a room for them only while it is stopped: Go's xRegSave and xRegRestore.
+// The room is taken here and not by the stopped code, which may be anywhere but in the runtime's: the thread runs its scheduler, holds no
+// lock of the runtime's (asyncPreempted) and may take the scheduler's as for any green thread that it queues.
+function keepStopped(context Count, scheduler Count, g Count)
+	shiftGreenHeap(context, g: g, arriving: false)
+	shiftGreenClock(g, arriving: false)
+	#if arch(arm64)
+		let vectors = takeVectorsRoom(scheduler)
+		moveVectors(__Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockVectorsOffset), to: vectors)
+		__Raw.storeWord(g, offset: greenResultOffset, value: vectors)
+	#else
+		__Raw.storeWord(g, offset: greenResultOffset, value: stoppedWhole)
+	#endif
+end 'keepStopped'
+
+function resumeStopped(context Count, scheduler Count, g Count)
+	#if arch(arm64)
+		let vectors = __Raw.loadWord(g, offset: greenResultOffset)
+		moveVectors(vectors, to: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockVectorsOffset))
+		putVectorsRoom(scheduler, vectors: vectors)
+	#endif
+	__Raw.storeWord(g, offset: greenResultOffset, value: notStopped)
+	shiftGreenClock(g, arriving: true)
+	shiftGreenHeap(context, g: g, arriving: true)
+end 'resumeStopped'
+
+#if arch(arm64)
+	// noVectorsRoom ends the list of free rooms.
+	let noVectorsRoom = 0 as Count
+
+	// moveVectors leaves nothing where the registers were, which a wipe of a stack does not reach.
+	function moveVectors(from Count, to Count)
+		copyBytes(from, target: to, count: preemptVectorsBytes)
+		fillWords(from, bytes: preemptVectorsBytes, word: 0)
+	end 'moveVectors'
+
+	// takeVectorsRoom is a free room, or a new one: as many are made as green threads were ever stopped at once.
+	function takeVectorsRoom(scheduler Count) returns Count
+		lock(scheduler, offset: schedLockOffset)
+		var vectors = __Raw.loadWord(scheduler, offset: schedFreeVectorsOffset)
+		if vectors == noVectorsRoom 'new'
+			vectors = carveLocked(scheduler, bytes: preemptVectorsBytes)
+		end 'new' else 'free'
+			__Raw.storeWord(scheduler, offset: schedFreeVectorsOffset, value: __Raw.loadWord(vectors, offset: 0))
+		end 'free'
+		unlock(scheduler, offset: schedLockOffset)
+		return vectors
+	end 'takeVectorsRoom'
+
+	function putVectorsRoom(scheduler Count, vectors Count)
+		lock(scheduler, offset: schedLockOffset)
+		__Raw.storeWord(vectors, offset: 0, value: __Raw.loadWord(scheduler, offset: schedFreeVectorsOffset))
+		__Raw.storeWord(scheduler, offset: schedFreeVectorsOffset, value: vectors)
+		unlock(scheduler, offset: schedLockOffset)
+	end 'putVectorsRoom'
+#endif
 
 // heldBack is a debugger's hold (greenHoldOffset), which execute alone checks, since it is the one place a green thread is
 // switched onto: a held green thread is parked on the scheduler's list of held ones (schedHeldGreensOffset) with its status as
@@ -911,9 +971,10 @@ end 'unlinkPin'
 function greenMain(g Count)
 	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 	let result = __Raw.callCode1(__Raw.loadWord(g, offset: greenCodeOffset), arg1: __Raw.loadWord(g, offset: greenArgOffset))
-	__Raw.storeWord(g, offset: greenResultOffset, value: result)
 	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then runTurn(g)
 	if __Raw.loadWord(g, offset: greenStrandOffset) == g then strandRelease(__Raw.threadContext(), root: g, g: g)
+	// Only now, when nothing runs on the green thread any more: a switch back to it would take the word for a stop's (execute).
+	__Raw.storeWord(g, offset: greenResultOffset, value: result)
 	switchToScheduler(__Raw.threadContext(), intent: intentFinish)
 	panic("a finished green thread ran again")
 end 'greenMain'
@@ -1260,27 +1321,28 @@ function procTakenBack(context Count, proc Count)
 	runLogOpen(scheduler, proc: proc, g: __Raw.loadWord(context, offset: contextGreenOffset))
 end 'procTakenBack'
 
-// asyncPreempted is the code rt.asyncPreempt calls (contextPreemptCodeOffset), on the stack of the green thread the
-// monitor stopped, once every register is saved: Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global
-// run queue, and returns into rt.asyncPreempt when it runs again, perhaps on another thread. A green thread also comes here from a
-// return that the ask changed (stopAtReturn), after a park or a call's end may have taken the ask, so the ask is looked at again.
-// The return may be enterBlocking's own, into the bracket of a blocking call, whose processor the monitor may take: there the ask is
-// left for the call's end (exitBlocking).
-function asyncPreempted(context Count)
-	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return
-	honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
+// asyncPreempted is whether the ask stops the green thread g, which rt.asyncPreempt has switched off its stack once every register was
+// saved: Go's asyncPreempt2 and gopreempt_m. It runs on the worker's stack, in execute, which has the green thread go on at once where this
+// says no, and else puts it on the global run queue: it returns into rt.asyncPreempt when it runs again, perhaps on another thread. The
+// thread names the green thread still, so nothing here may fail, lock, trace or enter a call into the system (leaveGreen). A green thread
+// also comes here from a return that the ask changed (stopAtReturn), after a park or a call's end may have taken the ask, so the ask is
+// looked at again. The return may be enterBlocking's own, into the bracket of a blocking call, whose processor the monitor may take: there
+// the ask is left for the call's end (exitBlocking).
+function asyncPreempted(context Count, g Count) returns bool
+	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset or not askPending(g) or stopHeldOff(context) then return false
+	askTaken(context, g: g)
+	return true
 end 'asyncPreempted'
 
-// stopAsked is Go's gopreempt_m: the running green thread g, which the monitor asked to stop, goes to the global run queue. It is the
-// one place where an ask is honoured, so it alone clears the ask of the slice that the processor runs (askSlice).
-function stopAsked(context Count, g Count)
+// askTaken is the start of Go's gopreempt_m: the running green thread g, which the monitor asked to stop, is on its way to the global run
+// queue. It is the one place where an ask is honoured, so it alone clears the ask of the slice that the processor runs (askSlice).
+function askTaken(context Count, g Count)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
 	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: noSchedTick)
 	stepCount(proc, offset: procPreemptsOffset)
 	countPreempt(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: preemptCountTakenOffset, value: 1)
-	leaveForScheduler(context, intent: intentPreempted)
-end 'stopAsked'
+end 'askTaken'
 
 // preemptionPoint is the check of g.preempt that Go's function prologue makes, for a call that never blocks and so is no
 // blocking call. The clocks a program reads (osClockNanos, osTickMillis, osUnixNanos, osThreadCpuTicks) are read as Go's
@@ -1297,11 +1359,11 @@ function preemptionPoint()
 	honourAsk(context, g: g)
 end 'preemptionPoint'
 
-// honourAsk is the check of a blocking call's return (exitBlocking), of a clock's read (preemptionPoint), of a park's return
-// (parkGreen) and of rt.asyncPreempt (asyncPreempted), which a message's start makes too (startOnGreen), as Go's function prologue
-// checks g.preempt: a green thread the monitor asked to stop stops there. Messages, and green threads that ready one another through runnext
-// (a sleeper's timer and what it waits for), run almost wholly in the runtime's code on a slice they inherit (runqGet) and may each
-// end before an ask reaches them, so without the check their slice would never end and the processor's queue behind them would never run.
+// honourAsk is the check of a blocking call's return (exitBlocking), of a clock's read (preemptionPoint) and of a park's return
+// (parkGreen), which a message's start makes too (startOnGreen), as Go's function prologue checks g.preempt: a green thread the monitor
+// asked to stop stops there. Messages, and green threads that ready one another through runnext (a sleeper's timer and what it waits
+// for), run almost wholly in the runtime's code on a slice they inherit (runqGet) and may each end before an ask reaches them, so without
+// the check their slice would never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
 	if not askPending(g) then return
 	takeAsk(context, g: g)
@@ -1317,6 +1379,12 @@ function takeAsk(context Count, g Count)
 	if not stopHeldOff(context) then stopAsked(context, g: g)
 end 'takeAsk'
 
+// stopAsked has the running green thread g stop where an ask found it at a check of the runtime's: Go's gopreempt_m.
+function stopAsked(context Count, g Count)
+	askTaken(context, g: g)
+	switchToScheduler(context, intent: intentPreempted)
+end 'stopAsked'
+
 // stopHeldOff is whether no ask may stop a thread's green thread now: the thread holds a lock of the runtime's (Go's canPreemptM),
 // or is off the green thread's stack, since a stop switches away, which switchToScheduler refuses then, or a test keeps every green
 // thread unstopped (testHoldNoPreempt).
@@ -1330,7 +1398,7 @@ end 'stopHeldOff'
 // preemptCountStoppedOffset when it may be made to resume in rt.asyncPreempt, which it may when it runs a green thread
 // that the monitor asked to stop, it is not in a call into the system, no stop is held off (stopHeldOff), the instruction is of
 // the code that the link marks preemptible (the program's, never the runtime's, a routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, at least asyncPreemptStackBytes above
-// its guard page, Go's isAsyncSafePoint's test of asyncPreemptStack: rt.asyncPreempt's frame and the code it calls go below it.
+// its guard page, Go's isAsyncSafePoint's test of asyncPreemptStack: rt.asyncPreempt's frame goes below it.
 // It is preemptCountArmedOffset where the instruction alone is in the way: the green thread may then stop at a return (stopAtReturn),
 // whatever locks it holds, since the return looks at them again (honourAsk).
 //
@@ -1482,8 +1550,7 @@ end 'resumeAt'
 	// Only a word that is certainly a live return is written. Where a routine has given its frame back before it jumps on to another, and
 	// in the prologues and epilogues of arm64, the frame pointer is the caller's, and the return found is one further out, which is as
 	// good to stop at; the next ask changes the nearer one. A return that is opaque ends the search: it is rt.returnPreempt's where the
-	// nearest is changed already, and rt.asyncPreempt's where a stop is being taken, whose own record holds the address it resumes and
-	// no return.
+	// nearest is changed already.
 	//
 	// Code of the system may hold anything in the frame pointer, and a call into it runs on the worker's stack, so a thread that has a
 	// record of a call is followed from it (contextSystemRecordOffset), and one that is in the system's code with none not at all.
@@ -1566,8 +1633,7 @@ end 'resumeAt'
 
 		// x64OwnReturn is the address of the word that holds the return of the function an instruction is in, whose row of the map is
 		// given with the address it starts at, or noReturnSlot where the chain of frame records tells it. The chain would not do before a
-		// function has its record: in one that rt.asyncPreempt calls it starts at the address of the stopped code, which is no return, and
-		// in one that the handler of a Windows exception calls, at whatever the system left in rbp.
+		// function has its record: in one that the handler of a Windows exception calls it starts at whatever the system left in rbp.
 		function x64OwnReturn(row Count, start Count, instruction Count, stackPointer Count) returns Count
 			let code = __Raw.loadByte(instruction, offset: 0)
 			if code == x64Return or code == x64PushFrame then return stackPointer

@@ -286,9 +286,14 @@ export let vectorRegisters = 16
 // stopped the code at into the word below the stack pointer the code had (runtime's resumeAt), which is the top word of this
 // frame: the stopped code is in the middle of whatever it was doing and may be using any register, so this saves the flags and
 // every register but the stack pointer, rbp first as a frame record with that word, so that a walk of the frames goes on
-// through it to the stopped code, calls the code that contextPreemptCodeOffset of the thread's context names with the context,
-// which parks the green thread and comes back when it runs again, perhaps on another thread, and returns through that word with
-// every register as it was. Nothing keeps a value below the stack pointer, so the frame overwrites nothing.
+// through it to the stopped code. Then it switches to the thread's scheduler, as Go's asyncPreempt2 goes on on g0 (mcall), with
+// intentAsked: whether the ask stops the green thread is judged there (runtime's asyncPreempted), and the frame and the return of the
+// switch are all that a stop needs of the stopped stack. The scheduler switches back when the green thread goes on, perhaps on another
+// thread, and this returns through that word with every register as it was. Nothing keeps a value below the stack pointer, so the
+// frame overwrites nothing.
+//
+// The xmm registers are the whole of the vector state: only the runtime's own code uses the upper halves of the ymm registers, or a
+// test of the runtime's, and no code that holds a 256-bit vector is stopped (encodeX64Function).
 //
 // The stack pointer falls by the frame in one lea, where Go pushes rbp and the flags before its one ADJSP, and the registers are stored by
 // moves: memcheck holds a push of the whole file below a stack pointer it did not see move to be a write outside the stack. lea
@@ -314,9 +319,7 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	for n in 0 upto vectorRegisters 'saveVectors'
 		u.asm.storeVector(rsp, disp: imm32Of(target.sum(vectorsAt, b: n * xmmSlotBytes)), n: n)
 	end 'saveVectors'
-	emitLoadContext(u, system: system, dst: target.X64Register.rax)
-	u.asm.mov(argWord(), src: target.X64Register.rax)
-	emitX64CallCodeAt(u, holder: target.X64Register.rax, offset: contextPreemptCodeOffset)
+	emitSwitchAsked(u, system: system)
 	for n in 0 upto vectorRegisters 'loadVectors'
 		u.asm.loadVector(n, base: rsp, disp: imm32Of(target.sum(vectorsAt, b: n * xmmSlotBytes)))
 	end 'loadVectors'
@@ -326,6 +329,26 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(target.asyncPreemptX64FrameBytes + wordBytes)
 end 'emitAsyncPreempt'
+
+// The registers in which rt.asyncPreempt, once it has saved them all, makes the switch: the thread's context and the words it moves.
+let askedContext = target.X64Register.rax
+
+let askedWord = target.X64Register.rcx
+
+// emitSwitchAsked switches from the running green thread to its thread's scheduler with intentAsked, as the runtime's switchToScheduler
+// does with every other intent.
+function emitSwitchAsked(mutates u CodeUnit, system ast.TargetSystem)
+	emitLoadContext(u, system: system, dst: askedContext)
+	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextGreenOffset))
+	u.asm.lea(askedWord, base: askedWord, disp: imm32Of(greenSwitchOffset))
+	u.asm.store(askedContext, disp: imm32Of(contextSwitchFromOffset), src: askedWord)
+	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextSchedSwitchOffset))
+	u.asm.store(askedContext, disp: imm32Of(contextSwitchToOffset), src: askedWord)
+	u.asm.movImm(askedWord, imm: intentAsked)
+	u.asm.store(askedContext, disp: imm32Of(contextIntentOffset), src: askedWord)
+	u.asm.lea(argWord(), base: askedContext, disp: imm32Of(contextSwitchFromOffset))
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtStackSwitch))
+end 'emitSwitchAsked'
 
 // belowResume is how much of a frame of bytes, whose top word is the address a stop goes on at, lies below the stack pointer that
 // rt.asyncPreempt starts with.
