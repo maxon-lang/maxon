@@ -36,16 +36,23 @@ let tenthsPerUnit = 10 as Count
 
 let singleProcessor = 1 as Count
 
-// ConcurrencyWorkload is a pair of programs of one name and the sizes that both are given.
+// ConcurrencyWorkload is a pair of programs and the sizes that both are given. The Go program has the workload's name.
 type ConcurrencyWorkload
 	var name as String
+	// program is the Maxon program's name, which the line that both print begins with. Two workloads may share one.
+	var program as String
 	var arguments as StringArray
 	// goHeld is the processors that the Go arm is held at whatever P is, where it is held.
 	var goHeld as Option with Count
 
 	static function make(name String, arguments StringArray, goHeld Option with Count = Option.none) returns Self
-		return Self{name: name.clone(), arguments: arguments.clone(), goHeld: goHeld.clone()}
+		return Self{name: name.clone(), program: name.clone(), arguments: arguments.clone(), goHeld: goHeld.clone()}
 	end 'make'
+
+	// against is this workload against the Go program of that name, which names it.
+	function against(goProgram String) returns Self
+		return Self{name: goProgram.clone(), program: program.clone(), arguments: arguments.clone(), goHeld: goHeld.clone()}
+	end 'against'
 
 	function goProcessorsAt(processors Count) returns Count
 		return match goHeld 'held'
@@ -68,7 +75,9 @@ function allConcurrencyWorkloads() returns ConcurrencyWorkloads
 	all.push(ConcurrencyWorkload.make("ping-pong", arguments: ["1000000"]))
 	all.push(ConcurrencyWorkload.make("fan-in", arguments: ["100000"]))
 	all.push(ConcurrencyWorkload.make("worker-pool", arguments: ["6000", "250000"]))
-	all.push(ConcurrencyWorkload.make("spawn-many", arguments: ["200000"]))
+	let spawnMany = ConcurrencyWorkload.make("spawn-many", arguments: ["200000"])
+	all.push(spawnMany.clone())
+	all.push(spawnMany.against("spawn-reply"))
 	// Maxon coroutines share one strand and never run in parallel, so Go is held to one processor.
 	all.push(ConcurrencyWorkload.make("coroutine-churn", arguments: ["200000"], goHeld: Option.some(singleProcessor)))
 	all.push(ConcurrencyWorkload.make("shared-counter", arguments: ["200000"]))
@@ -449,7 +458,7 @@ end 'requireConcurrencyLog'
 function buildConcurrencyArms(checkout harness.Checkout, session ConcurrencySession, plan harness.Plan) returns BuiltArms throws harness.Failure
 	var programs = harness.ProgramSources.create(0)
 	for workload in session.workloads 'programs'
-		programs.push(harness.ProgramSource.make(workload.name, path: checkout.root.joinPath(FilePath.init("{concurrencyDirectory}/{workload.name}.maxon"))))
+		programs.push(harness.ProgramSource.make(workload.name, path: checkout.root.joinPath(FilePath.init("{concurrencyDirectory}/{workload.program}.maxon"))))
 	end 'programs'
 	var build = harness.ArmBuild.create(programs, armsDir: session.hostDir().join(maxonProgramsDirectory))
 	if session.guest.isSome() 'cross'

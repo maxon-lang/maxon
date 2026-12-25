@@ -3,7 +3,8 @@
 An instrument for one question: how do Maxon's coroutines (`async` / `await`) and services (`spawn`)
 compare with goroutines, channels and mutexes in Go, on the same work, on the same machine? Seven
 workloads exist as one Maxon program (`<workload>.maxon`) and one Go program (`<workload>/main.go`) that
-print the same line, `<workload> <value>`. `tools/benchrun concurrency` builds both sides, verifies that
+print the same line, `<workload> <value>`; an eighth, `spawn-reply`, sets a second Go program against the
+Maxon program of `spawn-many`, and both print that name. `tools/benchrun concurrency` builds both sides, verifies that
 the outputs agree, runs them interleaved at matched processor counts and reports wall time, CPU time and
 peak memory with the Maxon/Go ratio of each. The ratio is the number the optimization loop drives
 at 1.0; rows are logged in `docs/concurrency-benchmark-log.md`.
@@ -38,6 +39,7 @@ definition.
 | fan-in | `M` (100000) | the total of `p*M+j` over 64 producers | 64 producer goroutines send to one consumer on a channel of capacity 1024 | 64 `async` producer coroutines of `main` send reply-less messages to one `Sink`, whose mailbox takes every send; each coroutine's promise resolves with its count; then one awaited total | one mailbox under contention, the global lock |
 | worker-pool | `T K` (4096 250000) | the sum of the xorshift kernel's results over `T` tasks | `GOMAXPROCS` workers range over a buffered job channel and write a buffered result channel | `Scheduler.processorCount()` `Worker` services; task `t` goes to worker `t mod count`; every reply is awaited and summed | parallel scaling |
 | spawn-many | `S` (100000) | the sum of `i*2` over `S` threads | `S` goroutines write into a slice behind a `WaitGroup` | `S` `Doubler` services, one reply method each, all awaited and summed | spawn cost, the stack pool, peak memory |
+| spawn-reply | as spawn-many | as spawn-many | `S` goroutines, each with a channel of its own that takes one request; the goroutine answers on the reply channel that the request carries, and ends when its channel is closed | the program of spawn-many | the same, with a message and a reply on both sides |
 | coroutine-churn | `N` (100000) | the sum of `i` over `N` coroutines that each yield once | `N` goroutines, each `runtime.Gosched()` once, at `GOMAXPROCS=1` | `N` `async` calls, each `Scheduler.yield()` once; all awaited | `async` spawn, park, await, with no parallelism |
 | shared-counter | `M` (100000) | the number of increments, `64*M` | 64 incrementer goroutines send `M` increments each to one counter goroutine that owns the count, on a channel of capacity 1024; each incrementer signals its own `done` channel; then one read request carrying a reply channel | 64 `async` incrementer coroutines of `main` send `M` reply-less `inc()` to one `Counter` service, whose mailbox takes every send; each coroutine's promise resolves with its count; then one awaited `read()` | state owned by one thread, one mailbox under contention |
 
@@ -66,7 +68,13 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
 - **The senders are coroutines of `main`.** They share `main`'s strand, where Go's 64 sender goroutines
   spread over every processor.
 - **spawn-many** pays a message and a reply round trip per Maxon service, where each goroutine writes
-  one slice slot, so its ratio is skewed against Maxon by the messaging on top of the spawn.
+  one slice slot, so its ratio is skewed against Maxon by the messaging on top of the spawn. It says what
+  a Go programmer pays for many short tasks, against what a Maxon programmer pays for them.
+- **spawn-reply** gives Go the work of the Maxon program: a goroutine with an inbox, one request, one
+  reply on a channel of its own, and the close of the inbox. It says what a task and its messages cost in
+  each runtime. One difference is left, in both workloads: `stop()` in the Maxon program returns once the
+  service has ended, so that its services run one after another, while `main` in Go starts every goroutine
+  without a wait. More processors can therefore speed up the Go programs and not the Maxon one.
 - **thread-ring** cannot await its successor: a message that awaits a reply waits while holding its
   service, which is E3221. The holder at 0 therefore sends a reply-less report to a `Reporter` service,
   `main` parks in `Scheduler.quiesce()` until the ring is idle and then asks the reporter who holds the
@@ -104,7 +112,7 @@ service or coroutine costs about 9 KB of stack, so a million of either asks for 
 | ping-pong | 1000000 |
 | fan-in | 100000 (64 producers, 6.4 million sends) |
 | worker-pool | 6000 250000 |
-| spawn-many | 200000 |
+| spawn-many, spawn-reply | 200000 |
 | coroutine-churn | 200000 |
 | shared-counter | 200000 (64 incrementers, 12.8 million sends) |
 
@@ -238,5 +246,5 @@ thread-ring benchmark, contributed by KP
 and keeps its header. Its output line carries the workload name so the harness can verify it. The
 Benchmarks Game programs are published under the Revised BSD (3-Clause BSD) licence: see
 https://salsa.debian.org/benchmarksgame-team/benchmarksgame/-/blob/master/LICENSE.md before
-redistributing it anywhere but here. The other six Go programs and all seven Maxon programs are original
+redistributing it anywhere but here. The other seven Go programs and all seven Maxon programs are original
 to this tree.

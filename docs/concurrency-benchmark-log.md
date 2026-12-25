@@ -13,7 +13,8 @@ at 1.0.
 - **Rows rot.** Re-measure before planning from one; an A/B is two arms in ONE session, interleaved,
   never a before/after across a source change.
 - **`spawn-many` is not a like-for-like comparison with Go.** The harness still runs it; its ratio is not a
-  gap and never a round's target.
+  gap and never a round's target. `spawn-reply` runs the same Maxon program against a Go program that does
+  its work.
 - **coroutine-churn is an internal regression benchmark, not a Go parity target.** `async` is simple concurrency
   for I/O on one strand; Maxon's real concurrency is services, so Go parity is reported for the service workloads
   only.
