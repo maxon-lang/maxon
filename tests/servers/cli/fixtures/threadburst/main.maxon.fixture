@@ -2,7 +2,7 @@ let PidFileName = "burst-pid.txt"
 
 let FinishedMarkerName = "burst-ran-to-its-end.txt"
 
-let LockFileName = "burst-held.lock"
+let FifoName = "burst-held.fifo"
 
 let TaskDirectoryPath = "/proc/self/task"
 
@@ -21,23 +21,28 @@ let SparseStartGapMs = 20
 
 let DenseHolders = 200
 
-// Holder keeps a thread in a system call, the wait for a lock that main holds, so the next holder needs a thread of its own.
+// Holder keeps a thread in a system call, the open for writing of a FIFO that main has not opened for reading yet, so the next holder
+// needs a thread of its own. A wait for anything that this program itself gives, a lock of a file too, is a park, which keeps none.
 service Holder has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
 	export function hold()
-		let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.shared) otherwise panic("a holder could not take the lock")
-		try lock.release() otherwise panic("a holder could not release the lock")
+		let writer = try FileWriter.open(fifoPath()) otherwise (e) 'unopened'
+			panic("a holder could not open the FIFO: {e}")
+		end 'unopened'
+		try writer.close() otherwise (e) 'unclosed'
+			panic("a holder could not close the FIFO: {e}")
+		end 'unclosed'
 	end 'hold'
 end 'Holder'
 
 typealias HolderOwners = Array with Holder.owner
 
-function lockPath() returns FilePath
-	return try FilePath.from(LockFileName) otherwise panic("the lock file name is a relative path")
-end 'lockPath'
+function fifoPath() returns FilePath
+	return try FilePath.from(FifoName) otherwise panic("the FIFO's name is a relative path")
+end 'fifoPath'
 
 function startHolder(mutates holders HolderOwners)
 	let holder = spawn Holder.create()
@@ -73,7 +78,6 @@ function main() returns ExitCode
 	let port = try args.get(1) otherwise panic("the program was given no port")
 	let pidFile = try FilePath.from(PidFileName) otherwise panic("the pid file name is a relative path")
 	try File.writeText(pidFile, content: "{Process.id()}") otherwise panic("the program could not write its process id")
-	let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic("the program could not take the lock")
 	var holders = HolderOwners.create(0)
 	let enough = threadDirectories().count() + ThreadsBeforeTelling
 	while threadDirectories().count() < enough 'gaining'
@@ -87,9 +91,15 @@ function main() returns ExitCode
 	if not await letGo then panic("the test did not let the program go")
 	let marker = try FilePath.from(FinishedMarkerName) otherwise panic("the marker name is a relative path")
 	try File.writeText(marker, content: tracedThreads().joined(separator: " ")) otherwise panic("the program could not write its marker")
-	try lock.release() otherwise panic("the program could not release the lock")
+	// The open lets every holder go that waits. The FIFO is closed after their ends, for one that opens it only now.
+	let reader = try File.openRead(fifoPath()) otherwise (e) 'unopened'
+		panic("the program could not open the FIFO: {e}")
+	end 'unopened'
 	for holder in holders.drain() 'ending'
 		holder.stop()
 	end 'ending'
+	try reader.source.close() otherwise (e) 'unclosed'
+		panic("the program could not close the FIFO: {e}")
+	end 'unclosed'
 	return 0
 end 'main'
