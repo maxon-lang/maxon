@@ -383,8 +383,8 @@ goroutine's is. Where it differs from Go, and why:
   nearest return into the program's code, found by the link's map of the code (`codeRowAt`, Go's `findfunc`), to
   `rt.returnPreempt`, which goes on in `rt.asyncPreempt` (docs/COMPILER.md, "A stop at a return"). A green thread keeps its processor no
   longer than the slice and one entry of the runtime; a long entry runs to its end. An ask is also looked at where a message starts
-  (`serviceStart`), a blocking call ends (`exitBlocking`), a park returns (`parkGreen`) and a clock is read
-  (`preemptionPoint`), each through `honourAsk`.
+  (`startOnGreen`), a blocking call ends (`exitBlocking`), a park returns (`parkGreen`) and a clock is read
+  (`preemptionPoint`), each through `honourAsk` but a message's start, which makes its two halves itself (`askPending`, `takeAsk`).
 - **Asking again.** The monitor asks again (`askAgain`), 100 µs after an ask that the tick shows was not taken, then after
   twice as long each time up to 1 ms (`reaskFirstNanos`, `reaskLongestNanos`), until the tick moves, since an ask may change
   nothing: a thread in the entry stub's code, or in a DLL or libSystem with no record of the call. A thread that its first ask

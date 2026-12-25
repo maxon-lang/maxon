@@ -50,13 +50,13 @@
 //   only once the receiver has started every message it sent up to then.
 // - A service that sends to one that is behind is listed on it and muted at the end of a handler: the behaviour's release
 //   is kept, so the service holds its record and runs no next message, nothing waits inside a handler, and no green thread
-//   is held, only the behaviour's record (behaviourRelease). A coroutine of a message and a part of its parallel loop send
+//   is held, only the behaviour's record (listedRelease). A coroutine of a message and a part of its parallel loop send
 //   as the message does (familyRoot). A task, a green thread whose family runs no message (main, a coroutine or a loop's part
 //   of main's, a `when` that is no message of a service), parks at the send instead, even where nothing is counted ahead
 //   of it, so that a listed receiver's task waits for its mute and cannot refill a drain one message at a time.
 // - A listed service that slows its own senders, or has some listed on it, drains on until it holds no message, and is muted
 //   then (drainsOn): it is not stopped while it is overloaded (ponyc mutes a sender only if it is not overloaded itself). It
-//   is made behind as it drains on (behaviourRelease), whatever is left, and no start ends that while it is listed, so every send to it is
+//   is made behind as it drains on (listedRelease), whatever is left, and no start ends that while it is listed, so every send to it is
 //   slowed until it is empty, and what it passes on is what it holds: it cannot pass on a refill.
 // - A mute, a close, and a release from a list that holds a service unmute their senders in the order they were muted, a turn's worth at
 //   a time onto the global run queue, the last of each batch carrying the rest, so a fan-in is not woken all at once to overload the
@@ -336,9 +336,12 @@ function serviceReserve(given Count) returns Count
 		var desired = __Raw.wrappingAdd(gate, right: 1)
 		if gate >= slowingLine 'looks'
 			if gate >= serviceClosed then return sendStopped
-			slowed = slowsAt(gate, line: slowingLine)
-			// Neither long nor flagged, the gate holds a slowed task's parked place.
-			shares = not slowed and __Raw.loadAcquire(handle, offset: serviceShareOffset) != noShare
+			if slowsAt(gate, line: slowingLine) 'behind'
+				slowed = true
+			end 'behind' else 'paced'
+				// Neither long nor flagged, the gate holds a slowed task's parked place.
+				shares = __Raw.loadAcquire(handle, offset: serviceShareOffset) != noShare
+			end 'paced'
 			if slowed or shares 'slowed'
 				if not asked 'ask'
 					parks = sendParks()
@@ -734,13 +737,14 @@ function serviceEndStart(state Count)
 end 'serviceEndStart'
 
 // startOnGreen is what the behaviour of a message to a service does on its green thread as it starts, sent or posted, once
-// the start is counted: it names the service as the one the green thread runs a message of, and honours a stop the monitor
-// asked for (honourAsk).
+// the start is counted: it names the service as the one the green thread runs a message of, and takes a stop the monitor
+// asked for, as honourAsk does.
 function startOnGreen(handle Count)
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(g, offset: greenServiceOffset, value: handle)
-	honourAsk(context, g: g)
+	if not askPending(g) then return
+	takeAsk(context, g: g)
 end 'startOnGreen'
 
 // startCounted is what the holder of a service does as one of its messages starts: the count of started messages steps,
@@ -748,18 +752,19 @@ end 'startOnGreen'
 // so that a mark read from the counts and then the started count is never short (slowedMark). A start that reaches the release point, or
 // that leaves slackLine messages, goes on to look for whom it lets go (startPasses). A service that is behind asks that at every
 // start that leaves fewer too, and not only at the one that crosses the line, which one more message can hide. Only the holder
-// writes the started count, and it lies beside the gate, so the start of a short queue that reaches no release point reads one more word than it did.
+// writes the started count, which lies beside the gate.
 function startCounted(handle Count, offset Count, change Count)
 	let handled = __Raw.wrappingAdd(__Raw.loadWord(handle, offset: serviceHandledOffset), right: 1)
 	__Raw.storeRelease(handle, offset: serviceHandledOffset, value: handled)
 	let found = __Raw.atomicAdd(handle, offset: offset, value: change)
-	let sent = offset == serviceGateOffset
-	let gate = found if sent else __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	var gate = found
+	if offset != serviceGateOffset then gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
 	if handled >= __Raw.loadAcquire(handle, offset: serviceReleaseAtOffset) 'point'
 		startPasses(handle)
 	end 'point' else if gate > slackLine 'long'
 		// At slackLine or under, the gate holds no flag and no task's parked place. The word found counts this message still.
-		let posted = __Raw.loadAcquire(handle, offset: servicePostedOffset) if sent else found
+		var posted = found
+		if offset == serviceGateOffset then posted = __Raw.loadAcquire(handle, offset: servicePostedOffset)
 		let left = __Raw.wrappingSub(__Raw.wrappingAdd(unparkedPlaces(gate), right: posted), right: 1)
 		if left == slackLine or (left < slackLine and (gate and serviceBehind) != 0) then startPasses(handle)
 	end 'long'
@@ -1135,7 +1140,7 @@ function postedEnqueue(record Count) returns bool
 	let prev = queueOn(record, svc: target, kind: requestPosted)
 	if prev == notQueued then return true
 	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
-	linkBehind(prev, record: record)
+	wordPublish(prev, offset: requestNextOffset, value: requestSlot(record))
 	return false
 end 'postedEnqueue'
 
@@ -1410,7 +1415,7 @@ function armedDelivered(record Count, list Count) returns Count
 	end 'idle'
 	setPostedMark(record, bit: postedExcessLive)
 	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
-	linkBehind(prev, record: record)
+	wordPublish(prev, offset: requestNextOffset, value: requestSlot(record))
 	return list
 end 'armedDelivered'
 
@@ -1554,7 +1559,7 @@ end 'isMessageOf'
 
 // listService lists a sender on a receiver that is behind, once, however many such receivers it sends to: it stays listed
 // until the receiver has started every message the sender sent it up to its last slowed one, or empties, and is muted at the end of
-// the first of its handlers that leaves it not exempt (behaviourRelease). A service never waits on itself. A send of a
+// the first of its handlers that leaves it not exempt (listedRelease). A service never waits on itself. A send of a
 // listed sender to the receiver it is listed on moves its mark to that send's (markAgain), so that it is let go only once
 // the receiver has started all it sent up to then, as when the receiver had to empty.
 //
@@ -1795,16 +1800,24 @@ function queueEmpty(record Count) returns bool
 	return __Raw.loadAcquire(slot, offset: requestNextOffset) == notQueued and __Raw.loadAcquire(__Raw.loadWord(slot, offset: requestServiceOffset), offset: serviceTailOffset) == slot
 end 'queueEmpty'
 
-// behaviourRelease is what a behaviour's thunk calls after its body. A message of a service listed on one that is behind is
-// muted here unless the service drains on, or the receiver caught up while it ran: its service, hold and record are kept,
-// the thunk's finish runs with the record once it is unmuted, and the answer is releaseMuted. Any other behaviour hands its
-// service on (releaseService).
+// behaviourRelease is what a behaviour's thunk calls after its body. One that runs while its service is listed on one that is
+// behind goes by listedRelease, and any other hands its service on (releaseService).
 function behaviourRelease(record Count, finish Count) returns Count
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g == noGreen then return releaseService(record, svc: noService)
 	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
-	if svc != noService and __Raw.loadAcquire(svc, offset: serviceWaitOffset) == waitListed and isMessageOf(record, svc: svc) 'listed'
+	if svc != noService and __Raw.loadAcquire(svc, offset: serviceWaitOffset) == waitListed 'listed'
+		return listedRelease(context, record: record, svc: svc, finish: finish)
+	end 'listed'
+	return releaseService(record, svc: svc)
+end 'behaviourRelease'
+
+// listedRelease is behaviourRelease while the service is listed. A message of it is muted here unless the service drains on, or
+// the receiver caught up while it ran: its service, hold and record are kept, the thunk's finish runs with the record once it is
+// unmuted, and the answer is releaseMuted. It is no part of behaviourRelease, whose registers every message pays for.
+function listedRelease(context Count, record Count, svc Count, finish Count) returns Count
+	if isMessageOf(record, svc: svc) 'message'
 		if drainsOn(svc, record: record) 'drains'
 			// Before the release that hands on the next message, so no send in between finds the service not behind: a send that
 			// nothing slowed would refill the drain, which then need not end (the consumer's bound in the header). Under the lock,
@@ -1816,9 +1829,9 @@ function behaviourRelease(record Count, finish Count) returns Count
 		end 'drains' else if keepsRelease(context, record: record, svc: svc, finish: finish) 'kept'
 			return releaseMuted
 		end 'kept'
-	end 'listed'
+	end 'message'
 	return releaseService(record, svc: svc)
-end 'behaviourRelease'
+end 'listedRelease'
 
 // keepsRelease mutes a listed service as its message's handler ends, and says whether it did: not when the service it
 // waits on caught up first. The muted behaviour stays counted among the live ones until its finish has run. The muted flag

@@ -930,7 +930,7 @@ function runTurn(g Count)
 			endTurn(g, record: record, ran: ran)
 			return
 		end 'unstarted'
-		if ran >= turnBehaviours or __Raw.loadAcquire(g, offset: greenPreemptOffset) == set or __Raw.loadWord(g, offset: greenStrandOffset) != noGreen 'ended'
+		if ran >= turnBehaviours or askPending(g) or __Raw.loadWord(g, offset: greenStrandOffset) != noGreen 'ended'
 			endTurn(g, record: record, ran: ran)
 			return
 		end 'ended'
@@ -943,7 +943,7 @@ end 'runTurn'
 // endTurn ends the turn of the green thread g, which has run a number of behaviours, with the behaviour of record handed on to it. It is no
 // part of runTurn's own loop, whose registers every message pays for.
 function endTurn(g Count, record Count, ran Count)
-	let preempted = __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
+	let preempted = askPending(g)
 	if ran >= turnBehaviours then markBehind(g, record: record)
 	if preempted then countPreempt(schedulerOf(__Raw.threadContext()), offset: preemptCountTakenOffset, value: 1)
 	behaviourYields(record, preempted: preempted)
@@ -1285,16 +1285,25 @@ function preemptionPoint()
 	honourAsk(context, g: g)
 end 'preemptionPoint'
 
-// honourAsk is the check of a message's start (serviceStart), of a blocking call's return (exitBlocking), of a clock's read
-// (preemptionPoint), of a park's return (parkGreen) and of rt.asyncPreempt (asyncPreempted), as Go's function prologue checks
-// g.preempt: a green thread the monitor asked to stop stops there. Messages, and green threads that ready one another through runnext
+// honourAsk is the check of a blocking call's return (exitBlocking), of a clock's read (preemptionPoint), of a park's return
+// (parkGreen) and of rt.asyncPreempt (asyncPreempted), which a message's start makes too (startOnGreen), as Go's function prologue
+// checks g.preempt: a green thread the monitor asked to stop stops there. Messages, and green threads that ready one another through runnext
 // (a sleeper's timer and what it waits for), run almost wholly in the runtime's code on a slice they inherit (runqGet) and may each
 // end before an ask reaches them, so without the check their slice would never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
-	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
-	if stopHeldOff(context) then return
-	stopAsked(context, g: g)
+	if not askPending(g) then return
+	takeAsk(context, g: g)
 end 'honourAsk'
+
+// askPending is whether the monitor has asked a green thread to stop.
+function askPending(g Count) returns bool
+	return __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
+end 'askPending'
+
+// takeAsk is honourAsk of a green thread that was asked: it stops there unless a stop is held off.
+function takeAsk(context Count, g Count)
+	if not stopHeldOff(context) then stopAsked(context, g: g)
+end 'takeAsk'
 
 // stopHeldOff is whether no ask may stop a thread's green thread now: the thread holds a lock of the runtime's (Go's canPreemptM),
 // since a stop switches away, which switchToScheduler refuses then, or a test keeps every green thread unstopped (testHoldNoPreempt).
@@ -1316,7 +1325,7 @@ end 'stopHeldOff'
 // thread's (switchedStackTop). Go's wantAsyncPreempt looks at the M's current g instead, which is g0 there.
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
-	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
+	if not askPending(g) then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
 	let top = switchedStackTop(g)
 	if stackPointer < switchedStackFloor(top) or stackPointer > top then return preemptCountUnsafeOffset

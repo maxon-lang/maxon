@@ -2441,18 +2441,23 @@ function wordWait(record Count, offset Count, busy Count) returns Count
 	panic("a wait on a published word left without its value")
 end 'wordWait'
 
-// wordPublish is Go's lock_sema.go notewakeup for wordWait: the word's value exchanged in, and every waiter it held woken, each
-// waiter's link read before its wake, after which its block is its own again.
+// wordPublish is Go's lock_sema.go notewakeup for wordWait: the word's value exchanged in, and every waiter it held woken.
 function wordPublish(record Count, offset Count, value Count)
 	let old = __Raw.atomicExchange(record, offset: offset, value: value)
 	if (old and waitingTag) == 0 then return
+	wakeWordWaiters(old)
+end 'wordPublish'
+
+// wakeWordWaiters wakes the waiters that a published word held, from its newest, each waiter's link read before its wake, after
+// which its block is its own again. It is no part of wordPublish, which is copied into its callers.
+function wakeWordWaiters(old Count)
 	var waiter = __Raw.wrappingSub(old, right: waitingTag)
 	while waiter != noThread 'wake'
 		let block = threadBlockSwitch(waiter)
 		waiter = __Raw.loadWord(block, offset: threadBlockWaitNextOffset)
 		semawakeup(block)
 	end 'wake'
-end 'wordPublish'
+end 'wakeWordWaiters'
 
 // makeScheduler makes the scheduler's record and the processors, the event queue, and the main thread's part as thread 0 with
 // processor 0. On Linux and macOS it opens the null device at each standard fd that the process started with closed
