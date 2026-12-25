@@ -53,6 +53,25 @@ type CodeLines
 		return CodeLines.new(0, textRva: 0, codeSize: 0, buildId: ByteArray.create(0))
 	end 'none'
 
+	// addUnit adds what the lines of a unit hold, but for its constant data and types.
+	function addUnit(mutates self, consumes unit CodeLines)
+		var from = unit
+		functions.append(exchange(from.functions, value: ast.StringList.create(0)))
+		starts.append(exchange(from.starts, value: project.CountList.create(0)))
+		ends.append(exchange(from.ends, value: project.CountList.create(0)))
+		frames.append(exchange(from.frames, value: DebugFrameList.create(0)))
+		siteCallees.append(exchange(from.siteCallees, value: ast.StringList.create(0)))
+		siteCalls.append(exchange(from.siteCalls, value: ir.SpanList.create(0)))
+		origins.append(exchange(from.origins, value: ir.SpanOrigins.create(0)))
+		rowOffsets.append(exchange(from.rowOffsets, value: project.CountList.create(0)))
+		rowSpans.append(exchange(from.rowSpans, value: ir.SpanList.create(0)))
+		rowContinues.append(exchange(from.rowContinues, value: Array.create(0)))
+		locals.append(exchange(from.locals, value: DebugLocalList.create(0)))
+		localFunctions.append(exchange(from.localFunctions, value: project.CountList.create(0)))
+		held.append(exchange(from.held, value: DebugHeldList.create(0)))
+		places.append(exchange(from.places, value: DebugPlaceList.create(0)))
+	end 'addUnit'
+
 	function endAt(at Count) returns borrowed Count
 		return try ends.get(at) otherwise panic("CodeLines.ends: an index past the end")
 	end 'endAt'
@@ -96,15 +115,130 @@ export function codeBuildId(code ByteArray) returns ByteArray
 end 'codeBuildId'
 
 // describeLines is the lines of the code that the link laid out: the live sections of every unit, in the order of the code,
-// and the rows of each that fall in one, with the globals a debugger reads.
-function describeLines(links LinkUnitList, units LinkUnits, code ByteArray, buildId ByteArray, image Image, symbols SymbolIds, defined LinkTargetList, target ast.Target) returns CodeLines
+// and the rows of each that fall in one, with the globals a debugger reads. The units are described at once, each by numbers of
+// its own, which joinUnits moves past those of the units before it.
+function describeLines(links LinkUnitList, mutates units LinkUnits, code ByteArray, buildId ByteArray, image Image, symbols SymbolIds, defined LinkTargetList, target ast.Target) returns CodeLines
 	var lines = CodeLines.new(image.base, textRva: image.textRva, codeSize: code.count(), buildId: buildId.clone())
+	var described = UnitLinesList.create(0)
 	for u in 0 upto links.count() 'units'
-		describeUnit(lines, l: links.get(u), u: units.at(u))
+		var unit = UnitLines.new()
+		unit.lines.locals = units.takeLocals(u)
+		described.push(unit)
 	end 'units'
+	parallel (u, unit) in described.enumerated() 'describe'
+		describeUnit(unit, l: try links.get(u) otherwise panic("links: index out of range"), u: units.at(u as Count))
+	end 'describe'
+	joinUnits(lines, described: described, units: units)
 	describeGlobals(lines, links: links, symbols: symbols, defined: defined, image: image, target: target)
 	return lines
 end 'describeLines'
+
+// UnitLines are the lines of one unit's code, at their places in the executable's: their functions, sites, origins and constant
+// data are numbered from the unit's first, and a local's type is its place among the unit's types.
+type UnitLines
+	var lines as CodeLines
+	// typesNamed are the places among the unit's types of those its locals have, each once, in the order the locals first name
+	// them, and typePlaces, by that place, where the executable's types have each (DebugTypeMerge.placeOf).
+	var typesNamed as project.CountList
+	var typePlaces as project.CountList
+	// rebased is where each piece of the unit's debugData that a record names is in the unit's lines, by its place there.
+	var rebased as table.IntMap with Count
+	// How many functions, sites, origins and bytes of constant data the units before this one have.
+	var functionBase as Count
+	var siteBase as Count
+	var originBase as Count
+	var constBase as Count
+
+	static function new() returns UnitLines
+		return UnitLines{lines: CodeLines.none(), typesNamed: project.CountList.create(0), typePlaces: project.CountList.create(0), rebased: table.IntMap.new(), functionBase: 0, siteBase: 0, originBase: 0, constBase: 0}
+	end 'new'
+
+	// renumber makes the unit's own numbers the executable's.
+	function renumber(mutates self)
+		for mutates call in lines.siteCalls 'calls'
+			call = ir.movedSpan(call, base: originBase)
+		end 'calls'
+		for mutates span in lines.rowSpans 'rows'
+			span = ir.movedSpan(span, base: originBase)
+		end 'rows'
+		for mutates origin in lines.origins 'origins'
+			origin.site = ir.movedSite(origin.site, siteBase: siteBase, copySite: ir.ownBody)
+		end 'origins'
+		for mutates local in lines.locals 'locals'
+			local.ty = try typePlaces.get(local.ty) otherwise panic("backend: a local of a type its unit does not describe")
+			local.body = ir.movedSite(local.body, siteBase: siteBase, copySite: ir.ownBody)
+			if local.inData then local.value = self.movedFigure(local.value)
+		end 'locals'
+		for mutates owner in lines.localFunctions 'owners'
+			owner = try owner + functionBase otherwise panic("backend: more functions than memory")
+		end 'owners'
+		for mutates held in lines.held 'held'
+			if held.element.inData then held.element.value = self.movedFigure(held.element.value)
+		end 'held'
+		for mutates place in lines.places 'places'
+			place.span = ir.movedSpan(place.span, base: originBase)
+			for mutates body in place.bodies 'bodies'
+				body = ir.movedSite(body, siteBase: siteBase, copySite: ir.ownBody)
+			end 'bodies'
+		end 'places'
+	end 'renumber'
+
+	// movedFigure is a figure that names constant data by its offset in the unit's, as one that names it in the executable's.
+	function movedFigure(value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRecordFigure
+		return try value + (constBase as mxdbg.MxdbgRecordFigure) otherwise panic("backend: constant data past memory")
+	end 'movedFigure'
+end 'UnitLines'
+
+typealias UnitLinesList = Array with UnitLines
+
+// joinUnits adds the units' lines to lines in the order of the units, with the types their locals have, merged in the order the
+// locals first name them.
+function joinUnits(mutates lines CodeLines, mutates described UnitLinesList, units LinkUnits)
+	var functions = 0 as Count
+	var sites = 0 as Count
+	var origins = 0 as Count
+	var rows = 0 as Count
+	var locals = 0 as Count
+	var at = 0 as Count
+	for mutates unit in described 'number'
+		let u = units.at(at)
+		at = table.successor(at)
+		unit.functionBase = functions
+		unit.siteBase = sites
+		unit.originBase = origins
+		unit.constBase = lines.constData.count()
+		functions = target.sum(functions, b: unit.lines.functions.count())
+		sites = target.sum(sites, b: unit.lines.siteCallees.count())
+		origins = target.sum(origins, b: unit.lines.origins.count())
+		rows = target.sum(rows, b: unit.lines.rowOffsets.count())
+		locals = target.sum(locals, b: unit.lines.locals.count())
+		unit.typePlaces = project.CountList.filled(u.debugTypes.count(), value: unmerged)
+		if u.debugTypes.count() > 0 then _ = lines.types.placeOf(u.debugTypes, at: u.debugTypes.voidAt, merged: unit.typePlaces)
+		for ty in unit.typesNamed 'types'
+			_ = lines.types.placeOf(u.debugTypes, at: ty, merged: unit.typePlaces)
+		end 'types'
+		lines.constData.append(exchange(unit.lines.constData, value: ByteArray.create(0)))
+		pointConstants(lines, rebased: unit.rebased, base: unit.constBase, u: u)
+	end 'number'
+	parallel unit in described 'renumber'
+		unit.renumber()
+	end 'renumber'
+	lines.functions.reserve(functions)
+	lines.starts.reserve(functions)
+	lines.ends.reserve(functions)
+	lines.frames.reserve(functions)
+	lines.siteCallees.reserve(sites)
+	lines.siteCalls.reserve(sites)
+	lines.origins.reserve(origins)
+	lines.rowOffsets.reserve(rows)
+	lines.rowSpans.reserve(rows)
+	lines.rowContinues.reserve(rows)
+	lines.locals.reserve(locals)
+	lines.localFunctions.reserve(locals)
+	for mutates unit in described 'join'
+		lines.addUnit(exchange(unit.lines, value: CodeLines.none()))
+	end 'join'
+end 'joinUnits'
 
 // describeGlobals adds each global a debugger reads that the target's executable defines (definedGlobals), where the link put
 // it: one that no live code refers to is not in the image, as a function the link leaves out has no record.
@@ -127,16 +261,18 @@ typealias SiteIndexes = Array with ir.Index
 // noSite is a unit's site that no live row names, which the description leaves out.
 let noSite = -1 as ir.Index
 
-// describeUnit adds the live functions of unit u, the rows of their code and the sites those rows are in.
-function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
+// describeUnit adds to unit the live functions of unit u, the rows of their code and the sites those rows are in.
+function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	var symbol = 0 as Count
 	var frame = 0 as Count
 	var local = 0 as Count
 	var held = 0 as Count
+	// The unit's records of its locals, placed where they are and then moved to its lines: a copy of each would be a box
+	// beside the one that the unit holds.
+	var records = exchange(unit.lines.locals, value: DebugLocalList.create(0))
+	var keptRecords = Array.filled(records.count(), value: false)
 	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types closeUnitTypes did not describe")
-	var merged = project.CountList.filled(u.debugTypes.count(), value: unmerged)
-	var rebased = table.IntMap.new() as table.IntMap with Count
-	if u.debugTypes.count() > 0 then _ = lines.types.placeOf(u.debugTypes, at: u.debugTypes.voidAt, merged: merged)
+	var typeNamed = Array.filled(u.debugTypes.count(), value: false)
 	let sectionCount = l.liveCode.count()
 	var used = Array.filled(u.siteCallees.count(), value: false)
 	var usedSites = project.CountList.create(0)
@@ -154,10 +290,10 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	for t in 0 upto siteAt.count() 'sites'
 		let isUsed = try used.get(t) otherwise panic("used: index out of range")
 		if isUsed 'kept'
-			siteAt.set(t, value: try (lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
-			lines.siteCallees.push(u.siteCalleeAt(t).clone())
-			let call = globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
-			lines.siteCalls.push(call)
+			siteAt.set(t, value: try (unit.lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
+			unit.lines.siteCallees.push(u.siteCalleeAt(t).clone())
+			let call = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
+			unit.lines.siteCalls.push(call)
 		end 'kept'
 	end 'sites'
 	for s in 0 upto sectionCount 'sections'
@@ -168,7 +304,7 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 		end 'before'
 		let named = l.liveCode.get(s) and symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < finish
 		let at = sectionAt(l, s: s)
-		let first = lines.functions.count()
+		let first = unit.lines.functions.count()
 		if named 'named'
 			var from = begin
 			while from < finish 'functions'
@@ -177,33 +313,26 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 					frame = frame + 1
 				end 'framesBefore'
 				let start = placedIn(at, offset: from, begin: begin)
-				lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
-				lines.starts.push(start)
-				lines.ends.push(placedIn(at, offset: ends, begin: begin))
+				unit.lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
+				unit.lines.starts.push(start)
+				unit.lines.ends.push(placedIn(at, offset: ends, begin: begin))
 				if frame < u.debugFrames.count() and u.debugFrames.get(frame).start < ends 'framed'
 					var described = u.debugFrames.get(frame).clone()
 					described.start = placedIn(at, offset: described.start, begin: begin)
-					lines.frames.push(described)
+					unit.lines.frames.push(described)
 				end 'framed' else 'unframed'
-					lines.frames.push(DebugFrame.make(start, size: 0, params: 0, prologue: 0))
+					unit.lines.frames.push(DebugFrame.make(start, size: 0, params: 0, prologue: 0))
 				end 'unframed'
 				symbol = after
 				from = ends
 			end 'functions'
 		end 'named'
-		while local < u.debugLocals.count() and u.debugLocals.get(local).start < finish 'locals'
+		while local < records.count() and records.get(local).start < finish 'locals'
 			// A local of a site no live row names is in no frame a stop can be in, and is left out with its site.
-			let body = describedSite(siteAt, site: u.debugLocals.get(local).body)
-			if named and u.debugLocals.get(local).start >= begin and body.isSome() 'kept'
-				var placed = u.debugLocals.get(local).clone()
-				placed.start = placedIn(at, offset: placed.start, begin: begin)
-				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
-				placed.ty = lines.types.placeOf(u.debugTypes, at: placed.ty, merged: merged)
-				placed.body = body.unwrap()
-				if placed.inData then placed.value = keptPiece(lines, rebased: rebased, u: u, value: placed.value)
-				let owner = first if table.successor(first) == lines.functions.count() else containing(lines.starts, offset: placed.start)
-				lines.locals.push(placed)
-				lines.localFunctions.push(owner)
+			let body = describedSite(siteAt, site: records.get(local).body)
+			if named and records.get(local).start >= begin and body.isSome() 'kept'
+				placeLocal(unit, record: records.get(local), u: u, at: at, begin: begin, body: body.unwrap(), typeNamed: typeNamed, first: first)
+				table.setItemAt(keptRecords, at: local, value: true)
 			end 'kept'
 			local = local + 1
 		end 'locals'
@@ -212,26 +341,31 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				var placed = u.debugHeld.get(held).clone()
 				placed.start = placedIn(at, offset: placed.start, begin: begin)
 				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
-				if placed.element.inData then placed.element.value = keptPiece(lines, rebased: rebased, u: u, value: placed.element.value)
-				lines.held.push(placed)
+				if placed.element.inData then placed.element.value = keptPiece(unit, u: u, value: placed.element.value)
+				unit.lines.held.push(placed)
 			end 'kept'
 			held = held + 1
 		end 'held'
 	end 'sections'
-	pointConstants(lines, rebased: rebased, u: u)
+	unit.lines.locals.reserve(unit.lines.localFunctions.count())
+	var place = 0 as Count
+	for record in records.drain() 'move'
+		if table.itemAt(keptRecords, at: place) then unit.lines.locals.push(record)
+		place = table.successor(place)
+	end 'move'
 	for r in 0 upto u.lineOffsets.count() 'rows'
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
 		if s < sectionCount and l.liveCode.get(s) 'live'
-			lines.rowOffsets.push(try sectionAt(l, s: s) + (u.lineOffsets.get(r) - l.sectionAt(s).code) otherwise panic("link: a row before its section"))
-			let span = globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
-			lines.rowSpans.push(span)
-			lines.rowContinues.push(u.lineContinuesAt(r))
+			unit.lines.rowOffsets.push(try sectionAt(l, s: s) + (u.lineOffsets.get(r) - l.sectionAt(s).code) otherwise panic("link: a row before its section"))
+			let span = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
+			unit.lines.rowSpans.push(span)
+			unit.lines.rowContinues.push(u.lineContinuesAt(r))
 		end 'live'
 	end 'rows'
 	for place in u.debugPlaces 'placed'
 		let s = containing(l.sectionStarts, offset: place.at)
 		if s >= sectionCount or not l.liveCode.get(s) then continue 'placed'
-		var placed = DebugPlace.make(placedIn(sectionAt(l, s: s), offset: place.at, begin: l.sectionAt(s).code), span: globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
+		var placed = DebugPlace.make(placedIn(sectionAt(l, s: s), offset: place.at, begin: l.sectionAt(s).code), span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
 		for i in 0 upto place.names.count() 'unsettled'
 			match consumes describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) 'body'
@@ -239,35 +373,50 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				none then continue 'unsettled'
 			end 'body'
 		end 'unsettled'
-		lines.places.push(placed)
+		unit.lines.places.push(placed)
 	end 'placed'
 end 'describeUnit'
 
-// keptPiece is where the description holds what a record names by value in u's debugData. The piece that holds it is
+// placeLocal makes a record of u's one of the unit's lines, but for moving it there: its code where the section of it, which
+// begins at begin, is placed at at, its site body, and its owner among the functions, of which first is the section's first.
+function placeLocal(mutates unit UnitLines, mutates record DebugLocal, u CodeUnit, at Count, begin Count, body Count, mutates typeNamed Array with bool, first Count)
+	record.start = placedIn(at, offset: record.start, begin: begin)
+	record.stop = placedIn(at, offset: record.stop, begin: begin)
+	if not table.itemAt(typeNamed, at: record.ty) 'named'
+		table.setItemAt(typeNamed, at: record.ty, value: true)
+		unit.typesNamed.push(record.ty)
+	end 'named'
+	record.body = body
+	if record.inData then record.value = keptPiece(unit, u: u, value: record.value)
+	unit.lines.localFunctions.push(first if table.successor(first) == unit.lines.functions.count() else containing(unit.lines.starts, offset: record.start))
+end 'placeLocal'
+
+// keptPiece is where the unit's lines hold what a record names by value in u's debugData. The piece that holds it is
 // copied there the first time a record of u names it, to where rebased then says for the rest.
-function keptPiece(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRecordFigure
+function keptPiece(mutates unit UnitLines, u CodeUnit, value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRecordFigure
 	let offset = try value as Count otherwise panic("backend: a local's constant data before the unit's first")
 	let (piece, start, stop) = u.debugData.pieceHolding(offset)
-	var at = lines.constData.count()
+	var at = unit.lines.constData.count()
 	var slot as Count
-	if rebased.find(piece, slot: slot) 'copied'
-		at = rebased.valueAt(slot)
+	if unit.rebased.find(piece, slot: slot) 'copied'
+		at = unit.rebased.valueAt(slot)
 	end 'copied' else 'first'
-		appendRange(lines.constData, src: u.debugData.bytes, begin: start, finish: stop)
-		rebased.insert(piece, value: at)
+		appendRange(unit.lines.constData, src: u.debugData.bytes, begin: start, finish: stop)
+		unit.rebased.insert(piece, value: at)
 	end 'first'
 	return figureOf(try at + (offset - start) otherwise panic("backend: constant data past memory"))
 end 'keptPiece'
 
 // pointConstants writes, in each piece of u's debugData that was copied to the description, each word that holds an
-// address as the constant address of where what it names now is (mxdbg.MxdbgConstantBase).
-function pointConstants(mutates lines CodeLines, rebased table.IntMap with Count, u CodeUnit)
+// address as the constant address of where what it names now is (mxdbg.MxdbgConstantBase). rebased says where each piece is
+// past base, where the unit's constant data starts.
+function pointConstants(mutates lines CodeLines, rebased table.IntMap with Count, base Count, u CodeUnit)
 	for i in 0 upto u.debugData.pointers.count() 'pointers'
 		let pointer = u.debugData.pointers.get(i).clone()
 		let (piece, start, _) = u.debugData.pieceHolding(pointer.pos)
 		var slot as Count
 		if not rebased.find(piece, slot: slot) then continue 'pointers'
-		let moved = rebased.valueAt(slot)
+		let moved = target.sum(base, b: rebased.valueAt(slot))
 		let reaches = try moved + (pointer.target - start) otherwise panic("backend: constant data past memory")
 		pointer.checkAddendRoom(reaches)
 		let at = try moved + (pointer.pos - start) otherwise panic("backend: constant data past memory")

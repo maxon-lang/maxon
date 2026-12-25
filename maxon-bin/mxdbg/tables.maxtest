@@ -274,3 +274,49 @@ test 'the magic word is the file\'s first eight bytes'
 		if (try image.get(i) otherwise panic("a sidecar shorter than its magic")) != letters.byteAt(i) then panic("the magic word does not spell {letters}")
 	end 'letters'
 end 'the magic word is the file\'s first eight bytes'
+
+// addNamed adds the function name over the 16 bytes from codeStart, with a local of its own name and one of every function's.
+function addNamed(mutates w MxdbgWriter, name String, codeStart MxdbgIndex)
+	let codeEnd = mxdbgWord(sumOf(codeStart as Count, b: 16))
+	w.addFunction(name, displayName: "shown {name}", origin: MxdbgOrigin.authored, codeStart: codeStart, codeEnd: codeEnd, prologueOffset: 0, frameSize: 8, paramCount: 1)
+	for local in ["shared", name.clone()] 'locals'
+		w.addLocal(local, locKind: MxdbgLocKind.stackSlot, locValue: -8, typeId: 0, scopeStart: codeStart, scopeEnd: codeEnd, flags: 0, site: MxdbgNoInlineSite)
+	end 'locals'
+	w.addHeld(codeStart, codeEnd: codeEnd, baseKind: MxdbgLocKind.register, baseValue: 3, offset: 0, elementKind: MxdbgLocKind.register, elementValue: 4, elementFlags: 0)
+end 'addNamed'
+
+// builtInParts is the sidecar of four functions added to a writer of their own for each of parts, which hold so many of them, and
+// then joined, or all added to one writer where there is no part.
+function builtInParts(parts Array with Count) returns ByteArray
+	var w = MxdbgWriter.create()
+	w.addType("Pair", kind: MxdbgTypeKindStruct, size: 8, align: 8, elementTypeId: MxdbgNoElementType, flags: 0)
+	let names = ["alpha", "beta", "gamma", "delta"]
+	var at = 0 as Count
+	for held in parts 'parts'
+		var part = MxdbgWriter.create()
+		for _ in 0 upto held 'functions'
+			addNamed(part, name: table.itemAt(names, at: at), codeStart: mxdbgWord(try at * 16 otherwise 0))
+			at = table.successor(at)
+		end 'functions'
+		w.addFunctionsOf(part)
+	end 'parts'
+	while at < names.count() 'rest'
+		addNamed(w, name: table.itemAt(names, at: at), codeStart: mxdbgWord(try at * 16 otherwise 0))
+		at = table.successor(at)
+	end 'rest'
+	for row in 0 upto names.count() 'rows'
+		w.addLine(mxdbgWord(try row * 16 otherwise 0), fileId: MxdbgNoSourceFile, line: 0, column: 0, flags: 0)
+	end 'rows'
+	return built(w)
+end 'builtInParts'
+
+test 'functions described in parts and joined are written as those one writer was given'
+	let whole = builtInParts(Array.create(0))
+	match consumes MxdbgReader.parse(whole.clone()) 'parsed'
+		read(_) then break
+		refused(reason) then panic("the sidecar was refused: {reason}")
+	end 'parsed'
+	if builtInParts([4]) != whole then panic("one part is written otherwise")
+	if builtInParts([1, 2]) != whole then panic("two parts and a function added after them are written otherwise")
+	if builtInParts([2, 0, 1, 1]) != whole then panic("parts of which one is empty are written otherwise")
+end 'functions described in parts and joined are written as those one writer was given'

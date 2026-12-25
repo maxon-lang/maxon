@@ -1,0 +1,48 @@
+// A run of work split into contiguous shares, which a parallel loop runs at once and whose results are taken in their order,
+// so that neither the count of shares nor the processors that ran them reach what the work makes.
+
+// sharesPerProcessor is how many shares a processor that may help is given, so that one that ends its share early takes another
+// while a long one runs.
+let sharesPerProcessor = 2 as Count
+
+// worthwhileShares is how many shares to split work of the weight given into, of leastShare each at least: 1 where fewer than half
+// of the processors are idle, since the others have work already and a share is only memory. What it gives differs from run to
+// run.
+export function worthwhileShares(weight Count, leastShare Count) returns Count
+	let most = try weight / leastShare otherwise panic("table: a share of no weight")
+	if most < 2 then return 1
+	let idle = Scheduler.counters().idleProcessors as Count
+	let half = try (Scheduler.processorCount() as Count + 1) / 2 otherwise 1
+	if idle < half then return 1
+	return min(most, try successor(idle) * sharesPerProcessor otherwise panic("table: more processors than a count holds"))
+end 'worthwhileShares'
+
+// shareStarts is where each of at most shares runs of the items of the weights given begins, and then their count: runs of
+// about one weight, none empty but the one of no items.
+export function shareStarts(weights Array with Count, shares Count) returns Array with Count
+	var total = 0 as Count
+	for weight in weights 'total'
+		total = try total + weight otherwise panic("table: work past a count")
+	end 'total'
+	var starts = Places.create(0)
+	starts.push(0)
+	var before = 0 as Count
+	for i in 0 upto weights.count() 'items'
+		let due = try total / shares * starts.count() otherwise panic("table: work split into no shares")
+		let middle = try before + weights.get(i) / 2 otherwise panic("table: work past a count")
+		if i > itemAt(starts, at: predecessor(starts.count())) and starts.count() < shares and middle >= due then starts.push(i)
+		before = try before + weights.get(i) otherwise panic("table: work past a count")
+	end 'items'
+	starts.push(weights.count())
+	return starts
+end 'shareStarts'
+
+// evenShareStarts is shareStarts of count items of one weight, in as many shares of leastShare items as are worthwhile.
+export function evenShareStarts(count Count, leastShare Count) returns Array with Count
+	let shares = worthwhileShares(count, leastShare: leastShare)
+	var starts = Places.create(0)
+	for s in 0 to shares 'shares'
+		starts.push(try count * s / shares otherwise panic("table: work past a count"))
+	end 'shares'
+	return starts
+end 'evenShareStarts'

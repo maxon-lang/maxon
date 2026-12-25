@@ -88,6 +88,30 @@ public function modulesProgramFiles() returns harness.TreeFileArray
 	return [harness.TreeFile.make(harness.StagedProgramFileName, content: ModulesMainSource), harness.TreeFile.make("shapes/shapes.maxon", content: ShapesModuleSource), harness.TreeFile.make("words/words.maxon", content: WordsModuleSource)].clone()
 end 'modulesProgramFiles'
 
+// SplitFunctions is how many functions the module of splitModuleFile holds: enough instructions that a compile with idle
+// processors splits its optimizer's passes and the parts of its debug info over them (table.worthwhileShares).
+let SplitFunctions = 1000
+
+// splitModuleFile is a module beside those of modulesProgramFiles, which main calls: SplitFunctions functions that each call the
+// one before it.
+public function splitModuleFile() returns harness.TreeFile
+	var parts = ["public typealias Rung = int(0 to 1000000)\n\nfunction rung0(n Rung) returns Rung\n\treturn n\nend 'rung0'\n"].clone()
+	for i in 1 to SplitFunctions 'rungs'
+		parts.push("\nfunction rung{i}(n Rung) returns Rung\n\tvar sum = n mod 1000\n\tfor k in 0 upto {i mod 7 + 2} 'trips'\n\t\tsum = (sum * {i} + k) mod 1000\n\t\tif k mod 2 == {i mod 2} then sum = (sum + {i mod 11}) mod 1000\n\tend 'trips'\n\treturn (sum + rung{i - 1}(n)) mod 1000\nend 'rung{i}'\n")
+	end 'rungs'
+	parts.push("\npublic function climbed(n Rung) returns Rung\n\treturn rung{SplitFunctions}(n)\nend 'climbed'\n")
+	return harness.TreeFile.make("ladder/ladder.maxon", content: harness.joined(parts, separator: ""))
+end 'splitModuleFile'
+
+// splitProgramFiles are modulesProgramFiles and the module of splitModuleFile, called by main.
+public function splitProgramFiles() returns harness.TreeFileArray
+	var files = [harness.TreeFile.make(harness.StagedProgramFileName, content: ModulesMainSource.replace("\tlet total", with: "\tprint(\"\{ladder.climbed(5)\}\\n\")\n\tlet total")), splitModuleFile()].clone()
+	for file in modulesProgramFiles() 'modules'
+		if file.path != harness.StagedProgramFileName then files.push(file.clone())
+	end 'modules'
+	return files
+end 'splitProgramFiles'
+
 // expectModulesProgramRuns runs the executable that a build of modulesProgramFiles wrote, and holds it to its line.
 public function expectModulesProgramRuns(executable FilePath, staged FilePath, what String) throws TestFailure
 	let ran = harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: staged, what: what)

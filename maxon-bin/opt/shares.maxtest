@@ -1,0 +1,47 @@
+// sharedFunctions are functions that differ, each with slots to put in registers and constants to fold.
+function sharedFunctions(count Count) returns ir.IrFunctionList
+	var fns = ir.IrFunctionList.create(0)
+	for i in 0 upto count 'functions'
+		var f = ir.IrFunction.new(ast.noFunc, name: "shared{i}", paramCount: 1)
+		var sum = loadedParam(f, param: 0, kind: ir.IrKind.kindScalar)
+		for k in 0 to i 'adds'
+			let two = f.newReg(ir.IrKind.kindScalar)
+			_ = emitTo(f, x: ir.newConst(two, value: try k as ir.Word otherwise 0))
+			let at = emitBin(f, op: ir.BinOp.binAdd, left: two, right: two, unsigned: true, fail: ir.noBlock)
+			let next = emitBin(f, op: ir.BinOp.binXor, left: sum, right: f.instrAt(at).dst, unsigned: true, fail: ir.noBlock)
+			sum = f.instrAt(next).dst
+		end 'adds'
+		endInOneBlock(f, ret: sum)
+		fns.push(f)
+	end 'functions'
+	return fns
+end 'sharedFunctions'
+
+// optimizedText is the IR of the shared functions as the optimizer leaves them in the shares that begin at starts, and whether
+// its clock was charged for them.
+function optimizedText(p ast.Project, starts Array with Count) returns (String, bool)
+	var fns = sharedFunctions(7)
+	var o = Optimizer.new(false, arch: ast.TargetArch.x64)
+	o.clock = table.PhaseClock.start(OptPhase.allCaseNames.count())
+	inShares(o, fns: fns, starts: starts, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives optimizeFunction(own, f: f))
+	var text = ""
+	for f in fns 'functions'
+		text = "{text}{orderedText(p, f: f)}"
+	end 'functions'
+	return (text, table.itemAt(o.clock.nanos, at: OptPhase.fold.ordinal) > 0)
+end 'optimizedText'
+
+// requireAsOne panics unless the shares that begin at starts leave the functions as whole, and charge their times.
+function requireAsOne(p ast.Project, starts Array with Count, whole String)
+	let (split, timed) = optimizedText(p, starts: starts)
+	if split != whole then panic("the functions in {table.predecessor(starts.count())} shares are\n{split}\nand not\n{whole}")
+	if not timed then panic("{table.predecessor(starts.count())} shares charged no time to the fold")
+end 'requireAsOne'
+
+test 'a module optimized in shares is the module optimized as one, in its order, with the times of every share'
+	let p = ir.irProject()
+	let (whole, timedWhole) = optimizedText(p, starts: [0, 7])
+	if not timedWhole then panic("the one share charged no time to the fold")
+	requireAsOne(p, starts: [0, 3, 7], whole: whole)
+	requireAsOne(p, starts: [0, 1, 2, 3, 4, 5, 6, 7], whole: whole)
+end 'a module optimized in shares is the module optimized as one, in its order, with the times of every share'

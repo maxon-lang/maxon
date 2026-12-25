@@ -7,7 +7,7 @@
 let compilerStamp = "maxon"
 
 // sidecarBytes is the sidecar of the executable whose code lines describes, the files of whose shells shells holds.
-function sidecarBytes(p ast.Project, shells ShellSources, lines CodeLines) returns ByteArray
+function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLines) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
 	let places = sourcePlacesOf(p)
 	var firstFile = project.CountList.create(0)
@@ -21,56 +21,124 @@ function sidecarBytes(p ast.Project, shells ShellSources, lines CodeLines) retur
 	let ids = lines.types.types.writeInto(w)
 	let siteSpans = siteSpansOf(lines)
 	let shown = DisplayNames.of(p)
-	var r = 0 as Count
-	var local = 0 as Count
-	var held = 0 as Count
-	for f in 0 upto lines.functions.count() 'functions'
-		while r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.startAt(f) 'before'
-			r = r + 1
-		end 'before'
-		var origin = mxdbg.MxdbgOrigin.synthesized
-		if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
-			// A copy's span is in its callee's text, so the function's module is that of the call it stands for.
-			let own = ir.outermostSpan(lines.origins, calls: lines.siteCalls, s: lines.rowSpanAt(r))
-			origin = sidecarOriginOf(p, origins: lines.origins, span: own)
-		end 'placed'
-		w.addFunction(lines.functions.get(f), displayName: shown.nameOf(lines.functions.get(f)), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
-		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
-			writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
-			local = local + 1
-		end 'locals'
-		while held < lines.held.count() and lines.held.get(held).start < lines.endAt(f) 'held'
-			writeHeld(w, held: lines.held.get(held))
-			held = held + 1
-		end 'held'
-	end 'functions'
-	if local != lines.locals.count() 'apart'
-		panic("backend: the debug info's locals from {local} of {lines.locals.count()} are not in the order of their functions")
-	end 'apart'
-	if held != lines.held.count() then panic("backend: the debug info's held elements from {held} of {lines.held.count()} are not in the order of the code")
+	describeFunctions(w, p: p, lines: lines, shown: shown, ids: ids)
+	// The writer has the locals now, the most of what the description holds.
+	var described = lines
+	described.locals = DebugLocalList.create(0)
+	let rowPlaces = PlacedSpans.of(p, shells: shells, spans: described.rowSpans, origins: described.origins, firstFile: firstFile)
+	let callPlaces = PlacedSpans.of(p, shells: shells, spans: described.siteCalls, origins: described.origins, firstFile: firstFile)
 	var covered = CoveredSpans.new()
+	let statementPlaces = PlacedSpans.of(p, shells: shells, spans: statementSpansOf(described), origins: described.origins, firstFile: firstFile)
 	// writeRows notes the first live row of each point's span, which writeCoverage reads.
-	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile, covered: covered)
+	writeRows(w, p: p, lines: described, rowPlaces: rowPlaces, callPlaces: callPlaces, statementPlaces: statementPlaces, covered: covered)
 	writeCoverage(w, p: p, shells: shells, firstFile: firstFile, covered: covered)
-	for s in 0 upto lines.siteCallees.count() 'sites'
-		let call = lines.siteCallAt(s)
-		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
-		w.addInlineSite(shown.nameOf(lines.siteCallees.get(s)), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: sidecarOriginOf(p, origins: lines.origins, span: try siteSpans.get(s) otherwise panic("siteSpans: index out of range")))
+	var calleeNames = ast.StringList.filled(described.siteCallees.count(), value: "")
+	parallel (s, name) in calleeNames.enumerated() 'names'
+		name = shown.nameOf(try described.siteCallees.get(s) otherwise panic("siteCallees: index out of range"))
+	end 'names'
+	for s in 0 upto calleeNames.count() 'sites'
+		let call = described.siteCallAt(s)
+		let place = callPlaces.placeAt(s)
+		w.addInlineSite(calleeNames.get(s), parent: sidecarSite(ir.spanSite(described.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: sidecarOriginOf(p, origins: described.origins, span: try siteSpans.get(s) otherwise panic("siteSpans: index out of range")))
 	end 'sites'
-	writeRanges(w, lines: lines)
-	w.addConstantData(lines.constData)
-	for g in 0 upto lines.globalNames.count() 'globals'
-		w.addGlobal(lines.globalNames.get(g), imageOffset: mxdbg.mxdbgWord(try lines.globalOffsets.get(g) otherwise panic("globalOffsets: index out of range")), slotBytes: mxdbg.mxdbgWord(try lines.globalBytes.get(g) otherwise panic("globalBytes: index out of range")))
+	writeRanges(w, lines: described)
+	w.addConstantData(described.constData)
+	for g in 0 upto described.globalNames.count() 'globals'
+		w.addGlobal(described.globalNames.get(g), imageOffset: mxdbg.mxdbgWord(try described.globalOffsets.get(g) otherwise panic("globalOffsets: index out of range")), slotBytes: mxdbg.mxdbgWord(try described.globalBytes.get(g) otherwise panic("globalBytes: index out of range")))
 	end 'globals'
-	w.placeImageAt(lines.base)
-	w.addLayoutFigure(mxdbg.ImageTextRvaFigureName, figure: figureOf(lines.textRva))
-	w.addLayoutFigure(mxdbg.ImageTextBytesFigureName, figure: figureOf(lines.codeSize))
+	w.placeImageAt(described.base)
+	w.addLayoutFigure(mxdbg.ImageTextRvaFigureName, figure: figureOf(described.textRva))
+	w.addLayoutFigure(mxdbg.ImageTextBytesFigureName, figure: figureOf(described.codeSize))
 	for f in mxdbg.contractFigures() 'contract'
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'contract'
 	var unrecorded = ast.TargetReads.none()
-	return w.build(lines.buildId, targetTriple: p.targetReadBy(unrecorded).name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
+	return w.build(described.buildId, targetTriple: p.targetReadBy(unrecorded).name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
 end 'sidecarBytes'
+
+// leastShareRecords is how many functions and locals, or spans to place, a share holds at least: about a millisecond of work.
+let leastShareRecords = 5000 as Count
+
+// FunctionShare is some of the executable's functions, one after another from first up to stop, with the locals and the held elements
+// that are theirs and the writer they are described to.
+type FunctionShare
+	var w as mxdbg.MxdbgWriter
+	var first as Count
+	var stop as Count
+	var localFirst as Count
+	var localStop as Count
+	var heldFirst as Count
+	var heldStop as Count
+
+	static function make(first Count, stop Count, localFirst Count, localStop Count, heldFirst Count, heldStop Count) returns FunctionShare
+		return FunctionShare{w: mxdbg.MxdbgWriter.create(), first: first, stop: stop, localFirst: localFirst, localStop: localStop, heldFirst: heldFirst, heldStop: heldStop}
+	end 'make'
+
+	// describe adds the functions of the share, each with its locals and held elements.
+	function describe(mutates self, p ast.Project, lines CodeLines, shown DisplayNames, ids project.CountList)
+		var r = table.firstPlace(lines.rowOffsets, key: lines.startAt(first)) if first < stop else 0
+		var local = localFirst
+		var held = heldFirst
+		for f in first upto stop 'functions'
+			while r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.startAt(f) 'before'
+				r = r + 1
+			end 'before'
+			var origin = mxdbg.MxdbgOrigin.synthesized
+			if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
+				// A copy's span is in its callee's text, so the function's module is that of the call it stands for.
+				let own = ir.outermostSpan(lines.origins, calls: lines.siteCalls, s: lines.rowSpanAt(r))
+				origin = sidecarOriginOf(p, origins: lines.origins, span: own)
+			end 'placed'
+			let name = table.itemAt(lines.functions, at: f)
+			w.addFunction(name, displayName: shown.nameOf(name), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
+			while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
+				writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
+				local = local + 1
+			end 'locals'
+			while held < lines.held.count() and lines.held.get(held).start < lines.endAt(f) 'held'
+				writeHeld(w, held: lines.held.get(held))
+				held = held + 1
+			end 'held'
+		end 'functions'
+		if local != localStop 'apart'
+			panic("backend: the debug info's locals from {local} of {lines.locals.count()} are not in the order of their functions")
+		end 'apart'
+		if held != heldStop then panic("backend: the debug info's held elements from {held} of {lines.held.count()} are not in the order of the code")
+	end 'describe'
+end 'FunctionShare'
+
+// describeFunctions adds the functions of lines with their locals and held elements, described in shares.
+function describeFunctions(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, shown DisplayNames, ids project.CountList)
+	var weights = project.CountList.filled(lines.functions.count(), value: 1)
+	for owner in lines.localFunctions 'locals'
+		table.countUp(weights, at: owner)
+	end 'locals'
+	let whole = target.sum(lines.functions.count(), b: lines.locals.count())
+	let starts = table.shareStarts(weights, shares: table.worthwhileShares(whole, leastShare: leastShareRecords))
+	var shares = Array.create(0) as Array with FunctionShare
+	var local = 0 as Count
+	var held = 0 as Count
+	for s in 1 upto starts.count() 'shares'
+		let first = starts.get(s - 1)
+		let stop = starts.get(s)
+		let localFirst = local
+		let heldFirst = held
+		for f in first upto stop 'functions'
+			local = target.sum(local, b: table.predecessor(table.itemAt(weights, at: f)))
+		end 'functions'
+		while held < lines.held.count() and stop > 0 and lines.held.get(held).start < lines.endAt(stop - 1) 'held'
+			held = held + 1
+		end 'held'
+		shares.push(FunctionShare.make(first, stop: stop, localFirst: localFirst, localStop: local, heldFirst: heldFirst, heldStop: held))
+	end 'shares'
+	if held != lines.held.count() then panic("backend: the debug info holds elements past its last function")
+	parallel share in shares 'describe'
+		share.describe(p, lines: lines, shown: shown, ids: ids)
+	end 'describe'
+	for mutates share in shares 'join'
+		w.addFunctionsOf(exchange(share.w, value: mxdbg.MxdbgWriter.create()))
+	end 'join'
+end 'describeFunctions'
 
 // sidecarRoot is the root the sidecar's header names: the project's root, or the one it is staged from, as an absolute path, so
 // that the bytes do not follow how the command spelled the root or from where it ran, and a reader finds the files from any
@@ -177,6 +245,10 @@ type SourcePlace
 		return SourcePlace.inText(p.moduleAt(m).tree.lineTable, files: p.moduleAt(m).files, first: first, offset: offset)
 	end 'at'
 
+	static function make(file mxdbg.MxdbgIndex, line mxdbg.MxdbgIndex, column mxdbg.MxdbgIndex) returns SourcePlace
+		return SourcePlace{file: file, line: line, column: column}
+	end 'make'
+
 	static function none() returns SourcePlace
 		return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
 	end 'none'
@@ -189,6 +261,50 @@ type SourcePlace
 		return SourcePlace{file: mxdbg.mxdbgWord(try first + j otherwise panic("backend: a file past memory")), line: mxdbg.mxdbgWord(at.line), column: mxdbg.mxdbgWord(at.col)}
 	end 'inText'
 end 'SourcePlace'
+
+typealias SidecarWords = Array with mxdbg.MxdbgIndex
+
+// PlacedSpans is where each of a list of spans is (SourcePlace), in columns, so that a span costs no box.
+type PlacedSpans
+	var files as SidecarWords
+	var lines as SidecarWords
+	var columns as SidecarWords
+
+	static function none() returns PlacedSpans
+		return PlacedSpans{files: SidecarWords.create(0), lines: SidecarWords.create(0), columns: SidecarWords.create(0)}
+	end 'none'
+
+	// of places the spans in shares, which are joined in their order.
+	static function of(p ast.Project, shells ShellSources, spans ir.SpanList, origins ir.SpanOrigins, firstFile project.CountList) returns PlacedSpans
+		let starts = table.evenShareStarts(spans.count(), leastShare: leastShareRecords)
+		var shares = Array.create(0) as Array with PlacedSpans
+		for _ in 1 upto starts.count() 'shares'
+			shares.push(PlacedSpans.none())
+		end 'shares'
+		parallel (s, share) in shares.enumerated() 'place'
+			for at in table.itemAt(starts, at: s as Count) upto table.itemAt(starts, at: table.successor(s as Count)) 'spans'
+				share.add(SourcePlace.of(p, shells: shells, span: try spans.get(at) otherwise panic("spans: index out of range"), origins: origins, firstFile: firstFile))
+			end 'spans'
+		end 'place'
+		var whole = PlacedSpans.none()
+		for mutates share in shares 'join'
+			whole.files.append(exchange(share.files, value: SidecarWords.create(0)))
+			whole.lines.append(exchange(share.lines, value: SidecarWords.create(0)))
+			whole.columns.append(exchange(share.columns, value: SidecarWords.create(0)))
+		end 'join'
+		return whole
+	end 'of'
+
+	function add(mutates self, place SourcePlace)
+		files.push(place.file)
+		lines.push(place.line)
+		columns.push(place.column)
+	end 'add'
+
+	function placeAt(at Count) returns SourcePlace
+		return SourcePlace.make(table.itemAt(files, at: at), line: table.itemAt(lines, at: at), column: table.itemAt(columns, at: at))
+	end 'placeAt'
+end 'PlacedSpans'
 
 // ShellSources are the line tables of the modules of p that are shells, with their files' names and the digests of their
 // source and none of its text: the runtime whose unit the build cache held (loadedRuntime) or that a runner shares
@@ -271,13 +387,13 @@ end 'isShell'
 // no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
 // there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements
 // whose lines no entry of their function is on (UnenteredLines).
-function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList, mutates covered CoveredSpans)
+function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, consumes statementPlaces PlacedSpans, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var rule = LineEntryRule.new()
 	var begun = Array.filled(lines.siteCallees.count(), value: false)
 	var begunSites = project.CountList.create(0)
-	var unentered = UnenteredLines.of(p, shells: shells, lines: lines, firstFile: firstFile)
+	var unentered = UnenteredLines.of(lines, at: statementPlaces)
 	for r in 0 upto lines.rowOffsets.count() 'rows'
 		let offset = lines.rowOffsets.get(r)
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
@@ -296,8 +412,9 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 		var i = begunSites.count()
 		while i > before 'calls'
 			i = i - 1
-			let call = lines.siteCallAt(try begunSites.get(i) otherwise panic("begunSites: index out of range"))
-			let at = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
+			let site = try begunSites.get(i) otherwise panic("begunSites: index out of range")
+			let call = lines.siteCallAt(site)
+			let at = callPlaces.placeAt(site)
 			if at.file == mxdbg.MxdbgNoSourceFile 'unplaced'
 				w.addLine(mxdbg.mxdbgWord(offset), fileId: at.file, line: 0, column: 0, flags: mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagCallEntry)
 				continue 'calls'
@@ -306,7 +423,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 			if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then unentered.enter(lines, f: f, span: call, place: at)
 			writePlacedLine(w, offset: offset, place: at, flags: flags or mxdbg.MxdbgLineFlagCallEntry)
 		end 'calls'
-		let place = SourcePlace.of(p, shells: shells, span: span, origins: lines.origins, firstFile: firstFile)
+		let place = rowPlaces.placeAt(r)
 		if place.file == mxdbg.MxdbgNoSourceFile 'unplaced'
 			// The rows of a copy inlined into what the compiler wrote end here, so that its last line does not place what follows.
 			if isCompilerWritten(p, origins: lines.origins, span: span) then writePlacedLine(w, offset: offset, place: place, flags: 0)
@@ -333,18 +450,18 @@ end 'writeRows'
 // those of a line that the code of their function enters nowhere are written: a breakpoint on any other line has its line
 // entries. Of the statements of such a line, the first in the text alone keeps its places, so that a stop comes once.
 type UnenteredLines
-	var at as Array with SourcePlace
+	var at as PlacedSpans
 	var functions as project.CountList
 	var entered as Array with bool
 	// byLine is the last place of each line, keyed by its file and line, and next the one of its line before each, or noPlace.
 	var byLine as table.IntMap with Count
 	var next as project.CountList
 
-	static function of(p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList) returns UnenteredLines
-		var made = UnenteredLines{at: Array.create(0), functions: project.CountList.create(0), entered: Array.create(0), byLine: table.IntMap.new(), next: project.CountList.create(0)}
+	static function of(lines CodeLines, consumes at PlacedSpans) returns UnenteredLines
+		var made = UnenteredLines{at: at, functions: project.CountList.create(0), entered: Array.create(0), byLine: table.IntMap.new(), next: project.CountList.create(0)}
 		for i in 0 upto lines.places.count() 'places'
 			let held = lines.places.get(i)
-			let place = SourcePlace.of(p, shells: shells, span: held.span, origins: lines.origins, firstFile: firstFile)
+			let place = made.at.placeAt(i)
 			let sourceless = place.file == mxdbg.MxdbgNoSourceFile
 			made.functions.push(containing(lines.starts, offset: held.at))
 			made.entered.push(sourceless)
@@ -355,7 +472,6 @@ type UnenteredLines
 				if made.byLine.find(key, slot: slot) then table.setItemAt(made.next, at: i, value: made.byLine.valueAt(slot))
 				made.byLine.insert(key, value: i)
 			end 'line'
-			made.at.push(place)
 		end 'places'
 		return made
 	end 'of'
@@ -373,10 +489,10 @@ type UnenteredLines
 
 	// isFirst is whether no statement of the line of place i, in the same body of its function, is before it in the text.
 	function isFirst(lines CodeLines, i Count) returns bool
-		let place = try at.get(i) otherwise panic("backend: a place past the list")
+		let place = at.placeAt(i)
 		var j = byLine.getOr(lineKey(place), fallback: noPlace)
 		while j != noPlace 'chain'
-			let other = try at.get(j) otherwise panic("backend: a place past the list")
+			let other = at.placeAt(j)
 			if table.itemAt(functions, at: j) == table.itemAt(functions, at: i) and siteOfPlace(lines, i: j) == siteOfPlace(lines, i: i) and other.column < place.column then return false
 			j = table.itemAt(next, at: j)
 		end 'chain'
@@ -384,9 +500,9 @@ type UnenteredLines
 	end 'isFirst'
 
 	function write(mutates w mxdbg.MxdbgWriter, lines CodeLines)
-		for i in 0 upto at.count() 'places'
+		for i in 0 upto entered.count() 'places'
 			if table.itemAt(entered, at: i) or not self.isFirst(lines, i: i) then continue 'places'
-			let place = at.get(i)
+			let place = at.placeAt(i)
 			let held = try lines.places.get(i) otherwise panic("backend: a place past the list")
 			w.addPlace(mxdbg.mxdbgWord(held.at), fileId: place.file, line: place.line, column: place.column, site: sidecarSite(siteOfPlace(lines, i: i)), when: held.when, elements: held.elements)
 			for n in 0 upto held.names.count() 'unsettled'
@@ -473,6 +589,15 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 		w.addInlineRange(mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), site: mxdbg.mxdbgWord(site))
 	end 'last'
 end 'writeRanges'
+
+// statementSpansOf are the spans of the statement places, in their order.
+function statementSpansOf(lines CodeLines) returns ir.SpanList
+	var spans = ir.SpanList.create(0)
+	for place in lines.places 'places'
+		spans.push(place.span)
+	end 'places'
+	return spans
+end 'statementSpansOf'
 
 // siteSpansOf is a span of each site's code, that of a row in it or of a call it holds, or noSpan.
 function siteSpansOf(lines CodeLines) returns ir.SpanList

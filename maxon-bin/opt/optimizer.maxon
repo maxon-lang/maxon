@@ -155,10 +155,85 @@ end 'Optimizer'
 // through the tables, the module's view of them.
 export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 	if o.verifies then o.ownership.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
-	for i in 0 upto fns.count() 'each'
-		optimizeFunction(o, f: fns.get(i))
-	end 'each'
+	onEachFunction(o, fns: fns, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives optimizeFunction(own, f: f))
 end 'optimizeModule'
+
+// FunctionPass is a run of passes that changes a function by nothing but the function and tables no pass writes.
+typealias FunctionPass = function(mutates Optimizer, mutates ir.IrFunction)
+
+// leastShareInstrs is how many instructions a share of a module's functions holds at least: a few milliseconds of passes, which
+// the passes' state that each share grows anew is little beside.
+let leastShareInstrs = 10000 as Count
+
+// OptimizerShare is some of a module's functions, one after another, and what the passes that ran on them took.
+type OptimizerShare
+	var fns as ir.IrFunctionList
+	var clock as table.PhaseClock
+
+	static function make(consumes clock table.PhaseClock) returns OptimizerShare
+		return OptimizerShare{fns: ir.IrFunctionList.create(0), clock: clock}
+	end 'make'
+end 'OptimizerShare'
+
+typealias OptimizerShares = Array with OptimizerShare
+
+// onEachFunction runs pass on each of fns, in shares where processors are idle. The ownership verifier learned the module
+// whole and tells what it cannot judge in the functions' order, so under --verify-ir there is one share.
+function onEachFunction(mutates o Optimizer, mutates fns ir.IrFunctionList, pass FunctionPass)
+	var weights = Array.create(0) as Array with Count
+	var weight = 0 as Count
+	for f in fns 'weights'
+		weights.push(instrsWithin(f))
+		weight = try weight + instrsWithin(f) otherwise panic("opt: more instructions than memory")
+	end 'weights'
+	let shares = 1 if o.verifies else table.worthwhileShares(weight, leastShare: leastShareInstrs)
+	inShares(o, fns: fns, starts: table.shareStarts(weights, shares: shares), pass: pass)
+end 'onEachFunction'
+
+// instrsWithin is how many instructions f and the bodies in it hold.
+function instrsWithin(f ir.IrFunction) returns Count
+	var n = f.instrs.count()
+	for body in f.bodies 'bodies'
+		n = try n + instrsWithin(body) otherwise panic("opt: more instructions than memory")
+	end 'bodies'
+	return n
+end 'instrsWithin'
+
+// inShares runs pass on each of fns, each run of them from one of starts to the next with passes of its own, whose times o's
+// clock takes. One share runs on o.
+function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Array with Count, pass FunctionPass)
+	if starts.count() <= 2 'alone'
+		for mutates f in fns 'each'
+			pass(o, f)
+		end 'each'
+		return
+	end 'alone'
+	var shares = OptimizerShares.create(0)
+	var place = 0 as Count
+	for f in fns.drain() 'deal'
+		if place == table.itemAt(starts, at: shares.count()) then shares.push(OptimizerShare.make(o.clock.another()))
+		(try shares.last() otherwise panic("opt: a function before the first share")).fns.push(f)
+		place = table.successor(place)
+	end 'deal'
+	let verifies = o.verifies
+	let arch = o.cse.arch
+	parallel share in shares 'shares'
+		// Made here and not with the share, so that there are no more of them at once than processors.
+		var own = Optimizer.new(verifies, arch: arch)
+		own.clock = exchange(share.clock, value: table.PhaseClock.off())
+		own.clock.restart()
+		for mutates f in share.fns 'each'
+			pass(own, f)
+		end 'each'
+		share.clock = exchange(own.clock, value: table.PhaseClock.off())
+	end 'shares'
+	for mutates share in shares 'take'
+		o.clock.add(share.clock)
+		fns.append(exchange(share.fns, value: ir.IrFunctionList.create(0)))
+	end 'take'
+	// The shares' clocks hold the time since the last lap.
+	o.clock.restart()
+end 'inShares'
 
 // optimizeFunction runs the passes before the source form on f, and gives each block its origin (ir.markOrigins), which
 // has to be last: a pass that changed the blocks past it, before the source form ends, would have the two forms of a
