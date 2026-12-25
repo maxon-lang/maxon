@@ -1,6 +1,6 @@
 // Dynamic libraries for arm64 macOS that a test writes from bytes, since no test has a C compiler: each has which_copy, which returns a
 // number of the test's choice, which tells one copy from another, and the functions of arm64_callees, which a test names beside this file.
-// How it is signed, its install name and the libraries it needs are the test's choice too. The compiler's own writer and signer make
+// How it is signed, its install name, the libraries it needs and what its load runs are the test's choice too. The compiler's own writer and signer make
 // programs alone, and are modules that no test of the corpus can name.
 //
 // macOS keeps what it checked of a signature with the file, so a test puts another library at a path as a new file: it deletes the old one
@@ -82,6 +82,11 @@ let readProtection = 1
 
 let codeSectionFlags = 0x80000400
 
+// S_INIT_FUNC_OFFSETS: the section holds, 32 bits each, the places from the start of the image of the functions that a load runs.
+let initOffsetsSectionFlags = 0x16
+
+let initOffsetBytes = 4
+
 let platformOfMacos = 1
 
 // macOS 13.0, the oldest that Maxon's own programs run on.
@@ -124,7 +129,7 @@ let signedName = "maxon-test-library"
 
 // dylibOf is the file of a library whose which_copy returns a number. It needs libSystem, of which it uses nothing, since dyld refuses a
 // library that needs none, and the libraries of needs after it.
-export function dylibOf(number CopyNumber, signature DylibSignature = DylibSignature.adHoc, installName String = "@rpath/libwhich.dylib", needs StringArray = StringArray.create(0)) returns ByteArray
+export function dylibOf(number CopyNumber, signature DylibSignature = DylibSignature.adHoc, installName String = "@rpath/libwhich.dylib", needs StringArray = StringArray.create(0), onLoad MachineWords = MachineWords.create(0)) returns ByteArray
 	var callees = Arm64Callees.create(0)
 	callees.push(whichCopy(number))
 	callees.append(bothCallees())
@@ -137,6 +142,11 @@ export function dylibOf(number CopyNumber, signature DylibSignature = DylibSigna
 			code.little(word as Count, bytes: 4)
 		end 'words'
 	end 'code'
+	// The initializer is run by the load, and no name finds it.
+	let initializerAt = placePast(machCodeAt, by: code.written.count())
+	for word in onLoad 'initializer'
+		code.little(word as Count, bytes: 4)
+	end 'initializer'
 	let trie = exportsTrieOf(callees, places: places)
 	let signatureAt = roundedUp(placePast(machPageBytes, by: trie.count()), to: signatureAlignment)
 	let signatureBytes = match signature 'signed'
@@ -145,9 +155,10 @@ export function dylibOf(number CopyNumber, signature DylibSignature = DylibSigna
 		missing gives 0 as Count
 	end 'signed'
 	var file = MachBytes.empty()
-	file.header(installName, needs: needs, codeBytes: code.written.count(), trieBytes: trie.count(), signatureAt: signatureAt, signatureBytes: signatureBytes)
+	file.header(installName, needs: needs, codeBytes: code.written.count(), initialized: onLoad.count() != 0, trieBytes: trie.count(), signatureAt: signatureAt, signatureBytes: signatureBytes)
 	file.zerosTo(machCodeAt)
 	file.written.append(code.written)
+	if onLoad.count() != 0 then file.little(initializerAt, bytes: initOffsetBytes)
 	file.zerosTo(machPageBytes)
 	file.written.append(trie)
 	file.zerosTo(signatureAt)
@@ -259,13 +270,14 @@ type MachBytes
 		self.written.resize(size)
 	end 'zerosTo'
 
-	function header(mutates self, installName String, needs StringArray, codeBytes Count, trieBytes Count, signatureAt Count, signatureBytes Count)
+	function header(mutates self, installName String, needs StringArray, codeBytes Count, initialized bool, trieBytes Count, signatureAt Count, signatureBytes Count)
 		var commands = MachBytes.empty()
 		// First, so that its place is known; identified fills it in.
 		commands.command(loadUuid, bytes: uuidCommandBytes)
 		commands.zerosTo(uuidCommandBytes)
-		commands.segment("__TEXT", at: 0, bytes: machPageBytes, protection: codeProtection, sections: 1)
-		commands.codeSection(codeBytes)
+		commands.segment("__TEXT", at: 0, bytes: machPageBytes, protection: codeProtection, sections: 2 if initialized else 1)
+		commands.textSection("__text", at: machCodeAt, bytes: codeBytes, flags: codeSectionFlags)
+		if initialized then commands.textSection("__init_offsets", at: placePast(machCodeAt, by: codeBytes), bytes: initOffsetBytes, flags: initOffsetsSectionFlags)
 		commands.segment("__LINKEDIT", at: machPageBytes, bytes: try placePast(signatureAt, by: signatureBytes) - machPageBytes otherwise panic("the signature is before its segment"), protection: readProtection, sections: 0)
 		commands.library(loadIdDylib, name: installName)
 		commands.command(loadBuildVersion, bytes: buildVersionCommandBytes)
@@ -318,18 +330,19 @@ type MachBytes
 		self.little(0, bytes: 4)
 	end 'segment'
 
-	function codeSection(mutates self, codeBytes Count)
-		self.name("__text")
+	// textSection writes a section of __TEXT, whose place in the file is its address.
+	function textSection(mutates self, name String, at Count, bytes Count, flags Count)
+		self.name(name)
 		self.name("__TEXT")
-		self.little(machCodeAt, bytes: 8)
-		self.little(codeBytes, bytes: 8)
-		self.little(machCodeAt, bytes: 4)
+		self.little(at, bytes: 8)
+		self.little(bytes, bytes: 8)
+		self.little(at, bytes: 4)
 		// Aligned to 2 to the 2, and with no relocation.
 		self.little(2, bytes: 4)
 		self.little(0, bytes: 8)
-		self.little(codeSectionFlags, bytes: 4)
+		self.little(flags, bytes: 4)
 		self.zerosTo(placePast(self.written.count(), by: 12))
-	end 'codeSection'
+	end 'textSection'
 
 	// name writes a segment's or a section's name, which fills its room with zeros.
 	function name(mutates self, name String)

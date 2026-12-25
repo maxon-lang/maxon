@@ -1,0 +1,70 @@
+// A foreign library's worker on macOS takes nothing of its program's terminal: the program is run at a terminal of its own, which the
+// system's `script` makes, and leads its foreground group, which stays in front while a worker is open. The worker's standard input is
+// no terminal where the program's is its controlling one, so a read of it meets its end. A SIGINT to the program's group, as a key of
+// the terminal sends it, which the library itself sends in a call, reaches the program's watch, and the call gives its result: the
+// worker is in another group.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+//> the program is in front before the open: true
+//> and while the worker is open: true
+//> the worker's input is a terminal: false, and a read of it gives the end of the input: true
+//> SIGINT to the program's group in a call: the call gave 0, the watch took it: true, the worker goes on: true
+//> closed: the program is in front: true
+
+let atTerminalMode = "at-terminal"
+
+let scriptTool = "/usr/bin/script"
+
+let runBoundMs = 15000 as Count
+
+// What the terminal shows of the end of the input that `script` types there, at whatever point it comes: the key and two backspaces.
+let endOfInputEcho = "^D\x08\x08"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: atTerminalMode) then return atTerminal()
+	let argv = bytesWithOwnBox()
+	for text in [scriptTool.clone(), "-q", "/dev/null", ownPath(), atTerminalMode.clone()] 'words'
+		token(argv, text: text)
+	end 'words'
+	let shown = runOutput(runStarted(argv, argc: 5, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+	print(shown.replace(endOfInputEcho, with: "").replace("\r", with: ""))
+	return 0
+end 'main'
+
+function atTerminal() returns ExitCode
+	print("the program is in front before the open: {inFront()}\n")
+	let watch = osInterruptWatch(signalBit(interruptSignal), record: 0)
+	let worker = clibrary()
+	print("and while the worker is open: {inFront()}\n")
+	let terminal = (resultOf(worker, name: "isatty", words: 1) and lowHalfMask) != 0
+	let ended = (resultOf(worker, name: "getchar", words: 0) and lowHalfMask) == lowHalfMask
+	print("the worker's input is a terminal: {terminal}, and a read of it gives the end of the input: {ended}\n")
+	let group = __Raw.wrappingSub(0, right: ownGroup())
+	let gave = resultOf(worker, name: "kill", words: 2, first: group, second: interruptSignal) and lowHalfMask
+	let taken = osInterruptNext(watch, ms: memberWithinMs) == interruptSignal
+	let next = (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)
+	print("SIGINT to the program's group in a call: the call gave {gave}, the watch took it: {taken}, the worker goes on: {next}\n")
+	foreignClose(worker)
+	print("closed: the program is in front: {inFront()}\n")
+	_ = osInterruptCancel(watch)
+	return 0
+end 'atTerminal'
+
+// SIGINT, which a key of the terminal sends.
+let interruptSignal = 2 as Count
+
+function ownGroup() returns Count
+	let info = allocUncounted(kinfoProcBytes)
+	if not kinfoOf(osProcessId(), info: info) then panic("the program's own group is unknown")
+	let group = kinfoGroup(info)
+	freeUncounted(info)
+	return group
+end 'ownGroup'
+
+// inFront is whether this program's group has its terminal in front.
+function inFront() returns bool
+	return groupInFront(inputStream as Count) == ownGroup()
+end 'inFront'

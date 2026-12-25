@@ -1,0 +1,202 @@
+// The request during which a foreign library's worker on macOS ends says how, by the wait status that its run's wait takes: a crash
+// by the signal's number, an exit by its code, in a call and in the load of a library, whose initializer the test writes. Every later
+// request gets foreignEnded. A C function that forks may return in both processes: the one that the program started answers, and the
+// other ends as soon as C comes back in it, so that C's wait finds that it exited with 0. What says that the worker has ended is its exit: a process that C forked may hold the worker's end of the socket after it.
+// A reply that came before the end is the call's, though both are there before the program waits, and the next request finds the end.
+// Every ending is awaited, never slept for.
+// with: arm64_callees
+// with: dylibs
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/signatures
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> raise(SIGSEGV): crashed 11, then ended
+//> a read of no memory: crashed 11, then ended
+//> abort: crashed 6, then ended
+//> exit(7): exited 7, then ended
+//> exit(0): exited 0, then ended
+//> killed by another: crashed 9, then ended
+//> a load that reads no memory: crashed 11, then ended
+//> a load that sends itself SIGABRT: crashed 6, then ended
+//> a load of a library with a wrong hash of a page: crashed 9, then ended, where the system holds files to their signatures
+//> a load that exits with 7: exited 7, then ended
+//> a load that exits with 0: exited 0, then ended
+//> a fork: the answer is the new process's id: true, it ended: exited 0, the next call is the worker's: true
+//> the socket held by a process that C forked: crashed 9, then ended; the close ends that process: true
+//> a reply and the end, both there before the wait: replied, then crashed 9, then ended
+
+typealias RegisterNumber = int(0 to 30)
+
+typealias Immediate = int(0 to 0xFFFF)
+
+typealias ExitNumber = int(0 to 255)
+
+typealias SignalNumber = int(1 to 31)
+
+let functionIndex = 0 as Count
+
+let forkIndex = 1 as Count
+
+let segmentationSignal = 11 as Count
+
+// The arm64 instructions of an initializer, which calls the system with its number in x16 and its arguments from x0 on: mov x0, xzr and
+// ldr x0, [x0]; svc #0x80; and mov xN, #value, whose value is the 16 bits from bit 5 on.
+let clearX0 = 0xAA1F03E0
+
+let loadFromX0 = 0xF9400000
+
+let systemCall = 0xD4001001
+
+let moveWord = 0xD2800000
+
+let movedValueUnit = 32
+
+let systemExit = 1
+
+let systemGetpid = 20
+
+let systemKill = 37
+
+let abortSignal = 6
+
+function main() returns ExitCode
+	print("raise(SIGSEGV): {deadly("raise", words: 1, first: segmentationSignal)}\n")
+	print("a read of no memory: {deadly("strlen", words: 1, first: 8)}\n")
+	print("abort: {deadly("abort", words: 0, first: 0)}\n")
+	print("exit(7): {deadly("exit", words: 1, first: 7)}\n")
+	print("exit(0): {deadly("exit", words: 1, first: 0)}\n")
+	let paused = clibrary()
+	print("killed by another: {endings(paused, first: pauseKilled(paused))}\n")
+	print("a load that reads no memory: {loadEnds("reads", image: dylibOf(1, onLoad: [clearX0, loadFromX0]))}\n")
+	print("a load that sends itself SIGABRT: {loadEnds("aborts", image: dylibOf(2, onLoad: killsItself(abortSignal)))}\n")
+	print("a load of a library with a wrong hash of a page: {asHeld(loadEnds("wrong", image: dylibOf(3, signature: DylibSignature.wrongPage)), held: "crashed 9, then ended", loose: "returned, then the status {foreignOk}", enforced: signaturesHeld())}\n")
+	print("a load that exits with 7: {loadEnds("seven", image: dylibOf(4, onLoad: exits(7)))}\n")
+	print("a load that exits with 0: {loadEnds("zero", image: dylibOf(5, onLoad: exits(0)))}\n")
+	print("a fork: {forked()}\n")
+	print("the socket held by a process that C forked: {heldByFork()}\n")
+	print("a reply and the end, both there before the wait: {bothThere()}\n")
+	return 0
+end 'main'
+
+function moved(number RegisterNumber, value Immediate) returns MachineWord
+	return (moveWord + value * movedValueUnit + number) as MachineWord
+end 'moved'
+
+function exits(code ExitNumber) returns MachineWords
+	return [moved(0, value: code as Immediate), moved(16, value: systemExit), systemCall]
+end 'exits'
+
+function killsItself(signal SignalNumber) returns MachineWords
+	return [moved(16, value: systemGetpid), systemCall, moved(1, value: signal as Immediate), moved(16, value: systemKill), systemCall]
+end 'killsItself'
+
+function deadly(name String, words Count, first Count) returns String
+	let worker = clibrary()
+	return endings(worker, first: calledOf(worker, name: name, words: words, first: first))
+end 'deadly'
+
+// endings says what a request gave and what a look up after it gives, and closes the worker.
+function endings(worker Count, first Count) returns String
+	let name = "returned" if first == foreignOk else endingName(worker, status: first)
+	let later = lookUpNamed(worker, index: functionIndex, name: "getpid", stub: stubOf(0))
+	let last = endingName(worker, status: later)
+	foreignClose(worker)
+	return "{name}, then {last}"
+end 'endings'
+
+// loadEnds writes a library by the program's file, has a worker load it and removes it.
+function loadEnds(name String, image ByteArray) returns String
+	var refused = 0 as Count
+	let path = "{ownPath()}-{osProcessId()}-{name}.dylib"
+	let room = allocUncounted(image.count())
+	for (i, b) in image.enumerated() 'bytes'
+		__Raw.storeByte(room, offset: i as Count, value: b)
+	end 'bytes'
+	if writeFile(path, data: room, length: image.count(), executable: false) != 0 then panic("{path} was not written")
+	freeUncounted(room)
+	let worker = clibrary()
+	let said = endings(worker, first: foreignLoad(worker, library: path))
+	osDelete(path, errorAddress: __Raw.addressOf(refused))
+	return said
+end 'loadEnds'
+
+// waitedFor is how a process that C forked in a worker ended, of the id that C's fork gave, by C's wait in the worker.
+function waitedFor(worker Count, child Count) returns String
+	let status = resultOf(worker, name: "malloc", words: 1, first: wordBytes)
+	if (resultOf(worker, name: "wait", words: 1, first: status) and lowHalfMask) != child then panic("C's wait gave another process")
+	// The word there, by the C function that adds to one atomically.
+	let ended = resultOf(worker, name: "OSAtomicAdd64", words: 2, first: 0, second: status) and lowHalfMask
+	let code = statusCodeOf(ended)
+	return "killed by {code}" if statusKindOf(ended) == resultSignalled else "exited {code}"
+end 'waitedFor'
+
+function forked() returns String
+	let worker = clibrary()
+	let child = resultOf(worker, name: "fork", words: 0) and lowHalfMask
+	let ended = waitedFor(worker, child: child)
+	let next = (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)
+	foreignClose(worker)
+	return "the answer is the new process's id: {child != 0 and child != workerPid(worker)}, it ended: {ended}, the next call is the worker's: {next}"
+end 'forked'
+
+// forkedBy calls, for a lent text, a stub of this test that forks in the worker, and gives the new process's id.
+function forkedBy(worker Count, stub Count) returns Count
+	done(worker, status: lookUpNamed(worker, index: forkIndex, name: "fork", stub: stub), step: "the look up of fork")
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of a call that forks")
+	done(worker, status: foreignText(worker, at: argumentAt(0), text: "lent"), step: "the text of a call that forks")
+	done(worker, status: foreignCall(worker, index: forkIndex, givesText: 0), step: "the call that forks")
+	return foreignResult(worker) and lowHalfMask
+end 'forkedBy'
+
+// restsInChild forks, and has the new process rest until it is killed, with what it has of the worker's descriptors open.
+function restsInChild(record Count) returns Count
+	let child = __Raw.callHost0(calledFunction(record))
+	if (child and lowHalfMask) == 0 'child'
+		while true 'rest'
+			_ = __Raw.callImport3("poll", arg1: 0, arg2: 0, arg3: noTimeout)
+		end 'rest'
+	end 'child'
+	return answered(record, result: child)
+end 'restsInChild'
+
+function heldByFork() returns String
+	let worker = clibrary()
+	let child = forkedBy(worker, stub: __Raw.codeAddress("restsInChild"))
+	let held = osProcessOpen(child, start: 0, check: 0)
+	if failed(held) then panic("the process that C forked was not opened")
+	if signalProcess(workerPid(worker), signal: killSignal) != 0 then panic("the worker was not killed")
+	let said = endings(worker, first: callOfWords(worker, index: forkIndex, words: 0))
+	let ended = osProcessWait(held, ms: memberWithinMs) == processWaitEnded
+	osProcessClose(held)
+	return "{said}; the close ends that process: {ended}"
+end 'heldByFork'
+
+// workerEndedLooked is the look of bothThere's wait for the worker's end.
+function workerEndedLooked(wait Count) returns Count
+	return set if endedNow(wait) else unset
+end 'workerEndedLooked'
+
+// wakeLooked is the look of bothThere's wait for the wake of the reply. A signal, such as the runtime's own to a thread that computes for
+// long, ends a poll early, so the wait is one of looks and not one poll.
+function wakeLooked(socket Count) returns Count
+	return set if pollReadable(socket, timeoutMs: 0) else unset
+end 'wakeLooked'
+
+// bothThere waits for the reply to a call only once the reply lies there and the worker has ended, and then makes another call. The
+// program says that it sleeps before it asks, so that the reply comes with a wake.
+function bothThere() returns String
+	let worker = clibrary()
+	known(worker, index: functionIndex, name: "getpid", words: 0)
+	done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the begin of a call")
+	__Raw.storeRelease(wordAt(worker, offset: foreignView), offset: foreignProgramSleepOffset, value: foreignSideAsleep)
+	foreignPosted(worker, kind: foreignKindCallWord, index: functionIndex)
+	if not lookedUntil(__Raw.codeAddress("wakeLooked"), subject: wordAt(worker, offset: foreignSocket), deadline: treeEndDeadline(), greenThread: greenWalk()) then panic("no wake came of the reply")
+	let wait = waitOf(wordAt(worker, offset: foreignRun))
+	foreignKilled(wait)
+	if not lookedUntil(__Raw.codeAddress("workerEndedLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk()) then panic("the killed worker did not end")
+	let answer = foreignAwaited(worker)
+	return "{"replied" if answer == ForeignWait.replied else "ended"}, then {endings(worker, first: callOfWords(worker, index: functionIndex, words: 0))}"
+end 'bothThere'

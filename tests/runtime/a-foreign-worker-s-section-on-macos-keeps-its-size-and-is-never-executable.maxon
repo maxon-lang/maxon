@@ -1,0 +1,145 @@
+// The section that a program shares with its foreign library's worker on macOS is a shared object, which has its length once: the
+// program's own ftruncate and the library's are refused, shorter or longer. It cannot be executed: a try to have a page of it executed
+// is refused in the program, and in the worker it leaves the page as it was, so that a jump there ends the worker alone, which the
+// program is told as of any crash. A process that the library forks has no mapping of it, though memory of its own may come to lie at its
+// place. The program goes on after each.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+//> the program's ftruncate, shorter: 22, longer: 22
+//> the library's ftruncate, shorter: 22, longer: 22; strlen after them: 5
+//> a process that C forks has the section mapped: exited 0
+//> the program's page made executable: 13, it is executable now or may be: false
+//> the worker's page made executable is executable now or may be: false
+//> a jump to it: crashed 10, then ended
+//> a worker opened after: strlen of five letters: 5
+
+let strlenIndex = 0 as Count
+
+let forkIndex = 1 as Count
+
+let protectIndex = 2 as Count
+
+// PROT_READ | PROT_EXEC, and the bit of PROT_EXEC.
+let readAndExecute = 5 as Count
+
+let executeProtection = 4 as Count
+
+// The arm64 instruction ret.
+let returnInstruction = 0xD65F03C0
+
+// Where a struct proc_regionwithpathinfo has the protection of its region and the most that it may be given, 32 bits each.
+let regionProtectionOffset = 0 as Count
+
+let regionMostProtectionOffset = 4 as Count
+
+function main() returns ExitCode
+	let worker = clibrary()
+	known(worker, index: strlenIndex, name: "strlen", words: 1)
+	let section = wordAt(worker, offset: foreignSection)
+	let longer = __Raw.wrappingAdd(foreignSectionBytes, right: macosPageBytes)
+	print("the program's ftruncate, shorter: {errnoOf(shmSize(section, bytes: 0))}, longer: {errnoOf(shmSize(section, bytes: longer))}\n")
+	// The descriptor has the same number in the worker, which kept it (keepInChild).
+	print("the library's ftruncate, shorter: {cutByLibrary(worker, to: 0)}, longer: {cutByLibrary(worker, to: longer)}; strlen after them: {lengthOf(worker)}\n")
+	print("a process that C forks has the section mapped: {forked(worker)}\n")
+	let view = wordAt(worker, offset: foreignView)
+	let protected = checkedInt(__Raw.callImport3("mprotect", arg1: view, arg2: macosPageBytes, arg3: readAndExecute))
+	print("the program's page made executable: {errnoOf(protected) if failed(protected) else 0}, it is executable now or may be: {isExecutable(osProcessId(), address: view)}\n")
+	jumpedInWorker(worker)
+	let after = clibrary()
+	known(after, index: strlenIndex, name: "strlen", words: 1)
+	print("a worker opened after: strlen of five letters: {lengthOf(after)}\n")
+	foreignClose(after)
+	return 0
+end 'main'
+
+function lengthOf(worker Count) returns Count
+	return wordOfText(worker, index: strlenIndex, word: 0, text: "maxon")
+end 'lengthOf'
+
+function cutByLibrary(worker Count, to Count) returns Count
+	_ = resultOf(worker, name: "ftruncate", words: 2, first: wordAt(worker, offset: foreignSection), second: to)
+	return foreignErrno(worker)
+end 'cutByLibrary'
+
+// calledWithLent looks up a C function by a stub of this test, calls it with a lent text, which lies in the section, and gives the
+// status.
+function calledWithLent(worker Count, index Count, name String, stub Count) returns Count
+	done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stub), step: "the look up of {name}")
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of {name}")
+	done(worker, status: foreignText(worker, at: argumentAt(0), text: "lent"), step: "the text of {name}")
+	return foreignCall(worker, index: index, givesText: 0)
+end 'calledWithLent'
+
+// looksInChild forks, and has the new process exit with whether a region as long as the section lies at the lent text.
+function looksInChild(record Count) returns Count
+	let child = __Raw.callHost0(calledFunction(record))
+	if (child and lowHalfMask) == 0 'child'
+		let info = __Raw.frameBuffer(macosProcRegionPathInfoBytes)
+		let told = intResult(__Raw.callImport5("proc_pidinfo", arg1: osProcessId(), arg2: macosProcPidRegionPathInfo, arg3: stubArgument(record, index: 0), arg4: info, arg5: macosProcRegionPathInfoBytes))
+		// No region at or past the address is told where nothing is mapped from there on.
+		let there = told == macosProcRegionPathInfoBytes and __Raw.loadWord(info, offset: regionSizeOffset) == foreignSectionBytes
+		__Raw.exitProcess(sectionMapped if there else sectionUnmapped)
+	end 'child'
+	return answered(record, result: child)
+end 'looksInChild'
+
+// What the new process of looksInChild exits with.
+let sectionUnmapped = 0
+
+let sectionMapped = 1
+
+function forked(worker Count) returns String
+	done(worker, status: calledWithLent(worker, index: forkIndex, name: "fork", stub: __Raw.codeAddress("looksInChild")), step: "the fork")
+	let child = foreignResult(worker) and lowHalfMask
+	let status = resultOf(worker, name: "malloc", words: 1, first: wordBytes)
+	if (resultOf(worker, name: "wait", words: 1, first: status) and lowHalfMask) != child then panic("C's wait gave another process")
+	// The word there, by the C function that adds to one atomically.
+	let ended = resultOf(worker, name: "OSAtomicAdd64", words: 2, first: 0, second: status) and lowHalfMask
+	let code = statusCodeOf(ended)
+	return "killed by {code}" if statusKindOf(ended) == resultSignalled else "exited {code}"
+end 'forked'
+
+// The place in the page of a lent text where the stubs below write an instruction, past what the request and its reply have there.
+let writtenAt = 0x2000 as Count
+
+function pageOf(address Count) returns Count
+	return address and __Raw.wrappingSub(0, right: macosPageBytes)
+end 'pageOf'
+
+// protects writes a ret in the page of the lent text, asks by mprotect to execute that page, and gives the instruction's address.
+function protects(record Count) returns Count
+	let page = pageOf(stubArgument(record, index: 0))
+	let code = __Raw.wrappingAdd(page, right: writtenAt)
+	__Raw.storeWord32(code, offset: 0, value: returnInstruction)
+	_ = __Raw.callHost3(calledFunction(record), arg1: page, arg2: macosPageBytes, arg3: readAndExecute)
+	return answered(record, result: code)
+end 'protects'
+
+// jumps is protects that then calls what it wrote.
+function jumps(record Count) returns Count
+	let code = protects(record)
+	_ = __Raw.callHost0(code)
+	return code
+end 'jumps'
+
+// isExecutable is whether the region of a process at an address may be executed, or may be made so.
+function isExecutable(pid Count, address Count) returns bool
+	let info = allocUncounted(macosProcRegionPathInfoBytes)
+	if intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: address, arg4: info, arg5: macosProcRegionPathInfoBytes)) != macosProcRegionPathInfoBytes then panic("the region at an address was not told")
+	let now = __Raw.loadWord32(info, offset: regionProtectionOffset)
+	let most = __Raw.loadWord32(info, offset: regionMostProtectionOffset)
+	freeUncounted(info)
+	return ((now or most) and executeProtection) != 0
+end 'isExecutable'
+
+// jumpedInWorker asks in the worker to execute a page of the section, says what the region is then, and jumps there.
+function jumpedInWorker(worker Count)
+	done(worker, status: calledWithLent(worker, index: protectIndex, name: "mprotect", stub: __Raw.codeAddress("protects")), step: "mprotect in the worker")
+	print("the worker's page made executable is executable now or may be: {isExecutable(workerPid(worker), address: foreignResult(worker))}\n")
+	let jumped = endingName(worker, status: calledWithLent(worker, index: protectIndex, name: "mprotect", stub: __Raw.codeAddress("jumps")))
+	let later = endingName(worker, status: lookUpNamed(worker, index: strlenIndex, name: "strlen", stub: stubOf(1)))
+	foreignClose(worker)
+	print("a jump to it: {jumped}, then {later}\n")
+end 'jumpedInWorker'

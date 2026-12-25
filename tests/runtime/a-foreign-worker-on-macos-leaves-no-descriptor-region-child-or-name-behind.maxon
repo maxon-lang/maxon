@@ -1,0 +1,187 @@
+// An open worker on macOS gives everything back as it is closed, however it ended: by itself, by a crash, by an exit of the
+// library's, or with a process that the library started and left running, which the close ends. So does the close of an open that
+// failed: at every limit of descriptors short of enough for one, under a limit of a file's size, for another image than the
+// program's, for a worker that finds another build than its own and for one that ends while it is held at its entry. No shared
+// object keeps the name that a worker's section had. What the first run of a process makes for good is counted before.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+// expect-stderr: maxon: a foreign library's worker is of another version than the program that started it
+//> one open worker holds more than none: true
+//> closed: 0 descriptors, 0 sections, 0 children
+//> 40 workers opened, called and closed: 0 descriptors, 0 sections, 0 children
+//> crashed: 0 descriptors, 0 sections, 0 children
+//> ended by its library: 0 descriptors, 0 sections, 0 children
+//> a process that the library left running: gone, 0 descriptors, 0 sections, 0 children
+//> no descriptor to be had, at each limit: refused more than once: true, 0 descriptors, 0 sections, 0 children
+//> a limit of a file's size: 0 descriptors, 0 sections, 0 children
+//> another image: 0 descriptors, 0 sections, 0 children
+//> another build: 0 descriptors, 0 sections, 0 children
+//> ended while held: 0 descriptors, 0 sections, 0 children
+//> names of shared objects left: 0
+
+let rounds = 40 as Count
+
+// Past the descriptors that this program and an open of it have.
+let mostDescriptors = 256 as Count
+
+// Lower than the section and higher than what a step writes.
+let lowFileSize = 0x100000 as Count
+
+function main() returns ExitCode
+	foreignClose(clibrary())
+	childrenAwaited(0)
+	let before = Held.now()
+	let worker = clibrary()
+	let open = Held.now()
+	print("one open worker holds more than none: {open.descriptors > before.descriptors and open.sections > before.sections and open.children > before.children}\n")
+	foreignClose(worker)
+	print("closed: {heldSince(before)}\n")
+	for _ in 0 upto rounds 'rounds'
+		let one = clibrary()
+		_ = resultOf(one, name: "getpid", words: 0)
+		foreignClose(one)
+	end 'rounds'
+	print("{rounds} workers opened, called and closed: {heldSince(before)}\n")
+	ended("abort", first: 0)
+	print("crashed: {heldSince(before)}\n")
+	ended("exit", first: 7)
+	print("ended by its library: {heldSince(before)}\n")
+	let left = leftRunning()
+	print("a process that the library left running: {left}, {heldSince(before)}\n")
+	let refusals = descriptorsShort()
+	print("no descriptor to be had, at each limit: refused more than once: {refusals > 1}, {heldSince(before)}\n")
+	fileSizeShort()
+	print("a limit of a file's size: {heldSince(before)}\n")
+	anotherImage()
+	print("another image: {heldSince(before)}\n")
+	heldWorker(true)
+	print("another build: {heldSince(before)}\n")
+	heldWorker(false)
+	print("ended while held: {heldSince(before)}\n")
+	print("names of shared objects left: {namesLeft()}\n")
+	return 0
+end 'main'
+
+// childrenAwaited waits until this program has no more than a number of children: a run's anchor, which the close ends, may be
+// waited for after the close, by the event queue.
+function childrenAwaited(most Count)
+	_ = lookedUntil(__Raw.codeAddress("childrenLooked"), subject: most, deadline: treeEndDeadline(), greenThread: greenWalk())
+end 'childrenAwaited'
+
+// childrenLooked is the look of childrenAwaited.
+function childrenLooked(most Count) returns Count
+	return set if Held.now().children <= most else unset
+end 'childrenLooked'
+
+// heldSince is what is held past what was before, once the children that are to be waited for have been.
+function heldSince(before Held) returns String
+	childrenAwaited(before.children)
+	return Held.now().since(before)
+end 'heldSince'
+
+function ended(name String, first Count)
+	let worker = clibrary()
+	if calledOf(worker, name: name, words: 1, first: first) == foreignOk then panic("{name} came back")
+	foreignClose(worker)
+end 'ended'
+
+// leftRunning has the library start a process that outlives the call, closes the worker and says what became of the process.
+function leftRunning() returns String
+	let worker = clibrary()
+	let process = osProcessOpen(leftByLibrary(worker), start: 0, check: 0)
+	if failed(process) then panic("the process that the library started does not run")
+	foreignClose(worker)
+	let gone = osProcessWait(process, ms: memberWithinMs) == processWaitEnded
+	osProcessClose(process)
+	return "gone" if gone else "still there"
+end 'leftRunning'
+
+// refused closes an open that is to have failed.
+function refused(worker Count, what String)
+	if foreignBegin(worker, arguments: 0, places: 0) != foreignNotStarted then panic("a worker started {what}")
+	foreignClose(worker)
+end 'refused'
+
+// softLimit sets the soft limit of a resource and gives the one that was.
+function softLimit(resource Count, soft Count) returns Count
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	if failed(readFileLimit(limit, resource: resource)) then panic("a limit was not told")
+	let before = wordAt(limit, offset: 0)
+	__Raw.storeWord(limit, offset: 0, value: soft)
+	if failed(writeFileLimit(limit, resource: resource)) then panic("a limit was not set")
+	return before
+end 'softLimit'
+
+// descriptorsShort opens a worker at each limit of descriptors from none on, until one starts, so that each step of the start that needs
+// one is refused in its turn, and gives how many opens failed.
+function descriptorsShort() returns Count
+	for most in 0 upto mostDescriptors 'limits'
+		let limit = softLimit(openFilesResource, soft: most)
+		let worker = foreignOpen()
+		_ = softLimit(openFilesResource, soft: limit)
+		let status = foreignBegin(worker, arguments: 0, places: 0)
+		foreignClose(worker)
+		if status == foreignOk then return most
+		if status != foreignNotStarted then panic("an open with {most} descriptors: {status}")
+	end 'limits'
+	panic("no worker started with {mostDescriptors} descriptors")
+end 'descriptorsShort'
+
+function fileSizeShort()
+	let limit = softLimit(fileSizeResource, soft: lowFileSize)
+	let worker = foreignOpen()
+	_ = softLimit(fileSizeResource, soft: limit)
+	refused(worker, what: "under the limit of a file's size")
+end 'fileSizeShort'
+
+function anotherImage()
+	let worker = foreignRecord()
+	let path = cStringOf("/usr/bin/true")
+	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path))
+	freeUncounted(path)
+	refused(worker, what: "of another image")
+end 'anotherImage'
+
+// heldWorker holds a worker of this program at its entry, then has it find another build than its own, or kills it, and lets it run.
+function heldWorker(anotherBuild bool)
+	let worker = foreignRecord()
+	let path = cStringOf(ownPath())
+	let identity = ownIdentity()
+	if foreignHeld(worker, image: path) != 0 then panic("the worker was not held")
+	if anotherBuild 'build'
+		let view = wordAt(worker, offset: foreignView)
+		__Raw.storeWord(view, offset: foreignStampOffset, value: __Raw.wrappingAdd(wordAt(view, offset: foreignStampOffset), right: 1))
+	end 'build' else 'killed'
+		foreignKilled(waitOf(wordAt(worker, offset: foreignRun)))
+	end 'killed'
+	foreignGreeted(worker, refused: foreignLetRun(worker, image: path, identity: identity))
+	freeUncounted(identity)
+	freeUncounted(path)
+	refused(worker, what: "that was held")
+end 'heldWorker'
+
+// namesLeft is how many names of the sections of this program's workers can still be opened, each of which it withdraws.
+function namesLeft() returns Count
+	let last = foreignRecord()
+	let numbers = foreignNumberOf(last)
+	freeUncounted(last)
+	let name = __Raw.frameBuffer(foreignNameBytes)
+	var left = 0 as Count
+	for number in 1 to numbers 'workers'
+		var at = storeNextText(name, offset: 0, text: foreignNamePrefix)
+		at = storeNextDecimal(name, offset: at, n: osProcessId())
+		at = storeNextByte(name, offset: at, value: foreignNameSeparator)
+		_ = storedDecimal(fieldAt(name, offset: at), value: number)
+		let section = shmOpenPath(name, flags: shmAdoptFlags, mode: 0)
+		if not failed(section) 'there'
+			closeFd(section)
+			shmUnlinkPath(name)
+			left = __Raw.wrappingAdd(left, right: 1)
+		end 'there'
+	end 'workers'
+	return left
+end 'namesLeft'
