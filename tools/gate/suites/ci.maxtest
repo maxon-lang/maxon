@@ -1,7 +1,14 @@
 // CI runs every part of the gate (allParts) on each lane whose row of targets.tsv has the role gate or the role
 // cross-built-compiler: the job of the row's gate-main, and a job for each of its gate-parts, which a comma separates. Each job joins
 // its parts with partJoiner. A part that no job runs is a check that no push makes, and one that two jobs run is a job's time spent
-// twice. The parts that every lane runs (everyLaneParts) are run once on each lane; any other part is run on one lane alone.
+// twice. The parts that every lane runs (everyLaneParts) are run once on each lane that has a step of theirs, and named by no job of any
+// other, which would run nothing; any other part is run on one lane alone.
+
+// hasStepsOn is whether the part has a step on a host of the lane.
+function hasStepsOn(part String, lane CILane) returns bool
+	let host = Host.of(lane.target, table: hosts.fixtureTargets(), hostOnly: lane.hostOnly, part: Option.none)
+	return not inPart(Suite.make(repositoryRoot, host: host, compiler: ""), part: part).isEmpty()
+end 'hasStepsOn'
 
 test 'the jobs of every gate lane run every part of the gate once'
 	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
@@ -21,7 +28,8 @@ test 'the jobs of every gate lane run every part of the gate once'
 			for each in runs 'runs'
 				if each == part then times = try times + 1 otherwise panic("too many jobs")
 			end 'runs'
-			if times != 1 then panic("{lane.target}'s jobs gate-main {lane.gateMain} and gate-parts {lane.gateParts} run the part {part} {times} times, want once")
+			let want = 1 if hasStepsOn(part, lane: lane) else 0
+			if times != want then panic("{lane.target}'s jobs gate-main {lane.gateMain} and gate-parts {lane.gateParts} run the part {part} {times} times, want {want}")
 		end 'parts'
 	end 'lanes'
 end 'the jobs of every gate lane run every part of the gate once'

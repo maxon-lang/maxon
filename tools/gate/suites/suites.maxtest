@@ -134,8 +134,8 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one but the corpus, which corpusParts share, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets with what is
-// compiled and not run in `cross`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests and the behaviours in `servers`,
+// the parts put them: the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets and what is
+// compiled and not run in `cross1` and `cross2`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests and the behaviours in `servers`,
 // everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
@@ -150,15 +150,22 @@ test 'the parts of the gate are the whole of it'
 		end 'lanes'
 		if h.crossBuilt() then continue 'hosts'
 		let wantBuilds = [stressProgramsStep.clone(), "lint tools/stress", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone()]
-		var wantCross = wantBuilds.clone()
+		var wantCross = StringArray.create(0)
+		var wantCrossSecond = wantBuilds.clone()
 		for t in foreignTargets(h) 'foreign'
-			wantCross.push("compiles for {t}")
+			if h.table.crossBuilt.contains(t) 'second'
+				wantCrossSecond.push("compiles for {t}")
+			end 'second' else 'first'
+				wantCross.push("compiles for {t}")
+			end 'first'
 		end 'foreign'
 		if digests.listingHosts().contains(h.target) then wantCross.push(crossDigestsStep.clone())
 		for t in h.table.all 'library'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
-		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
+		for (part, want) in [(partCrossFirst, wantCross), (partCrossSecond, wantCrossSecond)] 'halves'
+			if inPart(suite, part: part) != want then panic("{h.target}: the part {part} is {inPart(suite, part: part).joined(separator: ",")}")
+		end 'halves'
 		let wantSpecs = ["specs", specsUnsharedStep.clone()]
 		if inPart(suite, part: partSpecs) != wantSpecs then panic("{h.target}: the specs part is {inPart(suite, part: partSpecs).joined(separator: ",")}")
 		var wantRun = words("corpus")
@@ -212,9 +219,9 @@ end 'expectPart'
 test 'a lane is in the part the table names'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		expectPart(h, lane: fuzzLane, part: partFuzz)
-		expectPart(h, lane: crossLane, part: partCross)
-		expectPart(h, lane: libraryLane, part: partCross)
-		expectPart(h, lane: buildsLane, part: partCross)
+		expectPart(h, lane: crossLane, part: partCrossFirst)
+		expectPart(h, lane: libraryLane, part: partCrossFirst)
+		expectPart(h, lane: buildsLane, part: partCrossSecond)
 		for lane in [serversLane, "{nativeLane}{behavioursSuffix}"] 'servers'
 			expectPart(h, lane: lane, part: partServers)
 		end 'servers'
@@ -244,11 +251,11 @@ end 'the parts of the corpus run each of its shards once, and a run of them all 
 
 test 'a part that is no part fails'
 	if not (try checkedPart("main+fuzz") otherwise Option.none).holds("main+fuzz") then panic("main+fuzz is refused")
-	if not (try checkedPart("fuzz+cross") otherwise Option.none).holds("fuzz+cross") or not (try checkedPart("run1+run2") otherwise Option.none).holds("run1+run2") then panic("a part is refused")
+	if not (try checkedPart("fuzz+specs") otherwise Option.none).holds("fuzz+specs") or not (try checkedPart("run1+run2") otherwise Option.none).holds("run1+run2") then panic("a part is refused")
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
-	for refused in ["main+fast", "fuzz,cross", "run"] 'refused'
+	for refused in ["main+fast", "fuzz,specs", "run", "cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, servers, fuzz, cross, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, servers, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")

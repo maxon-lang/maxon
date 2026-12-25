@@ -4,7 +4,8 @@
 //
 // The steps are in lanes that share nothing but the compiler and the checkout: `prelude` is what the others need and runs
 // first, `checks` the compiler's own suites and the generated programs, `fuzz` the fuzz steps, `builds` what is compiled and
-// not run here, `cross` the compiles for the targets whose executables the host does not run, `debug-info` the debug info,
+// not run here, `cross` the compiles for the targets whose executables the host does not run, but for one that `builds` has
+// (compileLane), `debug-info` the debug info,
 // which runs the host's own program that overflows its stack, `specs` the spec tests, and a lane for each other target whose
 // executables the host runs. Within a lane the order is the order here. The lanes are in two phases, the second beginning when
 // the first has ended: the reruns of the programs that schedule behaviours under one worker are the one thing here that a
@@ -96,7 +97,10 @@ let partServers = "servers"
 
 let partFuzz = "fuzz"
 
-let partCross = "cross"
+// partCrossFirst and partCrossSecond are the parts that halve what is compiled and not run (compileLane).
+let partCrossFirst = "cross1"
+
+let partCrossSecond = "cross2"
 
 let partSpecs = "specs"
 
@@ -128,14 +132,14 @@ end 'crossBuiltOnlyWhy'
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCross, partSpecs, partRunFirst, partRunSecond, partWasm]
+	return [partMain, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond, partWasm]
 end 'allParts'
 
-// everyLaneParts are the parts that each lane of CI runs. A part of allParts that is not one of them is run by
+// everyLaneParts are the parts that each lane of CI runs, but one that has no lane on its host. A part of allParts that is not one of them is run by
 // the jobs of one lane alone, the row of targets.tsv that names it: its work needs no more of a host than any
 // native one has, and one host's run of it is every host's.
 function everyLaneParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCross, partSpecs, partRunFirst, partRunSecond]
+	return [partMain, partServers, partFuzz, partCrossFirst, partCrossSecond, partSpecs, partRunFirst, partRunSecond]
 end 'everyLaneParts'
 
 // corpusParts are the parts that share the corpus of the host's own target, each running the shard of it that its place here gives
@@ -164,7 +168,7 @@ export function corpusArgs(units StringArray, flags StringArray) returns StringA
 	return args
 end 'corpusArgs'
 
-// partJoiner joins the parts of a run of several (`--part=fuzz+cross`), as targets.tsv joins those of one CI job; a
+// partJoiner joins the parts of a run of several (`--part=fuzz+specs`), as targets.tsv joins those of one CI job; a
 // comma there separates the jobs.
 let partJoiner = "+"
 
@@ -177,7 +181,8 @@ end 'partNames'
 // host's own, found from its table. The corpus is shared by corpusParts; every other lane has one part, which runs the whole of it.
 function laneParts(lane String, host Host) returns StringArray
 	if lane == fuzzLane then return [partFuzz]
-	if lane == crossLane or lane == libraryLane or lane == buildsLane then return [partCross]
+	if lane == crossLane or lane == libraryLane then return [partCrossFirst]
+	if lane == buildsLane then return [partCrossSecond]
 	if lane == checksLane or lane == debugInfoLane then return [partMain]
 	// A half of the corpus still takes most of its job's budget on a slow runner, so its reruns are in a job that has room for them.
 	if lane == serversLane or lane == "{nativeLane}{behavioursSuffix}" then return [partServers]
@@ -189,6 +194,12 @@ function laneParts(lane String, host Host) returns StringArray
 	end 'others'
 	return StringArray.create(0)
 end 'laneParts'
+
+// compileLane is the lane of the compiles for a target that the host does not run. Those for the target that runs a cross-built
+// compiler are in the lane builds, so that the parts of the two lanes take about as long as each other.
+function compileLane(t String, table hosts.Targets) returns String
+	return buildsLane.clone() if table.crossBuilt.contains(t) else crossLane.clone()
+end 'compileLane'
 
 // placedParts are the parts that run the lane on the host. A lane is placed here on purpose: one that is in no part is a panic, never
 // `main` by default, so a lane that grows or is added cannot slip into the job that is already longest.
@@ -534,7 +545,7 @@ export type Suite
 		// What is never run here is compiled here: a compile that panics or fails for a target only another host runs would
 		// otherwise show only on that host.
 		for t in foreignTargets(host) 'foreign'
-			all.push(Step.make("compiles for {t}", lane: crossLane, work: Work.compilesFor(t.clone())))
+			all.push(Step.make("compiles for {t}", lane: compileLane(t, table: host.table), work: Work.compilesFor(t.clone())))
 		end 'foreign'
 		if digests.listingHosts().contains(host.target) then all.push(Step.make(crossDigestsStep, lane: crossLane, work: Work.crossDigests))
 		// A program compiles only the library functions it reaches, so this is what carries every function of the standard
