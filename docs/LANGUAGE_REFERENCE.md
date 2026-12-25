@@ -4276,15 +4276,15 @@ A closure owns the whole of a local that it captures, also where it only reads a
 only borrows the closure. Where the function still needs the local, copy what the closure reads into a `let` before it
 (`let mine = word.clone()`) and capture that, or make the closure in a function that is lent the value by a parameter,
 which the closure borrows. A value that cannot be dropped, one with a [destructor](#destructors) or one that holds such a
-value, is read by a closure only in these two ways: a closure drops what it owns, so the capture is **E3919**.
+value, is captured by no closure that would own it, since a closure drops what it owns (**E3919**): it is read in these two
+ways, or, where it is a `var`, by a `mutates captures` closure, which borrows the variable.
 
 A local captured inside a loop is moved on the first trip, so the second is **E3102**. A capture moves its local
 before the call it is an argument of runs, so that call may not also take the local by another argument, nor
 have it or a part of it as its receiver (**E3102**). Inside a closure, a captured name is the closure's own
 copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone()`.
 
-A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is
-`mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
+A closure that writes what it captured is `mutates captures`, and a write to what it borrows is **E3210** or **E2013** (see
 [Ownership and Borrowing](#ownership-and-borrowing)). A write to its copy of a scalar that a `mutates` match binding or a
 `for mutates` lends is **E2013** too, since the place it is lent from would never see it.
 
