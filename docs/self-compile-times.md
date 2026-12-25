@@ -1639,6 +1639,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 09:14:51 | 9c46c6fa | C functions are called by Apple's arm64 convention (maxon#1012, piece A-P2) | 451865 | 8519 | 7345 | 7184 | 21409252 | 1690.4 | 1778.0 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4348 | 103323 | 3.0 | 0.2 | 2.0 | 30795 | — | 211974073438 (index 92.704423, 3a0d14af) |
 | 2026-12-25 09:17:21 | e51576ce | The support file for a foreign library's worker names the file that it needs | 451865 | 8556 | 7352 | 7208 | 21409252 | 1667.3 | 1756.6 | eric-pc x64-windows | Lint +59.7% since f6d02133 | 4332 | 103323 | 4.3 | 2.3 | 1.2 | 30900 | — | 211912518330 (index 92.577740, 9c46c6fa) |
 | 2026-12-25 09:19:48 | bb976f31 | A side of a foreign library that looks late sends no wake for a message that was read | 451865 | 8602 | 7703 | 7194 | 21409252 | 1672.6 | 1754.8 | eric-pc x64-windows | Lint +60.3% since f6d02133 | 4377 | 103350 | 4.0 | 1.2 | 0.7 | 31002 | — | 211824810975 (index 92.591142, e51576ce) |
+| 2026-12-25 10:14:59 | ed144a42 | A program calls a C library on Linux | 452100 | 8471 | 7293 | 7118 | 21421348 | 1690.4 | 1777.6 | eric-pc x64-windows | Lint +60.6% since f6d02133 | 4449 | 103355 | 1.9 | 3.3 | 1.5 | 31080 | — | 212217960652 (index 92.631978, bb976f31) |
 
 ## Accepted rises
 
@@ -2437,6 +2438,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 09:14:51 | 9c46c6fa | eric-pc x64-windows | 6 | 49315676 | 10699.4 | 13953 | 1108.7 | 1.998 | 2.13 | 1.85 | — | 32694576 | 2.000 |
 | 2026-12-25 09:17:21 | e51576ce | eric-pc x64-windows | 6 | 49315676 | 10699.4 | 14046 | 1107.3 | 1.998 | 2.09 | 1.84 | — | 32694576 | 2.000 |
 | 2026-12-25 09:19:48 | bb976f31 | eric-pc x64-windows | 6 | 49319503 | 10701.6 | 13781 | 1108.0 | 1.998 | 2.29 | 1.83 | — | 32694576 | 2.000 |
+| 2026-12-25 10:14:59 | ed144a42 | eric-pc x64-windows | 6 | 49320249 | 10701.5 | 14546 | 1102.6 | 1.998 | 1.86 | 1.80 | — | 32694612 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
