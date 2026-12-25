@@ -1286,7 +1286,8 @@ iterated value's `createIterator`, `current` and `advance`, an interpolation `"{
 no other party. `awaitAny` is judged by its promises' origins, as `await` is: over the replies of messages it sends or
 the coroutines it started that wait on another party it is refused, and over coroutines it started itself that wait on
 no other party it is allowed. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
-code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
+code, so a message may call those, and so is a function that a message gives a C function [for one call](/docs/language/foreign-libraries/#for-one-call). One that
+a foreign value [keeps](/docs/language/foreign-libraries/#kept-functions) is held to a message's rules where it is kept, whoever keeps it. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and the coroutines they start hold no service and may wait.
 

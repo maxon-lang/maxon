@@ -1,0 +1,154 @@
+// A call of C ends before a function of the program that was called later, whichever fiber each runs on, or its worker ends: C goes back while the
+// function waits on another fiber, on a fiber that is gone, or on a thread that is not that of the call, or jumps over it and calls deeper. Each says
+// protocolBroken. A fiber that comes to its end ends its thread, and the call with it, whatever other threads the library has.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: library_search
+// with: fibers
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the call ends and the function waits on another fiber: 1( 2: ended, inside protocolBroken
+//> the fiber on which the function waits is deleted: 1( 2: ended, inside protocolBroken
+//> the first fiber, on which the function waits, is deleted: 1( 2: ended, inside exited(0)
+//> a call ends before the function that was called within it: 1( 2(: ended, inside protocolBroken
+//> another thread goes on with the fiber: 1(: ended, inside protocolBroken
+//> a jump over the function and a deeper call: 1( 3: ended, inside protocolBroken
+//> a fiber comes to its end: 1: exited(0), inside nothing
+//> left behind: 0
+
+// INFINITE.
+let forever = 0xFFFFFFFF as CInt64
+
+// Played is a library value with its parts and a second fiber, which does a list of its own.
+type Played
+	var c as Fibers
+	let parts as Parts
+	let all as ForeignPointer
+	let ofOther as ForeignPointer
+	let other as ForeignPointer
+
+	static function made() returns Self
+		var c = Fibers.opened()
+		let parts = Parts.of(c)
+		let all = c.list()
+		let ofOther = c.list()
+		let other = c.fiber(ofOther)
+		return Self{c: c, parts: parts, all: all, ofOther: ofOther, other: other}
+	end 'made'
+
+	// does is a new list of the steps.
+	function does(mutates self, steps Steps) returns ForeignPointer
+		let made = c.list()
+		c.lists(made, steps: steps)
+		return made
+	end 'does'
+
+	// started has a thread of C's own do a list.
+	function started(mutates self, steps ForeignPointer) returns Step
+		return Step.of(c.code("ucrtbase.dll", name: "_beginthread"), first: c.code(stepsLibrary, name: "which_copy"), last: steps)
+	end 'started'
+
+	function waitsForGood(mutates self) returns Step
+		let event = try c.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("event")
+		return Step.of(c.code("kernel32.dll", name: "WaitForSingleObject"), first: event, number: forever)
+	end 'waitsForGood'
+
+	function ends(consumes self, what String, consumes steps Steps)
+		var played = self
+		played.c.lists(played.all, steps: steps)
+		print("{what}:{told(played.c, steps: played.all)}\n")
+		var library = played.c
+		played.parts.releasedFrom(library)
+		library.close()
+	end 'ends'
+end 'Played'
+
+// waits has a function of the program wait on the other fiber for a call that has gone to the first, and gives the step that goes there.
+function waits(mutates it Played) returns Step
+	let toMain = it.does([it.parts.to(it.parts.main)])
+	it.c.lists(it.ofOther, steps: [it.parts.stays(1, does: toMain), it.parts.says(9), it.parts.to(it.parts.main)])
+	return it.parts.to(it.other)
+end 'waits'
+
+function neverBack()
+	var it = Played.made()
+	let toOther = waits(it)
+	let steps = [toOther, it.parts.says(2)] as Steps
+	it.ends("the call ends and the function waits on another fiber", steps: steps)
+end 'neverBack'
+
+function deleted()
+	var it = Played.made()
+	let toOther = waits(it)
+	let steps = [toOther, it.parts.deletes(it.other), it.parts.says(2)] as Steps
+	it.ends("the fiber on which the function waits is deleted", steps: steps)
+end 'deleted'
+
+// firstDeleted has the other fiber delete the first, on which the function waits, and call the program then.
+function firstDeleted()
+	var it = Played.made()
+	let toOther = it.does([it.parts.to(it.other)])
+	it.c.lists(it.ofOther, steps: [it.parts.deletes(it.parts.main), it.parts.says(2)])
+	let steps = [it.parts.stays(1, does: toOther)] as Steps
+	it.ends("the first fiber, on which the function waits, is deleted", steps: steps)
+end 'firstDeleted'
+
+function crossed()
+	var it = Played.made()
+	let toOther = waits(it)
+	let back = it.does([it.parts.to(it.other)])
+	let steps = [toOther, it.parts.stays(2, does: back)] as Steps
+	it.ends("a call ends before the function that was called within it", steps: steps)
+end 'crossed'
+
+// otherThread has a thread of C's take over the fiber on which the function waits, while the thread of the call waits for good.
+function otherThread()
+	var it = Played.made()
+	let toOther = waits(it)
+	let become = it.c.code("kernel32.dll", name: "ConvertThreadToFiber")
+	let ofThread = it.does([Step.of(become), it.parts.to(it.other)])
+	let started = it.started(ofThread)
+	let steps = [toOther, started, it.waitsForGood()] as Steps
+	it.ends("another thread goes on with the fiber", steps: steps)
+end 'otherThread'
+
+function jumped()
+	var it = Played.made()
+	let jumps = it.c.code(jumpsLibrary, name: "which_copy")
+	let lists = it.c.code(stepsLibrary, name: "which_copy")
+	let leaps = it.does([Step.of(jumps)])
+	var deeper = it.does([it.parts.says(3)])
+	for _ in 0 upto 8 'nests'
+		deeper = it.does([Step.of(lists, first: deeper)])
+	end 'nests'
+	let steps = [Step.of(jumps, first: it.parts.stayingCode(), number: 1, last: leaps), Step.of(lists, first: deeper)] as Steps
+	it.ends("a jump over the function and a deeper call", steps: steps)
+end 'jumped'
+
+// threadEnds has the fiber come to its end, which ends the thread of the call and not another one of C's, which waits for good.
+function threadEnds()
+	var it = Played.made()
+	let waiting = it.waitsForGood()
+	let ofThread = it.does([waiting])
+	let started = it.started(ofThread)
+	it.c.lists(it.ofOther, steps: [it.parts.says(1)])
+	let steps = [started, it.parts.to(it.other)] as Steps
+	it.ends("a fiber comes to its end", steps: steps)
+end 'threadEnds'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(stepsLibrary, image: dllRunning(stepsCode()))
+	writtenLibrary(top, name: jumpsLibrary, image: dllRunning(jumpingBackCode()))
+	neverBack()
+	deleted()
+	firstDeleted()
+	crossed()
+	otherThread()
+	jumped()
+	threadEnds()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,0 +1,97 @@
+// C calls a function of the program while a call of it runs: a closure, a function by its name, one that counts in a variable of the
+// caller, and one that changes the fields of the library value. What each wrote is there right after the call.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a closure: 9 5 1 -3
+//> a name: -3 1 5 9
+//> variables: -3 1 5 9, counted: true, as many texts: true
+//> fields: 9 5 1 -3, counted: true, as many signs: true
+
+typealias Tally = int(0 to 1000000)
+
+typealias CIntArray = Array with CInt
+
+typealias Texts = Array with String
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+foreign type Libc has library "ucrtbase.dll"
+	export var compared as Tally
+	export var title as String
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+end 'Libc'
+
+typealias Counting = function(mutates CountedLibc, Cell, Cell) returns CInt mutates captures
+
+foreign type CountedLibc has library "ucrtbase.dll"
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, mutates compare Counting)
+end 'CountedLibc'
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function ascending(mutates _ Libc, a Cell, b Cell) returns CInt
+	return order(a, b: b)
+end 'ascending'
+
+function counting(mutates c Libc, a Cell, b Cell) returns CInt
+	c.compared = try c.compared + 1 otherwise panic("many")
+	c.title = "{c.title}+"
+	return order(b, b: a)
+end 'counting'
+
+function unsorted() returns CIntArray
+	return [5, -3, 9, 1]
+end 'unsorted'
+
+function called(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives order(b, b: a))
+	print("a closure: {values.joined(" ")}\n")
+	try c.qsort(values, count: 4, width: 4, compare: ascending)
+	print("a name: {values.joined(" ")}\n")
+end 'called'
+
+function countedOutside(mutates c CountedLibc) throws ForeignError
+	var values = unsorted()
+	var compared = 0 as Tally
+	var seen = Texts.create(0)
+	try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives remembered(compared, seen: seen, a: a, b: b))
+	print("variables: {values.joined(" ")}, counted: {compared >= 3}, as many texts: {compared as Count == seen.count()}\n")
+end 'countedOutside'
+
+function remembered(mutates compared Tally, mutates seen Texts, a Cell, b Cell) returns CInt
+	compared = try compared + 1 otherwise panic("many")
+	seen.push("{a.value} against {b.value}")
+	return order(a, b: b)
+end 'remembered'
+
+function countedInside(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	try c.qsort(values, count: 4, width: 4, compare: counting)
+	print("fields: {values.joined(" ")}, counted: {c.compared >= 3}, as many signs: {c.title.count() == c.compared as Count}\n")
+end 'countedInside'
+
+function main() returns ExitCode
+	var c = try Libc.open(0, title: "") otherwise panic("open")
+	var d = try CountedLibc.open() otherwise panic("open")
+	try called(c) otherwise (e) 'failed'
+		print("called: {e}\n")
+	end 'failed'
+	try countedOutside(d) otherwise (e) 'failed'
+		print("outside: {e}\n")
+	end 'failed'
+	try countedInside(c) otherwise (e) 'failed'
+		print("inside: {e}\n")
+	end 'failed'
+	c.close()
+	d.close()
+	return 0
+end 'main'

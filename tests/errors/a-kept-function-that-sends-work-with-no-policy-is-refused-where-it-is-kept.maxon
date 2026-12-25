@@ -1,0 +1,59 @@
+// A call of C may stand in a message that a source which cannot be slowed feeds, so what a kept function sends names a backlog policy.
+// expect-error: E3957 at 44:25 containing 'sendsLoose' is kept by 'keep', so C may call it during any later call of 'Crt' from a source that cannot be slowed, and it sends 'Teller.loose', which names no policy
+// expect-error: E3957 at 51:27 containing this closure is kept by 'keep', so C may call it during any later call of 'Crt' from a source that cannot be slowed, and it sends 'Teller.loose', in a send that 'through' makes
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+service Teller has stopPolicy Drain
+	var told as CInt
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function loose(mutates self, n CInt)
+		told = n
+	end 'loose'
+
+	export function firm(mutates self, n CInt) has backlogPolicy Keep
+		told = n
+	end 'firm'
+end 'Teller'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var teller as Teller.handle
+end 'Crt'
+
+function sendsLoose(mutates c Crt, n CInt) returns CInt
+	try c.teller.loose(n) otherwise ignore
+	return n
+end 'sendsLoose'
+
+function sendsFirm(mutates c Crt, n CInt) returns CInt
+	try c.teller.firm(n) otherwise ignore
+	return n
+end 'sendsFirm'
+
+function through(t Teller.handle, n CInt) returns CInt
+	try t.loose(n) otherwise ignore
+	return n
+end 'through'
+
+let bound = sendsFirm
+
+function keeps(mutates c Crt) throws ForeignError
+	let loose = try c.keep(sendsLoose)
+	try c.release(loose)
+	let firm = try c.keep(sendsFirm)
+	try c.release(firm)
+	let held = try c.keep(bound)
+	try c.release(held)
+	let t = c.teller.clone()
+	let closure = try c.keep(function(mutates _ Crt, n CInt) gives through(t, n: n))
+	try c.release(closure)
+end 'keeps'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

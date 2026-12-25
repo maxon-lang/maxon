@@ -1,0 +1,143 @@
+// A function that C calls makes calls of its own by the library value that it is given, whose C calls the program again. Each level gets
+// its own arguments and its own result, a sort goes on after a search inside its comparison, and the names of the functions given at
+// each level are bound for their own call alone. The recursion that never ends takes the stack of C, which ends the worker and not the
+// program: the innermost call says so, and every one around it that the worker has ended.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 200 levels: 20100
+//> a sort by what a search finds: -3 1 5 9, searches: true
+//> a crash at level 3: crashed(3221225477) ended ended ended, then ended
+//> no end: crashed(3221225725) once, ended at every other level: true, then ended
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+typealias Level = int(0 to 1000000)
+
+typealias CIntArray = Array with CInt
+
+typealias Ends = Array with String
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+foreign type Deep has library [passing, "ucrtbase.dll"]
+	export var ends as Ends
+	export var searches as Level
+	export var ranks as CIntArray
+	foreign function which_copy(f Step, n CInt) returns CInt64
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function bsearch(key Key, values CIntArray, count CSize, width CSize, compare Compare) returns ForeignPointer
+	foreign function memcpy(target ForeignPointer, source ForeignPointer, count CSize) returns ForeignPointer
+end 'Deep'
+
+typealias Step = function(mutates Deep, CInt) returns CInt64
+
+typealias Compare = function(mutates Deep, Cell, Cell) returns CInt
+
+type Key
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Key'
+
+function below(n CInt) returns CInt
+	return try n - 1 otherwise panic("below the least int")
+end 'below'
+
+function summed(mutates c Deep, n CInt) returns CInt64
+	if n == 0 then return 0
+	let rest = try c.which_copy(summed, n: below(n)) otherwise panic("a level failed")
+	return try rest + n as CInt64 otherwise panic("too large a sum")
+end 'summed'
+
+function order(_ Deep, a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+// found compares two numbers by whether each is found among the ranks, and then by their order: C searches while C sorts.
+function found(mutates c Deep, a Cell, b Cell) returns CInt
+	let ranks = c.ranks.clone()
+	for cell in [a.value, b.value] 'cells'
+		let place = try c.bsearch(Key.of(cell), values: ranks, count: 4, width: 4, compare: function(lib, x, y) gives order(lib, a: x, b: y)) otherwise panic("a search failed")
+		if place == ForeignPointer.none then panic("{cell} was not found")
+		c.searches = try c.searches + 1 otherwise panic("many")
+	end 'cells'
+	return order(c, a: a, b: b)
+end 'found'
+
+function crashed(mutates c Deep, n CInt) returns CInt64
+	if n > 0 'deeper'
+		return try c.which_copy(crashed, n: below(n)) otherwise (e) 'failed'
+			c.ends.push(callText(e))
+			return 0
+		end 'failed'
+	end 'deeper'
+	_ = try c.memcpy(ForeignPointer.none, source: ForeignPointer.none, count: 8) otherwise (e) 'failed'
+		c.ends.push(callText(e))
+		return 0
+	end 'failed'
+	return 0
+end 'crashed'
+
+function endless(mutates c Deep, n CInt) returns CInt64
+	return try c.which_copy(endless, n: n) otherwise (e) 'failed'
+		c.ends.push(callText(e))
+		return 0
+	end 'failed'
+end 'endless'
+
+function opened() returns Deep
+	return try Deep.open(Ends.create(0), searches: 0, ranks: [-3, 1, 5, 9]) otherwise panic("open")
+end 'opened'
+
+// ended is how a call of a step ended.
+function ended(mutates c Deep, step Step) returns String
+	_ = try c.which_copy(step, n: 2) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'ended'
+
+function crashes(mutates c Deep)
+	let outermost = ended(c, step: crashed)
+	c.ends.push(outermost)
+	print("a crash at level 3: {c.ends.joined(separator: " ")}, then {ended(c, step: summed)}\n")
+end 'crashes'
+
+function overflows(mutates c Deep)
+	let outermost = ended(c, step: endless)
+	c.ends.push(outermost)
+	let innermost = c.ends.remove(0)
+	var others = c.ends.count() > 100
+	for text in c.ends 'ends'
+		if text != "ended" then others = false
+	end 'ends'
+	print("no end: {innermost} once, ended at every other level: {others}, then {ended(c, step: summed)}\n")
+end 'overflows'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	var c = opened()
+	print("200 levels: {try c.which_copy(summed, n: 200) otherwise 0}\n")
+	var values = [5, -3, 9, 1] as CIntArray
+	try c.qsort(values, count: 4, width: 4, compare: found) otherwise panic("the sort failed")
+	print("a sort by what a search finds: {values.joined(" ")}, searches: {c.searches >= 6}\n")
+	crashes(c)
+	c.close()
+	var d = opened()
+	overflows(d)
+	d.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

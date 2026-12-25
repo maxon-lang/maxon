@@ -1,0 +1,252 @@
+// C may call a function of the program while the call that it was given for runs, or until its release, and on the thread of that call.
+// Everything else ends the worker, never the program: a call of a function that was given for one call that has returned, of one that was
+// released, or of one that writes what it captured and still runs, a call from a thread of C's own, and a jump or an exception that
+// leaves a function of the program behind. The call that C was in says which, by the name of the function's type, and the ones around
+// it that the worker has ended.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> given for one call: callbackEnded(OnceSignal), 0 runs, then ended
+//> kept: a result, 1 run
+//> released: callbackEnded(OnSignal), 1 run, then ended
+//> again while it runs: a result, 6 runs
+//> again while it runs, where it writes what it captured: ended, inside protocolBroken, 1 run
+//> on a thread of C's own: protocolBroken, 0 runs
+//> a jump over it: ended, inside protocolBroken
+//> an exception past it: ended, inside protocolBroken
+//> an exception of C++ past it: ended, inside protocolBroken
+//> left behind: 0
+
+let itself = "mx-itself.dll"
+
+let jumps = "mx-jumps.dll"
+
+typealias Runs = int(0 to 1000000)
+
+// SIGTERM, which nobody but a program raises.
+let terminate = 15 as CInt
+
+// How long the test waits for a thread of C's, in milliseconds, where the thread's end or the worker's does not end the wait.
+let threadMillis = 60000 as CUint32
+
+let exceptionOfTest = 0xE0000001 as CUint32
+
+let exceptionOfCpp = 0xE06D7363 as CUint32
+
+// EXCEPTION_NONCONTINUABLE.
+let notContinuable = 1 as CUint32
+
+function more(runs Runs) returns Runs
+	return try runs + 1 otherwise panic("more runs than the test has")
+end 'more'
+
+function times(runs Runs) returns String
+	return "{runs} run" if runs == 1 else "{runs} runs"
+end 'times'
+
+// Once gives C a function for the one call that stores it.
+foreign type Once has library "ucrtbase.dll"
+	export var runs as Runs
+	foreign function signal(number CInt, f OnceSignal) returns ForeignPointer
+	foreign function raise(number CInt) returns CInt
+end 'Once'
+
+typealias OnceSignal = function(mutates Once, CInt)
+
+function onOnce(mutates c Once, _ CInt)
+	c.runs = more(c.runs)
+end 'onOnce'
+
+function onceRaised(mutates c Once) returns String
+	_ = try c.raise(terminate) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'onceRaised'
+
+function once()
+	var c = try Once.open(0) otherwise panic("open")
+	_ = try c.signal(terminate, f: onOnce) otherwise panic("signal")
+	let first = onceRaised(c)
+	print("given for one call: {first}, {times(c.runs)}, then {onceRaised(c)}\n")
+	c.close()
+end 'once'
+
+foreign pointer Thread
+
+// Kernel gives C kept functions, by their addresses.
+foreign type Kernel has library ["ucrtbase.dll", "kernel32.dll", "user32.dll"]
+	export var runs as Runs
+	export var inside as String
+	foreign function signal(number CInt, f ForeignPointer) returns ForeignPointer
+	foreign function raise(number CInt) returns CInt
+	foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, parameter ForeignPointer, flags CUint32, id ForeignPointer) returns Thread
+	foreign function WaitForSingleObject(thread Thread, millis CUint32) returns CUint32
+	// It calls the function with the four arguments after it.
+	foreign function CallWindowProcW(f ForeignPointer, window ForeignPointer, message CUint, wide CUint64, long CInt64) returns CInt64
+end 'Kernel'
+
+typealias OnSignal = function(mutates Kernel, CInt)
+
+typealias OnMessage = function(mutates Kernel, ForeignPointer, CUint, CUint64, CInt64) returns CInt64
+
+function openedKernel() returns Kernel
+	return try Kernel.open(0, inside: "") otherwise panic("open")
+end 'openedKernel'
+
+function onSignal(mutates c Kernel, _ CInt)
+	c.runs = more(c.runs)
+end 'onSignal'
+
+function raised(mutates c Kernel, address ForeignPointer) returns String
+	_ = try c.signal(terminate, f: address) otherwise (e) 'unset'
+		return callText(e)
+	end 'unset'
+	_ = try c.raise(terminate) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'raised'
+
+function releasedAndCalled()
+	var c = openedKernel()
+	let kept = try c.keep(onSignal as OnSignal) otherwise panic("keep")
+	let address = kept.pointer()
+	let first = raised(c, address: address)
+	print("kept: {first}, {times(c.runs)}\n")
+	try c.release(kept) otherwise panic("release")
+	let second = raised(c, address: address)
+	print("released: {second}, {times(c.runs)}, then {raised(c, address: address)}\n")
+	c.close()
+end 'releasedAndCalled'
+
+// again calls itself through C until its number is 0: window is its own address.
+function again(mutates c Kernel, window ForeignPointer, message CUint, wide CUint64, long CInt64) returns CInt64
+	c.runs = more(c.runs)
+	if message == 0 then return long
+	return try c.CallWindowProcW(window, window: window, message: message - 1, wide: wide, long: long) otherwise 0
+end 'again'
+
+function repeated()
+	var c = openedKernel()
+	let kept = try c.keep(again as OnMessage) otherwise panic("keep")
+	let given = try c.CallWindowProcW(kept.pointer(), window: kept.pointer(), message: 5, wide: 0, long: 8) otherwise 0
+	print("again while it runs: {"a result" if given == 8 else "no result"}, {times(c.runs)}\n")
+	try c.release(kept) otherwise panic("release")
+	c.close()
+end 'repeated'
+
+foreign type Itself has library [itself, "user32.dll"]
+	export var inside as String
+	// It calls the function with the function's own address and the message.
+	foreign function which_copy(mutates f Counting, message CUint) returns CInt64
+	foreign function CallWindowProcW(f ForeignPointer, window ForeignPointer, message CUint, wide CUint64, long CInt64) returns CInt64
+end 'Itself'
+
+typealias Counting = function(mutates Itself, ForeignPointer, CUint) returns CInt64 mutates captures
+
+function counted(mutates runs Runs, mutates c Itself, window ForeignPointer, message CUint) returns CInt64
+	runs = more(runs)
+	return try c.CallWindowProcW(window, window: window, message: message, wide: 0, long: 0) otherwise (e) 'failed'
+		c.inside = callText(e)
+		return 0
+	end 'failed'
+end 'counted'
+
+function writes()
+	var c = try Itself.open("nothing") otherwise panic("open")
+	var runs = 0 as Runs
+	let how = whichWay(c, runs: runs)
+	print("again while it runs, where it writes what it captured: {how}, inside {c.inside}, {times(runs)}\n")
+	c.close()
+end 'writes'
+
+function whichWay(mutates c Itself, mutates runs Runs) returns String
+	_ = try c.which_copy(function(lib, window, message) gives counted(runs, c: lib, window: window, message: message), message: 1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'whichWay'
+
+typealias OnThread = function(mutates Kernel, ForeignPointer) returns CUint32
+
+function onThread(mutates c Kernel, _ ForeignPointer) returns CUint32
+	c.runs = more(c.runs)
+	return 0
+end 'onThread'
+
+function threaded(mutates c Kernel, address ForeignPointer) throws ForeignError
+	let thread = try c.CreateThread(ForeignPointer.none, stack: 0, start: address, parameter: ForeignPointer.none, flags: 0, id: ForeignPointer.none)
+	_ = try c.WaitForSingleObject(thread, millis: threadMillis) otherwise (e) 'failed'
+		thread.abandon()
+		throw e
+	end 'failed'
+	thread.abandon()
+end 'threaded'
+
+function onItsThread()
+	var c = openedKernel()
+	let kept = try c.keep(onThread as OnThread) otherwise panic("keep")
+	var how = "a result"
+	try threaded(c, address: kept.pointer()) otherwise (e) 'failed'
+		how = callText(e)
+	end 'failed'
+	print("on a thread of C's own: {how}, {times(c.runs)}\n")
+	try c.release(kept) otherwise panic("release")
+	c.close()
+end 'onItsThread'
+
+foreign type Jumps has library [jumps, "kernel32.dll"]
+	export var inside as String
+	// It calls the function with the number, and with 0 jumps to where the call with another waits, without unwinding.
+	foreign function which_copy(f Leaving, number CInt) returns CInt
+	foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments ForeignPointer)
+end 'Jumps'
+
+typealias Leaving = function(mutates Jumps, CInt)
+
+function leaps(mutates c Jumps, _ CInt)
+	_ = try c.which_copy(leaps, number: 0) otherwise (e) 'failed'
+		c.inside = callText(e)
+		return
+	end 'failed'
+end 'leaps'
+
+function raises(mutates c Jumps, code CUint32)
+	try c.RaiseException(code, flags: notContinuable, count: 0, arguments: ForeignPointer.none) otherwise (e) 'failed'
+		c.inside = callText(e)
+	end 'failed'
+end 'raises'
+
+function leaves(title String, way Leaving)
+	var c = try Jumps.open("nothing") otherwise panic("open")
+	print("{title}: {left(c, way: way)}, inside {c.inside}\n")
+	c.close()
+end 'leaves'
+
+function left(mutates c Jumps, way Leaving) returns String
+	_ = try c.which_copy(way, number: 1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'left'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(itself, image: dllRunning(callingItselfCode()))
+	writtenLibrary(top, name: jumps, image: dllRunning(jumpingBackCode()))
+	once()
+	releasedAndCalled()
+	repeated()
+	writes()
+	onItsThread()
+	leaves("a jump over it", way: leaps)
+	leaves("an exception past it", way: function(lib, _) gives raises(lib, code: exceptionOfTest))
+	leaves("an exception of C++ past it", way: function(lib, _) gives raises(lib, code: exceptionOfCpp))
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -145,6 +145,38 @@ function joinedFaults(faults ast.StringList) returns Option with String
 	return Option.some(faults.joined(separator: "\n"))
 end 'joinedFaults'
 
+// calmedPair are the programs of a seed whose units a generator calms: the program and its calm form.
+function calmedPair(consumes program fuzz.GeneratedProgram, consumes calmed fuzz.GeneratedProgram) returns SeedPrograms
+	var others = FormPrograms.create(0)
+	others.push(FormProgram.make(SeedForm.calmed, program: calmed))
+	return SeedPrograms.ofForms(program, others: others)
+end 'calmedPair'
+
+// mainRefusals is what the errors of the check say of a program of units in main.maxon: one in another file is on no line of a unit's.
+function mainRefusals(errs diag.ErrorList, program fuzz.GeneratedProgram) returns GeneratedRun
+	var run = GeneratedRun.new()
+	if errs.isEmpty() then return run
+	run.refuse(errs)
+	if program.files.count() == 1 then return run
+	for (i, error) in errs.enumerated() 'errors'
+		if not error.file.endsWith(fuzz.brandsMain) then try run.rejectedLines.set(i, value: 0) otherwise panic("fuzz: an error with no line")
+	end 'errors'
+	return run
+end 'mainRefusals'
+
+// calmedPairFaults are what the check does wrong with the programs of a calmedPair: a refusal that no unit explains, alone, or else the units
+// that break the rule and that it accepts, those of `accepts` in a message, and a refusal of the program with `calm`.
+function calmedPairFaults(options FuzzOptions, programs SeedPrograms, units Array with U, libraries FixLibraries, accepts String, calm String, mutates tally FuzzTally) uses U returns ast.StringList where U implements fuzz.TruthUnit
+	let checked = mainRefusals(checkedOnLibrary(options, program: programs.program, libraries: libraries), program: programs.program)
+	var verdict = refusalVerdict(checked, units: units, tally: tally.judged)
+	if not verdict.explained then return verdict.faults.clone()
+	let holes = holesOf(units, refused: verdict.refused)
+	if holes.count() > 0 then verdict.faults.push("the checker accepts cases {accepts}:{unitsText(units, numbers: holes)}")
+	let calmed = checkedOnLibrary(options, program: (try programs.others.get(0) otherwise panic("fuzz: a program with no calm form")).program, libraries: libraries)
+	if not calmed.isEmpty() then verdict.faults.push("the checker refuses the program with {calm}: {joinErrors(calmed)}")
+	return verdict.faults.clone()
+end 'calmedPairFaults'
+
 // judgedSeed fails the seed with fault, or counts it accepted when it has none.
 function judgedSeed(options FuzzOptions, seed Count, fault Option with String, mutates tally FuzzTally)
 	if fault.isSome() 'failed'

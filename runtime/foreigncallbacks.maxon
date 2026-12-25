@@ -12,7 +12,8 @@
 //
 // All of it is linked only where the live code binds a function to a slot (ir.linkOptions, whose witness foreignSlotTaken is).
 //
-// Each system's files define foreignTicks, foreignSpinTicks, foreignThread, servedEnded, foreignErrorsHeld and foreignErrorsPutBack.
+// Each system's files define foreignTicks, foreignSpinTicks, foreignThread, foreignStackBounds, foreignErrnoPlace, servedEnded, foreignErrorsHeld and
+// foreignErrorsPutBack.
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// What the program keeps of the callbacks of a worker, a box of its own: the record of a worker names it where its own request, which is made
@@ -511,16 +512,13 @@
 	// The worker's side, on the thread that serves the requests and in C's frames. It takes no box of the heap and panics nowhere, as foreign.maxon
 	// says of the whole role.
 
-	// What the worker keeps of callbacks, past the words of its record that every worker has, in the same pages: the record of the request
-	// during which C runs, or 0 while it runs in none; the frame of the innermost callback that C waits for, or 0, and how many it waits for;
-	// the thread that serves; and the room of the routines that the slots are bound to.
-	let servedRunning = 104 as Count
+	// What the worker keeps of callbacks, past the words of its record that every worker has, in the same pages: how many callbacks C waits for, the
+	// thread that serves, the room of the levels, and that of the routines that the slots are bound to.
+	let servedDepth = 104 as Count
 
-	let servedFrame = 112 as Count
+	let servedThread = 112 as Count
 
-	let servedDepth = 120 as Count
-
-	let servedThread = 128 as Count
+	let servedLevels = 120 as Count
 
 	let servedRoutines = 136 as Count
 
@@ -528,6 +526,23 @@
 	let servedRoutineBytes = 16 as Count
 
 	let servedResultOffset = 8 as Count
+
+	// A level is what a callback finds of the calls around it, one for each callback that C waits for and one for none: the number of the request during
+	// which C runs there, or 0 while it runs in none, where that request's area ends, and the frame of the callback, or 0. It lies in pages of the worker's
+	// and not in the frames that it tells of, which are C's to leave: a jump goes over them, and a fiber's go with its stack.
+	let servedLevelNumber = 0 as Count
+
+	let servedLevelEnd = 8 as Count
+
+	let servedLevelFrame = 16 as Count
+
+	let servedLevelBytes = 24 as Count
+
+	// servedLevel is the address of a level, until the next one is asked for.
+	function servedLevel(served Count, depth Count) returns Count
+		let at = servedEntries(depth, each: servedLevelBytes)
+		return fieldAt(servedRoomOf(fieldAt(served, offset: servedLevels), bytes: __Raw.wrappingAdd(at, right: servedLevelBytes)), offset: at)
+	end 'servedLevel'
 
 	// requestReplied is requestRepliedPlain with what the program checks a message by: a reply names the request that it answers, and a callback the one
 	// that C runs in. The first message, the answer to the start, keeps for a callback what it finds the worker by, and has the system know the
@@ -580,24 +595,31 @@
 
 	// callServed is callServedPlain, during which C may call back.
 	function callServed(served Count, serving Count) returns Count
-		let outer = wordAt(served, offset: servedRunning)
-		__Raw.storeWord(served, offset: servedRunning, value: serving)
+		let depth = wordAt(served, offset: servedDepth)
+		let level = servedLevel(served, depth: depth)
+		__Raw.storeWord(level, offset: servedLevelNumber, value: wordAt(serving, offset: servingNumber))
+		__Raw.storeWord(level, offset: servedLevelEnd, value: wordAt(serving, offset: servingEnd))
 		let result = callServedPlain(served, serving: serving)
-		__Raw.storeWord(served, offset: servedRunning, value: outer)
+		__Raw.storeWord(servedLevel(served, depth: depth), offset: servedLevelNumber, value: 0)
 		return result
 	end 'callServed'
 
-	// stubCalled is stubCalledPlain, to which C has to come back with as many callbacks waited for as it began with: with more, C jumped over one.
+	// stubCalled is stubCalledPlain, to which C has to come back on the thread that it was called on, with as many callbacks waited for as it began with:
+	// with more, C left one, by a jump over it or on another fiber. This is what holds the order of calls and callbacks, whatever stacks they lie on: a
+	// callback ends by the program's answer alone, which comes to the last one, so a depth is that of one call at the most.
 	function stubCalled(served Count, stub Count, call Count, address Count) returns Count
 		let depth = wordAt(served, offset: servedDepth)
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: foreignErrnoPlace(served))
 		let result = stubCalledPlain(served, stub: stub, call: call, address: address)
-		if wordAt(served, offset: servedDepth) != depth then servedEnded(served, reason: foreignEndingBroken)
+		// A worker that starts calls C before it has greeted its program and noted its thread.
+		let thread = wordAt(served, offset: servedThread)
+		let elsewhere = thread != 0 and thread != foreignThread()
+		if elsewhere or wordAt(served, offset: servedDepth) != depth then servedEnded(served, reason: foreignEndingBroken)
 		return result
 	end 'stubCalled'
 
 	// foreignEntered is what the stub of a slot calls, on C's stack: it gives the program C's arguments and gives C the answer. frame is the record of
-	// C's registers, which the entry made on the stack, and so also tells how deep the stack is: an entry that C still waits for lies above
-	// each later one, unless C jumped over it.
+	// C's registers, which the entry made on the stack.
 	//
 	// A callback that no program answers ends the worker at once, by its reason, and says nothing: a thread that C made may not read what the
 	// serving thread writes, and a load, a look up and the close have nobody to serve a request.
@@ -605,32 +627,51 @@
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 		servedUnlessForked(served)
 		if foreignThread() != wordAt(served, offset: servedThread) then servedEnded(served, reason: foreignEndingBroken)
-		let running = wordAt(served, offset: servedRunning)
-		if running == 0 then servedEnded(served, reason: foreignEndingOutside)
-		let outer = wordAt(served, offset: servedFrame)
+		let depth = wordAt(served, offset: servedDepth)
+		let running = servedLevel(served, depth: depth)
+		let number = wordAt(running, offset: servedLevelNumber)
+		if number == 0 then servedEnded(served, reason: foreignEndingOutside)
 		let routine = servedEntries(slot, each: servedRoutineBytes)
-		if (outer != 0 and frame >= outer) or routine >= wordAt(served, offset: servedRoutines + wordBytes) then servedEnded(served, reason: foreignEndingBroken)
+		if hasLeftCallback(served, depth: depth, frame: frame) or routine >= wordAt(served, offset: servedRoutines + wordBytes) then servedEnded(served, reason: foreignEndingBroken)
 		let routines = wordAt(served, offset: servedRoutines)
 		let entryRoutine = wordAt(routines, offset: routine)
 		if entryRoutine == 0 then servedEnded(served, reason: foreignEndingBroken)
 		let view = wordAt(served, offset: servedView)
-		let depth = wordAt(served, offset: servedDepth)
-		let area = fieldAt(foreignArea(view), offset: foreignRounded(wordAt(running, offset: servingEnd), step: foreignBlockAlignment))
-		__Raw.storeWord(served, offset: servedRunning, value: 0)
-		__Raw.storeWord(served, offset: servedFrame, value: frame)
-		__Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(depth, right: 1))
+		let area = fieldAt(foreignArea(view), offset: foreignRounded(wordAt(running, offset: servedLevelEnd), step: foreignBlockAlignment))
+		let deeper = __Raw.wrappingAdd(depth, right: 1)
+		__Raw.storeWord(servedLevel(served, depth: deeper), offset: servedLevelFrame, value: frame)
+		__Raw.storeWord(served, offset: servedDepth, value: deeper)
 		foreignEntryRoom(area)
 		let until = __Raw.callCode2(entryRoutine, arg1: frame, arg2: area)
 		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: slot)
 		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: __Raw.wrappingSub(until, right: foreignArea(view)))
-		requestReplied(served, number: wordAt(running, offset: servingNumber), status: foreignCallbackAsked)
+		requestReplied(served, number: number, status: foreignCallbackAsked)
 		answerAwaited(served)
 		if wordAt(view, offset: foreignAnswerStatusOffset) != foreignOk then servedEnded(served, reason: foreignEndingRefused)
 		__Raw.storeWord(served, offset: servedDepth, value: depth)
-		__Raw.storeWord(served, offset: servedFrame, value: outer)
-		__Raw.storeWord(served, offset: servedRunning, value: running)
 		return __Raw.callCode2(wordAt(routines, offset: __Raw.wrappingAdd(routine, right: servedResultOffset)), arg1: frame, arg2: area)
 	end 'foreignEntered'
+
+	// hasLeftCallback is whether C is seen to have jumped over a callback before it made one whose record is frame. A callback that C waits for lies above
+	// every later frame of its own stack, so the last one that lies on this stack decides. One on another stack says nothing: C runs fibers beside each
+	// other. A stack that the system does not know of is not looked at. What this does not see ends the worker as C returns (stubCalled).
+	function hasLeftCallback(served Count, depth Count, frame Count) returns bool
+		let bounds = __Raw.frameBuffer(2 * wordBytes)
+		foreignStackBounds(served, bounds: bounds)
+		if not isWithin(bounds, address: frame) then return false
+		var at = depth
+		while at != 0 'callbacks'
+			let waiting = wordAt(servedLevel(served, depth: at), offset: servedLevelFrame)
+			if isWithin(bounds, address: waiting) then return frame >= waiting
+			at = __Raw.wrappingSub(at, right: 1)
+		end 'callbacks'
+		return false
+	end 'hasLeftCallback'
+
+	// isWithin is whether an address lies in a stack, the two words at bounds its lowest address and the one after its highest.
+	function isWithin(bounds Count, address Count) returns bool
+		return address >= wordAt(bounds, offset: 0) and address < wordAt(bounds, offset: wordBytes)
+	end 'isWithin'
 
 	// answerAwaited serves the requests that the program makes while it runs the function that C called, each as requestServed does, until the answer
 	// comes.
@@ -653,8 +694,12 @@
 		end 'requests'
 	end 'answerAwaited'
 
-	// foreignJumped ends the worker for the handler of the entry, which the system asks as an exception or a jump of C's unwinds past it.
-	function foreignJumped()
+	// foreignJumped ends the worker for the handler of the entry, which the system asks as frames are left past it, for an exception or a jump of a
+	// code. The system leaves them for a fault too, where nothing took it, and a fault says what it is wherever it comes.
+	function foreignJumped(code Count)
+		#if os(Windows)
+			servedUnlessFaulted(code)
+		#endif
 		servedEnded(wordAt(__Raw.foreignWorkersAddress(), offset: 0), reason: foreignEndingBroken)
 	end 'foreignJumped'
 

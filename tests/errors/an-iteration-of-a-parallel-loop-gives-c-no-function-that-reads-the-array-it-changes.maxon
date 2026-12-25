@@ -1,0 +1,90 @@
+// The body of a parallel loop that changes library values gives C no function that reads the array of them, for one call or kept, by
+// itself, by a name or behind another closure, and lends C no part of another element. A library value from around the loop is changed by
+// no iteration, so none calls its C, not even with a part of that value, which a plain call may lend.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+typealias Values = Array with CInt
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+typealias Counting = function(mutates Libc, Cell, Cell) returns CInt mutates captures
+
+typealias Texts = Array with String
+
+typealias Libcs = Array with Libc
+
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+type App
+	export var title as String
+	export var notes as Texts
+end 'App'
+
+foreign type Libc has library "ucrtbase.dll"
+	export var app as App
+	foreign function qsort(mutates values Values, count CSize, width CSize, compare Compare)
+	foreign function bsearch(key Cell, values Values, count CSize, width CSize, mutates compare Counting) returns ForeignPointer
+	foreign function strlen(text String) returns CSize
+end 'Libc'
+
+function sign(count Count) returns CInt
+	return 1 if count > 1 else -1
+end 'sign'
+
+function counted(mutates calls Count, count Count) returns CInt
+	calls = count
+	return sign(count)
+end 'counted'
+
+function given(mutates libs Libcs, consumes values Values)
+	parallel c in libs 'each'
+		var own = values.clone()
+		try c.qsort(own, count: 2, width: 4, compare: function(_, _, _) gives sign(libs.count())) otherwise ignore
+		let named = (function(_, _, _) gives sign(libs.count())) as Compare
+		try c.qsort(own, count: 2, width: 4, compare: named) otherwise ignore
+		var calls = 0 as Count
+		_ = try c.bsearch(Cell.of(1), values: own, count: 2, width: 4, compare: function(_, _, _) gives counted(calls, count: libs.count())) otherwise ForeignPointer.none
+		c.app.title = "{calls}"
+	end 'each'
+end 'given'
+
+function kept(mutates libs Libcs)
+	parallel c in libs 'each'
+		let hold = try c.keep((function(_, _, _) gives sign(libs.count())) as Compare) otherwise panic("keep")
+		try c.release(hold) otherwise ignore
+	end 'each'
+end 'kept'
+
+function lent(mutates libs Libcs)
+	if libs.isEmpty() then return
+	parallel c in libs 'each'
+		_ = try c.strlen(c.app.title) otherwise 0
+		_ = try c.strlen(libs.get(0).app.title) otherwise 0
+	end 'each'
+end 'lent'
+
+function around(mutates c Libc)
+	parallel note in c.app.notes 'each'
+		note = "{try c.strlen(c.app.title) otherwise 0}"
+	end 'each'
+end 'around'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 47:49 containing 'c' is passed mutates to this call, and the closure passed to this call reads 'libs', which overlaps it, so the callee would reach one place through two names; pass separate values
+// expect-error: E3962 at 47:49 containing the parallel loop lends each element of 'libs' to its own iteration to change, so its body cannot call this closure or pass it on: it reads 'libs', which another iteration is changing; call it outside the loop, or bind before the loop what it needs of 'libs'
+// expect-error: E3186 at 49:49 containing 'c' is passed mutates to this call, and 'named' reads 'libs', which overlaps it, so the callee would reach one place through two names; pass separate values
+// expect-error: E3962 at 49:49 containing the parallel loop lends each element of 'libs' to its own iteration to change, so its body cannot call 'named' or pass it on: it reads 'libs', which another iteration is changing; call it outside the loop, or bind before the loop what it needs of 'libs'
+// expect-error: E3186 at 51:75 containing 'c' is passed mutates to this call, and the closure passed to this call changes 'libs', which overlaps it, so the callee would reach one place through two names; pass separate values
+// expect-error: E3962 at 51:75 containing the parallel loop lends each element of 'libs' to its own iteration to change, so its body cannot call this closure or pass it on: it reads 'libs', which another iteration is changing; call it outside the loop, or bind before the loop what it needs of 'libs'
+// expect-error: E3962 at 51:121
+// expect-error: E3925 at 58:70 containing this function value borrows 'libs', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow; 'Array with Libc' cannot be copied ('Array with Libc' holds 'Libc' as its elements; 'Libc' has a destructor), so pass the value to the function value's call as an argument instead
+// expect-error: E3962 at 67:20
+// expect-error: E3962 at 73:16

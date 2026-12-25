@@ -1,0 +1,41 @@
+// The judge of the foreign lane over a sample of the generator's programs, over a check that refuses nothing, and over a program that prints
+// another value than C was lent.
+
+let foreignSampleCount = 8 as Count
+
+function requireForeignFault(options FuzzOptions, program fuzz.ForeignProgram, libraries FixLibraries, shared SharedRuntime, says String)
+	var tally = FuzzTally.new()
+	let fault = try foreignFault(options, program: program, libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: the program writes no output")
+	if not fault.isSome() or not fault.clone().unwrap().contains(says) then panic("fuzz: the judge of foreign cases does not say that a program {says}")
+end 'requireForeignFault'
+
+test 'a sample of the foreign generator is judged by its truth, and a program calmed in its place or that reads another value is refused by the judge'
+	var process = TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.foreign)
+	let library = checkoutLibrary(options)
+	let libraries = foreignLibraries(foreignSampleCount, given: options.base)
+	var errs = diag.ErrorList.create(0)
+	let shared = nativeRuntime(options, errs: errs)
+	requireNoRuntimeErrors(errs)
+	var tally = FuzzTally.new()
+	for seed in 1 upto foreignSampleCount + 1 'seeds'
+		var program = fuzz.generateForeign(seed, library: library)
+		let fault = try foreignFault(options, program: program, libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: the program writes no output")
+		if fault.isSome() then panic("fuzz: the foreign generator's seed {seed}: {fault.unwrap()}")
+		if not program.cases.containsWhere(function(each fuzz.ForeignCase) gives each.breaks()) then continue 'seeds'
+		if hostTarget().name() == foreignTarget 'misread'
+			let told = program.stdout.clone()
+			program.stdout = "{told}another"
+			requireForeignFault(options, program: program, libraries: libraries, shared: shared, says: "reads other than the parts that C was lent")
+			program.stdout = told
+		end 'misread'
+		// The calm program is refused nothing, as a compiler with no rule would refuse the program nothing.
+		program.source = program.calmed.clone()
+		requireForeignFault(options, program: program, libraries: libraries, shared: shared, says: "accepts cases that lend a part of a library value")
+	end 'seeds'
+	process.ended()
+end 'a sample of the foreign generator is judged by its truth, and a program calmed in its place or that reads another value is refused by the judge'
+
+test 'the foreign lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'
+	requireAlwaysNative(commandline.fuzzForeignFlag, lane: FuzzLane.foreign)
+end 'the foreign lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'

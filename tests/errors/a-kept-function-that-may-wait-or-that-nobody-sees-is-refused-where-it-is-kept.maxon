@@ -1,0 +1,62 @@
+// C may call a kept function during any later call of the library, whoever makes it, a message among them. So it is held to a
+// message's rules where it is kept: it waits on no other party, and the check sees what it calls.
+// expect-error: E3210 at 45:21 containing 'asks' is kept by 'keep', so C may call it during any later call of 'Crt' and it may not wait on another party, which it does (
+// expect-error: E3210 at 47:21 containing 'asksThrough' is kept by 'keep', so C may call it during any later call of 'Crt' and it may not wait on another party
+// expect-error: E3221 at 49:21 containing this function value is kept by 'keep', so C may call it during any later call of 'Crt', but the check cannot see which function it is, and one it cannot see may wait on another party; keep a function named here, or a closure written here
+// expect-error: E3221 at 51:21 containing 'runs' is kept by 'keep', so C may call it during any later call of 'Crt', but it calls what the check cannot see
+// expect-error: E3210 at 54:21 containing this closure is kept by 'keep', so C may call it during any later call of 'Crt' and it may not wait on another party
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+service Teller has stopPolicy Drain
+	var told as CInt
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function tell() returns CInt has backlogPolicy Keep
+		return told
+	end 'tell'
+end 'Teller'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var hook as Plain
+	export var teller as Teller.handle
+end 'Crt'
+
+function asks(mutates c Crt, n CInt) returns CInt
+	return try await c.teller.tell() otherwise 0
+end 'asks'
+
+function asksThrough(mutates c Crt, n CInt) returns CInt
+	return asks(c, n: n)
+end 'asksThrough'
+
+function runs(mutates c Crt, n CInt) returns CInt
+	let f = c.hook
+	return f(c, n)
+end 'runs'
+
+function number(n CInt) returns CInt
+	return n
+end 'number'
+
+function keeps(mutates c Crt, given Plain) throws ForeignError
+	let a = try c.keep(asks)
+	try c.release(a)
+	let b = try c.keep(asksThrough)
+	try c.release(b)
+	let d = try c.keep(given)
+	try c.release(d)
+	let e = try c.keep(runs)
+	try c.release(e)
+	let t = c.teller
+	let f = try c.keep(function(mutates _ Crt, _ CInt) gives try await t.tell() otherwise 0)
+	try c.release(f)
+end 'keeps'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

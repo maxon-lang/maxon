@@ -1,0 +1,195 @@
+// C is given a function by its name, one that was chosen, one that a closure captured, a parameter's that is passed on, the clone of one
+// in a field, a default argument, and the function of an instance of a generic foreign type, whose fields it changes. A closure
+// lends what it borrows for the call alone, and what a function captured by value goes with it.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> chosen: 9 5 1 -3
+//> chosen: -3 1 5 9
+//> captured: 9 5 1 -3
+//> passed on: 1 5 9 -3
+//> passed on twice: 9 5 1 -3
+//> of a field: -3 1 5 9
+//> by default: -3 1 5 9
+//> by the default of a wrapper: 9 5 1 -3
+//> of a list: 9 5 1 -3
+//> an instance of texts: 9 5 1 -3, grown true
+//> an instance of numbers: -3 1 5 9, grown true
+//> boxes left by 50 rounds: 0
+
+typealias Tally = int(0 to 1000000)
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+foreign type Libc has library "ucrtbase.dll"
+	export var way as Compare
+	foreign function qsort(mutates values CIntArray, count CSize = 4, width CSize = 4, compare Compare = ascending)
+
+	// sorted sorts by a function that it passes on.
+	function sorted(mutates self, mutates values CIntArray, compare Compare = descending) throws ForeignError
+		try self.qsort(values, compare: compare)
+	end 'sorted'
+
+	// sortedOwn sorts by the function in a field, of which the call has a clone, since it holds the value.
+	function sortedOwn(mutates self, mutates values CIntArray) throws ForeignError
+		try self.qsort(values, compare: self.way.clone())
+	end 'sortedOwn'
+end 'Libc'
+
+foreign type Sorter uses App has library "ucrtbase.dll"
+	export var app as App
+	export typealias Ordering = function(mutates Self, Cell, Cell) returns CInt
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Ordering)
+
+	// both sorts by a function that it passes on, which every instance has its own type of.
+	function both(mutates self, mutates values CIntArray, compare Ordering) throws ForeignError
+		try self.qsort(values, count: 4, width: 4, compare: compare)
+	end 'both'
+end 'Sorter'
+
+typealias Titles = Array with String
+
+typealias TitleSorter = Sorter with Titles
+
+typealias TallySorter = Sorter with Tally
+
+type Chosen
+	export let compare as Compare
+
+	static function of(consumes compare Compare) returns Self
+		return Self{compare: compare}
+	end 'of'
+end 'Chosen'
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function ascending(mutates _ Libc, a Cell, b Cell) returns CInt
+	return order(a, b: b)
+end 'ascending'
+
+function descending(mutates _ Libc, a Cell, b Cell) returns CInt
+	return order(b, b: a)
+end 'descending'
+
+function unsorted() returns CIntArray
+	return [5, -3, 9, 1]
+end 'unsorted'
+
+function shown(title String, values CIntArray)
+	print("{title}: {values.joined(" ")}\n")
+end 'shown'
+
+function byTitles(mutates c TitleSorter, a Cell, b Cell) returns CInt
+	c.app.push("{a.value}")
+	return order(b, b: a)
+end 'byTitles'
+
+function byTally(mutates c TallySorter, a Cell, b Cell) returns CInt
+	c.app = try c.app + 1 otherwise panic("many")
+	return order(a, b: b)
+end 'byTally'
+
+function chosen(mutates c Libc, upwards bool) throws ForeignError
+	var values = unsorted()
+	let way = ascending if upwards else descending
+	try c.qsort(values, compare: way)
+	shown("chosen", values: values)
+end 'chosen'
+
+// captured gives C a closure that captured a function value and a number, by which the numbers below it go last.
+function captured(mutates c Libc, way Compare) throws ForeignError
+	var values = unsorted()
+	try c.qsort(values, compare: function(lib, a, b) gives way(lib, a, b))
+	shown("captured", values: values)
+	try passed(c, values: values, least: 0)
+	shown("passed on", values: values)
+	try passedTwice(c, values: values, way: way)
+	shown("passed on twice", values: values)
+end 'captured'
+
+function passed(mutates c Libc, mutates values CIntArray, least CInt) throws ForeignError
+	try c.sorted(values, compare: function(_, a, b) gives lastBelow(least, a: a, b: b))
+end 'passed'
+
+function lastBelow(least CInt, a Cell, b Cell) returns CInt
+	if a.value < least and b.value >= least then return 1
+	if b.value < least and a.value >= least then return -1
+	return order(a, b: b)
+end 'lastBelow'
+
+function passedTwice(mutates c Libc, mutates values CIntArray, way Compare) throws ForeignError
+	try c.sorted(values, compare: way)
+end 'passedTwice'
+
+function byDefault(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	try c.sortedOwn(values)
+	shown("of a field", values: values)
+	values = unsorted()
+	try c.qsort(values)
+	shown("by default", values: values)
+	try c.sorted(values)
+	shown("by the default of a wrapper", values: values)
+	values = unsorted()
+	let ways = [Chosen.of(ascending), Chosen.of(descending)] as Array with Chosen
+	for way in ways 'ways'
+		try c.qsort(values, compare: way.compare)
+	end 'ways'
+	shown("of a list", values: values)
+end 'byDefault'
+
+function instances() throws ForeignError
+	var titles = try TitleSorter.open(Titles.create(0)) otherwise panic("open")
+	var tally = try TallySorter.open(0) otherwise panic("open")
+	var values = unsorted()
+	try titles.both(values, compare: byTitles) otherwise panic("a sort by titles failed")
+	print("an instance of texts: {values.joined(" ")}, grown {titles.app.count() >= 3}\n")
+	try tally.qsort(values, count: 4, width: 4, compare: byTally) otherwise panic("a sort by a tally failed")
+	print("an instance of numbers: {values.joined(" ")}, grown {tally.app >= 3}\n")
+	titles.close()
+	tally.close()
+end 'instances'
+
+function round(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	let titles = ["a", "b"] as Titles
+	try c.qsort(values, compare: function(_, a, b) gives order(a, b: b) if titles.count() == 2 else 0)
+	try passed(c, values: values, least: 0)
+	try c.sortedOwn(values)
+end 'round'
+
+function rounds(mutates c Libc) throws ForeignError
+	try round(c)
+	let before = HeapStats.allocationsLive()
+	for _ in 0 upto 50 'again'
+		try round(c)
+	end 'again'
+	let after = HeapStats.allocationsLive()
+	print("boxes left by 50 rounds: {try after - before otherwise panic("fewer boxes than before")}\n")
+end 'rounds'
+
+function all(mutates c Libc) throws ForeignError
+	try chosen(c, upwards: false)
+	try chosen(c, upwards: true)
+	try captured(c, way: descending)
+	try byDefault(c)
+	try instances()
+	try rounds(c)
+end 'all'
+
+function main() returns ExitCode
+	var c = try Libc.open(ascending) otherwise panic("open")
+	try all(c) otherwise (e) 'failed'
+		print("a sort failed: {e}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

@@ -30,6 +30,23 @@ function entryDue(entry ir.Rt, target ast.Target, serves bool) returns bool
 	return serves
 end 'entryDue'
 
+let callbackType = "typealias Entry = function(mutates Maths, CInt)\n\nforeign type Maths has library \"m\"\n\tforeign function each(step Entry)\nend 'Maths'\n\nfunction onExit(mutates c Maths, code CInt)\n\tprint(\"\{code\}\\n\")\nend 'onExit'\n\nfunction keeps(mutates c Maths) throws ForeignError\n\tlet kept = try c.keep(onExit)\n\ttry c.release(kept)\nend 'keeps'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'a function that C calls is refused where it is given on each target that calls C and is not of its own list'
+	let targets = ast.callbackTargets()
+	for target in ast.foreignTargets() 'targets'
+		let refusal = "E3104 C calls a function of the program only on {table.joinedWords(ast.targetNames(targets))}, not on {target.name()}: write this inside '#if {ast.directiveCondition(targets)}'"
+		let expected = "" if ast.targetIndex(targets, target: target).isSome() else "{refusal}\n{refusal}"
+		table.assertEqStr(errorsOf("callback", main: callbackType, store: "", target: target), expected: expected, label: "the errors on {target.name()}")
+	end 'targets'
+end 'a function that C calls is refused where it is given on each target that calls C and is not of its own list'
+
+test 'the description of E3104 names the targets on which C calls the program'
+	let described = diag.describeCode(diag.errTargetUnsupported).unwrap()
+	let wanted = "for a target other than {table.joinedWords(ast.targetNames(ast.callbackTargets()))}: write it inside `#if {ast.directiveCondition(ast.callbackTargets())}`."
+	if not described.contains(wanted) then panic("the row of E3104 in codes.tsv is to hold: {wanted}")
+end 'the description of E3104 names the targets on which C calls the program'
+
 // A system may have the worker before its targets are of the list, as macOS does.
 test 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
 	var entries = 0 as Count

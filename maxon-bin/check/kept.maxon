@@ -1,0 +1,105 @@
+// What a foreign value keeps by its `keep`: a function that C may call during any later call of the library, whoever makes that
+// call. So it is held to what a message of a service is (refuseAsHeld), where a function that C calls for one call alone is the code of
+// the caller, who may wait.
+
+// PendingKept is a function value that a call of `keep` is given at the node value, by a value of the type library, whose facts exist
+// once the bodies of the module are checked.
+type PendingKept
+	var value as ast.NodeID
+	var library as ast.TypeID
+
+	static function make(value ast.NodeID, library ast.TypeID) returns PendingKept
+		return PendingKept{value: value, library: library}
+	end 'make'
+end 'PendingKept'
+
+typealias PendingKeptList = Array with PendingKept
+
+// KeepCall is the call node of the `keep` of a value of the type library.
+type KeepCall
+	var node as ast.NodeID
+	var library as ast.TypeID
+
+	static function make(node ast.NodeID, library ast.TypeID) returns KeepCall
+		return KeepCall{node: node, library: library}
+	end 'make'
+end 'KeepCall'
+
+// keepCallOf is the call node of f as a KeepCall where f is the `keep` of a foreign type, of the instance whose arguments are given.
+function keepCallOf(p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, f ast.FuncID, given ast.TypeIDList) returns Option with KeepCall
+	let member = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).foreignMember()
+	if not member.isSome() or member.unwrap() != ast.ForeignMember.keep then return Option.none
+	let origin = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy)
+	let own = ast.selfType(ms.types, reads: p.types, declTy: origin)
+	let params = genericsOfOwner(p, ms: ms, f: f)
+	let library = ast.substituteType(ms.types, reads: p.types, t: own, params: params, args: given)
+	return Option.some(KeepCall.make(node, library: library))
+end 'keepCallOf'
+
+// typedParam is how the parameter name, at index of the closure e that no function type is expected of, is written with a type: the
+// first of one that a foreign value keeps is that value.
+function typedParam(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, index Count, name String) returns String
+	let general = "function({name} Count) gives ..."
+	if index > 0 then return general
+	return match c.keeping 'keeping'
+		none gives general
+		some(kept) gives "function(mutates {name} {nameOfType(p, ms: ms, t: kept.library)}, ...) gives ..." if isArgument(ms.tree(), call: kept.node, e: e) else general
+	end 'keeping'
+end 'typedParam'
+
+// isArgument is whether e is the value of an argument of call.
+function isArgument(t ast.Tree, call ast.NodeID, e ast.NodeID) returns bool
+	let args = ast.callExprArgsRef(t, id: call)
+	for i in 0 upto t.listLen(args) 'args'
+		if ast.through(t, e: ast.argValue(t, id: t.listAt(args, index: i) as ast.NodeID)) == e then return true
+	end 'args'
+	return false
+end 'isArgument'
+
+// refusesKept refuses (E3934) what the call info gives a `keep` or a `release` of a foreign value where no C of that library calls such
+// a function, and is whether it did. What a `keep` is given is held to a message's rules once the bodies are checked (verifyKept).
+function refusesKept(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
+	if info.fn == ast.noFunc then return false
+	return match ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).foreignMember() 'member'
+		some(member) gives refusesKeeper(c, p: p, ms: ms, info: info, member: member, errs: errs)
+		none gives false
+	end 'member'
+end 'refusesKept'
+
+function refusesKeeper(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, member ast.ForeignMember, mutates errs diag.ErrorList) returns bool
+	let keeps = member == ast.ForeignMember.keep
+	if not keeps and member != ast.ForeignMember.release then return false
+	let value = info.orderedAt(0)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).clone()
+	let library = ast.substituteType(ms.types, reads: p.types, t: entry.ownerTy, params: entry.generics, args: info.typeArgs)
+	// The type of the function is the last type parameter of both (supplyForeignKeeper).
+	let callback = ast.substituteType(ms.types, reads: p.types, t: try entry.generics.last() otherwise panic("check: a kept function has no type"), params: entry.generics, args: info.typeArgs)
+	let place = "what '{member.name}' is given" if keeps else "the function of what '{member.name}' is given"
+	let from = ast.scopeOf(p, ms: ms, library: library, reads: c.reads)
+	let mark = errs.count()
+	failCrossing(c, p: p, ms: ms, from: from, at: value, crossing: ast.foreignCallback(p, ms: ms, from: from, library: library, t: callback, place: place), errs: errs)
+	if failedSince(errs, mark: mark) then return true
+	if keeps then c.pendingKept.push(PendingKept.make(value, library: library))
+	return false
+end 'refusesKeeper'
+
+// verifyKept refuses each function that a foreign value keeps and that is not one a message may call, where `keep` is given it.
+function verifyKept(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var sent = ReportedAt.new()
+	for kept in c.pendingKept.clone() 'kept'
+		verifyKeptFunction(c, p: p, ms: ms, kept: kept, sent: sent, errs: errs)
+	end 'kept'
+end 'verifyKept'
+
+function verifyKeptFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, kept PendingKept, mutates sent ReportedAt, mutates errs diag.ErrorList)
+	let calls = "is kept by '{ast.ForeignMember.keep.name}', so C may call it during any later call of '{nameOfType(p, ms: ms, t: kept.library)}'"
+	let given = functionWritten(c, ms: ms, value: kept.value)
+	let isClosure = ms.tree().kindOf(given) == ast.NodeKind.closureExpr
+	let f = c.typing.closures.expect(given as Count, what: "closure").fn if isClosure else functionOfValue(c, p: p, ms: ms, e: given)
+	if f == ast.noFunc 'unknown'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: kept.value), code: diag.errHolderMayWait, msg: "this function value {calls}, but the check cannot see which function it is, and one it cannot see may wait on another party; keep a function named here, or a closure written here", errs: errs)
+		return
+	end 'unknown'
+	let subject = "this closure" if isClosure else "'{funcTitle(p, ms: ms, f: f)}'"
+	refuseAsHeld(c, p: p, ms: ms, f: f, at: kept.value, held: "{subject} {calls}", instead: "leave the wait to the code that calls the library", sent: sent, errs: errs)
+end 'verifyKeptFunction'

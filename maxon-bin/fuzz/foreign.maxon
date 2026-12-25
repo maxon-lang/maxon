@@ -1,0 +1,567 @@
+// The foreign generator writes programs over the rule that a C function may be lent a part of the library value that it is called on, since C
+// reads a copy made before it starts (ast.isReadBeforeCall). A program is the declarations of foreign.txt and cases, each with a foreign
+// type of its own: the case lends the type's `_lfind`, which calls the program back for each element, a part of the fields of the type's
+// value, and at a drawn call the function of the program replaces some of those fields, which frees what C was lent a copy of. The
+// generator knows what C hands the function at each call, and so what the case prints.
+//
+// It knows too whether a case breaks the rule: one that lends the part to a function that is no C function, to a C function that may
+// write it, beside an argument that changes it or with a use after the call of the name it is lent by. Such a case has a calm form, which
+// lends a copy that the program makes, and prints the same.
+
+let foreignMinCases = 3 as Count
+
+let foreignExtraCases = 4 as Count
+
+// caseMarker starts the part of the library that a program declares for each case.
+let caseMarker = "// ---- each case\n"
+
+// caseMark stands in that part for the number of the case.
+let caseMark = "$N"
+
+let foreignMostElements = 5 as Count
+
+// The values of the fields before a function of the program replaces them, and after: two digits and three, and each a CUint8.
+let oldValuesFrom = 10 as Count
+
+let oldValues = 90 as Count
+
+let newValuesFrom = 100 as Count
+
+let newValues = 100 as Count
+
+// FieldValues are the numbers that the values of a case's fields are made of: the key's, the box's, and those of the row's two elements.
+type FieldValues
+	var key as Count
+	var boxed as Count
+	var element as Count
+	var other as Count
+
+	static function draw(mutates rng Rand, from Count, extra Count) returns FieldValues
+		return FieldValues{key: rng.atLeast(from, extra: extra), boxed: rng.atLeast(from, extra: extra), element: rng.atLeast(from, extra: extra), other: rng.atLeast(from, extra: extra)}
+	end 'draw'
+
+	// of is the number of the part that a source is.
+	function of(source ForeignSource) returns Count
+		return match source 'source'
+			field or
+			lent or
+			bound or
+			trimmed or
+			copied gives key
+			nested gives boxed
+			element or
+			boundElement gives self.element
+		end 'source'
+	end 'of'
+end 'FieldValues'
+
+// ForeignKind is what the part is that a case lends.
+enum ForeignKind
+	text
+	wide
+	maybeText
+	note
+	maybeNote
+	printed
+	frame
+	ids
+	frames
+	pointer
+	flag
+
+	// type is the type of the part.
+	function type() returns String
+		return match self 'kind'
+			text gives "String"
+			wide gives "WideText"
+			maybeText gives "Option {kwWith} String"
+			note gives "Note"
+			maybeNote gives "Option {kwWith} Note"
+			printed gives "Printed"
+			frame gives "Frame"
+			ids gives "Ids"
+			frames gives "Frames"
+			pointer gives "ForeignPointer"
+			flag gives "bool"
+		end 'kind'
+	end 'type'
+
+	// handed is the type that the function takes C's pointer to the part as: an array's is one to its first element, and C is given a
+	// bool where it takes a pointer.
+	function handed() returns String
+		return match self 'kind'
+			text or
+			wide or
+			maybeText or
+			note or
+			maybeNote or
+			printed or
+			frame or
+			pointer gives self.type()
+			ids gives "Id"
+			frames gives "Frame"
+			flag gives "ForeignPointer"
+		end 'kind'
+	end 'handed'
+
+	// mayBeWritten is whether a C function may take the part to change it and hand it on as one that is lent.
+	function mayBeWritten() returns bool
+		return match self 'kind'
+			frame or
+			ids or
+			frames gives true
+			text or
+			wide or
+			maybeText or
+			note or
+			maybeNote or
+			printed or
+			pointer or
+			flag gives false
+		end 'kind'
+	end 'mayBeWritten'
+
+	// written is a value of the kind, made of a number.
+	function written(value Count) returns String
+		return match self 'kind'
+			text gives "\"{textOf(value)}\""
+			wide gives "WideText.from(\"{value} units\")"
+			maybeText gives maybeWritten(value, some: "\"{textOf(value)}\"")
+			note gives noteWritten(value)
+			maybeNote gives maybeWritten(value, some: noteWritten(value))
+			printed gives "Printed.of({value}, note: {maybeWritten(value, some: "\"{textOf(value)}\"")})"
+			frame gives frameWritten(value)
+			ids gives "Ids {kwFrom} [{value}, 1]"
+			frames gives "Frames {kwFrom} [{frameWritten(value)}, {frameWritten(1)}]"
+			pointer gives "ForeignPointer.none"
+			flag gives kwTrue if value < newValuesFrom else kwFalse
+		end 'kind'
+	end 'written'
+
+	// shown is what the function prints of the part made of a number.
+	function shown(value Count) returns String
+		return match self 'kind'
+			text gives textOf(value)
+			wide or
+			ids or
+			pointer gives "{value}"
+			maybeText gives maybeShown(value, some: textOf(value))
+			note gives "{value}.{textOf(value)}"
+			maybeNote gives maybeShown(value, some: "{value}.{textOf(value)}")
+			printed gives "a printed name of {value} {maybeShown(value, some: textOf(value))} {value}.{value}"
+			frame or
+			frames gives "{value}.{value}"
+			flag gives "{value < newValuesFrom}"
+		end 'kind'
+	end 'shown'
+
+	// shows is the expression by which the function reads what it is handed.
+	function shows() returns String
+		return match self 'kind'
+			text gives "key.clone()"
+			wide gives "{kwTry} lib._wtoi(key) {kwOtherwise} 0"
+			maybeText gives "shownMaybe(key)"
+			note gives "shownNote(key)"
+			maybeNote gives "shownMaybeNote(key)"
+			printed gives "shownPrinted(key)"
+			frame or
+			frames gives "shownFrame(key)"
+			ids gives "key.value"
+			pointer gives "{kwTry} lib.atoi(key) {kwOtherwise} 0"
+			flag gives "key != ForeignPointer.none"
+		end 'kind'
+	end 'shows'
+
+	// holds is the expression by which the case reads its field, or nothing where the program cannot read one.
+	function holds() returns String
+		return match self 'kind'
+			text or
+			flag gives "{openBrace}c.app.key{closeBrace}"
+			maybeText gives "{openBrace}shownMaybe(c.app.key){closeBrace}"
+			note gives "{openBrace}shownNote(c.app.key){closeBrace}"
+			maybeNote gives "{openBrace}shownMaybeNote(c.app.key){closeBrace}"
+			printed gives "{openBrace}shownPrinted(c.app.key){closeBrace}"
+			frame gives "{openBrace}shownFrame(c.app.key){closeBrace}"
+			ids gives "{openBrace}shownIds(c.app.key){closeBrace}"
+			frames gives "{openBrace}shownFrames(c.app.key){closeBrace}"
+			wide or
+			pointer gives ""
+		end 'kind'
+	end 'holds'
+
+	function held(value Count) returns String
+		return "" if self == ForeignKind.wide or self == ForeignKind.pointer else self.shown(value)
+	end 'held'
+end 'ForeignKind'
+
+// textOf is a text of a number: one that lies in the String itself, or one in a box.
+function textOf(value Count) returns String
+	return "text {value}" if value mod 2 == 0 else "a longer text, of {value}"
+end 'textOf'
+
+function noteWritten(value Count) returns String
+	return "Note.of({value}, name: \"{textOf(value)}\")"
+end 'noteWritten'
+
+function frameWritten(value Count) returns String
+	return "Frame.of({value})"
+end 'frameWritten'
+
+// isNone is whether the Option of a number is none. One that is lent never is: `_lfind` takes no null.
+function isNone(value Count) returns bool
+	return value >= newValuesFrom and value mod 2 == 1
+end 'isNone'
+
+function maybeWritten(value Count, some String) returns String
+	return "Option.none" if isNone(value) else "Option.some({some})"
+end 'maybeWritten'
+
+function maybeShown(value Count, some String) returns String
+	return "none" if isNone(value) else some.clone()
+end 'maybeShown'
+
+// ForeignCallee is what the case lends the part to.
+enum ForeignCallee
+	// named is the C function, by its name on the library value.
+	named
+	// method is a method of the foreign type, which lends C what it is lent.
+	method
+	free
+	required
+	// held is a function value, which throws nothing.
+	held
+end 'ForeignCallee'
+
+// ForeignSource is how the case writes the part.
+enum ForeignSource
+	field
+	nested
+	element
+	// lent is a method that lends it.
+	lent
+	// bound is a `let` that is lent it, and boundElement one of an element.
+	bound
+	boundElement
+	// trimmed is a view of a text.
+	trimmed
+	// copied is a value of its own.
+	copied
+
+	function isBound() returns bool
+		return match self 'source'
+			bound or
+			boundElement gives true
+			field or
+			nested or
+			element or
+			lent or
+			trimmed or
+			copied gives false
+		end 'source'
+	end 'isBound'
+end 'ForeignSource'
+
+enum ForeignForm
+	atOnce
+	// begun is started by `async` and awaited later, and awaited is both at once.
+	begun
+	awaited
+	// cancelled is cancelled once C runs, whose call goes on to its end, and unstarted before it began.
+	cancelled
+	unstarted
+end 'ForeignForm'
+
+// ForeignBeside is what stands in a later argument of the C function.
+enum ForeignBeside
+	nothing
+	reads
+	changes
+end 'ForeignBeside'
+
+// ForeignReplaced is what the function of the program replaces while C runs.
+enum ForeignReplaced
+	whole
+	key
+	box
+	row
+	base
+end 'ForeignReplaced'
+
+enum ForeignCompare
+	named
+	closure
+	held
+end 'ForeignCompare'
+
+// ForeignCase is one case of a program, a unit of truth.
+export type ForeignCase implements TruthUnit
+	var number as Count
+	var first as Count
+	var last as Count
+	var kind as ForeignKind
+	var callee as ForeignCallee
+	var source as ForeignSource
+	var form as ForeignForm
+	var beside as ForeignBeside
+	var replaced as ForeignReplaced
+	var compare as ForeignCompare
+	// writes is whether the C function takes the part to change it, and usesAfter whether the `let` is used after the call.
+	var writes as bool
+	var usesAfter as bool
+	var framesBase as bool
+	var old as FieldValues
+	var fresh as FieldValues
+	// elements is how many C has to look through, at the call at which the fields are replaced and hit the one that finds, each past
+	// the last for never.
+	var elements as Count
+	var at as Count
+	var hit as Count
+
+	static function draw(mutates rng Rand, number Count) returns ForeignCase
+		let kind = chosen(rng, from: ForeignKind.allCases)
+		let callee = ForeignCallee.named if rng.chance(60) else chosen(rng, from: ForeignCallee.allCases)
+		let source = chosen(rng, from: ForeignSource.allCases.filter(function(source ForeignSource) gives source != ForeignSource.trimmed or kind == ForeignKind.text))
+		let isNamed = callee == ForeignCallee.named
+		let beside = chosen(rng, from: ForeignBeside.allCases) if isNamed and rng.chance(40) else ForeignBeside.nothing
+		let elements = table.successor(rng.pick(foreignMostElements))
+		let old = FieldValues.draw(rng, from: oldValuesFrom, extra: oldValues)
+		let fresh = FieldValues.draw(rng, from: newValuesFrom, extra: newValues)
+		return ForeignCase{number: number, first: 0, last: 0, kind: kind, callee: callee, source: source, form: chosen(rng, from: ForeignForm.allCases), beside: beside, replaced: chosen(rng, from: ForeignReplaced.allCases), compare: chosen(rng, from: ForeignCompare.allCases), writes: kind.mayBeWritten() and isNamed and rng.chance(30), usesAfter: source.isBound() and rng.chance(30), framesBase: rng.chance(50), old: old, fresh: fresh, elements: elements, at: table.successor(rng.pick(table.successor(elements))), hit: table.successor(rng.pick(table.successor(elements)))}
+	end 'draw'
+
+	export function unitNumber() returns Count
+		return number
+	end 'unitNumber'
+
+	export function firstLine() returns Count
+		return first
+	end 'firstLine'
+
+	export function lastLine() returns Count
+		return last
+	end 'lastLine'
+
+	export function breaks() returns bool
+		// A bool is given by its value, by whatever name.
+		let isLentPart = source != ForeignSource.copied and kind != ForeignKind.flag
+		return isLentPart and (callee != ForeignCallee.named or writes or usesAfter) or beside == ForeignBeside.changes
+	end 'breaks'
+
+	export function seen() returns bool
+		return true
+	end 'seen'
+
+	export function expects(code String) returns bool
+		if code == diag.errAssignToImmutable then return writes and source.isBound()
+		return self.breaks() and code == diag.errExclusivity
+	end 'expects'
+
+	export function text() returns String
+		let written = ", which C may change" if writes else ""
+		let after = ", used after" if usesAfter else ""
+		return "case {number} (line {first}): {kind.name} by {source.name}{written}{after}, to a function {callee.name}, {form.name}, beside {beside.name}, {replaced.name} replaced at call {at} of {elements}"
+	end 'text'
+
+	// calmed is the case that lends a copy, with nothing beside it or after it.
+	function calmed() returns ForeignCase
+		var calm = self.clone()
+		if not self.breaks() then return calm
+		calm.source = ForeignSource.copied
+		calm.beside = ForeignBeside.nothing
+		calm.usesAfter = false
+		return calm
+	end 'calmed'
+
+	function baseType() returns String
+		return "Frames" if framesBase else "Ids"
+	end 'baseType'
+
+	// baseWritten is an array of the numbers from 1.
+	function baseWritten(count Count) returns String
+		var written = StringList.create(0)
+		for i in 1 to count 'written'
+			written.push(frameWritten(i) if framesBase else "{i}")
+		end 'written'
+		return "{self.baseType()} {kwFrom} [{written.joined(separator: ", ")}]"
+	end 'baseWritten'
+
+	function elementShown(value Count) returns String
+		return ForeignKind.frame.shown(value) if framesBase else "{value}"
+	end 'elementShown'
+
+	// replacement are the statements that replace the drawn fields.
+	function replacement() returns StringList
+		var lines = StringList.create(0)
+		let key = self.madeBy("lib", name: "freshKey", value: fresh.key, out: lines)
+		let boxed = self.madeBy("lib", name: "freshBoxed", value: fresh.boxed, out: lines)
+		let element = self.madeBy("lib", name: "freshElement", value: fresh.element, out: lines)
+		let other = self.madeBy("lib", name: "freshOther", value: fresh.other, out: lines)
+		let row = "Row{caseMark} {kwFrom} [{element}, {other}, {other}]"
+		let base = self.baseWritten(table.successor(elements))
+		match replaced 'replaced'
+			whole then lines.append(["{kwLet} said = lib.app.said.clone()", "{kwLet} calls = lib.app.calls", "lib.app = App{caseMark}.of({key}, boxed: {boxed}, row: {row}, base: {base})", "lib.app.said = said", "lib.app.calls = calls"])
+			key then lines.push("lib.app.key = {key}")
+			box then lines.push("lib.app.box = Box{caseMark}.of({boxed})")
+			row then lines.push("lib.app.row = {row}")
+			base then lines.push("lib.app.base = {base}")
+		end 'replaced'
+		return lines
+	end 'replacement'
+
+	// madeBy is the value of the number, which for a pointer is one that the library gives, by a statement that out takes.
+	function madeBy(lib String, name String, value Count, mutates out StringList) returns String
+		if kind != ForeignKind.pointer then return kind.written(value)
+		out.push("{kwLet} {name} = {kwTry} {lib}._strdup(\"{value}\") {kwOtherwise} ForeignPointer.none")
+		return "{name}.clone()"
+	end 'madeBy'
+
+	// lentAs is the argument that the case lends, after the statements that out takes for it.
+	function lentAs(mutates out StringList) returns String
+		let element = "{kwTry} c.app.row.get(0) {kwOtherwise} panic(\"no element\")"
+		let written = match source 'source'
+			field gives "c.app.key"
+			nested gives "c.app.box.key"
+			element gives element
+			lent gives "c.app.lent()"
+			bound gives "c.app.lent()"
+			boundElement gives element
+			trimmed gives "c.app.key.trim()"
+			copied gives "c.app.key.clone()"
+		end 'source'
+		let names = source.isBound() or writes and source == ForeignSource.copied
+		if not names then return written
+		out.push("{kwVar if writes and source == ForeignSource.copied else kwLet} part = {written}")
+		return "part"
+	end 'lentAs'
+
+	// comparedBy is the function that the case gives C, after the statement that out takes for it.
+	function comparedBy(mutates out StringList) returns String
+		match compare 'compare'
+			named then return "compare{caseMark}"
+			closure then return "{kwFunction}(lib, key, element) {kwGives} compare{caseMark}(lib, key: key, element: element)"
+			held then out.push("{kwLet} by = compare{caseMark} {kwAs} Compare{caseMark}")
+		end 'compare'
+		return "by"
+	end 'comparedBy'
+
+	// called is the call, after the statements that out takes for its arguments.
+	function called(mutates out StringList) returns String
+		let part = self.lentAs(out)
+		let by = self.comparedBy(out)
+		if callee != ForeignCallee.named then out.push("{kwLet} base = c.app.base.clone()")
+		let width = match beside 'beside'
+			nothing gives "{self.width()}"
+			reads gives "c.app.width"
+			changes gives "c.app.changed()"
+		end 'beside'
+		if callee == ForeignCallee.held then out.push("{kwLet} through = untold{caseMark} {kwAs} Through{caseMark}")
+		return match callee 'callee'
+			named gives "c._lfind({part}, base: c.app.base, num: num, width: {width}, compare: {by})"
+			method gives "c.finds({part}, base: base, num: num, compare: {by})"
+			free gives "through{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
+			required gives "required{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
+			held gives "through(c, {part}, base, num, {by})"
+		end 'callee'
+	end 'called'
+
+	// width is the size in bytes of an element of the base.
+	function width() returns Count
+		return 8 if framesBase else 4
+	end 'width'
+
+	// body are the statements of the case.
+	function body() returns StringList
+		var lines = StringList.create(0)
+		lines.push("{kwVar} c = {kwTry} Lib{caseMark}.open(App{caseMark}.of({kind.written(old.key)}, boxed: {kind.written(old.boxed)}, row: Row{caseMark} {kwFrom} [{kind.written(old.element)}, {kind.written(old.other)}], base: {self.baseWritten(elements)})) {kwOtherwise} panic(\"case {caseMark} did not open\")")
+		if kind == ForeignKind.pointer 'pointers'
+			let key = self.madeBy("c", name: "oldKey", value: old.key, out: lines)
+			let boxed = self.madeBy("c", name: "oldBoxed", value: old.boxed, out: lines)
+			let element = self.madeBy("c", name: "oldElement", value: old.element, out: lines)
+			let other = self.madeBy("c", name: "oldOther", value: old.other, out: lines)
+			lines.append(["c.app.key = {key}", "c.app.box.key = {boxed}", "c.app.row = Row{caseMark} {kwFrom} [{element}, {other}]"])
+		end 'pointers'
+		lines.push("{kwVar} num = c.app.count")
+		let call = self.called(lines)
+		let tried = "" if callee == ForeignCallee.held else "{kwTry} "
+		let failed = "" if callee == ForeignCallee.held else " {kwOtherwise} panic(\"case {caseMark} failed\")"
+		let none = "{kwLet} found = ForeignPointer.none"
+		match form 'form'
+			atOnce then lines.push("{kwLet} found = {tried}{call}{failed}")
+			begun then lines.append(["{kwLet} finding = {kwAsync} {call}", "Scheduler.yield()", "{kwLet} found = {tried}{kwAwait} finding{failed}"])
+			awaited then lines.push("{kwLet} found = {tried}{kwAwait} {kwAsync} {call}{failed}")
+			cancelled then lines.append(["{kwLet} finding = {kwAsync} {call}", "Scheduler.yield()", "finding.cancel()", none])
+			unstarted then lines.append(["{kwLet} finding = {kwAsync} {call}", "finding.cancel()", none])
+		end 'form'
+		if usesAfter then lines.push("seen{caseMark}(part)")
+		lines.push("print(\"{caseMark}: {openBrace}found != ForeignPointer.none{closeBrace},{openBrace}c.app.said{closeBrace}, {openBrace}c.app.calls{closeBrace} calls, replaced {openBrace}c.app.age{closeBrace}, then {kind.holds()} {openBrace}c.app.row.count(){closeBrace} {openBrace}c.app.base.count(){closeBrace}\\n\")")
+		lines.push("c.close()")
+		return lines
+	end 'body'
+
+	// declared is the text of the case over the part of the library that each case declares.
+	function declared(each String) returns String
+		let shown = "{openBrace}shownFrame(element){closeBrace}" if framesBase else "{openBrace}element.value{closeBrace}"
+		var text = each.replace("$KEY", with: kind.type()).replace("$HANDED", with: kind.handed()).replace("$BASE", with: self.baseType()).replace("$ELEMENT", with: "Frame" if framesBase else "Id").replace("$COUNT", with: "{elements}").replace("$WIDTH", with: "{self.width()}")
+		text = text.replace("$CONV", with: "{kwMutates} " if writes else "").replace("$OWNED", with: "own" if writes else "key").replace("$OWN", with: "{kwVar} own = key.clone()\n\t\t" if writes else "")
+		text = text.replace("$REPLACE", with: self.replacement().joined(separator: "\n\t")).replace("$AT", with: "{at}").replace("$HIT", with: "{hit}").replace("$SHOWN", with: kind.shows()).replace("$OF", with: shown)
+		return "{text}{kwFunction} case{caseMark}()\n\t{self.body().joined(separator: "\n\t")}\n{kwEnd} 'case{caseMark}'\n\n".replace(caseMark, with: "{number}")
+	end 'declared'
+
+	// printed is the line that the calm form of the case prints.
+	function printed() returns String
+		let runs = form != ForeignForm.unstarted
+		let calls = (hit if hit < elements else elements) if runs else 0
+		let isReplaced = runs and at <= calls
+		var said = ""
+		for i in 1 to calls 'calls'
+			said = "{said} {kind.shown(old.of(source))}/{self.elementShown(i)}"
+		end 'calls'
+		let found = runs and form != ForeignForm.cancelled and hit <= elements
+		let whole = isReplaced and replaced == ForeignReplaced.whole
+		let key = fresh.key if whole or isReplaced and replaced == ForeignReplaced.key else old.key
+		let row = 3 if whole or isReplaced and replaced == ForeignReplaced.row else 2
+		let base = table.successor(elements) if whole or isReplaced and replaced == ForeignReplaced.base else elements
+		return "{number}: {found},{said}, {calls} calls, replaced {1 if isReplaced else 0}, then {kind.held(key)} {row} {base}\n"
+	end 'printed'
+end 'ForeignCase'
+
+export typealias ForeignCases = Array with ForeignCase
+
+// ForeignProgram is a program of the foreign generator: its source, its cases, its source with each case that breaks the rule calmed, and
+// what that prints.
+export type ForeignProgram
+	export var source as String
+	export var cases as ForeignCases
+	export var calmed as String
+	export var stdout as String
+
+	static function make(consumes source String, consumes cases ForeignCases, consumes calmed String, consumes stdout String) returns ForeignProgram
+		return ForeignProgram{source: source, cases: cases, calmed: calmed, stdout: stdout}
+	end 'make'
+end 'ForeignProgram'
+
+// generateForeign writes the program of the seed over the library, the text of foreign.txt.
+export function generateForeign(seed Count, library String) returns ForeignProgram
+	var rng = Rand.new(seed)
+	let parts = library.split(caseMarker)
+	let shared = try parts.get(0) otherwise panic("fuzz: a library of foreign cases of no text")
+	let each = try parts.get(1) otherwise panic("fuzz: a library of foreign cases with no case")
+	var source = shared.clone()
+	var calmed = shared.clone()
+	var stdout = ""
+	var calls = ""
+	var cases = ForeignCases.create(0)
+	for number in 1 to rng.atLeast(foreignMinCases, extra: foreignExtraCases) 'cases'
+		var drawn = ForeignCase.draw(rng, number: number)
+		let calm = drawn.calmed()
+		drawn.first = table.successor(lineBreaks(source))
+		source = "{source}{drawn.declared(each)}"
+		drawn.last = lineBreaks(source)
+		calmed = "{calmed}{calm.declared(each)}"
+		stdout = "{stdout}{calm.printed()}"
+		calls = "{calls}\tcase{number}()\n"
+		cases.push(drawn)
+	end 'cases'
+	let main = "{kwFunction} main() {kwReturns} ExitCode\n{calls}\t{kwReturn} 0\n{kwEnd} 'main'\n"
+	return ForeignProgram.make("{source}{main}", cases: cases, calmed: "{calmed}{main}", stdout: stdout)
+end 'generateForeign'

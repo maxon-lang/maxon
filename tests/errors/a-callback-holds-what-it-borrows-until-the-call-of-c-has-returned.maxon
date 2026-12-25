@@ -1,0 +1,102 @@
+// C calls a function that it was given until its call returns, by `async` until that call is awaited. What the function borrows is held as
+// long, whether it stands in the call or in a variable, and by its parts: a neighbour of the library value in one record stays free.
+// expect-error: E3186 at 46:10 containing 'c.held' is borrowed by 'f', a function value that reads it when it is called
+// expect-error: E3186 at 51:26 containing 'holder.lib' is passed mutates to this call, and 'f' reads 'holder.lib.held', which overlaps it, so the callee would reach one place through two names
+// expect-error: E3943 at 57:2 containing 'holder.nums' is borrowed by 'f', which the coroutine of the `async` call at 56:10 may call until that promise is awaited, so it cannot be changed or moved here
+// expect-error: E3102 at 64:10 containing 'nums' is borrowed to be changed by the closure, which the coroutine of the `async` call at 63:10 may call until that promise is awaited or cancelled
+// expect-error: E3102 at 71:6 containing 'nums' is borrowed to be changed by the closure, which the coroutine of the `async` call at 70:10 may call until that promise is awaited or cancelled
+// expect-error: E3102 at 78:49 containing 'nums' is borrowed to be changed by the closure, which the coroutine of the `async` call at 77:10 may call until that promise is awaited or cancelled
+// expect-error: E3186 at 85:17 containing 'nums' is borrowed by 'f', a function value that reads it when it is called
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+typealias Counting = function(mutates Crt, CInt) returns CInt mutates captures
+
+typealias Nums = Array with CInt
+
+foreign type Crt has library "ucrtbase.dll"
+	export var held as Nums
+	foreign function each(f Plain) returns CInt
+	foreign function count(mutates f Counting) returns CInt
+	foreign function sort(mutates nums Nums, f Plain) returns CInt
+end 'Crt'
+
+type Holder
+	export var lib as Crt
+	export var nums as Nums
+end 'Holder'
+
+function add(mutates nums Nums, n CInt) returns CInt
+	nums.push(n)
+	return n
+end 'add'
+
+function shown(nums Nums, n CInt) returns CInt
+	for x in nums 'x'
+		print("{x}\n")
+	end 'x'
+	return n
+end 'shown'
+
+function eat(consumes nums Nums)
+	print("{nums.count()}\n")
+end 'eat'
+
+function ofTheLibraryValue(mutates c Crt) throws ForeignError
+	let f = (function(mutates _ Crt, n CInt) gives shown(c.held, n: n)) as Plain
+	_ = try c.each(f)
+end 'ofTheLibraryValue'
+
+function ofTheLibraryInAHolder(mutates holder Holder) throws ForeignError
+	let f = (function(mutates _ Crt, n CInt) gives shown(holder.lib.held, n: n)) as Plain
+	_ = try holder.lib.each(f)
+end 'ofTheLibraryInAHolder'
+
+function replacedMeanwhile(mutates holder Holder, mutates c Crt) throws ForeignError
+	let f = (function(mutates _ Crt, n CInt) gives shown(holder.nums, n: n)) as Plain
+	let p = async c.each(f)
+	holder.nums = Nums.create(0)
+	_ = try await p
+end 'replacedMeanwhile'
+
+function readMeanwhile(mutates c Crt) throws ForeignError
+	var nums = Nums from [1, 2]
+	let p = async c.count(function(_, n) gives add(nums, n: n))
+	print("{nums.count()}\n")
+	_ = try await p
+end 'readMeanwhile'
+
+function movedMeanwhile(mutates c Crt) throws ForeignError
+	var nums = Nums from [1, 2]
+	let p = async c.count(function(_, n) gives add(nums, n: n))
+	eat(nums)
+	_ = try await p
+end 'movedMeanwhile'
+
+function changedByTwo(mutates c Crt, mutates d Crt) throws ForeignError
+	var nums = Nums from [1, 2]
+	let p = async c.count(function(_, n) gives add(nums, n: n))
+	let q = async d.count(function(_, n) gives add(nums, n: n))
+	_ = try await p
+	_ = try await q
+end 'changedByTwo'
+
+function readWhileCChanges(mutates c Crt, mutates nums Nums) throws ForeignError
+	let f = (function(mutates _ Crt, n CInt) gives shown(nums, n: n)) as Plain
+	_ = try c.sort(nums, f: f)
+end 'readWhileCChanges'
+
+function ofANeighbour(mutates holder Holder) throws ForeignError
+	_ = try holder.lib.each(function(_, n) gives shown(holder.nums, n: n))
+	_ = try holder.lib.count(function(_, n) gives add(holder.nums, n: n))
+	let f = (function(mutates _ Crt, n CInt) gives shown(holder.nums, n: n)) as Plain
+	_ = try holder.lib.each(f)
+	let p = async holder.lib.each(f)
+	_ = try await p
+	holder.nums = Nums.create(0)
+end 'ofANeighbour'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

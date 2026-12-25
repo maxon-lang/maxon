@@ -6,8 +6,9 @@ let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign t
 // recordSource has a record with narrow fields between wide ones, and one that holds it, fixed arrays and pointers.
 let recordSource = "foreign pointer Database\n\ntypealias Count16 = int(0 to 100) implements CUint16\n\ntypealias Row = FixedArray with 3 Count16\n\ntypealias Cells = FixedArray with 2 Cell\n\ntypealias CellList = Array with Cell\n\ntypealias Numbers = Array with Count16\n\ntypealias MaybeText = Option with String\n\ntypealias MaybeCell = Option with Cell\n\ntypealias MaybeDatabase = Option with Database\n\ntype Cell\n\tvar x as CUint8\n\tvar y as CUint32\nend 'Cell'\n\ntype Mixed\n\tvar a as CUint8\n\tvar b as CInt64\n\tvar c as bool\n\tvar d as CFloat\n\tvar e as Count16\n\tvar f as CDouble\nend 'Mixed'\n\ntype Outer\n\tvar tag as CUint8\n\tvar inner as Mixed\n\tvar row as Row\n\tvar cells as Cells\n\tvar user as ForeignPointer\nend 'Outer'\n\ntype Tiny\n\tvar only as CInt16\nend 'Tiny'\n\ntype Titled\n\tvar tag as CUint8\n\tvar title as String\n\tvar wide as WideText\n\tvar note as MaybeText\nend 'Titled'\n\nforeign type Maths has library \"a.dll\"\n\tforeign function moved(consumes m Mixed, consumes o Outer, consumes t Titled) returns Outer\n\tforeign function small(consumes t Tiny) returns Tiny\n\tforeign function lent(m Mixed, t Titled, c MaybeCell, xs CellList, ns Numbers)\n\tforeign function changed(mutates m Mixed, mutates xs CellList, mutates n Count16, mutates b bool, mutates p ForeignPointer, sets c Cell, sets d CDouble)\n\tforeign function pointers(a Database, consumes b Database, c MaybeDatabase, sets d Database, sets e MaybeDatabase, f ForeignPointer) returns MaybeDatabase\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
-// callbackSource gives a foreign function a parameter of a function type, which the check refuses.
-let callbackSource = "typealias Callback = function(CInt) returns CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function call(f Callback)\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+// callbackSource gives a foreign function two functions that C calls, and another one that is none of its library's, which the check
+// refuses.
+let callbackSource = "typealias Compare = function(mutates Maths, CInt, String) returns CInt\n\ntypealias Counting = function(mutates Maths) mutates captures\n\ntypealias Stray = function(CInt) returns CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function call(f Compare, mutates g Counting) returns CInt\n\tforeign function stray(f Stray)\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 // declaredForeign is the project of source, declared for target, with the errors of that in errs.
 function declaredForeign(source String, target ast.Target, mutates errs diag.ErrorList) returns ast.Project
@@ -105,28 +106,42 @@ test 'each C type of a foreign function crosses as the C type of its alias, a su
 	expectSignatures(foreignSource, names: ["fixedWidths", "namedWidths", "lent", "flag", "word", "silent"], expected: expected)
 end 'each C type of a foreign function crosses as the C type of its alias, a subtype as its alias does'
 
-function expectOtherKind(fault ast.ForeignFault)
-	if fault.kind != ast.ForeignFaultKind.otherKind then panic("a callback is refused as {fault.kind.name}")
-end 'expectOtherKind'
+// firstCrossing is how the first parameter of the function called name of the type Maths of p crosses.
+function firstCrossing(p ast.Project, name String) returns ast.ForeignCrossing
+	let ms = ast.ModuleState.ofProject()
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: mathsMethod(p, ms: ms, name: name)).clone()
+	let param = try entry.params.get(0) otherwise panic("{name} has no parameter")
+	var reads = ast.TargetReads.none()
+	return ast.foreignParameter(p, ms: ms, from: ast.ForeignScope.of(p, module: p.rootModule, reads: reads), library: entry.ownerTy, param: param)
+end 'firstCrossing'
 
-// A callback is a crossing of its own, which the check refuses as a value of a kind that does not cross.
-test 'a parameter of a function type crosses as a callback, which is refused'
+function expectNoReceiver(fault ast.ForeignFault)
+	if fault.kind != ast.ForeignFaultKind.callbackReceiver then panic("a function of no library value is refused as {fault.kind.name}")
+end 'expectNoReceiver'
+
+test 'a function of the library value crosses as a callback, an address in C, and any other is refused'
+	expectSignatures(callbackSource, names: ["call"], expected: ast.StringList from ["call: pointer pointer -> int32"])
 	for target in ast.foreignTargets() 'targets'
 		var errs = diag.ErrorList.create(0)
 		let p = declaredForeign(callbackSource, target: target, errs: errs)
 		if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
-		let ms = ast.ModuleState.ofProject()
-		let param = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: mathsMethod(p, ms: ms, name: "call")).params.get(0) otherwise panic("call has no parameter")
-		var reads = ast.TargetReads.none()
-		let from = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
-		match ast.foreignParameter(p, ms: ms, from: from, param: param) 'crossing'
-			callback(fault) then expectOtherKind(fault)
+		match firstCrossing(p, name: "call") 'crossing'
+			callback then break
 			byValue or
 			address or
 			elements or
 			text or
 			pointer or
-			refused then panic("a parameter of a function type crosses as no callback on {target.name()}")
+			refused then panic("a function of the library value crosses as no callback on {target.name()}")
 		end 'crossing'
+		match firstCrossing(p, name: "stray") 'stray'
+			refused(fault) then expectNoReceiver(fault)
+			byValue or
+			address or
+			elements or
+			text or
+			pointer or
+			callback then panic("a function of no library value crosses on {target.name()}")
+		end 'stray'
 	end 'targets'
-end 'a parameter of a function type crosses as a callback, which is refused'
+end 'a function of the library value crosses as a callback, an address in C, and any other is refused'
