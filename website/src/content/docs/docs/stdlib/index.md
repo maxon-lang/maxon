@@ -49,7 +49,7 @@ end 'main'
 | [I/O and processes](/docs/stdlib/io/#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
 | [Data](/docs/stdlib/data/#json) | Json, Base64, Hex, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
-| [System](/docs/stdlib/runtime/#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions, Foreign |
+| [System](/docs/stdlib/runtime/#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Primitive Extensions, Foreign |
 | [Testing](/docs/stdlib/testing/) | Testing |
 | [Build](/docs/stdlib/build/) | Build |
 
@@ -67,7 +67,8 @@ end 'main'
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |
-| `RandomDraw` / `RandomBound` / `RandomByteCount` | `int(0 to u64.max)` / `int(1 to u64.max)` / `int(0 to u64.max)` | Random |
+| `RandomDraw` / `RandomBound` / `RandomByteCount` | `int(0 to u64.max)` / `int(1 to u64.max)` / `int(0 to u64.max)` | RandomSource |
+| `RandomInteger` / `RandomFraction` | `int(i64.min to i64.max)` / `float(0.0 to 1.0)` | RandomSource |
 | `RootCertificates` | `Array with ByteArray` | TlsClient |
 | `BytePos`, `GraphemeIndex` | `int(0 to u64.max)` | String |
 | `Codepoint` | `int(0 to 1114111)` | Character |
@@ -151,7 +152,7 @@ library: a program passes a function or a tuple where one is asked, and it holds
 ### Target support
 
 Everything that is pure computation (strings, collections, `Json`, `Base64`, `Pem`, `DerReader`, the SHA-2, HMAC
-and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and so does `Random`. Operating-system facilities are available on `x64-windows`,
+and HKDF functions, `Hasher`, `Math`, `URL` parsing) works on every target, and so do `Random` and `SeededRandom`. Operating-system facilities are available on `x64-windows`,
 `arm64-macos`, `arm64-linux` and `x64-linux`. On `wasm32-wasi` a program is one thread with no scheduler and reaches the host through WASI's clocks, random numbers, standard output and error, arguments and environment: a call of a file, a directory, standard input, a process, a socket or the scheduler (green threads, `async`, `spawn`, services) is refused at compile time with `E3104`, naming the runtime entry it lowers to.
 
 ### Text at the operating-system boundary

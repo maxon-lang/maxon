@@ -11,16 +11,19 @@ category: stdlib
 
 | Call | Meaning |
 |---|---|
-| `Random.draw()` | a uniformly random `RandomDraw` in `0 to u64.max` |
-| `Random.below(bound)` | a uniformly random `RandomDraw` in `0 upto bound`; `bound` is a `RandomBound`, `1 to u64.max` |
+| `Random.create()` | the operating system's source, a `RandomSource` |
+| `random.draw()` | a uniformly random `RandomDraw` in `0 to u64.max` |
+| `random.below(bound)` | a uniformly random `RandomDraw` in `0 upto bound`; `bound` is a `RandomBound`, `1 to u64.max` |
+| `random.bytes(count)` | `count` random bytes |
 | `__Builtins.fillRandom(managed)` | library-tier: fills the buffer's live length from the OS; `0` when every byte was filled |
 
-Both `Random` calls throw `RandomError.unavailable` when the operating system refuses to supply random bytes.
+`between`, `fraction` and `shuffle` are those of every `RandomSource` (see `seeded-random.md`). A system that
+refuses to supply random bytes ends the program with a panic.
 The bytes come from `ProcessPrng` on Windows, `getentropy` on macOS, the `getrandom` system call on Linux and
 `wasi:random/random`'s `get-random-u64` on wasm32-wasi.
 
 The answers are random, so the cases below assert properties of them rather than values. `fillRandom` is the
-intrinsic under both `Random` calls, callable only from a source file under `stdlib/` or `runtime/`, so the
+intrinsic under every `Random` draw, callable only from a source file under `stdlib/` or `runtime/`, so the
 cases that drive it compile as library-tier sources (`<!-- tier: stdlib -->`).
 
 ## Tests
@@ -33,8 +36,9 @@ typealias FaceCounts = Array with bool
 function main() returns ExitCode
 	var seen = FaceCounts.create(0)
 	seen.resize(6)
+	var system = Random.create()
 	for _ in 0 upto 1000 'eachDraw'
-		let face = try Random.below(6) otherwise return 1
+		let face = system.below(6)
 		if face >= 6 'outOfRange'
 			return 2
 		end 'outOfRange'
@@ -56,8 +60,9 @@ end 'main'
 Two 64-bit draws are equal with probability 2^-64, so two equal draws mean the source is not random.
 ```maxon
 function main() returns ExitCode
-	let first = try Random.draw() otherwise return 1
-	let second = try Random.draw() otherwise return 2
+	var system = Random.create()
+	let first = system.draw()
+	let second = system.draw()
 	if first == second 'same'
 		return 3
 	end 'same'
@@ -75,8 +80,9 @@ typealias DrawTally = int(0 to 256)
 
 function main() returns ExitCode
 	var topBitDraws = 0 as DrawTally
+	var system = Random.create()
 	for _ in 0 upto 256 'eachDraw'
-		let value = try Random.draw() otherwise return 1
+		let value = system.draw()
 		if value >= 9223372036854775808 as RandomDraw 'topBit'
 			topBitDraws = topBitDraws + 1
 		end 'topBit'
@@ -101,8 +107,9 @@ typealias DrawTally = int(0 to 256)
 
 function main() returns ExitCode
 	var topHalfDraws = 0 as DrawTally
+	var system = Random.create()
 	for _ in 0 upto 256 'eachDraw'
-		let value = try Random.below(18446744073709551615) otherwise return 1
+		let value = system.below(18446744073709551615)
 		if value >= 9223372036854775808 as RandomDraw 'topHalf'
 			topHalfDraws = topHalfDraws + 1
 		end 'topHalf'
@@ -124,7 +131,8 @@ top half seen
 `0 upto 1` holds one value.
 ```maxon
 function main() returns ExitCode
-	let only = try Random.below(1) otherwise return 1
+	var system = Random.create()
+	let only = system.below(1)
 	return try (42 + only) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -136,12 +144,13 @@ end 'main'
 A bound of 0 names an empty range, and the bound's type refuses it.
 ```maxon
 function main() returns ExitCode
-	let none = try Random.below(0) otherwise return 1
+	var system = Random.create()
+	let none = system.below(0)
 	return none as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:24: Value 0 is outside the range of 'RandomBound' (int(1 to 18446744073709551615))
+error E3005: <fragment>:4:20: Value 0 is outside the range of 'RandomBound' (int(1 to 18446744073709551615))
 ```
 
 <!-- test: random.fill-random-fills-a-buffer-longer-than-one-request -->
@@ -236,22 +245,23 @@ Draws below assorted bounds stay below them, and a bound of three quarters of 2^
 typealias Tally = int(0 to 100000)
 
 function main() returns ExitCode
+	var system = Random.create()
 	for _ in 0 upto 400 'each'
-		let a = try Random.below(3) otherwise return 1
-		let b = try Random.below(10) otherwise return 2
-		let c = try Random.below(9223372036854775809) otherwise return 3
-		let d = try Random.below(18446744073709551614) otherwise return 4
-		let e = try Random.below(13835058055282163712) otherwise return 5
-		let f = try Random.below(18446744073709551615) otherwise return 6
-		let g = try Random.below(4294967297) otherwise return 7
-		let h = try Random.below(6148914691236517205) otherwise return 8
+		let a = system.below(3)
+		let b = system.below(10)
+		let c = system.below(9223372036854775809)
+		let d = system.below(18446744073709551614)
+		let e = system.below(13835058055282163712)
+		let f = system.below(18446744073709551615)
+		let g = system.below(4294967297)
+		let h = system.below(6148914691236517205)
 		if a >= 3 or b >= 10 or c >= 9223372036854775809 or d >= 18446744073709551614 or e >= 13835058055282163712 or f >= 18446744073709551615 or g >= 4294967297 or h >= 6148914691236517205 'tooBig'
 			return 9
 		end 'tooBig'
 	end 'each'
 	var top = 0 as Tally
 	for _ in 0 upto 400 'quarter'
-		let e = try Random.below(13835058055282163712) otherwise return 10
+		let e = system.below(13835058055282163712)
 		if e >= 10376293541461622784 'inTheTopQuarter'
 			top = top + 1
 		end 'inTheTopQuarter'
@@ -274,8 +284,9 @@ typealias DrawRepeat = int(1 to 1000)
 typealias FailureTally = int(0 to 100)
 
 function lengthFailures(id String, count RandomByteCount, repeat DrawRepeat) returns FailureTally
+	var system = Random.create()
 	for _ in 1 to repeat 'eachDraw'
-		let drawn = try Random.bytes(count) otherwise return 1
+		let drawn = system.bytes(count)
 		if drawn.count() != count 'wrongLength'
 			print("{id} length {drawn.count()}\n")
 			return 1
@@ -326,8 +337,9 @@ typealias DrawSet = Set with String
 
 function uniqueFailures(id String, count RandomByteCount, repeat DrawRepeat) returns FailureTally
 	var seen = DrawSet.create()
+	var system = Random.create()
 	for _ in 1 to repeat 'eachDraw'
-		let drawn = try Random.bytes(count) otherwise return 1
+		let drawn = system.bytes(count)
 		let hex = toHex(drawn)
 		if seen.contains(hex) 'repeated'
 			print("{id} repeated\n")
@@ -375,8 +387,9 @@ function distinctValues(drawn ByteArray) returns DistinctTally
 end 'distinctValues'
 
 function main() returns ExitCode
+	var system = Random.create()
 	for _ in 0 upto 5 'eachDraw'
-		let drawn = try Random.bytes(65536) otherwise return 1
+		let drawn = system.bytes(65536)
 		let distinct = distinctValues(drawn)
 		if distinct != 256 'missing'
 			print("random-bytes-014 {distinct} distinct\n")

@@ -27,7 +27,7 @@ and stops the machine: every later `receive` throws the same `TlsHandshakeError`
 selects TLS 1.2 is checked against the downgrade sentinel and then handled by the TLS 1.2 client of
 `specs/tls12-handshake.md`.
 
-Randomness and ephemeral keys come through a `TlsClientEntropy`: `fresh` draws them from `Random.bytes`, `create`
+Randomness and ephemeral keys come through a `TlsClientEntropy`: `fresh` draws them from `Random`, `create`
 takes them as given, which is how a case replays a transcript. The two settings only a replay of a foreign
 transcript needs, skipping the peer's authentication and sending given ClientHello bytes, are not fields of the
 machine. Whether the peer is authenticated is the
@@ -1425,8 +1425,8 @@ end 'secretOf'
 
 function main() returns ExitCode
 	let config = TlsClientConfig.defaults(X509VerifyHost.named("example.com"))
-	let first = try TlsClientEntropy.fresh(config) otherwise return 1
-	let second = try TlsClientEntropy.fresh(config) otherwise return 1
+	let first = TlsClientEntropy.fresh(config)
+	let second = TlsClientEntropy.fresh(config)
 	print("random={first.random.count()} session={first.sessionId.count()} salt={first.pssSalt.count()} secrets={first.keySecrets.count()}\n")
 	for secret in first.keySecrets 'eachSecret'
 		print("secret group={secret.group} private={secret.privateKey.count()} public={secret.publicKey.count()}\n")
@@ -1534,7 +1534,7 @@ end 'renderRecords'
 
 function started() returns TlsClientHandshake
 	let config = TlsClientConfig.defaults(X509VerifyHost.named("example.com"))
-	let entropy = try TlsClientEntropy.fresh(config) otherwise panic("no entropy")
+	let entropy = TlsClientEntropy.fresh(config)
 	let peer = TlsX509Peer.create(ByteArrays.create(0), now: 0, purpose: X509Purpose.serverAuth)
 	var client = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise panic("no client")
 	_ = client.session().takeRecords()

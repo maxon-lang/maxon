@@ -22,8 +22,8 @@ typealias LedgerNanos = int(i64.min to i64.max)
 type ChargeLedger
 	var start as LedgerNanos
 
-	static function opened(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger throws RandomError
-		let drawn = try Random.below(period as RandomBound)
+	static function opened(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger
+		let drawn = randomBelowPeriod(period)
 		return ChargeLedger.phased(baseline, phase: try drawn as PhaseNanos otherwise panic("profile: a phase drawn past its period"))
 	end 'opened'
 
@@ -38,6 +38,16 @@ type ChargeLedger
 		return (ran / (period as LedgerNanos)) as OwedSamples
 	end 'owed'
 end 'ChargeLedger'
+
+// randomBelowPeriod is a uniformly random count of nanoseconds short of period, from the system's source.
+function randomBelowPeriod(period ProfilePeriodNanos) returns RandomDraw
+	#if bootstrap(true)
+		return try Random.below(period as RandomBound) otherwise panic("profile: the system gave no random bytes")
+	#else
+		var source = Random.create()
+		return source.below(period as RandomBound)
+	#endif
+end 'randomBelowPeriod'
 
 // ThreadReading is a reading of a thread's CPU clock taken while it runs on, with what the host says of the thread: running,
 // where the clock is the least it has run, since a host may leave the clock of a running thread behind until it leaves its
@@ -222,7 +232,7 @@ type ProfiledThread
 	var captures as ThreadCaptures
 
 	static function opened(id Count, baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ProfiledThread
-		return ProfiledThread{id: id, ledger: openedLedger(baseline, period: period), reached: baseline, captures: ThreadCaptures.new()}
+		return ProfiledThread{id: id, ledger: ChargeLedger.opened(baseline, period: period), reached: baseline, captures: ThreadCaptures.new()}
 	end 'opened'
 
 	// ticked looks at the thread for one tick. It is held only where the host reports it
@@ -379,10 +389,6 @@ type ThreadCharges
 		return accumulator.finish(run)
 	end 'finish'
 end 'ThreadCharges'
-
-function openedLedger(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger
-	return try ChargeLedger.opened(baseline, period: period) otherwise panic("profile: the system gave no random bytes for a thread's first phase")
-end 'openedLedger'
 
 // samplesOf is a charge of CPU samples, in the one column of a CPU profile.
 function samplesOf(samples OwedSamples) returns ProfileCounts

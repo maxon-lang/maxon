@@ -49,7 +49,8 @@ end 'main'
 ### Creating
 
 Call [`Array.create`](/docs/stdlib/builtins/#array) through an alias. Even an empty array states its capacity
-(`ScoreArray.create(0)`, E3195 if omitted). A buffer of at most 232 bytes fits in the same allocation as the array.
+(`ScoreArray.create(0)`, E3195 if omitted): `create(n)` holds `n` zero elements, and `create(n, zeroed: false)` is an
+empty array with room for `n`. A buffer of at most 232 bytes fits in the same allocation as the array.
 The `zeroed:` argument must be a literal. Use `create(n, zeroed: false)` for a struct, a `String`, a nested
 container, a `Promise`, a ranged alias that excludes zero or an enum or union with no zero raw value.
 Zero-initializing those elements is E3106.
@@ -832,10 +833,10 @@ The protocols the library and the language are built on.
 | `Cloneable` | extends `Copyable`: the built-in `clone()` meets it, and a type that declares its own `clone` is refused (E3006) | a bound that may call `clone()` |
 | `Stringable` | `function toString() returns String` | `"{value}"` |
 | `FormattedStringable` | `function toString(format String) returns String` | `"{value:format}"` — the text after the colon is passed as `format` |
-| `Iterator with Element` | `current() returns Element`, `advance(mutates self) throws IterationError` | iterators |
+| `Iterator with Element` | `current() returns borrowed Element`, `advance(mutates self) throws IterationError` | iterators |
 | `BidirectionalIterator with Element` | extends `Iterator with Element`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
-| `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
+| `Parsable` | `static fromString(input String) returns Self throws ParseError` | `int.fromString` and friends |
 | `InitableFromArrayLiteral with Element` | `static function init(value Array with Element) returns Self`, which the literal is handed to, its elements moved into the array | `Type from [a, b, c]`: `List`, `Set` |
 
 Each requirement, as the interface declares it:

@@ -103,7 +103,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -176,7 +175,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -432,7 +432,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -505,7 +504,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -774,7 +774,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -853,7 +852,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -1109,7 +1109,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -1182,7 +1181,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -1444,7 +1444,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -1530,7 +1529,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -1761,7 +1761,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -1847,7 +1846,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -2091,7 +2091,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -2177,7 +2176,8 @@ function stage(directory String, name String, text String)
 end 'stage'
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -2415,7 +2415,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -2496,7 +2495,8 @@ end 'servedFile'
 let stagedNames = ["root.pem", "server.pem", "server.key", "client-root.pem", "client.pem", "client.key", "served.txt"]
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-http-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'
@@ -2735,7 +2735,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -2808,7 +2807,8 @@ end 'servedFile'
 let stagedNames = ["root.pem", "server.pem", "server.key", "client-root.pem", "client.pem", "client.key", "served.txt"]
 
 function workspace() returns String
-	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
+	var system = Random.create()
+	let suffix = toHex(system.bytes(6))
 	let name = "tls-interop-http-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
 	try Directory.createAll(path) otherwise 'created'

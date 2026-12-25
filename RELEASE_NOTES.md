@@ -23,6 +23,21 @@ release's version as its heading when the release is cut.
   Fix: compare hashes only within one process. Where the number itself was wanted, use the value. For a digest that is
   the same everywhere use `sha256`.
 
+#### Random numbers
+
+- `Random.draw()`, `Random.below(n)` and `Random.bytes(n)` are methods of a `Random` value, not static functions, and a
+  call through the type's name is `E3193` (`draw`) or `E3005` (`below` and `bytes`).
+  Fix: make a source with `var random = Random.create()` and call `random.draw()`, `random.below(n)` or
+  `random.bytes(n)`. A draw changes the source, so it is a `var`: `Random.create().bytes(16)` is `E2013`.
+
+- `Random` throws nothing and `RandomError` is gone: where the system refuses random bytes, the program ends with a panic.
+  Fix: remove the `try` and its `otherwise` from a draw (`E3944`), take `throws RandomError` off a function that only
+  passed it on (`E3113`), and remove the handling of `RandomError.unavailable`.
+
+- `TlsError.entropyUnavailable` is gone: where the system refuses a handshake its random bytes, the program ends with a
+  panic.
+  Fix: delete `entropyUnavailable` from the arms of a `match` on a `TlsError` (`E3034`).
+
 #### Text
 
 - A byte of a `String` that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, by `codepoints()`,
@@ -884,6 +899,12 @@ release's version as its heading when the release is cut.
 
 ### Added
 
+- `SeededRandom` gives numbers that a seed decides, the same on every target and in every release, for simulations, tests
+  and games, never for keys: `SeededRandom.create(seed)`, or `SeededRandom.fromState(high, low: low)`. Its `split()`
+  gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any
+  number of processors.
+- `RandomSource` is what `Random` and `SeededRandom` implement, and a program's own type may: a type gives `draw` and
+  `bytes`, and has `below`, `between`, `fraction` and `shuffle` from them.
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,
   a built-in (`async xs.count()`), and a function that returns a float, takes a `lazy` parameter (`async log.info("x = {n}")`)
   or throws an error that holds a borrow; each but the last two was `E2015`. A coroutine makes the argument of a lazy parameter
@@ -994,8 +1015,8 @@ release's version as its heading when the release is cut.
 - `HttpServer` reads `Expect` as the list it is: `100-continue` with an empty member beside it is no longer answered 417.
 - `URL.resolve` gives a URL whose text parses to it: a path that starts with two slashes, where there is no authority, has `/.`
   written before it.
-- `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with
-  `entropyUnavailable`, where the program ended with a panic about a hash seed.
+- Where the system refuses `Random` its random bytes, the panic that ends the program says so, where it spoke of a hash
+  seed.
 - On Linux and macOS a program that read its terminal and that another program had started stopped for good: `maxon execute`
   and `maxon run` of such a program, and a program's own runs, hung at the first read.
 - `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where

@@ -551,39 +551,177 @@ end 'ReplyStopped'
 
 ## Random
 
-`Random` draws integers and bytes from the operating system's cryptographic random source, on every
-target — `wasm32-wasi` included, through `wasi:random`.
+`Random` draws from the operating system's cryptographic random source, on every target, `wasm32-wasi` included
+(through `wasi:random`). A system that refuses to supply random bytes ends the program with a panic.
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `Random.draw()` | `RandomDraw` | `RandomError` | A uniformly distributed integer from 0 to `u64.max` — all 64 bits random. |
-| `Random.below(bound RandomBound)` | `RandomDraw` | `RandomError` | A uniformly distributed integer from 0 to `bound - 1`, for any bound up to `u64.max`. |
-| `Random.bytes(count RandomByteCount)` | `ByteArray` | `RandomError` | `count` fresh random bytes, for keys and nonces. `Random.bytes(0)` is empty and asks the operating system for nothing. |
+Use `Random` for keys, nonces, tokens and seeds: what it gives cannot be predicted. Use
+[`SeededRandom`](#seededrandom) for simulations, tests and games, where a seed has to repeat a run, and never for
+a key. Both implement [`RandomSource`](#randomsource), which gives them `below`, `between`, `fraction` and
+`shuffle`.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Random.create()` | `Random` | A source that draws from the operating system. |
+| `draw(mutates self)` | `RandomDraw` | A uniformly distributed integer from 0 to `u64.max`: all 64 bits random. |
+| `bytes(mutates self, count RandomByteCount)` | `ByteArray` | `count` fresh random bytes. `bytes(0)` is empty and asks the operating system for nothing. |
+
+Drawing changes the source, so a program keeps it in a `var`.
+
+```maxon
+function main() returns ExitCode
+	var system = Random.create()
+	let key = system.bytes(32)
+	let roll = system.between(1, high: 6)
+	print("{key.count()} {roll}\n")
+	return 0
+end 'main'
+```
+
+It prints 32 and a number from 1 to 6.
+
+## RandomSource
+
+`RandomSource` is a source of random numbers: `Random` and `SeededRandom` implement it, and so may a program's own
+type. A type provides `draw` and `bytes`, and every `RandomSource` has the methods of the second table from them.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `RandomSource.draw(mutates self)` | `RandomDraw` | A uniformly distributed integer from 0 to `u64.max`. |
+| `RandomSource.bytes(mutates self, count RandomByteCount)` | `ByteArray` | `count` random bytes. |
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `RandomSource.below(mutates self, bound RandomBound)` | `RandomDraw` | An integer from 0 to `bound - 1`, each equally likely, for any bound up to `u64.max`. |
+| `RandomSource.between(mutates self, low RandomInteger, high RandomInteger)` | `RandomInteger` | An integer from `low` to `high`, both included, each equally likely. A panic where `low` is above `high`. |
+| `RandomSource.fraction(mutates self)` | `RandomFraction` | A number in `[0, 1)`: the top 53 bits of one draw times 2^-53, each such multiple equally likely. |
+| `RandomSource.shuffle(mutates self, mutates items Array with T)` | — | Puts the elements of `items` in a random order, each order equally likely. No element is copied or dropped, so it takes elements that cannot be copied. |
 
 | Name | Definition |
 |------|------------|
 | `RandomDraw` | `int(0 to u64.max)` |
 | `RandomBound` | `int(1 to u64.max)`, implementing `RandomDraw` |
 | `RandomByteCount` | `int(0 to u64.max)`, implementing `ElementIndex` |
+| `RandomInteger` | `int(i64.min to i64.max)` |
+| `RandomFraction` | `float(0.0 to 1.0)` |
+
+For an element of an array taken at random, ask `items.get` for the index `source.below(count) as ElementIndex`, where
+`count` is `items.count() as RandomBound`, as the program below does.
+
+A function takes either source through a type parameter bounded by `RandomSource`:
 
 ```maxon
+typealias Card = int(1 to 52)
+
+typealias Deck = Array with Card
+
+function deal(mutates deck Deck, mutates source R) uses R where R implements RandomSource
+	source.shuffle(deck)
+end 'deal'
+
 function main() returns ExitCode
-	let roll = try Random.below(6) otherwise panic("no random source")
-	print("{roll}\n")
+	var random = SeededRandom.create(7)
+	var deck = Deck from [1, 2, 3, 4, 5]
+	deal(deck, source: random)
+	for card in deck 'cards'
+		print("{card}")
+	end 'cards'
+	print("\n{random.between(1, high: 6)} {random.between(-10, high: 40)} {random.fraction()}\n")
+	let count = try deck.count() as RandomBound otherwise panic("an empty deck")
+	let card = try deck.get(random.below(count) as ElementIndex) otherwise panic("an index below the count")
+	print("{card}\n")
+	var system = Random.create()
+	deal(deck, source: system)
 	return 0
 end 'main'
 ```
 
-It prints a number from 0 to 5.
+```stdout
+14523
+3 -9 0.804305732408511
+3
+```
 
-### RandomError
+## SeededRandom
 
-Why `Random` could not draw: `unavailable` means the operating system refused to supply random bytes.
+`SeededRandom` is a generator whose sequence its seed decides: for simulations, tests and games, and never for a
+key, a nonce or a token, since the sequence can be worked out from what it gives. The sequence of a seed is the
+same on every target and in every release, what `below`, `between`, `fraction`, `shuffle`, `bytes` and `split`
+make of it included. The algorithm is PCG with 128 bits of state and the DXSM output.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `SeededRandom.create(seed RandomDraw)` | `SeededRandom` | The generator of `seed`, which SplitMix64 spreads over the 128 bits of state, so that neighbouring seeds give unrelated sequences. |
+| `SeededRandom.fromState(high RandomDraw, low RandomDraw)` | `SeededRandom` | The generator at the 128-bit state whose halves are `high` and `low`. Its sequence is that of Go's `rand.NewPCG(high, low)`. |
+| `draw(mutates self)` | `RandomDraw` | The next 64 bits of the sequence. |
+| `bytes(mutates self, count RandomByteCount)` | `ByteArray` | `count` bytes of the sequence: each draw's eight from the least significant, the last draw's cut short. `bytes(0)` draws nothing. |
+| `split(mutates self)` | `RandomStreams` | Generators by index, keyed by the next two draws of this one. |
+
+A clone, one that `filled` makes included, goes on with the same numbers as the generator it is cloned from: for
+generators whose numbers differ, use `split`.
+
+There is no generator without a seed. For a run that differs each time and can still be repeated, draw the seed from
+[`Random`](#random) and print it:
 
 ```maxon
-enum RandomError implements Error
-	unavailable
-end 'RandomError'
+function main() returns ExitCode
+	var system = Random.create()
+	let seed = system.draw()
+	print("seed {seed}\n")
+	var random = SeededRandom.create(seed)
+	var replay = SeededRandom.create(seed)
+	if random.draw() != replay.draw() then return 1
+	return 0
+end 'main'
+```
+
+### RandomStreams
+
+The generators of one `split`, one for each index. The generator of an index depends on the draws of its `split`
+and on the index alone, so work that takes the generator of its own index gets the same numbers whichever
+processor runs it, and in whatever order: a `parallel` loop gives what a plain loop gives, on any number of
+processors. Each `split` moves its generator on, so two loops in a row get different streams. No two indexes of one
+`split` start from the same state. The streams are stretches of one sequence of 2^128 states, so two can overlap
+only by chance: for `n` streams of `length` draws each, the odds are about n² × length / 2^128.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `at(index ElementIndex)` | `SeededRandom` | The generator of `index`, the same however often it is asked for. |
+
+```maxon
+typealias Tally = int(0 to 1000)
+
+typealias Tallies = Array with Tally
+
+function sixes(mutates random SeededRandom) returns Tally
+	var seen = 0 as Tally
+	for _ in 0 upto 1000 'eachThrow'
+		if random.below(6) == 5 'six'
+			seen = try seen + 1 otherwise panic("more sixes than throws")
+		end 'six'
+	end 'eachThrow'
+	return seen
+end 'sixes'
+
+function main() returns ExitCode
+	var random = SeededRandom.create(2024)
+	let streams = random.split()
+	var totals = Tallies.filled(4, value: 0)
+	parallel (i, total) in totals.enumerated() 'eachRun'
+		var own = streams.at(i)
+		total = sixes(own)
+	end 'eachRun'
+	for total in totals 'eachTotal'
+		print("{total}\n")
+	end 'eachTotal'
+	return 0
+end 'main'
+```
+
+```stdout
+164
+159
+168
+144
 ```
 
 ## Math

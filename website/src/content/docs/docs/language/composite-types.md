@@ -399,7 +399,7 @@ on the terms [Explicit Cloning](/docs/language/ownership-and-borrowing/#copies-c
 | `FormattedStringable` | `function toString(format String) returns String` |
 | `Error` | none — a marker for thrown values |
 | `Iterable uses Element, Iter` | `function createIterator() returns Iter throws IterationError` |
-| `Parsable` | `static function fromString(input String) returns Self throws Error` |
+| `Parsable` | `static function fromString(input String) returns Self throws ParseError` |
 
 A type used in string interpolation needs a `toString()` method; one used with a format specifier
 (`{value:spec}`) needs `toString(format String)`. A type declares `toString` once, so it implements

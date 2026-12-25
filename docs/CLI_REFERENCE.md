@@ -859,8 +859,8 @@ It then limits the body to 64 MiB (`413` with an empty body past the limit). The
   served.
 
 An `initialize` request with no `Mcp-Session-Id` mints a 32-character lowercase hex session id from cryptographic random bytes and
-returns it in the `Mcp-Session-Id` response header (`429` past `--max-sessions`, `500` if system entropy is unavailable, `400` if
-`initialize` carries a session id). An `initialize` notification returns `202` with no body and mints no session. Any other message
+returns it in the `Mcp-Session-Id` response header (`429` past `--max-sessions`, `400` if `initialize` carries a session id); a
+system that refuses those bytes ends the server with a panic. An `initialize` notification returns `202` with no body and mints no session. Any other message
 without a `Mcp-Session-Id` is `400`; an unknown or ended session id is `404`. `DELETE /mcp` ends a known session, the process
 trees of its running calls and its debug session (`204`; `400` if missing, `404` if unknown).
 

@@ -20,7 +20,7 @@ The `specs/` cases of a module pin vectors of its spec:
 | `hmac` | `stdlib/crypto/sha2/Hmac.maxon`, `stdlib/crypto/sha2/Hkdf.maxon` | `specs/hmac.md`, `specs/hkdf.md` |
 | `base64` | `stdlib/text/base64/Base64.maxon` | `specs/base64.md` |
 | `pem` | `stdlib/crypto/pem/Pem.maxon` | `specs/pem.md` |
-| `secure-random-bytes` | `stdlib/crypto/random/Random.maxon` | `specs/random.md` |
+| `secure-random-bytes` | `stdlib/random/Random.maxon` | `specs/random.md` |
 | `aes` | `stdlib/crypto/aes/Aes.maxon`, `stdlib/crypto/aes/AesBitsliced.maxon`, `stdlib/crypto/aes/AesGcm.maxon` | `specs/aes.md`, `specs/aes-gcm.md` |
 | `chacha20-poly1305` | `stdlib/crypto/chacha/ChaCha20.maxon`, `stdlib/crypto/poly1305/Poly1305.maxon`, `stdlib/crypto/poly1305/ChaCha20Poly1305.maxon` | `specs/chacha20.md`, `specs/poly1305.md`, `specs/chacha20-poly1305.md` |
 | `x25519` | `stdlib/crypto/curves/Curve25519.maxon` | `specs/x25519.md` |

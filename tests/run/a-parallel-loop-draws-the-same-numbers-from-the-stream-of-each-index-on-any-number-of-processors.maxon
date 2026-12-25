@@ -1,0 +1,58 @@
+// An iteration takes the stream of its index from a split, so its numbers depend on the seed and the index alone: the hits
+// of each are the same on any number of processors and in any order. A second split gives other streams.
+//> 799 791 786 792
+//> 50153
+//> 50131
+typealias Hits = int(0 to 1000)
+
+typealias Tally = int(0 to 64000)
+
+typealias Simulations = Array with Hits
+
+typealias SimulationCount = int(0 to 64)
+
+let simulations = 64 as SimulationCount
+
+// hitsInTheQuarterCircle counts the points of the unit square that lie within 1 of its corner.
+function hitsInTheQuarterCircle(mutates random SeededRandom) returns Hits
+	var hits = 0 as Hits
+	for _ in 0 upto 1000 'eachPoint'
+		let x = random.fraction()
+		let y = random.fraction()
+		if x * x + y * y < 1.0 'inside'
+			hits = try hits + 1 otherwise panic("more hits than points")
+		end 'inside'
+	end 'eachPoint'
+	return hits
+end 'hitsInTheQuarterCircle'
+
+function simulated(streams RandomStreams) returns Simulations
+	var results = Simulations.create(0)
+	results.resize(simulations as ElementIndex)
+	parallel (i, hits) in results.enumerated() 'eachSimulation'
+		var own = streams.at(i)
+		hits = hitsInTheQuarterCircle(own)
+	end 'eachSimulation'
+	return results
+end 'simulated'
+
+function total(results Simulations) returns Tally
+	var sum = 0 as Tally
+	for hits in results 'eachResult'
+		sum = try sum + (hits as Tally) otherwise panic("more hits than points")
+	end 'eachResult'
+	return sum
+end 'total'
+
+function main() returns ExitCode
+	var random = SeededRandom.create(2025)
+	let first = simulated(random.split())
+	var shown = "{try first.get(0) otherwise panic("64 results")}"
+	for i in 1 upto 4 'eachOfTheFirst'
+		shown = "{shown} {try first.get(i) otherwise panic("64 results")}"
+	end 'eachOfTheFirst'
+	print("{shown}\n")
+	print("{total(first)}\n")
+	print("{total(simulated(random.split()))}\n")
+	return 0
+end 'main'

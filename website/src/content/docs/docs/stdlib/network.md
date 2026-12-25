@@ -552,7 +552,6 @@ union TlsError implements Error
 	closed
 	handshakePending
 	trustStoreUnavailable
-	entropyUnavailable
 	invalidConfiguration
 	invalidCertificate
 	invalidPrivateKey
@@ -574,7 +573,6 @@ end 'TlsError'
 | `closed` | The stream was closed, or ended in an error that was already thrown. |
 | `handshakePending` | `protocol()`, `cipherSuite()`, `applicationProtocol()` or `peerCertificates()` was called on a stream whose handshake has not completed. |
 | `trustStoreUnavailable` | The system's trust cannot be read. |
-| `entropyUnavailable` | The operating system refused the random bytes the handshake needs, before anything was sent: no alert goes out. |
 | `invalidConfiguration` | An option no handshake could use. |
 | `invalidCertificate`, `invalidPrivateKey`, `invalidPem` | A `TlsIdentity` input could not be used. |
 | `certificateRejected(reason)` | This side refused the peer's chain, for the `X509VerifyError` `reason`: `hostnameMismatch`, `unknownAuthority`, `expired`, and the others. The alert sent is `bad_certificate`, `unknown_ca`, `certificate_expired` or `unsupported_certificate`. |

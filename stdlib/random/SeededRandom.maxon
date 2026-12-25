@@ -1,0 +1,101 @@
+/// Random numbers that a seed decides, the same on every target.
+/// @category System
+
+// PCG, 128 bits of state with the DXSM output. The constants and the order of the steps decide every sequence.
+let pcgMultiplierHigh = 2549297995355413924 as RandomWord
+
+let pcgMultiplierLow = 4865540595714422341 as RandomWord
+
+let pcgIncrementHigh = 6364136223846793005 as RandomWord
+
+let pcgIncrementLow = 1442695040888963407 as RandomWord
+
+let pcgOutputMultiplier = 0xda942042e4dd58b5 as RandomWord
+
+let splitMixGamma = 0x9e3779b97f4a7c15 as RandomWord
+
+let splitMixFirstMultiplier = 0xbf58476d1ce4e5b9 as RandomWord
+
+let splitMixSecondMultiplier = 0x94d049bb133111eb as RandomWord
+
+/// A generator whose sequence its seed decides: for simulations, tests and games, and never for a key, a nonce or a
+/// token, since the sequence can be worked out. The sequence of a seed is the same on every target and in every
+/// release. The algorithm is PCG with 128 bits of state and the DXSM output. A clone goes on with the same numbers as
+/// the generator it is cloned from; `split` gives generators whose numbers differ.
+public type SeededRandom implements RandomSource
+	var high as RandomWord
+	var low as RandomWord
+
+	/// The generator of `seed`, which SplitMix64 spreads over the 128 bits of state.
+	public static function create(seed RandomDraw) returns SeededRandom
+		let first = (seed as RandomWord) + splitMixGamma
+		return Self{high: splitMix(first), low: splitMix(first + splitMixGamma)}
+	end 'create'
+
+	/// The generator at the 128-bit state `high` and `low`.
+	public static function fromState(high RandomDraw, low RandomDraw) returns SeededRandom
+		return Self{high: high as RandomWord, low: low as RandomWord}
+	end 'fromState'
+
+	/// The next 64 bits of the sequence.
+	public function draw(mutates self) returns RandomDraw
+		let product = self.low * pcgMultiplierLow
+		let productHigh = (__Builtins.mulHigh(self.low as Count, pcgMultiplierLow as Count) as RandomWord) + self.high * pcgMultiplierLow + self.low * pcgMultiplierHigh
+		let carry = __Builtins.addCarryOut(product as Count, pcgIncrementLow as Count, 0) as RandomWord
+		let advancedLow = product + pcgIncrementLow
+		let advancedHigh = productHigh + pcgIncrementHigh + carry
+		self.low = advancedLow
+		self.high = advancedHigh
+		var out = advancedHigh xor (advancedHigh shr 32)
+		out = out * pcgOutputMultiplier
+		out = out xor (out shr 48)
+		return (out * (advancedLow or 1)) as RandomDraw
+	end 'draw'
+
+	/// `count` bytes of the sequence: each draw's eight from the least significant, the last draw's cut short.
+	/// `bytes(0)` draws nothing.
+	public function bytes(mutates self, count RandomByteCount) returns ByteArray
+		var drawn = ByteArray.create(count, zeroed: false)
+		while drawn.count() < count 'eachWord'
+			let missing = count - drawn.count()
+			let width = randomDrawBytes if missing > randomDrawBytes else missing
+			_helpers.appendOrderedWord(drawn, word: self.draw() as OrderedWord, width: width as _helpers.ByteWordWidth, order: _helpers.ByteOrder.littleEndian)
+		end 'eachWord'
+		return drawn
+	end 'bytes'
+
+	/// Gives generators by index, for work whose numbers must not depend on which processor does it or in what order.
+	/// Two draws of this generator key them, so each split gives other streams.
+	public function split(mutates self) returns RandomStreams
+		let first = self.draw()
+		let second = self.draw()
+		return RandomStreams.keyed(first as RandomWord, low: second as RandomWord)
+	end 'split'
+end 'SeededRandom'
+
+/// The generators of one `split`, one for each index.
+public type RandomStreams
+	var keyHigh as RandomWord
+	var keyLow as RandomWord
+
+	static function keyed(high RandomWord, low RandomWord) returns RandomStreams
+		return Self{keyHigh: high, keyLow: low}
+	end 'keyed'
+
+	/// The generator of `index`, the same however often it is asked for.
+	public function at(index ElementIndex) returns SeededRandom
+		// No two indexes give one state: the high half alone is one to one in the index, as an addition, a product
+		// by an odd number and SplitMix64's finalizer each are. The low half mixes the index another way.
+		let position = index as RandomWord
+		let high = splitMix(keyHigh + position * splitMixGamma)
+		let low = splitMix(keyLow xor position)
+		return SeededRandom.fromState(high as RandomDraw, low: low as RandomDraw)
+	end 'at'
+end 'RandomStreams'
+
+// splitMix is SplitMix64's finalizer, which is one to one on 64 bits.
+function splitMix(word RandomWord) returns RandomWord
+	var mixed = (word xor (word shr 30)) * splitMixFirstMultiplier
+	mixed = (mixed xor (mixed shr 27)) * splitMixSecondMultiplier
+	return mixed xor (mixed shr 31)
+end 'splitMix'

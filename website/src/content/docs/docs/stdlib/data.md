@@ -588,7 +588,7 @@ TLS 1.2.
 | `Rsa.verifyPkcs1v15(publicKey ByteArray, hash HashAlgorithm, message ByteArray, signature ByteArray)` | `bool` | `RsaError` | Whether `signature` is the PKCS #1 v1.5 signature of `message`. The expected encoded block is built and compared whole, so no lenient parse of the signature's block can accept a forgery. |
 | `Rsa.verifyPss(publicKey ByteArray, hash HashAlgorithm, message ByteArray, signature ByteArray)` | `bool` | `RsaError` | Whether `signature` is the PSS signature of `message`. A signature made with another salt length is `false`. |
 | `Rsa.signPkcs1v15(privateKey ByteArray, hash HashAlgorithm, message ByteArray)` | `ByteArray` | `RsaError` | The PKCS #1 v1.5 signature of `message`, exactly as long as the modulus. The signature is a function of the key, the hash and the message alone. |
-| `Rsa.signPss(privateKey ByteArray, hash HashAlgorithm, message ByteArray, salt ByteArray)` | `ByteArray` | `RsaError` | The PSS signature of `message`, exactly as long as the modulus. Pass `hash.digestBytes()` fresh bytes from `Random.bytes` as `salt` for every signature. |
+| `Rsa.signPss(privateKey ByteArray, hash HashAlgorithm, message ByteArray, salt ByteArray)` | `ByteArray` | `RsaError` | The PSS signature of `message`, exactly as long as the modulus. Pass `hash.digestBytes()` fresh bytes from a [`Random`](/docs/stdlib/runtime/#random) as `salt` for every signature. |
 
 A public key is a DER SubjectPublicKeyInfo (RFC 5280), the form a certificate carries: `rsaEncryption` with
 NULL parameters, a modulus of 2048 to 4096 bits that is odd, and an odd exponent `e` with `3 <= e < n`. A
@@ -612,7 +612,7 @@ Every other wrong signature, including one whose value is not below the modulus,
 
 `signPkcs1v15` and `signPss` take time independent of the private key: the exponentiation walks the
 exponent in fixed 4-bit windows, picks each table entry by masking every entry, and never branches or
-indexes memory on a secret value. The input is blinded by a random factor drawn from `Random.bytes`, and
+indexes memory on a secret value. The input is blinded by a random factor drawn from [`Random`](/docs/stdlib/runtime/#random), and
 the signature is checked with the public exponent before it is returned. When the operating system cannot
 supply random bytes, `signPkcs1v15` and `signPss` panic.
 

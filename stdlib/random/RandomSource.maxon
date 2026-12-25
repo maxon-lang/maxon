@@ -1,0 +1,91 @@
+/// What every source of random numbers gives, and everything derived from its draws, on every target.
+/// @category System
+
+/// 64 random bits.
+public typealias RandomDraw = int(0 to u64.max)
+
+/// How many values `below` chooses among.
+public typealias RandomBound = int(1 to u64.max) implements RandomDraw
+
+/// How many random bytes are asked for.
+public typealias RandomByteCount = int(0 to u64.max) implements ElementIndex
+
+/// An end of the range `between` chooses in.
+public typealias RandomInteger = int(i64.min to i64.max)
+
+/// A number in `[0, 1)`.
+public typealias RandomFraction = float(0.0 to 1.0)
+
+let randomDrawBytes = 8
+
+typealias RandomReal = float(f64.min to f64.max)
+
+typealias RandomWord = bits(64)
+
+// A fraction is the top 53 bits of a draw, all that a float holds exactly, out of 2^53.
+let randomFractionShift = 11
+
+let randomFractionsPerUnit = 9007199254740992.0
+
+/// A source of random numbers. `Random` draws from the operating system, `SeededRandom` from a seed.
+public interface RandomSource
+	/// A uniformly distributed integer from 0 to `u64.max`.
+	function draw(mutates self) returns RandomDraw
+	/// `count` random bytes.
+	function bytes(mutates self, count RandomByteCount) returns ByteArray
+end 'RandomSource'
+
+public extension RandomSource
+	/// A uniformly distributed integer from 0 to `bound - 1`.
+	public function below(mutates self, bound RandomBound) returns RandomDraw
+		let mask = (bound - 1) as RandomDraw
+		if (bound and mask) == 0 'powerOfTwo'
+			return self.draw() and mask
+		end 'powerOfTwo'
+		// The answer is the high half of the 128-bit product `word * bound`. A draw whose low half is below
+		// `2^64 mod bound` is drawn again, or the low answers would be likelier; testing `< bound` first spares
+		// that division, because the threshold is below it.
+		var word = self.draw()
+		var lowHalf = randomProductLow(word, factor: bound)
+		while lowHalf < bound and lowHalf < randomRejectionThreshold(bound) 'inTheBiasedTail'
+			word = self.draw()
+			lowHalf = randomProductLow(word, factor: bound)
+		end 'inTheBiasedTail'
+		return __Builtins.mulHigh(word as Count, bound as Count) as RandomDraw
+	end 'below'
+
+	/// A uniformly distributed integer from `low` to `high`, both included. A panic where `low` is above `high`.
+	public function between(mutates self, low RandomInteger, high RandomInteger) returns RandomInteger
+		if low > high then panic("RandomSource.between: the range from {low} to {high} is empty")
+		let span = ((high as RandomWord) - (low as RandomWord)) as RandomDraw
+		// A range of every integer holds one more than a `RandomBound` counts, and any word is one of them.
+		let offset = self.draw() if span == u64.max else self.below((span + 1) as RandomBound)
+		return ((low as RandomWord) + (offset as RandomWord)) as RandomInteger
+	end 'between'
+
+	/// A uniformly distributed multiple of 2^-53 in `[0, 1)`.
+	public function fraction(mutates self) returns RandomFraction
+		let top = (self.draw() shr randomFractionShift) as RandomReal
+		return try (top / randomFractionsPerUnit) as RandomFraction otherwise panic("RandomSource.fraction: 53 bits out of 2^53 lie below 1")
+	end 'fraction'
+
+	/// Puts the elements in a random order, each order equally likely. No element is copied or dropped.
+	public function shuffle(mutates self, mutates items Array with T) uses T
+		var unplaced = items.count()
+		while unplaced > 1 'eachPlace'
+			let chosen = self.below(unplaced as RandomBound) as ElementIndex
+			unplaced = unplaced - 1
+			try items.managed.swap(unplaced, j: chosen) otherwise panic("RandomSource.shuffle: both places lie in the array")
+		end 'eachPlace'
+	end 'shuffle'
+end 'RandomSource'
+
+// randomProductLow is the low half of the 128-bit product: it multiplies as `RandomWord`, because `*` over a
+// `RandomDraw` panics on overflow.
+function randomProductLow(word RandomDraw, factor RandomDraw) returns RandomDraw
+	return ((word as RandomWord) * (factor as RandomWord)) as RandomDraw
+end 'randomProductLow'
+
+function randomRejectionThreshold(bound RandomBound) returns RandomDraw
+	return ((u64.max - bound + 1) mod bound) as RandomDraw
+end 'randomRejectionThreshold'

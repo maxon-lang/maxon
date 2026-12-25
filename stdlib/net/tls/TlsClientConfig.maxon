@@ -109,14 +109,16 @@ export type TlsClientEntropy
 		return Self{random: random.clone(), sessionId: sessionId.clone(), keySecrets: keySecrets.clone(), pssSalt: pssSalt.clone()}
 	end 'create'
 
-	public static function fresh(config TlsClientConfig) returns TlsClientEntropy throws TlsHandshakeError
-		return Self{random: try tlsDrawBytes(tlsRandomLength), sessionId: try tlsDrawBytes(tlsSessionIdLength), keySecrets: try tlsFreshSecrets(config.groups), pssSalt: try tlsDrawBytes(tlsPssSaltLength)}
+	public static function fresh(config TlsClientConfig) returns TlsClientEntropy
+		var source = random.Random.create()
+		return Self{random: source.bytes(tlsRandomLength), sessionId: source.bytes(tlsSessionIdLength), keySecrets: tlsFreshSecrets(config.groups), pssSalt: source.bytes(tlsPssSaltLength)}
 	end 'fresh'
 
 	// forHandshake is this library's: fresh with only the key pairs a handshake sends at once, where fresh, the old compiler's, draws one
 	// for every configured group; a pair another group needs is drawn where it is needed (tlsSecretDrawn, TlsSession.maxon).
-	export static function forHandshake(config TlsClientConfig) returns TlsClientEntropy throws TlsHandshakeError
-		return Self{random: try tlsDrawBytes(tlsRandomLength), sessionId: try tlsDrawBytes(tlsSessionIdLength), keySecrets: try tlsFreshSecrets(config.keyShareGroups), pssSalt: try tlsDrawBytes(tlsPssSaltLength)}
+	export static function forHandshake(config TlsClientConfig) returns TlsClientEntropy
+		var source = random.Random.create()
+		return Self{random: source.bytes(tlsRandomLength), sessionId: source.bytes(tlsSessionIdLength), keySecrets: tlsFreshSecrets(config.keyShareGroups), pssSalt: source.bytes(tlsPssSaltLength)}
 	end 'forHandshake'
 
 	function secret(group TlsGroupCode) returns TlsKeySecret throws TlsHandshakeError
@@ -124,15 +126,11 @@ export type TlsClientEntropy
 	end 'secret'
 end 'TlsClientEntropy'
 
-function tlsDrawBytes(count random.RandomByteCount) returns ByteArray throws TlsHandshakeError
-	return try random.Random.bytes(count) otherwise throw TlsHandshakeError.internalError
-end 'tlsDrawBytes'
-
-function tlsFreshSecrets(groups TlsGroupCodeArray) returns TlsKeySecretArray throws TlsHandshakeError
+function tlsFreshSecrets(groups TlsGroupCodeArray) returns TlsKeySecretArray
 	var secrets = TlsKeySecretArray.create(0)
 	for group in groups 'eachGroup'
 		let named = try TlsNamedGroup.fromRawValue(group) otherwise continue
-		secrets.push(try drawSecret(named))
+		secrets.push(drawSecret(named))
 	end 'eachGroup'
 	return secrets
 end 'tlsFreshSecrets'
@@ -144,9 +142,10 @@ function tlsSecretFor(secrets TlsKeySecretArray, group TlsGroupCode) returns Tls
 	throw TlsHandshakeError.internalError
 end 'tlsSecretFor'
 
-function drawSecret(group TlsNamedGroup) returns TlsKeySecret throws TlsHandshakeError
+function drawSecret(group TlsNamedGroup) returns TlsKeySecret
+	var source = random.Random.create()
 	while true 'attempts'
-		let candidate = try tlsDrawBytes(tlsPrivateKeyLength)
+		let candidate = source.bytes(tlsPrivateKeyLength)
 		let secret = try TlsKeySecret.create(group, privateKey: candidate) otherwise continue
 		return secret
 	end 'attempts'

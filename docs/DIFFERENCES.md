@@ -1095,6 +1095,10 @@
   What the library already had serves the rest: a lower-case String is `toLower()`, which maps the ASCII letters only, as
   maxon's does; a prefix from a byte position is `sliceBytes(at, endPos: byteLength()).startsWith(prefix)`, a view with no
   copy; and a path's directory and last name are `FilePath`'s `parent()` and `filename()`.
+- **`Random` is a value that throws nothing.** maxon's `draw`, `below` and `bytes` are static functions that throw `RandomError`; here they are
+  methods of the source `Random.create()` gives, and a system that refuses random bytes ends the program with a panic. They come from the
+  interface `RandomSource`, which the old compiler lacks, as it does `SeededRandom` and `RandomStreams`, this compiler's own: a sequence that a
+  seed decides, the same on every target, and generators by index (`stdlib/random/`, outside `crypto`).
 - **SHA-1 and file metadata the library adds**: `sha1(data)` and `Digest.createSha1()` (`stdlib/crypto/sha2/Sha1.maxon`),
   marked as for working with what names things by it (git's object names, old protocols) and never for security, on the SHA-2
   module's one block machinery (`BlockHash`: one Digest, one padding, one one-shot path; the processor's SHA instructions
@@ -2248,7 +2252,7 @@
   (loopback Streamable HTTP on `127.0.0.1` at `/mcp`), calls across all sessions run concurrently rather than one at a time, a
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
-  `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code` and
+  `400`, and session ids are 32 lowercase hex characters minted from 16 bytes of `Random`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code` and
   `version` (maxon's `info`), `breaking_changes`, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is

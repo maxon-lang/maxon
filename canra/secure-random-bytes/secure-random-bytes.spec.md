@@ -8,7 +8,7 @@ difficulty = "easy"
 
 [api]
 functions = ["random_bytes"]
-types = ["RandomError"]
+types = []
 
 [references]
 items = [
@@ -31,21 +31,12 @@ This spec defines one function, `random_bytes`, which returns a requested number
 
 **Out of scope:** user-space pseudorandom generators of any kind (seeded, deterministic, or fast non-cryptographic ones); random integers in a range, shuffling and other derived distributions (they are built on top of this function); hardware RNG instructions used directly (`RDRAND`, `RNDR`); entropy estimation; reseeding policy; blocking until boot-time entropy is available on systems where the OS interface does not already do so.
 
-## Types
-
-### RandomError
-
-```pseudocode
-type RandomError =
-  | Unavailable   // the operating system CSPRNG could not be used
-```
-
 ## Functions
 
 ### random_bytes
 
 ```pseudocode
-random_bytes(count: Int) -> Bytes | RandomError
+random_bytes(count: Int) -> Bytes
 ```
 
 Returns `count` bytes from the operating system CSPRNG.
@@ -56,14 +47,14 @@ Returns `count` bytes from the operating system CSPRNG.
 |---|---|---|---|
 | `count` | Int | yes | Number of bytes, `count >= 0` |
 
-**Returns:** Exactly `count` random bytes, or `Unavailable`.
+**Returns:** Exactly `count` random bytes.
 
 **Algorithm:**
 
 1. If `count == 0`, return empty bytes without calling the operating system.
 2. Allocate a buffer of `count` bytes.
 3. Fill it from the platform source below. Every source has a per-call limit or may return fewer bytes than requested, so loop: request at most the per-call limit, advance by the number of bytes actually written, and repeat until the buffer is full. Retry a call interrupted by a signal (`EINTR`).
-4. If the source reports any other failure, return `Unavailable`. Never return a partly filled buffer.
+4. If the source reports any other failure, end the program with a fatal error. Never return a partly filled buffer.
 5. Return the buffer.
 
 ### Platform sources
@@ -87,14 +78,13 @@ Returns `count` bytes from the operating system CSPRNG.
 1. MUST take every byte from the operating system CSPRNG named for the platform above, or an interface documented to be equivalent. It MUST NOT use a user-space generator seeded from it, the time, the process id, addresses, or any other predictable value.
 2. MUST return exactly `count` bytes, for every `count` from 0 up to the largest buffer the platform can allocate.
 3. MUST loop over short reads and per-call limits as described in the algorithm; a request larger than one call's limit MUST NOT fail or return fewer bytes.
-4. MUST return `Unavailable` when the source fails, and MUST NOT fall back to a weaker source, return zeros, or return a partly filled buffer.
+4. MUST end the program when the source fails, and MUST NOT fall back to a weaker source, return zeros, or return a partly filled buffer. No caller has a safe default to substitute.
 5. MUST be safe to call from multiple threads at once and in a child process after `fork`, without two callers receiving the same bytes.
 6. MUST NOT cache or reuse output: every call returns fresh bytes.
 
 **SHOULD:**
 
 1. SHOULD NOT open a file descriptor per call; prefer the system call or library function over reading a device file.
-2. SHOULD treat `Unavailable` as fatal in callers that need randomness for security; there is no safe default to substitute.
 
 ## Test Vectors
 
@@ -127,10 +117,10 @@ The statistical vectors have negligible false-failure rates: two equal 32-byte d
 
 ## Edge Cases
 
-- **Error vectors.** This spec cannot meet a literal bar of five error vectors. Its one error, `Unavailable`, cannot be triggered by any argument: it depends on the operating system failing, which a portable vector cannot arrange. Negative counts are a type error, not a vector. The vectors tagged `edge` stand in for error vectors: `count` 0, 1, 256 and 257 (either side of the `getentropy` limit), 65537 (beyond one `getRandomValues` call), and 33554432 (beyond one `getrandom` call).
+- **Error vectors.** This spec has no error vectors. Its one failure ends the program and cannot be triggered by any argument: it depends on the operating system failing, which a portable vector cannot arrange. Negative counts are a type error, not a vector. The vectors tagged `edge` stand in for error vectors: `count` 0, 1, 256 and 257 (either side of the `getentropy` limit), 65537 (beyond one `getRandomValues` call), and 33554432 (beyond one `getrandom` call).
 - **Count 0.** Returns empty bytes and succeeds even where the source is unavailable, because the source is not called.
 - **Negative count.** `count` is a non-negative count; an implementation SHOULD give it an unsigned or range-restricted type. Where the type admits negatives, a negative `count` MUST fail loudly as an argument error, never be treated as 0 or converted to a huge unsigned size.
-- **Very large counts.** Limited only by memory. An allocation failure is the platform's out-of-memory behaviour, not `Unavailable`.
+- **Very large counts.** Limited only by memory. An allocation failure is the platform's out-of-memory behaviour.
 - **Early boot.** On Linux, `getrandom` with flags 0 blocks until the pool is initialized and then never blocks again; this is the intended behaviour. Do not pass `GRND_NONBLOCK`.
 - **Fork.** A user-space buffer of pre-fetched random bytes would be duplicated into the child; that is why caching is forbidden.
 

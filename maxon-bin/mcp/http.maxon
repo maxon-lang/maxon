@@ -618,8 +618,13 @@ function isJsonMediaType(value String) returns bool
 	return value.sliceBytes(0, endPos: endAt).trim().toLower() == JsonMediaType
 end 'isJsonMediaType'
 
-function mintSessionId() returns String throws RandomError
-	return Hex.encode(try Random.bytes(SessionIdRandomBytes))
+function mintSessionId() returns String
+	#if bootstrap(true)
+		return Hex.encode(try Random.bytes(SessionIdRandomBytes) otherwise panic("mcp: the system gave no random bytes for a session id"))
+	#else
+		var source = Random.create()
+		return Hex.encode(source.bytes(SessionIdRandomBytes))
+	#endif
 end 'mintSessionId'
 
 function failureOfRefusal(refusal jsonrpc.Refusal) returns jsonrpc.Failure
@@ -697,10 +702,7 @@ function handleHttpInitialize(mutates session Session, mutates transport Transpo
 		responder.respond(httpError(StatusCode.tooManyRequests, text: "Too Many Requests: maximum number of sessions ({maxSessions}) reached", code: jsonrpc.ErrorCode.internalError))
 		return
 	end 'full'
-	let token = try mintSessionId() otherwise 'noEntropy'
-		responder.respond(httpError(StatusCode.internalServerError, text: "Internal Server Error: could not draw random bytes for session id", code: jsonrpc.ErrorCode.internalError))
-		return
-	end 'noEntropy'
+	let token = mintSessionId()
 	let clientId = transport.allocateClientId()
 	session.openHttpClient(clientId, token: token.clone())
 	dispatchHttpRequest(session, transport: transport, methods: methods, client: clientId, id: reqId, mintedToken: Option.some(token), responder: responder, doc: doc, message: message)

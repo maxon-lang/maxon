@@ -60,7 +60,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -227,7 +226,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
@@ -698,7 +696,6 @@ function describe(error TlsError) returns String
 		closed or
 		handshakePending or
 		trustStoreUnavailable or
-		entropyUnavailable or
 		invalidConfiguration or
 		invalidCertificate or
 		invalidPrivateKey or
