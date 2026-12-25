@@ -1452,7 +1452,9 @@
   event may be used up, parks for a slice (`parkBound`), 1 ms doubling to 100 ms, as Go's `wait4` waits on after the kqueue has told
   it of an exit. So an exit that is stuck, such as one whose terminal holds output that nothing reads, is waited for. On Linux a wait
   for a process that a tracer holds parks for slices too, from 10 ms, since the pidfd tells of no end before the tracer has collected
-  it. The first wait to see an end marks the record (and the other open records of the same process,
+  it. A process has ended for these questions once every thread of it is a zombie or, where this program traces it, stands at its stop on
+  the way out, which is the tracer's to resume; `Process.endDescendantsForExit` leaves no tracer behind to do so, so from its start on such a stop
+  is no end, and it has the tracing thread let each go before it answers. The first wait to see an end marks the record (and the other open records of the same process,
   those opened after too) and wakes the waits that are parked on it, and every reader of a marked record, the details and so
   `hasEnded` as the waits, answers ended. A `StreamingSubprocess`'s `pollExit` reads the reaping wait of the
   subprocess rows, which can take a child from the moment it is a zombie; only a child that a tracer holds can have ended for a wait

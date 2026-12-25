@@ -8933,7 +8933,10 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
   the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
   context, whose registers it may rewrite to resume in `rt.asyncPreempt` or to change a return ("A stop at a return");
-  SIGQUIT waits for its end, so that the dump lists the code SIGQUIT stopped and not the handler. On Windows the monitor
+  SIGQUIT waits for its end, so that the dump lists the code SIGQUIT stopped and not the handler. On Linux the same signal asks the
+  thread that traces other threads to let go those that stand at their stop on the way out, for an end of the descendants at the program's
+  exit: the kernel takes a resume from the tracer alone, so the handler makes it, whatever the thread was doing (`traceExitsAsked`,
+  `traceExitsFreed` of `runtime/linux_trace.maxon`, after Go's `runPerThreadSyscall`). On Windows the monitor
   suspends the thread and sets its registers (`SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`,
   kernel32 imports). Every target's stub has
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address

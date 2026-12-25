@@ -2,6 +2,8 @@ let WaitingLineBoundMs = 30000 as DurationMs
 
 let ExitBoundMs = 60000 as WaitDeadlineMs
 
+let ProgramEndHoldVariable = "MAXON_PROGRAM_END_HOLD"
+
 public typealias KeptReader = Option with ChildOutputReader
 
 typealias HeardRead = (ChildOutputReader, String)
@@ -45,9 +47,7 @@ end 'heardAgain'
 public function spawnedUntil(arguments StringArray, environment Environment, what String, needle String, boundMs DurationMs = WaitingLineBoundMs) returns (StreamingSubprocess, ChildOutputReader, KeptReader, String)
 	var run = spawnServer(testedCompilerPath(), arguments: arguments, environment: environment, what: what)
 	let stdout = serverOutput(run, what: what)
-	let stderr = try run.takeStderr() otherwise (e) 'untaken'
-		panic("the gate could not run — the standard error of {what} could not be taken ({e.displayReason()}).")
-	end 'untaken'
+	let stderr = serverErrorReader(run, what: what)
 	let (kept, heard) = waitedFor(stderr, needle: needle, boundMs: boundMs)
 	return (run, stdout, kept, heard)
 end 'spawnedUntil'
@@ -70,19 +70,31 @@ function abandoned(mutates build StreamingSubprocess, reason String) throws Test
 	panic("harness: Expect.fail returned")
 end 'abandoned'
 
-// finishedAfterRelease waits for build, which the test held while hold and has just let go, to end within ExitBoundMs, and is what
+// programEndHold is the environment that holds a compiler at a point of the end of programs that it runs (CLI_REFERENCE.md,
+// "Environment"), and programEndHeldLine the line it says on standard error once it holds.
+public function programEndHold(point String) returns EnvMap
+	var overrides = EnvMap.create()
+	overrides.upsert(ProgramEndHoldVariable, value: point.clone())
+	return overrides
+end 'programEndHold'
+
+public function programEndHeldLine(point String) returns String
+	return "maxon: signals: held at {point}{LineFeed}"
+end 'programEndHeldLine'
+
+// finishedAfterRelease waits for build, which the test held while hold and has just let go, to end within boundMs, and is what
 // it wrote.
-public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String) returns HeldRun throws TestFailure
+public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String, boundMs WaitDeadlineMs = ExitBoundMs) returns HeldRun throws TestFailure
 	match consumes kept 'kept'
-		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold)
+		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold, boundMs: boundMs)
 		none then try abandoned(build, reason: "{what} did not say on standard error what the test waited for, within the wait's bound, while {hold}.")
 	end 'kept'
 	panic("harness: an abandoned build throws")
 end 'finishedAfterRelease'
 
-function finishedReading(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader, heard String, what String, hold String) returns HeldRun throws TestFailure
-	let status = try build.wait(WaitDeadline.within(ExitBoundMs)) otherwise (failure) 'notExited'
-		try abandoned(build, reason: "{what} did not end within {ExitBoundMs} ms of the test letting go of it, held while {hold} ({failure.displayReason()}). It had said on standard error: {heard}")
+function finishedReading(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader, heard String, what String, hold String, boundMs WaitDeadlineMs) returns HeldRun throws TestFailure
+	let status = try build.wait(WaitDeadline.within(boundMs)) otherwise (failure) 'notExited'
+		try abandoned(build, reason: "{what} did not end within {boundMs} ms of the test letting go of it, held while {hold} ({failure.displayReason()}). It had said on standard error: {heard}")
 		panic("harness: an abandoned build throws")
 	end 'notExited'
 	let said = textToEnd(stdout, stream: "standard output of {what}")

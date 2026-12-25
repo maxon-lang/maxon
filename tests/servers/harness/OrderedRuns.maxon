@@ -9,6 +9,9 @@ let PidWaitMs = 60000 as SocketDeadlineMs
 // that ignores its end reaches it: it is past the child's end bound and exit allowance.
 public let OrderBoundMs = 15000 as WaitDeadlineMs
 
+// ConsoleExitCode is the exit code that the default action of a console's event ends a process with (STATUS_CONTROL_C_EXIT).
+public let ConsoleExitCode = 0xC000013A
+
 // CompilerEnding is how a case ends the compiler: by the order, the end of its standard input (ExitOnStdinEofFlag), which is
 // what the death of the parent that holds it gives, or by a signal. The one signal of a Windows process is the interrupt, a Ctrl-Break
 // that its console gives to it and to its program both. Or the case ends nothing: the compiler, under the order, ends by itself
@@ -210,7 +213,7 @@ function typeLines(mutates compiler StreamingSubprocess, lines StringArray, what
 	end 'typed'
 end 'typeLines'
 
-function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal, what String)
+public function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal, what String)
 	#if os(Windows)
 		// When the runner has no console, createChild gives this test a hidden one. Its two children share it.
 		// The compiler leads its own group. Ctrl-Break goes to that group, whereas signal targets a single process.
@@ -230,14 +233,14 @@ function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal,
 end 'sendCompilerSignal'
 
 // spawnedToEnd starts the compiler in the tree of staged, where a command with no path finds its files, as the leader of a group that a
-// Windows console gives a Ctrl-Break to alone.
-function spawnedToEnd(words StringArray, staged CommandCase, what String) returns StreamingSubprocess
+// Windows console gives a Ctrl-Break to alone, with overrides over the case's environment.
+public function spawnedToEnd(words StringArray, staged CommandCase, what String, overrides EnvMap = EnvMap.create()) returns StreamingSubprocess
 	var options = PlatformOptions.defaults()
 	options.windowsCreateNewProcessGroup = true
 	#if not os(Windows)
 		var watch = watchedToStart([Signal.interrupt, Signal.terminate, Signal.hangup])
 	#endif
-	let compiler = try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environment(), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
+	let compiler = try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environmentWith(overrides), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
 		panic("{spawnFailureMessage(what, failure: e)}")
 	end 'spawnFailed'
 	#if not os(Windows)
@@ -259,7 +262,7 @@ public function toldIdentity(mutates compiler StreamingSubprocess, mutates meeti
 end 'toldIdentity'
 
 // awaitEnd waits for the program of an open handle to end, and ends it where it does not.
-function awaitEnd(program ProcessHandle, identity ProcessIdentity, what String)
+public function awaitEnd(program ProcessHandle, identity ProcessIdentity, what String)
 	_ = try program.waitExit(WaitDeadline.within(OrderBoundMs)) otherwise ProcessWait.stillRunning
 	_ = endedIfAlive(program, identity: identity, what: what)
 end 'awaitEnd'

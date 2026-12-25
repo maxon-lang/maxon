@@ -730,14 +730,18 @@ end 'exitClaimant'
 
 	// preemptSignal is the code the preemption signal's handler calls (contextSignalCodeOffset) with the signal's context,
 	// on the thread's signal stack: Go's doSigPreempt, which makes the stopped code resume in rt.asyncPreempt when it may
-	// be stopped there, or stop as the runtime's call returns (stopAtReturn), and answers the signal. Only tests/runtime's programs
-	// signal a thread that runs no scheduler.
+	// be stopped there, or stop as the runtime's call returns (stopAtReturn), and answers the signal. On Linux the signal also asks a
+	// thread that traces others to let some go (traceExitsAsked), which it does whatever else the signal finds. Only tests/runtime's
+	// programs signal a thread that runs no scheduler.
 	function preemptSignal(signalContext Count)
 		let context = __Raw.threadContext()
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let counted = scheduler != noScheduler and preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = signalNanos(context)
+		#if os(Linux)
+			if scheduler != noScheduler then traceExitsFreed(scheduler)
+		#endif
 		let pc = signalRegisterAddress(signalContext, register: SignalRegister.pc)
 		let sp = signalRegisterAddress(signalContext, register: SignalRegister.sp)
 		let rip = __Raw.loadWord(pc, offset: 0)
