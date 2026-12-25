@@ -8,7 +8,8 @@
 // public or export, which is how a program names a type, a function or a constant of it (a name with no mark is the
 // module's own, which no program can name, so a program's local or a built-in that shares it, `exchange`, `Waiting`, reaches
 // nothing; a module staged in the library tier that names one is told it is hidden, E3008, by hiddenNames, which only the
-// diagnostic of a name no module of the compile declares reads, never the reach); and an exported member of an extension of a type that the
+// diagnostic of a name no module of the compile declares reads, never the reach; and the refusal of a member that an extension of a
+// module that nothing reached adds names the module by addsMember, in the same way); and an exported member of an extension of a type that the
 // module does not declare (a built-in type, or a type of another module), which a program calls without naming the module.
 // A method of a value is that method's name, which the program writes after the value and a dot. A static member, a static
 // function or let or a typealias, is the name of the type it extends: a program writes it after the type's name
@@ -150,6 +151,10 @@ export type LibraryScan
 	var owners as ast.StringList
 	var staticMembers as BoolList
 	var exportedMembers as BoolList
+	// aliasMembers is whether each is a typealias, and namedType is the first type that the module declares for the others and that a
+	// bare name stands for, as ast.namedTypeOf finds it: a diagnostic alone reads both (addsMember).
+	var aliasMembers as BoolList
+	export var namedType as Option with String
 	// owner is the type that the extension whose lines are being read extends.
 	var owner as String
 	var named as BoolList
@@ -170,7 +175,7 @@ export type LibraryScan
 		for _ in heads.heads 'modules'
 			named.push(false)
 		end 'modules'
-		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
+		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: Option.none, owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
 		match heads.core.clone() 'core'
 			some(k) then scan.markNamed(k)
 			none then break
@@ -224,6 +229,23 @@ export type LibraryScan
 		end 'names'
 		return hidden
 	end 'hiddenNames'
+
+	// addsMember is whether an extension of the module, which has the id module, adds the member lacked to one of its owners, a static
+	// one where isStatic, that another module may write: what ast.addsUnnamed reads of a module that is parsed.
+	export function addsMember(lacked diag.LackedMember, module diag.ModuleID, isStatic bool) returns bool
+		for (place, member) in extensionMembers.enumerated() 'members'
+			if member != lacked.name then continue 'members'
+			let isAlias = try aliasMembers.get(place) otherwise panic("project: an extension member without its keyword")
+			let memberIsStatic = try staticMembers.get(place) otherwise panic("project: an extension member without its kind")
+			if isAlias or memberIsStatic != isStatic then continue 'members'
+			let extended = try owners.get(place) otherwise panic("project: an extension member without its type")
+			let own = names.contains(extended)
+			for candidate in lacked.owners 'owners'
+				if candidate.name == extended and (not own or candidate.declaredIn == module) then return true
+			end 'owners'
+		end 'members'
+		return false
+	end 'addsMember'
 
 	// namedModules are the modules among the heads, as the project's modules, that the files may name.
 	export function namedModules(heads LibraryHeads) returns CountList
@@ -312,6 +334,9 @@ export type LibraryScan
 		if nameEnd > nameAt and declaresName(text, at: line.keywordAt, endAt: line.keywordEnd) 'declares'
 			names.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
 			if line.visible then reachingNames.push(wordOf(text.sliceBytes(nameAt, endPos: nameEnd).clone(), exported: line.exported))
+			if line.visible and not namedType.isSome() and declaresWholeType(text, line: line, nameEnd: nameEnd, stop: stop) 'type'
+				namedType = Option.some(text.sliceBytes(nameAt, endPos: nameEnd).clone())
+			end 'type'
 		end 'declares'
 		return false
 	end 'declarationAt'
@@ -335,6 +360,7 @@ export type LibraryScan
 		owners.push(owner.clone())
 		staticMembers.push(isAlias or isStatic)
 		exportedMembers.push(line.exported)
+		aliasMembers.push(isAlias)
 	end 'memberAt'
 
 	// noteQualifier marks the library module that the text names right before the dot at dot and a name, where a name stands
@@ -448,6 +474,19 @@ end 'nameOfWord'
 function declaresName(text String, at Count, endAt Count) returns bool
 	return wordIs(text, at: at, endAt: endAt, word: "function") or wordIs(text, at: at, endAt: endAt, word: "type") or wordIs(text, at: at, endAt: endAt, word: "service") or wordIs(text, at: at, endAt: endAt, word: "let") or wordIs(text, at: at, endAt: endAt, word: "enum") or wordIs(text, at: at, endAt: endAt, word: "union") or wordIs(text, at: at, endAt: endAt, word: "typealias") or wordIs(text, at: at, endAt: endAt, word: "interface")
 end 'declaresName'
+
+// declaresWholeType is whether the declaration of line, whose name ends at nameEnd and whose line ends at stop, is an enum, a
+// typealias or a type with no type parameters.
+function declaresWholeType(text String, line DeclarationLine, nameEnd Count, stop Count) returns bool
+	if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "enum") or wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "typealias") then return true
+	if not wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "type") and not wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "service") then return false
+	var wordAt = wordAfter(text, endAt: nameEnd, stop: stop)
+	if startsWithWord(text, at: wordAt, stop: stop, word: "is") 'capability'
+		let capabilityAt = wordAfter(text, endAt: ast.identEnd(text, at: wordAt, stop: stop), stop: stop)
+		wordAt = wordAfter(text, endAt: ast.identEnd(text, at: capabilityAt, stop: stop), stop: stop)
+	end 'capability'
+	return not startsWithWord(text, at: wordAt, stop: stop, word: "uses")
+end 'declaresWholeType'
 
 // extendedName is the name of the type that the extension whose header is from (the type it extends, after the keyword) to
 // stop extends, as it writes it: the last name of a qualified one.

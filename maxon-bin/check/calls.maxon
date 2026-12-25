@@ -527,9 +527,8 @@ end 'ownerMayHaveLost'
 function refuseAbsentFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, written String, mutates errs diag.ErrorList) returns ast.TypeID
 	if lacksForRefusal(c, p: p, ms: ms, call: call, t: t, name: name, written: written, errs: errs) then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: call)
-	if not refusedAsUnnamed(c, p: p, ms: ms, t: t, member: name, isStatic: true, off: off, code: diag.errUnknownFunction, errs: errs) 'unknown'
-		checkFail(c.modID, off: off, code: diag.errUnknownFunction, msg: undefinedFunctionText(written), errs: errs)
-	end 'unknown'
+	checkFail(c.modID, off: off, code: diag.errUnknownFunction, msg: undefinedFunctionText(written), errs: errs)
+	noteLacking(c, p: p, ms: ms, t: t, member: name, isStatic: true, errs: errs)
 	return ast.noType
 end 'refuseAbsentFunction'
 
@@ -554,8 +553,14 @@ function callNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return ast.noType
 	end 'refused'
 	if refusedAsHidden(c, p: p, ms: ms, node: callee, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
-	if refusedAsUnnamedSibling(c, p: p, ms: ms, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
-	return unknownFunction(c, p: p, ms: ms, call: call, name: name, errs: errs)
+	let lacked = lackedSibling(c, p: p, ms: ms, name: name)
+	if addedUnnamed(c, p: p, lacked: lacked) 'added'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText(name), errs: errs)
+	end 'added' else 'unknown'
+		_ = unknownFunction(c, p: p, ms: ms, call: call, name: name, errs: errs)
+	end 'unknown'
+	noteLacked(errs, lacked: lacked)
+	return ast.noType
 end 'callNamed'
 
 // refusedAsHidden refuses, at off, the bare name written at node that the resolve left to the check because only a
@@ -1184,14 +1189,16 @@ function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call 
 	// that type (E4006), where a bare name is one undefined function.
 	let code = diag.errInvalidFieldAccess if qualified else diag.errUnknownFunction
 	let off = offsetOf(c, p: p, ms: ms, node: call)
-	if refusedAsUnnamed(c, p: p, ms: ms, t: nt, member: name, isStatic: true, off: off, code: code, errs: errs) then return ast.noType
-	if builtIn 'builtIn'
+	let lacked = lackedMember(c, p: p, ms: ms, t: nt, member: name, onValue: false, onType: true)
+	if builtIn and not addedUnnamed(c, p: p, lacked: lacked) 'builtIn'
 		let head = ast.memberExprObj(ms.tree(), id: callee)
 		ast.pushNameMiss(p, errs: errs, code: code.clone(), message: undefinedFunctionText(written), module: c.modID, offset: off, name: ast.nameExprName(ms.tree(), id: head).clone(), at: offsetOf(c, p: p, ms: ms, node: head))
+		noteLacked(errs, lacked: lacked)
 		return ast.noType
 	end 'builtIn'
 	let words = diag.noMethodNamed(ast.typeSpellingIn(p, ms: ms, modIdx: c.modIdx, t: nt), method: name) if qualified else undefinedFunctionText(written)
 	checkFail(c.modID, off: off, code: code.clone(), msg: words, errs: errs)
+	noteLacked(errs, lacked: lacked)
 	return ast.noType
 end 'unknownTypeFunction'
 
@@ -2093,9 +2100,8 @@ end 'unrequiredBoundCall'
 // neither a requirement nor an extension seen here gives it.
 function refuseUnrequired(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, consumes code String, consumes msg String, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: call)
-	if not refusedAsUnnamed(c, p: p, ms: ms, t: t, member: name, isStatic: false, off: off, code: code, errs: errs) 'unrequired'
-		failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone()), off: off, code: code, msg: msg, fix: diag.Fix.none(), errs: errs)
-	end 'unrequired'
+	failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone()), off: off, code: code, msg: msg, fix: diag.Fix.none(), errs: errs)
+	noteLacking(c, p: p, ms: ms, t: t, member: name, isStatic: false, errs: errs)
 	return ast.noType
 end 'refuseUnrequired'
 

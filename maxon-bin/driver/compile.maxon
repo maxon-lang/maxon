@@ -260,8 +260,8 @@ function buildWith(work BuildWork.handle, path String, output String, options Op
 end 'buildWith'
 
 // buildsOf tests hold's stop before each message, and starts the compile prepared, each with its trace begun where it is traced
-// (Trace.start). A compile that failed and asks for more of the library is done again with it, once
-// (retryReach), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
+// (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
+// (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
 // store has written what the compile before them kept (compileTimed).
 function buildsOf(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
 	var at = path.clone()
@@ -921,7 +921,7 @@ function imageOfRuntimeTest(mutates p ast.Project, file String, options Options,
 	var walk = project.Walk.new()
 	var memory = project.discoverRuntimeTest(p, path: file, text: readText(file), walk: walk, errs: errs)
 	stageDiscovered(p, first: 0, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
-	var run = stagesFromParse(p, memory: memory, goal: Goal.image, makesProgram: true, own: options, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: Ready.none(), errs: errs)
 	return exchange(run.image, value: Option.none as Option with ModelImage)
 end 'imageOfRuntimeTest'
 
@@ -1067,9 +1067,9 @@ end 'compileFrom'
 // store has written every record of the one before it, since it reads those written as it begins (StoreIndex.load) and would make
 // again each module whose record comes later.
 function compileTimed(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
-	// A compile that fails may be compiled once more, from the project as it was (retryReach), where it left a library module
+	// A compile that fails may be compiled once more, from the project as it was (hiddenModules), where it left a library module
 	// unparsed.
-	let retries = mayRetry(p, options: options, errs: errs)
+	let retries = options.reachesAlso.isEmpty() and errs.count() == 0 and holdsUnparsedLibrary(p)
 	let redoes = options.speculates and usesBuildCache(options)
 	var pristine = ast.Project.new("", home: ast.Home.none(), target: options.target.clone())
 	if retries or redoes then pristine = copyOfProject(p)
@@ -1086,7 +1086,7 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 		errs = earlier
 		again = Option.some(redone)
 	end 'redo' else if retries 'retry'
-		let reaches = retryReach(p, errs: errs, found: run.errors)
+		let reaches = hiddenModules(p, errs: errs, found: run.errors)
 		if not reaches.isEmpty() 'reaches'
 			var retried = options.clone()
 			retried.reachesAlso = reaches
@@ -1118,8 +1118,8 @@ function laneVerdict(mutates p ast.Project, memory project.SourceFiles, first Co
 end 'laneVerdict'
 
 // coresVerdict is laneVerdict on every core, of the modules compiled, with keeping of the others: the compile runs as messages of
-// services (PreparedCompile.start), so its caller is the only compile of the process. compares is EndTaker.verdict's. A failed
-// compile asks for another with more of the library (CompileVerdict.reachesAlso), which its caller makes once.
+// services (PreparedCompile.start), so its caller is the only compile of the process. compares is EndTaker.verdict's. A failed compile asks for another with the library modules that it did not reach and that
+// hide names it found undeclared (CompileVerdict.reachesAlso), which its caller makes once.
 function coresVerdict(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, options Options, consumes errs diag.ErrorList, consumes keeping Keeping, compares bool) returns CompileVerdict
 	var prepared = prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf("", options: options), makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.verdict(compares), keeping: keeping)
 	var ended = prepared.start()
@@ -1133,43 +1133,27 @@ end 'coresVerdict'
 // VerdictEnd is what a compile ended with of the verdict that its caller asked for (CompileEnd.verdict).
 typealias VerdictEnd = Option with CompileVerdict
 
-// mayRetry is whether a compile of p with options that fails may be compiled once more with more of the library (retryReach).
-function mayRetry(p ast.Project, options Options, errs diag.ErrorList) returns bool
-	return options.reachesAlso.isEmpty() and errs.count() == 0 and holdsUnparsedLibrary(p)
-end 'mayRetry'
-
-// retryReach is what the retry of a failed compile adds to its reach (Options.reachesAlso): library modules that the compile
-// did not parse and whose absence decides what its errors say, by their paths below the library's root and in the project's
-// order. The reach of a compile that succeeds is never widened: what the retry reaches the retry alone does, and a compile
-// that is the retry already is not retried.
-//
-// A module of the library sees the extensions of the modules it names alone, and the refusal of a member that another adds
-// names that module (check.refusedAsUnnamed) only where it is parsed. So an error of a module of the library adds every one,
-// and the retry says what a check of the library says, whatever the program reaches.
-//
-// A name that an error of a module staged in the library tier found undeclared (an error of any stage that names it,
-// `unqualified`), and that a module declares with no visibility mark, is no word that reaches that module (libscan.maxon), so
-// the compile reports it undeclared where maxon, which compiles every module, says that it is hidden (E3008). The retry adds
-// the modules that declare it. To a module of the program such a name is unknown as it stands (ast.isConcealed). The modules'
-// names are read by a scan of their files, on the failed compile's way only.
-function retryReach(p ast.Project, errs diag.ErrorList, found ErrorLists) returns ast.StringList
+// hiddenModules are what the retry of a failed compile adds to its reach (Options.reachesAlso): the library modules, by their
+// paths below the library's root and in the project's order, that the compile did not parse and that declare a name that an
+// error of a module staged in the library tier found undeclared (an error of any stage that names it, `unqualified`), with no
+// visibility mark. Such a name is no word that reaches its module (libscan.maxon), so the compile that reached the modules
+// the program's words name reports it undeclared, where maxon, which compiles every module, says that it is hidden (E3008);
+// the retry, which parses the modules too, says what maxon says, and its errors are the compile's. To a module of the program
+// such a name is unknown as it stands (ast.isConcealed). A compile with no such error retries nothing, and one that is the
+// retry already is not retried. The modules' names are read by a scan of their files, on the failed compile's way only, and
+// the reach of a compile that succeeds is never widened: what the retry reaches the retry alone does.
+function hiddenModules(p ast.Project, errs diag.ErrorList, found ErrorLists) returns ast.StringList
 	var reaches = ast.StringList.create(0)
-	var ofLibrary = errsInLibrary(p, errs: errs)
 	var unmarked = WordSet.new()
 	undeclaredNames(p, errs: errs, into: unmarked)
 	for list in found 'lists'
-		if errsInLibrary(p, errs: list) then ofLibrary = true
 		undeclaredNames(p, errs: list, into: unmarked)
 	end 'lists'
-	if not ofLibrary and unmarked.count() == 0 then return reaches
+	if unmarked.count() == 0 then return reaches
 	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(modulePlace)
 		if not isUnparsedLibrary(module) then continue 'modules'
-		if ofLibrary 'all'
-			reaches.push(ast.libraryPathOf(module))
-			continue 'modules'
-		end 'all'
 		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
 		for name in scan.hiddenNames() 'hidden'
 			if unmarked.has(name) 'named'
@@ -1179,23 +1163,10 @@ function retryReach(p ast.Project, errs diag.ErrorList, found ErrorLists) return
 		end 'hidden'
 	end 'modules'
 	return reaches
-end 'retryReach'
-
-// errsInLibrary is whether one of errs is of a module of the library.
-function errsInLibrary(p ast.Project, errs diag.ErrorList) returns bool
-	for e in errs 'errors'
-		if isSiteOfProject(p, module: e.site.module) and ast.isLibraryModule(p, modID: e.site.module) then return true
-	end 'errors'
-	return false
-end 'errsInLibrary'
-
-// isSiteOfProject is whether module, an error's, is one of the modules of p.
-function isSiteOfProject(p ast.Project, module diag.ModuleID) returns bool
-	return module != diag.stdlibID and ast.modIndex(module) < p.moduleCount()
-end 'isSiteOfProject'
+end 'hiddenModules'
 
 // isUnparsedLibrary is whether module is one of the library that no compile of its project parsed: the only modules that the
-// retry of a failed compile can add to its reach (retryReach).
+// retry of a failed compile can add to its reach (hiddenModules).
 function isUnparsedLibrary(module ast.Module) returns bool
 	return module.tier.isLibrary and module.decls.count() == 0
 end 'isUnparsedLibrary'
@@ -1211,7 +1182,7 @@ end 'holdsUnparsedLibrary'
 // isStagedModule is whether the module of the id is one of the program's staged in the library tier, which is told of the
 // declarations that the library hides from it.
 function isStagedModule(p ast.Project, module diag.ModuleID) returns bool
-	return isSiteOfProject(p, module: module) and p.moduleAt(ast.modIndex(module)).tier.stagedInLibrary
+	return module != diag.stdlibID and ast.modIndex(module) < p.moduleCount() and p.moduleAt(ast.modIndex(module)).tier.stagedInLibrary
 end 'isStagedModule'
 
 // undeclaredNames adds to into the names that errs of a module staged in the library tier found undeclared.
@@ -1314,22 +1285,8 @@ function stagesOfDiscovered(mutates p ast.Project, memory project.SourceFiles, g
 	own.store = options.store.clone()
 	own.defines = options.defines.clone()
 	own.typesPastHalt = options.typesPastHalt
-	return stagesFromParse(p, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
+	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
 end 'stagesOfDiscovered'
-
-// stagesFromParse is stagesOfEvery from the parse, done once more where it failed and asks for more of the library (retryReach).
-function stagesFromParse(mutates p ast.Project, memory project.SourceFiles, goal Goal, makesProgram bool, own Options, mutates errs diag.ErrorList) returns Run
-	if not mayRetry(p, options: own, errs: errs) then return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
-	var pristine = copyOfProject(p)
-	var run = stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
-	let reaches = retryReach(p, errs: errs, found: run.errors)
-	if reaches.isEmpty() then return run
-	var retried = own.clone()
-	retried.reachesAlso = reaches
-	errs = diag.ErrorList.create(0)
-	p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none(), target: own.target.clone()))
-	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: retried, errs: errs)
-end 'stagesFromParse'
 
 // frontEndDiscovered is frontEnd for modules that a discovery added.
 function frontEndDiscovered(mutates p ast.Project, memory project.SourceFiles, options Options, mutates errs diag.ErrorList) returns check.Checked

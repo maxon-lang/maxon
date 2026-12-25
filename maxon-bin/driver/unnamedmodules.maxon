@@ -1,0 +1,62 @@
+// The modules that a refusal names: a module of the library uses a member that the extensions of modules it does not name add
+// (check.nameUnnamed). A program reaches few modules of the library, so the refused compile has seldom parsed the one that adds the
+// member. The end of a compile that failed on such a use finds it by a scan of the text of the modules that it did not parse, which
+// adds nothing to the reach and so turns up no error of theirs. The check's error marks the member alone, so each compile makes the
+// message afresh, whichever modules it kept, of what the library's files declare now.
+
+// nameUnnamedModules makes each error of errs that marks a member a module of the library lacks (diag.CompileError.lacked), and that
+// the extensions of modules it does not name add, the refusal that names those modules. Any other error stays as it is. The files
+// are read from memory where it holds them, as the parse reads them.
+function nameUnnamedModules(p ast.Project, memory project.SourceFiles, mutates errs diag.ErrorList)
+	if not errs.containsWhere(marksLacked) then return
+	let scans = scansOfUnparsed(p, memory: memory)
+	for i in 0 upto errs.count() 'errors'
+		if not marksLacked(errs.get(i)) then continue 'errors'
+		let lacked = errs.get(i).lacked.clone().unwrap()
+		errs.get(i).lacked = Option.none
+		let hosts = unnamedHosts(p, scans: scans, from: errs.get(i).site.module, lacked: lacked)
+		if not hosts.isEmpty() then check.nameUnnamed(p, e: errs.get(i), lacked: lacked, hosts: hosts)
+	end 'errors'
+end 'nameUnnamedModules'
+
+// marksLacked is whether e, an error that is shown, marks a member that a module of the library lacks.
+function marksLacked(e diag.CompileError) returns bool
+	return e.lacked.isSome() and not e.consequence
+end 'marksLacked'
+
+typealias LibraryScans = Array with project.LibraryScan
+
+// scansOfUnparsed are the scans of the modules of the library that no compile of p parsed, in the modules' order.
+function scansOfUnparsed(p ast.Project, memory project.SourceFiles) returns LibraryScans
+	var scans = LibraryScans.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if isUnparsedLibrary(p.moduleAt(m)) then scans.push(project.scanModule(p.moduleAt(m).filePaths, heads: project.LibraryHeads.none(), memory: memory))
+	end 'modules'
+	return scans
+end 'scansOfUnparsed'
+
+// unnamedHosts are the modules of the library, in the modules' order, that the module from does not name and whose extensions add the
+// member lacked: a method where it may be one of a value and any module adds one, and otherwise a static member.
+function unnamedHosts(p ast.Project, scans LibraryScans, from diag.ModuleID, lacked diag.LackedMember) returns check.UnnamedHosts
+	if lacked.onValue 'method'
+		let methods = hostsOfKind(p, scans: scans, from: from, lacked: lacked, isStatic: false)
+		if not methods.isEmpty() or not lacked.onType then return methods
+	end 'method'
+	return hostsOfKind(p, scans: scans, from: from, lacked: lacked, isStatic: true)
+end 'unnamedHosts'
+
+function hostsOfKind(p ast.Project, scans LibraryScans, from diag.ModuleID, lacked diag.LackedMember, isStatic bool) returns check.UnnamedHosts
+	var hosts = check.UnnamedHosts.create(0)
+	var unparsed = 0 as Count
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if isUnparsedLibrary(module) 'scanned'
+			let scan = try scans.get(unparsed) otherwise panic("driver: a module that no compile parsed without its scan")
+			unparsed = table.successor(unparsed)
+			if scan.addsMember(lacked, module: module.id, isStatic: isStatic) then hosts.push(check.UnnamedHost.make(module.id, typeName: scan.namedType.clone()))
+		end 'scanned' else if module.tier.isLibrary and ast.addsUnnamed(p, host: module, from: from, lacked: lacked, isStatic: isStatic) 'parsed'
+			hosts.push(check.UnnamedHost.make(module.id, typeName: ast.namedTypeOf(module)))
+		end 'parsed'
+	end 'modules'
+	return hosts
+end 'hostsOfKind'

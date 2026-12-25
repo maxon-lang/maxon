@@ -1,54 +1,96 @@
 // A module of the library sees the extensions of the modules it names alone (resolve.noteLibraryMember), and its code names
 // one by writing a declaration of it. An anchor is a function that does no more: its parameter is of a type of that module.
 
-// refusedAsUnnamed refuses at off, under code, the member that the type t lacks for the module of c, where that is a module of
-// the library and the extensions of modules that it does not name add the member, and is whether it did. Where one module alone
-// does, the fix declares the anchor that names it: only a use that failed gets one, so the library has exactly the dependencies
-// its code uses, and a cycle that one makes is E2012 where the use was.
-function refusedAsUnnamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String, isStatic bool, off diag.U32, code String, mutates errs diag.ErrorList) returns bool
-	if not ast.isLibraryModule(p, modID: c.modID) or refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) then return false
-	let hosts = ast.unnamedExtensionHosts(p, ms: ms, from: c.modID, owners: extendedOwners(c, p: p, ms: ms, t: t), member: member, isStatic: isStatic)
-	if hosts.isEmpty() then return false
-	let own = ast.moduleWithId(p, modID: c.modID)
-	let file = ast.findFileIndex(own.files, offset: off)
+// An UnnamedHost is a module of the library whose extensions add a member that another module lacks, which does not name it, with
+// the type that a declaration of that module writes to name it (ast.namedTypeOf), or none.
+export type UnnamedHost
+	var module as diag.ModuleID
+	var typeName as Option with String
+
+	export static function make(module diag.ModuleID, consumes typeName Option with String) returns UnnamedHost
+		return UnnamedHost{module: module, typeName: typeName}
+	end 'make'
+end 'UnnamedHost'
+
+export typealias UnnamedHosts = Array with UnnamedHost
+
+// nameUnnamed makes e, which refuses the member lacked, the refusal that names hosts, the modules whose extensions add it and that
+// the module of e does not name. Where one module alone does, the fix declares the anchor that names it: only a use that
+// failed gets one, so the library has exactly the dependencies its code uses, and a cycle that one makes is E2012 where the use was.
+// The check marks the error alone (noteLacked), and the end of the compile asks which modules those are: most are modules
+// that the program does not reach, which nothing the check reads holds.
+export function nameUnnamed(p ast.Project, mutates e diag.CompileError, lacked diag.LackedMember, hosts UnnamedHosts)
+	let from = e.site.module
+	let own = ast.moduleWithId(p, modID: from)
+	let file = ast.findFileIndex(own.files, offset: e.site.offset)
 	let path = own.fileAt(file).path.clone()
 	let inTests = ast.endsWithMaxtest(path)
 	var modules = ast.StringList.create(0)
 	var anchors = ast.StringList.create(0)
 	var fix = diag.Fix.none()
 	for host in hosts 'hosts'
-		let qualifier = ast.qualifierOf(p, m: ast.moduleWithId(p, modID: host))
+		let hostModule = ast.moduleWithId(p, modID: host.module)
+		let qualifier = ast.qualifierOf(p, m: hostModule)
 		modules.push("'{qualifier}'")
-		let typeName = ast.namedTypeOf(ast.moduleWithId(p, modID: host))
-		if typeName.isSome() 'named'
-			let anchor = anchorName(c, p: p, host: ast.moduleWithId(p, modID: host), path: path)
-			let header = "function {anchor}({ast.anchoredParam} {qualifier}.{typeName.unwrap()})"
+		if host.typeName.isSome() 'named'
+			let anchor = anchorName(p, from: from, host: hostModule, path: path)
+			let header = "function {anchor}({ast.anchoredParam} {qualifier}.{host.typeName.clone().unwrap()})"
 			anchors.push("'{header}'")
-			if hosts.count() == 1 then fix = anchorFix(c, p: p, file: file, inTests: inTests, header: header, anchor: anchor)
+			if hosts.count() == 1 then fix = anchorFix(p, from: from, file: file, inTests: inTests, header: header, anchor: anchor)
 		end 'named' else 'unnameable'
 			anchors.push("a function with a parameter of a type of '{qualifier}', once '{qualifier}' declares one that another module may write,")
 		end 'unnameable'
 	end 'hosts'
-	let lacked = "`{memberTypeName(c, p: p, ms: ms, t: t)}` member '{member}' is an extension's of"
+	let lacks = "`{lacked.typeName}` member '{lacked.name}' is an extension's of"
 	let rule = "a module of the library sees the extensions only of the modules it names, so"
 	let place = "this file of tests" if inTests else "this module"
-	var words = "{lacked} module {listed(modules, last: andWord)}, which this module does not name: {rule} name it by declaring {listed(anchors, last: orWord)} in {place}"
+	var words = "{lacks} module {listed(modules, last: andWord)}, which this module does not name: {rule} name it by declaring {listed(anchors, last: orWord)} in {place}"
 	if hosts.count() > 1 'several'
-		words = "{lacked} modules {listed(modules, last: andWord)}, none of which this module names: {rule} name the one whose member is meant, by declaring {listed(anchors, last: orWord)} in {place}"
+		words = "{lacks} modules {listed(modules, last: andWord)}, none of which this module names: {rule} name the one whose member is meant, by declaring {listed(anchors, last: orWord)} in {place}"
 	end 'several'
-	checkFailFixed(c.modID, off: off, code: code.clone(), msg: words, fix: fix, errs: errs)
-	return true
-end 'refusedAsUnnamed'
+	e.message = words
+	e.fix = fix
+	e.unqualified = ""
+end 'nameUnnamed'
 
-// refusedAsUnnamedSibling is refusedAsUnnamed for a bare name in the body of a type or an extension of one, which stands for a
-// method of that type before any function: a static one, or, where the body has a receiver, an instance one.
-function refusedAsUnnamedSibling(c Checker, p ast.Project, ms ast.ModuleState, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	if c.owner == ast.noType then return false
-	let holder = memberHolder(p, ms: ms, t: c.owner)
+typealias LackedByUse = Option with diag.LackedMember
+
+// lackedMember is the member that the type t lacks for the module of c, which an extension of a module that it does not name may
+// add: none outside the library, whose modules alone name one another to see their extensions, and where an error refused what may
+// have given the member (refusalMayGive).
+function lackedMember(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String, onValue bool, onType bool) returns LackedByUse
+	if not ast.isLibraryModule(p, modID: c.modID) or refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) then return LackedByUse.none
+	return LackedByUse.some(diag.LackedMember.make(member.clone(), typeName: memberTypeName(c, p: p, ms: ms, t: t), owners: extendedOwners(c, p: p, ms: ms, t: t), onValue: onValue, onType: onType))
+end 'lackedMember'
+
+// lackedSibling is lackedMember for a bare name in the body of a type or an extension of one, which stands for a method of that
+// type before any function: a static one, or, where the body has a receiver, an instance one.
+function lackedSibling(c Checker, p ast.Project, ms ast.ModuleState, name String) returns LackedByUse
+	if c.owner == ast.noType then return LackedByUse.none
 	let hasReceiver = c.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver
-	if hasReceiver and refusedAsUnnamed(c, p: p, ms: ms, t: holder, member: name, isStatic: false, off: off, code: diag.errUnknownFunction, errs: errs) then return true
-	return refusedAsUnnamed(c, p: p, ms: ms, t: holder, member: name, isStatic: true, off: off, code: diag.errUnknownFunction, errs: errs)
-end 'refusedAsUnnamedSibling'
+	return lackedMember(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: c.owner), member: name, onValue: hasReceiver, onType: true)
+end 'lackedSibling'
+
+// noteLacked marks the last of errs, which refuses the use of the member lacked, as an error whose message names the modules that
+// add it (nameUnnamed).
+function noteLacked(mutates errs diag.ErrorList, consumes lacked LackedByUse)
+	let last = table.predecessor(errs.count())
+	(try errs.get(last) otherwise panic("check: no element {last} in errs")).lacked = lacked
+end 'noteLacked'
+
+// noteLacking is noteLacked for the member of t that is static where isStatic, and a value's otherwise.
+function noteLacking(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String, isStatic bool, mutates errs diag.ErrorList)
+	noteLacked(errs, lacked: lackedMember(c, p: p, ms: ms, t: t, member: member, onValue: not isStatic, onType: isStatic))
+end 'noteLacking'
+
+// addedUnnamed is whether a module that the compile parsed adds the member lacked: the use of it is then refused for that, and
+// never as a name that a syntax error or a halted body may have left unknown.
+function addedUnnamed(c Checker, p ast.Project, lacked LackedByUse) returns bool
+	return match lacked 'lacked'
+		some(member) gives ast.isAddedUnnamed(p, from: c.modID, lacked: member)
+		none gives false
+	end 'lacked'
+end 'addedUnnamed'
 
 let andWord = "and"
 
@@ -74,7 +116,7 @@ end 'memberTypeName'
 
 // extendedOwners are the types that an extension may add a member of a value of type t to, or a static one of t: the type, or
 // the bounds of a type parameter, and the interfaces that each of them is, implements or extends.
-function extendedOwners(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.ExtendedOwners
+function extendedOwners(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns diag.ExtendedOwners
 	var types = ast.TypeIDList.create(0)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.typeParam 'bounds'
@@ -88,7 +130,7 @@ function extendedOwners(c Checker, p ast.Project, ms ast.ModuleState, t ast.Type
 			types.append(ast.seenInterfaces(p, ms: ms, from: c.modID, t: t))
 		end 'extensible'
 	end 'concrete'
-	var owners = ast.ExtendedOwners.create(0)
+	var owners = diag.ExtendedOwners.create(0)
 	var at = 0 as Count
 	while at < types.count() 'types'
 		let origin = ast.originOf(ms.types, reads: p.types, t: types.get(at))
@@ -101,7 +143,7 @@ function extendedOwners(c Checker, p ast.Project, ms ast.ModuleState, t ast.Type
 		end 'parents'
 		var name = entry.name.clone()
 		if isPrimitiveReceiver(p, ms: ms, t: origin) then name = primitiveFamilyName(p, ms: ms, t: origin)
-		owners.push(ast.ExtendedOwner.make(name, declaredIn: entry.decl.module if entry.hasDecl else diag.stdlibID))
+		owners.push(diag.ExtendedOwner.make(name, declaredIn: entry.decl.module if entry.hasDecl else diag.stdlibID))
 	end 'types'
 	return owners
 end 'extendedOwners'
@@ -109,7 +151,7 @@ end 'extendedOwners'
 // anchorName is the name of the anchor of the module host for a use in the file at path. An anchor in a file of tests has that
 // file's name in it, as the module's files of tests are compiled together and each needs its own where it is compiled alone.
 // Elsewhere it is host's last name, or its whole path where a declaration of the module has that name already.
-function anchorName(c Checker, p ast.Project, host ast.Module, path String) returns String
+function anchorName(p ast.Project, from diag.ModuleID, host ast.Module, path String) returns String
 	let leaf = ast.leafOf(host.path)
 	if ast.endsWithMaxtest(path) 'tests'
 		let file = ast.lastComponent(path)
@@ -117,22 +159,22 @@ function anchorName(c Checker, p ast.Project, host ast.Module, path String) retu
 		return ast.moduleAnchorName("{leaf}.in.{file.sliceBytes(0 as Count, endPos: stemLength)}")
 	end 'tests'
 	let short = ast.moduleAnchorName(leaf)
-	if not ast.declaresName(p, modID: c.modID, name: short) then return short
+	if not ast.declaresName(p, modID: from, name: short) then return short
 	return ast.moduleAnchorName(ast.libraryPathOf(host))
 end 'anchorName'
 
 // anchorFix is the edit that declares the anchor. It goes into a file that the compile which failed reads: the file of the
 // use where that is a file of tests, and otherwise the module's first file that a build reads, whichever file the use is in,
 // so that the fixes of uses in several files are one edit, which a round makes once.
-function anchorFix(c Checker, p ast.Project, file Count, inTests bool, header String, anchor String) returns diag.Fix
+function anchorFix(p ast.Project, from diag.ModuleID, file Count, inTests bool, header String, anchor String) returns diag.Fix
 	var at = file
 	if not inTests 'built'
-		match consumes ast.firstBuiltFile(ast.moduleWithId(p, modID: c.modID)) 'first'
+		match consumes ast.firstBuiltFile(ast.moduleWithId(p, modID: from)) 'first'
 			some(found) then at = found
 			none panic("anchors: a use outside every file of tests in a module of no other file")
 		end 'first'
 	end 'built'
 	var edits = diag.FixEdits.create(0)
-	edits.push(ast.editAtEndOfFile(p, modID: c.modID, file: at, text: "\n\n{header}\nend '{anchor}'"))
+	edits.push(ast.editAtEndOfFile(p, modID: from, file: at, text: "\n\n{header}\nend '{anchor}'"))
 	return diag.Fix.make(diag.FixKind.extensionAnchor, edits: edits)
 end 'anchorFix'
