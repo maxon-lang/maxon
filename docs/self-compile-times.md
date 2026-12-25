@@ -1685,6 +1685,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 17:53:55 | 040cea28 | A variable lent a place reads what the place holds after a payload of it grows | 457890 | 8624 | 7382 | 7361 | 21725284 | 1684.1 | 1770.9 | eric-pc x64-windows | Lint +59.4% since f6d02133 | 4429 | 105630 | 1.2 | 2.0 | 0.6 | 31294 | — | 215648485825 (index 93.157038, 2c65937a) |
 | 2026-12-25 17:57:54 | 8dee7489 | A foreign type runs on arm64 macOS | 458491 | 8702 | 7760 | 7286 | 21756260 | 1690.6 | 1776.4 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4415 | 105630 | 1.3 | 1.7 | 1.8 | 31259 | — | 215673655992 (index 93.121169, 040cea28) |
 | 2026-12-25 18:03:12 | cfff31b3 | On macOS too a foreign library that ends the thread of its call ends its worker, whatever other threads it has | 458491 | 8677 | 7577 | 7274 | 21756260 | 1693.6 | 1777.2 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4447 | 105674 | 2.0 | 0.2 | 1.8 | 31237 | — | 215920413417 (index 93.323466, 8dee7489) |
+| 2026-12-25 18:29:43 | 64464625 | dupescan takes a declaration's body from its first clause, so a handler in a parameter's default stops no scan | 458523 | 8588 | 7460 | 7230 | 21756836 | 1691.5 | 1780.0 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4555 | 105674 | 3.4 | 4.2 | 1.7 | 31203 | — | 215992920983 (index 93.284061, cfff31b3) |
 
 ## Accepted rises
 
@@ -2529,6 +2530,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 17:53:55 | 040cea28 | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 14015 | 1120.9 | 1.998 | 1.96 | 1.79 | — | 32885917 | 2.000 |
 | 2026-12-25 17:57:54 | 8dee7489 | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 14015 | 1115.1 | 1.998 | 2.01 | 1.79 | — | 32885917 | 2.000 |
 | 2026-12-25 18:03:12 | cfff31b3 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 13984 | 1117.3 | 1.998 | 2.16 | 1.85 | — | 32885917 | 2.000 |
+| 2026-12-25 18:29:43 | 64464625 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 14312 | 1111.3 | 1.998 | 2.20 | 1.87 | — | 32885917 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
