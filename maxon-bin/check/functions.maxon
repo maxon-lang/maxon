@@ -258,10 +258,6 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		ms.funcs.openEntry(fid).ownerTy = selfTy
 	end 'owned'
 	let isForeign = f.foreignWord != ""
-	if isForeign and refusesForeignConventions(c, p: p, ms: ms, f: f, errs: errs) 'conventions'
-		ms.funcs.openEntry(fid).refused = true
-		return
-	end 'conventions'
 	let mark = errs.count()
 	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
 	if failedSince(errs, mark: mark) 'generics'
@@ -296,13 +292,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	if f.testName != "" and f.throwsRef == 0 then err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryTestingModule, name: ast.testFailureTypeName)
 	ms.funcs.openEntry(fid).setParams(specs)
 	if failedSince(errs, mark: mark) then return
-	if isForeign 'foreign'
-		if refusesUncrossed(c, p: p, ms: ms, f: f, fid: fid, ret: ret, errs: errs) 'uncrossed'
-			ms.funcs.openEntry(fid).refused = true
-			return
-		end 'uncrossed'
-		err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
-	end 'foreign'
+	if isForeign then err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
 	let result = ast.parseResultConv(f.resultMode)
 	ms.funcs.openEntry(fid).result = result
 	// Of the result the header declares, which a deferring message answers through its Reply.
@@ -437,12 +427,12 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'unrun'
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	let kind = methodKind(m.isStatic)
-	if m.foreignWord != "" and ast.suppliedForeignMember(m.name).isSome() 'suppliedC'
+	if m.foreignWord != "" and ast.suppliesForeign(ast.ForeignKind.library, name: m.name) 'suppliedC'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "a C function named '{m.name}' cannot be declared, since the compiler supplies '{m.name}' of every foreign type: wrap it in C under another name", errs: errs)
 		return
 	end 'suppliedC'
 	if refusesSupplied(c, p: p, ms: ms, t: nt, declared: kind, name: m.name, off: off, errs: errs) then return
-	if m.receiver == ast.Convention.convDestructs.keyword() and ast.isForeignType(p, ms: ms, t: nt) 'foreignDestructor'
+	if m.receiver == ast.Convention.convDestructs.keyword() and ast.foreignKindOf(p, ms: ms, t: nt) == ast.ForeignKind.library 'foreignDestructor'
 		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{nameOfType(p, ms: ms, t: nt)}' is a foreign type, whose only destructor is the supplied 'close', which ends its worker: remove 'destructs' from '{m.name}'", errs: errs)
 		return
 	end 'foreignDestructor'

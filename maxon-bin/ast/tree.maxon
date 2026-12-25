@@ -235,13 +235,27 @@ function isDeclaringKeyword(word String) returns bool
 	return word == "function" or word == "let" or word == "var" or word == "type" or word == "service" or word == "enum" or word == "union" or word == "typealias" or word == "interface" or word == "extension"
 end 'isDeclaringKeyword'
 
-// leadsForeign is whether the word of text from at to after is the `foreign` that stands before a declaring keyword, as it
-// stands before no name.
+// leadsForeign is whether the word of text from at to after is the `foreign` that stands before a declaring keyword or before
+// the `pointer` of a foreign pointer, as it stands before no name.
 export function leadsForeign(text String, at Count, after Count) returns bool
 	if text.sliceBytes(at, endPos: after) != foreignWord then return false
 	let next = pastLineBlanks(text, at: after)
-	return isDeclaringKeyword(text.sliceBytes(next, endPos: wordEnd(text, at: next)))
+	let declaring = text.sliceBytes(next, endPos: wordEnd(text, at: next))
+	return declaring == pointerWord or isDeclaringKeyword(declaring)
 end 'leadsForeign'
+
+// leadsPointer is whether the word of text from at to after is the `pointer` that the `foreign` before it makes the keyword of
+// a declaration.
+export function leadsPointer(text String, at Count, after Count) returns bool
+	if text.sliceBytes(at, endPos: after) != pointerWord then return false
+	var last = at
+	while last > 0 and isLineBlank(text.byteAt(table.predecessor(last))) 'blanks'
+		last = table.predecessor(last)
+	end 'blanks'
+	if last == at then return false
+	let begin = try last - foreignWord.byteLength() otherwise return false
+	return wordEnd(text, at: begin) == last and leadsForeign(text, at: begin, after: last) and (begin == 0 or not isIdentByte(text.byteAt(table.predecessor(begin))))
+end 'leadsPointer'
 
 // Tree holds a module's flat AST records, list words, escaped strings, and source text.
 export type Tree
@@ -503,8 +517,8 @@ export type Tree
 		if record.kind == NodeKind.enumCaseDecl or record.kind == NodeKind.unionCaseDecl or record.kind == NodeKind.bindName then return textOffset(at)
 		if record.kind == NodeKind.param then return textOffset(paramNameStart(self, at: at))
 		var after = wordEnd(text, at: at)
-		while isReserved(text.sliceBytes(at, endPos: after)) or leadsForeign(text, at: at, after: after) 'leaders'
-			let named = isDeclaringKeyword(text.sliceBytes(at, endPos: after))
+		while isReserved(text.sliceBytes(at, endPos: after)) or leadsForeign(text, at: at, after: after) or leadsPointer(text, at: at, after: after) 'leaders'
+			let named = isDeclaringKeyword(text.sliceBytes(at, endPos: after)) or leadsPointer(text, at: at, after: after)
 			at = skipSpace(self, at: after)
 			after = wordEnd(text, at: at)
 			if named then break 'leaders'

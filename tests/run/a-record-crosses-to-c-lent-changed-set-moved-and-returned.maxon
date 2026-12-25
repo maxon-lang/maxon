@@ -1,0 +1,208 @@
+// A record crosses to the functions of Windows as they declare it: its address where it is lent, changed or set, and itself where it is moved or
+// returned, of the sizes that Win64 passes in a register and of those that it passes by an address, with whole numbers and with floats.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> now is a time: true
+//> 2000-01-01 00:00:00.000 is 29316075 627916800: true
+//> and back: 2000-1-1 0:0:0.0, weekday 6
+//> a month 13 is no time: false, 7
+//> 17 / 5: 3 2
+//> -17 / 5: -3 -2
+//> 10000000000 / 3: 3333333333 1
+//> the root of -4 is 0.0 and 2.0 i
+//> the root of 3 + 4 i in floats is 2.0 and 1.0 i
+//> 3 + 4 i is 5.0 from 0
+//> (4, 6) in (0, 5) to (5, 10): true
+//> (5, 6) in (0, 5) to (5, 10): false
+//> (0, 5) to (5, 10) moved by (-3, 100): (-3, 105) to (2, 110), true
+
+typealias Year = int(1601 to 30827) implements CUint16
+
+typealias Month = int(1 to 12) implements CUint16
+
+typealias Weekday = int(0 to 6) implements CUint16
+
+typealias Day = int(1 to 31) implements CUint16
+
+typealias Hour = int(0 to 23) implements CUint16
+
+typealias Sixtieth = int(0 to 59) implements CUint16
+
+typealias Milliseconds = int(0 to 999) implements CUint16
+
+type SystemTime
+	export var year as Year
+	export var month as Month
+	export var weekday as Weekday
+	export var day as Day
+	export var hour as Hour
+	export var minute as Sixtieth
+	export var second as Sixtieth
+	export var milliseconds as Milliseconds
+
+	// newYear is the start of the year 2000, a Saturday.
+	static function newYear() returns Self
+		return Self{year: 2000, month: 1, weekday: 6, day: 1, hour: 0, minute: 0, second: 0, milliseconds: 0}
+	end 'newYear'
+end 'SystemTime'
+
+typealias EightWords = FixedArray with 8 CUint16
+
+// AnyTime is a SYSTEMTIME that need not be a time.
+type AnyTime
+	export var words as EightWords
+
+	static function month(n CUint16) returns Self
+		return Self{words: EightWords from [2000, n, 0, 1, 0, 0, 0, 0]}
+	end 'month'
+end 'AnyTime'
+
+type FileTime
+	export var low as CUint32
+	export var high as CUint32
+
+	static function of(low CUint32, high CUint32) returns Self
+		return Self{low: low, high: high}
+	end 'of'
+end 'FileTime'
+
+foreign type Clock has library "kernel32.dll"
+	foreign function GetSystemTime(sets time SystemTime)
+	foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns bool
+	foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns bool
+end 'Clock'
+
+foreign type AnyClock has library "kernel32.dll"
+	foreign function SystemTimeToFileTime(time AnyTime, mutates file FileTime) returns bool
+end 'AnyClock'
+
+type Division
+	export var quotient as CInt
+	export var remainder as CInt
+end 'Division'
+
+type LongDivision
+	export var quotient as CInt64
+	export var remainder as CInt64
+end 'LongDivision'
+
+type Complex
+	export var real as CDouble
+	export var imaginary as CDouble
+
+	static function of(real CDouble, imaginary CDouble) returns Self
+		return Self{real: real, imaginary: imaginary}
+	end 'of'
+end 'Complex'
+
+type SmallComplex
+	export var real as CFloat
+	export var imaginary as CFloat
+
+	static function of(real CFloat, imaginary CFloat) returns Self
+		return Self{real: real, imaginary: imaginary}
+	end 'of'
+end 'SmallComplex'
+
+foreign type Maths has library "ucrtbase.dll"
+	foreign function div(n CInt, by CInt) returns Division
+	foreign function lldiv(n CInt64, by CInt64) returns LongDivision
+	foreign function csqrt(consumes of Complex) returns Complex
+	foreign function csqrtf(consumes of SmallComplex) returns SmallComplex
+	foreign function cabs(consumes of Complex) returns CDouble
+end 'Maths'
+
+type Point
+	export var x as CLong
+	export var y as CLong
+
+	static function of(x CLong, y CLong) returns Self
+		return Self{x: x, y: y}
+	end 'of'
+end 'Point'
+
+type Rect
+	export var left as CLong
+	export var top as CLong
+	export var right as CLong
+	export var bottom as CLong
+
+	static function of(left CLong, top CLong, right CLong, bottom CLong) returns Self
+		return Self{left: left, top: top, right: right, bottom: bottom}
+	end 'of'
+end 'Rect'
+
+foreign type Shapes has library "user32.dll"
+	foreign function PtInRect(rect Rect, consumes point Point) returns bool
+	foreign function OffsetRect(mutates rect Rect, dx CInt, dy CInt) returns bool
+end 'Shapes'
+
+function times(mutates clock Clock) throws ForeignError
+	var now as SystemTime
+	try clock.GetSystemTime(now)
+	print("now is a time: {now.year >= 2026}\n")
+	var file as FileTime
+	let taken = try clock.SystemTimeToFileTime(SystemTime.newYear(), file: file)
+	print("2000-01-01 00:00:00.000 is {file.high} {file.low}: {taken}\n")
+	var back as SystemTime
+	_ = try clock.FileTimeToSystemTime(file, time: back)
+	print("and back: {back.year}-{back.month}-{back.day} {back.hour}:{back.minute}:{back.second}.{back.milliseconds}, weekday {back.weekday}\n")
+end 'times'
+
+function noTime(mutates clock AnyClock) throws ForeignError
+	var file = FileTime.of(7, high: 7)
+	let taken = try clock.SystemTimeToFileTime(AnyTime.month(13), file: file)
+	print("a month 13 is no time: {taken}, {file.low}\n")
+end 'noTime'
+
+function maths(mutates c Maths) throws ForeignError
+	let positive = try c.div(17, by: 5)
+	print("17 / 5: {positive.quotient} {positive.remainder}\n")
+	let negative = try c.div(-17, by: 5)
+	print("-17 / 5: {negative.quotient} {negative.remainder}\n")
+	let long = try c.lldiv(10000000000, by: 3)
+	print("10000000000 / 3: {long.quotient} {long.remainder}\n")
+	let root = try c.csqrt(Complex.of(-4.0, imaginary: 0.0))
+	let small = try c.csqrtf(SmallComplex.of(3.0, imaginary: 4.0))
+	let size = try c.cabs(Complex.of(3.0, imaginary: 4.0))
+	print("the root of -4 is {root.real} and {root.imaginary} i\n")
+	print("the root of 3 + 4 i in floats is {small.real} and {small.imaginary} i\n")
+	print("3 + 4 i is {size} from 0\n")
+end 'maths'
+
+function shapes(mutates c Shapes) throws ForeignError
+	var rect = Rect.of(0, top: 5, right: 5, bottom: 10)
+	print("(4, 6) in (0, 5) to (5, 10): {try c.PtInRect(rect, point: Point.of(4, y: 6))}\n")
+	print("(5, 6) in (0, 5) to (5, 10): {try c.PtInRect(rect, point: Point.of(5, y: 6))}\n")
+	let moved = try c.OffsetRect(rect, dx: -3, dy: 100)
+	print("(0, 5) to (5, 10) moved by (-3, 100): ({rect.left}, {rect.top}) to ({rect.right}, {rect.bottom}), {moved}\n")
+end 'shapes'
+
+function said(failure ForeignError)
+	print("failed: {callText(failure)}\n")
+end 'said'
+
+function main() returns ExitCode
+	var clock = try Clock.open() otherwise panic("no kernel32")
+	try times(clock) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	clock.close()
+	var anyClock = try AnyClock.open() otherwise panic("no kernel32")
+	try noTime(anyClock) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	anyClock.close()
+	var numbers = try Maths.open() otherwise panic("no ucrtbase")
+	try maths(numbers) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	numbers.close()
+	var windows = try Shapes.open() otherwise panic("no user32")
+	try shapes(windows) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	windows.close()
+	return 0
+end 'main'

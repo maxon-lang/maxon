@@ -1,0 +1,110 @@
+// A C function that sets a record and one that returns one are called by a generic function, through the interface that an extension of the
+// foreign type implements, and by a function value that is given the foreign value. The green threads of two services, each with a value
+// of its own, make calls with records and arrays beside each other, and each gets its own back.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> for a type parameter: 3 2
+//> by a function value: -3 -2, then 7 1
+//> of two threads: 500 each, wrong: 0 and 0
+
+type Division
+	export var quotient as CInt
+	export var remainder as CInt
+end 'Division'
+
+// Turn is a number whose negative is a CInt too.
+typealias Turn = int(0 to 2000000) implements CInt
+
+typealias Numbers = Array with CInt
+
+type Pair
+	export var first as CInt
+	export var second as CInt
+
+	static function of(first CInt, second CInt) returns Self
+		return Self{first: first, second: second}
+	end 'of'
+end 'Pair'
+
+interface Divides
+	function divide(mutates self, n CInt, by CInt) returns Division throws ForeignError
+end 'Divides'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function div(n CInt, by CInt) returns Division
+end 'Crt'
+
+extension Crt implements Divides
+	function divide(mutates self, n CInt, by CInt) returns Division throws ForeignError
+		return try self.div(n, by: by)
+	end 'divide'
+end 'Crt'
+
+foreign type Copies has library "ucrtbase.dll"
+	foreign function memcpy(sets to Pair, from Numbers, bytes CSize)
+	foreign function memmove(mutates to Numbers, from Pair, bytes CSize)
+end 'Copies'
+
+let turns = 500
+
+let pairBytes = 8
+
+function shown(given Division) returns String
+	return "{given.quotient} {given.remainder}"
+end 'shown'
+
+function divided(mutates by D, n CInt, d CInt) uses D returns String where D implements Divides
+	let given = try by.divide(n, by: d) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return shown(given)
+end 'divided'
+
+typealias Divider = function(mutates Crt, CInt) returns String
+
+function asked(mutates c Crt, divider Divider, n CInt) returns String
+	return divider(c, n)
+end 'asked'
+
+service Copier has stopPolicy Drain
+	var started as Count
+
+	static function create() returns Self
+		return Self{started: 0}
+	end 'create'
+
+	// copies has C copy a pair of numbers of its own to a record and back many times, and counts what is not as it was.
+	export function copies(mutates self, start Turn) returns Count
+		started = try started + 1 otherwise panic("a count past its range")
+		var c = try Copies.open() otherwise panic("a worker did not start")
+		var wrong = 0 as Count
+		for turn in 0 upto turns 'turns'
+			let n = try (start + turn) as Turn otherwise panic("a start past the turns")
+			var pair as Pair
+			try c.memcpy(pair, from: [n, -n], bytes: pairBytes) otherwise panic("the call failed")
+			var back = [0, 0, 5] as Numbers
+			try c.memmove(back, from: Pair.of(pair.second, second: pair.first), bytes: pairBytes) otherwise panic("the call failed")
+			if pair.first != n or pair.second != -n or back != ([-n, n, 5] as Numbers) then wrong = wrong + 1
+		end 'turns'
+		c.close()
+		return wrong
+	end 'copies'
+end 'Copier'
+
+function main() returns ExitCode
+	var c = try Crt.open() otherwise panic("a worker did not start")
+	print("for a type parameter: {divided(c, n: 17, d: 5)}\n")
+	let negative = asked(c, divider: function(mutates to Crt, n CInt) gives divided(to, n: n, d: 5), n: -17)
+	let positive = asked(c, divider: function(mutates to Crt, n CInt) gives divided(to, n: n, d: 7), n: 50)
+	print("by a function value: {negative}, then {positive}\n")
+	c.close()
+	let first = spawn Copier.create()
+	let second = spawn Copier.create()
+	let one = try first.copies(0) otherwise panic("a service took no message")
+	let other = try second.copies(1000000) otherwise panic("a service took no message")
+	print("of two threads: {turns} each, wrong: {await one} and {await other}\n")
+	first.stop()
+	second.stop()
+	return 0
+end 'main'

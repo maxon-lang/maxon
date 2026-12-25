@@ -6085,17 +6085,38 @@ use after free.
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
 `close`, of `lastError` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
-word more, which its layout places (`foreignWorkerOffset`): the worker that `rt.foreign.open` gave. The word map of the box has the word as
-opaque, and the debugger does not name it.
+word more, which its layout places (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. The box of a `foreign pointer` holds two
+words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
+opaque, and the debugger does not name them.
+
+How a value crosses to C, or why it does not, is said in one place, `maxon-bin/ast/foreigncrossing.maxon`, for a parameter, a
+field, an element and a result alike. The check refuses by it (`E3934`), and `foreignSignature` and the lowering take from it what
+the stub of a call passes and gives back, a record as the offsets and the C types of the numbers in it (`ast.CValue`). A record
+crosses only where every field of it, at any depth, is visible at the declaration of the C function, since C reads and writes them all.
 
 The code asks the worker through static functions of the library's `__ForeignWorker` (`stdlib/foreign/foreignWorker.maxon`), which call
 the `foreign*` rows of `builtins_library.tsv` and make a `ForeignError` or a `ForeignOpenError` of the status that each gives. A C
-function is `begin`, one `rt.foreign.word` for each argument that is a scalar and one `lendText` or `lendWide` for each that is a text,
-each with the offset of the argument's word in the request, `called` or, where the result is a text, `text` or `optionalText`, and then
-the check of the result: the word is in the program's own memory by then, and the range of its declared type is asked of it as of any
-number from outside (`rangeCheck`, `floatInside`), a miss being `outOfRange`. A NaN and an infinity pass only where the declared type
-is all of `CFloat` or `CDouble`. A `bool` is false where its byte is 0. A text is a `String` of the bytes C gave, whether or not they
-are UTF-8.
+function is `begin`, its arguments, `called` or, where the result is a text, `text` or `optionalText`, and then the checks and the
+values of what came back (`lowerForeignCall`). Each argument has a word in the request, at the offset that the call of `begin` made
+room for: `rt.foreign.word` writes a number, a `bool` or an address there, `lendText` and `lendWide` lend a text, and `block` makes room for what
+C gets the address of, a number, a record or the elements of an array, and has the word point at it. The parts of a value are written to
+the block, and read from it, at the offsets and in the widths that C has for them (`ast.foreignShape`, `maxon-bin/ir/foreignvalues.maxon`):
+a `CFloat` is narrowed from the double that the program has and widened again (`runtime/foreignfloats.maxon`), where an end of its
+type's range that no float is comes back as itself for the float nearest to it that lies past it (`heldAtEnds`). The elements of an array
+cross in one copy where the program has them with the bytes that C has, and one by one elsewhere (`copiesWhole`). A block with padding, and one
+that only C writes, is cleared first, so that C and the program find the same bytes there in every call.
+
+What a call consumes gets its owner at the start of the function, so that it ends on every way out. A pointer of C's has the number of its
+worker, which the code compares with that of the called value where it writes the address, by itself, in a record or in an array: a call with
+another's pointer ends there with `pointerOfAnother`, before the worker is asked. C's null `ForeignPointer` has the number 0, which fits every worker.
+
+A call that fails changes nothing. The blocks that C may write come first and lie together, with that of a result that is a record, and
+one copy takes them out of the shared memory once C has returned (`rt.foreign.taken`), since the worker can change that memory at any time. Every
+number of the copy is held to the range of its declared type (`rangeCheck`, `floatInside`), as is the word of a result, a miss being
+`outOfRange`, and every pointer that may not be null to that (`nullPointer`); only after the last check is the first value made, and the first
+argument changed. An array that crosses in one copy and whose elements are of a type that takes any bytes needs no check, and is copied from
+the shared memory straight into its buffer. A NaN and an infinity pass only where the declared type is all of `CFloat` or `CDouble`. A
+`bool` is false where its byte is 0. A text is a `String` of the bytes C gave, whether or not they are UTF-8.
 
 `open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
 that the program can reach. Which those are is the link's to say. The code of a C function carries a row, `ForeignFunctionRow`, in
@@ -6136,7 +6157,8 @@ types. First come the argument words, then the **list of places**, then the **bl
 what an argument points at. A word that points at a block holds the block's offset in the area, and the list has the offset of each
 such word, which may be an argument or an aligned word within a block. `begin` says how many argument words there are and the most
 places that the call can have, `foreignBlockMade` makes a block of a number of bytes, whose offset `foreignBlock` then gives, and
-`foreignPlace` adds a place to the list; `foreignLent` is these three for a text. The worker takes the counts, the end of the area and
+`foreignPlace` adds a place to the list; `foreignBlockLent` is these three for a number of entries of a size, whose product it holds to
+the area before it makes it, and `foreignLent` is that with the bytes of a text. The worker takes the counts, the end of the area and
 each place from the section, holds each to the area and ends itself where one is past it, makes an address of each word that a place
 names, and copies the argument words to its own memory before it calls C.
 
@@ -8553,6 +8575,7 @@ are a `Count`:
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
 | `__Raw.traceFactsAddress()` | the address of the link's record `g.traceFacts`, which the link lays out where live code names it (see "Stack traces") |
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |
+| `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |

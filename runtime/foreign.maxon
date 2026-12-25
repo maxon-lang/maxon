@@ -42,7 +42,13 @@
 
 	let foreignAnswer = 112 as Count
 
-	let foreignWorkerBytes = 160 as Count
+	// The number of the worker, which a pointer of C's keeps to say whose it is, and a room (foreignRoomOf) for the program's own
+	// copy of what C wrote (foreignTaken).
+	let foreignWorkerNumber = 160 as Count
+
+	let foreignTakenRoom = 168 as Count
+
+	let foreignWorkerBytes = 184 as Count
 
 	// The answer of a request, from foreignAnswer on: the text is a box of the runtime's own, or noBox.
 	let foreignAnswerResult = 0 as Count
@@ -75,6 +81,7 @@
 	// system's error of the step that failed. The caller gives it back with foreignClose either way.
 	function foreignOpen() returns Count
 		let worker = allocUncounted(foreignWorkerBytes)
+		__Raw.storeWord(worker, offset: foreignWorkerNumber, value: __Raw.wrappingAdd(__Raw.atomicAdd(__Raw.foreignWorkersAddress(), offset: 0, value: 1), right: 1))
 		let refused = foreignStarted(worker)
 		if refused != 0 then foreignEndedAs(worker, state: foreignNotStarted, detail: refused)
 		return worker
@@ -135,7 +142,7 @@
 	function foreignWord(worker Count, at Count, value Count)
 		if wordAt(worker, offset: foreignState) != foreignOk then return
 		if not isAreaWord(at, areaEnd: wordAt(worker, offset: foreignRequestEnd)) then panic("a word that is none of the foreign call's request")
-		__Raw.storeWord(foreignArea(wordAt(worker, offset: foreignView)), offset: at, value: value)
+		__Raw.storeWord(foreignAreaOf(worker), offset: at, value: value)
 	end 'foreignWord'
 
 	function foreignArea(view Count) returns Count
@@ -174,6 +181,60 @@
 		return wordAt(worker, offset: foreignRequestBlock)
 	end 'foreignBlock'
 
+	// foreignBlockLent makes a block of count entries of each bytes, and has the word at an offset of the area point at it.
+	function foreignBlockLent(worker Count, at Count, count Count, each Count) returns Count
+		if each == 0 then panic("a block of entries of no bytes")
+		if count > foreignAreaBytes / each then return foreignTooLarge
+		let status = foreignBlockMade(worker, bytes: entriesBytes(count, each: each))
+		if status != foreignOk then return status
+		foreignWord(worker, at: at, value: foreignBlock(worker))
+		foreignPlace(worker, at: at)
+		return foreignOk
+	end 'foreignBlockLent'
+
+	// foreignBlockCleared writes zeros over the last block, so that what no field of a record covers, and what C is to write, is the
+	// same in every call.
+	function foreignBlockCleared(worker Count)
+		let block = foreignBlock(worker)
+		let bytes = __Raw.wrappingSub(foreignRequested(worker), right: block)
+		if bytes != 0 then fillBytes(fieldAt(foreignAreaOf(worker), offset: block), count: bytes, value: 0)
+	end 'foreignBlockCleared'
+
+	// foreignRequested is where the area of the request that is being written ends so far.
+	function foreignRequested(worker Count) returns Count
+		return wordAt(worker, offset: foreignRequestEnd)
+	end 'foreignRequested'
+
+	function foreignAreaOf(worker Count) returns Count
+		return foreignArea(wordAt(worker, offset: foreignView))
+	end 'foreignAreaOf'
+
+	// foreignTaken copies what C left in the area from an offset up to an end to the program's own memory, and gives the address at which
+	// the area would start there: the worker can change the area at any time, so what is checked and then kept is read from it once.
+	// The copy stays until the next one.
+	function foreignTaken(worker Count, start Count, until Count) returns Count
+		let bytes = __Raw.wrappingSub(until, right: start)
+		let taken = foreignRoomOf(fieldAt(worker, offset: foreignTakenRoom), bytes: bytes)
+		if bytes != 0 then copyBytes(fieldAt(foreignAreaOf(worker), offset: start), target: taken, count: bytes)
+		return __Raw.wrappingSub(taken, right: start)
+	end 'foreignTaken'
+
+	// foreignFromArray copies the elements of an array, each of a number of bytes and as C has them, to an address.
+	function foreignFromArray(target Count, array Count, each Count)
+		let bytes = entriesBytes(collectionLength(array), each: each)
+		if bytes != 0 then copyBytes(collectionData(array), target: target, count: bytes)
+	end 'foreignFromArray'
+
+	// foreignToArray is foreignFromArray the other way: it gives the array as many elements as it has.
+	function foreignToArray(source Count, array Count, each Count)
+		let bytes = entriesBytes(collectionLength(array), each: each)
+		if bytes != 0 then copyBytes(source, target: collectionData(array), count: bytes)
+	end 'foreignToArray'
+
+	function foreignNumberOf(worker Count) returns Count
+		return wordAt(worker, offset: foreignWorkerNumber)
+	end 'foreignNumberOf'
+
 	function foreignText(worker Count, at Count, text String) returns Count
 		let bytes = __Raw.stringBytes(text)
 		let length = __Raw.stringLength(text)
@@ -187,14 +248,11 @@
 
 	// foreignLent makes a block of bytes with a zero byte after them, and has the word at an offset of the area point at it.
 	function foreignLent(worker Count, at Count, bytes Count, length Count) returns Count
-		let status = foreignBlockMade(worker, bytes: __Raw.wrappingAdd(length, right: 1))
+		let status = foreignBlockLent(worker, at: at, count: __Raw.wrappingAdd(length, right: 1), each: byteBytes)
 		if status != foreignOk then return status
-		let block = foreignBlock(worker)
-		let target = fieldAt(foreignArea(wordAt(worker, offset: foreignView)), offset: block)
+		let target = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
 		if length != 0 then copyBytes(bytes, target: target, count: length)
 		__Raw.storeByte(target, offset: length, value: 0)
-		foreignWord(worker, at: at, value: block)
-		foreignPlace(worker, at: at)
 		return foreignOk
 	end 'foreignLent'
 
@@ -384,6 +442,8 @@
 	function foreignClose(worker Count)
 		if wordAt(worker, offset: foreignState) == foreignOk then foreignLetEnd(worker, millis: foreignCloseMillis)
 		foreignTextLetGo(worker)
+		let taken = wordAt(worker, offset: foreignTakenRoom)
+		if taken != noBox then freeUncounted(taken)
 		foreignGivenBack(worker)
 		freeUncounted(worker)
 	end 'foreignClose'

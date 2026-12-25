@@ -1,0 +1,47 @@
+// The call that consumes a pointer crashes in C: the pointer has ended, the value is closed and the program goes on to its end, with nothing
+// left to end for either. The call after the crash, which consumes a second pointer of the same worker, ends that one too.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the call that consumes: crashed(3221225477)
+//> the call after it: ended
+//> a new value: 6
+
+foreign pointer Memory
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function _strdup(text String) returns Memory
+	// It is told to write more bytes than the pointer has room for.
+	foreign function memset(consumes memory Memory, byte CInt, bytes CSize)
+	foreign function strlen(memory Memory) returns CSize
+end 'Crt'
+
+let everything = 0x7FFFFFFFFFFF
+
+function opened() returns Crt
+	return try Crt.open() otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+end 'opened'
+
+function overwritten(mutates c Crt, consumes memory Memory) returns String
+	try c.memset(memory, byte: 0, bytes: everything) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "it returned"
+end 'overwritten'
+
+function main() returns ExitCode
+	var c = opened()
+	let first = try c._strdup("first") otherwise panic("no memory in C")
+	let second = try c._strdup("second") otherwise panic("no memory in C")
+	print("the call that consumes: {overwritten(c, memory: first)}\n")
+	print("the call after it: {overwritten(c, memory: second)}\n")
+	c.close()
+	var later = opened()
+	let third = try later._strdup("thirds") otherwise panic("no memory in C")
+	print("a new value: {try later.strlen(third) otherwise 0}\n")
+	third.abandon()
+	later.close()
+	return 0
+end 'main'

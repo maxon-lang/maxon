@@ -1,9 +1,10 @@
 // The call of a C function whose worker answers with random words gives an error or a value of the function's declared type, and exactly
-// the one that the words say: 2,000 calls of functions with numbers, floats, bools and texts as arguments and as results, one after the other, from
-// a fixed seed. No worker runs: the record of one is made by hand, its section is the test's, its reply is there before each call, and the
+// the one that the words say: 2,000 calls of functions with numbers, floats, bools, texts, records, arrays and pointers as arguments and as
+// results, one after the other, from a fixed seed. No worker runs: the record of one is made by hand, its section is the test's, its reply is there before each call, and the
 // event of a reply is always set. The section is a reserve of which only what a call needs is committed, so that a read past it faults and
 // ends the test. A reply with the number of another request, or with a status that no call has, fails as a crash, a number outside its declared
-// range as outOfRange, and a text is as long as the reply says or none.
+// range as outOfRange, null for a pointer as nullPointer or none, and a text is as long as the reply says or none. What a call lends to be
+// changed is there again after a reply that says nothing else, and a result word means nothing where the result is a record.
 // Windows alone has the worker.
 // with: runtime/foreigners
 // with: foreigners
@@ -17,6 +18,21 @@
 	typealias Fraction = float(0.0 to 1.0) implements CFloat
 
 	typealias Words = Array with Count
+
+	typealias Numbers = Array with CInt16
+
+	foreign pointer Stream
+
+	typealias MaybeStream = Option with Stream
+
+	type Pair
+		export var first as CInt
+		export var second as Score
+
+		static function of(first CInt, second Score) returns Self
+			return Self{first: first, second: second}
+		end 'of'
+	end 'Pair'
 
 	// Answers is the foreign type of the calls. Its value here is a box that the test makes: the fields, and then the word of its worker.
 	foreign type Answers has library "none.dll"
@@ -38,14 +54,19 @@
 		foreign function single(x CFloat) returns CFloat
 		foreign function double(x CDouble, y CDouble) returns CDouble
 		foreign function nothing(n CUint16)
+		foreign function pair(from Pair) returns Pair
+		foreign function fills(mutates pair Pair, mutates list Numbers, sets n CInt, name String) returns CInt8
+		foreign function address(from ForeignPointer) returns ForeignPointer
+		foreign function stream(name String) returns Stream
+		foreign function another(consumes stream Option with Stream) returns Option with Stream
 		foreign function text(name String) returns String
 		foreign function maybe(name String, n CInt) returns Option with String
 	end 'Answers'
 
-	let functions = 12 as Count
+	let functions = 17 as Count
 
 	// The index of the first of the functions that give a text, which are the last ones.
-	let firstOfTexts = 10 as Count
+	let firstOfTexts = 15 as Count
 
 	let boxWords = 7 as Count
 
@@ -122,6 +143,14 @@
 			try c.nothing(9)
 			return itoa(c.word, unsigned: false)
 		end 'nothing'
+		if c.which == 10 'pair'
+			let given = try c.pair(Pair.of(5, second: 6))
+			return "{given.first} {given.second}"
+		end 'pair'
+		if c.which == 11 then return try filledBy(c)
+		if c.which == 12 then return addressShown(try c.address(ForeignPointer.none) == ForeignPointer.none)
+		if c.which == 13 then return streamShown(Option.some(try c.stream("a name")))
+		if c.which == 14 then return streamShown(try c.another(Option.none))
 		let record = c.record
 		if c.which == firstOfTexts then return textShown(record, given: try c.text("a name"))
 		return match consumes try c.maybe("a name", n: 5) 'maybe'
@@ -129,6 +158,30 @@
 			none gives "none"
 		end 'maybe'
 	end 'givenBy'
+
+	function filledBy(mutates c Answers) returns String throws ForeignError
+		var pair = Pair.of(-5, second: 6)
+		var list = [7, -8] as Numbers
+		var n as CInt
+		let result = try c.fills(pair, list: list, n: n, name: "a name")
+		return "{result} {pair.first} {pair.second} {try list.get(0) otherwise 0} {try list.get(1) otherwise 0} {n}"
+	end 'filledBy'
+
+	function addressShown(isNull bool) returns String
+		return "null" if isNull else "an address"
+	end 'addressShown'
+
+	function streamShown(consumes stream MaybeStream) returns String
+		return match consumes stream 'stream'
+			some(given) gives abandoned(given)
+			none gives "null"
+		end 'stream'
+	end 'streamShown'
+
+	function abandoned(consumes stream Stream) returns String
+		stream.abandon()
+		return addressShown(false)
+	end 'abandoned'
 
 	// textShown says whether a text is the bytes that lie where the area of the request ends.
 	function textShown(record Count, given String) returns String
@@ -142,7 +195,7 @@
 	end 'textShown'
 
 	function nameOf(which Count) returns String
-		return try (["score", "small", "port", "big", "long", "flag", "fraction", "single", "double", "nothing", "text", "maybe"] as StringArray).get(which).clone() otherwise panic("no such function")
+		return try (["score", "small", "port", "big", "long", "flag", "fraction", "single", "double", "nothing", "pair", "fills", "address", "stream", "another", "text", "maybe"] as StringArray).get(which).clone() otherwise panic("no such function")
 	end 'nameOf'
 
 	function dueOf(c Answers) returns Due
@@ -155,7 +208,12 @@
 			if c.length > longText then return crashDue()
 			return Due.of(WayOut.value, text: "a text of {c.length}")
 		end 'text'
+		if name == "stream" and c.word == 0 then return Due.of(WayOut.null, text: "nullPointer(stream)")
+		// Nobody writes the place of a result that is a record, or of a number that the call sets, and the program lends them as zeros.
+		if name == "pair" then return Due.of(WayOut.value, text: "0 0")
+		if name == "address" or name == "stream" or name == "another" then return Due.of(WayOut.value, text: addressShown(c.word == 0))
 		if not isOfType(c.which, word: c.word) then return Due.of(WayOut.outOfRange, text: "outOfRange({name})")
+		if name == "fills" then return Due.of(WayOut.value, text: "{itoa(c.word, unsigned: false)} -5 6 7 -8 0")
 		if name == "flag" then return Due.of(WayOut.value, text: "{c.word != 0}")
 		return Due.of(WayOut.value, text: itoa(c.word, unsigned: false))
 	end 'dueOf'
@@ -168,7 +226,7 @@
 	function isOfType(which Count, word Count) returns bool
 		let magnitude = word and __Raw.wrappingSub(signBit, right: 1)
 		if which == 0 then return word <= 1000 or word == minusOne
-		if which == 1 then return word <= 127 or word >= minus(128)
+		if which == 1 or which == 11 then return word <= 127 or word >= minus(128)
 		if which == 2 then return word <= 65535
 		if which == 6 then return word <= oneWord or word == signBit
 		if which == 7 then return magnitude <= float32MostWord or magnitude >= infinityWord
@@ -230,6 +288,7 @@
 		if always == 0 then panic("the test's event was not made")
 		__Raw.storeWord(record, offset: foreignReplyEvent, value: always)
 		__Raw.storeWord(record, offset: foreignProcess, value: always)
+		__Raw.storeWord(record, offset: foreignWorkerNumber, value: 1)
 		__Raw.storeWord(record, offset: foreignView, value: sectionReserved(fieldAt(record, offset: foreignCommitted)))
 		return record
 	end 'recordOfNone'
@@ -264,6 +323,7 @@
 		print("{calls} calls gave what the replies said: {right}\n")
 		print("each way that a reply can end a call was met: {met == everyWayOut}\n")
 		foreignTextLetGo(record)
+		freeUncounted(__Raw.loadWord(record, offset: foreignTakenRoom))
 		sectionReleased(view)
 		closeHandle(__Raw.loadWord(record, offset: foreignReplyEvent))
 		freeUncounted(record)

@@ -1,0 +1,136 @@
+// A record with records and fixed arrays inside it crosses field by field at the offsets that a C compiler gives it, read as bytes by the
+// memory functions of ucrtbase.dll: a narrow field between two wide ones, bools of one byte, floats of four, and zeros in the padding. The
+// same bytes give the record back. A text of a record is the address of the text ending with a zero byte, and the none of an Option is null,
+// which printf reads.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> as C reads it: 5 0 0 0 0 0 0 0 254 255 255 255 255 255 255 255 1 0 0 0 0 0 128 63 0 1 0 0 0 0 32 192 1 0 2 0 3 0 0 0 0 0 0 0 0 0 248 63 200 0 0 0 0 0 0 0
+//> as C wrote it: 9 -2 true 1.0 false true -2.5 [1 2 3] 1.5 200
+//> with one bool set: 9 -2 true 1.0 true true -2.5 [1 2 3] 1.5 200
+//> with a text and none: 21 characters, 7 <Ada> <(null)> 2.50
+//> with two texts: 23 characters, 7 <Ada> <Lovelace> 2.50
+//> the text of an empty one: 18 characters, 7 <> <(null)> 2.50
+
+typealias Shorts = FixedArray with 3 CInt16
+
+typealias Marks = FixedArray with 2 Mark
+
+typealias Letters = Array with CUint8
+
+// Mark is of 8 bytes: a bool of one, three of padding and a float.
+type Mark
+	export var on as bool
+	export var weight as CFloat
+
+	static function of(on bool, weight CFloat) returns Self
+		return Self{on: on, weight: weight}
+	end 'of'
+end 'Mark'
+
+// Row is of 56 bytes with the alignment of its widest field.
+type Row
+	export var narrow as CUint8
+	export var wide as CInt64
+	export var first as Mark
+	export var flags as Flags
+	export var weight as CFloat
+	export var shorts as Shorts
+	export var half as CDouble
+	export var last as CUint8
+
+	static function sample() returns Self
+		return Self{narrow: 5, wide: -2, first: Mark.of(true, weight: 1.0), flags: Flags.of(false, second: true), weight: -2.5, shorts: Shorts from [1, 2, 3], half: 1.5, last: 200}
+	end 'sample'
+
+	function shown() returns String
+		return "{narrow} {wide} {first.on} {first.weight} {flags.first} {flags.second} {weight} [{shorts.listed()}] {half} {last}"
+	end 'shown'
+end 'Row'
+
+type Flags
+	export var first as bool
+	export var second as bool
+
+	static function of(first bool, second bool) returns Self
+		return Self{first: first, second: second}
+	end 'of'
+end 'Flags'
+
+let rowBytes = 56
+
+// Printed is what printf reads for the format of the case: on Win64 its list of arguments is an array of words.
+type Printed
+	export var number as CInt64
+	export var name as String
+	export var other as Option with String
+	export var amount as CDouble
+
+	static function of(name String, other Option with String) returns Self
+		return Self{number: 7, name: name.clone(), other: other.clone(), amount: 2.5}
+	end 'of'
+end 'Printed'
+
+foreign type Reads has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Letters, from Row, bytes CSize)
+end 'Reads'
+
+foreign type Prints has library "msvcrt.dll"
+	foreign function _vsnprintf(mutates to Letters, size CSize, format String, arguments Printed) returns CInt
+end 'Prints'
+
+foreign type Writes has library "ucrtbase.dll"
+	foreign function memcpy(sets to Row, from Letters, bytes CSize)
+end 'Writes'
+
+function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
+	var buffer = Letters.create(64)
+	let length = try c._vsnprintf(buffer, size: 64, format: "%I64d <%s> <%s> %.2f", arguments: Printed.of(name, other: other))
+	var bytes = ByteArray.create(0)
+	for i in 0 upto length 'characters'
+		bytes.push((try buffer.get(i as Count) otherwise 0) as Byte)
+	end 'characters'
+	return "{length} characters, {String.from(bytes)}"
+end 'printed'
+
+function reads(mutates c Reads, mutates bytes Letters) throws ForeignError
+	try c.memcpy(bytes, from: Row.sample(), bytes: rowBytes)
+	print("as C reads it: {bytes.joined(separator: " ")}\n")
+end 'reads'
+
+function writes(mutates c Writes, mutates bytes Letters) throws ForeignError
+	try bytes.set(0, value: 9) otherwise panic("the first byte")
+	var row as Row
+	try c.memcpy(row, from: bytes, bytes: rowBytes)
+	print("as C wrote it: {row.shown()}\n")
+	try bytes.set(24, value: 1) otherwise panic("the bool's byte")
+	var other as Row
+	try c.memcpy(other, from: bytes, bytes: rowBytes)
+	print("with one bool set: {other.shown()}\n")
+end 'writes'
+
+function prints(mutates c Prints) throws ForeignError
+	print("with a text and none: {try printed(c, name: "Ada", other: Option.none)}\n")
+	print("with two texts: {try printed(c, name: "Ada", other: Option.some("Lovelace"))}\n")
+	print("the text of an empty one: {try printed(c, name: "", other: Option.none)}\n")
+end 'prints'
+
+function main() returns ExitCode
+	var bytes = Letters.filled(rowBytes, value: 0xEE)
+	var reader = try Reads.open() otherwise panic("a worker did not start")
+	try reads(reader, bytes: bytes) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	var writer = try Writes.open() otherwise panic("a worker did not start")
+	try writes(writer, bytes: bytes) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	writer.close()
+	reader.close()
+	var printer = try Prints.open() otherwise panic("a worker did not start")
+	try prints(printer) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	printer.close()
+	return 0
+end 'main'

@@ -1,0 +1,91 @@
+// C's float in a record, an array or behind a pointer, which the program holds as a double: the bits of the one from those of the
+// other, as cvtsd2ss and cvtss2sd make them. A float that crosses in a register is the stub's to convert.
+
+#if os(Windows)
+	typealias FloatPattern = bits(64)
+
+	let doubleSignShift = 63
+
+	let doubleExponentShift = 52
+
+	let doubleExponentMask = 0x7FF
+
+	let doubleFractionMask = 0xFFFFFFFFFFFFF as FloatPattern
+
+	let doubleQuietBit = 0x8000000000000 as FloatPattern
+
+	let singleSignShift = 31
+
+	let singleExponentShift = 23
+
+	let singleExponentMask = 0xFF
+
+	let singleFractionMask = 0x7FFFFF as FloatPattern
+
+	let singleInfinity = 0x7F800000 as FloatPattern
+
+	let singleQuietBit = 0x400000 as FloatPattern
+
+	// A double has this many more bits of fraction, and its exponent is counted from this much more.
+	let fractionBitsPast = 29
+
+	let exponentPast = 896
+
+	// More bits than this below a float's last leave nothing of a double, whose significand has 53, not even by rounding.
+	let singleBitsLost = 53
+
+	// foreignNarrowed is the bits of the float nearest to the double of bits, the one with an even last bit where two are as near.
+	function foreignNarrowed(bits Count) returns Count
+		let double = bits as FloatPattern
+		let sign = (double shr doubleSignShift) shl singleSignShift
+		let exponent = ((double shr doubleExponentShift) and doubleExponentMask) as Count
+		let fraction = double and doubleFractionMask
+		if exponent == doubleExponentMask 'unbounded'
+			if fraction == 0 then return (sign or singleInfinity) as Count
+			return (sign or singleInfinity or singleQuietBit or (fraction shr fractionBitsPast)) as Count
+		end 'unbounded'
+		// A double below its normal ones is far below the least float.
+		if exponent == 0 then return sign as Count
+		let significand = fraction or (doubleFractionMask + 1)
+		if exponent > exponentPast 'normal'
+			let place = exponent - exponentPast - 1
+			if place >= singleExponentMask - 1 then return (sign or singleInfinity) as Count
+			// A rounding up past the fraction's bits is the next exponent, and infinity past the last one.
+			return (sign or (((place as FloatPattern) shl singleExponentShift) + roundedToEven(significand, drop: fractionBitsPast))) as Count
+		end 'normal'
+		let drop = exponentPast + 1 - exponent + fractionBitsPast
+		if drop > singleBitsLost then return sign as Count
+		return (sign or roundedToEven(significand, drop: drop)) as Count
+	end 'foreignNarrowed'
+
+	// roundedToEven is a significand without its last drop bits, rounded to the nearest, and to an even one from the middle.
+	function roundedToEven(significand FloatPattern, drop Count) returns FloatPattern
+		let kept = significand shr drop
+		let step = (1 as FloatPattern) shl drop
+		let half = step shr 1
+		let rest = significand and (step - 1)
+		if rest > half or (rest == half and (kept and 1) == 1) then return kept + 1
+		return kept
+	end 'roundedToEven'
+
+	// foreignWidened is the bits of the double that is the float of bits.
+	function foreignWidened(bits Count) returns Count
+		let single = bits as FloatPattern
+		let sign = (single shr singleSignShift) shl doubleSignShift
+		let exponent = (single shr singleExponentShift) and singleExponentMask
+		var fraction = single and singleFractionMask
+		if exponent == singleExponentMask 'unbounded'
+			let unbounded = sign or ((doubleExponentMask as FloatPattern) shl doubleExponentShift)
+			if fraction == 0 then return unbounded as Count
+			return (unbounded or doubleQuietBit or (fraction shl fractionBitsPast)) as Count
+		end 'unbounded'
+		if exponent != 0 then return (sign or ((exponent + exponentPast) shl doubleExponentShift) or (fraction shl fractionBitsPast)) as Count
+		if fraction == 0 then return sign as Count
+		var place = exponentPast as FloatPattern + 1
+		while fraction <= singleFractionMask 'normalised'
+			fraction = fraction shl 1
+			place = place - 1
+		end 'normalised'
+		return (sign or (place shl doubleExponentShift) or ((fraction and singleFractionMask) shl fractionBitsPast)) as Count
+	end 'foreignWidened'
+#endif

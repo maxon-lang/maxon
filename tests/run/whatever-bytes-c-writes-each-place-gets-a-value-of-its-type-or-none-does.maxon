@@ -1,0 +1,293 @@
+// 2,000 calls of a C function that writes random bytes, from a fixed seed, to a number, a record with a record and a fixed array inside, an
+// array and a pointer, and returns some of them: each call either gives every place the value that its bytes are, all of them in the ranges
+// of their types, or fails with outOfRange and changes none. The test draws each number itself and so knows which of the two is right.
+// Then a function of C leaves a thread behind that writes a number inside the range and one outside it to the shared section, by turns and
+// without an end, where the calls after it have what C gives them: a number that a call gives is one inside, however often it is asked,
+// since the program reads what C wrote once.
+// with: foreigners
+// with: dlls
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 2000 calls gave what the bytes say: 0 wrong
+//> some gave values and some failed: true true
+//> while C writes on: 5000 calls, 0 wrong
+//> left behind: 0
+
+typealias RandomBits = bits(64)
+
+typealias Bytes = Array with CUint8
+
+typealias Few = int(10 to 20) implements CInt
+
+typealias Narrow = int(-3 to 3) implements CInt16
+
+typealias Fraction = float(0.0 to 1.0) implements CFloat
+
+typealias Wide = int(0 to 1000000000000) implements CInt64
+
+typealias Digit = int(0 to 9) implements CUint8
+
+typealias Digits = FixedArray with 2 Digit
+
+typealias Fews = Array with Few
+
+foreign pointer Stream
+
+typealias MaybeStream = Option with Stream
+
+type Inner
+	export var wide as Wide
+	export var digits as Digits
+
+	static function of(wide Wide, digits Digits) returns Self
+		return Self{wide: wide, digits: digits.clone()}
+	end 'of'
+end 'Inner'
+
+type Row
+	export var on as bool
+	export var narrow as Narrow
+	export var fraction as Fraction
+	export var inner as Inner
+
+	static function sample() returns Self
+		return Self{on: true, narrow: 1, fraction: 0.5, inner: Inner.of(7, digits: Digits from [8, 9])}
+	end 'sample'
+
+	function shown() returns String
+		return "{on} {narrow} {fraction} {inner.wide} {inner.digits.listed()}"
+	end 'shown'
+end 'Row'
+
+foreign type Writes has library "mx-writes.dll"
+	foreign function which_copy(from Bytes, mutates n Few, mutates row Row, mutates list Fews, sets stream Option with Stream) returns Few
+end 'Writes'
+
+foreign type Leaves has library ["mx-leaves.dll", "kernel32.dll", "ucrtbase.dll"]
+	foreign function which_copy(mutates n Few, name String, createThread ForeignPointer) returns CInt
+	// Its number and its text lie where those of which_copy did.
+	foreign function memcpy(mutates n Few, from String, bytes CSize)
+	foreign function GetModuleHandleA(name String) returns ForeignPointer
+	foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+end 'Leaves'
+
+// Patterns are the bits that a place can get.
+typealias Patterns = Array with RandomBits
+
+let calls = 2000
+
+let turns = 5000
+
+let sentBytes = 64
+
+let seed = 0x2545F4914F6CDD1D as RandomBits
+
+// drawn is the number after state in a sequence that a seed other than 0 begins (xorshift64).
+function drawn(state RandomBits) returns RandomBits
+	var next = state
+	next = next xor (next shl 13)
+	next = next xor (next shr 7)
+	return next xor (next shl 17)
+end 'drawn'
+
+// writesEach is the code of a function that copies what it is given to its places: rcx has the bytes, rdx, r8, r9 and [rsp + 0x28] the places.
+function writesEach() returns ByteArray
+	// mov eax, [rcx]; mov [rdx], eax; mov rax, [rcx + 8]; mov [r8], rax; mov rax, [rcx + 16]; mov [r8 + 8], rax
+	var code = [0x8B, 0x01, 0x89, 0x02, 0x48, 0x8B, 0x41, 8, 0x49, 0x89, 0x00, 0x48, 0x8B, 0x41, 16, 0x49, 0x89, 0x40, 8] as ByteArray
+	// mov rax, [rcx + 24]; mov [r8 + 16], rax; mov rax, [rcx + 32]; mov [r9], rax; mov eax, [rcx + 40]; mov [r9 + 8], eax
+	code.append([0x48, 0x8B, 0x41, 24, 0x49, 0x89, 0x40, 16, 0x48, 0x8B, 0x41, 32, 0x49, 0x89, 0x01, 0x8B, 0x41, 40, 0x41, 0x89, 0x41, 8])
+	// mov rdx, [rsp + 0x28]; mov rax, [rcx + 48]; mov [rdx], rax; mov eax, [rcx + 56]; ret
+	code.append([0x48, 0x8B, 0x54, 0x24, 0x28, 0x48, 0x8B, 0x41, 48, 0x48, 0x89, 0x02, 0x8B, 0x41, 56, 0xC3])
+	return code
+end 'writesEach'
+
+// leavesThread is the code of a function that starts a thread at its last two lines, with rcx, the place of a number, for its argument.
+function leavesThread() returns ByteArray
+	// sub rsp, 0x38; mov r9, rcx; mov rax, r8; lea r8, [thread]; xor ecx, ecx; xor edx, edx
+	var code = [0x48, 0x83, 0xEC, 0x38, 0x49, 0x89, 0xC9, 0x4C, 0x89, 0xC0, 0x4C, 0x8D, 0x05, 0x1F, 0, 0, 0, 0x31, 0xC9, 0x31, 0xD2] as ByteArray
+	// mov qword [rsp + 0x20], 0; mov qword [rsp + 0x28], 0; call rax; xor eax, eax; add rsp, 0x38; ret
+	code.append([0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0, 0x48, 0xC7, 0x44, 0x24, 0x28, 0, 0, 0, 0, 0xFF, 0xD0, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x38, 0xC3])
+	// thread: mov dword [rcx], 12; mov dword [rcx], 999999; jmp thread
+	code.append([0xC7, 0x01, 12, 0, 0, 0, 0xC7, 0x01, 0x3F, 0x42, 0x0F, 0x00, 0xEB, 0xF2])
+	return code
+end 'leavesThread'
+
+let fews = [10, 13, 20] as Patterns
+
+let fewsShown = ["10", "13", "20"]
+
+let notFews = [9, 21, 0xFFFFFFFF, 0x80000000] as Patterns
+
+let flags = [0, 1, 2, 255] as Patterns
+
+let flagsShown = ["false", "true", "true", "true"]
+
+let narrows = [0xFFFD, 0, 3] as Patterns
+
+let narrowsShown = ["-3", "0", "3"]
+
+let notNarrows = [0xFFFC, 4, 0x7FFF, 0x8000] as Patterns
+
+let fractions = [0, 0x3F000000, 0x3F800000] as Patterns
+
+let fractionsShown = ["0.0", "0.5", "1.0"]
+
+// The float after 1.0, -0.5, infinity and no number.
+let notFractions = [0x3F800001, 0xBF000000, 0x7F800000, 0x7FC00000] as Patterns
+
+let wides = [0, 5, 1000000000000] as Patterns
+
+let widesShown = ["0", "5", "1000000000000"]
+
+let notWides = [1000000000001, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000] as Patterns
+
+let digits = [0, 4, 9] as Patterns
+
+let digitsShown = ["0", "4", "9"]
+
+let notDigits = [10, 255] as Patterns
+
+let streams = [0, 0x1234] as Patterns
+
+let streamsShown = ["none", "given"]
+
+function pattern(among Patterns, index Count) returns RandomBits
+	return try among.get(try index mod among.count() otherwise 0) otherwise panic("a pattern past the last")
+end 'pattern'
+
+// Reply is the bytes that C is given to write, and the texts of the values that they are, as long as all are inside.
+type Reply
+	export var bytes as Bytes
+	var state as RandomBits
+	export var inside as bool
+	export var texts as StringArray
+
+	static function of(first RandomBits) returns Self
+		var state = first
+		var bytes = Bytes.create(0)
+		for _ in 0 upto sentBytes 'bytes'
+			state = drawn(state)
+			bytes.push((state and 0xFF) as CUint8)
+		end 'bytes'
+		return Self{bytes: bytes, state: state, inside: true, texts: StringArray.create(0)}
+	end 'of'
+
+	// put draws what a place of a number of bytes gets among values that are shown as texts, or, one time in sixteen where there are any,
+	// among bits that are no value of its type.
+	function put(mutates self, at Count, size Count, among Patterns, shown StringArray, others Patterns)
+		state = drawn(state)
+		let strays = state mod 16 == 0 and others.count() > 0
+		let index = (state / 16) as Count
+		if strays then inside = false
+		if not strays then texts.push((try shown.get(try index mod shown.count() otherwise 0) otherwise panic("a text past the last")).clone())
+		var rest = pattern(others, index: index) if strays else pattern(among, index: index)
+		for i in 0 upto size 'bytes'
+			let byte = try at + i otherwise panic("a place past every byte")
+			try bytes.set(byte, value: (rest and 0xFF) as CUint8) otherwise panic("a place past the last byte")
+			rest = rest shr 8
+		end 'bytes'
+	end 'put'
+end 'Reply'
+
+// replyOf draws every place in the order in which the case shows them.
+function replyOf(state RandomBits) returns Reply
+	var reply = Reply.of(state)
+	reply.put(56, size: 4, among: fews, shown: fewsShown, others: notFews)
+	reply.put(0, size: 4, among: fews, shown: fewsShown, others: notFews)
+	reply.put(8, size: 1, among: flags, shown: flagsShown, others: Patterns.create(0))
+	reply.put(10, size: 2, among: narrows, shown: narrowsShown, others: notNarrows)
+	reply.put(12, size: 4, among: fractions, shown: fractionsShown, others: notFractions)
+	reply.put(16, size: 8, among: wides, shown: widesShown, others: notWides)
+	reply.put(24, size: 1, among: digits, shown: digitsShown, others: notDigits)
+	reply.put(25, size: 1, among: digits, shown: digitsShown, others: notDigits)
+	for i in 0 upto 3 'elements'
+		reply.put(32 + i * 4, size: 4, among: fews, shown: fewsShown, others: notFews)
+	end 'elements'
+	reply.put(48, size: 8, among: streams, shown: streamsShown, others: Patterns.create(0))
+	return reply
+end 'replyOf'
+
+function ended(consumes stream MaybeStream) returns String
+	return match consumes stream 'stream'
+		some(given) gives abandoned(given)
+		none gives "none"
+	end 'stream'
+end 'ended'
+
+function abandoned(consumes stream Stream) returns String
+	stream.abandon()
+	return "given"
+end 'abandoned'
+
+// given makes the call and tells what each place has after it.
+function given(mutates c Writes, bytes Bytes) returns String
+	var n = 15 as Few
+	var row = Row.sample()
+	var list = [11, 12, 13] as Fews
+	var stream as MaybeStream
+	let result = try c.which_copy(bytes, n: n, row: row, list: list, stream: stream) otherwise (e) 'failed'
+		return "{callText(e)} {n} {row.shown()} {list.joined(" ")}"
+	end 'failed'
+	return "{result} {n} {row.shown()} {list.joined(" ")} {ended(stream)}"
+end 'given'
+
+let unchanged = "outOfRange(which_copy) 15 true 1 0.5 7 8 9 11 12 13"
+
+function randomly()
+	var c = try Writes.open() otherwise panic("a worker did not start")
+	var state = seed
+	var wrong = 0 as Count
+	var values = false
+	var failures = false
+	for call in 0 upto calls 'calls'
+		state = drawn(state)
+		let reply = replyOf(state)
+		let due = reply.texts.joined(" ") if reply.inside else unchanged
+		let found = given(c, bytes: reply.bytes)
+		values = values or reply.inside
+		failures = failures or not reply.inside
+		if found != due 'wrong'
+			print("the call {call} gave {found} and not {due}\n")
+			wrong = wrong + 1
+		end 'wrong'
+	end 'calls'
+	c.close()
+	print("{calls} calls gave what the bytes say: {wrong} wrong\n")
+	print("some gave values and some failed: {values} {failures}\n")
+end 'randomly'
+
+// askedAgain gives the number that a call of C which writes nothing gives, as a text, since a number outside its type has none.
+function askedAgain(mutates c Leaves) returns String
+	var n = 15 as Few
+	try c.memcpy(n, from: "a text", bytes: 0) otherwise (e) 'failed'
+		return "{callText(e)} {n}"
+	end 'failed'
+	return "{n}"
+end 'askedAgain'
+
+function whileWritten()
+	var c = try Leaves.open() otherwise panic("a worker did not start")
+	let kernel = try c.GetModuleHandleA("kernel32.dll") otherwise panic("no kernel32")
+	let createThread = try c.GetProcAddress(kernel, name: "CreateThread") otherwise panic("no CreateThread")
+	var n = 15 as Few
+	// The thread may have written its number outside the range by now.
+	_ = try c.which_copy(n, name: "a text", createThread: createThread) otherwise 0
+	var wrong = 0 as Count
+	for _ in 0 upto turns 'turns'
+		let found = askedAgain(c)
+		if found != "15" and found != "12" and found != "outOfRange(memcpy) 15" then wrong = wrong + 1
+	end 'turns'
+	c.close()
+	print("while C writes on: {turns} calls, {wrong} wrong\n")
+end 'whileWritten'
+
+function main() returns ExitCode
+	let top = try Directory.createTemporary("mx-foreign-writes-*") otherwise panic("no directory to work in")
+	try File.writeBinary(top.join("mx-writes.dll"), content: dllRunning(writesEach())) otherwise panic("the DLL was not written")
+	try File.writeBinary(top.join("mx-leaves.dll"), content: dllRunning(leavesThread())) otherwise panic("the DLL was not written")
+	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	randomly()
+	whileWritten()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,5 +1,5 @@
-// A foreign type: the members the compiler supplies it, what of its C functions crosses, and the rules of its fields and of
-// the clause that names its libraries. Its C functions have no body to check.
+// A foreign type and a foreign pointer: the members the compiler supplies them, what of a C function does not cross, and the
+// rules of a foreign type's fields and of the clause that names its libraries. Its C functions have no body to check.
 
 // refusesForeignTarget refuses td, a foreign type, where the target calls into no C library (E3104), once at its
 // declaration, and is whether it did.
@@ -13,19 +13,48 @@ end 'refusesForeignTarget'
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, and its `lastError`.
 // Both stand before the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
-	var close = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close)
-	close.isDestructor = true
-	close.hasReceiver = true
-	close.selfConv = ast.Convention.convDestructs
-	close.retTy = p.builtins.voidTy
-	let closeId = keepForeignEntry(c, ms: ms, tid: tid, entry: close, waits: true, declared: declared)
-	ms.types.openEntry(tid).dropFunc = closeId
-	var lastError = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError)
-	lastError.hasReceiver = true
-	lastError.selfConv = ast.Convention.convLet
-	lastError.retTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignLastErrorName)
-	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: lastError, waits: false, declared: declared)
+	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
+	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError, gives: ast.foreignLastErrorName, declared: declared)
 end 'supplyForeignEnd'
+
+// supplyForeignPointer gives the foreign pointer tid its `abandon`, which is its destructor, its `pointer`, and an `equals`,
+// by which it is Equatable.
+function supplyForeignPointer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.abandon, waits: false, declared: declared)
+	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.pointer, gives: ast.foreignPointerName, declared: declared)
+	var equals = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.equality, ret: p.builtins.boolTy)
+	equals.paramTypes.push(tid)
+	equals.addParam(ast.ParamSpec.make(otherParam.clone(), ty: tid, conv: ast.Convention.convLet))
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: equals, waits: false, declared: declared)
+	let equatable = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryCoreModule, name: equatableName)
+	if equatable != ast.noType then ms.types.openEntry(tid).conforms.push(equatable)
+end 'supplyForeignPointer'
+
+// supplyForeignDestructor gives the type tid the member that ends its values, which waits says may wait.
+function supplyForeignDestructor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, waits bool, mutates declared ast.FuncIDList)
+	var entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: p.builtins.voidTy)
+	entry.isDestructor = true
+	entry.selfConv = ast.Convention.convDestructs
+	let id = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: waits, declared: declared)
+	ms.types.openEntry(tid).dropFunc = id
+end 'supplyForeignDestructor'
+
+// supplyForeignReader gives the type tid the member that takes nothing and gives a value of the library's type gives.
+function supplyForeignReader(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, gives String, mutates declared ast.FuncIDList)
+	let entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: gives))
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: false, declared: declared)
+end 'supplyForeignReader'
+
+// foreignMethod is the entry of the supplied member of tid that a value lends itself to and that gives a ret.
+function foreignMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, ret ast.TypeID) returns ast.FuncEntry
+	var entry = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: member)
+	entry.hasReceiver = true
+	entry.selfConv = ast.Convention.convLet
+	entry.retTy = ret
+	return entry
+end 'foreignMethod'
+
+let equatableName = "Equatable"
 
 // supplyForeignOpens gives each foreign type of the module its `open`, whose parameters are its fields in order, once every
 // field has its type, one that its default gives it included.
@@ -47,7 +76,7 @@ end 'supplyForeignOpens'
 
 function supplyForeignOpen(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	// A type that has no `close` was refused before it was given its members.
-	if td.foreignWord == "" or not ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.ForeignMember.close.name).isSome() then return
+	if ast.declaredForeignKind(td) != ast.ForeignKind.library or not ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.ForeignMember.close.name).isSome() then return
 	var open = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.open)
 	open.isStatic = true
 	open.retTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
@@ -65,7 +94,7 @@ end 'supplyForeignOpen'
 
 // foreignEntry is the entry of the member that the compiler supplies the foreign type tid, which has no declaration.
 function foreignEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember) returns ast.FuncEntry
-	var entry = ast.FuncEntry.make(member.name.clone(), visibility: td.visibility.clone(), module: c.modID, nodeID: 0 as ast.NodeID)
+	var entry = ast.FuncEntry.make(member.method(), visibility: td.visibility.clone(), module: c.modID, nodeID: 0 as ast.NodeID)
 	entry.ownerTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
 	entry.setDeclared(ast.DeclaredBody.foreign(member))
 	entry.paramsKnown = true
@@ -83,35 +112,43 @@ function keepForeignEntry(mutates c Checker, mutates ms ast.ModuleState, tid ast
 	return fid
 end 'keepForeignEntry'
 
-// refusesForeignConventions refuses each parameter of the C function f that writes a convention, since C takes values alone
-// (E3934), and is whether it did.
-function refusesForeignConventions(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, mutates errs diag.ErrorList) returns bool
-	var refused = false
-	for param in f.params 'params'
-		let written = param.lazy.clone() if param.lazy != "" else param.convention.clone()
-		if written == "" then continue 'params'
-		failForeignCrossing(c, p: p, ms: ms, at: param.id, subject: "'{written}' on the parameter '{param.name}'", consequence: false, errs: errs)
-		refused = true
-	end 'params'
-	return refused
-end 'refusesForeignConventions'
-
-// refusesUncrossed refuses each parameter and the result of the C function f, of the types types and ret, that does not cross
-// to C (E3934), and is whether it did.
-function refusesUncrossed(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, ret ast.TypeID, mutates errs diag.ErrorList) returns bool
-	var refused = false
+// refuseUncrossed refuses each parameter and the result of the C function f that does not cross to C (E3934). It runs once
+// every type is declared, since a record crosses by its fields.
+function refuseUncrossed(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	for (i, param) in f.params.enumerated() 'params'
-		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i as Count)
-		if ast.parameterCType(p, ms: ms, t: t).isSome() then continue 'params'
-		failForeignCrossing(c, p: p, ms: ms, at: param.id, subject: "the type '{nameOfType(p, ms: ms, t: t)}' of the parameter '{param.name}'", consequence: restsOnRefusal(p, ms: ms, t: t), errs: errs)
-		refused = true
+		failCrossing(c, p: p, ms: ms, at: param.id, crossing: ast.foreignParameter(p, ms: ms, from: c.modID, param: entry.paramAt(i as Count)), errs: errs)
 	end 'params'
-	if ret != p.builtins.voidTy and not ast.resultCType(p, ms: ms, t: ret).isSome() 'result'
-		failForeignCrossing(c, p: p, ms: ms, at: f.id, subject: "the result type '{nameOfType(p, ms: ms, t: ret)}' of '{f.name}'", consequence: restsOnRefusal(p, ms: ms, t: ret), errs: errs)
-		refused = true
+	match consumes ast.foreignResult(p, ms: ms, from: c.modID, name: f.name, t: entry.retTy) 'result'
+		some(crossing) then failCrossing(c, p: p, ms: ms, at: f.id, crossing: crossing, errs: errs)
+		none then return
 	end 'result'
-	return refused
-end 'refusesUncrossed'
+end 'refuseUncrossed'
+
+// failCrossing refuses at the node at what crossing says does not cross.
+function failCrossing(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, crossing ast.ForeignCrossing, mutates errs diag.ErrorList)
+	match crossing 'crossing'
+		byValue or
+		address or
+		elements or
+		text or
+		pointer then return
+		refused(fault) then failFault(c, p: p, ms: ms, at: at, fault: fault, errs: errs)
+	end 'crossing'
+end 'failCrossing'
+
+// failFault refuses what fault says does not cross, as a consequence where an error refused its type already.
+function failFault(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: at)
+	// A type that an error left without a declaration has no name to say.
+	let ofType = "" if fault.ty == ast.noType else ", of the type '{nameOfType(p, ms: ms, t: fault.ty)}',"
+	let msg = "{fault.place}{ofType} does not cross to C: {crossingAdvice(c, p: p, ms: ms, fault: fault)}"
+	if fault.kind == ast.ForeignFaultKind.refusedType or restsOnRefusal(p, ms: ms, t: fault.ty) 'told'
+		diag.pushConsequence(errs, code: diag.errNotForeignCrossing, message: msg, module: c.modID, offset: off)
+		return
+	end 'told'
+	checkFail(c.modID, off: off, code: diag.errNotForeignCrossing, msg: msg, errs: errs)
+end 'failFault'
 
 // restsOnRefusal is whether an error refused the declaration of t or of a typealias it implements: a refused `implements`
 // leaves a typealias without the link that would carry it to a C type.
@@ -125,22 +162,62 @@ function restsOnRefusal(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns
 	return false
 end 'restsOnRefusal'
 
-// failForeignCrossing refuses at the node at what subject names, as a consequence of an error already reported where
-// consequence says so.
-function failForeignCrossing(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes subject String, consequence bool, mutates errs diag.ErrorList)
-	let scalars = ast.ForeignScalar.allCaseNames.joined(separator: ", ")
-	let off = offsetOf(c, p: p, ms: ms, node: at)
-	let msg = "{subject} does not cross to C: a parameter is passed by value, as one of {scalars} of module 'foreign' or a typealias that implements one, bool, String or WideText; a result is one of these C types, bool, String or 'Option with String'"
-	if consequence 'told'
-		diag.pushConsequence(errs, code: diag.errNotForeignCrossing, message: msg, module: c.modID, offset: off)
-		return
-	end 'told'
-	checkFail(c.modID, off: off, code: diag.errNotForeignCrossing, msg: msg, errs: errs)
-end 'failForeignCrossing'
+// crossingAdvice is what C would get for the value of fault, or why it gets none, and what to write instead.
+function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, fault ast.ForeignFault) returns String
+	return match fault.kind 'fault'
+		refusedType gives "its type was refused"
+		otherKind gives "what crosses is a number that names a C type, 'bool', a 'type' whose every field crosses, an 'Array' of these, a 'String', a 'WideText', a 'ForeignPointer' and a foreign pointer"
+		unnamedNumber gives unnamedNumberAdvice(p, ms: ms, t: fault.ty)
+		lazyArgument gives "C takes a value, and no code that makes one later: remove 'lazy'"
+		numberMoved gives "a number and a bool are passed by value as they stand: write no convention, or 'mutates' or 'sets' for C to get its address"
+		addressMoved gives "a ForeignPointer is an address passed as it stands, and ends nothing: write no convention, or 'mutates' or 'sets' for C to get the address of it; where C ends what it points at, take the foreign pointer itself, with 'consumes'"
+		textChanged gives "C would get an address that it may write through, and a String and a WideText are never changed: lend it with no convention, or pass an 'Array with CUint8' as 'mutates' for C to fill"
+		textWritten gives "C would write an address there, of a text that is C's: make the field a 'ForeignPointer', or a 'FixedArray' of 'CUint8' for a text that lies in the record"
+		textElement gives "a text crosses as a parameter by itself, or as a field of a record that is lent or moved to C by itself, and no array holds one: make it a 'ForeignPointer'"
+		wideResult gives "C would give an address of a text of its own: return a 'ForeignPointer', or pass an 'Array with CUint16' as 'mutates' for C to fill"
+		arraySet gives "C would get an address and could not say how many elements it wrote: pass an array of the size that C may write as 'mutates', and cut it to the length that C gives"
+		arrayMoved gives "C gets the address of the elements for the length of the call, and nothing moves: write no convention, or 'mutates' where C writes them"
+		arrayResult gives "C would give an address and no length: return a 'ForeignPointer', or pass an array for C to fill as 'mutates'"
+		arrayField gives "a record of C holds its array in itself, or an address: make it a 'FixedArray' with its count, as 'FixedArray with 32 CUint8' is 'uint8_t[32]', or a 'ForeignPointer'"
+		fixedArrayAlone gives "C passes an array as its address, and never by value: pass an 'Array', or a 'type' with this as its field"
+		fixedArrayUncounted gives "an array in a record of C has its count in its type: write one, as 'FixedArray with 32 CUint8'"
+		pointerChanged gives "C would get the address of a pointer that it may put another in the place of, and the first would be left with no end: lend it with no convention, end it with 'consumes', or take a new one with 'sets'"
+		pointerHeld gives "C would keep a copy of a value that must be ended once: make it a 'ForeignPointer', the bare address, which 'pointer()' of the value gives"
+		nullableElsewhere gives "only a text, a lent record and a foreign pointer are null in C where there is none: write the type itself, without 'Option'"
+		nullablePointer gives "'ForeignPointer.none' is C's null: write 'ForeignPointer', without 'Option'"
+		genericRecord gives "a record of C has one layout: declare a 'type' without type parameters"
+		endedRecord gives "C would get the bytes of a value that must be ended: pass a 'type' without a destructor"
+		emptyRecord gives "a record of C has at least one field"
+		largeRecord gives "a record of C holds at most {ast.maxCLeaves} numbers: pass an 'Array' of them, whose length has no such bound"
+		largeMoved gives "{largeByValue(c, p: p, ms: ms, t: fault.ty)}: lend it with no convention, and C gets its address"
+		largeResult gives "{largeByValue(c, p: p, ms: ms, t: fault.ty)}: take it as a parameter that C fills, with 'sets'"
+		hiddenField gives hiddenFieldAdvice(c, p: p, ms: ms, fault: fault)
+	end 'fault'
+end 'crossingAdvice'
 
-// checkForeignFunction declares the receiver and the parameters of the C function f, which has no body, as locals its
-// lowering takes, and notes that a call of it waits, as a call into the kernel does.
+function hiddenFieldAdvice(c Checker, p ast.Project, ms ast.ModuleState, fault ast.ForeignFault) returns String
+	return match fault.hidden 'hidden'
+		some(field) gives "C reads and writes every field of a record, and {fieldNotVisible(c, p: p, ms: ms, record: field.record, index: field.index)}"
+		none gives "C reads and writes every field of a record, and this one has a field that its own module alone names: declare a 'type' of the same fields as C has them"
+	end 'hidden'
+end 'hiddenFieldAdvice'
+
+function largeByValue(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	return "the record has {ast.valueInC(p, ms: ms, from: c.modID, t: t).size} bytes in C, and one that is passed or returned by value has at most {ast.maxBytesByValue}"
+end 'largeByValue'
+
+function unnamedNumberAdvice(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let why = "a number crosses as the C type that its typealias names, and a range names none"
+	let holding = ast.foreignScalarsHolding(p, ms: ms, t: t)
+	if holding.isEmpty() then return "{why}, nor does any C type hold this one"
+	return "{why}: declare a typealias of the range with 'implements' and one of {holding.joined(separator: ", ")}, which hold it"
+end 'unnamedNumberAdvice'
+
+// checkForeignFunction holds the parameters and the result of the C function f to what crosses, declares its receiver and its
+// parameters, since it has no body, as locals its lowering takes, and notes that a call of it waits, as a call into the kernel
+// does.
 function checkForeignFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	refuseUncrossed(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
 	openFunctionCheck(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
 	c.waitNotes.push(WaitNote.waits)
 	finishFunction(c, node: f.id)

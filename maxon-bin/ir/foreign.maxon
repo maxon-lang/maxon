@@ -57,6 +57,9 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		open then lowerForeignOpen(l, p: p, ms: ms, fn: fn)
 		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
 		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
+		abandon then lowerForeignAbandon(l, p: p, ms: ms, fn: fn)
+		pointer then lowerForeignAddress(l, p: p, ms: ms, fn: fn)
+		equality then lowerForeignEquality(l, p: p, ms: ms, fn: fn)
 	end 'member'
 	var f = finishLeft(l, p: p, ms: ms, fn: fn, instances: instances)
 	// The link looks up the C functions whose own code is live: a copy of the code elsewhere would hide one from it.
@@ -76,7 +79,7 @@ end 'workerCall'
 
 // workerOf is the word of the worker of the foreign value self, of the type owner.
 function workerOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, owner ast.TypeID) returns Reg
-	return readField(l, obj: value, offset: foreignWorkerOffset(ms.types, reads: p.types, owner: owner), kind: IrKind.kindScalar)
+	return readField(l, obj: value, offset: foreignWordsOffset(ms.types, reads: p.types, owner: owner), kind: IrKind.kindScalar)
 end 'workerOf'
 
 function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
@@ -94,7 +97,7 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
 	_ = workerCall(l, p: p, ms: ms, name: "lookedUp", args: argsOf2(worker, b: key))
 	let box = recordAlloc(l, p: p, ms: ms, t: owner)
-	emit(l, i: newStoreField(box, offset: foreignWorkerOffset(ms.types, reads: p.types, owner: owner), src: worker, borrow: false))
+	emit(l, i: newStoreField(box, offset: foreignWordsOffset(ms.types, reads: p.types, owner: owner), src: worker, borrow: false))
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
 		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
@@ -150,77 +153,468 @@ function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return workerOf(l, p: p, ms: ms, value: value, owner: entry.ownerTy)
 end 'workerOfSelf'
 
-// lowerForeignCall begins the request of a call, gives it each argument, makes the call and gives its result.
+// lowerForeignAbandon drops self, a foreign pointer, which is no more than its box: what C has at its address is C's.
+function lowerForeignAbandon(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	_ = adoptOwned(l, p: p, ms: ms, index: 0, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
+	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+end 'lowerForeignAbandon'
+
+// lowerForeignAddress gives the ForeignPointer that a foreign pointer has the address and the worker of.
+function lowerForeignAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let words = pointerWordsAt(l, p: p, ms: ms, entry: entry, index: 0)
+	let address = addressValue(l, p: p, ms: ms, number: words.number, address: words.address, t: entry.retTy)
+	leaveGiving(l, p: p, ms: ms, v: address, t: entry.retTy)
+end 'lowerForeignAddress'
+
+function lowerForeignEquality(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let left = pointerWordsAt(l, p: p, ms: ms, entry: entry, index: 0)
+	let right = pointerWordsAt(l, p: p, ms: ms, entry: entry, index: 1)
+	let sameWorker = compare(l, op: CmpOp.cmpEq, a: left.number, b: right.number, unsigned: true)
+	let sameAddress = compare(l, op: CmpOp.cmpEq, a: left.address, b: right.address, unsigned: true)
+	let same = wrappingBin(l, op: BinOp.binAnd, a: sameWorker, b: sameAddress, unsigned: true)
+	leaveGiving(l, p: p, ms: ms, v: same, t: entry.retTy)
+end 'lowerForeignEquality'
+
+// pointerWordsAt are the words of the foreign pointer that the member entry of one is lent at index, its receiver first.
+function pointerWordsAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, index Count) returns ForeignPointerWords
+	let box = passedParam(l, p: p, ms: ms, index: index, conv: ast.Convention.convLet, byAddress: false, t: entry.ownerTy)
+	return ForeignPointerWords.of(l, p: p, ms: ms, box: box, t: entry.ownerTy)
+end 'pointerWordsAt'
+
+// ForeignArgument is an argument of a call that is being lowered: how it crosses, the register that the function is given, which is the
+// address of the caller's place for one that C may write, the offset of its word in the request, and where in the area the block is that
+// C may write, noReg for none.
+type ForeignArgument
+	var ty as ast.TypeID
+	var conv as ast.Convention
+	var crossing as ast.ForeignCrossing
+	var given as Reg
+	var at as Reg
+	var block as Reg
+
+	static function make(param ast.ParamSpec, consumes crossing ast.ForeignCrossing, given Reg, at Reg) returns ForeignArgument
+		return ForeignArgument{ty: param.ty, conv: param.conv, crossing: crossing, given: given, at: at, block: noReg}
+	end 'make'
+
+	function isWritten() returns bool
+		return ast.isByAddress(conv)
+	end 'isWritten'
+
+	// places is how many words of the request point at a block for it, at the most.
+	function places() returns Count
+		return match crossing 'crossing'
+			byValue(value) gives recordPlaces(value) if value.isRecord else 0
+			address(value, _) gives recordPlaces(value)
+			elements(_) gives 1
+			text(_, _) gives 1
+			pointer(_) gives 1 if isWritten() else 0
+			refused(fault) gives panic("ir: {fault.place} does not cross to C")
+		end 'crossing'
+	end 'places'
+
+	// holdsPointer is whether it holds a pointer of C's, or gives one.
+	function holdsPointer() returns bool
+		return crossesPointer(crossing)
+	end 'holdsPointer'
+end 'ForeignArgument'
+
+typealias ForeignArguments = Array with ForeignArgument
+
+// recordPlaces is how many words point at a block for a record, or for a value that C gets the address of: the word that points at it,
+// and each text in it.
+function recordPlaces(value ast.CValue) returns Count
+	return table.successor(value.pointers())
+end 'recordPlaces'
+
+function crossesPointer(crossing ast.ForeignCrossing) returns bool
+	return match crossing 'crossing'
+		byValue(value) gives value.pointers() > 0
+		address(value, _) gives value.pointers() > 0
+		elements(element) gives element.pointers() > 0
+		text(_, _) gives false
+		pointer(_) gives true
+		refused(fault) gives panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'crossesPointer'
+
+// lowerForeignCall begins the request of a call, gives it each argument, makes the call, and gives its result and what C wrote for its
+// arguments. All that C gave is copied out of the shared memory once and checked before any of it is given (requireValue), so a call
+// that fails changes nothing.
 function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let result = ast.foreignResult(p, ms: ms, from: entry.module, name: entry.name, t: entry.retTy)
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
-	let signature = ast.foreignSignature(p, ms: ms, f: fn)
-	let count = countReg(l, value: entry.params.count())
-	let places = countReg(l, value: pointersOf(signature.args))
-	let name = strReg(l, value: entry.name)
-	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf4(worker, b: count, c: places, d: name))
-	for (i, param) in entry.params.enumerated() 'params'
-		let index = i as Count
-		// A receiver comes before the parameters.
-		let v = passedParam(l, p: p, ms: ms, index: table.successor(index), conv: param.conv, byAddress: false, t: param.ty)
-		let at = countReg(l, value: try index * wordBytes otherwise panic("ir: more arguments than memory"))
-		if ast.parameterCType(p, ms: ms, t: param.ty).unwrap() != ast.CType.pointer 'word'
-			emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(worker, b: at, c: v), routine: ast.noFunc)
-			continue 'params'
-		end 'word'
-		let lend = "lendText" if param.ty == p.builtins.stringTy else "lendWide"
-		_ = workerCall(l, p: p, ms: ms, name: lend, args: argsOf4(worker, b: at, c: v, d: name))
-	end 'params'
+	let cName = strReg(l, value: entry.name)
+	var call = ForeignCall.make(worker, cName: cName, from: entry.module)
+	var arguments = foreignArguments(l, p: p, ms: ms, entry: entry)
+	let resultBytes = resultBlockBytes(result)
+	beginForeign(l, p: p, ms: ms, call: call, arguments: arguments, result: result, resultBytes: resultBytes)
+	// What comes back lies together, so that one copy takes it.
+	var first = noReg
+	for i in 0 upto arguments.count() 'written'
+		if not comesBack(p, ms: ms, call: call, argument: arguments.get(i)) then continue 'written'
+		let block = lendWritten(l, p: p, ms: ms, call: call, argument: arguments.get(i))
+		arguments.get(i).block = block
+		if first == noReg then first = block
+	end 'written'
+	var resultBlock = noReg
+	if resultBytes.isSome() 'resultPlace'
+		let at = argumentAt(l, index: entry.params.count())
+		resultBlock = lendOne(l, p: p, ms: ms, call: call, at: at, bytes: resultBytes.unwrap(), cleared: true)
+		if first == noReg then first = resultBlock
+	end 'resultPlace'
+	let until = runtime(l, symbol: Rt.rtForeignRequested, kind: IrKind.kindScalar, args: argsOf1(worker)) if first != noReg else noReg
+	for i in 0 upto arguments.count() 'others'
+		if arguments.get(i).block != noReg then continue 'others'
+		let block = lendArgument(l, p: p, ms: ms, call: call, argument: arguments.get(i))
+		arguments.get(i).block = block
+	end 'others'
 	let index = countReg(l, value: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn))
-	let args = argsOf3(worker, b: index, c: name)
-	match consumes signature.result.clone() 'result'
-		some(crossed) then giveForeignResult(l, p: p, ms: ms, entry: entry, crossed: crossed.scalarType(), worker: worker, name: name, args: args)
-		none then giveNothing(l, p: p, ms: ms, args: args)
-	end 'result'
+	let text = foreignAsked(l, p: p, ms: ms, result: result, args: argsOf3(worker, b: index, c: cName), t: entry.retTy)
+	let taken = runtime(l, symbol: Rt.rtForeignTaken, kind: IrKind.kindScalar, args: argsOf3(worker, b: first, c: until)) if first != noReg else noReg
+	for argument in arguments 'checked'
+		if comesBack(p, ms: ms, call: call, argument: argument) then requireArgument(l, p: p, ms: ms, call: call, argument: argument, taken: taken)
+	end 'checked'
+	let resultPlace = blockPlace(l, area: taken, block: resultBlock) if resultBlock != noReg else noReg
+	let given = foreignResultValue(l, p: p, ms: ms, call: call, result: result, t: entry.retTy, text: text, place: resultPlace)
+	for argument in arguments 'given'
+		if argument.isWritten() then giveArgument(l, p: p, ms: ms, call: call, argument: argument, taken: taken)
+	end 'given'
+	leaveGiving(l, p: p, ms: ms, v: given, t: entry.retTy)
+	failForeign(l, p: p, ms: ms, call: call, thrown: entry.errTy)
 end 'lowerForeignCall'
 
-// pointersOf is how many pointers C is given in the arguments, however deep in them: as many places as their request can have.
-function pointersOf(args ast.CValues) returns Count
-	var pointers = 0 as Count
-	for value in args 'args'
-		for leaf in value.leaves 'leaves'
-			if leaf.cType == ast.CType.pointer then pointers = table.successor(pointers)
-		end 'leaves'
-	end 'args'
-	return pointers
-end 'pointersOf'
+// foreignArguments are the arguments of the C function entry. What it consumes gets its owner here, before anything of the call can fail,
+// so that the value ends however the call does.
+function foreignArguments(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns ForeignArguments
+	var arguments = ForeignArguments.create(0)
+	for (i, param) in entry.params.enumerated() 'params'
+		// A receiver comes before the parameters.
+		let index = table.successor(i as Count)
+		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
+		let given = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot))
+		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: entry.module, param: param), given: given, at: argumentAt(l, index: i as Count)))
+	end 'params'
+	return arguments
+end 'foreignArguments'
 
-function giveNothing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, args RegList)
-	_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
-	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
-end 'giveNothing'
+// argumentAt is the offset of the argument word at index in the area of a request.
+function argumentAt(mutates l Lowerer, index Count) returns Reg
+	return countReg(l, value: try index * wordBytes otherwise panic("ir: more arguments than memory"))
+end 'argumentAt'
 
-// giveForeignResult makes the call of args, of the C function entry, and gives its result, which crossed as the C type crossed.
-function giveForeignResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, crossed ast.CType, worker Reg, name Reg, args RegList)
-	if crossed == ast.CType.pointer 'text'
-		let text = workerCall(l, p: p, ms: ms, name: "text" if entry.retTy == p.builtins.stringTy else "optionalText", args: args)
-		leaveGiving(l, p: p, ms: ms, v: text, t: entry.retTy)
+// resultBlockBytes is the size of the block that C writes a record it returns to, or none for any other result, which is a word.
+function resultBlockBytes(result Option with ast.ForeignCrossing) returns Option with Count
+	return match result 'result'
+		some(crossing) gives recordBytes(crossing)
+		none gives Option.none
+	end 'result'
+end 'resultBlockBytes'
+
+function recordBytes(crossing ast.ForeignCrossing) returns Option with Count
+	return match crossing 'crossing'
+		byValue(value) gives Option.some(value.size) if value.isRecord else Option.none
+		text(_, _) gives Option.none
+		pointer(_) gives Option.none
+		address(_, _) gives panic("ir: a C function that gives an address of no foreign pointer")
+		elements(_) gives panic("ir: a C function that gives an array")
+		refused(fault) gives panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'recordBytes'
+
+function beginForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, arguments ForeignArguments, result Option with ast.ForeignCrossing, resultBytes Option with Count)
+	var words = arguments.count()
+	var places = 0 as Count
+	var pointers = match result 'result'
+		some(crossing) gives crossesPointer(crossing)
+		none gives false
+	end 'result'
+	for argument in arguments 'arguments'
+		places = try places + argument.places() otherwise panic("ir: more pointers in a call than memory")
+		pointers = pointers or argument.holdsPointer()
+	end 'arguments'
+	if resultBytes.isSome() 'resultPlace'
+		words = table.successor(words)
+		places = table.successor(places)
+	end 'resultPlace'
+	let wordsOf = countReg(l, value: words)
+	let placesOf = countReg(l, value: places)
+	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf4(call.worker, b: wordsOf, c: placesOf, d: call.cName))
+	if places > 0 then call.area = runtime(l, symbol: Rt.rtForeignAreaOf, kind: IrKind.kindScalar, args: argsOf1(call.worker))
+	if pointers then call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(call.worker))
+end 'beginForeign'
+
+// comesBack is whether C may write the argument and the program copies and checks what it wrote: an array whose elements need no
+// check is copied from the shared memory straight into its place.
+function comesBack(p ast.Project, ms ast.ModuleState, call ForeignCall, argument ForeignArgument) returns bool
+	if not argument.isWritten() then return false
+	return match argument.crossing 'crossing'
+		elements(_) gives not givesWhole(p, ms: ms, call: call, array: argument.ty)
+		address(_, _) gives true
+		pointer(_) gives true
+		byValue(_) gives panic("ir: a parameter that C writes and gets by value")
+		text(_, _) gives panic("ir: a text that C writes")
+		refused(fault) gives panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'comesBack'
+
+function givesWhole(p ast.Project, ms ast.ModuleState, call ForeignCall, array ast.TypeID) returns bool
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: array, index: 0)
+	return copiesWhole(p, ms: ms, from: call.from, t: element) and not mayBeOutside(p, ms: ms, from: call.from, t: element)
+end 'givesWhole'
+
+// lendBlock makes a block of count entries of each bytes that the word at the offset at points at, and gives its offset.
+function lendBlock(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, at Reg, count Reg, each Count, cleared bool) returns Reg
+	let bytes = countReg(l, value: each)
+	var args = argsOf4(call.worker, b: at, c: count, d: bytes)
+	args.push(call.cName)
+	let block = workerCall(l, p: p, ms: ms, name: "block", args: args)
+	if cleared then emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignBlockCleared, args: argsOf1(call.worker), routine: ast.noFunc)
+	return block
+end 'lendBlock'
+
+// lendOne is lendBlock of one entry.
+function lendOne(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, at Reg, bytes Count, cleared bool) returns Reg
+	let one = countReg(l, value: 1)
+	return lendBlock(l, p: p, ms: ms, call: call, at: at, count: one, each: bytes, cleared: cleared)
+end 'lendOne'
+
+function blockPlace(mutates l Lowerer, area Reg, block Reg) returns Reg
+	return wrappingBin(l, op: BinOp.binAdd, a: area, b: block, unsigned: true)
+end 'blockPlace'
+
+// lendWritten makes the block of an argument that C may write, with the value that the caller's place has for a `mutates` one, and gives
+// its offset.
+function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns Reg
+	if argument.conv == ast.Convention.convSets 'set'
+		let bytes = match argument.crossing 'crossing'
+			address(value, _) gives value.size
+			pointer(_) gives wordBytes
+			elements(_) gives panic("ir: an array that C sets")
+			byValue(_) gives panic("ir: a parameter that C writes and gets by value")
+			text(_, _) gives panic("ir: a text that C writes")
+			refused(fault) gives panic("ir: {fault.place} does not cross to C")
+		end 'crossing'
+		return lendOne(l, p: p, ms: ms, call: call, at: argument.at, bytes: bytes, cleared: true)
+	end 'set'
+	let held = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty))
+	return match argument.crossing 'crossing'
+		address(value, _) gives lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: held)
+		elements(element) gives lendElements(l, p: p, ms: ms, call: call, at: argument.at, element: element, t: argument.ty, arr: held)
+		pointer(_) gives panic("ir: a foreign pointer that C changes")
+		byValue(_) gives panic("ir: a parameter that C writes and gets by value")
+		text(_, _) gives panic("ir: a text that C writes")
+		refused(fault) gives panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'lendWritten'
+
+// lendArgument gives the call an argument whose value nothing brings back from the program's copy, and gives the offset of the block of
+// one that C may write all the same (comesBack), noReg for any other.
+function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns Reg
+	if argument.isWritten() then return lendWritten(l, p: p, ms: ms, call: call, argument: argument)
+	match argument.crossing 'crossing'
+		byValue(value) then lendByValue(l, p: p, ms: ms, call: call, argument: argument, value: value)
+		address(value, nullable) then lendRecord(l, p: p, ms: ms, call: call, argument: argument, value: value, nullable: nullable)
+		elements(element) then _ = lendElements(l, p: p, ms: ms, call: call, at: argument.at, element: element, t: argument.ty, arr: argument.given)
+		text(wide, nullable) then lendTextAt(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, wide: wide, nullable: nullable)
+		pointer(nullable) then lendPointer(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
+		refused(fault) then panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+	return noReg
+end 'lendArgument'
+
+// lendRecord lends the call the address of a record, which C has as value, or null for the none of an Option.
+function lendRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, value ast.CValue, nullable bool)
+	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, nullable: nullable)
+	_ = lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: lent.ty, v: lent.v)
+	lent.finish(l)
+end 'lendRecord'
+
+// lendPointer gives the call the address that a foreign pointer has, or null for the none of an Option.
+function lendPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, nullable bool)
+	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, nullable: nullable)
+	let address = checkedPointer(l, p: p, ms: ms, call: call, t: lent.ty, box: lent.v)
+	giveWord(l, call: call, at: argument.at, v: address)
+	lent.finish(l)
+end 'lendPointer'
+
+function lendByValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, value ast.CValue)
+	if value.isRecord 'record'
+		_ = lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: argument.given)
 		return
-	end 'text'
-	_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
-	let word = runtime(l, symbol: Rt.rtForeignResult, kind: IrKind.kindScalar, args: argsOf1(worker))
-	let outside = l.b.newBlock()
-	let result = foreignResult(l, p: p, ms: ms, word: word, t: entry.retTy, crossed: crossed, outside: outside)
-	leaveGiving(l, p: p, ms: ms, v: result, t: entry.retTy)
-	l.cur = outside
-	let failure = workerCall(l, p: p, ms: ms, name: "outOfRange", args: argsOf1(name))
-	throwValue(l, p: p, ms: ms, value: failure, thrown: entry.errTy, at: 0 as ast.NodeID)
-	let none = konst(l, value: 0 as Word)
-	l.b.terminate(l.cur, t: newRet(none))
-end 'giveForeignResult'
+	end 'record'
+	let word = checkedAddress(l, p: p, ms: ms, call: call, t: argument.ty, v: argument.given) if value.scalarType() == ast.CType.pointer else argument.given
+	giveWord(l, call: call, at: argument.at, v: word)
+end 'lendByValue'
+
+// lendValue makes the block of v, a value of the type t that C has as value, and gives its offset.
+function lendValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, value ast.CValue, t ast.TypeID, v Reg) returns Reg
+	let block = lendOne(l, p: p, ms: ms, call: call, at: at, bytes: value.size, cleared: value.isPadded())
+	let base = blockPlace(l, area: call.area, block: block)
+	writeValue(l, p: p, ms: ms, call: call, place: ForeignPlace.at(base), t: t, v: v)
+	return block
+end 'lendValue'
+
+// lendElements makes the block of the elements of arr, an array of the type t each of which C has as element, and gives its offset.
+function lendElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, element ast.CValue, t ast.TypeID, arr Reg) returns Reg
+	let elements = elementsOf(l, p: p, ms: ms, t: t, arr: arr, element: element)
+	let block = lendBlock(l, p: p, ms: ms, call: call, at: at, count: elements.count, each: element.size, cleared: element.isPadded())
+	let base = blockPlace(l, area: call.area, block: block)
+	writeElements(l, p: p, ms: ms, call: call, place: ForeignPlace.at(base), elements: elements, arr: arr)
+	return block
+end 'lendElements'
+
+// elementsOf are the elements of arr, an array of the type t each of which C has as element.
+function elementsOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, arr Reg, element ast.CValue) returns ForeignElements
+	let box = arrayOf(l, p: p, ms: ms, site: diag.Site.make(l.module, offset: 0), t: t)
+	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	return ForeignElements.of(l, p: p, ms: ms, t: t, count: count, step: element.size)
+end 'elementsOf'
+
+// foreignAsked makes the call of args, whose result is of the type t, and gives the slot that owns the text it gave, or noSlot for a
+// result that is none.
+function foreignAsked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result Option with ast.ForeignCrossing, args RegList, t ast.TypeID) returns Index
+	let isText = match result 'result'
+		some(crossing) gives givesText(crossing)
+		none gives false
+	end 'result'
+	if not isText 'word'
+		_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
+		return noSlot
+	end 'word'
+	let text = workerCall(l, p: p, ms: ms, name: "text" if t == p.builtins.stringTy else "optionalText", args: args)
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	return indexOf(ownedSlot(l, p: p, ms: ms, v: text, kind: kind, t: t))
+end 'foreignAsked'
+
+function givesText(crossing ast.ForeignCrossing) returns bool
+	return match crossing 'crossing'
+		text(_, _) gives true
+		byValue(_) gives false
+		pointer(_) gives false
+		address(_, _) gives panic("ir: a C function that gives an address of no foreign pointer")
+		elements(_) gives panic("ir: a C function that gives an array")
+		refused(fault) gives panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'givesText'
+
+// requireArgument has the call fail where what C wrote for the argument, in the program's copy of the area at taken, is no value of its type.
+function requireArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, taken Reg)
+	let place = ForeignPlace.at(blockPlace(l, area: taken, block: argument.block))
+	match argument.crossing 'crossing'
+		address(_, _) then requireValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty)
+		elements(element) then requireArray(l, p: p, ms: ms, call: call, argument: argument, place: place, element: element)
+		pointer(nullable) then requireWritten(l, call: call, place: place, nullable: nullable)
+		byValue(_) then panic("ir: a parameter that C writes and gets by value")
+		text(_, _) then panic("ir: a text that C writes")
+		refused(fault) then panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'requireArgument'
+
+function requireWritten(mutates l Lowerer, mutates call ForeignCall, place ForeignPlace, nullable bool)
+	let address = loadPlaced(l, place: place, cType: ast.CType.pointer)
+	requirePointer(l, call: call, address: address, nullable: nullable)
+end 'requireWritten'
+
+function requireArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, place ForeignPlace, element ast.CValue)
+	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged)
+	let elements = elementsOf(l, p: p, ms: ms, t: argument.ty, arr: arr, element: element)
+	requireElements(l, p: p, ms: ms, call: call, place: place, elements: elements)
+end 'requireArray'
+
+// giveArgument gives the caller's place of an argument what C wrote for it: from the program's copy of the area at taken, and from the
+// area itself where that copy has no part of it (comesBack).
+function giveArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, taken Reg)
+	let area = taken if comesBack(p, ms: ms, call: call, argument: argument) else call.area
+	let place = ForeignPlace.at(blockPlace(l, area: area, block: argument.block))
+	match argument.crossing 'crossing'
+		address(_, _) then giveValue(l, p: p, ms: ms, call: call, argument: argument, place: place)
+		elements(element) then giveArray(l, p: p, ms: ms, call: call, argument: argument, place: place, element: element)
+		pointer(nullable) then givePointer(l, p: p, ms: ms, call: call, argument: argument, place: place, nullable: nullable)
+		byValue(_) then panic("ir: a parameter that C writes and gets by value")
+		text(_, _) then panic("ir: a text that C writes")
+		refused(fault) then panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'giveArgument'
+
+function giveValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, place ForeignPlace)
+	let v = readValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty)
+	giveAt(l, p: p, ms: ms, addr: argument.given, v: v, t: argument.ty)
+end 'giveValue'
+
+function givePointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, place ForeignPlace, nullable bool)
+	let address = loadPlaced(l, place: place, cType: ast.CType.pointer)
+	let v = pointerValue(l, p: p, ms: ms, call: call, address: address, t: argument.ty, nullable: nullable)
+	giveAt(l, p: p, ms: ms, addr: argument.given, v: v, t: argument.ty)
+end 'givePointer'
+
+function giveArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, place ForeignPlace, element ast.CValue)
+	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged)
+	let elements = elementsOf(l, p: p, ms: ms, t: argument.ty, arr: arr, element: element)
+	readElements(l, p: p, ms: ms, call: call, place: place, elements: elements, arr: arr)
+end 'giveArray'
+
+// foreignResultValue is the value of the type t that the call gave, noReg for nothing: what the slot text holds, what C wrote at the address
+// place for a record, and else the word of the reply. The call fails where it is no value of t.
+function foreignResultValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, result Option with ast.ForeignCrossing, t ast.TypeID, text Index, place Reg) returns Reg
+	match result 'result'
+		none then return noReg
+		some(crossing) then return crossedResult(l, p: p, ms: ms, call: call, crossing: crossing, t: t, text: text, place: place)
+	end 'result'
+end 'foreignResultValue'
+
+function crossedResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, crossing ast.ForeignCrossing, t ast.TypeID, text Index, place Reg) returns Reg
+	if text != noSlot then return movedOut(l, slot: slotIndex(text))
+	if place != noReg 'record'
+		requireValue(l, p: p, ms: ms, call: call, place: ForeignPlace.at(place), t: t)
+		return readValue(l, p: p, ms: ms, call: call, place: ForeignPlace.at(place), t: t)
+	end 'record'
+	let word = runtime(l, symbol: Rt.rtForeignResult, kind: IrKind.kindScalar, args: argsOf1(call.worker))
+	match crossing 'crossing'
+		byValue(value) then return scalarResult(l, p: p, ms: ms, call: call, word: word, crossed: value.scalarType(), t: t)
+		pointer(nullable) then return pointerResult(l, p: p, ms: ms, call: call, address: word, t: t, nullable: nullable)
+		text(_, _) then panic("ir: a text of C's that no slot owns")
+		address(_, _) then panic("ir: a C function that gives an address of no foreign pointer")
+		elements(_) then panic("ir: a C function that gives an array")
+		refused(fault) then panic("ir: {fault.place} does not cross to C")
+	end 'crossing'
+end 'crossedResult'
+
+function scalarResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, word Reg, crossed ast.CType, t ast.TypeID) returns Reg
+	if crossed == ast.CType.pointer then return addressValue(l, p: p, ms: ms, number: call.number, address: word, t: t)
+	if crossed == ast.CType.byteBool then return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
+	let number = heldAtEnds(l, p: p, ms: ms, v: word, t: t, cType: crossed)
+	let outside = call.failing(ForeignFailure.outOfRange, l: l)
+	requireNumber(l, p: p, ms: ms, word: number, t: t, crossed: crossed, outside: outside)
+	return number
+end 'scalarResult'
+
+function pointerResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
+	requirePointer(l, call: call, address: address, nullable: nullable)
+	return pointerValue(l, p: p, ms: ms, call: call, address: address, t: t, nullable: nullable)
+end 'pointerResult'
+
+// failForeign ends each block that a failure of the call goes to with its error.
+function failForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, thrown ast.TypeID)
+	for failure in ForeignFailure.allCases 'failures'
+		let block = table.itemAt(call.failures, at: failure.ordinal)
+		if block == noBlock then continue 'failures'
+		l.cur = block
+		let error = workerCall(l, p: p, ms: ms, name: failure.name, args: argsOf1(call.cName))
+		throwValue(l, p: p, ms: ms, value: error, thrown: thrown, at: 0 as ast.NodeID)
+		l.b.terminate(l.cur, t: newTrap())
+	end 'failures'
+end 'failForeign'
 
 function countReg(mutates l Lowerer, value Count) returns Reg
 	return konst(l, value: wordOf(ast.I128.fromCount(value)))
 end 'countReg'
 
-// foreignResult is the word that a C function gave as a value of its declared type t, which crossed as the C type crossed.
-// It goes to outside where the word is no value of t: the worker, whose C code may write anywhere, wrote it.
-function foreignResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, t ast.TypeID, crossed ast.CType, outside BlockID) returns Reg
+// requireNumber goes to outside where the word that a C function gave as the C type crossed is no number of its declared type t: the
+// worker, whose C code may write anywhere, wrote it.
+function requireNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, t ast.TypeID, crossed ast.CType, outside BlockID)
 	match crossed 'crossed'
 		int8 or
 		int16 or
@@ -230,13 +624,12 @@ function foreignResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		uint16 or
 		uint32 or
 		uint64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: true, fails: ast.failBelow or ast.failAbove, fail: outside)
-		byteBool then return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
 		float32 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.f32MaxBits, outside: outside)
 		float64 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.floatMaxBits, outside: outside)
-		pointer panic("ir: a text that crossed as a word")
+		byteBool or
+		pointer panic("ir: a range of what is no number")
 	end 'crossed'
-	return word
-end 'foreignResult'
+end 'requireNumber'
 
 // requireFloat goes to outside where the double v is no value of t, which crossed as the C type whose largest number is
 // largest. A type of all its numbers takes its infinities and NaNs too, which C's own functions give; one of fewer does not.

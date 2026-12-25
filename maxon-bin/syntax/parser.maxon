@@ -465,18 +465,23 @@ type Parser
 	end 'atTestDecl'
 
 	// atTypeDeclaration is whether a type's declaration may start here, where a name starts one only as `foreign` before
-	// `type`: any other name starts no declaration.
+	// `type` or `pointer`: any other name starts no declaration.
 	function atTypeDeclaration() returns bool
-		return self.tokAt(self.pastExport()).kind != TokenKind.name or self.atForeignType()
+		return self.tokAt(self.pastExport()).kind != TokenKind.name or self.atForeignType() or self.atForeignPointer()
 	end 'atTypeDeclaration'
 
-	// atForeignType and atForeignFunc are whether the declaration here is a foreign type, or a foreign function of one.
+	// atForeignType, atForeignPointer and atForeignFunc are whether the declaration here is a foreign type, a foreign pointer or
+	// a foreign function of a foreign type.
 	function atForeignType() returns bool
-		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(TokenKind.kw_type)
+		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.typeHeader)
 	end 'atForeignType'
 
+	function atForeignPointer() returns bool
+		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.pointerHeader)
+	end 'atForeignPointer'
+
 	function atForeignFunc() returns bool
-		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(TokenKind.kw_function)
+		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.functionHeader)
 	end 'atForeignFunc'
 
 	// pastExport is the token past the visibility that stands here, or here where none does.
@@ -2358,9 +2363,16 @@ end 'fileNestedStub'
 // after its modifiers, or a line that the lexer refused. Any other word starts no declaration, and a test is named by no use
 // of it.
 function declaresUnread(p Parser, at Count) returns bool
-	let kind = p.tokAt(keywordAfterModifiers(p.src, toks: p.toks, at: at)).kind
-	return kind == TokenKind.refused or startsDeclaration(kind)
+	let keyword = keywordAfterModifiers(p.src, toks: p.toks, at: at)
+	let kind = p.tokAt(keyword).kind
+	return kind == TokenKind.refused or startsDeclaration(kind) or declaresPointer(p, at: at, keyword: keyword)
 end 'declaresUnread'
+
+// declaresPointer is whether the declaration at the token at, whose keyword is the token keyword, is a foreign pointer, whose
+// keyword is a name to the lexer.
+function declaresPointer(p Parser, at Count, keyword Count) returns bool
+	return keyword > at and foreignHeader(p.src, toks: p.toks, at: table.predecessor(keyword)).holds(ForeignHeader.pointerHeader)
+end 'declaresPointer'
 
 function keepAbandoned(mutates tree ast.Tree, mutates decls ast.DeclList, consumes stub ast.Decl)
 	tree.abandoned.push(stub.nodeID())
@@ -2427,6 +2439,8 @@ function stubWords(p Parser, at Count, until Count, place StubPlace) returns Opt
 	let keyword = keywordAfterModifiers(p.src, toks: p.toks, at: at)
 	var kind = p.tokAt(keyword).kind
 	var nameAt = table.successor(keyword)
+	// A foreign pointer is a type, which the stub keeps as one.
+	if declaresPointer(p, at: at, keyword: keyword) then kind = TokenKind.kw_type
 	if kind == TokenKind.name and place != StubPlace.caseBody and nameAt < until and p.tokAt(nameAt).kind == TokenKind.lParen 'lostKeyword'
 		// `name(` where a declaration or a member starts is a function head that lost its `function`, but among the cases of an
 		// enum or a union, where it is a case with a payload.
@@ -2462,15 +2476,24 @@ function keywordAfterModifiers(src Source, toks Tokens, at Count) returns Count
 	return table.successor(i) if foreignHeader(src, toks: toks, at: i).isSome() else i
 end 'keywordAfterModifiers'
 
-// foreignHeader is the keyword that follows `foreign` at the token at, `type` or `function`, or none where no foreign
-// declaration starts there.
-function foreignHeader(src Source, toks Tokens, at Count) returns Option with TokenKind
+// ForeignHeader is what a declaration that opens with `foreign` declares, by the word after it.
+enum ForeignHeader
+	typeHeader
+	functionHeader
+	pointerHeader
+end 'ForeignHeader'
+
+// foreignHeader is what the word after the `foreign` at the token at declares, or none where no foreign declaration starts
+// there.
+function foreignHeader(src Source, toks Tokens, at Count) returns Option with ForeignHeader
 	let next = table.successor(at)
 	if at >= toks.count() or next >= toks.count() then return Option.none
 	if toks.get(at).kind != TokenKind.name or toks.get(at).text(src.text) != ast.foreignWord then return Option.none
 	let kind = toks.get(next).kind
-	if kind != TokenKind.kw_type and kind != TokenKind.kw_function then return Option.none
-	return Option.some(kind)
+	if kind == TokenKind.kw_type then return Option.some(ForeignHeader.typeHeader)
+	if kind == TokenKind.kw_function then return Option.some(ForeignHeader.functionHeader)
+	if kind == TokenKind.name and toks.get(next).text(src.text) == ast.pointerWord then return Option.some(ForeignHeader.pointerHeader)
+	return Option.none
 end 'foreignHeader'
 
 // stubDecl is the declaration that the words of one a stub keeps name (stubWords), kept by them alone.

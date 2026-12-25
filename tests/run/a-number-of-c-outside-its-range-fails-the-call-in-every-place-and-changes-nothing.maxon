@@ -1,0 +1,298 @@
+// A number that C writes outside the range of its type fails the call with outOfRange, wherever it lies: behind the pointer of a number, in a
+// record inside a record, in a fixed array, in the elements of an array and in those of a record of an array, and in a record that C
+// returns. The two ends of the range are values. What the call was lent to change then has the values that it had before, those that C
+// wrote inside their range too.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a number changed: 9 outOfRange(memcpy) and 15; 10 is 10; 20 is 20; 21 outOfRange(memcpy) and 15
+//> a number set: 9 outOfRange(memcpy); 10 is 10; 20 is 20; 21 outOfRange(memcpy)
+//> a float changed: -0.5 outOfRange(memcpy) and 0.25; 0.0 is 0.0; 1.0 is 1.0; 1.5 outOfRange(memcpy) and 0.25; no number outOfRange(memcpy) and 0.25
+//> a nested field changed: 9 outOfRange(memcpy) and 7 [15 15]; 10 is 1 [2 10]; 20 is 1 [2 20]; 21 outOfRange(memcpy) and 7 [15 15]
+//> a nested field set: 9 outOfRange(memcpy); 10 is 1 [2 10]; 20 is 1 [2 20]; 21 outOfRange(memcpy)
+//> the first element: 9 outOfRange(memcpy) and 15 15 15; 10 is 10 11 11; 20 is 20 11 11; 21 outOfRange(memcpy) and 15 15 15
+//> the last element: 9 outOfRange(memcpy) and 15 15 15; 10 is 11 11 10; 20 is 11 11 20; 21 outOfRange(memcpy) and 15 15 15
+//> the last record of an array: 9 outOfRange(memcpy) and 7 [15 15] 7 [15 15]; 10 is 1 [2 11] 1 [2 10]; 20 is 1 [2 11] 1 [2 20]; 21 outOfRange(memcpy) and 7 [15 15] 7 [15 15]
+//> the last of the arrays of an array: 9 outOfRange(memcpy) and [15 15] [15 15]; 10 is [11 11] [11 10]; 20 is [11 11] [11 20]; 21 outOfRange(memcpy) and [15 15] [15 15]
+//> a record returned: 9 outOfRange(div); 10 is 10 0; 20 is 20 0; 21 outOfRange(div)
+
+typealias Few = int(10 to 20) implements CInt
+
+typealias Fraction = float(0.0 to 1.0) implements CDouble
+
+typealias FewArray = Array with Few
+
+typealias FewPair = FixedArray with 2 Few
+
+typealias Pairs = Array with FewPair
+
+typealias Raws = Array with CInt
+
+typealias Doubles = Array with CDouble
+
+type Inner
+	export var free as CInt
+	export var pair as Mixed
+
+	static function of(free CInt, first CInt, second Few) returns Self
+		return Self{free: free, pair: Mixed.of(first, second: second)}
+	end 'of'
+
+	function shown() returns String
+		return "{free} [{pair.first} {pair.second}]"
+	end 'shown'
+end 'Inner'
+
+type Mixed
+	export var first as CInt
+	export var second as Few
+
+	static function of(first CInt, second Few) returns Self
+		return Self{first: first, second: second}
+	end 'of'
+end 'Mixed'
+
+typealias Inners = Array with Inner
+
+type Division
+	export var quotient as Few
+	export var remainder as CInt
+end 'Division'
+
+foreign type OfNumbers has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Few, from Raws, bytes CSize)
+	foreign function div(n CInt, by CInt) returns Division
+end 'OfNumbers'
+
+foreign type SetsNumbers has library "ucrtbase.dll"
+	foreign function memcpy(sets to Few, from Raws, bytes CSize)
+end 'SetsNumbers'
+
+foreign type OfFloats has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Fraction, from Doubles, bytes CSize)
+end 'OfFloats'
+
+foreign type OfRecords has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Inner, from Raws, bytes CSize)
+end 'OfRecords'
+
+foreign type SetsRecords has library "ucrtbase.dll"
+	foreign function memcpy(sets to Inner, from Raws, bytes CSize)
+end 'SetsRecords'
+
+foreign type OfArrays has library "ucrtbase.dll"
+	foreign function memcpy(mutates to FewArray, from Raws, bytes CSize)
+end 'OfArrays'
+
+foreign type OfRecordArrays has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Inners, from Raws, bytes CSize)
+end 'OfRecordArrays'
+
+foreign type OfPairs has library "ucrtbase.dll"
+	foreign function memcpy(mutates to Pairs, from Raws, bytes CSize)
+end 'OfPairs'
+
+// The numbers that each place gets: one below its range, the two ends, and one above.
+let numbers = [9, 10, 20, 21] as Raws
+
+let intBytes = 4
+
+let notANumber = 0x7FF8000000000000
+
+function changed(mutates c OfNumbers, n CInt) returns String
+	var to = 15 as Few
+	try c.memcpy(to, from: [n], bytes: intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)} and {to}"
+	end 'failed'
+	return "{n} is {to}"
+end 'changed'
+
+function set(mutates c SetsNumbers, n CInt) returns String
+	var to as Few
+	try c.memcpy(to, from: [n], bytes: intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)}"
+	end 'failed'
+	return "{n} is {to}"
+end 'set'
+
+function floatChanged(mutates c OfFloats, x CDouble, name String) returns String
+	var to = 0.25 as Fraction
+	try c.memcpy(to, from: [x], bytes: 8) otherwise (e) 'failed'
+		return "{name} {callText(e)} and {to}"
+	end 'failed'
+	return "{name} is {to}"
+end 'floatChanged'
+
+function fieldChanged(mutates c OfRecords, n CInt) returns String
+	var to = Inner.of(7, first: 15, second: 15)
+	try c.memcpy(to, from: [1, 2, n], bytes: 3 * intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)} and {to.shown()}"
+	end 'failed'
+	return "{n} is {to.shown()}"
+end 'fieldChanged'
+
+function fieldSet(mutates c SetsRecords, n CInt) returns String
+	var to as Inner
+	try c.memcpy(to, from: [1, 2, n], bytes: 3 * intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)}"
+	end 'failed'
+	return "{n} is {to.shown()}"
+end 'fieldSet'
+
+function elementChanged(mutates c OfArrays, n CInt, from Raws) returns String
+	var to = [15, 15, 15] as FewArray
+	try c.memcpy(to, from: from, bytes: 3 * intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)} and {to.joined(" ")}"
+	end 'failed'
+	return "{n} is {to.joined(" ")}"
+end 'elementChanged'
+
+function innersShown(inners Inners) returns String
+	var texts = StringArray.create(0)
+	for inner in inners 'each'
+		texts.push(inner.shown())
+	end 'each'
+	return texts.joined(" ")
+end 'innersShown'
+
+function recordChanged(mutates c OfRecordArrays, n CInt) returns String
+	var to = [Inner.of(7, first: 15, second: 15), Inner.of(7, first: 15, second: 15)] as Inners
+	try c.memcpy(to, from: [1, 2, 11, 1, 2, n], bytes: 6 * intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)} and {innersShown(to)}"
+	end 'failed'
+	return "{n} is {innersShown(to)}"
+end 'recordChanged'
+
+function pairsShown(pairs Pairs) returns String
+	var texts = StringArray.create(0)
+	for pair in pairs 'each'
+		texts.push("[{pair.listed()}]")
+	end 'each'
+	return texts.joined(" ")
+end 'pairsShown'
+
+function pairChanged(mutates c OfPairs, n CInt) returns String
+	var to = [FewPair from [15, 15], FewPair from [15, 15]] as Pairs
+	try c.memcpy(to, from: [11, 11, 11, n], bytes: 4 * intBytes) otherwise (e) 'failed'
+		return "{n} {callText(e)} and {pairsShown(to)}"
+	end 'failed'
+	return "{n} is {pairsShown(to)}"
+end 'pairChanged'
+
+function returned(mutates c OfNumbers, n CInt) returns String
+	let given = try c.div(n, by: 1) otherwise (e) 'failed'
+		return "{n} {callText(e)}"
+	end 'failed'
+	return "{n} is {given.quotient} {given.remainder}"
+end 'returned'
+
+function aNumberChanged()
+	var c = try OfNumbers.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(changed(c, n: n))
+	end 'each'
+	c.close()
+	print("a number changed: {texts.joined("; ")}\n")
+end 'aNumberChanged'
+
+function aNumberSet()
+	var c = try SetsNumbers.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(set(c, n: n))
+	end 'each'
+	c.close()
+	print("a number set: {texts.joined("; ")}\n")
+end 'aNumberSet'
+
+function floats()
+	var c = try OfFloats.open() otherwise panic("a worker did not start")
+	let texts = [floatChanged(c, x: -0.5, name: "-0.5"), floatChanged(c, x: 0.0, name: "0.0"), floatChanged(c, x: 1.0, name: "1.0"), floatChanged(c, x: 1.5, name: "1.5"), floatChanged(c, x: Math.fromBits(notANumber) as CDouble, name: "no number")]
+	c.close()
+	print("a float changed: {texts.joined("; ")}\n")
+end 'floats'
+
+function aNestedFieldChanged()
+	var c = try OfRecords.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(fieldChanged(c, n: n))
+	end 'each'
+	c.close()
+	print("a nested field changed: {texts.joined("; ")}\n")
+end 'aNestedFieldChanged'
+
+function aNestedFieldSet()
+	var c = try SetsRecords.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(fieldSet(c, n: n))
+	end 'each'
+	c.close()
+	print("a nested field set: {texts.joined("; ")}\n")
+end 'aNestedFieldSet'
+
+function theFirstElement()
+	var c = try OfArrays.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(elementChanged(c, n: n, from: [n, 11, 11]))
+	end 'each'
+	c.close()
+	print("the first element: {texts.joined("; ")}\n")
+end 'theFirstElement'
+
+function theLastElement()
+	var c = try OfArrays.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(elementChanged(c, n: n, from: [11, 11, n]))
+	end 'each'
+	c.close()
+	print("the last element: {texts.joined("; ")}\n")
+end 'theLastElement'
+
+function theLastRecordOfAnArray()
+	var c = try OfRecordArrays.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(recordChanged(c, n: n))
+	end 'each'
+	c.close()
+	print("the last record of an array: {texts.joined("; ")}\n")
+end 'theLastRecordOfAnArray'
+
+function theLastOfTheArraysOfAnArray()
+	var c = try OfPairs.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(pairChanged(c, n: n))
+	end 'each'
+	c.close()
+	print("the last of the arrays of an array: {texts.joined("; ")}\n")
+end 'theLastOfTheArraysOfAnArray'
+
+function aRecordReturned()
+	var c = try OfNumbers.open() otherwise panic("a worker did not start")
+	var texts = StringArray.create(0)
+	for n in numbers 'each'
+		texts.push(returned(c, n: n))
+	end 'each'
+	c.close()
+	print("a record returned: {texts.joined("; ")}\n")
+end 'aRecordReturned'
+
+function main() returns ExitCode
+	aNumberChanged()
+	aNumberSet()
+	floats()
+	aNestedFieldChanged()
+	aNestedFieldSet()
+	theFirstElement()
+	theLastElement()
+	theLastRecordOfAnArray()
+	theLastOfTheArraysOfAnArray()
+	aRecordReturned()
+	return 0
+end 'main'

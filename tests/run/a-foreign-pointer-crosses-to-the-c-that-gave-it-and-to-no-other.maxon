@@ -1,0 +1,230 @@
+// A pointer that C gives, as a result, through a parameter that it sets and in a record or an array, crosses back to the worker that gave it.
+// A null one is `ForeignPointer.none`, or the none of an Option of a declared pointer, and fails the call with nullPointer without the Option. A call of
+// another value with it fails with pointerOfAnother before C runs, by itself, in a record and as the second element of an array: an
+// address of another worker would crash this one, whose next call works. That holds for a value opened after the pointer's own was closed.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the letter of a text: found, and one that is not there: null
+//> a file: written 0, closed 0
+//> a file that is not there: nullPointer(fopen), and where null is none: none
+//> a file that C sets: 0, read "a line", closed 0
+//> one that is not there: nullPointer(fopen_s), and where null is none: 2 with none
+//> in a record: 5 true, 5 characters
+//> in an array: true true, 5 characters
+//> with another value: pointerOfAnother(strlen), in a record pointerOfAnother(memcpy), in an array pointerOfAnother(memmove)
+//> what those were to change: 0 true, true true
+//> C's null pointer with another value: 0
+//> the call after them: 3
+//> none as a file that C takes: 0, none
+//> consumed by another value: pointerOfAnother(fclose)
+//> with a value opened after its own was closed: pointerOfAnother(strlen)
+//> left behind: 0
+
+foreign pointer File
+
+typealias MaybeFile = Option with File
+
+typealias Pointers = Array with ForeignPointer
+
+type Held
+	export var length as CInt
+	export var text as ForeignPointer
+
+	static function of(length CInt, text ForeignPointer) returns Self
+		return Self{length: length, text: text.clone()}
+	end 'of'
+end 'Held'
+
+typealias Letters = Array with CUint8
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function strchr(text String, letter CInt) returns ForeignPointer
+	foreign function _strdup(text String) returns ForeignPointer
+	foreign function strlen(text ForeignPointer) returns CSize
+	foreign function strnlen(text ForeignPointer, most CSize) returns CSize
+	foreign function memcpy(mutates to Held, from Held, bytes CSize)
+	foreign function memmove(mutates to Pointers, from Pointers, bytes CSize)
+	foreign function abs(n CInt) returns CInt
+	foreign function fopen(name String, mode String) returns File
+	foreign function _fsopen(name String, mode String, sharing CInt) returns Option with File
+	foreign function fopen_s(sets stream File, name String, mode String) returns CInt
+	foreign function fputs(text String, stream File) returns CInt
+	foreign function fgets(mutates line Letters, size CInt, stream File) returns ForeignPointer
+	foreign function fflush(stream Option with File) returns CInt
+	foreign function fclose(consumes stream File) returns CInt
+end 'Crt'
+
+foreign type OptionalCrt has library "ucrtbase.dll"
+	foreign function fopen_s(sets stream Option with File, name String, mode String) returns CInt
+end 'OptionalCrt'
+
+let letterB = 0x62
+
+let letterZ = 0x7A
+
+let heldBytes = 16
+
+let pointerBytes = 8
+
+let shareNothing = 0x40
+
+function lineOf(letters Letters) returns String
+	var bytes = ByteArray.create(0)
+	for letter in letters 'letters'
+		if letter == 0 then break
+		bytes.push(letter as Byte)
+	end 'letters'
+	return String.from(bytes)
+end 'lineOf'
+
+function letterIn(mutates c Crt, letter CInt) returns String
+	let there = try c.strchr("abc", letter: letter) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "null" if there == ForeignPointer.none else "found"
+end 'letterIn'
+
+// closed ends a file that need not be there, and tells how.
+function closed(mutates c Crt, consumes stream MaybeFile) returns String
+	return match consumes stream 'stream'
+		some(open) gives "{try c.fclose(open) otherwise -1}"
+		none gives "none"
+	end 'stream'
+end 'closed'
+
+function openedPlainly(mutates c Crt, name String) returns String
+	let stream = try c.fopen(name, mode: "r") otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	stream.abandon()
+	return "opened"
+end 'openedPlainly'
+
+function files(mutates c Crt, name String, missing String) throws ForeignError
+	let stream = try c.fopen(name, mode: "w")
+	let written = try c.fputs("a line", stream: stream) otherwise -1
+	print("a file: written {written}, closed {try c.fclose(stream)}\n")
+	let none = try c._fsopen(missing, mode: "r", sharing: shareNothing)
+	print("a file that is not there: {openedPlainly(c, name: missing)}, and where null is none: {closed(c, stream: none)}\n")
+end 'files'
+
+function readBack(mutates c Crt, name String) returns String
+	var stream as File
+	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	var line = Letters.create(20)
+	_ = try c.fgets(line, size: 20, stream: stream) otherwise ForeignPointer.none
+	let ended = try c.fclose(stream) otherwise -1
+	return "{failed}, read \"{lineOf(line)}\", closed {ended}"
+end 'readBack'
+
+function setOrNone(name String) returns String
+	var c = try OptionalCrt.open() otherwise panic("a worker did not start")
+	var stream as MaybeFile
+	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
+		c.close()
+		return callText(e)
+	end 'failed'
+	c.close()
+	return match consumes stream 'stream'
+		some(open) gives abandoned(open)
+		none gives "{failed} with none"
+	end 'stream'
+end 'setOrNone'
+
+function abandoned(consumes stream File) returns String
+	stream.abandon()
+	return "a file"
+end 'abandoned'
+
+function lengthOf(mutates c Crt, text ForeignPointer) returns String
+	let length = try c.strlen(text) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{length} characters"
+end 'lengthOf'
+
+function copied(mutates c Crt, mutates to Held, from Held) returns String
+	try c.memcpy(to, from: from, bytes: heldBytes) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "copied"
+end 'copied'
+
+function moved(mutates c Crt, mutates to Pointers, from Pointers) returns String
+	try c.memmove(to, from: from, bytes: 2 * pointerBytes) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "moved"
+end 'moved'
+
+function inside(mutates c Crt, text ForeignPointer) returns String
+	var held = Held.of(0, text: ForeignPointer.none)
+	if copied(c, to: held, from: Held.of(5, text: text)) != "copied" then return "failed"
+	print("in a record: {held.length} {held.text == text}, {lengthOf(c, text: held.text)}\n")
+	var pointers = [text.clone(), text.clone()] as Pointers
+	let how = moved(c, to: pointers, from: [text.clone(), ForeignPointer.none.clone()])
+	let first = try pointers.get(0) otherwise panic("no first pointer")
+	let second = try pointers.get(1) otherwise panic("no second pointer")
+	print("in an array: {first == text} {second == ForeignPointer.none}, {lengthOf(c, text: first)}\n")
+	return how
+end 'inside'
+
+function elsewhere(mutates other Crt, text ForeignPointer) throws ForeignError
+	var held = Held.of(0, text: ForeignPointer.none)
+	var pointers = [ForeignPointer.none.clone(), ForeignPointer.none.clone()] as Pointers
+	let byItself = lengthOf(other, text: text)
+	let inRecord = copied(other, to: held, from: Held.of(5, text: text))
+	let inArray = moved(other, to: pointers, from: [ForeignPointer.none.clone(), text.clone()])
+	print("with another value: {byItself}, in a record {inRecord}, in an array {inArray}\n")
+	let first = try pointers.get(0) otherwise panic("no first pointer")
+	let second = try pointers.get(1) otherwise panic("no second pointer")
+	print("what those were to change: {held.length} {held.text == ForeignPointer.none}, {first == ForeignPointer.none} {second == ForeignPointer.none}\n")
+	print("C's null pointer with another value: {try other.strnlen(ForeignPointer.none, most: 0)}\n")
+	print("the call after them: {try other.abs(-3)}\n")
+	let every = MaybeFile.none
+	print("none as a file that C takes: {try other.fflush(every) otherwise -1}, {closed(other, stream: every)}\n")
+end 'elsewhere'
+
+function closedElsewhere(mutates c Crt, mutates other Crt, name String) returns String
+	let stream = try c.fopen(name, mode: "r") otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	let ended = try other.fclose(stream) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "closed {ended}"
+end 'closedElsewhere'
+
+function opened() returns Crt
+	return try Crt.open() otherwise panic("a worker did not start")
+end 'opened'
+
+function main() returns ExitCode
+	let top = try Directory.createTemporary("mx-foreign-files-*") otherwise panic("no directory to work in")
+	let name = top.join("a.txt").path.clone()
+	let missing = top.join("b.txt").path.clone()
+	var c = opened()
+	print("the letter of a text: {letterIn(c, letter: letterB)}, and one that is not there: {letterIn(c, letter: letterZ)}\n")
+	try files(c, name: name, missing: missing) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	print("a file that C sets: {readBack(c, name: name)}\n")
+	print("one that is not there: {readBack(c, name: missing)}, and where null is none: {setOrNone(missing)}\n")
+	let text = try c._strdup("hello") otherwise panic("no memory in C")
+	if inside(c, text: text) != "moved" then print("the array was not moved\n")
+	var other = opened()
+	try elsewhere(other, text: text) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	print("consumed by another value: {closedElsewhere(c, other: other, name: name)}\n")
+	c.close()
+	other.close()
+	var later = opened()
+	print("with a value opened after its own was closed: {lengthOf(later, text: text)}\n")
+	later.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

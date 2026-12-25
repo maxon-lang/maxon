@@ -39,8 +39,10 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return ast.noType
 	end 'notRecord'
 	let tName = nameOfType(p, ms: ms, t: target)
-	if ast.isForeignType(p, ms: ms, t: target) 'foreign'
-		checkFail(c.modID, off: off, code: diag.errForeignLiteral, msg: "'{tName}' is a foreign type, whose values only '{tName}.open(...)' makes, each with a worker process of its own", errs: errs)
+	let foreign = ast.foreignKindOf(p, ms: ms, t: target)
+	if foreign != ast.ForeignKind.ordinary 'foreign'
+		let made = "whose values only a C function of a foreign type gives, as its result or by 'sets'" if foreign == ast.ForeignKind.pointer else "whose values only '{tName}.open(...)' makes, each with a worker process of its own"
+		checkFail(c.modID, off: off, code: diag.errForeignLiteral, msg: "'{tName}' is a {foreign.noun()}, {made}", errs: errs)
 		return ast.noType
 	end 'foreign'
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeParams.count() > 0 'generic'
@@ -936,15 +938,19 @@ end 'refusesHiddenDecl'
 // refusesHiddenField refuses, at e, the field at index of record where the module cannot name it, and is whether it did.
 function refusesHiddenField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, record ast.TypeID, index Count, mutates errs diag.ErrorList) returns bool
 	let orig = ast.originOf(ms.types, reads: p.types, t: record)
-	let level = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).level
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module
-	if ast.isVisibleFrom(p, v: level, owner: owner, from: c.modID) then return false
-	let field = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(index).name.clone()
-	// The name found the field, so it exists for the module (ast.fieldNamed).
-	let why = ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: record)}.{field}", v: level, owner: owner, from: c.modID).unwrap()
-	failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {why}", errs: errs)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: orig)
+	if ast.isVisibleFrom(p, v: entry.fieldAt(index).level, owner: entry.decl.module, from: c.modID) then return false
+	failAt(c, p: p, ms: ms, node: e, code: diag.errFieldNotExported, msg: "field {fieldNotVisible(c, p: p, ms: ms, record: record, index: index)}", errs: errs)
 	return true
 end 'refusesHiddenField'
+
+// fieldNotVisible says why the module cannot name the field at index of record, which exists for it (ast.isConcealed).
+function fieldNotVisible(c Checker, p ast.Project, ms ast.ModuleState, record ast.TypeID, index Count) returns String
+	let orig = ast.originOf(ms.types, reads: p.types, t: record)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: orig)
+	let field = entry.fieldAt(index)
+	return ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: record)}.{field.name}", v: field.level, owner: entry.decl.module, from: c.modID).unwrap()
+end 'fieldNotVisible'
 
 function builtinMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
 	let isEnum = kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy

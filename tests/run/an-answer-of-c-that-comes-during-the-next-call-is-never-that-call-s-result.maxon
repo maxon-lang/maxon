@@ -1,6 +1,7 @@
 // A library that tells the program by itself that the worker has answered, and goes on: the function's own return then comes during the
 // next call. That call fails with crashed, since the answer has the number of the first request, and gives neither the first call's
-// result nor its own; the call after it says that the worker has ended, and a value opened later works. The function of the test's DLL
+// result nor its own; the call after it says that the worker has ended, and a value opened later works. A next call that has records,
+// arrays and a pointer to give fails alike, and none of its places gets what the first answer left. The function of the test's DLL
 // writes a reply with the number that it finds in the request and sets the event of a reply, and returns only once the next request is
 // there, for which it takes the event of a request.
 // with: foreigners
@@ -11,9 +12,23 @@
 //> the next call: crashed(3221225534)
 //> the one after it: ended
 //> a new value: 3
+//> a next call with places for C to write: crashed(3221225534), 1 [2 3] 4 as before
 //> left behind: 0
 
 typealias Address = int(0 to u64.max) implements CUint64
+
+typealias Numbers = Array with CInt
+
+foreign pointer Memory
+
+type Pair
+	export var first as CInt
+	export var second as CInt
+
+	static function of(first CInt, second CInt) returns Self
+		return Self{first: first, second: second}
+	end 'of'
+end 'Pair'
 
 foreign type Early has library ["mx-early.dll", "kernel32.dll", "ucrtbase.dll"]
 	// The export of a DLL that a test makes. It gets a text, which lies in the shared section, the worker's two events, and the addresses
@@ -23,6 +38,9 @@ foreign type Early has library ["mx-early.dll", "kernel32.dll", "ucrtbase.dll"]
 	foreign function GetModuleHandleA(name String) returns Address
 	foreign function GetProcAddress(library Address, name String) returns Address
 	foreign function abs(n CInt) returns CInt
+	foreign function _strdup(text String) returns Memory
+	// The C of this one never runs in the case, which declares what a call can give to be written.
+	foreign function memmove(consumes memory Memory, mutates n CInt, mutates pair Pair, mutates list Numbers, sets other CInt) returns Pair
 end 'Early'
 
 // Where the section has the number of a request, and a reply's number, status and result: the foreign rows of abi.tsv.
@@ -72,6 +90,20 @@ function asked(mutates c Early) returns String
 	return "{given}"
 end 'asked'
 
+// placed makes a call with a place of each kind while the first call's function goes on, and tells what the places have after it.
+function placed(mutates c Early) returns String
+	let memory = try c._strdup("a text") otherwise panic("no memory in C")
+	_ = try earlyAnswer(c) otherwise panic("the early answer failed")
+	var n = 1 as CInt
+	var pair = Pair.of(2, second: 3)
+	var list = [4] as Numbers
+	var other as CInt
+	_ = try c.memmove(memory, n: n, pair: pair, list: list, other: other) otherwise (e) 'failed'
+		return "{callText(e)}, {n} [{pair.first} {pair.second}] {list.joined(" ")} as before"
+	end 'failed'
+	return "a value, {other}"
+end 'placed'
+
 function opened() returns Early
 	return try Early.open() otherwise (e) 'failed'
 		panic("the open: {openText(e)}")
@@ -92,6 +124,7 @@ function main() returns ExitCode
 	c.close()
 	var other = opened()
 	print("a new value: {asked(other)}\n")
+	print("a next call with places for C to write: {placed(other)}\n")
 	other.close()
 	print("left behind: {Directory.removeTree(top).count()}\n")
 	return 0

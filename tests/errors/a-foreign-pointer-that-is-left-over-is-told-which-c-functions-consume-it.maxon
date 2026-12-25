@@ -1,0 +1,81 @@
+// A foreign pointer is ended by a C function that consumes it or by `abandon()`, on every path, a failing one too. One that
+// is left over is refused, and the refusal names the C functions that this module can call to end it, or says that there is
+// none.
+// expect-error: E3919 at 38:2 containing 'File' cannot be dropped ('File' has a destructor); end it with a C function that consumes it, 'fclose' of 'Crt' or 'freopen' of 'Crt', or with 'abandon()' where C ends it by itself, or move it on
+// expect-error: E3919 at 44:14 containing 'file' still holds its value where this can fail
+// expect-error: E3919 at 49:14 containing on one path only
+// expect-error: E3919 at 53:6 containing this value is dropped by the discard
+// expect-error: E3919 at 58:2 containing this assignment drops the value that 'file' holds
+// expect-error: E3919 at 63:2 containing end it with 'abandon()', since no C function that this module can call consumes one, or move it on
+// expect-error: E3919 at 68:2 containing 'Holder' holds 'File' in its field 'file'; 'File' has a destructor); end the 'File' it holds with a C function that consumes it, 'fclose' of 'Crt' or 'freopen' of 'Crt', or with 'abandon()' where C ends it by itself, or move it on
+// expect-error: E3919 at 73:2 containing take each value out and end it, then end the empty collection with 'dropEmpty()'
+foreign pointer File
+
+foreign pointer Orphan
+
+typealias Files = Array with File
+
+typealias MaybeFile = Option with File
+
+type Holder
+	export var file as File
+	export var n as CInt
+
+	static function of(consumes file File) returns Self
+		return Self{file: file, n: 1}
+	end 'of'
+end 'Holder'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function fopen(path String, mode String) returns File
+	foreign function fclose(consumes file File) returns CInt
+	foreign function freopen(path String, mode String, consumes file MaybeFile) returns MaybeFile
+	foreign function fflush(file File) returns CInt
+	foreign function orphan() returns Orphan
+end 'Crt'
+
+function unclosed(mutates crt Crt) throws ForeignError
+	let file = try crt.fopen("a.txt", mode: "w")
+	print("{file == file}\n")
+end 'unclosed'
+
+function leftByAFailure(mutates crt Crt) throws ForeignError
+	let file = try crt.fopen("a.txt", mode: "w")
+	_ = try crt.fflush(file)
+	_ = try crt.fclose(file)
+end 'leftByAFailure'
+
+function onOnePath(consumes file File, yes bool)
+	if yes then file.abandon()
+end 'onOnePath'
+
+function discarded(mutates crt Crt) throws ForeignError
+	_ = try crt.fopen("a.txt", mode: "w")
+end 'discarded'
+
+function assignedOver(mutates crt Crt) throws ForeignError
+	var file = try crt.fopen("a.txt", mode: "w")
+	file = try crt.fopen("b.txt", mode: "w") otherwise panic("no b.txt")
+	file.abandon()
+end 'assignedOver'
+
+function unconsumed(mutates crt Crt) throws ForeignError
+	let orphan = try crt.orphan()
+	print("{orphan == orphan}\n")
+end 'unconsumed'
+
+function heldByAValue(mutates crt Crt) throws ForeignError
+	let holder = Holder.of(try crt.fopen("a.txt", mode: "w"))
+	print("{holder.n}\n")
+end 'heldByAValue'
+
+function heldInAnArray(consumes file File)
+	var files = Files.create(0)
+	files.push(file)
+end 'heldInAnArray'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

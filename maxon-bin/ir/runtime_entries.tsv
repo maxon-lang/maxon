@@ -231,6 +231,7 @@ entry	Sigreturn	rt.sigreturn	Runtime	internal	change	-	other	-	-	-	-	the code a 
 entry	CodeMap	g.codeMap	Linker	global	change	-	other	-	-	-	-	the map of the code: how many rows, how far below the map the code starts, then a row for each run of the code of one kind, in the order of the code, which says what a stop of a green thread there may do (abi.tsv, codeMap...; docs/COMPILER.md, "Green threads")
 entry	WaitNames	g.waitNames	Linker	global	change	-	other	-	-	-	-	the table of the names of the green threads by the code they start in (Go's pclntab, narrowed to green entries): how many rows, then each row's code as how far below the table it is, where its name's bytes are as how far above the table, and the name's length, then the bytes of the names (docs/COMPILER.md, "Green threads")
 entry	ForeignFunctionsTable	g.foreignFunctions	Linker	global	change	-	other	-	-	-	-	the table of the C functions of the program's foreign types that its code can reach: how many rows, then each row (abi.tsv, foreignRow...), then the bytes of its texts (docs/COMPILER.md, "Foreign types")
+entry	ForeignWorkers	g.foreignWorkers	Runtime	global	change	-	other	-	-	-	-	how many workers of foreign types a Windows program that serves them has started, which numbers them from 1 (__Raw.foreignWorkersAddress)
 entry	CodeStart	rt.codeStart	Linker	internal	change	-	other	-	-	-	-	the first byte of the code, whichever function the layout puts there: a fault's panic line gives its runtime address as diag_base, against which `debug --symbolize` maps the line's rip
 entry	CodeEnd	rt.codeEnd	Linker	internal	change	-	other	-	-	-	-	the byte past the code's last: with rt.codeStart it bounds the program's code, Go's [text, etext), in which alone a Windows exception is the program's fault
 entry	TraceFacts	g.traceFacts	Linker	global	change	-	other	-	-	-	-	the record of what the fatal door is told, in the read-only data: how far below it the listing of the calls is, the code's build ID, and how far below it rt.asyncPreempt starts and ends (abi.tsv, traceFacts...); the link lays it out only where live code names it, and keeps the listing it stands for
@@ -578,6 +579,17 @@ entry	ForeignFunctions	rt.foreign.functions	Os	call	read	-	other	-	-	-	linux,mac
 entry	ForeignLookUp	rt.foreign.lookUp	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, owner String, row) -> status: finds the C function of a row of g.foreignFunctions in the libraries loaded, the first that has it, where the row is of the foreign type that owner names; the name of one that is not found is what rt.foreign.resultText then gives
 entry	ForeignBegin	rt.foreign.begin	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, arguments, places) -> status: begins the request of a call with that many argument words, each then given by rt.foreign.word, rt.foreign.text or rt.foreign.bytes, and with room for that many places, the words of the request that point at a block of it
 entry	ForeignWord	rt.foreign.word	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, at, value): writes a word of the call that rt.foreign.begin began at an offset of its area, where the argument words come first, a float as the bits of its double
+entry	ForeignBlockLent	rt.foreign.blockLent	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, at, count, each) -> status: makes a block of count entries of each bytes, above 0, at the end of the area of the call that rt.foreign.begin began, which the word at an offset of the area points at
+entry	ForeignBlock	rt.foreign.block	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> offset: where in the area the block that was made last is
+entry	ForeignBlockCleared	rt.foreign.blockCleared	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker): writes zeros over the block that was made last, which has whatever bytes earlier calls left
+entry	ForeignRequested	rt.foreign.requested	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> offset: where the area ends so far, a multiple of a word
+entry	ForeignAreaOf	rt.foreign.area	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> address: where the area is in the program's memory, the same for every call of the worker
+entry	ForeignTaken	rt.foreign.taken	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, start, until) -> address: copies what C left in the area between two offsets to the program's own memory, until the next copy, and gives the address at which the area would start there
+entry	ForeignFromArray	rt.foreign.fromArray	Os	call	read	-	other	-	-	-	linux,macos,wasi	(target, array, each): copies the elements of an array or a byte array, each bytes to one, to an address
+entry	ForeignToArray	rt.foreign.toArray	Os	call	write	-	other	-	-	-	linux,macos,wasi	(source, array, each): copies as many elements as an array or a byte array has, each bytes to one, from an address into their places
+entry	ForeignNumberOf	rt.foreign.number	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> number: the number of the worker, from 1, which no other of the program gets
+entry	ForeignNarrowed	rt.foreign.narrowed	Os	call	change	-	other	-	-	-	linux,macos,wasi	(bits) -> bits: the float nearest to a double
+entry	ForeignWidened	rt.foreign.widened	Os	call	change	-	other	-	-	-	linux,macos,wasi	(bits) -> bits: the double that a float is
 entry	ForeignText	rt.foreign.text	Os	call	read	-	other	-	-	-	linux,macos,wasi	(worker, at, text String) -> status: lends the call a text, its bytes and a zero byte in a block, which the word at an offset of the call's area points at
 entry	ForeignBytes	rt.foreign.bytes	Os	call	read	-	other	-	-	-	linux,macos,wasi	(worker, at, bytes ByteArray) -> status: lends the call the bytes of an array as they are, their terminator among them, in a block, which the word at an offset of the call's area points at
 entry	ForeignCall	rt.foreign.call	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, index, givesText) -> status: makes the call that rt.foreign.begin began of the function of an index, whose result is a text where givesText is 1 and a word where it is 0, and waits until the function has returned or the worker has died
@@ -1239,6 +1251,17 @@ function	ForeignFunctions	foreignFunctions() Count
 function	ForeignLookUp	foreignLookUpRow(worker Count, owner String, row Count) Count
 function	ForeignBegin	foreignBegin(worker Count, arguments Count, places Count) Count
 function	ForeignWord	foreignWord(worker Count, at Count, value Count)
+function	ForeignBlockLent	foreignBlockLent(worker Count, at Count, count Count, each Count) Count
+function	ForeignBlock	foreignBlock(worker Count) Count
+function	ForeignBlockCleared	foreignBlockCleared(worker Count)
+function	ForeignRequested	foreignRequested(worker Count) Count
+function	ForeignAreaOf	foreignAreaOf(worker Count) Count
+function	ForeignTaken	foreignTaken(worker Count, start Count, until Count) Count
+function	ForeignFromArray	foreignFromArray(target Count, array Count, each Count)
+function	ForeignToArray	foreignToArray(source Count, array Count, each Count)
+function	ForeignNumberOf	foreignNumberOf(worker Count) Count
+function	ForeignNarrowed	foreignNarrowed(bits Count) Count
+function	ForeignWidened	foreignWidened(bits Count) Count
 function	ForeignText	foreignText(worker Count, at Count, text String) Count
 function	ForeignBytes	foreignBytes(worker Count, at Count, bytes Count) Count
 function	ForeignCall	foreignCall(worker Count, index Count, givesText Count) Count
@@ -1747,6 +1770,17 @@ interp	ForeignFunctions	run=ForeignLibrary
 interp	ForeignLookUp	run=ForeignLibrary
 interp	ForeignBegin	run=ForeignLibrary
 interp	ForeignWord	run=ForeignLibrary
+interp	ForeignBlockLent	run=ForeignLibrary
+interp	ForeignBlock	run=ForeignLibrary
+interp	ForeignBlockCleared	run=ForeignLibrary
+interp	ForeignRequested	run=ForeignLibrary
+interp	ForeignAreaOf	run=ForeignLibrary
+interp	ForeignTaken	run=ForeignLibrary
+interp	ForeignFromArray	run=ForeignLibrary
+interp	ForeignToArray	run=ForeignLibrary
+interp	ForeignNumberOf	run=ForeignLibrary
+interp	ForeignNarrowed	run=ForeignLibrary
+interp	ForeignWidened	run=ForeignLibrary
 interp	ForeignText	run=ForeignLibrary
 interp	ForeignBytes	run=ForeignLibrary
 interp	ForeignCall	run=ForeignLibrary

@@ -73,8 +73,24 @@ not ended within 5 seconds by force. The worker has ended when `close` returns.
 
 ## What Crosses
 
-A parameter is passed to C by value and a result comes back by value. The C types are typealiases of the library's
-`foreign` module, used with no import:
+The [convention](/docs/language/ownership-and-borrowing/#parameter-conventions) of a parameter says what C gets. A lend is an address and a move is the value
+itself, but a lent number, `bool` or foreign pointer is passed as it stands.
+
+| Written | A number or `bool` | A record | An array | A [foreign pointer](#foreign-pointers) |
+|---------|--------------------|----------|----------|----------------------------------------|
+| lent (no word) | by value | `const T *` | `const T *` | the pointer |
+| `mutates` | `T *`, in and out | `T *`, in and out | `T *`, in and out | refused |
+| `sets` | `T *`, out | `T *`, out | refused: C cannot say its length | `T **`, out |
+| `consumes` | refused | **by value** | refused | the pointer, which ends |
+| result | by value | by value | refused | by value |
+
+A [`ForeignPointer`](#foreignpointer) crosses as a number does. A `String` and a `WideText` are lent, and a `String` may
+be a result (see [Texts](#texts)). Functions do not cross.
+
+### Numbers
+
+A number crosses as the C type that its typealias names. The C types are typealiases of the library's `foreign` module,
+used with no import:
 
 | Maxon | C | Bytes on Windows |
 |-------|---|------------------|
@@ -88,24 +104,211 @@ A parameter is passed to C by value and a result comes back by value. The C type
 | `CFloat` | `float` | 4 |
 | `CDouble` | `double` | 8 |
 | `bool` | `bool` | 1 |
+| `ForeignPointer` | `void *` | 8 |
 | `String` | `const char *`, UTF-8 | 8 |
-| `WideText`, a parameter only | `const wchar_t *`, UTF-16 | 8 |
-| `Option with String`, a result only | `const char *` that may be null | 8 |
+| `WideText`, never a result | `const wchar_t *`, UTF-16 | 8 |
 
-A width is never worked out from a range. A typealias of your own crosses only when it
-[`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements) one of the C types, and it crosses as that type. A parameter or a result of any
-other type, a plain ranged alias among them, is **E3934**.
+A typealias of your own crosses when it [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements) one of the C types, and it crosses as
+that type:
 
-A result is checked against its type: the C type's range, then a subtype's. One outside fails the call with `outOfRange`.
-NaN and the infinities cross where the type is `CFloat` or `CDouble` itself. A `CFloat` is held as a double and rounded to
-a `float` where it crosses.
+```maxon
+typealias Volume = int(0 to 100) implements CInt
+```
 
-`bool` is C's one-byte `bool`: a result of 0 is `false` and any other byte is `true`. Windows' `BOOL` is an `int`, so
-declare it `CInt`.
+**A range alone names no C type**, not even where it is exactly a C type's. With `typealias Shade = int(0 to 255)`, a
+`Shade` does not cross (**E3934**): taken for a `uint8_t` by its range, it would be one byte where C may have an `int`,
+and every later field of a record would then be read from the wrong place. The refusal names the C types that hold the
+range. The rule is the same wherever a number crosses: a parameter, what a `mutates` or `sets` parameter points at, a
+field of a record, an element of an array and a result.
+
+`bool` is C's one-byte `bool`: 0 from C is `false` and any other byte is `true`. Windows' `BOOL` is an `int`, so declare
+it `CInt`. NaN and the infinities cross where the type is `CFloat` or `CDouble` itself. A `CFloat` is held as a double and
+rounded to a `float` where it crosses. Where an end of a range under `CFloat` is no `float`, the `float` nearest to it
+comes back from C as that end, so a value sent and given back unchanged is in its range, and any other `float` past an end
+is outside it.
+
+### Records
+
+A record crosses when it is a `type` with no type parameters and no [destructor](/docs/language/ownership-and-borrowing/#destructors), has at least one field,
+and every field of it crosses: a number, a `bool`, a `ForeignPointer`, another such record, or a
+[`FixedArray`](/docs/language/expressions/#fixed-arrays-and-proven-indices) of any of these, so a `FixedArray with 32 CUint8` is C's `uint8_t[32]`.
+A record that goes to C, lent or moved with `consumes`, may also hold a `String` or a `WideText`, which C gets as a
+pointer to the text, good for the call.
+
+**C's layout.** In C the record has C's natural layout: the fields in the order of their declaration, each at the next
+multiple of its own alignment, and a size that is a multiple of the largest. The program's own record is not laid out
+that way, and the call converts. A union, a bit field or a packed layout has no Maxon declaration: use a fixed array of
+bytes, or C of your own.
+
+A record is lent, `mutates` or `sets` by its address. `consumes` passes it to C by value, and a function may return one by
+value. A record that crosses by value has at most 65536 bytes in C, padding counted.
+
+A record crosses only where all its fields, those of the records in it too, are visible at the foreign function's
+declaration (see [Composite Types](/docs/language/composite-types/#composite-types)). **E3934** names a field that is not, and its module: C would read
+or make a value whose own module lets no code there do so.
+
+```maxon
+typealias Year = int(1601 to 30827) implements CUint16
+
+typealias Month = int(1 to 12) implements CUint16
+
+typealias Weekday = int(0 to 6) implements CUint16
+
+typealias Day = int(1 to 31) implements CUint16
+
+typealias Hour = int(0 to 23) implements CUint16
+
+typealias Sixtieth = int(0 to 59) implements CUint16
+
+typealias Milliseconds = int(0 to 999) implements CUint16
+
+typealias Coordinate = int(-32768 to 32767) implements CLong
+
+type SystemTime
+	export var year as Year
+	export var month as Month
+	export var weekday as Weekday
+	export var day as Day
+	export var hour as Hour
+	export var minute as Sixtieth
+	export var second as Sixtieth
+	export var milliseconds as Milliseconds
+end 'SystemTime'
+
+type FileTime
+	export var low as CUint32
+	export var high as CUint32
+
+	static function of(low CUint32, high CUint32) returns Self
+		return Self{low: low, high: high}
+	end 'of'
+end 'FileTime'
+
+type Point
+	export var x as Coordinate
+	export var y as Coordinate
+
+	static function of(x Coordinate, y Coordinate) returns Self
+		return Self{x: x, y: y}
+	end 'of'
+end 'Point'
+
+type Rect
+	export var left as Coordinate
+	export var top as Coordinate
+	export var right as Coordinate
+	export var bottom as Coordinate
+
+	static function square(side Coordinate) returns Self
+		return Self{left: 0, top: 0, right: side, bottom: side}
+	end 'square'
+end 'Rect'
+
+#if os(Windows) and arch(x64)
+	foreign type Clock has library "kernel32.dll"
+		foreign function GetSystemTime(sets time SystemTime)
+		foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns CInt
+		foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns CInt
+	end 'Clock'
+
+	foreign type Screen has library "user32.dll"
+		foreign function PtInRect(rect Rect, consumes point Point) returns CInt
+	end 'Screen'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var clock = try Clock.open() otherwise return 1
+		var now as SystemTime
+		try clock.GetSystemTime(now) otherwise panic("no time")
+		// Midnight of 2000-01-01, counted from 1601 in hundreds of nanoseconds, in two halves.
+		var start as SystemTime
+		_ = try clock.FileTimeToSystemTime(FileTime.of(627916800, high: 29316075), time: start) otherwise panic("no date")
+		print("{start.year}-{start.month}-{start.day}, weekday {start.weekday}\n") // 2000-1-1, weekday 6
+		var file as FileTime
+		_ = try clock.SystemTimeToFileTime(start, file: file) otherwise panic("no file time")
+		print("{file.low} {file.high}, {now.year > start.year}\n") // 627916800 29316075, true
+		clock.close()
+		var screen = try Screen.open() otherwise return 1
+		let inside = try screen.PtInRect(Rect.square(10), point: Point.of(5, y: 5)) otherwise 0
+		let corner = try screen.PtInRect(Rect.square(10), point: Point.of(10, y: 10)) otherwise 0
+		print("{inside} {corner}\n") // 1 0
+		screen.close()
+	#endif
+	return 0
+end 'main'
+```
+
+### Arrays
+
+An `Array` crosses as the address of its elements, lent or `mutates`, when its element is what a field of a record can be,
+a text apart: a number, a `bool`, a `ForeignPointer`, a record with no text in it, or a `FixedArray` of these. C never
+changes the count. A buffer that C fills is therefore an array of the size that C may write, passed `mutates`, which the
+program then cuts to the length that C returns. An empty array is a valid address that may not be read.
+
+```maxon
+typealias Reading = int(0 to 5000) implements CInt
+
+typealias Readings = Array with Reading
+
+typealias Letter = int(0 to u8.max) implements CUint8
+
+typealias Letters = Array with Letter
+
+typealias Length = int(0 to 32767) implements CUint32
+
+#if os(Windows) and arch(x64)
+	foreign type Memory has library "ucrtbase.dll"
+		foreign function memcpy(mutates to Readings, from Readings, bytes CSize) returns ForeignPointer
+	end 'Memory'
+
+	foreign type Environment has library "kernel32.dll"
+		foreign function GetEnvironmentVariableA(name String, mutates buffer Letters, size CUint32) returns Length
+	end 'Environment'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var memory = try Memory.open() otherwise return 1
+		var from = [10, 20, 30] as Readings
+		var to = Readings.create(4)
+		_ = try memory.memcpy(to, from: from, bytes: 12) otherwise ForeignPointer.none
+		print("{to.count()}: {to.joined(separator: " ")}\n") // 4: 10 20 30 0
+		memory.close()
+		var environment = try Environment.open() otherwise return 1
+		var buffer = Letters.create(260)
+		let length = try environment.GetEnvironmentVariableA("OS", buffer: buffer, size: 260) otherwise 0
+		buffer.truncate(length as ElementIndex)
+		var bytes = ByteArray.create(0)
+		for letter in buffer 'each'
+			bytes.push(letter as Byte)
+		end 'each'
+		print("{String.from(bytes)}\n") // Windows_NT
+		environment.close()
+	#endif
+	return 0
+end 'main'
+```
+
+### Null
+
+`Option with T` stands for C's null around a text (a parameter, a field of a record that goes to C, or a result), a record
+that is lent, and a foreign pointer that is lent, moved with `consumes`, returned or `sets`. `Option.none` goes to C as
+null, and a null from C is `Option.none`. A null from C where there is no `Option` fails the call with `nullPointer`. A
+`ForeignPointer` takes no `Option`: its null is `ForeignPointer.none`.
+
+### What C Writes
+
+What C writes is data from outside. After the call the program reads each result and each value of a `mutates` or `sets`
+parameter once, and checks every number in it, field by field and element by element, against the range of its own type.
+One that is outside fails the call with `outOfRange`.
+
+**A call that fails changes nothing**: a `mutates` argument keeps the value it had, and a `sets` argument gets none
+(see [Parameter Conventions](/docs/language/ownership-and-borrowing/#parameter-conventions)). What the call `consumes` is gone all the same.
 
 ## Texts
 
-A `String` argument arrives in C as a `const char *`, UTF-8 with a terminating zero. A function that takes a
+A `String` argument, or a `String` in a record that goes to C, arrives as a `const char *`, UTF-8 with a terminating zero. A function that takes a
 `const wchar_t *`, as Windows' `W` functions do, takes a `WideText`, which `WideText.from(text)` makes: UTF-16 with a
 terminator. A text that holds a zero fails the call with `textHoldsZero`, and C is not called.
 
@@ -149,6 +352,133 @@ function main() returns ExitCode
 end 'main'
 ```
 
+## Foreign Pointers
+
+A **foreign pointer** is a pointer of a C library's that the program holds and gives back to it, such as sqlite's
+`sqlite3 *` or C's `FILE *`. Its declaration is one line at the top level of a module:
+
+```text
+[ visibility ] 'foreign' 'pointer' Name
+```
+
+Only C makes its values, as the result of a foreign function or by `sets`: `Name{...}` is **E3936**. A value belongs to
+the worker that gave it, since its address means something there alone. `pointer` is a word only after `foreign`. A foreign
+pointer may be declared on every target, though only a [foreign type](#targets-of-a-foreign-type) calls C.
+
+**It is never copied or dropped.** It moves as a record does, and it is ended by a C function that `consumes` it, or by
+`value.abandon()`, which calls no C and says on purpose that C ends the pointer itself, or that what it points at dies
+with the library. A value that is still there where its owner ends is **E3919**, and the message names the C functions
+that consume it. A call that consumes it ends it even where the call fails, a call of a dead worker too.
+
+```maxon
+foreign pointer Database
+
+typealias SqliteStatus = int(0 to 10000) implements CInt
+
+typealias RowCount = int(0 to i32.max) implements CInt
+
+#if os(Windows) and arch(x64)
+	foreign type Sqlite has library "sqlite3.dll"
+		foreign function sqlite3_open(path String, sets db Database) returns SqliteStatus
+		foreign function sqlite3_changes(db Database) returns RowCount
+		foreign function sqlite3_close(consumes db Database) returns SqliteStatus
+	end 'Sqlite'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var sqlite = try Sqlite.open() otherwise return 1
+		var db as Database
+		let opened = try sqlite.sqlite3_open(":memory:", db: db) otherwise panic("no database")
+		let changed = try sqlite.sqlite3_changes(db) otherwise 0
+		let closed = try sqlite.sqlite3_close(db) otherwise panic("the database was not closed")
+		print("{opened} {changed} {closed}\n") // 0 0 0
+		sqlite.close()
+	#endif
+	return 0
+end 'main'
+```
+
+Without the call of `sqlite3_close`, `db` is left over: **E3919**.
+
+The compiler gives every foreign pointer these. An extension may add members, but none of the name `abandon`, `pointer`
+or `equals` (**E3006**):
+
+| Member | What it does |
+|--------|--------------|
+| `value.abandon()` | ends the value, with no call of C |
+| `value.pointer()` | gives its bare address, a [`ForeignPointer`](#foreignpointer) |
+| `a == b` | whether two have the same address in the same worker |
+
+**Another foreign value's pointer.** A call that passes a pointer to a foreign value other than the one that gave it, one
+that was opened later among them, fails with `ForeignError.pointerOfAnother`, and C is not called.
+
+A foreign pointer can be a field of a type, which then must be ended as well: the field is
+[moved out](/docs/language/ownership-and-borrowing/#moving-fields-out-and-match-consumes) to the C function that consumes it, or abandoned. `Option with Name`
+holds one that may be absent, and `match consumes` takes it out to be ended.
+
+### `ForeignPointer`
+
+`value.pointer()` gives a **`ForeignPointer`**, a bare address. It is what a C function takes as a `void *`, returns, or
+writes through a `mutates` or `sets` parameter, and what a record holds as a field. It is a record of the library's, so
+`let b = a` moves it and `a.clone()` copies it. `ForeignPointer.none` is C's null. The program can only pass it on and
+compare it with `==`: it reads nothing through it. It keeps the number of its worker, and a call checks it as it checks a
+foreign pointer, in a record or an array too. `ForeignPointer.none` belongs to every worker. Taking an address ends
+nothing: the foreign pointer it came from still has to be ended.
+
+```maxon
+foreign pointer Module
+
+typealias MaybeModule = Option with Module
+
+#if os(Windows) and arch(x64)
+	foreign type Loader has library "kernel32.dll"
+		foreign function GetModuleHandleW(name WideText) returns Module
+		foreign function LoadLibraryW(name WideText) returns Option with Module
+		foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+		foreign function FreeLibrary(consumes module Module) returns CInt
+	end 'Loader'
+
+	function report(failure ForeignError)
+		match failure 'failure'
+			pointerOfAnother(name) then print("{name} was given another worker's pointer\n")
+			default panic("the call failed otherwise")
+		end 'failure'
+	end 'report'
+
+	function askElsewhere(mutates other Loader, address ForeignPointer) throws ForeignError
+		_ = try other.GetProcAddress(address, name: "Sleep")
+	end 'askElsewhere'
+
+	function unload(mutates loader Loader, consumes library MaybeModule)
+		match consumes library 'library'
+			some(loaded) then _ = try loader.FreeLibrary(loaded) otherwise panic("not freed")
+			none then print("no such library\n")
+		end 'library'
+	end 'unload'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var loader = try Loader.open() otherwise return 1
+		let kernel = try loader.GetModuleHandleW(WideText.from("kernel32.dll")) otherwise panic("kernel32 is loaded")
+		let address = kernel.pointer()
+		let sleep = try loader.GetProcAddress(address, name: "Sleep") otherwise ForeignPointer.none
+		print("{sleep != ForeignPointer.none}\n") // true
+		var second = try Loader.open() otherwise panic("no second worker")
+		try askElsewhere(second, address: address) otherwise (failure) 'refused'
+			report(failure) // GetProcAddress was given another worker's pointer
+		end 'refused'
+		second.close()
+		kernel.abandon() // Windows keeps kernel32 loaded: nothing frees this handle
+		let missing = try loader.LoadLibraryW(WideText.from("no-such-library.dll")) otherwise panic("the call failed")
+		unload(loader, library: missing) // no such library
+		loader.close()
+	#endif
+	return 0
+end 'main'
+```
+
 ## Errors of a Call
 
 Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**. `open` fails with
@@ -159,14 +489,18 @@ Every foreign function can fail with `ForeignError`, so a call without `try` is 
 | `crashed(code)` | the worker died of a fault during the call, such as an access violation, a stack overflow or a corrupt heap |
 | `exited(code)` | the library ended the worker during the call, by `exit` or by ending the process itself |
 | `ended` | the worker had already died, so no call was made |
-| `nullPointer(function)` | the function returned null where its result is a `String` |
-| `textHoldsZero` | a text the call lends holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments and texts of the call, or the text it returns, are more than the 1 GiB that a call can pass, or Windows refused the memory for them; where it is the returned text, C has already run |
-| `outOfRange(function)` | the result is outside its type's range |
+| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets` |
+| `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or Windows refused the memory for them; where it is the returned text, C has already run |
+| `outOfRange(function)` | a number that C returned or wrote is outside its type's range |
+| `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called |
 
 `code` is the code the worker's process ended with. It is `crashed` for `0xC0000000` to `0xCFFFFFFF`, `0x80000001` to
 `0x80000004` and `0xE06D7363`, a C++ exception, and `exited` for any other. The program also checks every reply of the
 worker, and ends a worker that writes a malformed one: the call fails with `crashed` and the code `0xC000003E`.
+
+A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
+with `outOfRange` leaves C's object in the worker, where `close` ends it.
 
 The call during which the worker dies fails with `crashed` or `exited`, and every later call with `ended`. A worker that
 dies between two calls is found by the next one, which fails as the call during which it died would. A dead worker is
@@ -194,8 +528,9 @@ A failed `open` gives no value, so there is nothing to close.
 			ended then print("ended\n")
 			nullPointer(name) then print("{name} returned null\n")
 			tooLarge(name) then print("{name} passes too much\n")
-			outOfRange(name) then print("{name} returned a wrong value\n")
+			outOfRange(name) then print("{name} gave a wrong value\n")
 			textHoldsZero then print("a zero in a text\n")
+			pointerOfAnother(name) then print("{name} was given another worker's pointer\n")
 		end 'failure'
 	end 'report'
 #endif
@@ -284,9 +619,10 @@ among them. A later change does not reach the worker.
 
 The worker keeps these apart from the program:
 
-- **Memory.** C reads and writes the worker's memory. No address crosses to the program: the two share a section of
-  memory for arguments and results, and the program reads what the worker writes there as data from outside, once, into
-  its own memory, and checks it.
+- **Memory.** C reads and writes the worker's memory, and is given no address of the program's. The two share a section
+  of memory for arguments and results, and the program reads what the worker writes there as data from outside, once,
+  into its own memory, and checks it. A [foreign pointer](#foreign-pointers) is an address of the worker's, which the
+  program passes back to it and reads nothing through.
 - **The life of the process.** A crash, an `exit` or a missing function is the error of a call or of `open`, never the end
   of the program. The worker ends when the program ends, however it ends.
 - **Ctrl-C and Ctrl-Break.** They are the program's to act on, by an `InterruptWatch`: the worker takes no notice of
@@ -331,17 +667,44 @@ the first in the array is called.
 
 ## What Does Not Cross
 
-- A `mutates`, `consumes`, `sets` or `lazy` parameter, so there is no out parameter (**E3934**).
-- A record, an array or a pointer (**E3934**).
-- A function, so there is no callback (**E3934**).
-- A static library, a name that ends in `.lib` or `.a` (**E3931**).
-- A variadic function, as `printf`. Nothing in a declaration tells one, so the compiler cannot refuse it. Do not declare
-  one: wrap it in a C function of your own.
+**E3934** names the parameter, field, element or result that does not cross, what C would get, and what to write instead.
+
+| Refused (**E3934**) | Write instead |
+|---------------------|---------------|
+| a ranged alias that names no C type | a typealias that `implements` a C type that holds the range |
+| an enum, a union, a tuple, a function, a service or a foreign type | a number that names a C type, a `bool`, or a `type` of these; there is no callback |
+| `mutates` on a foreign pointer | lend it, end it with `consumes`, or take a new one with `sets` |
+| `mutates`, `sets` or `consumes` on a text, and a `WideText` result | an `Array` of `CUint8` or `CUint16` that C fills as `mutates`, or a `ForeignPointer` result |
+| `sets` or `consumes` on an `Array`, and an `Array` result | no word, or an array of the size that C may write as `mutates`; a `ForeignPointer` result |
+| `consumes` on a number, a `bool` or a `ForeignPointer` | no word, `mutates` or `sets`; where C ends what a `ForeignPointer` points at, the foreign pointer itself, with `consumes` |
+| a `lazy` parameter | the parameter without `lazy` |
+| a `FixedArray` by itself | an `Array`, or a `type` with the `FixedArray` as its field |
+| an `Array` as a field of a record | a `FixedArray` with its count, or a `ForeignPointer` |
+| a foreign pointer in a record or an array | a `ForeignPointer` |
+| a text in a record that C writes or returns, or in an array | a `ForeignPointer`, or in a record a `FixedArray` of `CUint8` |
+| `Option` anywhere that [Null](#null) does not name | the type itself; `ForeignPointer.none` is C's null |
+| a record with type parameters, a destructor or no field | a `type` without them |
+| a record of more than 1048576 numbers | an `Array` |
+| a record of more than 65536 bytes by value | lend it, or take it from C with `sets` |
+| a record with a field that is not visible at the declaration | a record whose fields are visible there |
+
+Also refused:
+
+- a literal of a foreign type or of a foreign pointer (**E3936**);
+- an argument for `mutates` or `sets` that is a part of the foreign value itself, which the call already changes
+  (**E3186**);
+- `consumes` on a foreign pointer that is only borrowed (**E3900**), a foreign pointer left over (**E3919**), and its
+  `clone()` (**E3918**);
+- a static library, a name that ends in `.lib` or `.a` (**E3931**).
+
+A variadic function, as `printf`, is not refused: nothing in a declaration tells one. Do not declare one, and wrap it in a
+C function of your own.
 
 ## Targets of a Foreign Type
 
 A foreign type is for x64-windows. Declaring one in a program for any other target is **E3104**, so a program that is
-built for more targets declares it, and uses it, inside `#if os(Windows) and arch(x64)`. `maxon interp` runs no C: a
+built for more targets declares it, and uses it, inside `#if os(Windows) and arch(x64)`. A
+[`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named on every target. `maxon interp` runs no C: a
 program it runs stops at `open`.
 
 ## Many Small Calls Made One
@@ -380,3 +743,80 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+
+## Testing Code That Uses a Library
+
+Code that uses a library is tested without the library, through an interface:
+
+- the interface declares what the code needs, its methods `mutates self`, since a call changes the foreign value;
+- an extension makes the foreign type implement it;
+- the code takes a type parameter bounded by it, as `where T implements Powers`;
+- in a test, a type without C takes the library's place.
+
+The methods may `throw` and take `sets` parameters, as a foreign function does.
+
+```maxon
+typealias Real = float(f64.min to f64.max) implements CDouble
+
+typealias Exponent = int(-1100 to 1100) implements CInt
+
+interface Powers
+	function power(mutates self, x Real, y Real) returns Real throws ForeignError
+	function split(mutates self, x Real, sets exponent Exponent) returns Real throws ForeignError
+end 'Powers'
+
+#if os(Windows) and arch(x64)
+	foreign type Maths has library "ucrtbase.dll"
+		foreign function pow(x Real, y Real) returns Real
+		foreign function frexp(x Real, sets exponent Exponent) returns Real
+	end 'Maths'
+
+	extension Maths implements Powers
+		function power(mutates self, x Real, y Real) returns Real throws ForeignError
+			return try self.pow(x, y: y)
+		end 'power'
+
+		function split(mutates self, x Real, sets exponent Exponent) returns Real throws ForeignError
+			return try self.frexp(x, exponent: exponent)
+		end 'split'
+	end 'Maths'
+#endif
+
+// Takes the library's place where there is no C: it knows the answers for one number.
+type StandIn implements Powers
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function power(mutates self, x Real, y Real) returns Real throws ForeignError
+		return 256.0
+	end 'power'
+
+	function split(mutates self, x Real, sets exponent Exponent) returns Real throws ForeignError
+		exponent = 4
+		return 0.5
+	end 'split'
+end 'StandIn'
+
+function describe(mutates powers T) uses T returns String where T implements Powers
+	var exponent as Exponent
+	let fraction = try powers.split(8.0, exponent: exponent) otherwise return "no split"
+	let power = try powers.power(2.0, y: 8.0) otherwise return "no power"
+	return "{fraction} times 2 to the {exponent}, and {power}"
+end 'describe'
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var maths = try Maths.open() otherwise return 1
+		print("{describe(maths)}\n") // 0.5 times 2 to the 4, and 256.0
+		maths.close()
+	#endif
+	var standIn = StandIn.make()
+	print("{describe(standIn)}\n") // 0.5 times 2 to the 4, and 256.0
+	return 0
+end 'main'
+```
+
+The interface bounds a type parameter, and is not the type of a parameter here: a foreign value passed where a parameter's
+type is the interface itself is **E3005**. Only the foreign type and its extension stand inside `#if`, so the code under
+test and the stand-in compile on every target, and `maxon interp` runs them, since they call no C.

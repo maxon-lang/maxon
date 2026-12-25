@@ -295,7 +295,8 @@ else:
 | `captures` | after `mutates` in a function type (see [Function Types](/docs/language/functions/#function-types-and-function-values)) |
 | `has` | it begins a [clause](#clauses) |
 | `stopPolicy`, `backlogPolicy`, `workers`, `library` | after the `has` of a clause |
-| `foreign` | before `type` or `function` in the declaration of a [foreign type](/docs/language/foreign-libraries/) |
+| `foreign` | before `type`, `function` or `pointer` in a declaration of a [foreign library](/docs/language/foreign-libraries/) |
+| `pointer` | after `foreign` in the declaration of a foreign pointer |
 | `min`, `max` | the open end of a `match` range pattern |
 
 `__line__` and `__file__` are valid only as parameter defaults (see

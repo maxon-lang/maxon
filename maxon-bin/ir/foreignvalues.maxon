@@ -1,0 +1,487 @@
+// How the parts of a value move between the program and the request of a call of C (runtime/foreign.maxon): written as C lays them
+// out (ast.ForeignShape), and read from the program's own copy of what C wrote, checked first and made into values of the program
+// only when all of the call has passed.
+
+// ForeignFailure is a failure that the code of a call finds itself, named by the function of __ForeignWorker that makes its error.
+enum ForeignFailure
+	outOfRange
+	nullPointer
+	pointerOfAnother
+end 'ForeignFailure'
+
+// ForeignCall is a call of C that is being lowered: the word of its worker, the name of the C function, the module that declares it, the
+// address of its request's area, the number of its worker, which is noReg where no pointer crosses, and the block of each failure,
+// noBlock for one that nothing meets yet.
+type ForeignCall
+	var worker as Reg
+	var cName as Reg
+	var from as diag.ModuleID
+	var area as Reg
+	var number as Reg
+	var failures as BlockIDList
+
+	static function make(worker Reg, cName Reg, from diag.ModuleID) returns ForeignCall
+		return ForeignCall{worker: worker, cName: cName, from: from, area: noReg, number: noReg, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
+	end 'make'
+
+	// failing is the block that a failure of the call goes to.
+	function failing(mutates self, failure ForeignFailure, mutates l Lowerer) returns BlockID
+		let at = failure.ordinal
+		if table.itemAt(failures, at: at) == noBlock then table.setItemAt(failures, at: at, value: l.b.newBlock())
+		return table.itemAt(failures, at: at)
+	end 'failing'
+
+	// require has the call fail with the failure where cond is false.
+	function require(mutates self, cond Reg, failure ForeignFailure, mutates l Lowerer)
+		let failed = self.failing(failure, l: l)
+		branchUnless(l, cond: cond, fail: failed)
+	end 'require'
+end 'ForeignCall'
+
+// ForeignPlace is where a value of C lies: an address, and a number of bytes past it.
+type ForeignPlace
+	var base as Reg
+	var offset as Count
+
+	static function at(base Reg, offset Count = 0) returns ForeignPlace
+		return ForeignPlace{base: base, offset: offset}
+	end 'at'
+
+	function past(bytes Count) returns ForeignPlace
+		return ForeignPlace.at(base, offset: try offset + bytes otherwise panic("ir: a value of C past memory"))
+	end 'past'
+
+	function address(mutates l Lowerer) returns Reg
+		return base if offset == 0 else binConst(l, op: BinOp.binAdd, a: base, value: offsetWord(offset), unsigned: true)
+	end 'address'
+
+	// entry is the place of the entry of an index in a run of entries of step bytes that starts here.
+	function entry(mutates l Lowerer, index Reg, step Count) returns ForeignPlace
+		let past = binConst(l, op: BinOp.binMul, a: index, value: offsetWord(step), unsigned: true)
+		return ForeignPlace.at(wrappingBin(l, op: BinOp.binAdd, a: base, b: past, unsigned: true), offset: offset)
+	end 'entry'
+end 'ForeignPlace'
+
+function offsetWord(offset Count) returns Word
+	return wordOf(ast.I128.fromCount(offset))
+end 'offsetWord'
+
+// ForeignElements are the elements of an array that crosses: how many, their type, and how many bytes apart C has them.
+type ForeignElements
+	var box as ArrayBox
+	var count as Reg
+	var element as ast.TypeID
+	var step as Count
+
+	static function of(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, count Reg, step Count) returns ForeignElements
+		let box = arrayOf(l, p: p, ms: ms, site: diag.Site.make(l.module, offset: 0), t: t)
+		let element = arrayElem(p, ms: ms, box: box)
+		return ForeignElements{box: box, count: count, element: element, step: step}
+	end 'of'
+
+	// fixed are the count elements of a fixed array of the type t.
+	static function fixed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, count Count, step Count) returns ForeignElements
+		let countOf = countReg(l, value: count)
+		return ForeignElements.of(l, p: p, ms: ms, t: t, count: countOf, step: step)
+	end 'fixed'
+end 'ForeignElements'
+
+// bitsOfC is how many bits a number or a pointer of C has.
+function bitsOfC(cType ast.CType) returns Count
+	return cType.size() as Count * bitsOfByte
+end 'bitsOfC'
+
+function loadPlaced(mutates l Lowerer, place ForeignPlace, cType ast.CType) returns Reg
+	let address = place.address(l)
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadRaw(d, addr: address, width: rawWidthOfBits(bitsOfC(cType))))
+	return d
+end 'loadPlaced'
+
+function storePlaced(mutates l Lowerer, place ForeignPlace, cType ast.CType, v Reg)
+	let address = place.address(l)
+	emit(l, i: newStoreRaw(address, src: v, width: rawWidthOfBits(bitsOfC(cType))))
+end 'storePlaced'
+
+// loadNumber is the word that the program has for the number or the bool of C at place, a value of the type t.
+function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, place ForeignPlace, t ast.TypeID, cType ast.CType) returns Reg
+	let raw = loadPlaced(l, place: place, cType: cType)
+	let word = match cType 'type'
+		int8 or
+		int16 or
+		int32 gives signExtended(l, v: raw, bits: bitsOfC(cType))
+		int64 or
+		uint8 or
+		uint16 or
+		uint32 or
+		uint64 or
+		float64 gives raw
+		byteBool gives compareWith(l, op: CmpOp.cmpNe, a: raw, value: 0 as Word, unsigned: true)
+		float32 gives runtime(l, symbol: Rt.rtForeignWidened, kind: IrKind.kindScalar, args: argsOf1(raw))
+		pointer gives panic("ir: a pointer of C's among its numbers")
+	end 'type'
+	return heldAtEnds(l, p: p, ms: ms, v: word, t: t, cType: cType)
+end 'loadNumber'
+
+// heldAtEnds is the number that the program has for v, its word for a value of the type t that crossed as cType. An end of t
+// that no float is comes back as itself for the float of C's nearest to it that lies past it, which is what a value at that end
+// goes to C as. Any other float past an end stays itself, for the range check to refuse.
+function heldAtEnds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
+	if cType != ast.CType.float32 then return v
+	let low = heldAtEnd(l, v: v, bound: ast.floatLowBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.less)
+	return heldAtEnd(l, v: low, bound: ast.floatHighBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.greater)
+end 'heldAtEnds'
+
+// heldAtEnd is heldAtEnds of one end, which past says the side of.
+function heldAtEnd(mutates l Lowerer, v Reg, bound Count, past ast.FloatOrder) returns Reg
+	let nearest = ast.floatSingleNearest(bound)
+	if ast.floatCompare(nearest, b: bound) != past then return v
+	let atNearest = konst(l, value: floatWord(nearest))
+	let isNearest = fcompare(l, op: CmpOp.cmpEq, a: v, b: atNearest)
+	let atBound = konst(l, value: floatWord(bound))
+	return pickWhen(l, cond: isNearest, a: atBound, b: v)
+end 'heldAtEnd'
+
+// signExtended is the signed number of a number of bits that v has with zeros above it.
+function signExtended(mutates l Lowerer, v Reg, bits Count) returns Reg
+	let sign = wordOf(ast.I128.fromCount(try (1 as Count) shl (bits - 1) otherwise panic("ir: a signed number of no bits")))
+	let turned = binConst(l, op: BinOp.binXor, a: v, value: sign, unsigned: true)
+	return binConst(l, op: BinOp.binSub, a: turned, value: sign, unsigned: true)
+end 'signExtended'
+
+function storeNumber(mutates l Lowerer, place ForeignPlace, cType ast.CType, v Reg)
+	let word = runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v)) if cType == ast.CType.float32 else v
+	storePlaced(l, place: place, cType: cType, v: word)
+end 'storeNumber'
+
+// partType is the type of the field at index of the record t.
+function partType(p ast.Project, ms ast.ModuleState, t ast.TypeID, index Count) returns ast.TypeID
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(index).ty
+end 'partType'
+
+function lentPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, index Count) returns Reg
+	let ty = partType(p, ms: ms, t: t, index: index)
+	return loadField(l, p: p, ms: ms, obj: record, owner: t, index: index, t: ty, moves: false)
+end 'lentPart'
+
+// optionIsGiven is whether v, a value of an `Option` t, is its some, and givenValue what that holds, lent.
+function optionIsGiven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
+	return compareWith(l, op: CmpOp.cmpEq, a: tag, value: offsetWord(payloadCase(ms.types, reads: p.types, t: t)), unsigned: true)
+end 'optionIsGiven'
+
+function givenValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let kind = holderKind(l, p: p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: t))
+	return unionPayload(l, p: p, ms: ms, t: t, v: v, caseIndex: payloadCase(ms.types, reads: p.types, t: t), index: 0, kind: kind)
+end 'givenValue'
+
+// copiesWhole is whether an array's buffer has elements of the type t with the very bytes that C has for them, so that all of them cross in
+// one copy: a byte, a word that C has as eight bytes, or a record of such words. An element that holds a pointer never does,
+// since the program keeps the number of its worker too.
+function copiesWhole(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID) returns bool
+	let value = ast.valueInC(p, ms: ms, from: from, t: t)
+	if plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: t) != value.size then return false
+	if value.size == packedBytes then return (try value.leaves.get(0) otherwise panic("ir: a value of C with no leaf")).cType == ast.CType.uint8
+	for leaf in value.leaves 'leaves'
+		if leaf.cType == ast.CType.pointer or leaf.cType.size() as Count != wordBytes then return false
+	end 'leaves'
+	return true
+end 'copiesWhole'
+
+// mayBeOutside is whether some bytes that C can write are no value of the type t.
+function mayBeOutside(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID) returns bool
+	match ast.foreignShape(p, ms: ms, from: from, t: t) 'shape'
+		scalar(cType) then return not ast.spansCType(p, ms: ms, t: t, cType: cType)
+		address then return false
+		text(_, _) then panic("ir: a text that C writes")
+		repeated(element, _, _) then return mayBeOutside(p, ms: ms, from: from, t: element)
+		record(offsets) then return anyMayBeOutside(p, ms: ms, from: from, t: t, fields: offsets.count())
+	end 'shape'
+end 'mayBeOutside'
+
+function anyMayBeOutside(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, fields Count) returns bool
+	for i in 0 upto fields 'fields'
+		if mayBeOutside(p, ms: ms, from: from, t: partType(p, ms: ms, t: t, index: i)) then return true
+	end 'fields'
+	return false
+end 'anyMayBeOutside'
+
+// writeValue writes v, a value of the type t that the program keeps, to its place in the request.
+function writeValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg)
+	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
+		scalar(cType) then storeNumber(l, place: place, cType: cType, v: v)
+		address then writeAddress(l, p: p, ms: ms, call: call, place: place, t: t, v: v)
+		text(wide, nullable) then writeText(l, p: p, ms: ms, call: call, place: place, t: t, v: v, wide: wide, nullable: nullable)
+		record(offsets) then writeFields(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets, record: v)
+		repeated(_, count, step) then writeFixed(l, p: p, ms: ms, call: call, place: place, t: t, count: count, step: step, arr: v)
+	end 'shape'
+end 'writeValue'
+
+function writeAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg)
+	let address = checkedAddress(l, p: p, ms: ms, call: call, t: t, v: v)
+	storePlaced(l, place: place, cType: ast.CType.pointer, v: address)
+end 'writeAddress'
+
+function writeText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg, wide bool, nullable bool)
+	let address = place.address(l)
+	let at = wrappingBin(l, op: BinOp.binSub, a: address, b: call.area, unsigned: true)
+	lendTextAt(l, p: p, ms: ms, call: call, at: at, t: t, v: v, wide: wide, nullable: nullable)
+end 'writeText'
+
+function writeFixed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, count Count, step Count, arr Reg)
+	let elements = ForeignElements.fixed(l, p: p, ms: ms, t: t, count: count, step: step)
+	writeElements(l, p: p, ms: ms, call: call, place: place, elements: elements, arr: arr)
+end 'writeFixed'
+
+function writeFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, offsets ast.COffsets, record Reg)
+	for (i, offset) in offsets.enumerated() 'fields'
+		let index = i as Count
+		let part = lentPart(l, p: p, ms: ms, record: record, t: t, index: index)
+		writeValue(l, p: p, ms: ms, call: call, place: place.past(offset), t: partType(p, ms: ms, t: t, index: index), v: part)
+	end 'fields'
+end 'writeFields'
+
+// writeElements writes the elements of the array arr to where C has the first of them.
+function writeElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, elements ForeignElements, arr Reg)
+	if copiedWhole(l, p: p, ms: ms, call: call, symbol: Rt.rtForeignFromArray, place: place, elements: elements, arr: arr) then return
+	let turn = ElementTurn.begin(l, place: place, elements: elements)
+	let v = arrayLoadProven(l, p: p, ms: ms, box: elements.box, arr: arr, index: turn.index)
+	writeValue(l, p: p, ms: ms, call: call, place: turn.place, t: elements.element, v: v)
+	countedLoopEnd(l, loop: turn.loop)
+end 'writeElements'
+
+// copiedWhole copies all the elements of the array arr at once between its buffer and where C has the first of them, the way that the
+// runtime function symbol does, and gives whether they are ones that can cross so.
+function copiedWhole(mutates l Lowerer, p ast.Project, ms ast.ModuleState, call ForeignCall, symbol Rt, place ForeignPlace, elements ForeignElements, arr Reg) returns bool
+	if not copiesWhole(p, ms: ms, from: call.from, t: elements.element) then return false
+	let first = place.address(l)
+	let each = countReg(l, value: elements.step)
+	emitCallRuntime(l, dst: noReg, symbol: symbol, args: argsOf3(first, b: arr, c: each), routine: ast.noFunc)
+	return true
+end 'copiedWhole'
+
+// ElementTurn is a turn of the loop over the elements of an array that cross one by one: the element's index and its place in C's.
+type ElementTurn
+	var loop as CountedLoop
+	var index as Reg
+	var place as ForeignPlace
+
+	// begin starts the loop over elements, the first of which C has at place.
+	static function begin(mutates l Lowerer, place ForeignPlace, elements ForeignElements) returns ElementTurn
+		let loop = countedLoopBegin(l, limit: elements.count)
+		let index = countedLoopIndex(l, loop: loop)
+		return ElementTurn{loop: loop, index: index, place: place.entry(l, index: index, step: elements.step)}
+	end 'begin'
+end 'ElementTurn'
+
+// lendTextAt lends the call v, a text of the type t, which the word at the offset at of the area then points at: a word of 0 for a
+// null one.
+function lendTextAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, t ast.TypeID, v Reg, wide bool, nullable bool)
+	let lend = "lendWide" if wide else "lendText"
+	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: at, t: t, v: v, nullable: nullable)
+	_ = workerCall(l, p: p, ms: ms, name: lend, args: argsOf4(call.worker, b: at, c: lent.v, d: call.cName))
+	lent.finish(l)
+end 'lendTextAt'
+
+// GivenValue is a value that a call lends C by an address, and its type: the argument itself, or what an `Option` that stands for C's
+// null holds. The code that lends it is written between begin and finish, and runs only where there is a value.
+type GivenValue
+	var v as Reg
+	var ty as ast.TypeID
+	var after as BlockID
+
+	// begin writes the null pointer at the offset at of the area for a none.
+	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, at Reg, t ast.TypeID, v Reg, nullable bool) returns GivenValue
+		if not nullable then return GivenValue{v: v, ty: t, after: noBlock}
+		let null = konst(l, value: 0 as Word)
+		giveWord(l, call: call, at: at, v: null)
+		let given = optionIsGiven(l, p: p, ms: ms, t: t, v: v)
+		let after = branchAround(l, cond: given)
+		return GivenValue{v: givenValue(l, p: p, ms: ms, t: t, v: v), ty: ast.heldCrossing(p, ms: ms, t: t), after: after}
+	end 'begin'
+
+	function finish(mutates l Lowerer)
+		if after != noBlock then goTo(l, target: after)
+	end 'finish'
+end 'GivenValue'
+
+function giveWord(mutates l Lowerer, call ForeignCall, at Reg, v Reg)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(call.worker, b: at, c: v), routine: ast.noFunc)
+end 'giveWord'
+
+// checkedAddress is the address of v, a ForeignPointer of the type t, which the call fails for where another worker's.
+function checkedAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, t ast.TypeID, v Reg) returns Reg
+	let number = lentPart(l, p: p, ms: ms, record: v, t: t, index: pointerWorkerField)
+	// The null pointer has the number 0 and is every worker's.
+	let isNull = compareWith(l, op: CmpOp.cmpEq, a: number, value: 0 as Word, unsigned: true)
+	let isOwn = compare(l, op: CmpOp.cmpEq, a: number, b: call.number, unsigned: true)
+	let fits = wrappingBin(l, op: BinOp.binOr, a: isNull, b: isOwn, unsigned: true)
+	call.require(fits, failure: ForeignFailure.pointerOfAnother, l: l)
+	return lentPart(l, p: p, ms: ms, record: v, t: t, index: pointerAddressField)
+end 'checkedAddress'
+
+// The fields of a ForeignPointer (stdlib/foreign/pointers.maxon).
+let pointerWorkerField = 0 as Count
+
+let pointerAddressField = 1 as Count
+
+// ForeignPointerWords are the two words of the box of a foreign pointer: the number of its worker and C's address.
+type ForeignPointerWords
+	var number as Reg
+	var address as Reg
+
+	static function of(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, t ast.TypeID) returns ForeignPointerWords
+		let at = foreignWordsOffset(ms.types, reads: p.types, owner: t)
+		let number = readField(l, obj: box, offset: at, kind: IrKind.kindScalar)
+		return ForeignPointerWords{number: number, address: readField(l, obj: box, offset: fieldWordOffset(at, i: 1), kind: IrKind.kindScalar)}
+	end 'of'
+end 'ForeignPointerWords'
+
+// checkedPointer is C's address of box, a foreign pointer of the type t, which the call fails for where another worker's.
+function checkedPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, t ast.TypeID, box Reg) returns Reg
+	let words = ForeignPointerWords.of(l, p: p, ms: ms, box: box, t: t)
+	let isOwn = compare(l, op: CmpOp.cmpEq, a: words.number, b: call.number, unsigned: true)
+	call.require(isOwn, failure: ForeignFailure.pointerOfAnother, l: l)
+	return words.address
+end 'checkedPointer'
+
+// requirePointer has the call fail where address, which C gave for a foreign pointer, is null and that is not nullable.
+function requirePointer(mutates l Lowerer, mutates call ForeignCall, address Reg, nullable bool)
+	if nullable then return
+	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
+	call.require(present, failure: ForeignFailure.nullPointer, l: l)
+end 'requirePointer'
+
+// requireValue has the call fail where a number at place, of a value of the type t, is none of its type.
+function requireValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID)
+	if not mayBeOutside(p, ms: ms, from: call.from, t: t) then return
+	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
+		scalar(cType) then requirePlaced(l, p: p, ms: ms, call: call, place: place, t: t, cType: cType)
+		address then panic("ir: every address of C's is one")
+		text(_, _) then panic("ir: a text that C writes")
+		record(offsets) then requireFields(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets)
+		repeated(_, count, step) then requireFixed(l, p: p, ms: ms, call: call, place: place, t: t, count: count, step: step)
+	end 'shape'
+end 'requireValue'
+
+function requirePlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, cType ast.CType)
+	let word = loadNumber(l, p: p, ms: ms, place: place, t: t, cType: cType)
+	let outside = call.failing(ForeignFailure.outOfRange, l: l)
+	requireNumber(l, p: p, ms: ms, word: word, t: t, crossed: cType, outside: outside)
+end 'requirePlaced'
+
+function requireFixed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, count Count, step Count)
+	let elements = ForeignElements.fixed(l, p: p, ms: ms, t: t, count: count, step: step)
+	requireElements(l, p: p, ms: ms, call: call, place: place, elements: elements)
+end 'requireFixed'
+
+function requireFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, offsets ast.COffsets)
+	for (i, offset) in offsets.enumerated() 'fields'
+		requireValue(l, p: p, ms: ms, call: call, place: place.past(offset), t: partType(p, ms: ms, t: t, index: i as Count))
+	end 'fields'
+end 'requireFields'
+
+// requireElements is requireValue of the elements of an array, the first at place.
+function requireElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, elements ForeignElements)
+	if not mayBeOutside(p, ms: ms, from: call.from, t: elements.element) then return
+	let turn = ElementTurn.begin(l, place: place, elements: elements)
+	requireValue(l, p: p, ms: ms, call: call, place: turn.place, t: elements.element)
+	countedLoopEnd(l, loop: turn.loop)
+end 'requireElements'
+
+// readValue is a new value of the type t, of what C wrote at place.
+function readValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID) returns Reg
+	match consumes ast.foreignShape(p, ms: ms, from: call.from, t: t) 'shape'
+		scalar(cType) then return loadNumber(l, p: p, ms: ms, place: place, t: t, cType: cType)
+		address then return readAddress(l, p: p, ms: ms, call: call, place: place, t: t)
+		text(_, _) then panic("ir: a text that C writes")
+		record(offsets) then return readRecord(l, p: p, ms: ms, call: call, place: place, t: t, offsets: offsets)
+		repeated(_, count, step) then return readFixed(l, p: p, ms: ms, call: call, place: place, t: t, count: count, step: step)
+	end 'shape'
+end 'readValue'
+
+function readRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, offsets ast.COffsets) returns Reg
+	let record = unfilledRecord(l, p: p, ms: ms, t: t)
+	for (i, offset) in offsets.enumerated() 'fields'
+		let index = i as Count
+		let part = readValue(l, p: p, ms: ms, call: call, place: place.past(offset), t: partType(p, ms: ms, t: t, index: index))
+		placePart(l, p: p, ms: ms, record: record, t: t, index: index, v: part)
+	end 'fields'
+	return record
+end 'readRecord'
+
+// placePart is lentPart the other way: it gives the field at index of the new record of the type t its value v.
+function placePart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, index Count, v Reg)
+	placeField(l, p: p, ms: ms, obj: record, owner: t, index: index, t: partType(p, ms: ms, t: t, index: index), v: v, borrow: false)
+end 'placePart'
+
+function readAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID) returns Reg
+	let address = loadPlaced(l, place: place, cType: ast.CType.pointer)
+	return addressValue(l, p: p, ms: ms, number: call.number, address: address, t: t)
+end 'readAddress'
+
+// readFixed is a new fixed array of the type t, of the count elements that C wrote, the first at place.
+function readFixed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, count Count, step Count) returns Reg
+	let elements = ForeignElements.fixed(l, p: p, ms: ms, t: t, count: count, step: step)
+	let arr = arrayNewWith(l, p: p, ms: ms, box: elements.box, count: elements.count)
+	arrayFillZero(l, p: p, ms: ms, box: elements.box, arr: arr, count: elements.count)
+	readElements(l, p: p, ms: ms, call: call, place: place, elements: elements, arr: arr)
+	return arr
+end 'readFixed'
+
+// readElements gives each element of the array arr, which has as many, the value of what C wrote at its place, the first at place.
+function readElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, elements ForeignElements, arr Reg)
+	if copiedWhole(l, p: p, ms: ms, call: call, symbol: Rt.rtForeignToArray, place: place, elements: elements, arr: arr) then return
+	let turn = ElementTurn.begin(l, place: place, elements: elements)
+	let v = readValue(l, p: p, ms: ms, call: call, place: turn.place, t: elements.element)
+	arrayWrite(l, p: p, ms: ms, box: elements.box, arr: arr, index: turn.index, v: v, checked: false)
+	countedLoopEnd(l, loop: turn.loop)
+end 'readElements'
+
+// unfilledRecord is a new value of the record t, whose fields are still to be placed: the words of one held in place, or its box.
+function unfilledRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	return match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(words) gives newArea(l, words: words)
+		heldBox gives recordAlloc(l, p: p, ms: ms, t: t)
+		heldWord gives panic("ir: a record held as no record is")
+		heldString gives panic("ir: a record held as no record is")
+		heldTagged gives panic("ir: a record held as no record is")
+		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'unfilledRecord'
+
+// addressValue is a ForeignPointer, the type t, of an address that the worker of a number gave: the null one has the number 0.
+function addressValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, number Reg, address Reg, t ast.TypeID) returns Reg
+	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
+	let owner = wrappingBin(l, op: BinOp.binMul, a: number, b: present, unsigned: true)
+	let record = unfilledRecord(l, p: p, ms: ms, t: t)
+	placePart(l, p: p, ms: ms, record: record, t: t, index: pointerWorkerField, v: owner)
+	placePart(l, p: p, ms: ms, record: record, t: t, index: pointerAddressField, v: address)
+	return record
+end 'addressValue'
+
+// pointerValue is a value of the type t, a foreign pointer or an Option with one, of an address that the call gave, null only for
+// an Option.
+function pointerValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
+	let pointer = ast.heldCrossing(p, ms: ms, t: t)
+	if not nullable then return newPointer(l, p: p, ms: ms, call: call, address: address, t: pointer)
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	let slot = l.b.f.newSlot(kind)
+	let none = emptyCaseValue(l, p: p, ms: ms, t: t)
+	emit(l, i: newStoreSlot(slot, src: none, borrow: false))
+	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
+	let after = branchAround(l, cond: present)
+	let box = newPointer(l, p: p, ms: ms, call: call, address: address, t: pointer)
+	emit(l, i: newStoreSlot(slot, src: box, borrow: false))
+	goTo(l, target: after)
+	return movedOut(l, slot: slot)
+end 'pointerValue'
+
+function newPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID) returns Reg
+	let box = recordAlloc(l, p: p, ms: ms, t: t)
+	let at = foreignWordsOffset(ms.types, reads: p.types, owner: t)
+	emit(l, i: newStoreField(box, offset: at, src: call.number, borrow: false))
+	emit(l, i: newStoreField(box, offset: fieldWordOffset(at, i: 1), src: address, borrow: false))
+	return box
+end 'newPointer'

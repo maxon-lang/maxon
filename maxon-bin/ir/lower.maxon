@@ -953,15 +953,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 				defineParam(l, loc: loc, addr: addr)
 			end 'vector' else if isByRef(l, local: loc) 'byRef'
 				let addr = refAddress(l, p: p, ms: ms, loc: loc)
-				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
-					heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
-					heldWord or
-					heldString or
-					heldBox or
-					heldTagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: loc.ty)
-					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
-				end 'holding'
+				giveAt(l, p: p, ms: ms, addr: addr, v: v, t: loc.ty)
 				defineParam(l, loc: loc, addr: addr)
 			end 'byRef' else 'slot'
 				if owning(kindOf(l, p: p, ms: ms, t: loc.ty)) 'managed'
@@ -1005,6 +997,19 @@ function storeAtPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	dropAt(l, p: p, ms: ms, addr: addr, t: t)
 	emit(l, i: newStoreAt(addr, src: v))
 end 'storeAtPlace'
+
+// giveAt gives the caller's variable at addr, of the type t, the new value v.
+function giveAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
+	match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
+		heldWord or
+		heldString or
+		heldBox or
+		heldTagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: t)
+		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'giveAt'
 
 // visitForStmt lowers a for inside a scope of its own, which holds its variable: the variable's binding ends with the loop.
 function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)

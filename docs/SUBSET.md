@@ -15,7 +15,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   destructors"). A `service` is a `type` written with `service` in place of `type`
   (see "Services"). A `foreign type`, on x64-windows, is a C library that a worker process runs: its `foreign function`s
   have no body, the compiler supplies its `open`, `close` and `lastError`, and every call of C waits (LANGUAGE_REFERENCE.md,
-  "Foreign Libraries").
+  "Foreign Libraries"). A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
+  never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`).
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.
 - Function values (see "Function values"): a function type, named by a typealias
@@ -4562,7 +4563,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   post, which lets the source in, once for each kind with no policy that the posted kind's handler reaches, in the order of the kinds'
   names: several sends of one kind are one error, since one line at the kind mends them all, and two posts whose handlers reach one send
   are two. It names the kind, and the function that sends it, or the first of another module that is called on the way. A function
-  of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `waiting`: every kind
+  of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `partyWaits`: every kind
   with no policy it sends, by its body or its calls); the receiver's policy is read from
   its kind's declaration, so neither the rule nor the place and count of its errors turns on the modules that the sends lie in. A kind is posted where a post
   names it, as a case of the union (`Sup.Message.childStopped(id)`) or, for a value of any other form, every case of the
@@ -4584,7 +4585,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   requirement's method calls one. At each conformance, checked in the module that declares it once its bodies are checked, and
   refused there (at the type's name, or the extension's) whichever module declares the method,
   each such method (the type's own, or one that an extension adds; one of another module is judged by
-  what its module published, `ast.CallFacts.waiting`, `unseen`, which says a wait on another party is a call the check cannot
+  what its module published, `ast.CallFacts.partyWaits`, `unseen`, which says a wait on another party is a call the check cannot
   see into, so that the method is refused for that in the words of the rule it breaks, and `unpoliced`):
   - waits on no other party: it keeps no reply, starts no service whose factory throws, and calls no function that may
     (`E3210`, maxon's code for a requirement that waits, which maxon refuses of every requirement), though it may sleep and do
@@ -4866,10 +4867,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a
   message's rules in their place (the bullet "An interface that requires service"). A function of
-  another module is judged by what its module's check published (`ast.CallFacts.waiting`), one that published nothing as one
-  that may wait; a `service` is held to the rule at its declaration, in its own module. **A function value passed as an argument is judged where it is written**, with no marker on
+  another module is judged by what its module's check published (`ast.CallFacts.partyWaits`), one that published nothing as one
+  that may; a `service` is held to the rule at its declaration, in its own module. **A function value passed as an argument is judged where it is written**, with no marker on
   function types: the check of a function records which of its function-valued parameters it calls, by its body or by
-  passing them to a call that does, and publishes them (`ast.CallFacts.paramCalls`) beside its `waiting`, which leaves those
+  passing them to a call that does, and publishes them (`ast.CallFacts.paramCalls`) beside its `partyWaits`, which leaves those
   calls out. At a call of it, a closure written as the argument is checked as code of the caller, which it is, a function
   named there is one the caller calls, a parameter of the caller is one the caller calls in turn, and a function value of
   any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So
@@ -4900,7 +4901,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   each read), so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
   each site runs). A read that names its case, `Kinds.one.rawValue` or a field read off `Kinds.one`, runs that case's raw
   value alone; a read through any other value runs any case's. Each is judged once where it is declared, with its type parameters bound at the reader; that of
-  another module by what its module published (`ast.CallFacts.storedWaiting`). A parameter's default that is a function
+  another module by what its module published (`ast.CallFacts.storedPartyWaits`). A parameter's default that is a function
   value is also the argument a call that leaves it out passes, judged as one written there, once where it is declared: a
   function it names is one the reader calls, a closure is code of the reader, and any other value (a call's result, a
   constant) is one the check cannot see, given to the parameter of the function whose default it is, which may call it. A

@@ -1,0 +1,70 @@
+// A call of a foreign function changes the library value, so a place in that value is no argument that the same call writes.
+// A place that C writes is a variable, as at any `mutates` parameter.
+// expect-error: E3186 at 32:19 containing 'lib' and 'lib.level' overlap
+// expect-error: E3186 at 36:22 containing 'lib' and 'lib.range' overlap
+// expect-error: E3186 at 37:25 containing 'lib' and 'lib.range.first' overlap
+// expect-error: E2013 at 42:15 containing 'n' cannot be changed because 'n' is a let
+// expect-error: E2013 at 44:15 containing 'xs' cannot be changed because 'xs' is a let
+// expect-error: E2013 at 48:10 containing cannot pass a literal to a function that writes parameter 'seed'
+// expect-error: E3005 at 53:10 containing argument type mismatch for 'seed': expected 'Volume', got 'CInt'
+typealias Volume = int(0 to 100) implements CInt
+
+typealias Volumes = Array with Volume
+
+type Span
+	export var first as Volume
+	export var last as Volume
+
+	static function make() returns Self
+		return Self{first: 1, last: 2}
+	end 'make'
+end 'Span'
+
+foreign type Lib has library "ucrtbase.dll"
+	var level as Volume
+	var range as Span
+	foreign function next(mutates seed Volume)
+	foreign function spanned(mutates span Span)
+	foreign function fill(mutates xs Volumes)
+end 'Lib'
+
+function ownNumber(mutates lib Lib) throws ForeignError
+	try lib.next(lib.level)
+end 'ownNumber'
+
+function ownRecord(mutates lib Lib) throws ForeignError
+	try lib.spanned(lib.range)
+	try lib.next(lib.range.first)
+end 'ownRecord'
+
+function aLet(mutates lib Lib) throws ForeignError
+	let n = 3 as Volume
+	try lib.next(n)
+	let xs = [1, 2, 3] as Volumes
+	try lib.fill(xs)
+end 'aLet'
+
+function aLiteral(mutates lib Lib) throws ForeignError
+	try lib.next(5)
+end 'aLiteral'
+
+function anotherType(mutates lib Lib, n CInt) throws ForeignError
+	var other = n
+	try lib.next(other)
+end 'anotherType'
+
+function itsOwn(mutates lib Lib) throws ForeignError
+	var n = 3 as Volume
+	try lib.next(n)
+	var span = Span.make()
+	try lib.spanned(span)
+	try lib.next(span.first)
+	var xs = [1, 2, 3] as Volumes
+	try lib.fill(xs)
+end 'itsOwn'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

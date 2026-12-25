@@ -5605,8 +5605,8 @@ same answer; and it always sends the EDNS0 record.
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
 | `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
 | `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Set the idle time before the first keepalive probe (above), rounded up to a whole second; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
-| `sendPair(head String, body String)` | `BytePos` | `NetworkError` | Send all of `head` and then all of `body`, in one vectored send where the socket takes them, and give the byte count. `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone. |
-| `sendFile(consumes reader FileStreamReader, deadlineMs SocketDeadlineMs)` | `BytePos` | `NetworkError` | Send the rest of an open file, what its reader holds unread and then the file from where it is, by the system's `sendfile` on Linux and macOS and by reads and sends on Windows, a slice at a time, each under a write deadline of `deadlineMs` (`0` for none); the file is closed whether or not the send succeeds. `timedOut` past a slice's deadline, `connectionClosed` where the peer is gone, `sendFailed` otherwise. Those deadlines are the file's alone: after the call, whether or not it succeeds, the connection has the write deadline it had before, the same instant that `setWriteDeadline` set, passed or not, or none. |
+| `sendPair(head String, body String)` | `BytePos` | `NetworkError` | Send all of `head` and then all of `body`, in one vectored send where the socket takes them, and give the byte count. `timedOut` once the write deadline passes, `sendFailed` where the peer is gone, though a send that the system takes before it learns so succeeds. |
+| `sendFile(consumes reader FileStreamReader, deadlineMs SocketDeadlineMs)` | `BytePos` | `NetworkError` | Send the rest of an open file, what its reader holds unread and then the file from where it is, by the system's `sendfile` on Linux and macOS and by reads and sends on Windows, a slice at a time, each under a write deadline of `deadlineMs` (`0` for none); the file is closed whether or not the send succeeds. `timedOut` past a slice's deadline, `sendFailed` where the peer is gone or the file cannot be read, though a send that the system takes before it learns that the peer is gone succeeds. Those deadlines are the file's alone: after the call, whether or not it succeeds, the connection has the write deadline it had before, the same instant that `setWriteDeadline` set, passed or not, or none. |
 
 A deadline setter and `shutdownWrite` throw `connectionClosed` when the socket is already closed.
 
@@ -9079,8 +9079,7 @@ declared for x64-windows alone (`E3104` elsewhere).
 
 ### C types
 
-A parameter or a result of a C function is one of these aliases, a typealias that implements one, `bool`, a lent
-`String` or `WideText`, or, as a result, a `String` or an `Option with String`.
+A number crosses to C as one of these aliases or a typealias that implements one, by itself, in a record or in an array.
 
 | Type | C type | Definition |
 |------|--------|------------|
@@ -9099,7 +9098,7 @@ A parameter or a result of a C function is one of these aliases, a typealias tha
 | `CSize` | `size_t` | `int(0 to u64.max)` |
 | `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses |
 | `CDouble` | `double` | `float(f64.min to f64.max)` |
-| `WideText` | `const wchar_t *` | UTF-16 with a terminator, a parameter only |
+| `WideText` | `const wchar_t *` | UTF-16 with a terminator, never a result |
 | `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with |
 
 | Method | Returns | Description |
@@ -9117,16 +9116,30 @@ union ForeignError implements Error
 	textHoldsZero
 	tooLarge(function String)
 	outOfRange(function String)
+	pointerOfAnother(function String)
 end 'ForeignError'
 ```
 
 Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call.
 `exited`: the library ended the worker during the call. `ended`: the worker had already died, so no
-call was made. `nullPointer`: the function returned null where its result is no `Option`. `textHoldsZero`: a text the
+call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, C has already run.
-`outOfRange`: the function returned a number outside the range of its result type. A text is never refused: a `String`
-keeps the bytes that C gave, UTF-8 or not.
+`outOfRange`: the function gave a number outside the range of its declared type, as its result, through a parameter that it changes or sets, or
+in a field or an element of one. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
+keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
+worker gave, so C was not called.
+
+### ForeignPointer
+
+An address of C's, as a `void *` parameter takes it and a field of a record holds it. It implements `Equatable`. A C function that returns one gives it,
+and so does `pointer()` of a foreign pointer. A program passes it on, compares it and copies it with `clone()`, and cannot read the address,
+which means nothing outside the worker it came from.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ForeignPointer.none` | `ForeignPointer` | A `public static let`: C's null pointer, which belongs to every worker. |
+| `equals(other Self)` | `bool` | Whether the two are the same address of the same worker, or both null. |
 
 ### ForeignOpenError
 

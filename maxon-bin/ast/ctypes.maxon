@@ -65,14 +65,95 @@ export type CValue
 		return CValue.make(false, size: cType.size() as Count, alignment: cType.size() as Count, leaves: [CLeaf.make(0, cType: cType)])
 	end 'scalar'
 
+	// repeated is count values of this one after another, as a fixed array in a record holds them, or none where they have more
+	// leaves than maxCLeaves.
+	export function repeated(count Count) returns Option with CValue
+		let most = try maxCLeaves / leaves.count() otherwise panic("ast: a value of C with no leaf")
+		if count > most then return Option.none
+		var all = CLeaves.create(0)
+		for i in 0 upto count 'values'
+			for leaf in leaves 'leaves'
+				all.push(CLeaf.make(leafOffset(i as Count, size: size, within: leaf.offset), cType: leaf.cType))
+			end 'leaves'
+		end 'values'
+		return Option.some(CValue.make(true, size: leafOffset(count, size: size, within: 0), alignment: alignment, leaves: all))
+	end 'repeated'
+
 	// scalarType is the type of a scalar.
 	export function scalarType() returns CType
 		if isRecord then panic("ast: a record of C is asked for the one type of a scalar")
 		return (try leaves.get(0) otherwise panic("ast: a scalar of C with no leaf")).cType
 	end 'scalarType'
+
+	// pointers is how many of the leaves are pointers.
+	export function pointers() returns Count
+		var count = 0 as Count
+		for leaf in leaves 'leaves'
+			if leaf.cType == CType.pointer then count = leafOffset(1, size: 1, within: count)
+		end 'leaves'
+		return count
+	end 'pointers'
+
+	// isPadded is whether bytes of the value are no leaf's.
+	export function isPadded() returns bool
+		var covered = 0 as Count
+		for leaf in leaves 'leaves'
+			covered = leafOffset(1, size: leaf.cType.size() as Count, within: covered)
+		end 'leaves'
+		return covered != size
+	end 'isPadded'
 end 'CValue'
 
 export typealias CValues = Array with CValue
+
+// maxCLeaves is the most numbers that a record of C may hold: each is a leaf, which the compile keeps and every pass over the
+// record walks.
+export let maxCLeaves = 1048576 as Count
+
+function leafOffset(index Count, size Count, within Count) returns Count
+	return try index * size + within otherwise panic("ast: a value of C past the bytes that its leaves can take")
+end 'leafOffset'
+
+export typealias COffsets = Array with Count
+
+// CRecord lays out a record as C does: each field at the next multiple of its own alignment, and the whole as long as a
+// multiple of the largest of them.
+type CRecord
+	var size as Count
+	var alignment as Count
+	var leaves as CLeaves
+	// offsets is where each field lies.
+	var offsets as COffsets
+
+	static function new() returns CRecord
+		return CRecord{size: 0, alignment: 1, leaves: CLeaves.create(0), offsets: COffsets.create(0)}
+	end 'new'
+
+	// place adds the next field.
+	function place(mutates self, field CValue)
+		let offset = alignedUp(size, alignment: field.alignment)
+		for leaf in field.leaves 'leaves'
+			leaves.push(CLeaf.make(try offset + leaf.offset otherwise panic("ast: a field of C past memory"), cType: leaf.cType))
+		end 'leaves'
+		size = try offset + field.size otherwise panic("ast: a record of C past memory")
+		if field.alignment > alignment then alignment = field.alignment
+		offsets.push(offset)
+	end 'place'
+
+	function isPastLimit() returns bool
+		return leaves.count() > maxCLeaves
+	end 'isPastLimit'
+
+	function whole() returns CValue
+		return CValue.make(true, size: alignedUp(size, alignment: alignment), alignment: alignment, leaves: leaves.clone())
+	end 'whole'
+end 'CRecord'
+
+function alignedUp(offset Count, alignment Count) returns Count
+	let past = try offset mod alignment otherwise panic("ast: a value of C with no alignment")
+	if past == 0 then return offset
+	return try offset - past + alignment otherwise panic("ast: an offset of C past memory")
+end 'alignedUp'
 
 // ForeignSignature is what crosses for a C function's parameters, in order, and for its result, none where it returns nothing.
 export type ForeignSignature

@@ -196,29 +196,26 @@
 
 	let ntCancelIoFileExSlot = 168 as Count
 
-	// WSASend, WSAGetOverlappedResult and kernel32's SetFilePointerEx, found by name like the rest: a vectored send, what an
-	// overlapped call moved, and a file's position.
+	// WSASend and WSAGetOverlappedResult, found by name like the rest: a vectored send, and what an overlapped call moved.
 	let wsaSendSlot = 176 as Count
 
 	let wsaGetOverlappedResultSlot = 184 as Count
 
-	let setFilePointerExSlot = 192 as Count
-
 	// mswsock's ConnectEx, which WSAIoctl gives (connectExFind).
-	let connectExSlot = 200 as Count
+	let connectExSlot = 192 as Count
 
 	// recvfrom and sendto, a datagram socket's read and send.
-	let recvfromSlot = 208 as Count
+	let recvfromSlot = 200 as Count
 
-	let sendtoSlot = 216 as Count
+	let sendtoSlot = 208 as Count
 
 	// winsockGroupsOffset is where the table holds the first of the groups of AFD handles that have room for a socket, and
 	// winsockSpareGroupsOffset the first of the group records that are free, both under the scheduler's lock.
-	let winsockGroupsOffset = 224 as Count
+	let winsockGroupsOffset = 216 as Count
 
-	let winsockSpareGroupsOffset = 232 as Count
+	let winsockSpareGroupsOffset = 224 as Count
 
-	let winsockTableBytes = 240 as Count
+	let winsockTableBytes = 232 as Count
 
 	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
 	// the sockets call found (keptOnce).
@@ -228,15 +225,12 @@
 		return keptOnce(schedWinsockOffset, made: winsockMake(), bytes: winsockTableBytes)
 	end 'winsockTable'
 
-	// winsockMake loads ws2_32, starts Winsock and finds the functions of it, of ntdll and of kernel32 that the sockets call.
+	// winsockMake loads ws2_32, starts Winsock and finds the functions of it and of ntdll that the sockets call.
 	function winsockMake() returns Count
 		let table = keep(winsockTableBytes)
 		let winsock = libraryLoad("ws2_32.dll")
 		let native = libraryLoaded("ntdll.dll")
-		let kernel = libraryLoaded("kernel32.dll")
-		if winsock == 0 or native == 0 or kernel == 0 'unloaded'
-			panic("the operating system has no sockets: ws2_32.dll cannot be loaded")
-		end 'unloaded'
+		if winsock == 0 or native == 0 then panic("the operating system has no sockets: ws2_32.dll cannot be loaded")
 		winsockFind(table, slot: wsaStartupSlot, module: winsock, name: "WSAStartup")
 		winsockFind(table, slot: wsaSocketSlot, module: winsock, name: "WSASocketW")
 		winsockFind(table, slot: bindSlot, module: winsock, name: "bind")
@@ -263,7 +257,6 @@
 		winsockFind(table, slot: ntCancelIoFileExSlot, module: native, name: "NtCancelIoFileEx")
 		winsockFind(table, slot: wsaSendSlot, module: winsock, name: "WSASend")
 		winsockFind(table, slot: wsaGetOverlappedResultSlot, module: winsock, name: "WSAGetOverlappedResult")
-		winsockFind(table, slot: setFilePointerExSlot, module: kernel, name: "SetFilePointerEx")
 		let data = allocUncounted(winsockDataBytes)
 		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
 		freeUncounted(data)
@@ -689,13 +682,8 @@
 		return dword(sent)
 	end 'sendVectorCall'
 
-	// WSA_IO_PENDING, the answer of a call that goes on, and SetFilePointerEx's moves from the current position and from the
-	// start (FILE_CURRENT, FILE_BEGIN).
+	// WSA_IO_PENDING, the answer of a call that goes on.
 	let wsaIoPending = 997 as Count
-
-	let fileCurrent = 1 as Count
-
-	let fileBegin = 0 as Count
 
 	// fileSliceBytes is the most of a file that one sendFileCall reads and sends.
 	let fileSliceBytes = 262144 as Count
@@ -721,19 +709,19 @@
 			sent = socketSystemCall(fd, call: plainCall, mode: eventWrite, buffer: slice, length: got, aside: 0)
 		end 'read'
 		freeUncounted(slice)
-		if failed(sent) or fileMoved(file, to: __Raw.wrappingAdd(position, right: sent)) then return sent
+		if failed(sent) or seekFileHandle(file, position: __Raw.wrappingAdd(position, right: sent)) == 0 then return sent
 		return __Raw.wrappingSub(0, right: einval)
 	end 'sendFileCall'
 
 	// fileSlice is how much of a file from its position, which it writes at an address, one send takes, up to count bytes and
 	// fileSliceBytes: 0 at the end of the file, or -error.
 	function fileSlice(file Count, count Count, positionAddress Count) returns Count
-		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: 0, arg3: positionAddress, arg4: fileCurrent)) == 0 'unplaced'
+		if positionOfFileHandle(file, positionAddress: positionAddress) != 0 'unplaced'
 			return __Raw.wrappingSub(0, right: einval)
 		end 'unplaced'
 		let position = __Raw.loadWord(positionAddress, offset: 0)
 		var size = 0 as Count
-		if dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: __Raw.addressOf(size))) == 0 'unsized'
+		if sizeOfFileHandle(file, sizeAddress: __Raw.addressOf(size)) != 0 'unsized'
 			return __Raw.wrappingSub(0, right: einval)
 		end 'unsized'
 		if position >= size then return 0
@@ -742,9 +730,4 @@
 		if asked > fileSliceBytes then asked = fileSliceBytes
 		return asked
 	end 'fileSlice'
-
-	// fileMoved moves a file's position to an offset, and says whether the system did.
-	function fileMoved(file Count, to Count) returns bool
-		return dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: to, arg3: 0, arg4: fileBegin)) != 0
-	end 'fileMoved'
 #endif

@@ -79,7 +79,8 @@ These words are names, with a meaning of their own in one place:
 | `spawn` | before a factory call |
 | `has` | begins a clause of a foreign type, a service, a message or a `parallel` loop |
 | `stopPolicy`, `backlogPolicy`, `workers`, `library` | after `has` |
-| `foreign` | before `type` or `function`, in a declaration |
+| `foreign` | before `type`, `function` or `pointer`, in a declaration |
+| `pointer` | after `foreign`, in a declaration |
 | `unrun` | after the end of a message, before a label |
 | `borrowed` | between `returns` and a type |
 | `lazy` | before a parameter's name |
@@ -125,8 +126,8 @@ TestName = '\'' { any character but '\'' and newline | escape } '\''
 
 ```text
 program     = { declaration NEWLINE }
-declaration = function_decl | top_level_let | type_decl | foreign_type_decl | service_decl | enum_decl
-            | union_decl | interface_decl | extension_decl | typealias_decl | test_decl
+declaration = function_decl | top_level_let | type_decl | foreign_type_decl | foreign_pointer_decl | service_decl
+            | enum_decl | union_decl | interface_decl | extension_decl | typealias_decl | test_decl
 
 visibility  = 'export' | 'public'
 ```
@@ -270,9 +271,10 @@ foreign_type_decl = [ visibility ] 'foreign' 'type' Name 'has' 'library' expr NE
 foreign_member    = type_member | foreign_function
 foreign_function  = [ visibility ] 'foreign' 'function' any_name '(' [ parameter { ',' parameter } ] ')'
                     [ 'returns' type ]
+foreign_pointer_decl = [ visibility ] 'foreign' 'pointer' Name
 ```
 
-A `foreign function` has no body and no `end`. See [Foreign Libraries](LANGUAGE_REFERENCE.md#foreign-libraries).
+A `foreign function` has no body and no `end`, and a `foreign pointer` is one line. See [Foreign Libraries](LANGUAGE_REFERENCE.md#foreign-libraries).
 
 ```maxon
 #if os(Windows) and arch(x64)

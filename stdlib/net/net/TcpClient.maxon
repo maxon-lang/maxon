@@ -280,7 +280,8 @@ public extension TcpClient
 	end 'readAvailableInto'
 
 	/// Send all of `head` and then all of `body`, in one vectored send where the socket takes them, parking while it takes
-	/// none, as `send` does; `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone.
+	/// none, as `send` does; `timedOut` once the write deadline passes, `sendFailed` where the peer is gone, though a send that the
+	/// system takes before it learns so succeeds.
 	public function sendPair(mutates self, head String, body String) returns BytePos throws NetworkError
 		return try self.sendPairFrom(head.addressableBytes(), body: body)
 	end 'sendPair'
@@ -310,9 +311,10 @@ public extension TcpClient
 
 	/// Send the rest of an open file, what its reader holds unread and then the file from where it is, and close it, whether or
 	/// not the send succeeds, since an open file is ended by its one owner: by the system's sendfile on Linux and macOS and by
-	/// reads and sends on Windows, a slice at a time, each slice under a write deadline of `deadlineMs` set as it starts (0 for none), so a large file to a slow but live reader is
-	/// not cut while one that stops reading is. Throws `timedOut` past a slice's deadline, `connectionClosed` where the peer is
-	/// gone and `sendFailed` otherwise. Those deadlines are the file's alone: whether or not the send succeeds, the connection
+	/// reads and sends on Windows, a slice at a time, each slice under a write deadline of `deadlineMs` set as it starts (0 for
+	/// none), so a large file to a slow but live reader is not cut while one that stops reading is. Throws `timedOut` past a slice's
+	/// deadline, and `sendFailed` where the peer is gone or the file cannot be read, though a send that the system takes before it
+	/// learns that the peer is gone succeeds. Those deadlines are the file's alone: whether or not the send succeeds, the connection
 	/// then has the write deadline it had before the call, the same instant that `setWriteDeadline` set, passed or not, or none.
 	public function sendFile(mutates self, consumes reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		return try self.sendFileUpTo(reader, most: AnyFileBytes, deadlineMs: deadlineMs)

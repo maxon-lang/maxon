@@ -1905,12 +1905,53 @@ let copyableName = "Copyable"
 // or, where held, the type of a part it holds.
 function destructorFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, held bool, capName String) returns String
 	let name = nameOfType(p, ms: ms, t: owner)
-	if not ast.isForeignType(p, ms: ms, t: owner) then return "a '{name}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
-	if capName == copyableName then return "a '{name}' is one worker process, which is never copied: open another"
-	// A value that holds a foreign one has no 'close' of its own.
-	if held then return "end the '{name}' it holds with 'close()', which ends its worker"
-	return "end it with 'close()', which ends its worker"
+	// A value that holds a foreign one has no end of its own.
+	let ended = "end the '{name}' it holds" if held else "end it"
+	return match ast.foreignKindOf(p, ms: ms, t: owner) 'foreign'
+		ordinary gives "a '{name}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
+		library gives "a '{name}' is one worker process, which is never copied: open another" if capName == copyableName else "{ended} with 'close()', which ends its worker"
+		pointer gives "a '{name}' is one pointer of C's, which is never copied: lend it, or take its bare address with 'pointer()'" if capName == copyableName else "{ended} {pointerEnds(p, ms: ms, pointer: owner)}"
+	end 'foreign'
 end 'destructorFix'
+
+// pointerEnds is how a value of the foreign pointer pointer is ended: by the C functions that consume it, those that the module
+// can call, or by its 'abandon'.
+function pointerEnds(p ast.Project, ms ast.ModuleState, pointer ast.TypeID) returns String
+	let consumers = pointerConsumers(p, ms: ms, pointer: pointer)
+	let abandoned = "'{ast.ForeignMember.abandon.name}()'"
+	if consumers.isEmpty() then return "with {abandoned}, since no C function that this module can call consumes one"
+	return "with a C function that consumes it, {consumers.joined(separator: " or ")}, or with {abandoned} where C ends it by itself"
+end 'pointerEnds'
+
+// pointerConsumers names the C functions that consume a value of the foreign pointer pointer and that the module can call: its
+// own first, then those of the modules it names, each in the order of their declarations.
+function pointerConsumers(p ast.Project, ms ast.ModuleState, pointer ast.TypeID) returns ast.StringList
+	var names = ast.StringList.create(0)
+	addPointerConsumers(p, ms: ms, module: ms.module, pointer: pointer, names: names)
+	for dep in ast.resolutionOf(p, ms: ms).deps 'modules'
+		if dep.module != ms.module then addPointerConsumers(p, ms: ms, module: dep.module, pointer: pointer, names: names)
+	end 'modules'
+	return names
+end 'pointerConsumers'
+
+function addPointerConsumers(p ast.Project, ms ast.ModuleState, module diag.ModuleID, pointer ast.TypeID, mutates names ast.StringList)
+	for (i, decl) in p.moduleAt(ast.modIndex(module)).decls.enumerated() 'decls'
+		if decl.foreignKind() != ast.ForeignKind.library then continue 'decls'
+		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		if not ast.declVisibleFrom(p, ref: ref, from: ms.module) then continue 'decls'
+		let library = declTypeOf(p, ms: ms, ref: ref)
+		for method in ast.typeEntry(ms.types, reads: p.types, t: library).methods 'functions'
+			if not ast.funcVisibleFrom(p, ms: ms, f: method.func, from: ms.module) then continue 'functions'
+			let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.func)
+			if not entry.isCFunction() then continue 'functions'
+			for param in entry.params 'params'
+				if not ast.consumesPointer(p, ms: ms, param: param, pointer: pointer) then continue 'params'
+				names.push("'{entry.name}' of '{nameOfType(p, ms: ms, t: library)}'")
+				continue 'functions'
+			end 'params'
+		end 'functions'
+	end 'decls'
+end 'addPointerConsumers'
 
 // lackCode is the code of the refusal of a type for the capability it lacks, Copyable where copies and else Droppable.
 function lackCode(info ast.LackInfo, copies bool) returns String
@@ -1939,8 +1980,8 @@ end 'otherwiseEnded'
 // at, where that has one, and its move.
 function endOrMove(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, info ast.LackInfo) returns String
 	let last = info.stepAt(table.predecessor(info.steps.count()))
-	// A foreign value's one destructor is the 'close' its own fix names.
-	if last.reason == ast.LackReason.lackDestructor and ast.isForeignType(p, ms: ms, t: last.owner) then return "or move it on"
+	// The ends of a foreign value are those that its own fix names.
+	if last.reason == ast.LackReason.lackDestructor and ast.foreignKindOf(p, ms: ms, t: last.owner) != ast.ForeignKind.ordinary then return "or move it on"
 	let callable = match last.reason 'reason'
 		lackDestructor gives true
 		lackUnbounded gives boundsRequireDestructor(p, ms: ms, boundedFn: boundedFn, param: last.owner)

@@ -552,10 +552,15 @@ test 'a clause of has stands in one place, once, on a declaration that takes it'
 	expectRefused("a clause no deeper than its header", text: "function f()\nhas backlogPolicy T\nend 'f'\n", expectedMessage: "Expected 'end' but got 'has'")
 end 'a clause of has stands in one place, once, on a declaration that takes it'
 
+// expectWindowsBranch holds text, which declares declared in a branch for Windows and then main, to those names.
+function expectWindowsBranch(text String, declared String)
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.windowsX64())), expected: "{declared} main m.maxon ", label: "windows")
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.linuxX64())), expected: "main m.maxon ", label: "linux")
+end 'expectWindowsBranch'
+
 test 'a foreign type and its functions stand in a directive branch on every target'
 	let text = "#if os(windows)\n\tforeign type Maths has library \"ucrtbase.dll\"\n\t\tforeign function cos(x CDouble) returns CDouble\n\t\tforeign function sin(x CDouble) returns CDouble\n\tend 'Maths'\n#endif\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
-	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.windowsX64())), expected: "Maths main m.maxon ", label: "windows")
-	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.linuxX64())), expected: "main m.maxon ", label: "linux")
+	expectWindowsBranch(text, declared: "Maths")
 	_ = formatText(text, label: "a foreign type in a branch")
 	expectSplitBlock("foreign type", text: "#if os(windows)\n\tforeign type M has library \"x.dll\"\n#elseif os(linux)\n#endif\n\tforeign function f()\nend 'M'\n", at: "2:10", message: "Expected an 'end' in the #if branch that opens this block but got 'type'")
 end 'a foreign type and its functions stand in a directive branch on every target'
@@ -599,7 +604,24 @@ test 'a foreign type keeps its other functions when a syntax error refuses one'
 	table.assertEqStr(methods, expected: "f g h ", label: "the functions of the type")
 end 'a foreign type keeps its other functions when a syntax error refuses one'
 
+test 'a foreign pointer is one line, whatever follows it and whatever stands before it'
+	let text = "export foreign pointer Database\npublic foreign pointer Statement\nforeign pointer pointer\n\nfunction main() returns ExitCode\n\tlet pointer = 0\n\treturn pointer\nend 'main'\n"
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.linuxX64())), expected: "Database Statement pointer main m.maxon ", label: "the declarations")
+	expectWindowsBranch("#if os(windows)\n\tforeign pointer Database\n#endif\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", declared: "Database")
+end 'a foreign pointer is one line, whatever follows it and whatever stands before it'
+
+test 'a syntax error before or in a foreign pointer keeps the type'
+	table.assertEqStr(declNames(recoveredModule("let = 1\n\nforeign pointer P\n\nfunction after()\nend 'after'\n")), expected: "P after m.maxon ", label: "the declarations after the error")
+	table.assertEqStr(declNames(recoveredModule("foreign pointer P implements Q\n\nfunction after()\nend 'after'\n")), expected: "P after m.maxon ", label: "the declaration with the error")
+end 'a syntax error before or in a foreign pointer keeps the type'
+
 test 'a foreign word out of place is the parser\'s generic error'
+	expectRefused("a pointer alone", text: "pointer P\n", expectedMessage: "Expected a declaration but got 'pointer'")
+	expectRefused("a pointer with an end", text: "foreign pointer P\nend 'P'\n", expectedMessage: "Expected a declaration but got 'end'")
+	expectRefused("a pointer of a clause", text: "foreign pointer P has library \"x.dll\"\n", expectedMessage: "Expected the end of the line but got 'has'")
+	expectRefused("a pointer without a name", text: "foreign pointer\n", expectedMessage: "Expected a name but got '\\n'")
+	expectRefused("a pointer of a type", text: "type T\n\tforeign pointer P\nend 'T'\n", expectedMessage: "Expected 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'foreign'")
+	expectRefused("a pointer of a foreign type", text: "foreign type T has library \"x.dll\"\n\tforeign pointer P\nend 'T'\n", expectedMessage: "Expected 'export', 'function', 'let', 'public', 'static', 'typealias', 'var' or a name but got 'foreign'")
 	expectRefused("a foreign constant", text: "foreign let x = 1\n", expectedMessage: "Expected a declaration but got 'foreign'")
 	expectRefused("a foreign function of a type", text: "type T\n\tforeign function f()\nend 'T'\n", expectedMessage: "Expected 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'foreign'")
 	expectRefused("a library of another word", text: "foreign type M has libraries \"x.dll\"\nend 'M'\n", expectedMessage: "Expected 'library' but got 'libraries'")

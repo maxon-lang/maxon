@@ -1,0 +1,160 @@
+// The parameters of C that point at one number, set or changed, of whole numbers, floats and bools, and the values that may be null: a text
+// and a record that a call lends, and a text that C returns.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> frexp of 8.0: 0.5 and 4
+//> modf of -3.25: -0.25 and -3.0
+//> modff of 3.25: 0.25 and 3.0
+//> every bit of a CInt64 set: 5 is -1
+//> every bit of a CUint16 set: 5 is 65535
+//> no bit of a CDouble: 2.5 is 0.0
+//> no bit of a CFloat: 2.5 is 0.0
+//> a bool's byte 0, 1 and 255: false true true
+//> a text of 7 letters, an empty one and none: 7 0 0
+//> a wide text of 7 letters, an empty one and none: 7 0 0
+//> a text that C returns, and none: value, none
+//> a record lent, and none: true true
+
+typealias MaybeText = Option with String
+
+type Attributes
+	export var length as CUint32
+	export var descriptor as ForeignPointer
+	export var inherited as CInt
+
+	// plain is a SECURITY_ATTRIBUTES that asks for nothing.
+	static function plain() returns Self
+		return Self{length: 24, descriptor: ForeignPointer.none.clone(), inherited: 0}
+	end 'plain'
+end 'Attributes'
+
+foreign type Maths has library "ucrtbase.dll"
+	foreign function frexp(x CDouble, sets exponent CInt) returns CDouble
+	foreign function modf(x CDouble, sets whole CDouble) returns CDouble
+	foreign function modff(x CFloat, sets whole CFloat) returns CFloat
+	foreign function getenv(name String) returns Option with String
+	foreign function _putenv_s(name String, value String) returns CInt
+end 'Maths'
+
+foreign type OfInt64 has library "ucrtbase.dll"
+	foreign function memset(mutates at CInt64, byte CInt, bytes CSize)
+end 'OfInt64'
+
+foreign type OfUint16 has library "ucrtbase.dll"
+	foreign function memset(mutates at CUint16, byte CInt, bytes CSize)
+end 'OfUint16'
+
+foreign type OfDouble has library "ucrtbase.dll"
+	foreign function memset(mutates at CDouble, byte CInt, bytes CSize)
+end 'OfDouble'
+
+foreign type OfFloat has library "ucrtbase.dll"
+	foreign function memset(mutates at CFloat, byte CInt, bytes CSize)
+end 'OfFloat'
+
+foreign type OfBool has library "ucrtbase.dll"
+	foreign function memset(mutates at bool, byte CInt, bytes CSize)
+end 'OfBool'
+
+foreign type Kernel has library "kernel32.dll"
+	foreign function lstrlenA(text Option with String) returns CInt
+	foreign function lstrlenW(text Option with WideText) returns CInt
+	foreign function CreateEventA(attributes Option with Attributes, manual CInt, initial CInt, name Option with String) returns ForeignPointer
+end 'Kernel'
+
+function ofMaths(mutates c Maths) throws ForeignError
+	var exponent as CInt
+	let half = try c.frexp(8.0, exponent: exponent)
+	print("frexp of 8.0: {half} and {exponent}\n")
+	var whole as CDouble
+	let rest = try c.modf(-3.25, whole: whole)
+	print("modf of -3.25: {rest} and {whole}\n")
+	var narrow as CFloat
+	let narrowRest = try c.modff(3.25, whole: narrow)
+	print("modff of 3.25: {narrowRest} and {narrow}\n")
+end 'ofMaths'
+
+function numbers()
+	var ofInt64 = try OfInt64.open() otherwise panic("a worker did not start")
+	var long = 5 as CInt64
+	try ofInt64.memset(long, byte: 255, bytes: 8) otherwise panic("the call failed")
+	ofInt64.close()
+	print("every bit of a CInt64 set: 5 is {long}\n")
+	var ofUint16 = try OfUint16.open() otherwise panic("a worker did not start")
+	var short = 5 as CUint16
+	try ofUint16.memset(short, byte: 255, bytes: 2) otherwise panic("the call failed")
+	ofUint16.close()
+	print("every bit of a CUint16 set: 5 is {short}\n")
+	var ofDouble = try OfDouble.open() otherwise panic("a worker did not start")
+	var double = 2.5 as CDouble
+	try ofDouble.memset(double, byte: 0, bytes: 8) otherwise panic("the call failed")
+	ofDouble.close()
+	print("no bit of a CDouble: 2.5 is {double}\n")
+	var ofFloat = try OfFloat.open() otherwise panic("a worker did not start")
+	var single = 2.5 as CFloat
+	try ofFloat.memset(single, byte: 0, bytes: 4) otherwise panic("the call failed")
+	ofFloat.close()
+	print("no bit of a CFloat: 2.5 is {single}\n")
+end 'numbers'
+
+function bools()
+	var c = try OfBool.open() otherwise panic("a worker did not start")
+	var seen = StringArray.create(0)
+	for byte in [0, 1, 255] as ByteArray 'bytes'
+		var flag = byte == 0
+		try c.memset(flag, byte: byte as CInt, bytes: 1) otherwise panic("the call failed")
+		seen.push("{flag}")
+	end 'bytes'
+	c.close()
+	print("a bool's byte 0, 1 and 255: {seen.joined(" ")}\n")
+end 'bools'
+
+function lent(mutates c Kernel) throws ForeignError
+	print("a text of 7 letters, an empty one and none: {try c.lstrlenA(Option.some("letters"))} {try c.lstrlenA(Option.some(""))} {try c.lstrlenA(Option.none)}\n")
+	print("a wide text of 7 letters, an empty one and none: {try c.lstrlenW(Option.some(WideText.from("letters")))} {try c.lstrlenW(Option.some(WideText.from("")))} {try c.lstrlenW(Option.none)}\n")
+end 'lent'
+
+function shown(text MaybeText) returns String
+	return match text 'text'
+		some(given) gives given.clone()
+		none gives "none"
+	end 'text'
+end 'shown'
+
+function returned(mutates c Maths) throws ForeignError
+	_ = try c._putenv_s("MX_GIVEN", value: "value")
+	print("a text that C returns, and none: {shown(try c.getenv("MX_GIVEN"))}, {shown(try c.getenv("MX_NOT_GIVEN"))}\n")
+end 'returned'
+
+function records(mutates c Kernel) throws ForeignError
+	let given = try c.CreateEventA(Option.some(Attributes.plain()), manual: 0, initial: 0, name: Option.none)
+	let none = try c.CreateEventA(Option.none, manual: 0, initial: 0, name: Option.none)
+	print("a record lent, and none: {given != ForeignPointer.none} {none != ForeignPointer.none}\n")
+end 'records'
+
+function said(failure ForeignError)
+	print("failed: {callText(failure)}\n")
+end 'said'
+
+function main() returns ExitCode
+	var maths = try Maths.open() otherwise panic("a worker did not start")
+	try ofMaths(maths) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	numbers()
+	bools()
+	var kernel = try Kernel.open() otherwise panic("a worker did not start")
+	try lent(kernel) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	try returned(maths) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	try records(kernel) otherwise (e) 'failed'
+		said(e)
+	end 'failed'
+	maths.close()
+	kernel.close()
+	return 0
+end 'main'

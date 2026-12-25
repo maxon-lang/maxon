@@ -1,0 +1,63 @@
+// A foreign pointer has one owner, as any value that must be ended: a lent one is not moved to C, ended or given back, and
+// one that was ended is not used again. C reaches it once in a call.
+// expect-error: E3900 at 25:21 containing 'file' is borrowed, not owned
+// expect-error: E3900 at 29:2 containing 'file' is borrowed, not owned
+// expect-error: E3900 at 33:9 containing 'file' is borrowed, not owned
+// expect-error: E3900 at 37:16 containing 'holder.file' is borrowed, not owned
+// expect-error: E3102 at 42:21 containing use of moved value 'file'
+// expect-error: E3102 at 47:21 containing use of moved value 'file'
+// expect-error: E3102 at 52:21 containing use of moved value 'file'
+// expect-error: E3102 at 56:29 containing 'file' is passed at two arguments of this call
+foreign pointer File
+
+type Holder
+	export var file as File
+end 'Holder'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function fopen(path String, mode String) returns File
+	foreign function fclose(consumes file File) returns CInt
+	foreign function fflush(file File) returns CInt
+	foreign function copy(from File, consumes to File) returns CInt
+end 'Crt'
+
+function lentToAConsumer(mutates crt Crt, file File) throws ForeignError
+	_ = try crt.fclose(file)
+end 'lentToAConsumer'
+
+function lentAndAbandoned(file File)
+	file.abandon()
+end 'lentAndAbandoned'
+
+function lentAndReturned(file File) returns File
+	return file
+end 'lentAndReturned'
+
+function outOfAField(holder Holder) returns File
+	return holder.file
+end 'outOfAField'
+
+function closedTwice(mutates crt Crt, consumes file File) throws ForeignError
+	_ = try crt.fclose(file)
+	_ = try crt.fclose(file)
+end 'closedTwice'
+
+function abandonedThenClosed(mutates crt Crt, consumes file File) throws ForeignError
+	file.abandon()
+	_ = try crt.fclose(file)
+end 'abandonedThenClosed'
+
+function closedThenRead(mutates crt Crt, consumes file File) throws ForeignError
+	_ = try crt.fclose(file)
+	_ = try crt.fflush(file)
+end 'closedThenRead'
+
+function twiceInOneCall(mutates crt Crt, consumes file File) throws ForeignError
+	_ = try crt.copy(file, to: file)
+end 'twiceInOneCall'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

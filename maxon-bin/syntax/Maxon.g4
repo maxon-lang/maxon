@@ -206,11 +206,14 @@ constDecl
 // what a stop does with the messages still queued (docs/SUBSET.md, "Stops").
 // A foreign type is a C library, which the compiler runs in a worker process: each function marked `foreign` names a C
 // function of it, and the library's name is the constant of the clause `has library`. `foreign` is a word only before
-// `type` and `function`, and `library` only in that clause.
+// `type`, `function` and `pointer`, and `library` only in that clause.
+// A foreign pointer is the type of a pointer that C functions give, one line with no body and no `end`. `pointer` is a word
+// only after `foreign`.
 typeDecl
     : {atForeignType}? visibility=('export' | 'public')? foreignWord=Name 'type' name=Name{declares} Name{namesHas} libraryWord=Name{namesLibrary} library=expr Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl | {atForeignFunc}? methods+=foreignFuncDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
+    | {atForeignPointer}? visibility=('export' | 'public')? foreignWord=Name pointerWord=Name name=Name{declares}
     | visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
       ({atServiceHas}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?

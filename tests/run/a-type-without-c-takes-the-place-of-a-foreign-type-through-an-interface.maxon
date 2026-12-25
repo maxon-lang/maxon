@@ -1,0 +1,49 @@
+// An extension makes a foreign type implement an interface, and a function bounded by it is called with the library and with an
+// ordinary type that stands in for it.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> library: 9.0
+//> stand-in: 7.0
+//> calls: 1
+interface Powers
+	function power(mutates self, x CDouble, y CDouble) returns CDouble throws ForeignError
+end 'Powers'
+
+foreign type Maths has library "ucrtbase.dll"
+	foreign function pow(x CDouble, y CDouble) returns CDouble
+end 'Maths'
+
+extension Maths implements Powers
+	function power(mutates self, x CDouble, y CDouble) returns CDouble throws ForeignError
+		return try self.pow(x, y: y)
+	end 'power'
+end 'Maths'
+
+typealias Calls = int(0 to 100)
+
+type Seven implements Powers
+	export var calls as Calls
+
+	static function make() returns Self
+		return Self{calls: 0}
+	end 'make'
+
+	function power(mutates self, x CDouble, y CDouble) returns CDouble throws ForeignError
+		self.calls = 1
+		return 7.0
+	end 'power'
+end 'Seven'
+
+function squareOf(mutates powers T, x CDouble) uses T returns CDouble where T implements Powers
+	return try powers.power(x, y: 2.0) otherwise 0.0
+end 'squareOf'
+
+function main() returns ExitCode
+	var maths = try Maths.open() otherwise panic("a worker did not start")
+	print("library: {squareOf(maths, x: 3.0)}\n")
+	maths.close()
+	var seven = Seven.make()
+	print("stand-in: {squareOf(seven, x: 3.0)}\n")
+	print("calls: {seven.calls}\n")
+	return 0
+end 'main'

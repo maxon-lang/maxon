@@ -1,14 +1,58 @@
-// A foreign type is a C library that a worker process runs. Here: the body its members have not, what of a value crosses to
-// C, and the libraries its clause names.
+// A foreign type is a C library that a worker process runs, and a foreign pointer a pointer that a function of one gives. Here:
+// the body their members have not, and the libraries that the clause of a foreign type names. What of a value crosses to C is
+// foreigncrossing.maxon's.
 
-// ForeignMember is a member of a foreign type that has no body: a C function of its library, or one that the compiler
-// supplies.
+// ForeignKind is what a declaration makes a type by the word `foreign`.
+export enum ForeignKind
+	ordinary
+	library
+	pointer
+
+	// supplied are the members that the compiler gives a type of the kind.
+	export function supplied() returns ForeignMembers
+		return match self 'kind'
+			ordinary gives ForeignMembers.create(0)
+			library gives [ForeignMember.open, ForeignMember.close, ForeignMember.lastError]
+			pointer gives [ForeignMember.abandon, ForeignMember.pointer, ForeignMember.equality]
+		end 'kind'
+	end 'supplied'
+
+	// noun is what a message calls a type of the kind.
+	export function noun() returns String
+		return match self 'kind'
+			ordinary gives "type"
+			library gives "foreign type"
+			pointer gives "foreign pointer"
+		end 'kind'
+	end 'noun'
+end 'ForeignKind'
+
+// ForeignMember is a member of a foreign type or a foreign pointer that has no body: a C function of the type's library, or one
+// that the compiler supplies.
 export enum ForeignMember
 	cFunction
 	open
 	close
 	lastError
+	abandon
+	pointer
+	equality
+
+	// method is the name of the member of the compiler's: `equals`, which no case may take, is the one that is not its case's.
+	export function method() returns String
+		return match self 'member'
+			equality gives "equals"
+			open or
+			close or
+			lastError or
+			abandon or
+			pointer gives self.name.clone()
+			cFunction gives panic("ast: a C function has the name that the program gives it")
+		end 'member'
+	end 'method'
 end 'ForeignMember'
+
+export typealias ForeignMembers = Array with ForeignMember
 
 // WrittenBody is the statements and the 'requires' clauses of a declaration and the node of its `end`, each 0 where there
 // is none, as for a function the compiler makes and one a syntax error kept by name. A closure's has statements alone.
@@ -29,13 +73,25 @@ export union DeclaredBody
 	foreign(member ForeignMember)
 end 'DeclaredBody'
 
-// declaresForeignType is whether one of decls, a module's, is a foreign type.
-export function declaresForeignType(decls DeclList) returns bool
+// declaresForeign is whether one of decls, a module's, is of the kind.
+export function declaresForeign(decls DeclList, kind ForeignKind) returns bool
 	for d in decls 'decls'
-		if d.declaresForeignType() then return true
+		if d.foreignKind() == kind then return true
 	end 'decls'
 	return false
-end 'declaresForeignType'
+end 'declaresForeign'
+
+// needsForeignModule is whether a module of the declarations decls needs the module 'foreign' of the library, which its text need not
+// name: the calls of a foreign type throw its errors, and a foreign pointer gives its address as a type of it.
+export function needsForeignModule(decls DeclList) returns bool
+	return declaresForeign(decls, kind: ForeignKind.library) or declaresForeign(decls, kind: ForeignKind.pointer)
+end 'needsForeignModule'
+
+// declaredForeignKind is what td declares by the word `foreign`.
+export function declaredForeignKind(td TypeDecl) returns ForeignKind
+	if td.foreignWord == "" then return ForeignKind.ordinary
+	return ForeignKind.library if td.pointerWord == "" else ForeignKind.pointer
+end 'declaredForeignKind'
 
 // bodyOf is what the declaration f writes of the body of its function.
 export function bodyOf(f FuncDecl) returns DeclaredBody
@@ -56,15 +112,18 @@ export let foreignWorkerName = "__ForeignWorker"
 
 let wideTextName = "WideText"
 
+// foreignPointerName names the library's type of a bare address of C's, which any foreign pointer gives.
+export let foreignPointerName = "ForeignPointer"
+
 export let libraryOptionName = "Option"
 
-// suppliedForeignMember is the member of a foreign type that the compiler supplies under the name, or none.
-export function suppliedForeignMember(name String) returns Option with ForeignMember
-	for member in ForeignMember.allCases 'members'
-		if member != ForeignMember.cFunction and member.name == name then return Option.some(member)
+// suppliesForeign is whether the compiler supplies every type of the kind a member of the name.
+export function suppliesForeign(kind ForeignKind, name String) returns bool
+	for member in kind.supplied() 'members'
+		if member.method() == name then return true
 	end 'members'
-	return Option.none
-end 'suppliedForeignMember'
+	return false
+end 'suppliesForeign'
 
 // foreignCallsAvailable is whether a program for the target of p may declare a foreign type, read by the module whose
 // record reads is.
@@ -72,102 +131,13 @@ export function foreignCallsAvailable(p Project, mutates reads TargetReads) retu
 	return p.targetAnswerBy(reads, test: function(target Target) gives target.arch == TargetArch.x64 and target.system == TargetSystem.windows)
 end 'foreignCallsAvailable'
 
-// isForeignType is whether a value of t is of a foreign type.
-export function isForeignType(p Project, ms ModuleState, t TypeID) returns bool
-	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).isForeign
-end 'isForeignType'
+export function foreignKindOf(p Project, ms ModuleState, t TypeID) returns ForeignKind
+	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).foreignKind
+end 'foreignKindOf'
 
-// ForeignScalar is a C scalar alias of the library's module 'foreign', named by its case.
-export enum ForeignScalar
-	CInt8
-	CInt16
-	CInt32
-	CInt64
-	CUint8
-	CUint16
-	CUint32
-	CUint64
-	CInt
-	CUint
-	CLong
-	CUlong
-	CSize
-	CFloat
-	CDouble
-
-	// cType is the C type of the alias on x64-windows, the one target that calls C, where `long` has 32 bits.
-	export function cType() returns CType
-		return match self 'scalar'
-			CInt8 gives CType.int8
-			CInt16 gives CType.int16
-			CInt32 or
-			CInt or
-			CLong gives CType.int32
-			CInt64 gives CType.int64
-			CUint8 gives CType.uint8
-			CUint16 gives CType.uint16
-			CUint32 or
-			CUint or
-			CUlong gives CType.uint32
-			CUint64 or
-			CSize gives CType.uint64
-			CFloat gives CType.float32
-			CDouble gives CType.float64
-		end 'scalar'
-	end 'cType'
-end 'ForeignScalar'
-
-// scalarCType is the C type of t where t is a scalar alias of 'foreign' or a subtype of one, by its declaration and never by
-// its range.
-function scalarCType(p Project, ms ModuleState, t TypeID) returns Option with CType
-	for scalar in ForeignScalar.allCases 'scalars'
-		let alias = libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: scalar.name)
-		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar.cType())
-	end 'scalars'
-	return Option.none
-end 'scalarCType'
-
-// isOptionalString is whether t is 'Option with String', which a C function that may give null returns.
-function isOptionalString(p Project, ms ModuleState, t TypeID) returns bool
-	let option = libraryTypeNamed(p, ms: ms, module: libraryCoreModule, name: libraryOptionName)
-	if option == noType or originOf(ms.types, reads: p.types, t: t) != option or typeArgCount(ms.types, reads: p.types, t: t) != 1 then return false
-	return typeArgAt(ms.types, reads: p.types, t: t, index: 0) == p.builtins.stringTy
-end 'isOptionalString'
-
-// parameterCType is the C type a parameter of the type t is passed as, or none where t does not cross to C.
-export function parameterCType(p Project, ms ModuleState, t TypeID) returns Option with CType
-	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
-	if t == p.builtins.stringTy or t == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName) then return Option.some(CType.pointer)
-	return scalarCType(p, ms: ms, t: t)
-end 'parameterCType'
-
-// resultCType is the C type a result of the type t comes back as, or none where t does not cross from C.
-export function resultCType(p Project, ms ModuleState, t TypeID) returns Option with CType
-	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
-	if t == p.builtins.stringTy or isOptionalString(p, ms: ms, t: t) then return Option.some(CType.pointer)
-	return scalarCType(p, ms: ms, t: t)
-end 'resultCType'
-
-// foreignSignature is what crosses for the parameters and for the result of f, a C function of a foreign type that checked
-// clean.
-export function foreignSignature(p Project, ms ModuleState, f FuncID) returns ForeignSignature
-	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-	var args = CValues.create(0)
-	for t in entry.paramTypes 'params'
-		match parameterCType(p, ms: ms, t: t) 'param'
-			some(c) then args.push(CValue.scalar(c))
-			none then panic("ast: a parameter of the foreign function '{entry.name}' does not cross to C")
-		end 'param'
-	end 'params'
-	var result = Option.none as Option with CValue
-	if entry.retTy != p.builtins.voidTy 'returns'
-		match resultCType(p, ms: ms, t: entry.retTy) 'result'
-			some(c) then result = Option.some(CValue.scalar(c))
-			none then panic("ast: the result of the foreign function '{entry.name}' does not cross from C")
-		end 'result'
-	end 'returns'
-	return ForeignSignature.make(args, result: result)
-end 'foreignSignature'
+function isForeignPointer(p Project, ms ModuleState, t TypeID) returns bool
+	return foreignKindOf(p, ms: ms, t: t) == ForeignKind.pointer
+end 'isForeignPointer'
 
 // ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
 // that element is no text the compile knows.

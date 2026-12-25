@@ -1382,7 +1382,7 @@ let nanosPerFileTimeStep = 100 as Count
 		let file = openLinkTarget(widePathOfBytes(path, length: terminatedLength(path)), win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle then return false
 		let read = logFileIdentity(file, identity: identity)
-		closeHandle(file)
+		_ = closeFileHandle(file, writes: false)
 		return read == 0
 	end 'fileIdentityAt'
 
@@ -1462,17 +1462,37 @@ let nanosPerFileTimeStep = 100 as Count
 		return win32
 	end 'sizeOfFileHandle'
 
-	// positionOfFileHandle stores the position of an open file's HANDLE, by a SetFilePointerEx of 0 from FILE_CURRENT, at
-	// positionAddress: its Win32 error, read before exitBlocking, or 0.
+	// positionOfFileHandle stores the position of an open file's HANDLE at positionAddress: its Win32 error, read before
+	// exitBlocking, or 0.
 	function positionOfFileHandle(file Count, positionAddress Count) returns Count
-		var win32 = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: 0, arg3: positionAddress, arg4: fileCurrent)) == 0 'failed'
-			win32 = win32Error()
-		end 'failed'
+		let win32 = readFilePointer(file, positionAddress: positionAddress)
 		exitBlocking()
 		return win32
 	end 'positionOfFileHandle'
+
+	// seekFileHandle moves the position of an open file's HANDLE to position: its Win32 error, read before exitBlocking, or 0.
+	function seekFileHandle(file Count, position Count) returns Count
+		enterBlocking()
+		let win32 = setFilePointer(file, position: position)
+		exitBlocking()
+		return win32
+	end 'seekFileHandle'
+
+	// SetFilePointerEx's moves from the current position and from the start (FILE_CURRENT, FILE_BEGIN).
+	let fileCurrent = 1 as Count
+
+	let fileBegin = 0 as Count
+
+	// readFilePointer and setFilePointer are the two uses of SetFilePointerEx, each giving its Win32 error or 0. Their caller holds
+	// the blocking bracket.
+	function readFilePointer(file Count, positionAddress Count) returns Count
+		return win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: 0, arg3: positionAddress, arg4: fileCurrent))
+	end 'readFilePointer'
+
+	function setFilePointer(file Count, position Count) returns Count
+		return win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: position, arg3: 0, arg4: fileBegin))
+	end 'setFilePointer'
 
 	// overlappedOffset is the word of an OVERLAPPED that its Offset and OffsetHigh DWORDs make: where a ReadFile of a handle
 	// opened for synchronous reads starts.
@@ -1488,10 +1508,10 @@ let nanosPerFileTimeStep = 100 as Count
 		var got = 0 as Count
 		var position = 0 as Count
 		enterBlocking()
-		var win32 = win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: 0, arg3: __Raw.addressOf(position), arg4: fileCurrent))
+		var win32 = readFilePointer(file, positionAddress: __Raw.addressOf(position))
 		if win32 == 0 'placed'
 			win32 = win32ErrorUnless(__Raw.callImport5("ReadFile", arg1: file, arg2: buffer, arg3: dword(callBytes(length)), arg4: __Raw.addressOf(got), arg5: overlapped))
-			let unplaced = win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: position, arg3: 0, arg4: fileBegin))
+			let unplaced = setFilePointer(file, position: position)
 			if win32 == 0 then win32 = unplaced
 		end 'placed'
 		exitBlocking()
@@ -1614,18 +1634,14 @@ let nanosPerFileTimeStep = 100 as Count
 			return 0
 		end 'open'
 		var size = 0 as Count
-		var sizeError = 0 as Count
-		enterBlocking()
-		let sized = dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: __Raw.addressOf(size))) != 0
-		if not sized then sizeError = win32Error()
-		exitBlocking()
-		if not sized 'sized'
-			closeHandle(file)
+		let sizeError = sizeOfFileHandle(file, sizeAddress: __Raw.addressOf(size))
+		if sizeError != 0 'sized'
+			_ = closeFileHandle(file, writes: false)
 			endWithError(errorAddress, osError: sizeError, table: fileAccessFailures())
 			return 0
 		end 'sized'
 		let room = readRoomToEnd(file, size: size, owned: owned, lengthAddress: lengthAddress, errorAddress: errorAddress)
-		closeHandle(file)
+		_ = closeFileHandle(file, writes: false)
 		return room
 	end 'readFileRoom'
 
@@ -1866,7 +1882,7 @@ end 'osPathFrom'
 		enterBlocking()
 		let units = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathNormalized))
 		exitBlocking()
-		closeHandle(handle)
+		_ = closeFileHandle(handle, writes: false)
 		if units == 0 or units >= longPathUnits 'unnamed'
 			freeUncounted(buffer)
 			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
@@ -2148,7 +2164,7 @@ end 'osPathFrom'
 		win32 = win32ErrorUnless(__Raw.callImport4("SetFileTime", arg1: handle, arg2: noCreationTime, arg3: times, arg4: __Raw.wrappingAdd(times, right: wordBytes)))
 		exitBlocking()
 		freeUncounted(times)
-		closeHandle(handle)
+		_ = closeFileHandle(handle, writes: false)
 		endWithError(errorAddress, osError: win32, table: fileAccessFailures())
 	end 'osSetTimes'
 
@@ -2192,7 +2208,7 @@ end 'osPathFrom'
 		enterBlocking()
 		win32 = win32ErrorUnless(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
 		exitBlocking()
-		closeHandle(handle)
+		_ = closeFileHandle(handle, writes: false)
 		if win32 != 0 'unread'
 			freeUncounted(buffer)
 			if win32 == win32NotAReparsePoint 'notALink'
@@ -2319,7 +2335,9 @@ end 'osPathFrom'
 			win32 = win32ErrorUnless(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData))
 			exitBlocking()
 		end 'entries'
+		enterBlocking()
 		_ = __Raw.callImport1("FindClose", arg1: search)
+		exitBlocking()
 		freeUncounted(utf8Name)
 		freeUncounted(findData)
 		if win32 != win32NoMoreFiles 'failedList'

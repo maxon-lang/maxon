@@ -1,0 +1,57 @@
+// Programs that use every kind of value that crosses to C, which the check accepts whole. The check is for x64-windows, the one
+// target that calls C, on every host.
+
+// conventionSource has a C function for each convention with each kind that it takes.
+let conventionSource = "foreign pointer Database\n\ntypealias Status = int(0 to 10000) implements CInt\n\ntypealias Year = int(1601 to 30827) implements CUint16\n\ntypealias Volume = float(0.0 to 1.0) implements CFloat\n\ntypealias Bytes = Array with CUint8\n\ntypealias Years = Array with Year\n\ntypealias Addresses = Array with ForeignPointer\n\ntypealias Name = FixedArray with 32 CUint8\n\ntypealias Spans = FixedArray with 2 Span\n\ntypealias SpanArray = Array with Span\n\ntypealias MaybeDatabase = Option with Database\n\ntypealias MaybeSpan = Option with Span\n\ntypealias MaybeText = Option with String\n\ntypealias MaybeWide = Option with WideText\n\ntype Span\n\tvar first as Year\n\tvar closed as bool\n\tvar volume as Volume\nend 'Span'\n\ntype Record\n\tvar name as Name\n\tvar spans as Spans\n\tvar user as ForeignPointer\nend 'Record'\n\ntype Texts\n\tvar title as String\n\tvar note as MaybeText\n\tvar wide as WideText\n\tvar span as Span\nend 'Texts'\n\nforeign type Lib has library \"a.dll\"\n\tforeign function lent(n Year, b bool, r Record, t Texts, m MaybeSpan, xs Years, rs SpanArray, ps Addresses, s String, ms MaybeText, w WideText, mw MaybeWide, p ForeignPointer, d Database, md MaybeDatabase) returns Year\n\tforeign function changed(mutates n Year, mutates b bool, mutates r Record, mutates xs Years, mutates rs SpanArray, mutates bytes Bytes, mutates p ForeignPointer) returns bool\n\tforeign function set(sets n Year, sets b bool, sets r Record, sets p ForeignPointer, sets d Database, sets md MaybeDatabase) returns Record\n\tforeign function moved(consumes r Record, consumes t Texts, consumes d Database, consumes md MaybeDatabase) returns ForeignPointer\n\tforeign function database() returns Database\n\tforeign function maybeDatabase() returns MaybeDatabase\n\tforeign function text() returns String\n\tforeign function maybeText() returns MaybeText\nend 'Lib'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// ownershipSource makes, lends, compares, holds and ends foreign pointers in each way that ends every one of them once: a call
+// that consumes one ends it though the call fails.
+let ownershipSource = "foreign pointer Database\n\ntypealias Status = int(0 to 10000) implements CInt\n\ntypealias Databases = Array with Database\n\ntypealias MaybeDatabase = Option with Database\n\nforeign type Sqlite has library \"sqlite3.dll\"\n\tforeign function sqlite3_open(path String, sets db Database) returns Status\n\tforeign function sqlite3_given(path String) returns Database\n\tforeign function sqlite3_maybe(path String) returns MaybeDatabase\n\tforeign function sqlite3_changes(db Database) returns Status\n\tforeign function sqlite3_user(user ForeignPointer) returns Status\n\tforeign function sqlite3_close(consumes db Database) returns Status\nend 'Sqlite'\n\ntype Session\n\tvar db as Database\n\n\tstatic function make(consumes db Database) returns Self\n\t\treturn Self\{db: db\}\n\tend 'make'\n\n\tfunction finish(destructs self, mutates library Sqlite)\n\t\t_ = try library.sqlite3_close(self.db) otherwise 0\n\tend 'finish'\nend 'Session'\n\nservice Keeper has stopPolicy Drain\n\tvar kept as Status\n\n\texport function give(consumes db Database)\n\t\tdb.abandon()\n\tend 'give'\nend 'Keeper'\n\nfunction exchanged(mutates db Database, consumes other Database) returns Database\n\treturn exchange(db, value: other)\nend 'exchanged'\n\nextension Database\n\tfunction isNull() returns bool\n\t\treturn self.pointer() == ForeignPointer.none\n\tend 'isNull'\nend 'Database'\n\nfunction failedOnly(mutates library Sqlite, consumes db Database)\n\t_ = try library.sqlite3_close(db) otherwise 0\nend 'failedOnly'\n\nfunction opened(mutates library Sqlite) throws ForeignError\n\tvar db as Database\n\t_ = try library.sqlite3_open(\"a.db\", db: db)\n\t_ = try library.sqlite3_close(db)\nend 'opened'\n\nfunction lent(mutates library Sqlite, db Database) returns bool\n\tlet changes = try library.sqlite3_changes(db) otherwise 0\n\tlet user = db.pointer()\n\tlet copied = user.clone()\n\t_ = try library.sqlite3_user(copied) otherwise 0\n\treturn changes == 0 and db == db and user == copied and user != ForeignPointer.none and not db.isNull()\nend 'lent'\n\nfunction held(mutates library Sqlite) throws ForeignError\n\tvar all = Databases.create(0)\n\tall.push(try library.sqlite3_given(\"a.db\") otherwise panic(\"no database\"))\n\twhile not all.isEmpty() 'drain'\n\t\tlet one = all.pop()\n\t\t_ = lent(library, db: one)\n\t\tfailedOnly(library, db: one)\n\tend 'drain'\n\tall.dropEmpty()\n\tlet session = Session.make(try library.sqlite3_given(\"b.db\"))\n\tsession.finish(library)\nend 'held'\n\nfunction maybe(mutates library Sqlite) throws ForeignError\n\tmatch consumes try library.sqlite3_maybe(\"a.db\") 'given'\n\t\tsome(db) then db.abandon()\n\t\tnone then return\n\tend 'given'\nend 'maybe'\n\nfunction main() returns ExitCode\n\tvar library = try Sqlite.open() otherwise return 1\n\ttry opened(library) otherwise ignore\n\ttry held(library) otherwise ignore\n\ttry maybe(library) otherwise ignore\n\tlibrary.close()\n\treturn 0\nend 'main'\n"
+
+// libraryModule exports a foreign pointer and the library that makes and consumes it, and keeps a pointer to itself.
+let libraryModule = "export foreign pointer Database\n\nforeign pointer Statement\n\nexport foreign type Sqlite has library \"sqlite3.dll\"\n\texport foreign function opened() returns Database\n\texport foreign function closed(consumes db Database)\n\tforeign function erased(consumes db Database)\n\tforeign function prepared(db Database) returns Statement\n\tforeign function finished(consumes s Statement)\n\n\texport function run(mutates self, db Database) throws ForeignError\n\t\tlet statement = try self.prepared(db)\n\t\ttry self.finished(statement)\n\tend 'run'\nend 'Sqlite'\n"
+
+let usingModule = "function use(mutates library store.Sqlite) throws ForeignError\n\tlet db = try library.opened()\n\ttry library.run(db) otherwise ignore\n\ttry library.closed(db)\nend 'use'\n\nfunction main() returns ExitCode\n\tvar library = try store.Sqlite.open() otherwise return 1\n\ttry use(library) otherwise ignore\n\tlibrary.close()\n\treturn 0\nend 'main'\n"
+
+let leavingModule = "function use(mutates library store.Sqlite) throws ForeignError\n\tlet db = try library.opened()\n\tprint(\"\{db == db\}\\n\")\nend 'use'\n\nfunction main() returns ExitCode\n\tvar library = try store.Sqlite.open() otherwise return 1\n\ttry use(library) otherwise ignore\n\tlibrary.close()\n\treturn 0\nend 'main'\n"
+
+let namingModule = "function use(statement store.Statement) returns bool\n\treturn statement == statement\nend 'use'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// windowsErrors are the errors that a user is shown, a line each, of the check of the project of main and, unless it is empty, the module store.
+function windowsErrors(use String, main String, store String) returns String
+	var made = TestDirectory.make(use, of: "foreign")
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: main)
+	if store != "" then writeTestFile(FilePath.joinedSpelling(made.madeBelow("store"), name: "store{sourceExtension}"), text: store)
+	var options = made.process.options(checkoutHome())
+	options.target = targetOrPanic("x64-windows")
+	var errs = diag.ErrorList.create(0)
+	match consumes project.loadProject(made.path, home: options.home.clone(), target: options.target.clone(), errs: errs) 'loaded'
+		some(loaded) then checkInto(loaded, options: options, errs: errs)
+		none then panic("the project of {use} cannot be loaded")
+	end 'loaded'
+	var lines = ast.StringList.create(0)
+	for e in errs 'errors'
+		if not e.consequence then lines.push("{e.code} {e.message}")
+	end 'errors'
+	made.ended()
+	return lines.joined(separator: "\n")
+end 'windowsErrors'
+
+function checkInto(consumes loaded ast.Project, options Options, mutates errs diag.ErrorList)
+	var p = loaded
+	_ = frontEnd(p, makesProgram: false, options: options, errs: errs)
+end 'checkInto'
+
+test 'each kind crosses under the conventions that C has a form for'
+	table.assertEqStr(windowsErrors("conventions", main: conventionSource, store: ""), expected: "", label: "the errors")
+end 'each kind crosses under the conventions that C has a form for'
+
+test 'a foreign pointer that is ended once is accepted wherever it is held'
+	table.assertEqStr(windowsErrors("ownership", main: ownershipSource, store: ""), expected: "", label: "the errors")
+end 'a foreign pointer that is ended once is accepted wherever it is held'
+
+test 'a foreign pointer that is exported is ended in another module, which is told what it can call'
+	table.assertEqStr(windowsErrors("using", main: usingModule, store: libraryModule), expected: "", label: "the errors of the use")
+	table.assertEqStr(windowsErrors("leaving", main: leavingModule, store: libraryModule), expected: "E3919 'db' still holds its value when its scope ends, which drops it, but 'Database' cannot be dropped ('Database' has a destructor); end it with a C function that consumes it, 'closed' of 'Sqlite', or with 'abandon()' where C ends it by itself, or move it on", label: "the errors of a pointer left over")
+	table.assertEqStr(windowsErrors("naming", main: namingModule, store: libraryModule), expected: "E3008 'Statement' is not exported from module store: mark it 'export' to use it from the project root", label: "the errors of the pointer that is not exported")
+end 'a foreign pointer that is exported is ended in another module, which is told what it can call'

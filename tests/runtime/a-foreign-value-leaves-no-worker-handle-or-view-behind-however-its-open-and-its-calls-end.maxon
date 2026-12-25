@@ -1,9 +1,10 @@
 // Whatever becomes of a foreign type's `open` and of the calls of its value, the process is left with the handles, the views of a worker's
 // section and the child processes that it had: a value that is closed, one whose worker crashed, an open that finds no library or no
-// function, a call that fails while its arguments are written, a result out of its type, a coroutine that is cancelled while it holds a
-// value, whose calls go on, or before it begins, a service that is stopped, and an open that the system refuses a process. The system lists
-// a process for a moment after its end, which the test has waited for, so a child counts while it has not ended, and in the job that the
-// test joins, which holds the workers of this process and no other's.
+// function, a call that fails while its arguments are written, a result out of its type, calls with a record, an array and a pointer that
+// the last of them crashes with, a coroutine that is cancelled while it holds a value, whose calls go on, or before it begins, a service
+// that is stopped, and an open that the system refuses a process. The system lists a process for a moment after its end, which the test has
+// waited for, so a child counts while it has not ended, and in the job that the test joins, which holds the workers of this process and no
+// other's.
 // Windows alone has the worker.
 // with: runtime/foreigners
 // with: foreigners
@@ -14,10 +15,11 @@
 //> no function: symbolNotFound(no_such_function)
 //> a text with a zero byte: textHoldsZero
 //> out of its type: outOfRange(strlen)
+//> with a record, an array and a pointer: 3 2, 1 2, crashed(3221225477)
 //> cancelled with a value open: 4
 //> cancelled before it began: 0
 //> held by a service: 4
-//> handles, views and children left behind by 160 workers: none, 0, 0
+//> handles, views and children left behind by 180 workers: none, 0, 0
 //> a process that the system refuses: workerNotStarted(os error 1816), 0 views, 0 children
 
 #if os(Windows)
@@ -31,6 +33,22 @@
 		foreign function Sleep(ms CUint32)
 	end 'Crt'
 
+	typealias Numbers = Array with CInt
+
+	foreign pointer Memory
+
+	type Division
+		export var quotient as CInt
+		export var remainder as CInt
+	end 'Division'
+
+	foreign type Places has library "ucrtbase.dll"
+		foreign function div(n CInt, by CInt) returns Division
+		foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
+		foreign function _strdup(text String) returns Memory
+		foreign function memset(consumes at Memory, byte CInt, bytes CSize)
+	end 'Places'
+
 	foreign type Missing has library ["ucrtbase.dll", "no-such-library.dll"]
 		foreign function strlen(text String) returns CUint64
 	end 'Missing'
@@ -41,10 +59,13 @@
 
 	let napMs = 600000
 
+	// More bytes than any memory has room for.
+	let everything = 0x7FFFFFFFFFFF
+
 	let rounds = 20 as Count
 
 	// The workers of one round: each way but the two opens that have no worker by their end counts one, and those had one too.
-	let workersOfARound = 8 as Count
+	let workersOfARound = 9 as Count
 
 	// What the runtime may open of its own meanwhile, as another thread's: a worker that kept one handle a round would keep more.
 	let handlesOfTheRuntime = 12 as Count
@@ -108,6 +129,34 @@
 		c.close()
 		return "{length}"
 	end 'lengthOf'
+
+	function withPlaces() returns String
+		var c = try Places.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let given = try placed(c) otherwise (e) 'failed'
+			c.close()
+			return callText(e)
+		end 'failed'
+		c.close()
+		return given
+	end 'withPlaces'
+
+	function placed(mutates c Places) returns String throws ForeignError
+		let division = try c.div(17, by: 5)
+		var list = [0, 0] as Numbers
+		let other = try c.div(5, by: 3)
+		try c.memcpy(list, from: other, bytes: 8)
+		let memory = try c._strdup("a text")
+		return "{division.quotient} {division.remainder}, {try list.get(0) otherwise 0} {try list.get(1) otherwise 0}, {overwritten(c, memory: memory)}"
+	end 'placed'
+
+	function overwritten(mutates c Places, consumes memory Memory) returns String
+		try c.memset(memory, byte: 0, bytes: everything) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "returned"
+	end 'overwritten'
 
 	// naps opens a value, waits for longer than the test may take, and then gives the length that a call of the value gives.
 	function naps(mutates length CUint64)
@@ -221,6 +270,7 @@
 		print("no function: {noFunction()}\n")
 		print("a text with a zero byte: {lengthOf("a\0b")}\n")
 		print("out of its type: {lengthOf("fifth")}\n")
+		print("with a record, an array and a pointer: {withPlaces()}\n")
 		print("cancelled with a value open: {cancelled(true)}\n")
 		print("cancelled before it began: {cancelled(false)}\n")
 		print("held by a service: {served()}\n")
@@ -233,6 +283,7 @@
 			_ = noFunction()
 			_ = lengthOf("a\0b")
 			_ = lengthOf("fifth")
+			_ = withPlaces()
 			_ = cancelled(true)
 			_ = served()
 		end 'rounds'
