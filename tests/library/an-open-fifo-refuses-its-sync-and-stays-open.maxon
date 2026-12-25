@@ -3,6 +3,7 @@
 // closes it. The other end of the FIFO is the shell's, started detached, so the open, which waits for the reader, waits on another
 // process and not on this program. Windows has no FIFO, and macOS's answer for one is the system's, which this test does not
 // state.
+// with: ends
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: foreignProgram
 // runs: alone
@@ -25,14 +26,12 @@ function shell(script String) returns bool
 	return true
 end 'shell'
 
-// detached starts a script that this program does not wait for, and says whether it started.
-function detached(script String) returns bool
-	let sh = try FilePath.from("/bin/sh") otherwise return false
+// detached starts a script on its own and gives its process.
+function detached(script String) returns ProcessHandle throws MxSubprocessError
+	let sh = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
 	var configuration = Configuration.create(Executable.path(sh), deadline: childRunDeadlineMs)
 	configuration.arguments = shellArguments(script)
-	let started = try configuration.runDetached() otherwise return false
-	started.close()
-	return true
+	return try configuration.runDetached()
 end 'detached'
 
 function failureName(e __ManagedFileError) returns String
@@ -76,12 +75,17 @@ end 'syncFifo'
 function main() returns ExitCode
 	let fifo = "/tmp/maxon_fifo_sync_{Process.id()}"
 	if not shell("rm -f '{fifo}' && mkfifo '{fifo}'") then return 1
-	if not detached("cat '{fifo}' > /dev/null") then return 2
+	let reader = try detached("cat '{fifo}' > /dev/null") otherwise return 2
 	let text = try syncFifo(fifo) otherwise (e) 'unsynced'
 		print("fifo: {failureName(e)}\n")
+		reader.close()
 		return 3
 	end 'unsynced'
 	print("{text}\n")
+	// The reader ends only after it has read to the writer's close.
+	let readerEnded = awaitedEnd(reader, name: "the FIFO's reader")
+	reader.close()
+	if not readerEnded then return 4
 	_ = shell("rm -f '{fifo}'")
 	return 0
 end 'main'

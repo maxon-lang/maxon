@@ -2,6 +2,7 @@
 // with 0. The writer writes, sleeps a fifth of a second and closes, so the second read waits every time before the close.
 // macOS gives a FIFO's reader no event for that close, of kqueue or of poll, so a read parked on the event queue waited for
 // good; there a FIFO's read waits in a bounded poll instead, and reads the end of the file within one of its timeouts.
+// with: ends
 // unsupported-targets: x64-windows, wasm32-wasi
 // native-only: foreignProgram
 //> read: 4 then 0: ping
@@ -24,14 +25,12 @@ function shell(script String) returns bool
 	return true
 end 'shell'
 
-// detached starts a script that this program does not wait for, and says whether it started.
-function detached(script String) returns bool
-	let sh = try FilePath.from("/bin/sh") otherwise return false
+// detached starts a script on its own and gives its process.
+function detached(script String) returns ProcessHandle throws MxSubprocessError
+	let sh = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
 	var configuration = Configuration.create(Executable.path(sh), deadline: childRunDeadlineMs)
 	configuration.arguments = shellArguments(script)
-	let started = try configuration.runDetached() otherwise return false
-	started.close()
-	return true
+	return try configuration.runDetached()
 end 'detached'
 
 function failureName(e __ManagedFileError) returns String
@@ -70,13 +69,18 @@ end 'readFifo'
 function main() returns ExitCode
 	let inbound = "/tmp/maxon_fifo_close_{Process.id()}"
 	if not shell("rm -f '{inbound}' && mkfifo '{inbound}'") then return 1
-	if not detached("exec 3>'{inbound}'; sleep 1; printf ping >&3; sleep 0.2; exec 3>&-") then return 2
 	var buffer = try Bytes.create(16, elementSize: 1) otherwise return 3
+	let writer = try detached("exec 3>'{inbound}'; sleep 1; printf ping >&3; sleep 0.2; exec 3>&-") otherwise return 2
 	let reads = try readFifo(inbound, buffer: buffer) otherwise (e) 'unread'
 		print("read: {failureName(e)}\n")
+		writer.close()
 		return 4
 	end 'unread'
 	print("read: {reads}: {String.from(ByteArray.init(buffer))}\n")
+	// The end of the file comes at the writer's close, which its shell outlives.
+	let writerEnded = awaitedEnd(writer, name: "the FIFO's writer")
+	writer.close()
+	if not writerEnded then return 5
 	_ = shell("rm -f '{inbound}'")
 	return 0
 end 'main'

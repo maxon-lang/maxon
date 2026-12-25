@@ -7,6 +7,7 @@
 // reaper and the grandchild running, kills the grandchild, and waits, within a bound, for the reaper to be gone. All but the
 // reaper are this program run again.
 // with: looks
+// with: ends
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: streams
@@ -47,14 +48,12 @@ function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessE
 	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(mode, argument: ""))
 end 'spawnMode'
 
-// startResume starts the helper, detached, which continues the process of an id after resumeMs.
-function startResume(id Pid) returns bool
-	let own = try Process.executablePath() otherwise return false
+// startResume starts the helper, detached, which continues the process of an id after resumeMs, and gives its process.
+function startResume(id Pid) returns ProcessHandle throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
 	var configuration = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs)
 	configuration.arguments = selfArguments("resume", argument: "{id}")
-	let started = try configuration.runDetached() otherwise return false
-	started.close()
-	return true
+	return try configuration.runDetached()
 end 'startResume'
 
 // resume is the helper.
@@ -136,8 +135,12 @@ function main() returns ExitCode
 	print("the child's wait gives its status: {status.exitCode().unwrap()}\n")
 	print("the child is reaped once its wait returns: {phaseOf(id) == phaseGone}\n")
 	print("the reaper is stopped: {stopProcess(reaper as DebuggeeProcessId) and lookUntil(UnsignalledState.stoppedNotOurs(reaper), withinMs: withinMs)}\n")
-	if not startResume(reaper) then return 1
+	let helper = try startResume(reaper) otherwise return 1
 	started.release()
+	// The release returns once the reaper is continued, which the helper that continued it can outlive.
+	let helperEnded = awaitedEnd(helper, name: "the helper")
+	helper.close()
+	if not helperEnded then return 1
 	print("the reaper stays while the tree runs: {phaseOf(reaper) == phaseLive}\n")
 	print("the grandchild still runs: {phaseOf(grandchild) == phaseLive}\n")
 	let handle = try Process.open(grandchild) otherwise return 1
