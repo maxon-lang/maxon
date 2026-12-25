@@ -10,7 +10,7 @@
 #   cond      name code: a condition of the machine IR (MCond, in its order) and the arm64 condition code that tests it
 #   named     role form: a form that the target-neutral passes of machine_gen.maxon write or recognize themselves, by its role:
 #               jump, trap, tableJump, kernel, xorGeneral, xorVector, xorVectorVex, xorVectorWide, toVector, toGeneral
-#   form      name mnemonic opcode flags effects fixedUses fixedDefs clobbers
+#   form      name mnemonic opcode flags effects fixedUses fixedDefs clobbers address
 #               opcode: the bits of every instance, 0x and eight hex digits
 #               flags: direct (only hand-written code writes it, with the registers it names itself: it has an encoder and is
 #                 no form of the machine IR), call (clobbers what its convention does not keep), ret (reads the convention's
@@ -19,6 +19,14 @@
 #               effects: setsFlags, readsFlags, readsMemory, writesMemory
 #               fixedUses, fixedDefs, clobbers: the registers it reads, writes a result to, or leaves holding nothing, that no
 #                 operand names
+#               address: what the form does with an address into the stack that a register it reads holds, for the check that none
+#                 leaves its function (addresscheck.maxon). Never empty. First what the result is: none (no address: the form
+#                 loads, compares or makes no general register's value), moves (the one register it reads), adds (the sum of the
+#                 registers and the immediate or displacement), scales (that, or a difference, with the last register multiplied
+#                 first), subtracts (the first register less the second or the immediate), chooses (the one or the other),
+#                 exchanges (each of the two takes the other's), mixes (any other value made of them). Then, after none, how many
+#                 bytes a form reaches from the memory address its operands give,
+#                 and after adds or subtracts, how many bytes a unit of the immediate is where that is not 1
 #   operand   owner name kind at bits access attrs scale: an operand of the form above, in the encoder's order
 #               kind: reg (a register in a 5-bit field), imm (an unsigned field, given as its value), disp (a memory offset in
 #                 bytes, held in units of scale), mask (a logical immediate, held as N:immr:imms), cond (a condition, held as
@@ -101,13 +109,13 @@ named	xorVector	EorVec
 named	toVector	FmovDX
 named	toGeneral	FmovXD
 
-form	AddRegReg	add	0x8B000000	-	-	-	-	-
+form	AddRegReg	add	0x8B000000	-	-	-	-	-	adds
 operand	AddRegReg	dest	reg	0	5	write	-	-
 operand	AddRegReg	left	reg	5	5	read	-	-
 operand	AddRegReg	right	reg	16	5	read	-	-
 
 # The 32-bit add, which clears the upper half of its destination: the low 32 bits of a sum.
-form	AddWRegReg	add	0x0B000000	-	-	-	-	-
+form	AddWRegReg	add	0x0B000000	-	-	-	-	-	mixes
 operand	AddWRegReg	dest	reg	0	5	write	-	-
 operand	AddWRegReg	left	reg	5	5	read	-	-
 operand	AddWRegReg	right	reg	16	5	read	-	-
@@ -115,220 +123,220 @@ operand	AddWRegReg	right	reg	16	5	read	-	-
 # An add of a register shifted left by a constant (an index scaled to the offset of its element, or a multiply by
 # one more than a power of two) or right, as a division by a constant halves a difference, and a subtraction of a
 # register shifted left.
-form	AddRegRegLsl	add	0x8B000000	-	-	-	-	-
+form	AddRegRegLsl	add	0x8B000000	-	-	-	-	-	scales
 operand	AddRegRegLsl	dest	reg	0	5	write	-	-
 operand	AddRegRegLsl	left	reg	5	5	read	-	-
 operand	AddRegRegLsl	right	reg	16	5	read	-	-
 operand	AddRegRegLsl	shift	imm	10	6	-	-	-
-form	AddRegRegLsr	add	0x8B400000	-	-	-	-	-
+form	AddRegRegLsr	add	0x8B400000	-	-	-	-	-	scales
 operand	AddRegRegLsr	dest	reg	0	5	write	-	-
 operand	AddRegRegLsr	left	reg	5	5	read	-	-
 operand	AddRegRegLsr	right	reg	16	5	read	-	-
 operand	AddRegRegLsr	shift	imm	10	6	-	-	-
-form	SubRegRegLsl	sub	0xCB000000	-	-	-	-	-
+form	SubRegRegLsl	sub	0xCB000000	-	-	-	-	-	scales
 operand	SubRegRegLsl	dest	reg	0	5	write	-	-
 operand	SubRegRegLsl	left	reg	5	5	read	-	-
 operand	SubRegRegLsl	right	reg	16	5	read	-	-
 operand	SubRegRegLsl	shift	imm	10	6	-	-	-
-form	SubRegReg	sub	0xCB000000	-	-	-	-	-
+form	SubRegReg	sub	0xCB000000	-	-	-	-	-	subtracts
 operand	SubRegReg	dest	reg	0	5	write	-	-
 operand	SubRegReg	left	reg	5	5	read	-	-
 operand	SubRegReg	right	reg	16	5	read	-	-
-form	AddsRegReg	adds	0xAB000000	-	setsFlags	-	-	-
+form	AddsRegReg	adds	0xAB000000	-	setsFlags	-	-	-	adds
 operand	AddsRegReg	dest	reg	0	5	write	-	-
 operand	AddsRegReg	left	reg	5	5	read	-	-
 operand	AddsRegReg	right	reg	16	5	read	-	-
-form	SubsRegReg	subs	0xEB000000	-	setsFlags	-	-	-
+form	SubsRegReg	subs	0xEB000000	-	setsFlags	-	-	-	subtracts
 operand	SubsRegReg	dest	reg	0	5	write	-	-
 operand	SubsRegReg	left	reg	5	5	read	-	-
 operand	SubsRegReg	right	reg	16	5	read	-	-
 
 # adcs and sbcs add the carry flag, or subtract its complement, the borrow, as well: a word of a sum or a difference
 # of several words.
-form	AdcsRegReg	adcs	0xBA000000	-	setsFlags readsFlags	-	-	-
+form	AdcsRegReg	adcs	0xBA000000	-	setsFlags readsFlags	-	-	-	mixes
 operand	AdcsRegReg	dest	reg	0	5	write	-	-
 operand	AdcsRegReg	left	reg	5	5	read	-	-
 operand	AdcsRegReg	right	reg	16	5	read	-	-
-form	SbcsRegReg	sbcs	0xFA000000	-	setsFlags readsFlags	-	-	-
+form	SbcsRegReg	sbcs	0xFA000000	-	setsFlags readsFlags	-	-	-	mixes
 operand	SbcsRegReg	dest	reg	0	5	write	-	-
 operand	SbcsRegReg	left	reg	5	5	read	-	-
 operand	SbcsRegReg	right	reg	16	5	read	-	-
-form	CmpRegReg	cmp	0xEB00001F	-	setsFlags	-	-	-
+form	CmpRegReg	cmp	0xEB00001F	-	setsFlags	-	-	-	none
 operand	CmpRegReg	left	reg	5	5	read	-	-
 operand	CmpRegReg	right	reg	16	5	read	-	-
-form	NegReg	neg	0xCB0003E0	-	-	-	-	-
+form	NegReg	neg	0xCB0003E0	-	-	-	-	-	mixes
 operand	NegReg	dest	reg	0	5	write	-	-
 operand	NegReg	src	reg	16	5	read	-	-
-form	AndRegReg	and	0x8A000000	-	-	-	-	-
+form	AndRegReg	and	0x8A000000	-	-	-	-	-	mixes
 operand	AndRegReg	dest	reg	0	5	write	-	-
 operand	AndRegReg	left	reg	5	5	read	-	-
 operand	AndRegReg	right	reg	16	5	read	-	-
-form	OrrRegReg	orr	0xAA000000	-	-	-	-	-
+form	OrrRegReg	orr	0xAA000000	-	-	-	-	-	mixes
 operand	OrrRegReg	dest	reg	0	5	write	-	-
 operand	OrrRegReg	left	reg	5	5	read	-	-
 operand	OrrRegReg	right	reg	16	5	read	-	-
-form	EorRegReg	eor	0xCA000000	-	-	-	-	-
+form	EorRegReg	eor	0xCA000000	-	-	-	-	-	mixes
 operand	EorRegReg	dest	reg	0	5	write	-	-
 operand	EorRegReg	left	reg	5	5	read	-	-
 operand	EorRegReg	right	reg	16	5	read	-	-
-form	AndsRegReg	ands	0xEA000000	-	setsFlags	-	-	-
+form	AndsRegReg	ands	0xEA000000	-	setsFlags	-	-	-	mixes
 operand	AndsRegReg	dest	reg	0	5	write	-	-
 operand	AndsRegReg	left	reg	5	5	read	-	-
 operand	AndsRegReg	right	reg	16	5	read	-	-
-form	TstRegReg	tst	0xEA00001F	-	setsFlags	-	-	-
+form	TstRegReg	tst	0xEA00001F	-	setsFlags	-	-	-	none
 operand	TstRegReg	left	reg	5	5	read	-	-
 operand	TstRegReg	right	reg	16	5	read	-	-
-form	MovRegReg	mov	0xAA0003E0	-	-	-	-	-
+form	MovRegReg	mov	0xAA0003E0	-	-	-	-	-	moves
 operand	MovRegReg	dest	reg	0	5	write	-	-
 operand	MovRegReg	src	reg	16	5	read	-	-
-form	MvnRegReg	mvn	0xAA2003E0	-	-	-	-	-
+form	MvnRegReg	mvn	0xAA2003E0	-	-	-	-	-	mixes
 operand	MvnRegReg	dest	reg	0	5	write	-	-
 operand	MvnRegReg	src	reg	16	5	read	-	-
-form	MulRegReg	mul	0x9B007C00	-	-	-	-	-
+form	MulRegReg	mul	0x9B007C00	-	-	-	-	-	mixes
 operand	MulRegReg	dest	reg	0	5	write	-	-
 operand	MulRegReg	left	reg	5	5	read	-	-
 operand	MulRegReg	right	reg	16	5	read	-	-
-form	SmulhRegReg	smulh	0x9B407C00	-	-	-	-	-
+form	SmulhRegReg	smulh	0x9B407C00	-	-	-	-	-	mixes
 operand	SmulhRegReg	dest	reg	0	5	write	-	-
 operand	SmulhRegReg	left	reg	5	5	read	-	-
 operand	SmulhRegReg	right	reg	16	5	read	-	-
-form	UmulhRegReg	umulh	0x9BC07C00	-	-	-	-	-
+form	UmulhRegReg	umulh	0x9BC07C00	-	-	-	-	-	mixes
 operand	UmulhRegReg	dest	reg	0	5	write	-	-
 operand	UmulhRegReg	left	reg	5	5	read	-	-
 operand	UmulhRegReg	right	reg	16	5	read	-	-
-form	SdivRegReg	sdiv	0x9AC00C00	-	-	-	-	-
+form	SdivRegReg	sdiv	0x9AC00C00	-	-	-	-	-	mixes
 operand	SdivRegReg	dest	reg	0	5	write	-	-
 operand	SdivRegReg	left	reg	5	5	read	-	-
 operand	SdivRegReg	right	reg	16	5	read	-	-
-form	UdivRegReg	udiv	0x9AC00800	-	-	-	-	-
+form	UdivRegReg	udiv	0x9AC00800	-	-	-	-	-	mixes
 operand	UdivRegReg	dest	reg	0	5	write	-	-
 operand	UdivRegReg	left	reg	5	5	read	-	-
 operand	UdivRegReg	right	reg	16	5	read	-	-
-form	LslvRegReg	lslv	0x9AC02000	-	-	-	-	-
+form	LslvRegReg	lslv	0x9AC02000	-	-	-	-	-	mixes
 operand	LslvRegReg	dest	reg	0	5	write	-	-
 operand	LslvRegReg	left	reg	5	5	read	-	-
 operand	LslvRegReg	right	reg	16	5	read	-	-
-form	LsrvRegReg	lsrv	0x9AC02400	-	-	-	-	-
+form	LsrvRegReg	lsrv	0x9AC02400	-	-	-	-	-	mixes
 operand	LsrvRegReg	dest	reg	0	5	write	-	-
 operand	LsrvRegReg	left	reg	5	5	read	-	-
 operand	LsrvRegReg	right	reg	16	5	read	-	-
-form	AsrvRegReg	asrv	0x9AC02800	-	-	-	-	-
+form	AsrvRegReg	asrv	0x9AC02800	-	-	-	-	-	mixes
 operand	AsrvRegReg	dest	reg	0	5	write	-	-
 operand	AsrvRegReg	left	reg	5	5	read	-	-
 operand	AsrvRegReg	right	reg	16	5	read	-	-
-form	RorvRegReg	rorv	0x9AC02C00	-	-	-	-	-
+form	RorvRegReg	rorv	0x9AC02C00	-	-	-	-	-	mixes
 operand	RorvRegReg	dest	reg	0	5	write	-	-
 operand	RorvRegReg	left	reg	5	5	read	-	-
 operand	RorvRegReg	right	reg	16	5	read	-	-
 
 # extr of a register with itself is a rotation right by its lsb, of 32 bits clearing the upper half.
-form	ExtrRegReg	extr	0x93C00000	-	-	-	-	-
+form	ExtrRegReg	extr	0x93C00000	-	-	-	-	-	mixes
 operand	ExtrRegReg	dest	reg	0	5	write	-	-
 operand	ExtrRegReg	left	reg	5	5	read	-	-
 operand	ExtrRegReg	right	reg	16	5	read	-	-
 operand	ExtrRegReg	lsb	imm	10	6	-	-	-
-form	ExtrWRegReg	extr	0x13800000	-	-	-	-	-
+form	ExtrWRegReg	extr	0x13800000	-	-	-	-	-	mixes
 operand	ExtrWRegReg	dest	reg	0	5	write	-	-
 operand	ExtrWRegReg	left	reg	5	5	read	-	-
 operand	ExtrWRegReg	right	reg	16	5	read	-	-
 operand	ExtrWRegReg	lsb	imm	10	5	-	-	-
 
 # arm64 counts only leading zeros, so the count of trailing zeros is clz of the bits reversed.
-form	RbitRegReg	rbit	0xDAC00000	-	-	-	-	-
+form	RbitRegReg	rbit	0xDAC00000	-	-	-	-	-	mixes
 operand	RbitRegReg	dest	reg	0	5	write	-	-
 operand	RbitRegReg	src	reg	5	5	read	-	-
-form	RevRegReg	rev	0xDAC00C00	-	-	-	-	-
+form	RevRegReg	rev	0xDAC00C00	-	-	-	-	-	mixes
 operand	RevRegReg	dest	reg	0	5	write	-	-
 operand	RevRegReg	src	reg	5	5	read	-	-
 
 # rev of the low 32 bits, which clears the upper half.
-form	RevWRegReg	rev	0x5AC00800	-	-	-	-	-
+form	RevWRegReg	rev	0x5AC00800	-	-	-	-	-	mixes
 operand	RevWRegReg	dest	reg	0	5	write	-	-
 operand	RevWRegReg	src	reg	5	5	read	-	-
 
 # rev16 of 32 bits swaps the two bytes of each half: of a word of a 16-bit pattern, whose upper half is 0, the swap of
 # its bytes with the upper half still 0.
-form	Rev16WRegReg	rev16	0x5AC00400	-	-	-	-	-
+form	Rev16WRegReg	rev16	0x5AC00400	-	-	-	-	-	mixes
 operand	Rev16WRegReg	dest	reg	0	5	write	-	-
 operand	Rev16WRegReg	src	reg	5	5	read	-	-
-form	ClzRegReg	clz	0xDAC01000	-	-	-	-	-
+form	ClzRegReg	clz	0xDAC01000	-	-	-	-	-	mixes
 operand	ClzRegReg	dest	reg	0	5	write	-	-
 operand	ClzRegReg	src	reg	5	5	read	-	-
-form	MaddRegRegRegReg	madd	0x9B000000	direct	-	-	-	-
+form	MaddRegRegRegReg	madd	0x9B000000	direct	-	-	-	-	mixes
 operand	MaddRegRegRegReg	dest	reg	0	5	write	-	-
 operand	MaddRegRegRegReg	left	reg	5	5	read	-	-
 operand	MaddRegRegRegReg	right	reg	16	5	read	-	-
 operand	MaddRegRegRegReg	addend	reg	10	5	read	-	-
-form	MsubRegRegRegReg	msub	0x9B008000	direct	-	-	-	-
+form	MsubRegRegRegReg	msub	0x9B008000	direct	-	-	-	-	mixes
 operand	MsubRegRegRegReg	dest	reg	0	5	write	-	-
 operand	MsubRegRegRegReg	left	reg	5	5	read	-	-
 operand	MsubRegRegRegReg	right	reg	16	5	read	-	-
 operand	MsubRegRegRegReg	minuend	reg	10	5	read	-	-
 
 # The immediate is the 12 bits of the field, or for High those bits shifted left by 12.
-form	AddRegImm	add	0x91000000	-	-	-	-	-
+form	AddRegImm	add	0x91000000	-	-	-	-	-	adds
 operand	AddRegImm	dest	reg	0	5	write	stack	-
 operand	AddRegImm	src	reg	5	5	read	stack	-
 operand	AddRegImm	imm	imm	10	12	-	-	-
-form	AddRegImmHigh	add	0x91400000	-	-	-	-	-
+form	AddRegImmHigh	add	0x91400000	-	-	-	-	-	adds 4096
 operand	AddRegImmHigh	dest	reg	0	5	write	stack	-
 operand	AddRegImmHigh	src	reg	5	5	read	stack	-
 operand	AddRegImmHigh	imm	imm	10	12	-	-	-
-form	SubRegImm	sub	0xD1000000	-	-	-	-	-
+form	SubRegImm	sub	0xD1000000	-	-	-	-	-	subtracts
 operand	SubRegImm	dest	reg	0	5	write	stack	-
 operand	SubRegImm	src	reg	5	5	read	stack	-
 operand	SubRegImm	imm	imm	10	12	-	-	-
-form	SubRegImmHigh	sub	0xD1400000	-	-	-	-	-
+form	SubRegImmHigh	sub	0xD1400000	-	-	-	-	-	subtracts 4096
 operand	SubRegImmHigh	dest	reg	0	5	write	stack	-
 operand	SubRegImmHigh	src	reg	5	5	read	stack	-
 operand	SubRegImmHigh	imm	imm	10	12	-	-	-
-form	AddsRegImm	adds	0xB1000000	-	setsFlags	-	-	-
+form	AddsRegImm	adds	0xB1000000	-	setsFlags	-	-	-	adds
 operand	AddsRegImm	dest	reg	0	5	write	-	-
 operand	AddsRegImm	src	reg	5	5	read	stack	-
 operand	AddsRegImm	imm	imm	10	12	-	-	-
-form	SubsRegImm	subs	0xF1000000	-	setsFlags	-	-	-
+form	SubsRegImm	subs	0xF1000000	-	setsFlags	-	-	-	subtracts
 operand	SubsRegImm	dest	reg	0	5	write	-	-
 operand	SubsRegImm	src	reg	5	5	read	stack	-
 operand	SubsRegImm	imm	imm	10	12	-	-	-
-form	CmpRegImm	cmp	0xF100001F	-	setsFlags	-	-	-
+form	CmpRegImm	cmp	0xF100001F	-	setsFlags	-	-	-	none
 operand	CmpRegImm	left	reg	5	5	read	stack	-
 operand	CmpRegImm	imm	imm	10	12	-	-	-
-form	CmnRegImm	cmn	0xB100001F	-	setsFlags	-	-	-
+form	CmnRegImm	cmn	0xB100001F	-	setsFlags	-	-	-	none
 operand	CmnRegImm	left	reg	5	5	read	stack	-
 operand	CmnRegImm	imm	imm	10	12	-	-	-
-form	AndRegMask	and	0x92000000	-	-	-	-	-
+form	AndRegMask	and	0x92000000	-	-	-	-	-	mixes
 operand	AndRegMask	dest	reg	0	5	write	stack	-
 operand	AndRegMask	src	reg	5	5	read	-	-
 operand	AndRegMask	imm	mask	10	13	-	-	-
-form	OrrRegMask	orr	0xB2000000	-	-	-	-	-
+form	OrrRegMask	orr	0xB2000000	-	-	-	-	-	mixes
 operand	OrrRegMask	dest	reg	0	5	write	stack	-
 operand	OrrRegMask	src	reg	5	5	read	-	-
 operand	OrrRegMask	imm	mask	10	13	-	-	-
-form	EorRegMask	eor	0xD2000000	-	-	-	-	-
+form	EorRegMask	eor	0xD2000000	-	-	-	-	-	mixes
 operand	EorRegMask	dest	reg	0	5	write	stack	-
 operand	EorRegMask	src	reg	5	5	read	-	-
 operand	EorRegMask	imm	mask	10	13	-	-	-
-form	AndsRegMask	ands	0xF2000000	-	setsFlags	-	-	-
+form	AndsRegMask	ands	0xF2000000	-	setsFlags	-	-	-	mixes
 operand	AndsRegMask	dest	reg	0	5	write	-	-
 operand	AndsRegMask	src	reg	5	5	read	-	-
 operand	AndsRegMask	imm	mask	10	13	-	-	-
-form	TstRegMask	tst	0xF200001F	-	setsFlags	-	-	-
+form	TstRegMask	tst	0xF200001F	-	setsFlags	-	-	-	none
 operand	TstRegMask	left	reg	5	5	read	-	-
 operand	TstRegMask	imm	mask	10	13	-	-	-
 
 # The orr of a logical immediate with the zero register sets a register to the immediate in one instruction.
-form	MovRegMask	mov	0xB20003E0	-	-	-	-	-
+form	MovRegMask	mov	0xB20003E0	-	-	-	-	-	none
 operand	MovRegMask	dest	reg	0	5	write	stack	-
 operand	MovRegMask	imm	mask	10	13	-	-	-
-form	MovzRegImm	movz	0xD2800000	-	-	-	-	-
+form	MovzRegImm	movz	0xD2800000	-	-	-	-	-	none
 operand	MovzRegImm	dest	reg	0	5	write	-	-
 operand	MovzRegImm	imm	imm	5	16	-	-	-
 operand	MovzRegImm	shift	imm	21	2	-	-	-
-form	MovnRegImm	movn	0x92800000	-	-	-	-	-
+form	MovnRegImm	movn	0x92800000	-	-	-	-	-	none
 operand	MovnRegImm	dest	reg	0	5	write	-	-
 operand	MovnRegImm	imm	imm	5	16	-	-	-
 operand	MovnRegImm	shift	imm	21	2	-	-	-
-form	MovkRegImm	movk	0xF2800000	-	-	-	-	-
+form	MovkRegImm	movk	0xF2800000	-	-	-	-	-	mixes
 operand	MovkRegImm	dest	reg	0	5	readWrite	-	-
 operand	MovkRegImm	imm	imm	5	16	-	-	-
 operand	MovkRegImm	shift	imm	21	2	-	-	-
@@ -336,249 +344,249 @@ operand	MovkRegImm	shift	imm	21	2	-	-	-
 # The ladder of a word that no one move sets, as one machine instruction that makes its result from its immediate
 # alone: the allocator writes it again before a use where no register is free to keep it in, so a constant is
 # made once in a function where the registers allow and before each use where they do not.
-form	MovRegWord	mov	0x00000000	-	-	-	-	-
+form	MovRegWord	mov	0x00000000	-	-	-	-	-	none
 operand	MovRegWord	dest	reg	0	5	write	-	-
 operand	MovRegWord	imm	word	-	-	-	-	-
 
 # The shifts and extensions by a constant: lsl #s is ubfm #(-s mod 64), #(63-s), lsr #s ubfm #s, #63, asr #s
 # sbfm #s, #63, and a zero or sign extension ubfm or sbfm #0 and the top bit of the narrow value.
-form	UbfmRegReg	ubfm	0xD3400000	-	-	-	-	-
+form	UbfmRegReg	ubfm	0xD3400000	-	-	-	-	-	mixes
 operand	UbfmRegReg	dest	reg	0	5	write	-	-
 operand	UbfmRegReg	src	reg	5	5	read	-	-
 operand	UbfmRegReg	immr	imm	16	6	-	-	-
 operand	UbfmRegReg	imms	imm	10	6	-	-	-
-form	SbfmRegReg	sbfm	0x93400000	-	-	-	-	-
+form	SbfmRegReg	sbfm	0x93400000	-	-	-	-	-	mixes
 operand	SbfmRegReg	dest	reg	0	5	write	-	-
 operand	SbfmRegReg	src	reg	5	5	read	-	-
 operand	SbfmRegReg	immr	imm	16	6	-	-	-
 operand	SbfmRegReg	imms	imm	10	6	-	-	-
-form	CselRegReg	csel	0x9A800000	-	readsFlags	-	-	-
+form	CselRegReg	csel	0x9A800000	-	readsFlags	-	-	-	chooses
 operand	CselRegReg	dest	reg	0	5	write	-	-
 operand	CselRegReg	left	reg	5	5	read	-	-
 operand	CselRegReg	right	reg	16	5	read	-	-
 operand	CselRegReg	cond	cond	12	4	-	-	-
-form	CsincRegReg	csinc	0x9A800400	-	readsFlags	-	-	-
+form	CsincRegReg	csinc	0x9A800400	-	readsFlags	-	-	-	mixes
 operand	CsincRegReg	dest	reg	0	5	write	-	-
 operand	CsincRegReg	left	reg	5	5	read	-	-
 operand	CsincRegReg	right	reg	16	5	read	-	-
 operand	CsincRegReg	cond	cond	12	4	-	-	-
 
 # cset is csinc of the zero register with the opposite condition.
-form	CsetReg	cset	0x9A9F07E0	-	readsFlags	-	-	-
+form	CsetReg	cset	0x9A9F07E0	-	readsFlags	-	-	-	none
 operand	CsetReg	dest	reg	0	5	write	-	-
 operand	CsetReg	cond	cond	12	4	-	invert	-
 
 # The loads and stores of each access size: a scaled unsigned offset, an unscaled signed one, and a register index
 # scaled by the size (option LSL, S=1); a byte's is not shifted (S=0).
-form	Ldr64Off	ldr	0xF9400000	holds	readsMemory	-	-	-
+form	Ldr64Off	ldr	0xF9400000	holds	readsMemory	-	-	-	none 8
 operand	Ldr64Off	dest	reg	0	5	write	-	-
 operand	Ldr64Off	base	reg	5	5	read	stack	-
 operand	Ldr64Off	disp	disp	10	12	-	-	8
-form	Str64Off	str	0xF9000000	holds	writesMemory	-	-	-
+form	Str64Off	str	0xF9000000	holds	writesMemory	-	-	-	none 8
 operand	Str64Off	src	reg	0	5	read	-	-
 operand	Str64Off	base	reg	5	5	read	stack	-
 operand	Str64Off	disp	disp	10	12	-	-	8
-form	Ldr64Unscaled	ldur	0xF8400000	holds	readsMemory	-	-	-
+form	Ldr64Unscaled	ldur	0xF8400000	holds	readsMemory	-	-	-	none 8
 operand	Ldr64Unscaled	dest	reg	0	5	write	-	-
 operand	Ldr64Unscaled	base	reg	5	5	read	stack	-
 operand	Ldr64Unscaled	disp	disp	12	9	-	signed	1
-form	Str64Unscaled	stur	0xF8000000	-	writesMemory	-	-	-
+form	Str64Unscaled	stur	0xF8000000	-	writesMemory	-	-	-	none 8
 operand	Str64Unscaled	src	reg	0	5	read	-	-
 operand	Str64Unscaled	base	reg	5	5	read	stack	-
 operand	Str64Unscaled	disp	disp	12	9	-	signed	1
-form	Ldr64Idx	ldr	0xF8607800	-	readsMemory	-	-	-
+form	Ldr64Idx	ldr	0xF8607800	-	readsMemory	-	-	-	none 8
 operand	Ldr64Idx	dest	reg	0	5	write	-	-
 operand	Ldr64Idx	base	reg	5	5	read	stack	-
 operand	Ldr64Idx	index	reg	16	5	read	-	-
-form	Str64Idx	str	0xF8207800	-	writesMemory	-	-	-
+form	Str64Idx	str	0xF8207800	-	writesMemory	-	-	-	none 8
 operand	Str64Idx	src	reg	0	5	read	-	-
 operand	Str64Idx	base	reg	5	5	read	stack	-
 operand	Str64Idx	index	reg	16	5	read	-	-
-form	Ldr32Off	ldr	0xB9400000	holds	readsMemory	-	-	-
+form	Ldr32Off	ldr	0xB9400000	holds	readsMemory	-	-	-	none 4
 operand	Ldr32Off	dest	reg	0	5	write	-	-
 operand	Ldr32Off	base	reg	5	5	read	stack	-
 operand	Ldr32Off	disp	disp	10	12	-	-	4
-form	Str32Off	str	0xB9000000	holds	writesMemory	-	-	-
+form	Str32Off	str	0xB9000000	holds	writesMemory	-	-	-	none 4
 operand	Str32Off	src	reg	0	5	read	-	-
 operand	Str32Off	base	reg	5	5	read	stack	-
 operand	Str32Off	disp	disp	10	12	-	-	4
-form	Ldr32Unscaled	ldur	0xB8400000	-	readsMemory	-	-	-
+form	Ldr32Unscaled	ldur	0xB8400000	-	readsMemory	-	-	-	none 4
 operand	Ldr32Unscaled	dest	reg	0	5	write	-	-
 operand	Ldr32Unscaled	base	reg	5	5	read	stack	-
 operand	Ldr32Unscaled	disp	disp	12	9	-	signed	1
-form	Str32Unscaled	stur	0xB8000000	-	writesMemory	-	-	-
+form	Str32Unscaled	stur	0xB8000000	-	writesMemory	-	-	-	none 4
 operand	Str32Unscaled	src	reg	0	5	read	-	-
 operand	Str32Unscaled	base	reg	5	5	read	stack	-
 operand	Str32Unscaled	disp	disp	12	9	-	signed	1
-form	Ldr32Idx	ldr	0xB8607800	-	readsMemory	-	-	-
+form	Ldr32Idx	ldr	0xB8607800	-	readsMemory	-	-	-	none 4
 operand	Ldr32Idx	dest	reg	0	5	write	-	-
 operand	Ldr32Idx	base	reg	5	5	read	stack	-
 operand	Ldr32Idx	index	reg	16	5	read	-	-
-form	Str32Idx	str	0xB8207800	-	writesMemory	-	-	-
+form	Str32Idx	str	0xB8207800	-	writesMemory	-	-	-	none 4
 operand	Str32Idx	src	reg	0	5	read	-	-
 operand	Str32Idx	base	reg	5	5	read	stack	-
 operand	Str32Idx	index	reg	16	5	read	-	-
-form	LdrhOff	ldr	0x79400000	holds	readsMemory	-	-	-
+form	LdrhOff	ldr	0x79400000	holds	readsMemory	-	-	-	none 2
 operand	LdrhOff	dest	reg	0	5	write	-	-
 operand	LdrhOff	base	reg	5	5	read	stack	-
 operand	LdrhOff	disp	disp	10	12	-	-	2
-form	StrhOff	str	0x79000000	holds	writesMemory	-	-	-
+form	StrhOff	str	0x79000000	holds	writesMemory	-	-	-	none 2
 operand	StrhOff	src	reg	0	5	read	-	-
 operand	StrhOff	base	reg	5	5	read	stack	-
 operand	StrhOff	disp	disp	10	12	-	-	2
-form	LdrhUnscaled	ldur	0x78400000	-	readsMemory	-	-	-
+form	LdrhUnscaled	ldur	0x78400000	-	readsMemory	-	-	-	none 2
 operand	LdrhUnscaled	dest	reg	0	5	write	-	-
 operand	LdrhUnscaled	base	reg	5	5	read	stack	-
 operand	LdrhUnscaled	disp	disp	12	9	-	signed	1
-form	StrhUnscaled	stur	0x78000000	-	writesMemory	-	-	-
+form	StrhUnscaled	stur	0x78000000	-	writesMemory	-	-	-	none 2
 operand	StrhUnscaled	src	reg	0	5	read	-	-
 operand	StrhUnscaled	base	reg	5	5	read	stack	-
 operand	StrhUnscaled	disp	disp	12	9	-	signed	1
-form	LdrhIdx	ldr	0x78607800	-	readsMemory	-	-	-
+form	LdrhIdx	ldr	0x78607800	-	readsMemory	-	-	-	none 2
 operand	LdrhIdx	dest	reg	0	5	write	-	-
 operand	LdrhIdx	base	reg	5	5	read	stack	-
 operand	LdrhIdx	index	reg	16	5	read	-	-
-form	StrhIdx	str	0x78207800	-	writesMemory	-	-	-
+form	StrhIdx	str	0x78207800	-	writesMemory	-	-	-	none 2
 operand	StrhIdx	src	reg	0	5	read	-	-
 operand	StrhIdx	base	reg	5	5	read	stack	-
 operand	StrhIdx	index	reg	16	5	read	-	-
-form	LdrbOff	ldr	0x39400000	holds	readsMemory	-	-	-
+form	LdrbOff	ldr	0x39400000	holds	readsMemory	-	-	-	none 1
 operand	LdrbOff	dest	reg	0	5	write	-	-
 operand	LdrbOff	base	reg	5	5	read	stack	-
 operand	LdrbOff	disp	disp	10	12	-	-	1
-form	StrbOff	str	0x39000000	holds	writesMemory	-	-	-
+form	StrbOff	str	0x39000000	holds	writesMemory	-	-	-	none 1
 operand	StrbOff	src	reg	0	5	read	-	-
 operand	StrbOff	base	reg	5	5	read	stack	-
 operand	StrbOff	disp	disp	10	12	-	-	1
-form	LdrbUnscaled	ldur	0x38400000	-	readsMemory	-	-	-
+form	LdrbUnscaled	ldur	0x38400000	-	readsMemory	-	-	-	none 1
 operand	LdrbUnscaled	dest	reg	0	5	write	-	-
 operand	LdrbUnscaled	base	reg	5	5	read	stack	-
 operand	LdrbUnscaled	disp	disp	12	9	-	signed	1
-form	StrbUnscaled	stur	0x38000000	-	writesMemory	-	-	-
+form	StrbUnscaled	stur	0x38000000	-	writesMemory	-	-	-	none 1
 operand	StrbUnscaled	src	reg	0	5	read	-	-
 operand	StrbUnscaled	base	reg	5	5	read	stack	-
 operand	StrbUnscaled	disp	disp	12	9	-	signed	1
-form	LdrbIdx	ldr	0x38606800	-	readsMemory	-	-	-
+form	LdrbIdx	ldr	0x38606800	-	readsMemory	-	-	-	none 1
 operand	LdrbIdx	dest	reg	0	5	write	-	-
 operand	LdrbIdx	base	reg	5	5	read	stack	-
 operand	LdrbIdx	index	reg	16	5	read	-	-
-form	StrbIdx	str	0x38206800	-	writesMemory	-	-	-
+form	StrbIdx	str	0x38206800	-	writesMemory	-	-	-	none 1
 operand	StrbIdx	src	reg	0	5	read	-	-
 operand	StrbIdx	base	reg	5	5	read	stack	-
 operand	StrbIdx	index	reg	16	5	read	-	-
-form	LdrDOff	ldr	0xFD400000	holds	readsMemory	-	-	-
+form	LdrDOff	ldr	0xFD400000	holds	readsMemory	-	-	-	none 8
 operand	LdrDOff	dest	reg	0	5	write	vector	-
 operand	LdrDOff	base	reg	5	5	read	stack	-
 operand	LdrDOff	disp	disp	10	12	-	-	8
-form	StrDOff	str	0xFD000000	holds	writesMemory	-	-	-
+form	StrDOff	str	0xFD000000	holds	writesMemory	-	-	-	none 8
 operand	StrDOff	src	reg	0	5	read	vector	-
 operand	StrDOff	base	reg	5	5	read	stack	-
 operand	StrDOff	disp	disp	10	12	-	-	8
-form	LdrDUnscaled	ldur	0xFC400000	-	readsMemory	-	-	-
+form	LdrDUnscaled	ldur	0xFC400000	-	readsMemory	-	-	-	none 8
 operand	LdrDUnscaled	dest	reg	0	5	write	vector	-
 operand	LdrDUnscaled	base	reg	5	5	read	stack	-
 operand	LdrDUnscaled	disp	disp	12	9	-	signed	1
-form	StrDUnscaled	stur	0xFC000000	-	writesMemory	-	-	-
+form	StrDUnscaled	stur	0xFC000000	-	writesMemory	-	-	-	none 8
 operand	StrDUnscaled	src	reg	0	5	read	vector	-
 operand	StrDUnscaled	base	reg	5	5	read	stack	-
 operand	StrDUnscaled	disp	disp	12	9	-	signed	1
-form	LdrDIdx	ldr	0xFC607800	-	readsMemory	-	-	-
+form	LdrDIdx	ldr	0xFC607800	-	readsMemory	-	-	-	none 8
 operand	LdrDIdx	dest	reg	0	5	write	vector	-
 operand	LdrDIdx	base	reg	5	5	read	stack	-
 operand	LdrDIdx	index	reg	16	5	read	-	-
-form	StrDIdx	str	0xFC207800	-	writesMemory	-	-	-
+form	StrDIdx	str	0xFC207800	-	writesMemory	-	-	-	none 8
 operand	StrDIdx	src	reg	0	5	read	vector	-
 operand	StrDIdx	base	reg	5	5	read	stack	-
 operand	StrDIdx	index	reg	16	5	read	-	-
 
 # The signed loads extend to the whole register.
-form	LdrswOff	ldrsw	0xB9800000	-	readsMemory	-	-	-
+form	LdrswOff	ldrsw	0xB9800000	-	readsMemory	-	-	-	none 4
 operand	LdrswOff	dest	reg	0	5	write	-	-
 operand	LdrswOff	base	reg	5	5	read	stack	-
 operand	LdrswOff	disp	disp	10	12	-	-	4
-form	LdrshOff	ldrsh	0x79800000	-	readsMemory	-	-	-
+form	LdrshOff	ldrsh	0x79800000	-	readsMemory	-	-	-	none 2
 operand	LdrshOff	dest	reg	0	5	write	-	-
 operand	LdrshOff	base	reg	5	5	read	stack	-
 operand	LdrshOff	disp	disp	10	12	-	-	2
-form	LdrsbOff	ldrsb	0x39800000	-	readsMemory	-	-	-
+form	LdrsbOff	ldrsb	0x39800000	-	readsMemory	-	-	-	none 1
 operand	LdrsbOff	dest	reg	0	5	write	-	-
 operand	LdrsbOff	base	reg	5	5	read	stack	-
 operand	LdrsbOff	disp	disp	10	12	-	-	1
 
 # A word at a byte offset, base plus index, which an address the runtime adds up is.
-form	Ldr64Idx1	ldr	0xF8606800	-	readsMemory	-	-	-
+form	Ldr64Idx1	ldr	0xF8606800	-	readsMemory	-	-	-	none 8
 operand	Ldr64Idx1	dest	reg	0	5	write	-	-
 operand	Ldr64Idx1	base	reg	5	5	read	stack	-
 operand	Ldr64Idx1	index	reg	16	5	read	-	-
-form	Str64Idx1	str	0xF8206800	-	writesMemory	-	-	-
+form	Str64Idx1	str	0xF8206800	-	writesMemory	-	-	-	none 8
 operand	Str64Idx1	src	reg	0	5	read	-	-
 operand	Str64Idx1	base	reg	5	5	read	stack	-
 operand	Str64Idx1	index	reg	16	5	read	-	-
 
 # A signed doubleword of a table of them, base plus index times 4: an entry of an indexed jump's table.
-form	LdrswIdx4	ldrsw	0xB8A07800	-	readsMemory	-	-	-
+form	LdrswIdx4	ldrsw	0xB8A07800	-	readsMemory	-	-	-	none 4
 operand	LdrswIdx4	dest	reg	0	5	write	-	-
 operand	LdrswIdx4	base	reg	5	5	read	stack	-
 operand	LdrswIdx4	index	reg	16	5	read	-	-
 
 # ldp and stp of two words or two doubles at a signed offset, before which the base is written back (Pre), or after
 # which it is (Post): the frame's saves and restores, which only the encoder writes.
-form	Stp64	stp	0xA9000000	direct	writesMemory	-	-	-
+form	Stp64	stp	0xA9000000	direct	writesMemory	-	-	-	none 16
 operand	Stp64	first	reg	0	5	read	-	-
 operand	Stp64	second	reg	10	5	read	-	-
 operand	Stp64	base	reg	5	5	read	stack	-
 operand	Stp64	disp	disp	15	7	-	signed	8
-form	Stp64Pre	stp	0xA9800000	direct	writesMemory	-	-	-
+form	Stp64Pre	stp	0xA9800000	direct	writesMemory	-	-	-	none 16
 operand	Stp64Pre	first	reg	0	5	read	-	-
 operand	Stp64Pre	second	reg	10	5	read	-	-
 operand	Stp64Pre	base	reg	5	5	readWrite	stack	-
 operand	Stp64Pre	disp	disp	15	7	-	signed	8
-form	Stp64Post	stp	0xA8800000	direct	writesMemory	-	-	-
+form	Stp64Post	stp	0xA8800000	direct	writesMemory	-	-	-	none 16
 operand	Stp64Post	first	reg	0	5	read	-	-
 operand	Stp64Post	second	reg	10	5	read	-	-
 operand	Stp64Post	base	reg	5	5	readWrite	stack	-
 operand	Stp64Post	disp	disp	15	7	-	signed	8
-form	Ldp64	ldp	0xA9400000	direct	readsMemory	-	-	-
+form	Ldp64	ldp	0xA9400000	direct	readsMemory	-	-	-	none 16
 operand	Ldp64	first	reg	0	5	write	-	-
 operand	Ldp64	second	reg	10	5	write	-	-
 operand	Ldp64	base	reg	5	5	read	stack	-
 operand	Ldp64	disp	disp	15	7	-	signed	8
-form	Ldp64Pre	ldp	0xA9C00000	direct	readsMemory	-	-	-
+form	Ldp64Pre	ldp	0xA9C00000	direct	readsMemory	-	-	-	none 16
 operand	Ldp64Pre	first	reg	0	5	write	-	-
 operand	Ldp64Pre	second	reg	10	5	write	-	-
 operand	Ldp64Pre	base	reg	5	5	readWrite	stack	-
 operand	Ldp64Pre	disp	disp	15	7	-	signed	8
-form	Ldp64Post	ldp	0xA8C00000	direct	readsMemory	-	-	-
+form	Ldp64Post	ldp	0xA8C00000	direct	readsMemory	-	-	-	none 16
 operand	Ldp64Post	first	reg	0	5	write	-	-
 operand	Ldp64Post	second	reg	10	5	write	-	-
 operand	Ldp64Post	base	reg	5	5	readWrite	stack	-
 operand	Ldp64Post	disp	disp	15	7	-	signed	8
-form	StpD	stp	0x6D000000	direct	writesMemory	-	-	-
+form	StpD	stp	0x6D000000	direct	writesMemory	-	-	-	none 16
 operand	StpD	first	reg	0	5	read	vector	-
 operand	StpD	second	reg	10	5	read	vector	-
 operand	StpD	base	reg	5	5	read	stack	-
 operand	StpD	disp	disp	15	7	-	signed	8
-form	StpDPre	stp	0x6D800000	direct	writesMemory	-	-	-
+form	StpDPre	stp	0x6D800000	direct	writesMemory	-	-	-	none 16
 operand	StpDPre	first	reg	0	5	read	vector	-
 operand	StpDPre	second	reg	10	5	read	vector	-
 operand	StpDPre	base	reg	5	5	readWrite	stack	-
 operand	StpDPre	disp	disp	15	7	-	signed	8
-form	StpDPost	stp	0x6C800000	direct	writesMemory	-	-	-
+form	StpDPost	stp	0x6C800000	direct	writesMemory	-	-	-	none 16
 operand	StpDPost	first	reg	0	5	read	vector	-
 operand	StpDPost	second	reg	10	5	read	vector	-
 operand	StpDPost	base	reg	5	5	readWrite	stack	-
 operand	StpDPost	disp	disp	15	7	-	signed	8
-form	LdpD	ldp	0x6D400000	direct	readsMemory	-	-	-
+form	LdpD	ldp	0x6D400000	direct	readsMemory	-	-	-	none 16
 operand	LdpD	first	reg	0	5	write	vector	-
 operand	LdpD	second	reg	10	5	write	vector	-
 operand	LdpD	base	reg	5	5	read	stack	-
 operand	LdpD	disp	disp	15	7	-	signed	8
-form	LdpDPre	ldp	0x6DC00000	direct	readsMemory	-	-	-
+form	LdpDPre	ldp	0x6DC00000	direct	readsMemory	-	-	-	none 16
 operand	LdpDPre	first	reg	0	5	write	vector	-
 operand	LdpDPre	second	reg	10	5	write	vector	-
 operand	LdpDPre	base	reg	5	5	readWrite	stack	-
 operand	LdpDPre	disp	disp	15	7	-	signed	8
-form	LdpDPost	ldp	0x6CC00000	direct	readsMemory	-	-	-
+form	LdpDPost	ldp	0x6CC00000	direct	readsMemory	-	-	-	none 16
 operand	LdpDPost	first	reg	0	5	write	vector	-
 operand	LdpDPost	second	reg	10	5	write	vector	-
 operand	LdpDPost	base	reg	5	5	readWrite	stack	-
@@ -586,173 +594,173 @@ operand	LdpDPost	disp	disp	15	7	-	signed	8
 
 # The address of a symbol, data or an import is the page adrp gives plus the low bits that the add or the load
 # after it adds, both of which the reference patches.
-form	Adrp	adrp	0x90000000	-	-	-	-	-
+form	Adrp	adrp	0x90000000	-	-	-	-	-	none
 operand	Adrp	dest	reg	0	5	write	-	-
 operand	Adrp	pages	address	0	21	-	signed	1
 fixup	Adrp	page21
-form	Adr	adr	0x10000000	-	-	-	-	-
+form	Adr	adr	0x10000000	-	-	-	-	-	none
 operand	Adr	dest	reg	0	5	write	-	-
 operand	Adr	rel	address	0	21	-	signed	1
 fixup	Adr	adr21
-form	AddPageOff	add	0x91000000	-	-	-	-	-
+form	AddPageOff	add	0x91000000	-	-	-	-	-	adds
 operand	AddPageOff	dest	reg	0	5	write	stack	-
 operand	AddPageOff	src	reg	5	5	read	stack	-
 operand	AddPageOff	offset	pageOffset	10	12	-	-	1
 fixup	AddPageOff	pageOffset12
-form	Ldr64PageOff	ldr	0xF9400000	-	readsMemory	-	-	-
+form	Ldr64PageOff	ldr	0xF9400000	-	readsMemory	-	-	-	none 8
 operand	Ldr64PageOff	dest	reg	0	5	write	-	-
 operand	Ldr64PageOff	base	reg	5	5	read	stack	-
 operand	Ldr64PageOff	offset	pageOffset	10	12	-	-	8
 fixup	Ldr64PageOff	pageOffset12Word
-form	Str64PageOff	str	0xF9000000	-	writesMemory	-	-	-
+form	Str64PageOff	str	0xF9000000	-	writesMemory	-	-	-	none 8
 operand	Str64PageOff	src	reg	0	5	read	-	-
 operand	Str64PageOff	base	reg	5	5	read	stack	-
 operand	Str64PageOff	offset	pageOffset	10	12	-	-	8
 fixup	Str64PageOff	pageOffset12Word
-form	LdrDPageOff	ldr	0xFD400000	-	readsMemory	-	-	-
+form	LdrDPageOff	ldr	0xFD400000	-	readsMemory	-	-	-	none 8
 operand	LdrDPageOff	dest	reg	0	5	write	vector	-
 operand	LdrDPageOff	base	reg	5	5	read	stack	-
 operand	LdrDPageOff	offset	pageOffset	10	12	-	-	8
 fixup	LdrDPageOff	pageOffset12Word
-form	LdrQPageOff	ldr	0x3DC00000	-	readsMemory	-	-	-
+form	LdrQPageOff	ldr	0x3DC00000	-	readsMemory	-	-	-	none 16
 operand	LdrQPageOff	dest	reg	0	5	write	vector	-
 operand	LdrQPageOff	base	reg	5	5	read	stack	-
 operand	LdrQPageOff	offset	pageOffset	10	12	-	-	16
 fixup	LdrQPageOff	pageOffset12Vector
-form	B	b	0x14000000	-	-	-	-	-
+form	B	b	0x14000000	-	-	-	-	-	none
 operand	B	rel	rel	0	26	-	signed	4
 fixup	B	branch26
 
 # A successor of the indexed jump that ends its block, which the encoder writes as a word of the table after the
 # jump and not as an instruction.
-form	TableEntry	.word	0x00000000	-	-	-	-	-
+form	TableEntry	.word	0x00000000	-	-	-	-	-	none
 operand	TableEntry	rel	rel	0	26	-	signed	4
 fixup	TableEntry	tableOffset
-form	Bl	bl	0x94000000	call	writesMemory	-	-	-
+form	Bl	bl	0x94000000	call	writesMemory	-	-	-	none
 operand	Bl	rel	rel	0	26	-	signed	4
 fixup	Bl	branch26
-form	BCond	b.cond	0x54000000	-	readsFlags	-	-	-
+form	BCond	b.cond	0x54000000	-	readsFlags	-	-	-	none
 operand	BCond	cond	cond	0	4	-	-	-
 operand	BCond	rel	rel	5	19	-	signed	4
 fixup	BCond	branch19
-form	Cbz	cbz	0xB4000000	-	-	-	-	-
+form	Cbz	cbz	0xB4000000	-	-	-	-	-	none
 operand	Cbz	src	reg	0	5	read	-	-
 operand	Cbz	rel	rel	5	19	-	signed	4
 fixup	Cbz	branch19
-form	Cbnz	cbnz	0xB5000000	-	-	-	-	-
+form	Cbnz	cbnz	0xB5000000	-	-	-	-	-	none
 operand	Cbnz	src	reg	0	5	read	-	-
 operand	Cbnz	rel	rel	5	19	-	signed	4
 fixup	Cbnz	branch19
-form	Br	br	0xD61F0000	-	-	-	-	-
+form	Br	br	0xD61F0000	-	-	-	-	-	none
 operand	Br	target	reg	5	5	read	-	-
-form	Blr	blr	0xD63F0000	call	readsMemory writesMemory	-	-	-
+form	Blr	blr	0xD63F0000	call	readsMemory writesMemory	-	-	-	none
 operand	Blr	target	reg	5	5	read	-	-
-form	Ret	ret	0xD65F03C0	ret	-	-	-	-
+form	Ret	ret	0xD65F03C0	ret	-	-	-	-	none
 
 # The scalar double forms, which are in d registers, and the moves and conversions between the classes.
-form	Fadd	fadd	0x1E602800	-	-	-	-	-
+form	Fadd	fadd	0x1E602800	-	-	-	-	-	none
 operand	Fadd	dest	reg	0	5	write	vector	-
 operand	Fadd	left	reg	5	5	read	vector	-
 operand	Fadd	right	reg	16	5	read	vector	-
-form	Fsub	fsub	0x1E603800	-	-	-	-	-
+form	Fsub	fsub	0x1E603800	-	-	-	-	-	none
 operand	Fsub	dest	reg	0	5	write	vector	-
 operand	Fsub	left	reg	5	5	read	vector	-
 operand	Fsub	right	reg	16	5	read	vector	-
-form	Fmul	fmul	0x1E600800	-	-	-	-	-
+form	Fmul	fmul	0x1E600800	-	-	-	-	-	none
 operand	Fmul	dest	reg	0	5	write	vector	-
 operand	Fmul	left	reg	5	5	read	vector	-
 operand	Fmul	right	reg	16	5	read	vector	-
-form	Fdiv	fdiv	0x1E601800	-	-	-	-	-
+form	Fdiv	fdiv	0x1E601800	-	-	-	-	-	none
 operand	Fdiv	dest	reg	0	5	write	vector	-
 operand	Fdiv	left	reg	5	5	read	vector	-
 operand	Fdiv	right	reg	16	5	read	vector	-
-form	Fsqrt	fsqrt	0x1E61C000	-	-	-	-	-
+form	Fsqrt	fsqrt	0x1E61C000	-	-	-	-	-	none
 operand	Fsqrt	dest	reg	0	5	write	vector	-
 operand	Fsqrt	src	reg	5	5	read	vector	-
-form	Fneg	fneg	0x1E614000	-	-	-	-	-
+form	Fneg	fneg	0x1E614000	-	-	-	-	-	none
 operand	Fneg	dest	reg	0	5	write	vector	-
 operand	Fneg	src	reg	5	5	read	vector	-
-form	Fabs	fabs	0x1E60C000	-	-	-	-	-
+form	Fabs	fabs	0x1E60C000	-	-	-	-	-	none
 operand	Fabs	dest	reg	0	5	write	vector	-
 operand	Fabs	src	reg	5	5	read	vector	-
-form	FmovDD	fmov	0x1E604000	-	-	-	-	-
+form	FmovDD	fmov	0x1E604000	-	-	-	-	-	none
 operand	FmovDD	dest	reg	0	5	write	vector	-
 operand	FmovDD	src	reg	5	5	read	vector	-
 
 # A double that 8 bits hold, ±(16 + f)/16 × 2^e for f of 4 bits and e from -3 to 4, set from the immediate alone.
-form	FmovDImm	fmov	0x1E601000	-	-	-	-	-
+form	FmovDImm	fmov	0x1E601000	-	-	-	-	-	none
 operand	FmovDImm	dest	reg	0	5	write	vector	-
 operand	FmovDImm	imm	imm	13	8	-	-	-
-form	Frintn	frintn	0x1E644000	-	-	-	-	-
+form	Frintn	frintn	0x1E644000	-	-	-	-	-	none
 operand	Frintn	dest	reg	0	5	write	vector	-
 operand	Frintn	src	reg	5	5	read	vector	-
-form	Frintm	frintm	0x1E654000	-	-	-	-	-
+form	Frintm	frintm	0x1E654000	-	-	-	-	-	none
 operand	Frintm	dest	reg	0	5	write	vector	-
 operand	Frintm	src	reg	5	5	read	vector	-
-form	Frintp	frintp	0x1E64C000	-	-	-	-	-
+form	Frintp	frintp	0x1E64C000	-	-	-	-	-	none
 operand	Frintp	dest	reg	0	5	write	vector	-
 operand	Frintp	src	reg	5	5	read	vector	-
-form	Frintz	frintz	0x1E65C000	-	-	-	-	-
+form	Frintz	frintz	0x1E65C000	-	-	-	-	-	none
 operand	Frintz	dest	reg	0	5	write	vector	-
 operand	Frintz	src	reg	5	5	read	vector	-
-form	Fcmp	fcmp	0x1E602000	-	setsFlags	-	-	-
+form	Fcmp	fcmp	0x1E602000	-	setsFlags	-	-	-	none
 operand	Fcmp	left	reg	5	5	read	vector	-
 operand	Fcmp	right	reg	16	5	read	vector	-
-form	FcmpZero	fcmp	0x1E602008	-	setsFlags	-	-	-
+form	FcmpZero	fcmp	0x1E602008	-	setsFlags	-	-	-	none
 operand	FcmpZero	left	reg	5	5	read	vector	-
-form	Fcsel	fcsel	0x1E600C00	-	readsFlags	-	-	-
+form	Fcsel	fcsel	0x1E600C00	-	readsFlags	-	-	-	none
 operand	Fcsel	dest	reg	0	5	write	vector	-
 operand	Fcsel	left	reg	5	5	read	vector	-
 operand	Fcsel	right	reg	16	5	read	vector	-
 operand	Fcsel	cond	cond	12	4	-	-	-
-form	Fcvtzs	fcvtzs	0x9E780000	-	-	-	-	-
+form	Fcvtzs	fcvtzs	0x9E780000	-	-	-	-	-	none
 operand	Fcvtzs	dest	reg	0	5	write	-	-
 operand	Fcvtzs	src	reg	5	5	read	vector	-
-form	Scvtf	scvtf	0x9E620000	-	-	-	-	-
+form	Scvtf	scvtf	0x9E620000	-	-	-	-	-	none
 operand	Scvtf	dest	reg	0	5	write	vector	-
 operand	Scvtf	src	reg	5	5	read	-	-
-form	Ucvtf	ucvtf	0x9E630000	-	-	-	-	-
+form	Ucvtf	ucvtf	0x9E630000	-	-	-	-	-	none
 operand	Ucvtf	dest	reg	0	5	write	vector	-
 operand	Ucvtf	src	reg	5	5	read	-	-
-form	FmovDX	fmov	0x9E670000	-	-	-	-	-
+form	FmovDX	fmov	0x9E670000	-	-	-	-	-	none
 operand	FmovDX	dest	reg	0	5	write	vector	-
 operand	FmovDX	src	reg	5	5	read	-	-
-form	FmovXD	fmov	0x9E660000	-	-	-	-	-
+form	FmovXD	fmov	0x9E660000	-	-	-	-	-	none
 operand	FmovXD	dest	reg	0	5	write	-	-
 operand	FmovXD	src	reg	5	5	read	vector	-
 
 # The exclusive or of the low 64 bits of two vector registers, which clears the rest of the destination.
-form	EorVec	eor	0x2E201C00	-	-	-	-	-
+form	EorVec	eor	0x2E201C00	-	-	-	-	-	none
 operand	EorVec	dest	reg	0	5	write	vector	-
 operand	EorVec	left	reg	5	5	read	vector	-
 operand	EorVec	right	reg	16	5	read	vector	-
 
 # The forms on a whole 128-bit q register (the IR's vectors), and its moves: a q register's load and store.
-form	LdrQOff	ldr	0x3DC00000	holds	readsMemory	-	-	-
+form	LdrQOff	ldr	0x3DC00000	holds	readsMemory	-	-	-	none 16
 operand	LdrQOff	dest	reg	0	5	write	vector	-
 operand	LdrQOff	base	reg	5	5	read	stack	-
 operand	LdrQOff	disp	disp	10	12	-	-	16
-form	StrQOff	str	0x3D800000	-	writesMemory	-	-	-
+form	StrQOff	str	0x3D800000	-	writesMemory	-	-	-	none 16
 operand	StrQOff	src	reg	0	5	read	vector	-
 operand	StrQOff	base	reg	5	5	read	stack	-
 operand	StrQOff	disp	disp	10	12	-	-	16
-form	OrrVec16	orr	0x4EA01C00	-	-	-	-	-
+form	OrrVec16	orr	0x4EA01C00	-	-	-	-	-	none
 operand	OrrVec16	dest	reg	0	5	write	vector	-
 operand	OrrVec16	left	reg	5	5	read	vector	-
 operand	OrrVec16	right	reg	16	5	read	vector	-
-form	EorVec16	eor	0x6E201C00	-	-	-	-	-
+form	EorVec16	eor	0x6E201C00	-	-	-	-	-	none
 operand	EorVec16	dest	reg	0	5	write	vector	-
 operand	EorVec16	left	reg	5	5	read	vector	-
 operand	EorVec16	right	reg	16	5	read	vector	-
-form	AndVec16	and	0x4E201C00	-	-	-	-	-
+form	AndVec16	and	0x4E201C00	-	-	-	-	-	none
 operand	AndVec16	dest	reg	0	5	write	vector	-
 operand	AndVec16	left	reg	5	5	read	vector	-
 operand	AndVec16	right	reg	16	5	read	vector	-
-form	AddVec4S	add	0x4EA08400	-	-	-	-	-
+form	AddVec4S	add	0x4EA08400	-	-	-	-	-	none
 operand	AddVec4S	dest	reg	0	5	write	vector	-
 operand	AddVec4S	left	reg	5	5	read	vector	-
 operand	AddVec4S	right	reg	16	5	read	vector	-
-form	AddVec2D	add	0x4EE08400	-	-	-	-	-
+form	AddVec2D	add	0x4EE08400	-	-	-	-	-	none
 operand	AddVec2D	dest	reg	0	5	write	vector	-
 operand	AddVec2D	left	reg	5	5	read	vector	-
 operand	AddVec2D	right	reg	16	5	read	vector	-
@@ -761,183 +769,183 @@ operand	AddVec2D	right	reg	16	5	read	vector	-
 # 16-bit lanes narrows each to the 8 bits from its bit 4, so the 16 bytes of a cmeq become 8, each holding the low
 # nibble of one byte and the high nibble of the one before it, which for a cmeq's bytes of 0 and 255 is a nibble
 # for each byte: the word that fmov takes them in has four bits for each.
-form	CmeqVec16	cmeq	0x6E208C00	-	-	-	-	-
+form	CmeqVec16	cmeq	0x6E208C00	-	-	-	-	-	none
 operand	CmeqVec16	dest	reg	0	5	write	vector	-
 operand	CmeqVec16	left	reg	5	5	read	vector	-
 operand	CmeqVec16	right	reg	16	5	read	vector	-
-form	ShrnVec8BBy4	shrn	0x0F0C8400	-	-	-	-	-
+form	ShrnVec8BBy4	shrn	0x0F0C8400	-	-	-	-	-	none
 operand	ShrnVec8BBy4	dest	reg	0	5	write	vector	-
 operand	ShrnVec8BBy4	src	reg	5	5	read	vector	-
 
 # tbl of one table register: each byte of right indexes left's bytes, and one past 15 gives 0.
-form	TblVec16	tbl	0x4E000000	-	-	-	-	-
+form	TblVec16	tbl	0x4E000000	-	-	-	-	-	none
 operand	TblVec16	dest	reg	0	5	write	vector	-
 operand	TblVec16	left	reg	5	5	read	vector	-
 operand	TblVec16	right	reg	16	5	read	vector	-
-form	ExtVec16	ext	0x6E000000	-	-	-	-	-
+form	ExtVec16	ext	0x6E000000	-	-	-	-	-	none
 operand	ExtVec16	dest	reg	0	5	write	vector	-
 operand	ExtVec16	left	reg	5	5	read	vector	-
 operand	ExtVec16	right	reg	16	5	read	vector	-
 operand	ExtVec16	imm	imm	11	4	-	-	-
-form	ShlVec2D	shl	0x4F405400	-	-	-	-	-
+form	ShlVec2D	shl	0x4F405400	-	-	-	-	-	none
 operand	ShlVec2D	dest	reg	0	5	write	vector	-
 operand	ShlVec2D	src	reg	5	5	read	vector	-
 operand	ShlVec2D	shift	imm	16	6	-	-	-
-form	UshrVec2D	ushr	0x6F400400	-	-	-	-	-
+form	UshrVec2D	ushr	0x6F400400	-	-	-	-	-	none
 operand	UshrVec2D	dest	reg	0	5	write	vector	-
 operand	UshrVec2D	src	reg	5	5	read	vector	-
 operand	UshrVec2D	shift	imm	16	6	-	-	-
 
 # shl and ushr of each 32-bit lane: immh's top bit clear and the next set, the shift in the field below it, which
 # for ushr holds 32 less the shift.
-form	ShlVec4S	shl	0x4F205400	-	-	-	-	-
+form	ShlVec4S	shl	0x4F205400	-	-	-	-	-	none
 operand	ShlVec4S	dest	reg	0	5	write	vector	-
 operand	ShlVec4S	src	reg	5	5	read	vector	-
 operand	ShlVec4S	shift	imm	16	5	-	-	-
-form	UshrVec4S	ushr	0x6F200400	-	-	-	-	-
+form	UshrVec4S	ushr	0x6F200400	-	-	-	-	-	none
 operand	UshrVec4S	dest	reg	0	5	write	vector	-
 operand	UshrVec4S	src	reg	5	5	read	vector	-
 operand	UshrVec4S	shift	imm	16	5	-	-	-
 
 # ins of a word into the high lane, which keeps the low one, and umov of the high lane into a word.
-form	InsVecD1	ins	0x4E181C00	-	-	-	-	-
+form	InsVecD1	ins	0x4E181C00	-	-	-	-	-	none
 operand	InsVecD1	dest	reg	0	5	readWrite	vector	-
 operand	InsVecD1	src	reg	5	5	read	-	-
-form	UmovXD1	umov	0x4E183C00	-	-	-	-	-
+form	UmovXD1	umov	0x4E183C00	-	-	-	-	-	none
 operand	UmovXD1	dest	reg	0	5	write	-	-
 operand	UmovXD1	src	reg	5	5	read	vector	-
 
 # dup of one 32-bit lane into all four.
-form	DupVec4SLane	dup	0x4E040400	-	-	-	-	-
+form	DupVec4SLane	dup	0x4E040400	-	-	-	-	-	none
 operand	DupVec4SLane	dest	reg	0	5	write	vector	-
 operand	DupVec4SLane	src	reg	5	5	read	vector	-
 operand	DupVec4SLane	lane	imm	19	2	-	-	-
 
 # The cryptographic extension's AES rounds, which read the key's exclusive or with the state they give, and its
 # MixColumns and InvMixColumns.
-form	AeseVec	aese	0x4E284800	-	-	-	-	-
+form	AeseVec	aese	0x4E284800	-	-	-	-	-	none
 operand	AeseVec	dest	reg	0	5	readWrite	vector	-
 operand	AeseVec	src	reg	5	5	read	vector	-
-form	AesdVec	aesd	0x4E285800	-	-	-	-	-
+form	AesdVec	aesd	0x4E285800	-	-	-	-	-	none
 operand	AesdVec	dest	reg	0	5	readWrite	vector	-
 operand	AesdVec	src	reg	5	5	read	vector	-
-form	AesmcVec	aesmc	0x4E286800	-	-	-	-	-
+form	AesmcVec	aesmc	0x4E286800	-	-	-	-	-	none
 operand	AesmcVec	dest	reg	0	5	write	vector	-
 operand	AesmcVec	src	reg	5	5	read	vector	-
-form	AesimcVec	aesimc	0x4E287800	-	-	-	-	-
+form	AesimcVec	aesimc	0x4E287800	-	-	-	-	-	none
 operand	AesimcVec	dest	reg	0	5	write	vector	-
 operand	AesimcVec	src	reg	5	5	read	vector	-
 
 # pmull of the low 64-bit lanes into the 128 bits of their carry-less product, and pmull2 of the high ones.
-form	PmullVec1Q	pmull	0x0EE0E000	-	-	-	-	-
+form	PmullVec1Q	pmull	0x0EE0E000	-	-	-	-	-	none
 operand	PmullVec1Q	dest	reg	0	5	write	vector	-
 operand	PmullVec1Q	left	reg	5	5	read	vector	-
 operand	PmullVec1Q	right	reg	16	5	read	vector	-
-form	Pmull2Vec1Q	pmull2	0x4EE0E000	-	-	-	-	-
+form	Pmull2Vec1Q	pmull2	0x4EE0E000	-	-	-	-	-	none
 operand	Pmull2Vec1Q	dest	reg	0	5	write	vector	-
 operand	Pmull2Vec1Q	left	reg	5	5	read	vector	-
 operand	Pmull2Vec1Q	right	reg	16	5	read	vector	-
 
 # The SHA-256 instructions: sha256h, sha256h2 and sha256su1 read a third vector, which a machine instruction has
 # no room for beside the one they read and write, so they read it in v0, whose number their opcodes hold.
-form	Sha256hVec	sha256h	0x5E004000	-	-	d0	-	-
+form	Sha256hVec	sha256h	0x5E004000	-	-	d0	-	-	none
 operand	Sha256hVec	dest	reg	0	5	readWrite	vector	-
 operand	Sha256hVec	src	reg	5	5	read	vector	-
-form	Sha256h2Vec	sha256h2	0x5E005000	-	-	d0	-	-
+form	Sha256h2Vec	sha256h2	0x5E005000	-	-	d0	-	-	none
 operand	Sha256h2Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha256h2Vec	src	reg	5	5	read	vector	-
-form	Sha256su0Vec	sha256su0	0x5E282800	-	-	-	-	-
+form	Sha256su0Vec	sha256su0	0x5E282800	-	-	-	-	-	none
 operand	Sha256su0Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha256su0Vec	src	reg	5	5	read	vector	-
-form	Sha256su1Vec	sha256su1	0x5E006000	-	-	d0	-	-
+form	Sha256su1Vec	sha256su1	0x5E006000	-	-	d0	-	-	none
 operand	Sha256su1Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha256su1Vec	src	reg	5	5	read	vector	-
 
 # The SHA-1 instructions: sha1c, sha1p and sha1m (E in the low lane of the vector they read, S n) and sha1su0 read a
 # third vector in v0 as the SHA-256 ones do; sha1h makes the E of the next four rounds of one lane, and sha1su1 reads
 # and writes its first vector.
-form	Sha1cVec	sha1c	0x5E000000	-	-	d0	-	-
+form	Sha1cVec	sha1c	0x5E000000	-	-	d0	-	-	none
 operand	Sha1cVec	dest	reg	0	5	readWrite	vector	-
 operand	Sha1cVec	src	reg	5	5	read	vector	-
-form	Sha1pVec	sha1p	0x5E001000	-	-	d0	-	-
+form	Sha1pVec	sha1p	0x5E001000	-	-	d0	-	-	none
 operand	Sha1pVec	dest	reg	0	5	readWrite	vector	-
 operand	Sha1pVec	src	reg	5	5	read	vector	-
-form	Sha1mVec	sha1m	0x5E002000	-	-	d0	-	-
+form	Sha1mVec	sha1m	0x5E002000	-	-	d0	-	-	none
 operand	Sha1mVec	dest	reg	0	5	readWrite	vector	-
 operand	Sha1mVec	src	reg	5	5	read	vector	-
-form	Sha1hVec	sha1h	0x5E280800	-	-	-	-	-
+form	Sha1hVec	sha1h	0x5E280800	-	-	-	-	-	none
 operand	Sha1hVec	dest	reg	0	5	write	vector	-
 operand	Sha1hVec	src	reg	5	5	read	vector	-
-form	Sha1su0Vec	sha1su0	0x5E003000	-	-	d0	-	-
+form	Sha1su0Vec	sha1su0	0x5E003000	-	-	d0	-	-	none
 operand	Sha1su0Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha1su0Vec	src	reg	5	5	read	vector	-
-form	Sha1su1Vec	sha1su1	0x5E281800	-	-	-	-	-
+form	Sha1su1Vec	sha1su1	0x5E281800	-	-	-	-	-	none
 operand	Sha1su1Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha1su1Vec	src	reg	5	5	read	vector	-
 
 # The SHA-512 instructions (FEAT_SHA512), the same way: sha512h, sha512h2 and sha512su1 read their third vector in
 # v0, and sha512su0 reads two.
-form	Sha512hVec	sha512h	0xCE608000	-	-	d0	-	-
+form	Sha512hVec	sha512h	0xCE608000	-	-	d0	-	-	none
 operand	Sha512hVec	dest	reg	0	5	readWrite	vector	-
 operand	Sha512hVec	src	reg	5	5	read	vector	-
-form	Sha512h2Vec	sha512h2	0xCE608400	-	-	d0	-	-
+form	Sha512h2Vec	sha512h2	0xCE608400	-	-	d0	-	-	none
 operand	Sha512h2Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha512h2Vec	src	reg	5	5	read	vector	-
-form	Sha512su0Vec	sha512su0	0xCEC08000	-	-	-	-	-
+form	Sha512su0Vec	sha512su0	0xCEC08000	-	-	-	-	-	none
 operand	Sha512su0Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha512su0Vec	src	reg	5	5	read	vector	-
-form	Sha512su1Vec	sha512su1	0xCE608800	-	-	d0	-	-
+form	Sha512su1Vec	sha512su1	0xCE608800	-	-	d0	-	-	none
 operand	Sha512su1Vec	dest	reg	0	5	readWrite	vector	-
 operand	Sha512su1Vec	src	reg	5	5	read	vector	-
 
 # The ordered and exclusive accesses and the LSE atomics, which the runtime's scheduler is written on (docs/COMPILER.md,
 # "The runtime"): each orders as acquire and release, so that the weakly ordered target keeps what x64's order
 # gives. casal compares x0 with the word and gives the word it found in x0, as x64's cmpxchg does in rax.
-form	Ldar	ldar	0xC8DFFC00	-	readsMemory	-	-	-
+form	Ldar	ldar	0xC8DFFC00	-	readsMemory	-	-	-	none 8
 operand	Ldar	dest	reg	0	5	write	-	-
 operand	Ldar	base	reg	5	5	read	stack	-
-form	Stlr	stlr	0xC89FFC00	-	writesMemory	-	-	-
+form	Stlr	stlr	0xC89FFC00	-	writesMemory	-	-	-	none 8
 operand	Stlr	src	reg	0	5	read	-	-
 operand	Stlr	base	reg	5	5	read	stack	-
-form	Ldaxr	ldaxr	0xC85FFC00	-	readsMemory	-	-	-
+form	Ldaxr	ldaxr	0xC85FFC00	-	readsMemory	-	-	-	none 8
 operand	Ldaxr	dest	reg	0	5	write	-	-
 operand	Ldaxr	base	reg	5	5	read	stack	-
-form	Stlxr	stlxr	0xC800FC00	-	writesMemory	-	-	-
+form	Stlxr	stlxr	0xC800FC00	-	writesMemory	-	-	-	none 8
 operand	Stlxr	status	reg	16	5	write	-	-
 operand	Stlxr	src	reg	0	5	read	-	-
 operand	Stlxr	base	reg	5	5	read	stack	-
-form	CasalX0	casal	0xC8E0FC00	-	readsMemory writesMemory	x0	x0	-
+form	CasalX0	casal	0xC8E0FC00	-	readsMemory writesMemory	x0	x0	-	none 8
 operand	CasalX0	src	reg	0	5	read	-	-
 operand	CasalX0	base	reg	5	5	read	stack	-
-form	Ldaddal	ldaddal	0xF8E00000	-	readsMemory writesMemory	-	-	-
+form	Ldaddal	ldaddal	0xF8E00000	-	readsMemory writesMemory	-	-	-	none 8
 operand	Ldaddal	dest	reg	0	5	write	-	-
 operand	Ldaddal	src	reg	16	5	read	-	-
 operand	Ldaddal	base	reg	5	5	read	stack	-
-form	Swpal	swpal	0xF8E08000	-	readsMemory writesMemory	-	-	-
+form	Swpal	swpal	0xF8E08000	-	readsMemory writesMemory	-	-	-	none 8
 operand	Swpal	dest	reg	0	5	write	-	-
 operand	Swpal	src	reg	16	5	read	-	-
 operand	Swpal	base	reg	5	5	read	stack	-
-form	DmbIsh	dmb ish	0xD5033BBF	-	readsMemory writesMemory	-	-	-
-form	Isb	isb	0xD5033FDF	-	-	-	-	-
-form	Yield	yield	0xD503203F	-	-	-	-	-
-form	Nop	nop	0xD503201F	-	-	-	-	-
-form	Brk	brk	0xD4200000	-	-	-	-	-
+form	DmbIsh	dmb ish	0xD5033BBF	-	readsMemory writesMemory	-	-	-	none
+form	Isb	isb	0xD5033FDF	-	-	-	-	-	none
+form	Yield	yield	0xD503203F	-	-	-	-	-	none
+form	Nop	nop	0xD503201F	-	-	-	-	-	none
+form	Brk	brk	0xD4200000	-	-	-	-	-	none
 operand	Brk	imm	imm	5	16	-	-	-
 
 # A system call is a call of the system call convention, which says what it reads and clobbers: svc #0, Linux's,
 # whose immediate the kernel ignores. A machine instruction of a call holds the registers of its arguments where an
 # immediate would be, so the form has none.
-form	Svc	svc #0	0xD4000001	call	readsMemory writesMemory	-	-	-
+form	Svc	svc #0	0xD4000001	call	readsMemory writesMemory	-	-	-	none
 
 # The thread's registers: a read of one reads what the thread it runs on keeps, which a green thread that moves
 # between threads may not find again, so it is no value to make twice.
-form	MrsTpidr	mrs tpidr_el0	0xD53BD040	-	readsMemory	-	-	-
+form	MrsTpidr	mrs tpidr_el0	0xD53BD040	-	readsMemory	-	-	-	none
 operand	MrsTpidr	dest	reg	0	5	write	-	-
-form	MrsTpidrro	mrs tpidrro_el0	0xD53BD060	-	readsMemory	-	-	-
+form	MrsTpidrro	mrs tpidrro_el0	0xD53BD060	-	readsMemory	-	-	-	none
 operand	MrsTpidrro	dest	reg	0	5	write	-	-
-form	MsrTpidr	msr tpidr_el0	0xD51BD040	-	writesMemory	-	-	-
+form	MsrTpidr	msr tpidr_el0	0xD51BD040	-	writesMemory	-	-	-	none
 operand	MsrTpidr	src	reg	0	5	read	-	-
-form	MrsNzcv	mrs nzcv	0xD53B4200	-	readsFlags	-	-	-
+form	MrsNzcv	mrs nzcv	0xD53B4200	-	readsFlags	-	-	-	none
 operand	MrsNzcv	dest	reg	0	5	write	-	-
-form	MsrNzcv	msr nzcv	0xD51B4200	-	setsFlags	-	-	-
+form	MsrNzcv	msr nzcv	0xD51B4200	-	setsFlags	-	-	-	none
 operand	MsrNzcv	src	reg	0	5	read	-	-
