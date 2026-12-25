@@ -1582,6 +1582,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 00:32:02 | 0cce0ecb | The optimizer's passes and the link's debug info run in shares over idle processors | 439812 | 8707 | 8381 | 8005 | 20782116 | 1716.3 | 1802.7 | eric-pc x64-windows | C2 +4.6% since 3148dadd, Cached +23.1% since cf5def37, Lint +75.4% since f6d02133 | 5474 | 100667 | 1.3 | 1.5 | 0.7 | 33033 | — | 209423770363 (index 93.978581, 2c93f02b) |
 | 2026-12-25 00:37:40 | 7c920679 | A range without negative values may implement one that has them | 439810 | 8405 | 7784 | 7730 | 20782052 | 1712.6 | 1804.8 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +69.7% since f6d02133 | 5489 | 100667 | 0.2 | 0.6 | 0.2 | 31959 | — | 209622881598 (index 93.952380, 0cce0ecb) |
 | 2026-12-25 00:43:01 | 9e7d848a | Free pages go back to the system in pieces, without the page heap's lock | 439819 | 8341 | 7642 | 7729 | 20785764 | 1713.8 | 1804.9 | eric-pc x64-windows | Cached +23.3% since cf5def37, Lint +70.3% since f6d02133 | 5482 | 100824 | 1.0 | 1.4 | 0.4 | 32071 | — | 209545326780 (index 93.937460, 7c920679) |
+| 2026-12-25 00:46:41 | 93962e48 | The runtime and the stubs of foreign types are split by system and processor, over one table of C's conventions | 440555 | 8398 | 7842 | 7903 | 20818788 | 1716.9 | 1805.1 | eric-pc x64-windows | Cached +22.6% since cf5def37, Lint +71.3% since f6d02133 | 5462 | 100941 | 1.4 | 2.0 | 0.6 | 32320 | — | 209831417221 (index 93.996738, 9e7d848a) |
 
 ## Accepted rises
 
@@ -2323,6 +2324,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 00:32:02 | 0cce0ecb | eric-pc x64-windows | 6 | 73192622 | 11249.8 | 14781 | 1168.5 | 1.999 | 2.15 | 1.87 | — | 50980426 | 2.000 |
 | 2026-12-25 00:37:40 | 7c920679 | eric-pc x64-windows | 6 | 73192622 | 11249.8 | 14593 | 1171.2 | 1.999 | 2.10 | 1.86 | — | 50980426 | 2.000 |
 | 2026-12-25 00:43:01 | 9e7d848a | eric-pc x64-windows | 6 | 73224848 | 11253.2 | 14234 | 1162.5 | 1.999 | 2.19 | 1.84 | — | 50980426 | 2.000 |
+| 2026-12-25 00:46:41 | 93962e48 | eric-pc x64-windows | 6 | 73238445 | 11253.8 | 14515 | 1168.7 | 1.999 | 2.08 | 1.85 | — | 50980433 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
