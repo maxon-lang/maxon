@@ -1,0 +1,30 @@
+// this library's __ManagedDebugWatch, the event entry of the runtime's that a DebugPort's waits for a debug event park on, over the
+// watch rows of __Builtins (runtime/profile.maxon). The last owner's drop ends a wait that is still parked on it and gives the
+// entry back: the compiler emits the drop, which calls the runtime's release with the record's box (a nativeDrop row of
+// maxon-bin/ast/builtins_types.tsv). A value of it is never copied. The type is the library tiers' (E3185).
+
+/// The watch of a thread's debug object, which the last owner ends.
+public type __ManagedDebugWatch is noncopyable
+	// entry is 0 before the first tie and once released: the drop reads it at the box's first word.
+	var entry as FullRangeInt
+
+	/// A watch that holds nothing until it is tied.
+	public static function unmade() returns __ManagedDebugWatch
+		return __ManagedDebugWatch{entry: 0}
+	end 'unmade'
+
+	/// Tie the watch to the calling thread's debug object, right after a look that found no event, and give the key that one wait
+	/// is made with. No wait of an earlier tie may still be parked.
+	public function tied(mutates self) returns FullRangeInt
+		if entry == 0 then entry = __Builtins.debugWatchNew()
+		return __Builtins.debugWatchTie(entry)
+	end 'tied'
+
+	/// End the watch now, and a wait that is parked on it; the drop then finds nothing to end.
+	public function release(mutates self)
+		if entry == 0 then return
+		let held = entry
+		entry = 0
+		__Builtins.debugWatchRelease(held)
+	end 'release'
+end '__ManagedDebugWatch'

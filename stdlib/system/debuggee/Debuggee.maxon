@@ -288,6 +288,40 @@ public union DebugPortEvent
 	other(thread DebuggeeThreadId)
 end 'DebugPortEvent'
 
+/// Why a wait of `DebugPortNext.awaited` ended.
+public enum DebugPortArrival
+	/// An event waits, which `nextEvent` or `waitEvent` takes.
+	queued
+	/// The port was closed, or made another wait since.
+	released
+	/// The waiting coroutine was cancelled.
+	cancelled
+end 'DebugPortArrival'
+
+/// What `DebugPort.nextEvent` found.
+public union DebugPortNext
+	/// The debuggee's next event, which `continueEvent` answers.
+	came(event DebugPortEvent)
+	/// No event waits. The coroutine parks until one does, and takes none.
+	awaited(arrival Promise with DebugPortArrival)
+end 'DebugPortNext'
+
+// The answers of debugWatchAwait (runtime/profile.maxon).
+let DebugWatchQueued = 0
+
+let DebugWatchReleased = 1
+
+let DebugWatchCancelled = 2
+
+// debugArrival is the coroutine of `DebugPortNext.awaited`, given the key of its tie.
+function debugArrival(key FullRangeInt) returns DebugPortArrival
+	let ended = __Builtins.debugWatchAwait(key)
+	if ended == DebugWatchQueued then return DebugPortArrival.queued
+	if ended == DebugWatchReleased then return DebugPortArrival.released
+	if ended == DebugWatchCancelled then return DebugPortArrival.cancelled
+	panic("a wait for a debug event ended with {ended}")
+end 'debugArrival'
+
 enum WindowsDebugVerb
 	readMemory
 	writeMemory
@@ -535,12 +569,13 @@ end 'Debuggee'
 public type DebugPort
 	export var scratch as ScratchPages
 	var heldTable as __ManagedHeldThreads
+	var watch as __ManagedDebugWatch
 	var pendingProcessId as RegisterWord
 	var pendingThreadId as RegisterWord
 
 	public static function create() returns DebugPort
 		requireDebugScratchLayoutIsDisjoint()
-		return Self{scratch: ScratchPages.reserve(DebugScratchBytes), heldTable: __ManagedHeldThreads.open(DebugPortProcessUnknown, pin: HeldTableUnpinned), pendingProcessId: 0, pendingThreadId: 0}
+		return Self{scratch: ScratchPages.reserve(DebugScratchBytes), heldTable: __ManagedHeldThreads.open(DebugPortProcessUnknown, pin: HeldTableUnpinned), watch: __ManagedDebugWatch.unmade(), pendingProcessId: 0, pendingThreadId: 0}
 	end 'create'
 
 	public function isReady() returns bool
@@ -548,6 +583,7 @@ public type DebugPort
 	end 'isReady'
 
 	public function close(mutates self)
+		self.watch.release()
 		self.heldTable.release()
 		self.scratch.release()
 	end 'close'
@@ -556,17 +592,32 @@ public type DebugPort
 		return try self.pendingThreadId as DebuggeeThreadId otherwise panic("out of range")
 	end 'eventThread'
 
+	/// Take the debuggee's next event where one waits, and else give the wait for one, a coroutine that parks until the system has
+	/// an event for this thread and takes none: call `nextEvent` again once it says `queued`. An event that comes after the look
+	/// ends the wait at once. One that another member of an `awaitAny` beat stays parked for the next: keep its promise and await
+	/// it again, and cancel it before the port's next `nextEvent` or `waitEvent`, which loses nothing. Only the thread that started
+	/// the debuggee may call this, so the caller pins itself to its machine first; on another it panics.
+	public function nextEvent(mutates self) returns DebugPortNext
+		if self.tookEvent(0) then return DebugPortNext.came(self.decodedEvent())
+		let key = self.watch.tied()
+		return DebugPortNext.awaited(async debugArrival(key))
+	end 'nextEvent'
+
+	/// Wait up to `budgetMs` for the debuggee's next event, `timedOut` where none came; 0 takes only one that waits already.
 	public function waitEvent(mutates self, budgetMs DebuggeeWaitMs) returns DebugPortEvent
-		if windowsDebugCall(WindowsDebugVerb.waitEvent, a0: self.scratch.addressOf(EventSlot), a1: budgetMs as RegisterWord, a2: 0, a3: 0, a4: 0) != Win32True 'nothingArrived'
-			return DebugPortEvent.timedOut
-		end 'nothingArrived'
-		let header = self.scratch.word(EventHeaderSlot)
-		self.pendingProcessId = (header shr HighDwordShift) and LowDwordMask
-		self.pendingThreadId = self.scratch.word(EventThreadSlot) and LowDwordMask
-		return self.decodedEvent(header and LowDwordMask)
+		return self.decodedEvent() if self.tookEvent(budgetMs) else DebugPortEvent.timedOut
 	end 'waitEvent'
 
-	function decodedEvent(code RegisterWord) returns DebugPortEvent
+	// tookEvent is whether an event came within budgetMs, which decodedEvent then reads.
+	function tookEvent(mutates self, budgetMs DebuggeeWaitMs) returns bool
+		if windowsDebugCall(WindowsDebugVerb.waitEvent, a0: self.scratch.addressOf(EventSlot), a1: budgetMs as RegisterWord, a2: 0, a3: 0, a4: 0) != Win32True then return false
+		self.pendingProcessId = (self.scratch.word(EventHeaderSlot) shr HighDwordShift) and LowDwordMask
+		self.pendingThreadId = self.scratch.word(EventThreadSlot) and LowDwordMask
+		return true
+	end 'tookEvent'
+
+	function decodedEvent() returns DebugPortEvent
+		let code = self.scratch.word(EventHeaderSlot) and LowDwordMask
 		let thread = try self.pendingThreadId as DebuggeeThreadId otherwise panic("out of range")
 		if code == DebugEventCodeCreateProcess 'processArrived'
 			let process = DebugHandle.wrapping(self.scratch.word(EventProcessHandleSlot))

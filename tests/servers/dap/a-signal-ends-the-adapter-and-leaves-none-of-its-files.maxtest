@@ -1,45 +1,53 @@
+let SignalledAdapterCaseDirName = "dap-ended-by-a-signal"
+
+// IdentityWaitMs bounds the wait for the launched program to tell its identity.
+let IdentityWaitMs = 60000 as SocketDeadlineMs
+
+// toldProgram is the open process of the program of client's session, which client launches and starts, with a breakpoint where
+// stopping is true, once it has told its identity at meeting.
+function toldProgram(mutates client DapClient, consumes meeting harness.Rendezvous, executable FilePath, source FilePath, stopping bool, what String) returns ProcessHandle
+	try launchedToRun(client, executable: executable, source: source, stopping: stopping) otherwise (e) 'unlaunched'
+		panic("{what}: the launch failed: {e.message()}. {client.adapterErrorsReport()}")
+	end 'unlaunched'
+	var met = meeting
+	let told = try met.heard(IdentityWaitMs) otherwise (e) 'untold'
+		panic("{what}: the program told no identity: {e.explained()}")
+	end 'untold'
+	met.close()
+	let identity = try ProcessIdentity.fromString(told) otherwise panic("{what}: '{told}' is no process identity")
+	return try identity.open() otherwise panic("{what}: its program {identity} could not be opened")
+end 'toldProgram'
+
+// launchedToRun has client launch executable and start it, with a breakpoint where stopping is true.
+function launchedToRun(mutates client DapClient, executable FilePath, source FilePath, stopping bool) throws DapClientError
+	_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+	_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(executable))
+	_ = try client.awaitEvent(InitializedEvent)
+	if stopping then _ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(source, line: harness.DebuggedStopLine))
+	_ = try client.request(ConfigurationDoneCommand)
+end 'launchedToRun'
+
 #if not os(Windows)
-	let SignalledAdapterCaseDirName = "dap-ended-by-a-signal"
-
-	// IdentityWaitMs bounds the wait for the launched program to tell its identity.
-	let IdentityWaitMs = 60000 as SocketDeadlineMs
-
-	// launchedToRun has client launch executable and start it, with a breakpoint where stopping is true.
-	function launchedToRun(mutates client DapClient, executable FilePath, source FilePath, stopping bool) throws DapClientError
-		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
-		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(executable))
-		_ = try client.awaitEvent(InitializedEvent)
-		if stopping then _ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(source, line: harness.DebuggedStopLine))
-		_ = try client.request(ConfigurationDoneCommand)
-	end 'launchedToRun'
-
 	// expectSignalledAdapterCleansUp ends an adapter by signal while its program runs, or stands at a breakpoint where stopping is
 	// true, and holds it to ending by that signal, its program gone, and no file of its own left.
 	function expectSignalledAdapterCleansUp(label String, signal Signal, stopping bool) throws TestFailure
 		let what = "the debug adapter sent {signal}"
-		var (meeting, staged, executable) = harness.stagedDebuggee("{SignalledAdapterCaseDirName}-{label}", what: what)
+		let (meeting, staged, executable) = harness.stagedDebuggee("{SignalledAdapterCaseDirName}-{label}", what: what)
 		let source = staged.tree.join(harness.StagedProgramFileName)
 		var started = harness.watchedToStart([signal])
 		var client = DapClient.start(environment: staged.environment())
 		_ = started.cancel()
-		try launchedToRun(client, executable: executable, source: source, stopping: stopping) otherwise (e) 'unlaunched'
-			panic("{what}: the launch failed: {e.message()}. {client.adapterErrorsReport()}")
-		end 'unlaunched'
-		let told = try meeting.heard(IdentityWaitMs) otherwise (e) 'untold'
-			panic("{what}: the program told no identity: {e.explained()}")
-		end 'untold'
-		meeting.close()
-		let identity = try ProcessIdentity.fromString(told) otherwise panic("{what}: '{told}' is no process identity")
-		let program = try identity.open() otherwise panic("{what}: its program {identity} could not be opened")
+		let program = toldProgram(client, meeting: meeting, executable: executable, source: source, stopping: stopping, what: what)
 		if stopping 'atTheBreakpoint'
 			_ = try client.awaitEvent(StoppedEvent) otherwise (e) 'unstopped'
 				panic("{what}: the program did not stop: {e.message()}")
 			end 'unstopped'
 		end 'atTheBreakpoint'
-		let status = client.endedBy(signal)
-		match try program.waitExit(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise panic("{what}: its program {identity} cannot be waited for") 'program'
+		client.sent(signal)
+		let status = client.endOf(signal)
+		match try program.waitExit(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise panic("{what}: its program cannot be waited for") 'program'
 			ended(_) then break
-			stillRunning then panic("{what}: its program {identity} outlived it")
+			stillRunning then panic("{what}: its program outlived it")
 		end 'program'
 		program.close()
 		try harness.expectEndedBySignal(status, signal: signal, errors: client.adapterErrorsReport(), what: what)
@@ -62,3 +70,40 @@ test 'Ctrl-C ends the adapter of a stopped program and leaves none of its files'
 		try expectSignalledAdapterCleansUp("stopped", signal: Signal.interrupt, stopping: true)
 	#endif
 end 'Ctrl-C ends the adapter of a stopped program and leaves none of its files'
+
+// The code of a process that the close of a job's last handle ended (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), where the end of a
+// debugger alone ends its debuggee with STATUS_DEBUGGER_INACTIVE and the end of this test's own tree gives 1.
+let ClosedJobExitCode = 0 as ExitInt
+
+function endingSaid(status Reading with TerminationStatus) returns String
+	return match status 'status'
+		value(ending) gives ending.description()
+		unsupported or
+		denied or
+		ended gives "ended with a status that cannot be read"
+	end 'status'
+end 'endingSaid'
+
+let KilledAdapterCaseDirName = "dap-killed"
+
+test 'the program of a killed adapter ends with it, by the adapter s own job'
+	#if os(Windows)
+		if not (try harness.sessionsRun()) then return
+		let what = "the killed debug adapter"
+		let (meeting, staged, executable) = harness.stagedDebuggee(KilledAdapterCaseDirName, what: what)
+		let source = staged.tree.join(harness.StagedProgramFileName)
+		var client = DapClient.start(environment: staged.environment())
+		let program = toldProgram(client, meeting: meeting, executable: executable, source: source, stopping: false, what: what)
+		client.sent(Signal.kill)
+		// The program's end comes first: the release of the adapter ends what is left of its tree.
+		let waited = try program.waitExit(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise panic("{what}: its program cannot be waited for")
+		_ = client.endOf(Signal.kill)
+		program.close()
+		staged.discard()
+		let said = match waited 'program'
+			ended(status) gives endingSaid(status)
+			stillRunning gives "still running"
+		end 'program'
+		try Expect.equal(said, expected: TerminationStatus.exited(ClosedJobExitCode).description(), message: "its job's close ends the program of {what}")
+	#endif
+end 'the program of a killed adapter ends with it, by the adapter s own job'

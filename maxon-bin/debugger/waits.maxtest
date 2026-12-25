@@ -4,6 +4,15 @@
 	// A wait that a program held by its test outlasts.
 	let waitsShortMs = 1 as Count
 
+	// How long a session waits on a program that stands in its hold, which its waits' count is then read of.
+	let waitsRestMs = 3000 as Count
+
+	// The programs that are paused on their way to their end, and the milliseconds, up to the last, that a pause comes after the
+	// program was let go.
+	let waitsEndRounds = 24 as Count
+
+	let waitsEndDelays = 4 as Count
+
 	// `stand` comes to its hold by a connection to the port of the first argument, which the listener's backlog takes, prints what
 	// it says there, and stands there until the test ends the connection.
 	let standSource = "function stand(says String)\n\tlet words = CommandLine.args()\n\tlet word = try words.get(1) otherwise panic(\"name a port\")\n\tlet number = try int.fromString(word) otherwise panic(\"no number\")\n\tvar hold = try TcpClient.connect(\"127.0.0.1\", port: try number as NetworkPort otherwise panic(\"no port\"), deadlineMs: 10000) otherwise panic(\"no test\")\n\tprint(says)\n\t_ = try hold.readSome(1) otherwise ByteArray.create(0)\n\ttry hold.close() otherwise ignore\nend 'stand'\n"
@@ -58,6 +67,9 @@
 		ended
 		detach
 		printing
+		rest
+		pausedAtItsEnd
+		pauseOvertaken
 	end 'WaitCheck'
 
 	// HostChecks are the checks of a session's waits on a host, whose program they start toward its hold.
@@ -73,13 +85,19 @@
 			return HostChecks{engine: engine, built: built.clone(), countParked: countParked, line: ClientLine.unasked()}
 		end 'of'
 
-		function run(mutates self, check WaitCheck, mutates hold ProgramHold) throws TestFailure
+		// run is a check in one of its rounds, after which no wait of the session has ended for nothing.
+		function run(mutates self, check WaitCheck, mutates hold ProgramHold, round Count) throws TestFailure
 			match check 'check'
 				stopAfterBound then try self.stopsAfterTheBound(hold)
 				ended then try self.endsUnasked(hold)
 				detach then try self.detachesFromAWait(hold)
 				printing then try self.pausesWhilePrinting()
+				rest then try self.restsWithTheProgram(hold)
+				pausedAtItsEnd then try self.pausesAtItsEnd(hold, delayMs: round mod waitsEndDelays)
+				pauseOvertaken then try self.endsWithItsPauseOwed(hold)
 			end 'check'
+			try Expect.equal(engine.host.waitCounts().empty, expected: 0, message: "every wait for the program's next event that ended for one found it")
+			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
 		end 'run'
 
 		function parkedNow() returns Count
@@ -129,7 +147,6 @@
 			hold.letGo()
 			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.reason.holds(StopReason.breakpoint), message: "the next wait gives the stop that came after the bound")
 			engine.terminate()
-			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
 		end 'stopsAfterTheBound'
 
 		function endsUnasked(mutates self, mutates hold ProgramHold) throws TestFailure
@@ -141,7 +158,6 @@
 			try self.comes()
 			hold.letGo()
 			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end comes with no message of the client")
-			try Expect.equal(self.parkedNow(), expected: 0, message: "the program's end leaves no source waiting")
 		end 'endsUnasked'
 
 		function detachesFromAWait(mutates self, mutates hold ProgramHold) throws TestFailure
@@ -150,8 +166,46 @@
 			try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
 			hold.letGo()
 			try Expect.equal(replyLine(engine.awaitDetachedEnd(waitsBoundMs)), expected: replyLine(DebugReply.exited(0)), message: "the program that was let go ends by itself, and its end is seen")
-			try Expect.equal(self.parkedNow(), expected: 0, message: "the detached program's end leaves no source waiting")
 		end 'detachesFromAWait'
+
+		// restsWithTheProgram waits on a program that does nothing: what a host's own looks would count as empty, run finds.
+		function restsWithTheProgram(mutates self, mutates hold ProgramHold) throws TestFailure
+			self.started(Option.none)
+			try self.comes()
+			try Expect.isFalse(self.advanced(HostWait.within(waitsRestMs)).isSome(), message: "the program is held, so nothing settles the run within the bound")
+			hold.letGo()
+			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end comes after the rest")
+		end 'restsWithTheProgram'
+
+		// pausesAtItsEnd pauses a program that was let go to its end. A pause that the host took is answered by its stop or by the
+		// program's end, whichever the system came to first, and by one of them alone.
+		function pausesAtItsEnd(mutates self, mutates hold ProgramHold, delayMs Count) throws TestFailure
+			self.started(Option.none)
+			try self.comes()
+			hold.letGo()
+			if not self.advanced(HostWait.within(delayMs)).isSome() 'running'
+				let refused = engine.pause().isSome()
+				try Expect.isTrue(self.advanced(unbounded()).isSome(), message: "a pause of a program that is ending is answered")
+				if engine.state != ProgramState.ended 'paused'
+					try Expect.isTrue(engine.reason.holds(StopReason.pause) and not refused, message: "the one stop on the way to the end is that of a pause the host took: refused {refused}, {engine.stopReport().reason.name}")
+					self.resumed()
+					try Expect.isTrue(self.advanced(unbounded()).isSome(), message: "the paused program goes on to its end")
+				end 'paused'
+			end 'running'
+			try Expect.isTrue(engine.state == ProgramState.ended, message: "nothing stops the program after the answer to the pause")
+			try Expect.isFalse(engine.breakInPending, message: "the program's end leaves no pause without its answer")
+		end 'pausesAtItsEnd'
+
+		// endsWithItsPauseOwed ends a program as if the system had taken a pause's break-in and the end came before its trap, an order
+		// that no test can make the system take.
+		function endsWithItsPauseOwed(mutates self, mutates hold ProgramHold) throws TestFailure
+			self.started(Option.none)
+			try self.comes()
+			engine.breakInPending = true
+			hold.letGo()
+			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end answers the pause")
+			try Expect.isFalse(engine.breakInPending, message: "the program's end leaves no pause owed")
+		end 'endsWithItsPauseOwed'
 
 		function pausesWhilePrinting(mutates self) throws TestFailure
 			self.started(Option.none)
@@ -171,7 +225,6 @@
 			self.settledWhilePrinting()
 			try Expect.isTrue(engine.reason.holds(StopReason.breakpoint), message: "the breakpoint is heard over the program's output")
 			engine.terminate()
-			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
 		end 'pausesWhilePrinting'
 
 		// settledWhilePrinting relays the output of a program that prints without end until the pending motion settles.
@@ -192,25 +245,48 @@
 		end 'launch'
 	end 'macEngine'
 
-	// checkWaits runs a check on this host, where its waits are parked.
-	function checkWaits(check WaitCheck, source String) throws TestFailure
-		let system = ast.Target.host().system
-		if system != ast.TargetSystem.linux and system != ast.TargetSystem.macos then return
+	// windowsEngine is launchedEngine on Windows.
+	function windowsEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns DebugEngine with WindowsHost
+		let textRva = FrameWalk.textRvaOf(reader)
+		return match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: Option.none, reader: reader) 'launch'
+			refused(reason) gives panic("{reason}")
+			launched(host) gives DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: waitsBoundMs)
+		end 'launch'
+	end 'windowsEngine'
+
+	// checkWaits runs the rounds of a check on this host, each on a program of its own.
+	function checkWaits(check WaitCheck, source String, rounds Count = 1) throws TestFailure
 		let built = BuiltProgram.build("waits-{check.name}", source: source, options: StringArray.create(0))
+		for round in 0 upto rounds 'rounds'
+			try checkRound(check, built: built, round: round)
+		end 'rounds'
+		built.discard()
+	end 'checkWaits'
+
+	function checkRound(check WaitCheck, built BuiltProgram, round Count) throws TestFailure
+		let system = ast.Target.host().system
 		var hold = ProgramHold.open()
 		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: hold.argument())
 		let registry = LaunchRegistry.start()
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
 		if system == ast.TargetSystem.linux 'linux'
 			var checks = HostChecks.of(launchedEngine(program, reader: built.reader()), built: built, countParked: function(host PtraceHost) gives host.child.waits.arrivals.count())
-			try checks.run(check, hold: hold) otherwise (failure) 'failed'
+			try checks.run(check, hold: hold, round: round) otherwise (failure) 'failed'
 				hold.close()
 				registry.ended()
 				throw failure
 			end 'failed'
-		end 'linux' else 'macos'
+		end 'linux' else if system == ast.TargetSystem.windows 'windows'
+			var checks = HostChecks.of(windowsEngine(program, reader: built.reader()), built: built, countParked: function(host WindowsHost) gives host.child.waits.arrivals.count())
+			try checks.run(check, hold: hold, round: round) otherwise (failure) 'failed'
+				hold.close()
+				registry.ended()
+				throw failure
+			end 'failed'
+		end 'windows' else 'macos'
+			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
 			var checks = HostChecks.of(macEngine(program, reader: built.reader(), ring: Option.none, registry: registry), built: built, countParked: function(host MacosHost) gives host.child.waits.arrivals.count())
-			try checks.run(check, hold: hold) otherwise (failure) 'failed'
+			try checks.run(check, hold: hold, round: round) otherwise (failure) 'failed'
 				hold.close()
 				registry.ended()
 				throw failure
@@ -219,8 +295,7 @@
 		Scheduler.unpinFromMachine()
 		hold.close()
 		registry.ended()
-		built.discard()
-	end 'checkWaits'
+	end 'checkRound'
 
 	// streamHeard starts a program that fills the ring of its debug stream past its half and stands in its hold without a word, so that
 	// the fill alone can end the wait before its bound.
@@ -268,7 +343,6 @@
 	end 'a wait gives every source that has come, whichever came first'
 
 	test 'the debug stream s fill ends the wait of the session that reads it'
-		if ast.Target.host().system == ast.TargetSystem.windows then return
 		var hold = ProgramHold.open()
 		try streamHeard(hold) otherwise (failure) 'failed'
 			hold.close()
@@ -292,4 +366,16 @@
 	test 'the pause and the breakpoint of a program that prints without end are heard'
 		try checkWaits(WaitCheck.printing, source: printingSource)
 	end 'the pause and the breakpoint of a program that prints without end are heard'
+
+	test 'a session at rest with its program ends no wait for nothing'
+		try checkWaits(WaitCheck.rest, source: "{heldSource}{standSource}")
+	end 'a session at rest with its program ends no wait for nothing'
+
+	test 'a pause of a program that is ending is answered by its stop or by the end, once'
+		try checkWaits(WaitCheck.pausedAtItsEnd, source: "{heldSource}{standSource}", rounds: waitsEndRounds)
+	end 'a pause of a program that is ending is answered by its stop or by the end, once'
+
+	test 'the end of a program answers a pause whose stop it came before'
+		try checkWaits(WaitCheck.pauseOvertaken, source: "{heldSource}{standSource}")
+	end 'the end of a program answers a pause whose stop it came before'
 #endif

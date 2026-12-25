@@ -2662,8 +2662,9 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 |--------|---------|--------|-------------|
 | `DebugPort.create()` | `DebugPort` | — | A port with its scratch region and its table of held threads reserved. |
 | `isReady()` | `bool` | — | True while the scratch region and the table are held. |
-| `close()` | — | — | Resume every thread the port holds, and release the scratch region and the table. The drop does the same. |
-| `waitEvent(budgetMs DebuggeeWaitMs)` | `DebugPortEvent` | — | Wait up to `budgetMs` for the next debug event. |
+| `close()` | — | — | End a parked wait of `nextEvent` with `released`, resume every thread the port holds, and release the scratch region and the table. The drop does the same. |
+| `nextEvent()` | `DebugPortNext` | — | Take the debuggee's next event where one waits, and else give the wait for one: a coroutine that parks until the system has an event for this thread and takes none, so call `nextEvent` again once it says `queued`. An event that comes after the look ends the wait at once. A wait that another member of an `awaitAny` beat stays parked: keep its promise and await it again, and cancel it before the port's next `nextEvent` or `waitEvent`, which loses nothing. Only the thread that started the debuggee is told of its events, so the caller pins itself to its machine (`Scheduler.pinToMachine`) before the launch; a wait on a thread that started none panics. |
+| `waitEvent(budgetMs DebuggeeWaitMs)` | `DebugPortEvent` | — | Wait up to `budgetMs` for the next debug event, holding the thread; 0 takes only one that waits already. |
 | `eventThread()` | `DebuggeeThreadId` | — | The thread that reported the last event. |
 | `continueEvent(disposition DebugDisposition)` | `bool` | — | Let the debuggee run on from the last event, `handled` or `unhandled`; true when the OS accepted it. |
 | `readMemory(process DebugHandle, address DebuggeeAddress, count DebuggeeByteCount)` | `ByteArray` | `DebuggeeError.unreadable` | `count` bytes of the debuggee's memory; a short read throws. |
@@ -2711,6 +2712,31 @@ end 'DebugPortEvent'
 | `libraryLoaded` | A DLL loaded. |
 | `exception` | An exception, with its fault code and address. |
 | `other` | Any other debug event. |
+
+### DebugPortNext
+
+```maxon
+union DebugPortNext
+	came(event DebugPortEvent)
+	awaited(arrival Promise with DebugPortArrival)
+end 'DebugPortNext'
+```
+
+What `DebugPort.nextEvent` found: `came` (the debuggee's next event, which `continueEvent` answers) or `awaited` (no event
+waits, and the coroutine parks until one does).
+
+### DebugPortArrival
+
+```maxon
+enum DebugPortArrival
+	queued
+	released
+	cancelled
+end 'DebugPortArrival'
+```
+
+Why a wait of `DebugPort.nextEvent` ended: `queued` (an event waits to be taken), `released` (the port was closed, or made
+another wait since) or `cancelled` (the waiting coroutine was cancelled).
 
 ### ProcessTrace
 

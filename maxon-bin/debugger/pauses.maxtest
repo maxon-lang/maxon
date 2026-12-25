@@ -1,0 +1,174 @@
+#if os(Linux)
+	// A program that comes to its hold twice, before and after its execve, is let go of each.
+	let pausesHolds = 2 as Count
+
+	// The words that the call reads, after its instruction: the path, the argument and the array of the two.
+	let pausesPathAt = 16 as Count
+
+	let pausesPathBytes = 16 as Count
+
+	let pausesArgumentBytes = 8 as Count
+
+	function pausesWord(value Count) returns ByteArray
+		var bytes = ByteArray.create(0)
+		for lane in 0 upto wordBytes 'lanes'
+			bytes.push(((value shr (lane * 8)) and 0xFF) as Byte)
+		end 'lanes'
+		return bytes
+	end 'pausesWord'
+
+	function pausesPadded(text String, to Count) returns ByteArray
+		var bytes = text.toByteArray()
+		while bytes.count() < to 'zeros'
+			bytes.push(0)
+		end 'zeros'
+		return bytes
+	end 'pausesPadded'
+
+	// executes has a stopped thread run into an execve of its own program with the same argument, written over the program's first
+	// instructions, which no thread comes to again.
+	function executes(host PtraceHost, thread Count, argument String)
+		let path = plus(host.entry, by: pausesPathAt)
+		let given = plus(path, by: pausesPathBytes)
+		let array = plus(given, by: pausesArgumentBytes)
+		let arm = host.arch == ast.TargetArch.arm64
+		let instruction = [0x01, 0x00, 0x00, 0xD4] as ByteArray if arm else [0x0F, 0x05] as ByteArray
+		var bytes = ByteArray.create(0)
+		bytes.append(instruction)
+		while bytes.count() < pausesPathAt 'gap'
+			bytes.push(0)
+		end 'gap'
+		bytes.append(pausesPadded("/proc/self/exe", to: pausesPathBytes))
+		bytes.append(pausesPadded(argument, to: pausesArgumentBytes))
+		bytes.append(pausesWord(path))
+		bytes.append(pausesWord(given))
+		bytes.append(pausesWord(0))
+		let id = thread as DebuggeeThreadId
+		try host.trace.writeCode(id, address: host.entry as DebuggeeAddress, content: bytes) otherwise panic("the call cannot be written")
+		// The pc, the call's number and its three arguments, by their places in the block of the registers.
+		let places = [(256, host.entry), (64, 221), (0, path), (8, array), (16, 0)] if arm else [(128, host.entry), (80, 59), (112, path), (104, array), (96, 0)]
+		var block = try host.trace.registers(id) otherwise panic("the registers of {thread} cannot be read")
+		for (place, value) in places 'registers'
+			let at = try place as RegisterOffset otherwise panic("the register at {place} has no place")
+			block = try block.with(at, word: registerWordOf(value)) otherwise panic("the register at {place} is past the block")
+		end 'registers'
+		try host.trace.setRegisters(id, block: block) otherwise panic("the registers of {thread} cannot be written")
+	end 'executes'
+
+	// threadPastFirst is a thread of the program that is not its first.
+	function threadPastFirst(host PtraceHost) returns Count
+		for id in host.threadList() 'threads'
+			if id != host.processId then return id
+		end 'threads'
+		panic("the program has one thread")
+	end 'threadPastFirst'
+
+	function heldBack(mutates host PtraceHost, thread Count, held bool)
+		let i = host.indexOf(thread).unwrap()
+		var t = host.threadAt(i)
+		t.held = held
+		host.setThread(i, thread: t)
+	end 'heldBack'
+
+	// trapIn is the thread that a report says stopped at a SIGTRAP.
+	function trapIn(report TraceReport) returns Option with Count
+		return match report 'report'
+			stopped(thread, signal, event) gives Option.some(thread as Count) if event == TraceEvent.signalStop and signal == signalOf(trapSignalName) else Option.none
+			exited or
+			killed gives Option.none
+			nothing gives panic("no thread took the break-in")
+		end 'report'
+	end 'trapIn'
+
+	// trapTaken runs the program, but for the thread held back, until one of its threads stands at the break-in's SIGTRAP, and gives that
+	// thread with its report, which the host has yet to hear.
+	function trapTaken(mutates host PtraceHost) returns (Count, TraceReport)
+		host.runOn()
+		while true 'reports'
+			let report = host.trace.wait(waitsBoundMs as DebuggeeWaitMs, target: TraceWaitTarget.process(host.processId as DebuggeeProcessId))
+			let stood = trapIn(report)
+			if stood.isSome() then return (stood.unwrap(), report)
+			_ = host.heard(report, collecting: false)
+		end 'reports'
+		panic("the reports of the program ended")
+	end 'trapTaken'
+
+	// pausedAcrossExecve holds the program where a pause can be lost: one thread stands at the break-in's signal, and another's execve
+	// ends it before the host looks at that signal.
+	function pausedAcrossExecve(mutates checks HostChecks with PtraceHost, mutates hold ProgramHold) throws TestFailure
+		checks.started(Option.none)
+		try checks.comes()
+		if checks.engine.pause().isSome() then panic("the program cannot be paused")
+		try Expect.isTrue(checks.advanced(unbounded()).isSome(), message: "the program is paused")
+		let caller = threadPastFirst(checks.engine.host)
+		executes(checks.engine.host, thread: caller, argument: hold.argument().joined(separator: ""))
+		heldBack(checks.engine.host, thread: caller, held: true)
+		checks.resumed()
+		if checks.engine.pause().isSome() then panic("the program cannot be paused again")
+		let (stood, trap) = trapTaken(checks.engine.host)
+		heldBack(checks.engine.host, thread: caller, held: false)
+		checks.engine.host.runThread(checks.engine.host.indexOf(caller).unwrap())
+		let exit = checks.engine.host.trace.wait(waitsBoundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(stood as DebuggeeThreadId))
+		try Expect.isTrue(exit.arrived(), message: "the execve takes the thread out of its stop")
+		try Expect.isFalse(checks.engine.host.heard(trap, collecting: false).isSome(), message: "the thread stands at the signal no longer")
+		_ = checks.engine.host.heard(exit, collecting: false)
+		try Expect.isTrue(checks.advanced(HostWait.within(waitsBoundMs)).isSome() and checks.engine.state != ProgramState.ended, message: "the pause stops the program that the execve began")
+		try Expect.isTrue(checks.engine.reason.holds(StopReason.pause), message: "the stop is the pause's")
+		try goesOnToItsEnd(checks, hold: hold, holds: pausesHolds)
+	end 'pausedAcrossExecve'
+
+	// pausedTwice asks for a pause again while a thread stands at the first one's signal, which the host has yet to hear of.
+	function pausedTwice(mutates checks HostChecks with PtraceHost, mutates hold ProgramHold) throws TestFailure
+		checks.started(Option.none)
+		try checks.comes()
+		if checks.engine.pause().isSome() then panic("the program cannot be paused")
+		let process = TraceWaitTarget.process(checks.engine.host.processId as DebuggeeProcessId)
+		if not checks.engine.host.trace.awaitReport(waitsBoundMs as DebuggeeWaitMs, target: process) then panic("no thread took the break-in")
+		if checks.engine.pause().isSome() then panic("the program cannot be asked to pause again")
+		try Expect.isTrue(checks.advanced(unbounded()).isSome() and checks.engine.reason.holds(StopReason.pause), message: "the program is paused")
+		try Expect.isTrue(checks.engine.host.breakInsOwed == 0 and checks.engine.host.queued.isEmpty(), message: "no signal is left that a detach would hand to the program")
+		try goesOnToItsEnd(checks, hold: hold, holds: 1)
+	end 'pausedTwice'
+
+	// goesOnToItsEnd runs a paused program through its holds to its end, which nothing stops it before.
+	function goesOnToItsEnd(mutates checks HostChecks with PtraceHost, mutates hold ProgramHold, holds Count) throws TestFailure
+		checks.resumed()
+		if holds > 1 then try checks.comes()
+		for _ in 0 upto holds 'holds'
+			hold.letGo()
+		end 'holds'
+		try Expect.isTrue(checks.advanced(unbounded()).isSome() and checks.engine.state == ProgramState.ended, message: "one stop answers the pause, and the program goes on to its end")
+	end 'goesOnToItsEnd'
+
+	function checkedPause(mutates checks HostChecks with PtraceHost, mutates hold ProgramHold, second bool) throws TestFailure
+		if second 'second'
+			try pausedTwice(checks, hold: hold)
+			return
+		end 'second'
+		try pausedAcrossExecve(checks, hold: hold)
+	end 'checkedPause'
+
+	function checkPause(name String, second bool) throws TestFailure
+		let built = BuiltProgram.build("pauses-{name}", source: "{heldSource}{standSource}", options: StringArray.create(0))
+		var hold = ProgramHold.open()
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: hold.argument())
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		var checks = HostChecks.of(launchedEngine(program, reader: built.reader()), built: built, countParked: function(host PtraceHost) gives host.child.waits.arrivals.count())
+		try checkedPause(checks, hold: hold, second: second) otherwise (failure) 'failed'
+			checks.engine.terminate()
+			hold.close()
+			throw failure
+		end 'failed'
+		Scheduler.unpinFromMachine()
+		hold.close()
+		built.discard()
+	end 'checkPause'
+
+	test 'a pause whose signal an execve ends with its thread stops the program that the execve began'
+		try checkPause("execve", second: false)
+	end 'a pause whose signal an execve ends with its thread stops the program that the execve began'
+
+	test 'a pause asked for again before the first one s stop is answered by that stop'
+		try checkPause("twice", second: true)
+	end 'a pause asked for again before the first one s stop is answered by that stop'
+#endif

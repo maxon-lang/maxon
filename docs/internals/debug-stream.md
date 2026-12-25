@@ -98,7 +98,8 @@ against each other only.
 
 The reader that published a segment may make its doorbell, once, and wait on it in place of looking at the ring again and
 again: a FIFO at `/dev/shm/<segment name>.wake` on Linux and `/tmp/<segment name>.wake` on macOS, readable and writable by
-its owner alone as the segment is, and on Windows an auto-reset event named `<segment name>.wake`.
+its owner alone as the segment is, and on Windows an event named `<segment name>.wake`, which stays set until the
+reader's next arm resets it.
 
 The reader arms the word at offset 80 with the fill it wants a wake at, in bytes, then looks at the ring again, and waits
 only where the ring holds less than the fill or its oldest unread entry is uncommitted. A producer's commit loads the word;

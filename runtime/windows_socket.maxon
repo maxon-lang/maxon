@@ -806,39 +806,31 @@
 
 	// transmitOverlapped sends count bytes of a file from an offset by one TransmitFile and parks the green thread until it
 	// has completed or a deadline has passed: the count it moved, transferExpired or -error. The event of its OVERLAPPED is
-	// manual-reset, tied to the port before the call by a wait completion packet whose key is a user event's entry, so the
-	// packet is queued once the call completes. A wait that ends without the call, the deadline, the coroutine's cancel or
-	// the socket's close, cancels it, which resets the connection, and waits in the blocking bracket for the cancel to
-	// complete, since the kernel writes into the OVERLAPPED until it has. A call that had completed before the cancel took
-	// hold has sent its bytes and keeps its answer, as Go's execIO reads an operation's result after its cancel.
+	// manual-reset, tied to an entry before the call (eventObjectTied), so the entry is readied once the call completes. A wait
+	// that ends without the call, the deadline, the coroutine's cancel or the socket's close, cancels it, which resets the
+	// connection, and waits in the blocking bracket for the cancel to complete, since the kernel writes into the OVERLAPPED until
+	// it has. A call that had completed before the cancel took hold has sent its bytes and keeps its answer, as Go's execIO reads an
+	// operation's result after its cancel.
 	function transmitOverlapped(fd Count, file Count, from Count, count Count, deadline Count) returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
 		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName)
 		if event == 0 then return __Raw.wrappingSub(0, right: einval)
-		let packet = waitPacketMade(scheduler)
-		if packet == 0 'unpacketed'
-			closeHandle(event)
-			return __Raw.wrappingSub(0, right: einval)
-		end 'unpacketed'
-		let entry = eventUserNew()
+		let entry = eventObjectNew()
 		let overlapped = allocUncounted(overlappedBytes)
 		__Raw.storeWord(overlapped, offset: overlappedOffsetOffset, value: from)
 		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
 		var moved = 0 as Count
 		var failure = 0 as Count
-		if waitPacketAssociated(scheduler, packet: packet, object: event, key: entryKey(entry)) == packetUntied 'untied'
-			failure = __Raw.wrappingSub(0, right: einval)
-		end 'untied' else 'tied'
+		if eventObjectTied(entry, object: event) 'tied'
 			failure = transmitStarted(fd, file: file, count: count, overlapped: overlapped, entry: entry, deadline: deadline)
-		end 'tied'
+		end 'tied' else 'untied'
+			failure = __Raw.wrappingSub(0, right: einval)
+		end 'untied'
 		if failure == 0 'completed'
 			var flags = 0 as Count
 			failure = boolResult(__Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0, arg5: __Raw.addressOf(flags)))
 		end 'completed'
-		_ = waitPacketCancelled(scheduler, packet: packet)
-		closeHandle(packet)
+		eventRelease(entry)
 		closeHandle(event)
-		eventUserFree(entry)
 		freeUncounted(overlapped)
 		if failure != 0 then return failure
 		return dword(moved)

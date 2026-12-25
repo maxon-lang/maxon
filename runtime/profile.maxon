@@ -165,17 +165,79 @@ end 'profileWriteWord'
 	end 'portWriteContext'
 
 	// portWaitEvent waits at most a1 milliseconds for a debug event into the DEBUG_EVENT at a0, in the blocking bracket, since
-	// it parks the thread; only the thread that started the debuggee may wait for its events.
+	// it parks the thread; a look (a1 is 0) parks nothing and stays out of it. Only the thread that started the debuggee may wait
+	// for its events.
 	function portWaitEvent(a0 Count, a1 Count) returns Count
 		#if os(Windows)
-			enterBlocking()
+			let parks = a1 != 0
+			if parks then enterBlocking()
 			let came = dword(__Raw.callImport2("WaitForDebugEvent", arg1: a0, arg2: a1))
-			exitBlocking()
+			if parks then exitBlocking()
 			return came
 		#else
 			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
 		#endif
 	end 'portWaitEvent'
+
+	// portWatchNew is the event entry of a debug port's waits, which portWatchRelease gives back.
+	function portWatchNew() returns Count
+		#if os(Windows)
+			return eventObjectNew()
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWatchNew'
+
+	// portWatchTie ties the entry a0 to the calling thread's debug object, which the system signals while an event of the thread's
+	// debuggees waits and clears only in a look that finds none (portWaitEvent of 0), so the caller makes that look before each tie:
+	// an event that comes between the two is what the object is signalled with, and the tie keeps it. It gives the key that
+	// portWatchAwait takes. Delve's Windows target blocks the thread that it locked in WaitForDebugEvent with no timeout
+	// (proc_windows.go, waitForDebugEvent), which here would hold a machine that the session's other waits are to run on.
+	function portWatchTie(a0 Count) returns Count
+		#if os(Windows)
+			let object = __Raw.callHost0(ntdllFunction("DbgUiGetThreadDebugObject"))
+			if object == 0 then panic("a wait for a debug event on a thread that started no debuggee: a green thread pins itself to its machine (Scheduler.pinToMachine) before it starts one, and waits for its events on that pin")
+			if not eventObjectTied(a0, object: object) then panic("the event queue cannot wait for the thread's debug object")
+			return entryKey(a0)
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWatchTie'
+
+	// portWatchAwait parks the running green thread, on any thread, until the debug object that the tie of the key a0 was made to is
+	// signalled, the entry is released or tied anew, or the coroutine is cancelled, and gives which (arrivalOf). It takes no event.
+	function portWatchAwait(a0 Count) returns Count
+		#if os(Windows)
+			let entry = eventKeyHeld(a0)
+			if entry == noEntry then return arrivalReleased
+			// This wait's own count is the one.
+			if usersCount(entry, users: entryWaitingOffset) != 1 then panic("two coroutines wait for one debug port's event")
+			let answer = arrivalOf(eventWait(entry, mode: eventRead, deadline: eventNoDeadline))
+			eventKeyDone(entry)
+			return answer
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWatchAwait'
+
+	// portWatchRelease ends a wait that is parked on the entry a0, waits until it has left, and gives the entry back.
+	function portWatchRelease(a0 Count)
+		#if os(Windows)
+			eventForget(a0)
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWatchRelease'
+
+	// The word of the box of a __ManagedDebugWatch (stdlib/system/debuggee/managedDebugWatch.maxon): the entry, 0 where none is made
+	// or it is released.
+	let portWatchWordOffset = 0 as Count
+
+	// portWatchDrop is the drop of a __ManagedDebugWatch; the drop routine frees the box after.
+	function portWatchDrop(box Count)
+		let entry = __Raw.loadWord(box, offset: portWatchWordOffset)
+		if entry != 0 then portWatchRelease(entry)
+	end 'portWatchDrop'
 
 	function portContinueEvent(a0 Count, a1 Count, a2 Count) returns Count
 		#if os(Windows)

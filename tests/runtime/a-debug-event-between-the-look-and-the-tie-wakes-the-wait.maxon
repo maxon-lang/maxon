@@ -1,0 +1,143 @@
+// A debugger's wait for its next debug event ties an event entry to its thread's debug object (portWatchTie) after a look that found
+// none (portWaitEvent of 0). An event that comes between the two is not lost: the test lets the debuggee run after its look, waits on
+// the object itself until an event is there, which takes none, and only then ties. The wait answers at once and leaves the event to be
+// taken. A wait that is parked while the debuggee is held ends at the debuggee's next event, one that is cancelled takes nothing, and
+// once the entry is released a wait on its last key says so. The debuggee is held at an event wherever nothing may come.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> an event between the look and the tie answered the wait, and waited to be taken
+//> an event under the parked wait answered it, and waited to be taken
+//> a cancel ended the parked wait
+//> the event after the cancel waited to be taken
+//> a wait on a released entry said released
+//> the debuggee exited with 3
+
+// DEBUG_EVENT: its code and the process's id in the first word, the thread's id in the second, and an exit's code in the third.
+let testEventBytes = 0xB0 as Count
+
+let testThreadOffset = 8 as Count
+
+let testExitCodeOffset = 16 as Count
+
+let testProcessShift = 32 as Count
+
+let testExitProcessCode = 5 as Count
+
+let testExceptionCode = 1 as Count
+
+// DBG_CONTINUE, which passes the loader's breakpoint of the debuggee as every other event.
+let testContinueHandled = 0x00010002 as Count
+
+let testInfiniteWait = 0xFFFFFFFF as Count
+
+function main() returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to pin to")
+	testLaunch()
+	let event = alloc(testEventBytes)
+	if portWaitEvent(event, a1: testInfiniteWait) == 0 then panic("the debuggee never reported its creation")
+	let watch = portWatchNew()
+	testBetween(watch, event: event)
+	testUnderThePark(watch, event: event)
+	testCancelled(watch, event: event)
+	let key = portWatchTie(watch)
+	portWatchRelease(watch)
+	if portWatchAwait(key) != arrivalReleased then panic("a wait on a released entry did not say so")
+	testWrite("a wait on a released entry said released\n")
+	let code = testRunOut(event)
+	free(event)
+	Scheduler.unpinFromMachine()
+	testWrite("the debuggee exited with {code}\n")
+	return 0
+end 'main'
+
+// testLaunch starts a command interpreter that exits with 3 as this thread's debuggee.
+function testLaunch()
+	let command = wideOf("cmd.exe /d /c exit 3")
+	let startup = alloc(startupBytes)
+	zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
+	__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+	let process = alloc(processBytes)
+	let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: debugOnlyThisProcess, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+	let failure = win32Error()
+	freeUncounted(command)
+	free(startup)
+	if started == 0 then panic("the debuggee was not started: {failure}")
+	closeHandle(__Raw.loadWord(process, offset: processThreadOffset))
+	closeHandle(__Raw.loadWord(process, offset: processHandleOffset))
+	free(process)
+end 'testLaunch'
+
+function testBetween(watch Count, event Count)
+	testQuiet(event)
+	testContinue(event)
+	let object = __Raw.callHost0(ntdllFunction("DbgUiGetThreadDebugObject"))
+	enterBlocking()
+	let signalled = dword(__Raw.callImport2("WaitForSingleObject", arg1: object, arg2: testInfiniteWait))
+	exitBlocking()
+	if signalled != waitObjectSignalled then panic("the wait on the debug object, which has no limit, answered {signalled}")
+	if portWatchAwait(portWatchTie(watch)) != arrivalQueued then panic("the event did not answer the wait")
+	testTake(event)
+	testWrite("an event between the look and the tie answered the wait, and waited to be taken\n")
+end 'testBetween'
+
+function testUnderThePark(watch Count, event Count)
+	testQuiet(event)
+	let key = portWatchTie(watch)
+	let parked = async portWatchAwait(key)
+	Scheduler.yield()
+	testContinue(event)
+	if await parked != arrivalQueued then panic("the event did not end the parked wait")
+	testTake(event)
+	testWrite("an event under the parked wait answered it, and waited to be taken\n")
+end 'testUnderThePark'
+
+function testCancelled(watch Count, event Count)
+	testQuiet(event)
+	let key = portWatchTie(watch)
+	let parked = async portWatchAwait(key)
+	Scheduler.yield()
+	parked.requestCancel()
+	if await parked != arrivalCancelled then panic("a cancel did not end the parked wait")
+	testWrite("a cancel ended the parked wait\n")
+	testContinue(event)
+	if portWatchAwait(portWatchTie(watch)) != arrivalQueued then panic("no event came after the cancel")
+	testTake(event)
+	testWrite("the event after the cancel waited to be taken\n")
+	testQuiet(event)
+end 'testCancelled'
+
+// testQuiet has the debuggee held at the event in the record and nothing more to report: the look that finds none clears the object's
+// signal. An event that another of its threads had reported before the hold takes the record's place, once the record's is answered.
+function testQuiet(event Count)
+	let behind = alloc(testEventBytes)
+	while portWaitEvent(behind, a1: 0) != 0 'behind'
+		testContinue(event)
+		for word in 0 upto testEventBytes / wordBytes 'words'
+			__Raw.storeWord(event, offset: word * wordBytes, value: __Raw.loadWord(behind, offset: word * wordBytes))
+		end 'words'
+	end 'behind'
+	free(behind)
+end 'testQuiet'
+
+function testTake(event Count)
+	if portWaitEvent(event, a1: 0) == 0 then panic("a wait that was answered left no event to take")
+end 'testTake'
+
+function testContinue(event Count)
+	let ids = __Raw.loadWord(event, offset: 0)
+	if portContinueEvent(ids shr testProcessShift, a1: dword(__Raw.loadWord(event, offset: testThreadOffset)), a2: testContinueHandled) == 0 then panic("the event was not answered")
+end 'testContinue'
+
+// testRunOut answers every event up to the debuggee's exit and gives its code.
+function testRunOut(event Count) returns Count
+	while dword(__Raw.loadWord(event, offset: 0)) != testExitProcessCode 'events'
+		testContinue(event)
+		if portWaitEvent(event, a1: testInfiniteWait) == 0 then panic("the debuggee never reported its exit")
+	end 'events'
+	let code = dword(__Raw.loadWord(event, offset: testExitCodeOffset))
+	testContinue(event)
+	return code
+end 'testRunOut'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

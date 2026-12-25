@@ -1208,7 +1208,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return DebugReply.stopped(self.stopReport())
 	end 'stopAt'
 
+	// ended is the program's end, which answers a pause whose stop it came before too.
 	function ended(mutates self, code Count) returns DebugReply
+		breakInPending = false
 		let crashed = self.reason.holds(StopReason.fault)
 		state = ProgramState.ended
 		if crashed 'crash'
@@ -1249,7 +1251,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// stop answers it: the break-in's, or another that beat it, after which the break-in's trap is passed by the run it comes in.
 	function pause(mutates self) returns Option with DebugReply
 		if self.exposing().isSome() then return Option.none
-		if not host.breakIn() then return Option.some(DebugReply.failed("the program cannot be interrupted: the system refused to break into it"))
+		// A pause asked for again shares the break-in on its way: a second one would outlive the stop that answers both.
+		if not breakInPending and not host.breakIn() then return Option.some(DebugReply.failed("the program cannot be interrupted: the system refused to break into it"))
 		breakInPending = true
 		var p = self.takePending()
 		p.pauseAsked = true

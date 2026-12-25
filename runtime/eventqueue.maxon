@@ -35,6 +35,9 @@
 //   the waits only, or take it from a child's), which the event queue's kqueue reports readable; on Windows a wait completion
 //   packet that ties the process's handle to the port, keyed by the entry. Its event only says that the process may have ended: the
 //   waiter asks the host once it is woken.
+// - A waitable object's on Windows (eventObjectNew), a handle that the system signals, whose wait packet is tied anew for each park
+//   (eventObjectTied). The object's signal stands until its owner's look takes it, so the owner looks before each tie. It is the way
+//   of every wait of a green thread for a handle's signal; a process's and an exit's entries are tied by it too, once.
 // - A Mach port's (entryKindPort, macOS alone), a receive right's name whose EVFILT_MACHPORT filter reports, in the mode eventRead,
 //   that a message is queued, and takes nothing. Its waiter holds the entry's key and not the entry (eventKeyHeld), and looks at
 //   the port before each park, since the filter reports only the port's going from empty to holding a message (portAwaited).
@@ -137,6 +140,16 @@ let entryKindExit = 5 as Count
 // The entry of the receive right that a debugger's exceptions are raised to (portWatched).
 #if os(macOS)
 	let entryKindPort = 7 as Count
+#endif
+
+// The entry of a waitable object that is no process (eventObjectNew).
+#if os(Windows)
+	let entryKindObject = 8 as Count
+
+	// isPacketKind is whether the readiness of an entry of a kind is the completion of a wait packet that the entry holds.
+	function isPacketKind(kind Count) returns bool
+		return kind == entryKindProcess or kind == entryKindExit or kind == entryKindObject
+	end 'isPacketKind'
 #endif
 
 let nanosPerMilli = 1000000 as Count
@@ -848,7 +861,7 @@ function eventKeyed(key Count, evicts bool)
 	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
 end 'eventKeyed'
 
-#if os(macOS)
+#if os(macOS) or os(Windows)
 	// eventKeyHeld counts a wait in to the entry that a key names, for a party that holds the key and not the entry, and gives the
 	// entry, or noEntry where the key is noEntry, was made for an earlier owner, or the entry's close has seen its last wait off.
 	// The count keeps the entry from being given back (eventForget waits for it) until eventKeyDone, so the party may read the
@@ -865,6 +878,22 @@ end 'eventKeyed'
 	function eventKeyDone(entry Count)
 		usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
 	end 'eventKeyDone'
+
+	// The answers of a debugger's wait for what its system has for it, numbered as stdlib's MachExceptionArrival and
+	// DebugPortArrival, in their order.
+	let arrivalQueued = 0 as Count
+
+	let arrivalReleased = 1 as Count
+
+	let arrivalCancelled = 2 as Count
+
+	// arrivalOf is the answer that the status of such a wait makes.
+	function arrivalOf(status Count) returns Count
+		if status == eventReady then return arrivalQueued
+		if status == eventCancelled then return arrivalCancelled
+		if status != eventClosed then panic("a debugger's wait ended with status {status}")
+		return arrivalReleased
+	end 'arrivalOf'
 #endif
 
 // deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
@@ -888,9 +917,10 @@ end 'deliveryLeft'
 // process's entries have a list of their own, since a notification that the system keeps for one of them may arrive after the
 // entry is free, and it would be taken for an event of another kind of entry if one of those were made of it.
 function freeListOf(kind Count) returns Count
-	if kind == entryKindProcess then return schedProcessEntryFreeOffset
 	#if os(Windows)
-		if kind == entryKindExit then return schedProcessEntryFreeOffset
+		if isPacketKind(kind) then return schedProcessEntryFreeOffset
+	#else
+		if kind == entryKindProcess then return schedProcessEntryFreeOffset
 	#endif
 	return schedEntryFreeOffset
 end 'freeListOf'
@@ -956,12 +986,23 @@ function entryOfPage(page Count, slot Count) returns Count
 	return __Raw.wrappingAdd(page, right: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
 end 'entryOfPage'
 
-// entryGive puts an entry on the free list, its state words as they are: its next take empties them. It advances the entry's
-// sequence first and then waits until no take is delivering an event of it, so that no event of its owner reaches it once it
-// is free: a take that counted itself in before the advance delivers to the owner, and one after it finds its key old. The wait
-// is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that leaves the
-// count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
+// entryGive puts an entry on the free list, its state words as they are: its next take empties them. No event of its owner reaches
+// it once it is free (deliveriesDrained).
 function entryGive(scheduler Count, entry Count)
+	deliveriesDrained(scheduler, entry: entry)
+	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
+	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
+	lock(scheduler, offset: schedLockOffset)
+	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
+	unlock(scheduler, offset: schedLockOffset)
+	testStateChanged(scheduler)
+end 'entryGive'
+
+// deliveriesDrained makes every key of an entry so far an old one: it advances the entry's sequence and then waits until no take is
+// delivering an event of it. A take that counted itself in before the advance has delivered by then, and one after it finds its key
+// old. The wait is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that
+// leaves the count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
+function deliveriesDrained(scheduler Count, entry Count)
 	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
 	let block = semaBlock(__Raw.threadContext())
 	while true 'delivering'
@@ -976,13 +1017,7 @@ function entryGive(scheduler Count, entry Count)
 		#endif
 		semasleep(block)
 	end 'delivering'
-	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
-	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
-	lock(scheduler, offset: schedLockOffset)
-	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
-	unlock(scheduler, offset: schedLockOffset)
-	testStateChanged(scheduler)
-end 'entryGive'
+end 'deliveriesDrained'
 
 #if os(Windows) or os(macOS)
 	// eventWaitCut is a delay of a take that waits, cut to the longest wait the system is given.
@@ -1238,8 +1273,8 @@ end 'tookBreak'
 	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred.
 	let waitPacketMessage = 0 as Count
 
-	// A process's and an open process's exit's entry hold their wait packet where a handle's holds the OVERLAPPED of a read, noPacket
-	// once it is untied (waitPacketUntie).
+	// An entry of a waitable object, a process's and an open process's exit's among them, holds its wait packet where a handle's
+	// holds the OVERLAPPED of a read, noPacket once it is untied (waitPacketUntie).
 	let entryPacketOffset = entryReadOverlappedOffset
 
 	// Such an entry holds the handle its packet is tied to where a handle's holds the OVERLAPPED of a write, which only the dump of the
@@ -1443,11 +1478,11 @@ end 'tookBreak'
 	// kind does not say is its own is left out.
 	function completionQueued(entry Count, key Count, list Count) returns Count
 		let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
-		if kind == entryKindProcess or kind == entryKindExit 'watched'
+		if isPacketKind(kind) 'watched'
 			// The wait packet is the only completion that such an entry is the key of: no job object reports to the port, and these
 			// entries have a free list of their own (freeListOf).
 			if dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset)) != waitPacketMessage 'foreign'
-				panic("runtime: a process's event entry took a completion that is not its wait packet's")
+				panic("runtime: a waitable object's event entry took a completion that is not its wait packet's")
 			end 'foreign'
 			return eventQueuedInto(key, mode: eventRead, list: list)
 		end 'watched'
@@ -1484,11 +1519,10 @@ end 'tookBreak'
 		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: entryKey(entry), arg4: anyConcurrency) != 0
 	end 'entryRegister'
 
-	// entryUnregister unties the wait packet of a process's or an open process's exit's entry (waitPacketUntie), before the entry is
-	// given back. A handle's has nothing to do: a handle leaves the port when it is closed, and no operation of it is pending.
+	// entryUnregister unties the wait packet of a waitable object's entry (waitPacketUntie), before the entry is given back. A
+	// handle's has nothing to do: a handle leaves the port when it is closed, and no operation of it is pending.
 	function entryUnregister(scheduler Count, entry Count)
-		let kind = __Raw.loadWord(entry, offset: entryKindOffset)
-		if kind == entryKindProcess or kind == entryKindExit then waitPacketUntie(scheduler, entry: entry)
+		if isPacketKind(__Raw.loadWord(entry, offset: entryKindOffset)) then waitPacketUntie(scheduler, entry: entry)
 	end 'entryUnregister'
 
 	// eventOverlapped is the OVERLAPPED of a mode of a handle's entry, cleared, for its next operation, which the
@@ -1588,27 +1622,42 @@ end 'tookBreak'
 	end 'eventSignal'
 
 	// eventChildNew gives the event entry of a child that the caller put in the jobs that hold its tree (jobsMade, jobsJoined), whose
-	// tree (treeMade) the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes the tree and gives
-	// noEntry. The entry is reported ready once the child itself has exited, whatever the rest of the tree does; the outer job's members
-	// are the tree that its end ends. Without wait packets the program stops: a wait that polled instead would be a different wait.
+	// tree (treeMade) the entry holds, tied to the child's handle (objectWatched); or it closes the tree and gives noEntry. The entry is
+	// reported ready once the child itself has exited, whatever the rest of the tree does; the outer job's members are the tree that its
+	// end ends. Without wait packets the program stops: a wait that polled instead would be a different wait.
 	function eventChildNew(process Count, tree Count) returns Count
 		let scheduler = schedulerOf(__Raw.threadContext())
 		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
 			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 10, the floor of a program that runs a child, has")
 		end 'missing'
-		let entry = entryTake(scheduler, kind: entryKindProcess, handle: tree)
-		if not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
-			entryGive(scheduler, entry: entry)
-			treeClosed(tree)
-			return noEntry
-		end 'unwatched'
+		let entry = objectWatched(scheduler, kind: entryKindProcess, handle: tree, object: process)
+		if entry == noEntry then treeClosed(tree)
 		return entry
 	end 'eventChildNew'
 
-	// waitPacketTie makes a wait completion packet that ties an object to the port, keyed by an entry, which the object's becoming
-	// signalled completes, and says whether it did; the entry holds the packet (entryPacketOffset) for waitPacketUntie. An object that
-	// is signalled already is not tied, and the system says so: the entry has its event kept.
-	function waitPacketTie(scheduler Count, entry Count, object Count) returns bool
+	// eventObjectNew gives the event entry of the waits for a waitable object, tied to none yet (eventObjectTied); eventForget gives it
+	// back, or eventRelease where no wait on it can be in progress, before the object's handle is closed.
+	function eventObjectNew() returns Count
+		return entryTake(schedulerOf(__Raw.threadContext()), kind: entryKindObject, handle: noObject)
+	end 'eventObjectNew'
+
+	// noObject is the handle word of an entry whose object its owner keeps (entryWaitObjectOffset has it while the entry is tied).
+	let noObject = 0 as Count
+
+	// eventObjectTied ties an entry to a waitable object, whose becoming signalled readies the entry's next eventWait in the mode
+	// eventRead, and one that is signalled already readies it at once; it says whether the system let it. An entry may be tied again and
+	// again, and only its latest tie readies it: what an earlier one brought is dropped (deliveriesDrained). So the object's signal must
+	// stand until its owner's look takes it, as a manual-reset event's does, since an auto-reset one's goes to whichever tie it finds.
+	// No wait on the entry may be in progress. Go has no counterpart: its one wait packet is its timer's (netpollQueueTimer), which it
+	// cancels and ties anew so.
+	function eventObjectTied(entry Count, object Count) returns bool
+		let scheduler = schedulerOf(__Raw.threadContext())
+		if __Raw.loadAcquire(entry, offset: entryPacketOffset) != noPacket 'again'
+			if usersCount(entry, users: entryWaitingOffset) != 0 then panic("runtime: an event entry is tied anew while a wait on it is in progress")
+			waitPacketUntie(scheduler, entry: entry)
+			deliveriesDrained(scheduler, entry: entry)
+			__Raw.storeRelease(entry, offset: eventRead, value: eventNobody)
+		end 'again'
 		let packet = waitPacketMade(scheduler)
 		if packet == noPacket then return false
 		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entryKey(entry))
@@ -1623,7 +1672,15 @@ end 'tookBreak'
 			eventDeliveredHeld()
 		end 'signalled'
 		return true
-	end 'waitPacketTie'
+	end 'eventObjectTied'
+
+	// objectWatched gives an entry of a kind that holds a handle, tied to a waitable object, or noEntry where the system refused it.
+	function objectWatched(scheduler Count, kind Count, handle Count, object Count) returns Count
+		let entry = entryTake(scheduler, kind: kind, handle: handle)
+		if eventObjectTied(entry, object: object) then return entry
+		entryGive(scheduler, entry: entry)
+		return noEntry
+	end 'objectWatched'
 
 	// waitPacketUntie cancels the wait packet of an entry (waitPacketCancelled) and closes it, once: a run's entry is untied when its
 	// child's status is taken (statusTaken) and again as it is given back (entryUnregister), which finds no packet. A completion that a
@@ -1711,15 +1768,11 @@ end 'tookBreak'
 		return status
 	end 'jobsJoined'
 
-	// exitWatchNew makes a wait completion packet that ties a process's handle (opened with SYNCHRONIZE) to the port, keyed by an entry
-	// of its own, which the handle's becoming signalled completes; the entry holds the packet. A packet is tied to one object once, so
-	// a process that every wait of it has one for needs no job object, which a process joins one of only, and a foreign process cannot
-	// be put into one of ours. Where the system has no wait packets (initEventQueue) there is no entry.
+	// exitWatchNew gives an entry of its own that is tied to a process's handle (opened with SYNCHRONIZE). A packet is tied to one object
+	// once, so a process that every wait of it has one for needs no job object, which a process joins one of only, and a foreign process
+	// cannot be put into one of ours. Where the system has no wait packets (initEventQueue) there is no entry.
 	function exitWatchNew(scheduler Count, process Count) returns Count
-		let entry = entryTake(scheduler, kind: entryKindExit, handle: process)
-		if waitPacketTie(scheduler, entry: entry, object: process) then return entry
-		entryGive(scheduler, entry: entry)
-		return noEntry
+		return objectWatched(scheduler, kind: entryKindExit, handle: process, object: process)
 	end 'exitWatchNew'
 
 	// exitWatchFree unties the packet of an entry and gives the entry back (entryUnregister).

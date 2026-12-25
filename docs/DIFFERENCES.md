@@ -704,7 +704,7 @@
   `async` argument and a closure's capture of one are `E3217` (`ast.threadBound`, see "Where it differs from Maxon"). The rule
   of the sends is `ast.unsendable`'s alone, which
   reads the `osHandle` column of the `library` rows of `maxon-bin/ast/builtins_types.tsv` (set for `__ManagedPin`, and for the
-  debugger's and sampler's `__ManagedPages` and `__ManagedHandle`, the macOS debugger's `__ManagedExceptionClaim` and the sampler's `__ManagedHeldThreads`, so a
+  debugger's and sampler's `__ManagedPages` and `__ManagedHandle`, the macOS debugger's `__ManagedExceptionClaim`, the Windows debugger's `__ManagedDebugWatch` and the sampler's `__ManagedHeldThreads`, so a
   `ProcessTrace`, a `DebugPort`, a `MachTask` or a `SampledProcess` stays with its green thread too, and for `__ManagedFile` and `__ManagedDirectory`, so a `FileSource`, a `FileWriter` and a value that
   holds one is refused at a send as maxon's walk refuses them, where a socket moves and a `FileLock`'s `__ManagedFileLock`, which
   the old compiler has no counterpart of, is this compiler's own and is not marked). Its token is the green thread that took the pin
@@ -2890,7 +2890,7 @@
   a server version of Windows, a slice at a time, each under its own write deadline, and closes the file. macOS's `sendfile` sends from an offset and does not
   move the file's position, so the runtime reads the position (`lseek`) and moves it on by what was sent, which on a socket that does not
   wait may be part of a slice before it fails with EAGAIN. On Windows a `TransmitFile` call is of at most 256 KB, made with an OVERLAPPED
-  whose event a wait completion packet ties to the completion port, so the green thread parks on a user event's entry until
+  whose event a wait completion packet ties to the completion port, so the green thread parks on that event's entry until
   the peer has taken the bytes (a call without an OVERLAPPED blocks the thread, and a call cannot be cancelled in the middle
   without resetting the connection), and the file's position is read and moved on by the runtime, which the call does not
   do; the call's wait ends at the socket's write deadline (`sendFileUntil`, which the socket's transfer gives the deadline, where

@@ -1,8 +1,9 @@
 // The Windows host, maxon's WindowsBackend over the library's DebugPort: it starts the program as the debugger's child, pumps
 // its debug events, keeping the bookkeeping ones (threads made and ended, libraries loaded) to itself, and answers the engine's
 // stops, reads and writes of memory and registers, the trap flag of a thread, and holding the threads that are not stepping.
-// The thread that waits for the events must be the one that started the program, so the session pins its green thread to its
-// machine before the launch.
+// Only the thread that started the program may ask for its events, so the session pins its green thread to its machine before the
+// launch and makes every debug call itself. What tells it that an event has come is the thread's debug object, which the event queue
+// waits for beside the session's other sources (DebugPort.nextEvent).
 
 // The exception codes the host tells apart; the WOW64 breakpoint of a 32-bit loader is the first one's twin.
 let exceptionBreakpoint = 0x80000003 as Count
@@ -12,9 +13,6 @@ let exceptionSingleStep = 0x80000004 as Count
 let exceptionWow64Breakpoint = 0x4000001F as Count
 
 let dwordBytes = 4 as Count
-
-// eventSliceMs is one wait of the debug port, which blocks the machine that the session's other sources need.
-let eventSliceMs = 5 as Count
 
 // peSizeOfImageAt is where a PE's optional header holds how many bytes its image takes once loaded.
 let peSizeOfImageAt = 56 as Count
@@ -80,7 +78,7 @@ type WindowsHost implements DebugHost
 		let started = Clock.nowMs()
 		var unasked = ClientLine.unasked()
 		while not host.process.isSome() 'created'
-			let event = host.waitEvent(unasked, ask: HostWait.within(sessionEventWaitMs), started: started)
+			let event = host.awaited(unasked, ask: HostWait.within(sessionEventWaitMs), started: started)
 			if not arrived(event) 'none'
 				host.abandon()
 				return WindowsLaunch.refused("the program was started and never reported its creation")
@@ -89,6 +87,7 @@ type WindowsHost implements DebugHost
 			_ = host.bookkept(event)
 			host.release()
 		end 'created'
+		host.child.waits.giveUp(WakeSource.deadline)
 		let extent = host.imageExtent()
 		if not extent.isSome() 'unread'
 			host.abandon()
@@ -200,18 +199,32 @@ type WindowsHost implements DebugHost
 	// wait gives the program's next stop or its end, the next after the event that waits is released, answering the events that
 	// are the host's own bookkeeping.
 	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+		if child.isWoken(line, ask: ask) then return HostEvent.woken
+		let event = self.pumped(line, ask: ask)
+		child.waits.giveUp(WakeSource.deadline)
+		return event
+	end 'wait'
+
+	// pumped is wait's loop. The bound is counted from its start, so a stream of events that the host answers itself does not renew it,
+	// and the other sources are heard between two of them, which such a stream would otherwise keep from ever being waited for.
+	function pumped(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		let started = Clock.nowMs()
 		while true 'pump'
-			line.listen()
-			if child.isWoken(line, ask: ask) then return HostEvent.woken
 			self.release()
-			let event = self.waitEvent(line, ask: ask, started: started)
+			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask, started: started)
 			if not arrived(event) then return HostEvent.woken if child.isWoken(line, ask: ask) else HostEvent.timedOut
 			self.note()
 			if not self.bookkept(event) then return self.reported(event)
+			if not ask.isLook() 'others'
+				// Before the look: a client's message may ask for a detach, which no event may wait at, and the program is to run meanwhile.
+				self.release()
+				let came = child.waits.looked(line)
+				let settled = child.settled(came, line: line, ask: ask)
+				if settled.isSome() then return settled.unwrap()
+			end 'others'
 		end 'pump'
 		panic("debugger: the event pump ended")
-	end 'wait'
+	end 'pumped'
 
 	// bookkept does the host's own bookkeeping of an event and gives whether it was that: the program's exceptions and its end
 	// are the engine's, and any other event is only answered.
@@ -220,14 +233,22 @@ type WindowsHost implements DebugHost
 			processCreated(_, thread, processHandle, threadHandle, imageBase, threadBase) then self.created(thread as Count, processHandle: processHandle, threadHandle: threadHandle, imageBase: imageBase as Count, threadBase: threadBase as Count)
 			threadCreated(thread, threadHandle, _, threadBase) then self.remember(thread as Count, handle: threadHandle, block: threadBase as Count)
 			threadExited(thread) then self.forget(thread as Count)
+			exception(thread, code, address) then return isTrapCode(code as Count) and self.isBreakInTrap(thread as Count, address: address as Count) and self.isAlone(thread as Count)
 			libraryLoaded or
 			other then break
 			timedOut or
-			processExited or
-			exception then return false
+			processExited then return false
 		end 'event'
 		return true
 	end 'bookkept'
+
+	// isAlone is whether a thread is the last one. A break-in's trap then stops nothing of the program, whose end answers the pause.
+	function isAlone(thread Count) returns bool
+		for entry in threads 'threads'
+			if entry.id != thread then return false
+		end 'threads'
+		return true
+	end 'isAlone'
 
 	// reported is what an event that is not bookkeeping is to the engine: the program's end, or one of its stops.
 	function reported(mutates self, event DebugPortEvent) returns HostEvent
@@ -243,14 +264,19 @@ type WindowsHost implements DebugHost
 		end 'event'
 	end 'reported'
 
+	// exited is the end of the program, which also answers a break-in whose thread the end came before. The end's handles are the
+	// system's to close once the event is released.
 	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
 		self.release()
+		process = Option.none
+		breakInFrom = Option.none
+		breaker = Option.none
 		child.finish()
 		return HostEvent.exited(try exitCode as Count otherwise panic("debugger: the exit code {exitCode} is no DWORD"))
 	end 'exited'
 
 	function stopped(mutates self, thread Count, exception Count, address Count) returns HostEvent
-		if exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint 'trap'
+		if isTrapCode(exception) 'trap'
 			if not sawLoader 'loader'
 				sawLoader = true
 				return HostEvent.loader(thread, address: address)
@@ -386,6 +412,7 @@ type WindowsHost implements DebugHost
 	// child, its output and its tree stay the session's. It gives whether the system let it go.
 	function detach(mutates self) returns bool
 		if pending then panic("debugger: a detach with an event that waits")
+		child.waits.giveUp(WakeSource.event)
 		let freed = port.detach(processId as DebuggeeProcessId)
 		self.letHeldGo()
 		if not freed then return false
@@ -404,22 +431,54 @@ type WindowsHost implements DebugHost
 		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
 	end 'terminate'
 
-	// waitEvent is the next debug event, timedOut once the budget counted from started has passed. A debug wait blocks the strand
-	// the pump's reads need to run on, so the wait is cut into slices with a turn of the pump after each one that brings no event.
-	// The caller's started holds across the events it answers itself and waits past, so a stream of them cannot renew the budget.
-	function waitEvent(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns DebugPortEvent
-		while true 'slices'
-			let event = port.waitEvent(eventSliceMs as DebuggeeWaitMs)
-			child.waits.counts.add(arrived(event))
-			if arrived(event) then return event
-			child.pumpOutput(true, deadlineNanos: Option.none)
-			line.listen()
-			if child.isWoken(line, ask: ask) or ask.left(started).isLook() then return event
-		end 'slices'
-		panic("debugger: the sliced wait ended")
-	end 'waitEvent'
+	// looked takes the event that has come, timedOut where none has. The parked wait is given up first, since a look that finds nothing
+	// clears the signal of the debug object it waits for.
+	function looked(mutates self) returns DebugPortEvent
+		child.waits.giveUp(WakeSource.event)
+		let event = port.waitEvent(0 as DebuggeeWaitMs)
+		return self.counted(event) if arrived(event) else event
+	end 'looked'
 
-	// waitCounts counts the waits of the debug port, a slice that brought no event among the empty ones.
+	// counted counts what a wake brought, or an event that a look took before a park.
+	function counted(mutates self, consumes event DebugPortEvent) returns DebugPortEvent
+		child.waits.counts.add(arrived(event))
+		return event
+	end 'counted'
+
+	// awaited parks the wait for the next debug event beside the session's other sources, and gives timedOut where one of them ended
+	// it. The program's exit is not one of them: the system reports it as an event, and the process's handle says it only once that
+	// event is answered.
+	function awaited(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns DebugPortEvent
+		while true 'sources'
+			let ready = self.lookedOrParked()
+			if arrived(ready) then return ready
+			let came = child.next(line, ask: ask, started: started, capped: true)
+			if came.contains(WakeSource.event) 'signalled'
+				let event = self.counted(port.waitEvent(0 as DebuggeeWaitMs))
+				if arrived(event) then return event
+			end 'signalled'
+			if child.settled(came, line: line, ask: ask).isSome() then return DebugPortEvent.timedOut
+		end 'sources'
+		panic("debugger: the wait for a debug event ended")
+	end 'awaited'
+
+	// lookedOrParked takes the event that has come, and else leaves the wait for the next one parked, and gives timedOut.
+	function lookedOrParked(mutates self) returns DebugPortEvent
+		if child.waits.isParked(WakeSource.event) then return DebugPortEvent.timedOut
+		#if bootstrap(true)
+			let event = self.looked()
+			if not arrived(event) then child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
+			return event
+		#else
+			match consumes port.nextEvent() 'next'
+				came(event) then return self.counted(event)
+				awaited(arrival) then child.waits.park(WakeSource.event, arrival: async debugEventCame(arrival))
+			end 'next'
+			return DebugPortEvent.timedOut
+		#endif
+	end 'lookedOrParked'
+
+	// waitCounts counts the wakes for a debug event, and each event that a look found with no wait.
 	function waitCounts() returns WaitCounts
 		return child.waits.counts.clone()
 	end 'waitCounts'
@@ -432,6 +491,20 @@ type WindowsHost implements DebugHost
 		child.abandon()
 	end 'abandon'
 end 'WindowsHost'
+
+function isTrapCode(exception Count) returns bool
+	return exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint
+end 'isTrapCode'
+
+#if not bootstrap(true)
+	function debugEventCame(consumes arrival Promise with DebugPortArrival) returns Arrival
+		return match await arrival 'ended'
+			queued gives Arrival.woke(WakeSource.event)
+			released gives Arrival.failed("the debug port was closed under the wait for an event")
+			cancelled gives Arrival.failed("the wait for a debug event was cancelled")
+		end 'ended'
+	end 'debugEventCame'
+#endif
 
 // terminatedExitCode is the code of a program the session ends.
 let terminatedExitCode = 1 as Win32ExitCode

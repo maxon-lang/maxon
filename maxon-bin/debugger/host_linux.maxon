@@ -463,7 +463,10 @@ type PtraceHost implements DebugHost
 			reported = Option.some(processId)
 			return HostEvent.loader(processId, address: entry)
 		end 'loader'
-		if queued.count() > 0 then return self.nextQueued()
+		if queued.count() > 0 'kept'
+			let kept = self.nextQueued()
+			if kept.isSome() then return kept.unwrap()
+		end 'kept'
 		if closed then return HostEvent.timedOut
 		self.runOn()
 		let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
@@ -524,14 +527,28 @@ type PtraceHost implements DebugHost
 		return child.waits.counts.clone()
 	end 'waitCounts'
 
-	// nextQueued reports the first stop kept behind the last one, with the whole program stopped: a stop kept while the program ran,
-	// at a write that stopped a thread, finds the others running.
-	function nextQueued(mutates self) returns HostEvent
+	// nextQueued reports the first kept stop that stands, with the whole program stopped. The program's end takes threads out of their
+	// stops while the host collects the others', so whether one stands is known only then; where none does the program goes on, to that
+	// end.
+	function nextQueued(mutates self) returns Option with HostEvent
 		if self.someThreadRuns() then self.stopAll()
-		let event = try queued.remove(0) otherwise panic("debugger: no stop kept to report")
-		reported = eventThread(event)
-		return event
+		while queued.count() > 0 'kept'
+			let event = queued.remove(0)
+			if not self.stands(event) then continue 'kept'
+			reported = eventThread(event)
+			return Option.some(event)
+		end 'kept'
+		self.runOn()
+		return Option.none
 	end 'nextQueued'
+
+	// stands is whether a stop has a thread to stand at: its own, or for a pause any that is not leaving.
+	function stands(event HostEvent) returns bool
+		return match eventThread(event) 'thread'
+			some(id) gives self.isStopped(id)
+			none gives self.firstStaying().isSome()
+		end 'thread'
+	end 'stands'
 
 	function someThreadRuns() returns bool
 		for t in threads 'threads'
@@ -608,7 +625,7 @@ type PtraceHost implements DebugHost
 			#if not bootstrap(true)
 				exitEvent gives self.leavingAt(i)
 			#endif
-			otherEvent gives self.answered(self.executedAt(i), event: event, collecting: collecting)
+			otherEvent gives self.otherStop(i, collecting: collecting)
 			signalStop gives self.signalled(i, signal: signal, collecting: collecting)
 		end 'event'
 	end 'stoppedAt'
@@ -621,6 +638,19 @@ type PtraceHost implements DebugHost
 		self.setThread(i, thread: t)
 		return Option.none
 	end 'leavingAt'
+
+	// otherStop settles a stop at an execve, or one that is neither a signal's nor a clone's nor on the way out. A break-in still owed at
+	// an execve is sent again: the call ends the other threads, one that had taken the signal among them, and the host cannot tell that
+	// from one that is still to be taken. The one thread left stands here, so a signal still pending takes the new one in, and one comes.
+	function otherStop(mutates self, i Count, collecting bool) returns Option with HostEvent
+		let id = self.threadAt(i).id
+		#if not bootstrap(true)
+			if breakInsOwed > 0 and trace.executedAs(id as DebuggeeThreadId).isSome() 'again'
+				_ = self.sentTrap()
+			end 'again'
+		#endif
+		return self.answered(self.executedAt(i), event: TraceEvent.otherEvent, collecting: collecting)
+	end 'otherStop'
 
 	// executedAt is the index of a thread that stands at an event's stop once the host has settled an execve of it, and i at any other
 	// event: the kernel has ended every other thread of the program and given the thread that made the call the first one's id, so what
@@ -716,6 +746,9 @@ type PtraceHost implements DebugHost
 	// name, which the engine reports; any other signal, the runtime's preemption signal among them, passed through, or kept for later
 	// by a thread that steps, which steps again.
 	function signalled(mutates self, i Count, signal Count, collecting bool) returns Option with HostEvent
+		let standing = self.standingSignal(i)
+		if not standing.isSome() then return Option.none
+		let stop = standing.unwrap()
 		var t = self.threadAt(i)
 		if signal == signalOf(stopSignalName) as Count 'stop'
 			_ = t.madeOwedStop(TraceEvent.signalStop, sigstop: true)
@@ -724,7 +757,6 @@ type PtraceHost implements DebugHost
 			return Option.none
 		end 'stop'
 		let id = t.id
-		let stop = stopSignalOf(trace, thread: id)
 		if signal == signalOf(trapSignalName) as Count 'trap'
 			if stop.code == killSignalCode and breakInsOwed > 0 'breakIn'
 				breakInsOwed = minus(breakInsOwed, by: 1)
@@ -756,15 +788,35 @@ type PtraceHost implements DebugHost
 		return Option.none
 	end 'signalled'
 
+	// standingSignal is the signal of the stop that a thread was reported at, none where it stands there no longer: the end of the
+	// program, or another thread's execve, takes a thread out of a signal's stop with no word of its tracer's, so between the report and
+	// this look it may have come to its stop on the way out, whose own report is still to come, or be on its way there. The signal went
+	// with the stop.
+	function standingSignal(mutates self, i Count) returns Option with StopSignal
+		var t = self.threadAt(i)
+		var stop = self.signalAt(t.id)
+		if not stop.isSome() and self.registers(t.id).isSome() 'stands'
+			// The thread stands at a stop now, and stays: at the one on its way out, which it may have come to since the first look, or at
+			// one of the whole program's (a SIGTSTP's), which has no signal to read.
+			stop = self.signalAt(t.id)
+			if not stop.isSome() then return Option.some(StopSignal.make(raisedSignalCode, address: 0))
+		end 'stands'
+		if stop.isSome() and stop.clone().unwrap().code <= mostSignalCode then return stop
+		t.stopped = false
+		self.setThread(i, thread: t)
+		return Option.none
+	end 'standingSignal'
+
+	// signalAt is the signal of the stop a thread stands at, none where it stands at none or its stop has none.
+	function signalAt(id Count) returns Option with StopSignal
+		let stop = try trace.stopSignal(id as DebuggeeThreadId) otherwise return Option.none
+		return Option.some(StopSignal.make(stop.code as SignalCode, address: countOf(stop.address)))
+	end 'signalAt'
+
 	// reportedStop is a stop to report: kept while collecting, and otherwise reported with every other thread stopped.
 	function reportedStop(mutates self, consumes event HostEvent, collecting bool) returns Option with HostEvent
-		if collecting 'kept'
-			queued.push(event)
-			return Option.none
-		end 'kept'
-		reported = eventThread(event)
-		self.stopAll()
-		return Option.some(event)
+		queued.push(event)
+		return Option.none if collecting else self.nextQueued()
 	end 'reportedStop'
 
 	// stopAll stops every thread that runs, by a SIGSTOP each, and collects their stops within groupStopBudgetMs; the stops they
@@ -823,10 +875,14 @@ type PtraceHost implements DebugHost
 	// breakIn sends the program a SIGTRAP by kill, which the host tells from a trap by its si_code and reports as the pause, with
 	// the whole program stopped.
 	function breakIn(mutates self) returns bool
-		if closed or not signalProcess(processId as DebuggeeProcessId, signal: signalOf(trapSignalName)) then return false
+		if closed or not self.sentTrap() then return false
 		breakInsOwed = plus(breakInsOwed, by: 1)
 		return true
 	end 'breakIn'
+
+	function sentTrap() returns bool
+		return signalProcess(processId as DebuggeeProcessId, signal: signalOf(trapSignalName))
+	end 'sentTrap'
 
 	// detach lets the program go once it stands stopped and held, as the engine leaves it: every stop the host owes it is collected
 	// first, since a SIGSTOP left pending would stop the program once no tracer answers it, then each thread is released, the first
@@ -900,10 +956,16 @@ type PtraceHost implements DebugHost
 		#endif
 		if event == TraceEvent.otherEvent then i = self.executedAt(i)
 		if event == TraceEvent.cloneEvent then self.learnBorn(id)
+		var code = raisedSignalCode
+		if event == TraceEvent.signalStop 'atSignal'
+			let standing = self.standingSignal(i)
+			if not standing.isSome() then return
+			code = standing.unwrap().code
+		end 'atSignal'
 		var t = self.threadAt(i)
 		let stopOwed = t.madeOwedStop(event, sigstop: signal == signalOf(stopSignalName) as Count)
 		if event == TraceEvent.signalStop and not stopOwed 'signal'
-			let breakIn = signal == signalOf(trapSignalName) as Count and breakInsOwed > 0 and stopSignalOf(trace, thread: id).code == killSignalCode
+			let breakIn = signal == signalOf(trapSignalName) as Count and breakInsOwed > 0 and code == killSignalCode
 			if breakIn 'taken'
 				breakInsOwed = minus(breakInsOwed, by: 1)
 			end 'taken' else 'kept'
@@ -1079,10 +1141,8 @@ end 'blockWords'
 // raisedSignalCode is a code a fault the kernel raised has, which a signal whose code cannot be read is taken for.
 let raisedSignalCode = 1 as SignalCode
 
-function stopSignalOf(trace ProcessTrace, thread Count) returns StopSignal
-	let stop = try trace.stopSignal(thread as DebuggeeThreadId) otherwise return StopSignal.make(raisedSignalCode, address: 0)
-	return StopSignal.make(stop.code as SignalCode, address: countOf(stop.address))
-end 'stopSignalOf'
+// mostSignalCode is past every si_code of a signal; a stop at an event has the event above the code's low byte.
+let mostSignalCode = 0xFF as SignalCode
 
 function threadPointerOf(trace ProcessTrace, thread Count) returns Option with Count
 	let pointer = try trace.threadPointer(thread as DebuggeeThreadId) otherwise return Option.none

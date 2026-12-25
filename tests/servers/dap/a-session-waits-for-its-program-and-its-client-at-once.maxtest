@@ -15,8 +15,8 @@ type CountedRun
 	export let problem as String
 	export let errors as String
 
-	static function of(mutates session S) uses S returns CountedRun where S implements DapSession
-		var client = DapClient.start(environment: Environment.inheritUpdating([harness.DebugWaitCountVariable: harness.DebugWaitCountOn]))
+	static function of(mutates session S, oneProcessor bool = false) uses S returns CountedRun where S implements DapSession
+		var client = DapClient.start(environment: countingEnvironment(oneProcessor))
 		var problem = ""
 		try session.drive(client) otherwise (failure) 'broke'
 			problem = failure.message()
@@ -28,6 +28,11 @@ type CountedRun
 		return CountedRun{problem: problem, errors: client.adapterErrors.clone()}
 	end 'of'
 end 'CountedRun'
+
+function countingEnvironment(oneProcessor bool) returns Environment
+	if oneProcessor then return Environment.inheritUpdating([harness.DebugWaitCountVariable: harness.DebugWaitCountOn, "MAXON_MAX_PROCS": "1"])
+	return Environment.inheritUpdating([harness.DebugWaitCountVariable: harness.DebugWaitCountOn])
+end 'countingEnvironment'
 
 type WaitingPauseSession implements DapSession
 	let executable as FilePath
@@ -58,6 +63,11 @@ test 'a pause of a running program is heard by the wait for the program, no part
 	try Expect.equal(session.stopReason, expected: PauseReason, message: "the program stops for the pause")
 	try harness.requireNoLooks(ran.errors)
 end 'a pause of a running program is heard by the wait for the program, no part of which finds nothing'
+
+// heldProgramSource is a program that says it is held at the rendezvous on port and exits with WaitingExitCode once it is let go.
+function heldProgramSource(port NetworkPort) returns String
+	return "function main() returns ExitCode\n\treturn {WaitingExitCode} if cameTo(\"{port}\", said: \"held\", held: true) else 1\nend 'main'\n\n{harness.cameToSource()}"
+end 'heldProgramSource'
 
 // The client sends nothing from before the program is let go to the event of its end, so the end alone ends the adapter's wait.
 type WaitingExitSession implements DapSession
@@ -90,8 +100,7 @@ end 'WaitingExitSession'
 test 'the end of a running program is told with no message of the client'
 	if not (try harness.sessionsRun()) then return
 	let meeting = harness.Rendezvous.open()
-	let source = "function main() returns ExitCode\n\treturn {WaitingExitCode} if cameTo(\"{meeting.port()}\", said: \"held\", held: true) else 1\nend 'main'\n\n{harness.cameToSource()}"
-	let executable = harness.debuggeeIn(WaitingExitCaseDirName, source: source)
+	let executable = harness.debuggeeIn(WaitingExitCaseDirName, source: heldProgramSource(meeting.port()))
 	var session = WaitingExitSession.create(executable, meeting: meeting)
 	let ran = CountedRun.of(session)
 	let exitCode = session.exitCode
@@ -101,3 +110,82 @@ test 'the end of a running program is told with no message of the client'
 	try Expect.equal(exitCode, expected: WaitingExitCode, message: "the program's own exit code")
 	try harness.requireNoLooks(ran.errors)
 end 'the end of a running program is told with no message of the client'
+
+let EndingPauseCaseDirName = "dap-a-pause-at-the-end"
+
+// The programs that are paused on their way to their end, each a millisecond longer after it was let go than the one before.
+let EndingPauseRounds = 4
+
+// A pause of a program that is let go to its end. A pause that the adapter took is answered by one `stopped` or by the program's
+// end, and one that it refused by the end alone.
+type EndingPauseSession implements DapSession
+	let executable as FilePath
+	let delayMs as Milliseconds
+	var meeting as harness.Rendezvous
+	export var stops as StringArray
+	export var refused as bool
+	export var exitCode as DapNumber
+
+	static function create(consumes executable FilePath, delayMs Milliseconds, consumes meeting harness.Rendezvous) returns EndingPauseSession
+		return Self{executable: executable, delayMs: delayMs, meeting: meeting, stops: StringArray.create(0), refused: false, exitCode: 0}
+	end 'create'
+
+	function close(destructs self)
+		self.meeting.close()
+	end 'close'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try self.meeting.heard(WaitingHeldMs) otherwise (failure) 'unheld'
+			throw DapClientError.failed(failure.explained())
+		end 'unheld'
+		self.meeting.letGo()
+		sleep(self.delayMs)
+		self.refused = not dapSuccess(try client.request(PauseCommand, argumentsJson: dapThreadArguments(WaitingFirstThread)))
+		while true 'answers'
+			let answer = try client.awaitEventOf(StoppedEvent, other: ExitedEvent)
+			if dapIsEvent(answer, kind: ExitedEvent) 'ended'
+				self.exitCode = dapBodyNumber(answer, key: "exitCode")
+				break
+			end 'ended'
+			self.stops.push(dapBodyString(answer, key: StopReasonKey))
+			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(WaitingFirstThread))
+		end 'answers'
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+		if client.holdsEvent(StoppedEvent) or client.holdsEvent(ExitedEvent) then throw DapClientError.failed("the ended program was told of again")
+	end 'drive'
+end 'EndingPauseSession'
+
+// expectEndingPausesAnswered runs the rounds, each with a program of its own, whose image can be removed once its session is over.
+function expectEndingPausesAnswered(oneProcessor bool) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	for round in 0 upto EndingPauseRounds 'rounds'
+		let caseDirName = "{EndingPauseCaseDirName}-{oneProcessor}-{round}"
+		let meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(caseDirName, source: heldProgramSource(meeting.port()))
+		var session = EndingPauseSession.create(executable, delayMs: round, meeting: meeting)
+		let ran = CountedRun.of(session, oneProcessor: oneProcessor)
+		let exitCode = session.exitCode
+		let stops = session.stops.clone()
+		let told = stops.joined(separator: ", ")
+		let refused = session.refused
+		session.close()
+		harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+		try Expect.equal(ran.problem, expected: "", message: "the session completes: {ran.errors}")
+		try Expect.equal(exitCode, expected: WaitingExitCode, message: "the program's own exit code, after the stops '{told}'")
+		try Expect.isTrue(stops.isEmpty() or (not refused and stops == [PauseReason]), message: "one pause is answered once, refused {refused}: '{told}'")
+		try harness.requireNoLooks(ran.errors)
+	end 'rounds'
+end 'expectEndingPausesAnswered'
+
+test 'a pause of a program that is ending is answered by one stop or by the end'
+	try expectEndingPausesAnswered(false)
+end 'a pause of a program that is ending is answered by one stop or by the end'
+
+test 'a pause of a program that is ending is answered on one processor'
+	try expectEndingPausesAnswered(true)
+end 'a pause of a program that is ending is answered on one processor'

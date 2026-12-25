@@ -529,7 +529,7 @@ end 'dsCommit'
 	let doorDrainBytes = 64 as Count
 
 	// The words of a reader's door, a kept block since a watch may outlive the door: the reader's own view of the segment, the
-	// event entry of the FIFO's read end (on Windows the event's handle), that end's fd, the FIFO's path until it is removed,
+	// event entry of the FIFO's read end or the event, that end's fd or the event's handle, the FIFO's path until it is removed,
 	// whether the door is closed, and the users of the door (users.maxon), which the drop waits for before it gives any of the
 	// rest back.
 	let doorViewOffset = 0 as Count
@@ -572,10 +572,12 @@ end 'dsCommit'
 	function dsDoorListens(door Count, name String) returns bool
 		let path = dsDoorNameOf(name)
 		#if os(Windows)
-			let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: autoReset, arg3: startsUnset, arg4: path)
+			let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: path)
 			freeUncounted(path)
-			__Raw.storeWord(door, offset: doorListenOffset, value: event)
-			return event != 0
+			if event == 0 then return false
+			__Raw.storeWord(door, offset: doorListenOffset, value: eventObjectNew())
+			__Raw.storeWord(door, offset: doorFdOffset, value: event)
+			return true
 		#else
 			var made = dsFifoMade(path)
 			if failed(made) and errnoOf(made) == shmNameTakenErrno 'leftover'
@@ -615,8 +617,10 @@ end 'dsCommit'
 
 	function dsDoorArmed(door Count, fill Count) returns bool
 		if __Raw.loadAcquire(door, offset: doorClosedOffset) != 0 then return false
-		#if os(Linux) or os(macOS)
-			// A ring that a look answered is still in the FIFO, and would end the next wait with nothing new.
+		// A ring that a look answered is still in the event or the FIFO, and would end the next wait with nothing new.
+		#if os(Windows)
+			_ = __Raw.callImport1("ResetEvent", arg1: __Raw.loadWord(door, offset: doorFdOffset))
+		#else
 			_ = dsDoorDrained(door)
 		#endif
 		let view = __Raw.loadWord(door, offset: doorViewOffset)
@@ -674,10 +678,9 @@ end 'dsCommit'
 	function dsDoorRung(door Count) returns bool
 		#if os(Windows)
 			if __Raw.loadAcquire(door, offset: doorClosedOffset) != 0 then return false
-			let entry = eventExitNew(__Raw.loadWord(door, offset: doorListenOffset), identity: 0)
-			if entry == noEntry then panic("the event queue cannot wait for the doorbell's event")
+			let entry = __Raw.loadWord(door, offset: doorListenOffset)
+			if not eventObjectTied(entry, object: __Raw.loadWord(door, offset: doorFdOffset)) then panic("the event queue cannot wait for the doorbell's event")
 			let status = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
-			eventExitFree(entry)
 			return status == eventReady and __Raw.loadAcquire(door, offset: doorClosedOffset) == 0
 		#else
 			while __Raw.loadAcquire(door, offset: doorClosedOffset) == 0 'unrung'
@@ -703,17 +706,12 @@ end 'dsCommit'
 		_ = __Raw.atomicExchange(door, offset: doorClosedOffset, value: 1)
 		let view = __Raw.loadWord(door, offset: doorViewOffset)
 		_ = __Raw.atomicExchange(view, offset: dsOffDoorFill, value: 0)
-		#if os(Windows)
-			// The event wakes the wait that is parked on it, or the next one, which finds the door closed.
-			_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(door, offset: doorListenOffset))
-		#else
-			eventEvict(__Raw.loadWord(door, offset: doorListenOffset))
-		#endif
+		eventEvict(__Raw.loadWord(door, offset: doorListenOffset))
 		usersClosed(door, users: doorUsersOffset, sem: doorSemOffset)
+		eventRelease(__Raw.loadWord(door, offset: doorListenOffset))
 		#if os(Windows)
-			closeHandle(__Raw.loadWord(door, offset: doorListenOffset))
+			closeHandle(__Raw.loadWord(door, offset: doorFdOffset))
 		#else
-			eventRelease(__Raw.loadWord(door, offset: doorListenOffset))
 			closeFd(__Raw.loadWord(door, offset: doorFdOffset))
 			dsDoorUnnamed(door)
 		#endif

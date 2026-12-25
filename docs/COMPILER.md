@@ -1652,7 +1652,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   maxon's `NistCurves.maxon` has the generic field alone (see "Where it differs from Maxon" in DIFFERENCES.md), and `SlotField.maxon`, with `crypto/sha2/Sha1.maxon` and
   `crypto/x509error/X509VerifyError.maxon`; every file of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
   `exchange`, `HttpServer`, `httpTransport` and `requestHead`, `net/net`'s `managedSocket`, `resolver` and `tcpStreamReader`, `net/tls`'s `RootCertificates`, `TlsConnection`, `TlsPlatformTrust`,
-  `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `Mach`, `managedExceptionClaim`, `managedHandle`, `managedHeldThreads` and `managedPages`,
+  `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `Mach`, `managedDebugWatch`, `managedExceptionClaim`, `managedHandle`, `managedHeldThreads` and `managedPages`,
   `environment/ProcessEnvironment.maxon`, `file/`'s `fileStamp`, `fileStreamReader` and `managedFile`, every file of `filelock/`, `machinecpu/` and `machinepin/`,
   `filepath/managedDirectory.maxon`, every file of `pidspace/`, `process/`'s `InterruptAlarm`, `InterruptWatch`, `ProcessEntry`, `ProcessHandle`, `ProcessUse` and `Signal`, `sharedmemory/managedSegment.maxon`, every file of `stream/`, and `subprocess/`'s
   `cappedRetention`, `childOutputReader`, `childPump`, `childRun`, `childUsage`, `stdinFeed`, `streamCapture` and `Wsl`, and the log library `system/log` (see "The log library" in SUBSET.md); in `text/`, `character/Character.maxon`,
@@ -4372,8 +4372,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     next wait, so a bound ends the session's wait and never the program's motion, and a wait gives every source that has come, so
     one that is always ready keeps none of the others back. An arrival says only that there is something to take: the host then takes the event
     itself, so an arrival that is given up loses nothing. The event is on macOS an exception on the task's port (`MachTask.exceptionArrival`)
-    and on Linux a report of a traced thread (`ProcessTrace.reportArrival`); `WindowsHost` asks for a debug event in slices of 5 ms
-    and looks at the other sources between them. An event stops the whole program before anything else is done, and the front end takes the
+    and on Linux a report of a traced thread (`ProcessTrace.reportArrival`). On Windows it is a debug event, which the system signals
+    the thread's debug object with until a look finds none, so `DebugPort.nextEvent` looks first and only then ties the object to the
+    completion port. An event stops the whole program before anything else is done, and the front end takes the
     output before it says the stop. `MAXON_DEBUG_WAIT_COUNT` counts the waits (docs/CLI_REFERENCE.md, "Environment").
   - **Commands**, maxon's names and aliases: `break` (`b`) and `clear` of `file.maxon:LINE` (`SourceFiles.filesNamed`: the
     file by its full path, compared as the host compares paths, or by its path from the program's root or an end of that after
@@ -6176,7 +6177,7 @@ interpreter and native code free exactly there.
 | `%r = takeat %a, %v` | owns, in `%r`, the value `%v` that was read from the place at address `%a`, and leaves in the place a word that nobody may read: where `moveat` reads the place and empties it, this one touches no memory, and is a register copy in machine code. The next store to the place overwrites the word with no drop. From the take to that store no path may read, lend, move, drop or free the place, copy what holds it, call what may reach it, or leave the function, a failing check's path included, and every path reaches exactly one such store: the ownership engine (`maxon-bin/opt/takenplaces.maxon`) reports a take that breaks this, and the interpreter ends the run with a use of a moved value. Copy elision makes it |
 | `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each String that owns its bytes or is a view, the same two words for any other (a literal, a String held in its words), and another owner of the same box for a frozen value |
 
-The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedExceptionClaim`, `__ManagedHeldThreads`, `__ManagedSegment`, `__ManagedLogSink`:
+The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedDebugWatch`, `__ManagedExceptionClaim`, `__ManagedHeldThreads`, `__ManagedSegment`, `__ManagedLogSink`:
 `ast.libraryNativeDrop`) is made by an `alloc` that names that drop (`alloc 16 __ManagedPages drop 1`, `ir.nativeDropEntryOf`): native code
 ignores the number, since the type's drop routine calls the runtime's release before it frees the box (`dropNativeRecord`),
 and the interpreter runs the same release when it frees the box.
@@ -8953,7 +8954,10 @@ so the code at `run` must have released and freed what the behaviour holds by th
   where a handle's deletes both: `kevent` stops a changelist at its first error; the entry of a pid whose filter
   the kqueue refuses, its exit having begun, holds its event from the start, and a wait whose process is in its exit parks for slices,
   since the exit is reported once and before the process has ended), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket` and its two siblings, found
-  once as the event queue is made, the calls the wait timer uses) that ties the process's handle to the completion port, keyed by the entry. A wait
+  once as the event queue is made, the calls the wait timer uses) that ties the process's handle to the completion port, keyed by the entry.
+  On Windows any object that can be waited on has an entry so (`eventObjectNew`): a debugger's debug object, the event of a debug
+  stream's doorbell and that of a `TransmitFile`. It is tied anew before each park (`eventObjectTied`), which first drops what an
+  earlier tie brought, and an object that is signalled as it is tied ends the wait at once. A wait
   (`eventWait`) ends at an event, at its deadline (a timer of the same heap, which a wait whose event came first takes
   off it, so a wait allocates nothing), at an eviction (`eventEvict`, which `eventForget` does before it waits out the
   waits in progress and takes the handle off the event queue) or at its coroutine's cancel; on Windows a wait that ends

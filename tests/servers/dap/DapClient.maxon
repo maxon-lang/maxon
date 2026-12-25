@@ -115,11 +115,15 @@ public type DapClient
 		return DapAdapterExit.clean
 	end 'release'
 
-	// endedBy sends the adapter signal, waits for its exit, releases it and is how it ended.
-	public function endedBy(mutates self, signal Signal) returns TerminationStatus
+	// sent sends the adapter signal. endOf waits for its exit.
+	public function sent(mutates self, signal Signal)
 		try self.process.signal(signal) otherwise (e) 'unsent'
 			panic("the adapter could not be sent {signal}: {e}")
 		end 'unsent'
+	end 'sent'
+
+	// endOf waits for the exit of an adapter that was sent signal, releases it and is how it ended.
+	public function endOf(mutates self, signal Signal) returns TerminationStatus
 		let status = try self.process.wait(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
 			_ = self.process.endTree()
 			self.process.release()
@@ -128,7 +132,7 @@ public type DapClient
 		self.adapterErrors = harness.serverErrors(self.process)
 		self.process.release()
 		return status
-	end 'endedBy'
+	end 'endOf'
 
 	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
 		self.asked.push(command.clone())
@@ -159,6 +163,13 @@ public type DapClient
 		try self.failOnRefusedLaunch("a `{kind}` event")
 		return try self.awaitMessageMatching(function(doc) gives dapIsEvent(doc, kind: kind), wanted: "a `{kind}` event")
 	end 'awaitEvent'
+
+	// awaitEventOf waits for the first event of either kind.
+	public function awaitEventOf(mutates self, kind String, other String) returns JsonDoc throws DapClientError
+		let wanted = "a `{kind}` or `{other}` event"
+		try self.failOnRefusedLaunch(wanted)
+		return try self.awaitMessageMatching(function(doc) gives dapIsEvent(doc, kind: kind) or dapIsEvent(doc, kind: other), wanted: wanted)
+	end 'awaitEventOf'
 
 	public function awaitOutputContaining(mutates self, needle String) returns JsonDoc throws DapClientError
 		try self.failOnRefusedLaunch("output holding `{needle}`")
@@ -304,7 +315,7 @@ public let EntryReason = "entry"
 
 public let ExceptionReason = "exception"
 
-function dapIsEvent(doc JsonDoc, kind String) returns bool
+public function dapIsEvent(doc JsonDoc, kind String) returns bool
 	let messageType = try doc.getString(doc.root, key: TypeKey) otherwise return false
 	if messageType != EventType then return false
 	return (try doc.getString(doc.root, key: EventKey) otherwise "") == kind
