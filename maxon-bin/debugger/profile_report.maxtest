@@ -14,7 +14,7 @@ function weighted(weight ProfileCharge) returns ProfileCounts
 end 'weighted'
 
 function charged(path String, samples ProfileCharge, identity Count) returns ChargedStack
-	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: weighted(samples), identity: identity, truncated: false)
+	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: weighted(samples), identity: StackIdentity.thread(identity), truncated: false)
 end 'charged'
 
 let runBilledNanos = 125000000 as Count
@@ -38,12 +38,12 @@ function sampleSet() returns ProfileAccumulator
 	acc.add(charged("main work hot", samples: 2, identity: 1))
 	var unnamed = ProfileFrames.create(0)
 	unnamed.push(ProfileFrame.unnamedText())
-	acc.add(ChargedStack.make(unnamed, values: weighted(2), identity: 3, truncated: false))
+	acc.add(ChargedStack.make(unnamed, values: weighted(2), identity: StackIdentity.thread(3), truncated: false))
 	var outside = ProfileFrames.create(0)
 	outside.push(ProfileFrame.outsideText())
-	acc.add(ChargedStack.make(outside, values: weighted(1), identity: 4, truncated: false))
-	acc.add(ChargedStack.unreadableStack(weighted(1), identity: 5))
-	acc.add(ChargedStack.make(framesOf("work hot", runtimeFrom: 99), values: weighted(1), identity: 6, truncated: true))
+	acc.add(ChargedStack.make(outside, values: weighted(1), identity: StackIdentity.thread(4), truncated: false))
+	acc.add(ChargedStack.unreadableStack(weighted(1), identity: StackIdentity.thread(5)))
+	acc.add(ChargedStack.make(framesOf("work hot", runtimeFrom: 99), values: weighted(1), identity: StackIdentity.thread(6), truncated: true))
 	return acc
 end 'sampleSet'
 
@@ -143,11 +143,11 @@ end 'a run cut off is partial and has no exit code'
 
 test 'a stack of only runtime frames is listed in every table and counted in the runtime share'
 	var acc = ProfileAccumulator.cpu()
-	acc.add(ChargedStack.make(framesOf("rt.start main hot", runtimeFrom: 99), values: weighted(4), identity: 1, truncated: false))
+	acc.add(ChargedStack.make(framesOf("rt.start main hot", runtimeFrom: 99), values: weighted(4), identity: StackIdentity.thread(1), truncated: false))
 	var frames = ProfileFrames.create(0)
 	frames.push(ProfileFrame.of("rt.start", runtime: true))
 	frames.push(ProfileFrame.of("rt.mark", runtime: true))
-	acc.add(ChargedStack.make(frames, values: weighted(2), identity: 2, truncated: false))
+	acc.add(ChargedStack.make(frames, values: weighted(2), identity: StackIdentity.thread(2), truncated: false))
 	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
 	expectText("the collapsed stacks", got: report.folded(), want: "rt.start;main;hot 4\nrt.start;rt.mark 2\n")
 	if not report.text().contains("samples: 6 from 2 captures") then panic("profile report: the runtime stack is not one of the captures")
@@ -163,11 +163,11 @@ test 'a stack is named by its outermost named frame, whatever order its captures
 	unnamedFirst.push(ProfileFrame.of("zeta", runtime: false))
 	unnamedFirst.push(ProfileFrame.of("leaf", runtime: false))
 	var forward = ProfileAccumulator.cpu()
-	forward.add(ChargedStack.make(unnamedFirst.clone(), values: weighted(1), identity: 7, truncated: false))
+	forward.add(ChargedStack.make(unnamedFirst.clone(), values: weighted(1), identity: StackIdentity.thread(7), truncated: false))
 	forward.add(charged("alpha leaf", samples: 1, identity: 7))
 	var backward = ProfileAccumulator.cpu()
 	backward.add(charged("alpha leaf", samples: 1, identity: 7))
-	backward.add(ChargedStack.make(unnamedFirst, values: weighted(1), identity: 7, truncated: false))
+	backward.add(ChargedStack.make(unnamedFirst, values: weighted(1), identity: StackIdentity.thread(7), truncated: false))
 	let first = forward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
 	let second = backward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
 	let named = "\"stacks\":[\{\"root\":\"alpha\",\"samples\":2\}]\}"

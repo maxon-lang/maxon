@@ -162,6 +162,7 @@ typealias PhysicalFrames = Array with PhysicalFrame
 
 let mostFrames = 100 as Count
 
+// Return is a frame's return as the walk of one stop reads it. What is kept over a resume of the program is a ReturnPoint.
 type Return
 	var address as Count
 	var sp as Count
@@ -234,6 +235,7 @@ type FrameWalk
 	var record as Option with SystemRecord
 	var switched as Option with SwitchedStack
 	var stub as Option with ReturnStub
+	var stacks as Option with StackRecords
 
 	// textRvaOf is where the sidecar places the image's code from its base, at the base where it places none.
 	static function textRvaOf(reader mxdbg.MxdbgReader) returns Count
@@ -246,7 +248,7 @@ type FrameWalk
 	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
 		let textBase = plus(imageBase, by: textRva)
-		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase)}
+		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase), stacks: StackRecords.read(reader)}
 	end 'of'
 
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
@@ -276,6 +278,22 @@ type FrameWalk
 			none gives 0
 		end 'route'
 	end 'contextOf'
+
+	// placeOf is where a stack pointer of the thread of a base stands, by the records of its stacks as they are at this stop.
+	function placeOf(memory M, base Option with Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
+		let ends = match stacks 'records'
+			some(r) gives r.endsHolding(memory, context: self.contextOf(memory, base: base), thread: thread, sp: sp)
+			none gives StackEnds.unrecorded()
+		end 'records'
+		return StackPlace.of(ends, sp: sp)
+	end 'placeOf'
+
+	// outermostPlace is where the outermost frame of a walk stands, none for a walk of no frame.
+	function outermostPlace(memory M, base Option with Count, thread Count, physical PhysicalFrames) uses M returns Option with StackPlace where M implements ProgramMemory
+		if physical.isEmpty() then return Option.none
+		let sp = table.itemAt(physical, at: table.predecessor(physical.count())).sp
+		return Option.some(self.placeOf(memory, base: base, thread: thread, sp: sp))
+	end 'outermostPlace'
 
 	// keptReturnAt is where the green thread of a walked stack keeps the address of its changed return: the record parked
 	// names, else that of the green thread the context of the thread of a base runs, none where neither is one.
