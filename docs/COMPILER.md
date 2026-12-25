@@ -2177,6 +2177,7 @@ one shape of operands, named as maxon's `X64Backend.maxon` names its encoders (`
 | `setsFlags`, `readsFlags`, `readsMemory`, `writesMemory` | the effects of a form, which a form and its twin agree in; `setsFlags`, `readsFlags` and `writesMemory` are what instruction selection asks of a form, columns of the machine IR's tables (`machine_gen.maxon`) of the same names |
 | `access` of each register operand | read, written, or both (a two-address form, whose definition reuses the operand's register); the base and the index of a memory operand are read |
 | `fixedUses`, `fixedDefs`, `clobbers` | the registers a form reads, writes a result to, or leaves holding nothing, that no operand names (`idiv`: rdx:rax in, rax and rdx out; `mul` and `imul` of one operand: rax in, rdx:rax out; a shift by `cl`: rcx; `rep movsb`: rsi, rdi and rcx) |
+| `address` | what the form does with an address into the stack that it is given, which the check of the stack's addresses reads (see "The stack's addresses"): what its result is (`none`, `moves`, `adds`, `scales`, `subtracts`, `chooses`, `exchanges` or `mixes`), then the bytes a memory form reaches from the address its operands give, or the registers it fixes that hold one. No cell may be empty, and the generator refuses `none` for a form that makes a general register's value of what general registers hold |
 | `vector` of a register operand | the register is an xmm one: the SSE2 forms name xmm registers in their ModRM fields as the general forms name general ones, the encoder takes one as the general register of its encoding number, and `vectorOperands` says which of a form's machine operands are xmm registers |
 | `call`, `ret` | a call clobbers what its calling convention does not keep, and a return reads the convention's result registers |
 
@@ -8350,6 +8351,27 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   (`FlagEvents`), and `checkEncodedFlags` walks the encoded function forward and refuses a reader of flags that the
   encoder's own choice (a constant 0 as `xor`, a copy and an addition as one `lea`), a counter or a call wrote over. What
   writes and what reads them is the columns `setsFlags` and `readsFlags` of the instruction tables.
+
+**The stack's addresses.** `checkStackAddresses` (`addresscheck.maxon`) says whether an allocated function lets an address into
+its own stack leave it. A stack that moves at a call needs no map of the words in it only where no such address is anywhere but in
+use, so an address made of the frame pointer or the stack pointer may be loaded from, stored to, offset, compared and spilled, and
+may not be:
+
+| Rule | The address is |
+|---|---|
+| `stored` | written to memory that is not a spill slot, an argument of a call on the stack among it |
+| `passed` | in a register that a call reads, a call of the system or of a library too |
+| `returned` | in a register that a return gives the caller |
+| `heldOverCall` | in a register or a spill slot that the code reads after a call |
+| `inVector` | given to a vector register |
+| `otherHome` | that of a word of the frame whose object lies in an area instead, whether an access names the word by the frame pointer or by an address made of it |
+
+It walks the function forward to a fixed point, since the edges carry addresses, with the `address` column of the instruction
+tables, and asks for liveness only for the places that hold one after a call. A word that is an address on one way to a block and
+none on another counts as one, and its difference with an address counts as one too; the difference of two words that are
+addresses on every way is none. So that no finding needs a second look at another function, it trusts no callee: nothing comes back
+from a call that was given nothing. Its own tests are its only caller. The routines written in `RoutineOp` are held where they are written:
+`RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
 
 Measured on the kernels of the allocator study (moves and stack operations per iteration of the inner loop; Maxon's figures
 from the study's kernels, ours from the same shapes in machine IR): a counted loop 0 moves (Maxon 1, Go 1); nested loops 0;
