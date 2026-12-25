@@ -21,19 +21,31 @@ function usedAfterMove(name String, dest OwnDest) returns String
 		destLiteral or
 		destMatch or
 		destDestructor or
-		destClosure or
 		destCast or
 		destAwait or
 		destTry or
 		destCaught or
 		destPassedOn gives diag.useOfValueMovedInto(name, into: dest.text())
+		destClosure gives advisedOfCapture(diag.useOfValueMovedInto(name, into: dest.text()), name: name, dest: dest)
 	end 'k'
 end 'usedAfterMove'
+
+// captureAdvice is how a closure reads the local name and leaves it to the function: it owns each local that it captures,
+// also where the call it is passed to only borrows it, and borrows a parameter.
+function captureAdvice(name String) returns String
+	return "copy what the closure reads of '{name}' into a 'let' before it and capture that, or make the closure in a function that is lent '{name}' by a parameter, which the closure borrows"
+end 'captureAdvice'
+
+// advisedOfCapture is msg, of a use of name after its value moved into dest, with the advice where a closure captured it.
+function advisedOfCapture(consumes msg String, name String, dest OwnDest) returns String
+	if dest.kind == OwnDestKind.destClosure then return "{msg}; {captureAdvice(name)}"
+	return msg
+end 'advisedOfCapture'
 
 // movedReadText is what a use at site of name says of the move that fact records: the move of an earlier iteration where
 // the use comes first in the source.
 function movedReadText(name String, site diag.U32, fact OwnFact) returns String
-	if site <= fact.site and fact.aroundLoop then return diag.movedInEarlierIteration(name)
+	if site <= fact.site and fact.aroundLoop then return advisedOfCapture(diag.movedInEarlierIteration(name), name: name, dest: fact.dest)
 	return usedAfterMove(name, dest: fact.dest)
 end 'movedReadText'
 
@@ -1494,7 +1506,7 @@ function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates
 		let kind = o.projectionAt(i).kind
 		if (kind != OwnProjectionKind.projectArgument and kind != OwnProjectionKind.projectLiteral) or o.projectionAt(i).at == 0 then continue 'each'
 		if projectionOverlaps(o, p: p, ms: ms, index: i, path: path) 'held'
-			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: diag.useOfValueMovedInto(pathText(o, p: p, ms: ms, path: path), into: dest.text()))
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: usedAfterMove(pathText(o, p: p, ms: ms, path: path), dest: dest))
 			return true
 		end 'held'
 	end 'each'
@@ -2425,16 +2437,14 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		let ref = info.captures.get(i).refNode
 		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
 		if info.captures.get(i).conv == ast.Convention.convConsumes 'moved'
-			// What the closure may not own is refused once: it is taken as an await takes it, which ends what it
-			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
-			var dest = OwnDest.of(OwnDestKind.destClosure)
-			if not requireNoPromiseCaptured(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name) 'refused'
-				dest = OwnDest.of(OwnDestKind.destAwait)
-			end 'refused'
-			out = consume(o, p: p, ms: ms, e: ref, dest: dest, s: out)
-			let t = ownType(o, node: ref)
-			if not bound and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.dropSettles(ms.types, reads: p.types, t: t) 'owned'
-				failUndroppable(o, p: p, ms: ms, e: ref, what: "a closure drops what it owns, '{info.captures.get(i).name}' among it", advice: "end it before the closure, or pass it to the closure's call as an argument")
+			// What the closure may not own is refused once, and nothing is said of what the code after it does with the local.
+			if not requireNoPromiseCaptured(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name) 'promise'
+				// Taken as an await takes it, which ends what it borrows, neither its tie (E3212) nor its drop (E3213) is refused.
+				out = consume(o, p: p, ms: ms, e: ref, dest: OwnDest.of(OwnDestKind.destAwait), s: out)
+			end 'promise' else if not bound and refusesUndroppableCapture(o, p: p, ms: ms, capture: info.captures.get(i), s: out) 'undroppable'
+				out = captureRefused(o, p: p, ms: ms, capture: info.captures.get(i), s: out)
+			end 'undroppable' else 'owned'
+				out = consume(o, p: p, ms: ms, e: ref, dest: OwnDest.of(OwnDestKind.destClosure), s: out)
 			end 'owned'
 		end 'moved' else 'borrowed'
 			o.closedPart = ref
@@ -2453,6 +2463,23 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	takeBackReadsOfSetsArguments(o, p: p, ms: ms, captures: captures)
 	return out
 end 'closureCaptures'
+
+// refusesUndroppableCapture refuses the capture of a local that the closure would own and drop where its type cannot be dropped,
+// and is whether it did. A local that holds no value is refused as a use of one, but where another refused capture left it so.
+function refusesUndroppableCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, capture ast.Capture, s OwnState) returns bool
+	if s.has(capture.outerLocal) and not s.factOf(capture.outerLocal).isRefusedCapture() then return false
+	let t = ownType(o, node: capture.refNode)
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.dropSettles(ms.types, reads: p.types, t: t) then return false
+	return failUndroppable(o, p: p, ms: ms, e: capture.refNode, what: "a closure drops what it owns, '{capture.name}' among it", advice: captureAdvice(capture.name))
+end 'refusesUndroppableCapture'
+
+// captureRefused is the state past a closure whose capture was refused: the local holds nothing, as if the closure had taken it,
+// and nothing more is said of it (OwnFact.isRefusedCapture).
+function captureRefused(mutates o Ownership, p ast.Project, ms ast.ModuleState, capture ast.Capture, consumes s OwnState) returns OwnState
+	if s.dead then return s
+	let moved = OwnFact.movedAt(capture.outerLocal, site: offsetOfOwn(o, p: p, ms: ms, node: capture.refNode), e: 0, dest: OwnDest.of(OwnDestKind.destClosure))
+	return saidOf(withFact(s, fact: moved), l: capture.outerLocal)
+end 'captureRefused'
 
 // settledCaptures are the captures of the closure, whose body is checked by now, where each variable that a mutating closure could
 // change and does not is borrowed to be read, as the typing says from here on. The closure holds the variable's address either way.

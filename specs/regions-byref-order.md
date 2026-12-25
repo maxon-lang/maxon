@@ -2801,7 +2801,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:69: use of moved value 'label': its ownership moved to the closure that captures it
+error E3102: specs/regions-byref-order/closure-capture-before.maxon:20:69: use of moved value 'label': its ownership moved to the closure that captures it; copy what the closure reads of 'label' into a 'let' before it and capture that, or make the closure in a function that is lent 'label' by a parameter, which the closure borrows
 ```
 
 <!-- test: closure-capture-after -->
@@ -5997,7 +5997,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-byref-order/closure-capture-of-a-cell-lent-in-the-same-call-is-refused.maxon:17:15: use of moved value 'a': its ownership moved to the closure that captures it
+error E3102: specs/regions-byref-order/closure-capture-of-a-cell-lent-in-the-same-call-is-refused.maxon:17:15: use of moved value 'a': its ownership moved to the closure that captures it; copy what the closure reads of 'a' into a 'let' before it and capture that, or make the closure in a function that is lent 'a' by a parameter, which the closure borrows
 ```
 
 <!-- test: cure-rewrite-of-two-cells-of-one-string-compiles -->

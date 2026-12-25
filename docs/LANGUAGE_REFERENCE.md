@@ -4272,10 +4272,15 @@ arrays and maps. A named result keeps its type. After `var f = function() gives 
 | a parameter, `self`, a field, a match binding or a loop variable | borrowed: the closure reads the value where it lies, and cannot outlive it (**E3925**) |
 | a name an enclosing closure captured | taken from that closure's captures |
 
-Clone a local before the closure when the function still needs it (`let mine = word.clone()`). A local
-captured inside a loop is moved on the first trip, so the second is **E3102**. A capture moves its local
-before the call it is an argument of runs, so that call may not also consume the local, take it by
-reference or write it as its receiver (**E3102**); a call that only reads it may. Inside a closure, a captured name is the closure's own
+A closure owns the whole of a local that it captures, also where it only reads a part of it and the call it is passed to
+only borrows the closure. Where the function still needs the local, copy what the closure reads into a `let` before it
+(`let mine = word.clone()`) and capture that, or make the closure in a function that is lent the value by a parameter,
+which the closure borrows. A value that cannot be dropped, one with a [destructor](#destructors) or one that holds such a
+value, is read by a closure only in these two ways: a closure drops what it owns, so the capture is **E3919**.
+
+A local captured inside a loop is moved on the first trip, so the second is **E3102**. A capture moves its local
+before the call it is an argument of runs, so that call may not also take the local by another argument, nor
+have it or a part of it as its receiver (**E3102**). Inside a closure, a captured name is the closure's own
 copy, so passing it to a parameter the callee writes is **E2013**; pass a `clone()`.
 
 A closure borrows what it only reads and owns what it moves in; a closure that writes what it captured is

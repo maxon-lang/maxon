@@ -1435,7 +1435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:7:10: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/closure-capture/closure-capture.error.a-captured-local-is-moved-into-the-closure.maxon:7:10: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-loop-cannot-capture-an-outer-local -->
@@ -1457,7 +1457,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/closure-capture/closure-capture.error.a-closure-in-a-loop-cannot-capture-an-outer-local.maxon:12:32: use of moved value 'word': it was moved in an earlier iteration of this loop
+error E3102: specs/closure-capture/closure-capture.error.a-closure-in-a-loop-cannot-capture-an-outer-local.maxon:12:32: use of moved value 'word': it was moved in an earlier iteration of this loop; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: closure-capture.error.a-capture-beside-a-consuming-argument -->
@@ -1484,7 +1484,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/closure-capture/closure-capture.error.a-capture-beside-a-consuming-argument.maxon:17:25: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/closure-capture/closure-capture.error.a-capture-beside-a-consuming-argument.maxon:17:25: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: closure-capture.error.a-capture-beside-a-borrowing-argument-is-a-use-of-the-moved-value -->
@@ -1505,7 +1505,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:14: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/closure-capture/closure-capture.error.a-capture-beside-a-borrowing-argument-is-a-use-of-the-moved-value.maxon:12:14: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: closure-capture.error.a-closure-over-self-is-not-returned -->
@@ -2431,7 +2431,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/closure-capture/closure-capture.error.a-capture-of-the-receiver-of-the-call.maxon:10:2: use of moved value 'thunks': its ownership moved to the closure that captures it
+error E3102: specs/closure-capture/closure-capture.error.a-capture-of-the-receiver-of-the-call.maxon:10:2: use of moved value 'thunks': its ownership moved to the closure that captures it; copy what the closure reads of 'thunks' into a 'let' before it and capture that, or make the closure in a function that is lent 'thunks' by a parameter, which the closure borrows
 ```
 
 ### A self field handed by reference inside a closure
@@ -3825,8 +3825,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:2: use of moved value 'h': its ownership moved to the closure that captures it
-error E3186: <fragment>:21:28: 'h.read' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first
+error E3102: specs/closure-capture/closure-capture.error.a-closure-stored-into-the-local-it-captured.maxon:21:2: use of moved value 'h': its ownership moved to the closure that captures it; copy what the closure reads of 'h' into a 'let' before it and capture that, or make the closure in a function that is lent 'h' by a parameter, which the closure borrows
+error E3186: specs/closure-capture/closure-capture.error.a-closure-stored-into-the-local-it-captured.maxon:21:28: 'h.read' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first
 ```
 
 <!-- test: closure-capture.error.a-closure-writing-a-captured-parameter-is-a-write-to-a-capture -->

@@ -17388,7 +17388,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:31: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/services/services.error.a-cell-resident-var-a-closure-only-reads-cannot-be-sent.maxon:30:31: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: services.error.one-let-sent-twice-in-one-message-is-use-after-move -->

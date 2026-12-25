@@ -1,0 +1,130 @@
+// A closure owns each local that it captures, also where the call it is passed to only borrows it, so one that has a destructor
+// is refused at the capture alone: nothing is said of the end of the value after it, on another path or in the next iteration.
+typealias Num = int(0 to 1000)
+
+typealias Reads = function(Num) returns Num
+
+type Shop
+	export var tag as String
+
+	static function make() returns Self
+		return Self{tag: "tag {1}"}
+	end 'make'
+
+	function run(f Reads) returns Num
+		return f(1)
+	end 'run'
+
+	function finish(destructs self)
+		print("finish {tag}\n")
+	end 'finish'
+end 'Shop'
+
+function lend(f Reads) returns Num
+	return f(1)
+end 'lend'
+
+function lendBeside(s Shop, f Reads) returns Num
+	return tagged(s.tag, n: f(1))
+end 'lendBeside'
+
+function tagged(s String, n Num) returns Num
+	print("{s}\n")
+	return n
+end 'tagged'
+
+function endedAfter()
+	let s = Shop.make()
+	print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+	print("{s.tag}\n")
+	s.finish()
+end 'endedAfter'
+
+function leftToTheClosure()
+	let s = Shop.make()
+	print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+end 'leftToTheClosure'
+
+function heldByTheCall()
+	let s = Shop.make()
+	print("{s.run(function(n) gives tagged(s.tag, n: n))}\n")
+	print("{lendBeside(s, f: function(n) gives n)}\n")
+	s.finish()
+end 'heldByTheCall'
+
+function besideAnArgument()
+	let s = Shop.make()
+	print("{lendBeside(s, f: function(n) gives tagged(s.tag, n: n))}\n")
+	s.finish()
+end 'besideAnArgument'
+
+function onOnePath(b bool)
+	let s = Shop.make()
+	if b 'b'
+		print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+	end 'b'
+	s.finish()
+end 'onOnePath'
+
+function endedOnTheOtherPath(b bool)
+	let s = Shop.make()
+	if b 'b'
+		print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+	end 'b' else 'other'
+		s.finish()
+	end 'other'
+end 'endedOnTheOtherPath'
+
+function inALoop()
+	let s = Shop.make()
+	for i in 0 upto 3 'each'
+		print("{lend(function(n) gives tagged(s.tag, n: n))} {i}\n")
+	end 'each'
+	s.finish()
+end 'inALoop'
+
+function escapes() returns Reads
+	let s = Shop.make()
+	return function(n) gives tagged(s.tag, n: n)
+end 'escapes'
+
+function givenAnother()
+	var s = Shop.make()
+	print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+	s = Shop.make()
+	s.finish()
+	s.finish()
+end 'givenAnother'
+
+function endedBefore()
+	let s = Shop.make()
+	s.finish()
+	print("{lend(function(n) gives tagged(s.tag, n: n))}\n")
+end 'endedBefore'
+
+function main() returns ExitCode
+	endedAfter()
+	leftToTheClosure()
+	heldByTheCall()
+	besideAnArgument()
+	onOnePath(true)
+	endedOnTheOtherPath(true)
+	inALoop()
+	let f = escapes()
+	print("{f(1)}\n")
+	givenAnother()
+	endedBefore()
+	return 0
+end 'main'
+
+// expect-error: E3919 at 38:40 containing copy what the closure reads of 's' into a 'let' before it and capture that, or make the closure in a function that is lent 's' by a parameter, which the closure borrows
+// expect-error: E3919 at 45:40 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 50:41 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 57:52 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 64:41 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 72:41 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 81:41 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 88:34 containing a closure drops what it owns, 's' among it
+// expect-error: E3919 at 93:40 containing a closure drops what it owns, 's' among it
+// expect-error: E3102 at 96:2 containing use of moved value 's': its ownership moved to a destructor
+// expect-error: E3102 at 102:40 containing use of moved value 's': its ownership moved to a destructor

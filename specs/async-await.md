@@ -4124,7 +4124,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:22:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-cell-resident-var-a-closure-only-reads-cannot-be-handed-to-async.maxon:22:22: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: async-await.error.a-cell-resident-var-read-after-a-nested-closure-cannot-be-handed-to-async -->
@@ -4163,7 +4163,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: async-await.error.a-cell-resident-var-read-after-a-nested-closure-across-lines-cannot-be-handed-to-async -->
@@ -4202,7 +4202,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-across-lines-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-across-lines-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: async-await.a-let-whose-clone-a-closure-captured-is-handed-to-async -->
@@ -4600,7 +4600,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/async-await/async-await.error.a-closure-body-spanning-lines-takes-a-cell-resident-string.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-closure-body-spanning-lines-takes-a-cell-resident-string.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it; copy what the closure reads of 'word' into a 'let' before it and capture that, or make the closure in a function that is lent 'word' by a parameter, which the closure borrows
 ```
 
 <!-- test: async-await.a-var-the-loop-iterates-is-shared-with-async-inside-the-loop -->

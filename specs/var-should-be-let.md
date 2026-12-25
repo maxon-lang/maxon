@@ -1024,7 +1024,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:11: use of moved value 's': its ownership moved to the closure that captures it
+error E3102: specs/var-should-be-let/a-let-a-closure-captured-is-read-when-the-closure-is-called.maxon:19:11: use of moved value 's': its ownership moved to the closure that captures it; copy what the closure reads of 's' into a 'let' before it and capture that, or make the closure in a function that is lent 's' by a parameter, which the closure borrows
 ```
 
 <!-- test: a-var-written-only-through-a-callee-argument-is-needed -->

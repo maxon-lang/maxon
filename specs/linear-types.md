@@ -1286,7 +1286,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: <fragment>:22:30: a closure drops what it owns, 'r' among it, but 'Resp' cannot be dropped ('Resp' has a destructor); end it before the closure, or pass it to the closure's call as an argument
+error E3919: specs/linear-types/a-closure-cannot-capture-a-linear-value.maxon:22:30: a closure drops what it owns, 'r' among it, but 'Resp' cannot be dropped ('Resp' has a destructor); copy what the closure reads of 'r' into a 'let' before it and capture that, or make the closure in a function that is lent 'r' by a parameter, which the closure borrows
 ```
 
 <!-- test: a-tuple-holding-a-linear-value-cannot-be-dropped -->

@@ -1531,7 +1531,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:10: use of moved value 't': its ownership moved to the closure that captures it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-moves-then-arm-reads.maxon:12:10: use of moved value 't': its ownership moved to the closure that captures it; copy what the closure reads of 't' into a 'let' before it and capture that, or make the closure in a function that is lent 't' by a parameter, which the closure borrows
 ```
 
 <!-- test: ternary-expression.error.condition-moves-then-arm-reads-hoisted -->
@@ -1556,7 +1556,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:10: use of moved value 't': its ownership moved to the closure that captures it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-moves-then-arm-reads-hoisted.maxon:13:10: use of moved value 't': its ownership moved to the closure that captures it; copy what the closure reads of 't' into a 'let' before it and capture that, or make the closure in a function that is lent 't' by a parameter, which the closure borrows
 ```
 
 <!-- test: ternary-expression.arm-keeps-then-condition-reads -->

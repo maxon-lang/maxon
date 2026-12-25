@@ -1785,7 +1785,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:10: use of moved value 'a': its ownership moved to the closure that captures it
+error E3102: specs/regions-inferred/closure-capture-of-an-isolated-local-moves-it.maxon:15:10: use of moved value 'a': its ownership moved to the closure that captures it; copy what the closure reads of 'a' into a 'let' before it and capture that, or make the closure in a function that is lent 'a' by a parameter, which the closure borrows
 ```
 
 <!-- test: returned-isolated-local-runs-and-leaks-nothing -->
@@ -2184,7 +2184,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:10: use of moved value 'a': its ownership moved to the closure that captures it
+error E3102: specs/regions-inferred/closure-capture-of-an-isolated-parameter-moves-it.maxon:14:10: use of moved value 'a': its ownership moved to the closure that captures it; copy what the closure reads of 'a' into a 'let' before it and capture that, or make the closure in a function that is lent 'a' by a parameter, which the closure borrows
 ```
 
 <!-- test: a-mutates-requirement-parameter-leaves-the-callers-variable-usable -->
