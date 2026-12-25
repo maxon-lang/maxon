@@ -1,0 +1,75 @@
+// A type parameter of a foreign type does not cross, since every instance calls the one C function. What a foreign type holds is
+// judged at each instance, written or inferred, one over a type parameter that nothing says is Droppable included. Only `open`
+// makes a value of an instance.
+// expect-error: E3934 at 39:24 containing a type parameter does not cross
+// expect-error: E3934 at 40:19 containing the result of 'held'
+// expect-error: E3935 at 46:26 containing add the bound 'where App implements Droppable'
+// expect-error: E3935 at 57:6 containing add the bound 'where U implements Droppable'
+// expect-error: E3935 at 53:11 containing holds a 'Ticket', which must be ended
+// expect-error: E3935 at 70:11 containing of the foreign type 'Crt with Lock' holds a 'Lock'
+// expect-error: E3936 at 62:13 containing only 'Crt.open(...)' makes
+typealias Tally = int(0 to 1000)
+
+type Ticket
+	var number as Tally
+
+	static function make() returns Self
+		return Self{number: 1}
+	end 'make'
+
+	function cancel(destructs self)
+		print("{self.number}")
+	end 'cancel'
+end 'Ticket'
+
+type Lock
+	var number as Tally
+
+	static function make() returns Self
+		return Self{number: 1}
+	end 'make'
+
+	function open(destructs self)
+		print("{self.number}")
+	end 'open'
+end 'Lock'
+
+foreign type Crt uses App has library "ucrtbase.dll"
+	var app as App
+	foreign function labs(n App) returns CInt
+	foreign function held() returns App
+end 'Crt'
+
+typealias Counted = Crt with Tally
+
+type Holder uses App
+	var held as Array with (Crt with App)
+
+	static function make() returns Self
+		return Self{held: Array.create(0)}
+	end 'make'
+end 'Holder'
+
+typealias TicketCrt = Crt with Ticket
+
+function opened(consumes app U) uses U returns ExitCode
+	var crt = try Crt.open(app) otherwise return 1
+	crt.close()
+	return 0
+end 'opened'
+
+function literal()
+	var made = Counted{app: 1}
+	made.close()
+end 'literal'
+
+function main() returns ExitCode
+	var written as TicketCrt
+	written.close()
+	var inferred = try Crt.open(Lock.make()) otherwise return 1
+	inferred.close()
+	literal()
+	return opened(3 as Tally)
+end 'main'
+
+// unsupported-targets: arm64-macos, wasm32-wasi

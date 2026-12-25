@@ -9513,7 +9513,7 @@ end 'main'
 `[export|public] foreign type Name has library <constant>` declares the type. Each
 `[export|public] foreign function name(parameters) [returns T]` in it names a function of the library by its C name, and
 has no body and no `end`. The type may also hold what a `type` does: fields, typealiases, `static let`s and methods.
-A foreign type takes no `uses`, `implements`, `where` or `is noncopyable`.
+A foreign type takes no `implements`, `where` or `is noncopyable`.
 
 The constant after `library` is a `String` literal, a constant that is one, or an array of them, with at least one name
 and none empty (**E3933**). The libraries of an array are loaded in order into the one worker, and a function is taken
@@ -9525,6 +9525,38 @@ names gives wrong values or crashes the worker.
 
 [`maxon safeffi check`](CLI_REFERENCE.md#checking-foreign-declarations) finds a name that its library does not have before
 the program runs, by reading the library's file. It checks the names alone, not the parameters or the result.
+
+### Generic Foreign Types
+
+A foreign type takes `uses`, and `Name with A, B` is an instance of it:
+
+```maxon
+#if os(Windows) and arch(x64)
+	foreign type Counter uses Label has library "ucrtbase.dll"
+		var label as Label
+		foreign function abs(n CInt) returns CInt
+	end 'Counter'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var counter = try Counter.open("sizes") otherwise return 1
+		let size = try counter.abs(-4) otherwise 0
+		print("{counter.label} {size}\n") // sizes 4
+		counter.close()
+	#endif
+	return 0
+end 'main'
+```
+
+A type parameter may stand in a field, in a method and in a function type, and never in a parameter or a result of a
+foreign function (**E3934**): every instance calls the one C function. The instances share one table of the C functions and
+the code that calls them, and differ only in the fields of their values. `open` takes the fields of its instance, and a
+method of an extension may `mutates self` as for any type.
+
+What a field cannot hold (**E3935**) is judged at each instance: one whose argument must be ended is refused where it is
+written or inferred. Generic code that holds an instance over its own type parameter says that the argument is
+droppable, `where T implements Droppable`.
 
 ### Opening and Closing
 
@@ -10290,6 +10322,7 @@ the first in the array is called.
 | a text in a record that C writes or returns, or in an array | a `ForeignPointer`, or in a record a `FixedArray` of `CUint8` |
 | `Option` anywhere that [Null](#null) does not name | the type itself; `ForeignPointer.none` is C's null |
 | a record with type parameters, a destructor or no field | a `type` without them |
+| a type parameter of the foreign type | the type that C takes; every instance calls the one C function |
 | a record of more than 1048576 numbers | an `Array` |
 | a record of more than 65536 bytes by value | lend it, or take it from C with `sets` |
 | a record with a field that is not visible at the declaration | a record whose fields are visible there |
