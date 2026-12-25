@@ -509,6 +509,22 @@ type BlockLayout
 		return (try resolved.get(target as Count) otherwise panic("backend: a block past the function's")) as Count
 	end 'targetAt'
 
+	// furthestFrom is the furthest position that the block b goes on at by the branches that end it: past every block where it returns.
+	// Those within it, and any other to a block that seldom runs, are of checks that fail.
+	function furthestFrom(fn MirFunction, b Count) returns Count
+		var furthest = 0 as Count
+		var k = fn.blockEnd(b)
+		while k > fn.blockFirst(b) 'instrs'
+			k = table.predecessor(k)
+			if fn.kindAt(k) != MKind.target then return furthest
+			if isReturn(fn.formAt(k)) then return order.count()
+			if fn.refAt(k) != MRef.edge then continue 'instrs'
+			let goal = self.targetAt(fn, k: k)
+			if not runsSeldom(fn.blockAt(goal).likelihood) then furthest = maxOf(furthest, b: self.positionOf(goal))
+		end 'instrs'
+		return furthest
+	end 'furthestFrom'
+
 	function countEntry(mutates self, target Count)
 		let seen = try edgesIn.get(target) otherwise panic("backend: a block past the function's")
 		try edgesIn.set(target, value: table.successor(seen)) otherwise panic("backend: a block past the function's")
@@ -613,6 +629,14 @@ function isTableJumpAt(fn MirFunction, k Count) returns bool
 	return fn.kindAt(k) == MKind.target and isTableJump(fn.formAt(k))
 end 'isTableJumpAt'
 
+// chanceIn is how often the calls of a block run for each time that its function does. passedBy is whether a run of the function may go
+// past the block.
+function chanceIn(block MBlock, passedBy bool) returns CallChance
+	if runsSeldom(block.likelihood) then return CallChance.rarely
+	if block.loopDepth > 0 then return CallChance.repeated
+	return CallChance.sometimes if passedBy else CallChance.usual
+end 'chanceIn'
+
 // noNextBlock is the block after the last one laid out, which no branch goes to.
 let noNextBlock = -1 as ir.Index
 
@@ -631,6 +655,9 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 		lay.findEntries(fn)
 	end 'start'
 	var fallsIn = true
+	// passed is the furthest position that a block before the one at pastTo goes on at: a block before that position may be passed by.
+	var passed = 0 as Count
+	var pastTo = 0 as Count
 	for _ in 0 upto fn.blocks.count() 'labels'
 		_ = u.asm.newLabel()
 	end 'labels'
@@ -648,6 +675,7 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 		end 'entered'
 		lay.encodingPos = pos
 		let next = lay.nextOf(pos)
+		let firstCall = u.asm.symbolFixups.count()
 		var k = fn.blockAt(b as Count).first
 		var lastAt = u.asm.pos()
 		// unspannedFrom is where the code at the block's end that no statement's instruction wrote starts, such as the copies
@@ -671,6 +699,13 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 				noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: at)
 			end 'row'
 		end 'instrs'
+		if u.asm.symbolFixups.count() > firstCall 'calls'
+			while pastTo < pos 'before'
+				passed = maxOf(passed, b: lay.furthestFrom(fn, b: lay.orderAt(pastTo) as Count))
+				pastTo = table.successor(pastTo)
+			end 'before'
+			u.asm.noteCallRun(firstCall, chance: chanceIn(fn.blockAt(b as Count), passedBy: passed > pos))
+		end 'calls'
 		if pos == 0 and lay.entryMark and u.asm.pos() == lastAt then encodeNop(u.asm.code, arch: arch)
 		if notes 'end'
 			if not lay.runsOnlyAfter(fn, b: b as Count, next: next) then u.noteBlockEnd()

@@ -197,6 +197,28 @@ end 'ForeignFunction'
 
 export typealias ForeignFunctionList = Array with ForeignFunction
 
+// CallChance is how often a call runs for each time that its function does, as the shape of the function's code tells.
+export enum CallChance
+	// usual is a call that every run of the function makes that comes back.
+	usual
+	sometimes
+	repeated
+	rarely
+end 'CallChance'
+
+// CallRun is a run of the symbol fixups of a unit, from first to before endAt, whose calls have a chance that is not usual.
+export type CallRun
+	export var first as Count
+	export var endAt as Count
+	export var chance as CallChance
+
+	export static function make(first Count, endAt Count, chance CallChance) returns CallRun
+		return CallRun{first: first, endAt: endAt, chance: chance}
+	end 'make'
+end 'CallRun'
+
+export typealias CallRunList = Array with CallRun
+
 // Asm is the code of a unit and the references in it that are not known until the link: what every architecture's
 // assembler writes into (asm_x64.maxon). A branch to a label not bound yet is a use in a table of its own, which the
 // label's binding patches by the use's kind, so that no field has to hold the chain of a label's uses.
@@ -208,6 +230,8 @@ export type Asm
 	// unnamedCalls are where the last byte of each call that no symbol fixup names the callee of is, in the order of the code: a call
 	// through a register or through the import slot of a library function.
 	export var unnamedCalls as project.CountList
+	// callRuns are the calls that do not run once for each run of their function, in the order of the code (entrychecks.maxon).
+	export var callRuns as CallRunList
 	var labels as LabelList
 	// The uses of labels not bound yet: where each field is, its kind, and the use before it of the same label, one past
 	// its index, or 0 for none.
@@ -221,7 +245,7 @@ export type Asm
 	var farBranches as project.CountList
 
 	export static function new() returns Asm
-		return Asm{code: ByteArray.create(0), dataFixups: DataFixupList.create(0), importFixups: ImportFixupList.create(0), symbolFixups: SymbolFixupList.create(0), unnamedCalls: project.CountList.create(0), labels: LabelList.create(0), useAt: project.CountList.create(0), useKind: Array.create(0), usePrevious: project.CountList.create(0), relaxes: false, farBranches: project.CountList.create(0)}
+		return Asm{code: ByteArray.create(0), dataFixups: DataFixupList.create(0), importFixups: ImportFixupList.create(0), symbolFixups: SymbolFixupList.create(0), unnamedCalls: project.CountList.create(0), callRuns: CallRunList.create(0), labels: LabelList.create(0), useAt: project.CountList.create(0), useKind: Array.create(0), usePrevious: project.CountList.create(0), relaxes: false, farBranches: project.CountList.create(0)}
 	end 'new'
 
 	export function pos() returns Count
@@ -247,6 +271,12 @@ export type Asm
 	function noteUnnamedCall(mutates self)
 		unnamedCalls.push(table.predecessor(self.pos()))
 	end 'noteUnnamedCall'
+
+	// noteCallRun says how often the calls run whose symbol fixups are those from first on.
+	function noteCallRun(mutates self, first Count, chance CallChance)
+		if chance == CallChance.usual then return
+		callRuns.push(CallRun.make(first, endAt: symbolFixups.count(), chance: chance))
+	end 'noteCallRun'
 
 	// newLabel makes a label that stays valid until the next section starts.
 	export function newLabel(mutates self) returns LabelID
@@ -1058,6 +1088,9 @@ export type CodeUnit
 		while asm.unnamedCalls.count() > 0 and asm.unnamedCalls.get(asm.unnamedCalls.count() - 1) >= s.code 'calls'
 			_ = asm.unnamedCalls.pop()
 		end 'calls'
+		while asm.callRuns.count() > 0 and asm.callRuns.get(asm.callRuns.count() - 1).first >= s.symbolFixups 'runs'
+			_ = asm.callRuns.pop()
+		end 'runs'
 		steps.truncate(s.steps)
 		(try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).headBytes = 0
 		asm.endLabels()
