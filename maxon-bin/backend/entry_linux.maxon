@@ -65,11 +65,12 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	emitRunMainAndExit(u, count: count)
 	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
-	emitStubPanic(u, at: unmapped, message: stackUnmapped)
+	emitContextlessPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
 
 // emitMainContext makes fs point at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
-// the slot at the top of the worker's stack, and goes to unpublished where the kernel refuses.
+// the slot at the top of the worker's stack, and goes to unpublished where the kernel refuses. The thread's own stack record is in use
+// from there on, before any code of the runtime's.
 function emitMainContext(mutates u CodeUnit, unpublished LabelID)
 	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
@@ -77,7 +78,14 @@ function emitMainContext(mutates u CodeUnit, unpublished LabelID)
 	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
 	stubSyscall(u, number: linuxSysArchPrctl)
 	u.asm.jumpIfNotZero(rax, label: unpublished)
+	emitLinuxOwnStack(u)
 end 'emitMainContext'
+
+// emitLinuxOwnStack puts the record of the running thread's own stack in use.
+function emitLinuxOwnStack(mutates u CodeUnit)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
+	emitX64UseRecord(u, system: ast.TargetSystem.linux, context: rcx, at: contextSwitchOffset, record: rax, scratch: rcx)
+end 'emitLinuxOwnStack'
 
 // emitDeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread: a walk of its frames ends at a frame
 // record that holds 0. A thread that clone starts holds its parent's frame pointer, which would lead a walk into the parent's
@@ -87,8 +95,8 @@ function emitDeepestFrame(mutates u CodeUnit)
 end 'emitDeepestFrame'
 
 // emitContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's panic
-// is not to run: before fs points at the main thread's context, which it reads at its exit door, or before the thread has
-// the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
+// is not to run: before fs points at the main thread's context, which it reads at its exit door, before the main thread has the stack
+// whose area the runtime's code takes its room in, or before the thread has the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
 function emitContextlessPanic(mutates u CodeUnit, at LabelID, message String)
 	u.asm.bind(at)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
@@ -150,11 +158,12 @@ function emitMainStack(mutates u CodeUnit, unmapped LabelID)
 	u.asm.store(rax, disp: imm32Of(contextStackGuardOffset), src: r12)
 	u.asm.lea(rsp, base: r12, disp: stackReserveBytes)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rsp)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rax, scratch: rcx)
 end 'emitMainStack'
 
 // emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context: the word that
-// fs is to point at. The routine gives the kernel's answer, the thread's id or -errno. The new thread starts after the
+// fs is to point at, with room for two more past it (stackWordDisp, stackLimitDisp). The routine gives the kernel's answer, the thread's id or -errno. The new thread starts after the
 // clone with that stack and that fs, and calls the runtime's workerMain with its context. When that returns it stores
 // threadEndGone and exits, as Go's exitThread: from the store on another thread may be starting on this stack, whose top word is
 // also what fs points at, so nothing after it reads or writes memory.
@@ -171,9 +180,12 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 	u.asm.ret()
 	u.asm.bind(child)
 	emitDeepestFrame(u)
+	emitLinuxOwnStack(u)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rcx, scratch: rax)
 	let unstacked = u.asm.newLabel()
 	emitSignalStack(u, failed: unstacked)
-	u.asm.load(argWord(), base: rsp, disp: 0)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: argWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	u.asm.movImm(rdi, imm: workerExitCode)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)

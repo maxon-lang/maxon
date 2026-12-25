@@ -60,8 +60,27 @@ export function schedulerSwaps() returns LinkSwapList
 	swaps.push(LinkSwap.make(Rt.rtGreenSemAcquire, alone: rtSymbol(Rt.rtSemAcquireAlone)))
 	swaps.push(LinkSwap.make(Rt.rtGreenSemAcquireUntil, alone: rtSymbol(Rt.rtSemAcquireUntilAlone)))
 	swaps.push(LinkSwap.make(Rt.rtGreenSemRelease, alone: rtSymbol(Rt.rtSemReleaseAlone)))
+	// Its one stack is a thread's own, whose area takes no block of the page heap.
+	swaps.push(LinkSwap.make(Rt.rtGreenAreaBlock, alone: unbracketedSymbol))
+	swaps.push(LinkSwap.make(Rt.rtFreeGreenBlocks, alone: unbracketedSymbol))
+	// And never grows, so the link leaves every entry check out (backend.cutEntryChecks).
+	swaps.push(LinkSwap.make(Rt.rtMoreStack, alone: areaFitsSymbol))
+	swaps.push(LinkSwap.make(Rt.rtMoreStackBig, alone: areaFitsSymbol))
 	return swaps
 end 'schedulerSwaps'
+
+// areaFitsSymbol is a trap: the form of the two halves of the slow path of an area in a program that never calls them.
+export let areaFitsSymbol = "rt.areaFits"
+
+// areaFitSwaps are the runtime's functions that the link replaces in a program with no scheduler whose areas fit their first blocks
+// (backend.areasFit): the slow path, and the start of MAXON_MOVE_STACKS, which would have takes go there.
+export function areaFitSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtAreaMore, alone: areaFitsSymbol))
+	swaps.push(LinkSwap.make(Rt.rtAreaLess, alone: areaFitsSymbol))
+	swaps.push(LinkSwap.make(Rt.rtMoveStacksAtStart, alone: unbracketedSymbol))
+	return swaps
+end 'areaFitSwaps'
 
 // hashEnvironmentSwaps are the runtime's functions that a build not given --hash-env replaces, whatever the live code reaches:
 // the answer that the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which is then the answer that it reads neither
@@ -249,21 +268,25 @@ function emptiedAndReduced(witness Rt, emptied Rt, reduced Rt, form Rt) returns 
 	return LinkSwapOption.make(witness, swaps: [LinkSwap.make(emptied, alone: unbracketedSymbol), LinkSwap.make(reduced, alone: rtSymbol(form))] as LinkSwapList)
 end 'emptiedAndReduced'
 
-// isLinkReplaced is whether the runtime function of a link symbol is one whose code the link of a build given
-// countsBoundsTests and covers must find as it is: one it may replace, or the witness of an option, whose reach decides the
-// option, and which a copy into its callers would hide.
-function isLinkReplaced(symbol String, countsBoundsTests bool, covers bool) returns bool
-	var swaps = schedulerSwaps()
-	swaps.append(hashEnvironmentSwaps())
-	swaps.append(keyedSwaps(countsBoundsTests, covers: covers))
-	for swap in swaps 'swaps'
-		if rtSymbol(swap.replaced) == symbol then return true
-	end 'swaps'
+// linkReplacedSymbols are the link symbols of the runtime's functions whose code the link of a build given countsBoundsTests and
+// covers must find as it is, sorted: those it may replace, and the witnesses of the options, whose reach decides an option. A copy
+// into its callers would hide such a function.
+function linkReplacedSymbols(countsBoundsTests bool, covers bool) returns ast.StringList
+	var symbols = ast.StringList.create(0)
+	addReplaced(symbols, swaps: schedulerSwaps())
+	addReplaced(symbols, swaps: areaFitSwaps())
+	addReplaced(symbols, swaps: hashEnvironmentSwaps())
+	addReplaced(symbols, swaps: keyedSwaps(countsBoundsTests, covers: covers))
 	for option in linkOptions() 'options'
-		if rtSymbol(option.witness) == symbol then return true
-		for swap in option.swaps 'swaps'
-			if rtSymbol(swap.replaced) == symbol then return true
-		end 'swaps'
+		symbols.push(rtSymbol(option.witness))
+		addReplaced(symbols, swaps: option.swaps)
 	end 'options'
-	return false
-end 'isLinkReplaced'
+	symbols.sort()
+	return symbols
+end 'linkReplacedSymbols'
+
+function addReplaced(mutates symbols ast.StringList, swaps LinkSwapList)
+	for swap in swaps 'swaps'
+		symbols.push(rtSymbol(swap.replaced))
+	end 'swaps'
+end 'addReplaced'

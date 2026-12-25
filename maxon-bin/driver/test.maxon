@@ -820,6 +820,8 @@ type CorpusOptions
 	var sanitizes as bool
 	// workerCounts are the worker counts each executable runs under, each set for it alone (MAXON_MAX_PROCS).
 	var workerCounts as project.CountList
+	// stackMoves is what MAXON_MOVE_STACKS is set to for each executable alone (commandline.moveStacksFlag), 0 for a run that sets none.
+	var stackMoves as Count
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
 	var pins as HashPins
 	// workingDirectory is where the spec tests' programs run (madeRunDirectory), one for the run. A program of the corpus runs in
@@ -848,8 +850,15 @@ type CorpusOptions
 	var runCache as String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, runCache: ""}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, runCache: ""}
 	end 'new'
+
+	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable alone.
+	function programAssignments() returns StringArray
+		var assignments = StringArray.create(0)
+		if stackMoves > 0 then assignments.push("{ir.moveStacksVariable}={stackMoves}")
+		return assignments
+	end 'programAssignments'
 
 	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
 	// compiles share. A run takes it before the first thing it starts, its probes of the host among them.
@@ -884,10 +893,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
-			executables = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.executablesFlag)) 'cap'
-				some(n) gives n
-				none gives 0
-			end 'cap'
+			executables = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.executablesFlag))
 			if executables < 1 'malformed'
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
 				return refused
@@ -903,10 +909,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
-				let count = match consumes parseCount(words.get(w)) 'count'
-					some(n) gives n
-					none gives 0
-				end 'count'
+				let count = positiveFlagValue(words.get(w))
 				if count < 1 'malformed'
 					printError("test: {commandline.workerCountsFlag} takes worker counts from 1, apart by commas\n")
 					return refused
@@ -914,7 +917,13 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				corpus.workerCounts.push(count)
 			end 'counts'
 			corpusFlags = true
-		end 'workerCounts' else if rest.get(i) == commandline.verboseFlag 'verbose'
+		end 'workerCounts' else if rest.get(i).startsWith(commandline.moveStacksFlag) 'moveStacks'
+			corpus.stackMoves = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.moveStacksFlag))
+			if corpus.stackMoves < 1 'malformed'
+				printError("test: {commandline.moveStacksFlag} takes a number of entry checks from 1\n")
+				return refused
+			end 'malformed'
+		end 'moveStacks' else if rest.get(i) == commandline.verboseFlag 'verbose'
 			options.verbose = true
 		end 'verbose' else if rest.get(i) == commandline.updatePositionsFlag 'positions'
 			corpus.updatePositions = true
@@ -924,10 +933,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'behaviours' else if rest.get(i) == commandline.manualFlag 'manual'
 			corpus.includesManual = true
 		end 'manual' else if rest.get(i).startsWith(commandline.slowestFlag) 'slowest'
-			corpus.slowest = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.slowestFlag)) 'count'
-				some(n) gives n
-				none gives 0
-			end 'count'
+			corpus.slowest = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.slowestFlag))
 			if corpus.slowest < 1 'malformed'
 				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
 				return refused
@@ -938,10 +944,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpus.comparesDebugInfo = true
 			corpusFlags = true
 		end 'compareDebugInfo' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
-			let deadlineMs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag)) 'deadlineMs'
-				some(n) gives n
-				none gives 0
-			end 'deadlineMs'
+			let deadlineMs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag))
 			if deadlineMs < 1 'malformed'
 				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
 				return refused
@@ -950,10 +953,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
-			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
-				some(n) gives n
-				none gives 0
-			end 'runs'
+			let runs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.repeatFlag))
 			if runs < 1 'malformed'
 				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
 				return refused
@@ -1073,6 +1073,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.runtimeSwitches = given.runtimeSwitches.clone()
 	// The plain build is the run that is judged: the sanitized one is compiled again from it (CorpusOptions.sanitizes).
 	corpus.runtimeSwitches.sanitizes = false
+	if corpus.stackMoves > 0 then corpus.runtimeSwitches.keepsEntryChecks = true
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
@@ -1759,7 +1760,7 @@ function runNativeRuns(exe String, expect Expectation, runs Count, options Corpu
 		let workers = counts.get(at)
 		for number in 0 upto runs 'runs'
 			let directory = RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
-			let result = heldToItsDirectory(runNative(exe, expect: expect, runner: options.runner, workers: workers, pins: options.pins, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
+			let result = heldToItsDirectory(runNative(exe, expect: expect, options: options, workers: workers, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: number + 1, runs: runs, workers: workers)
 		end 'runs'
 	end 'counts'
@@ -1962,10 +1963,10 @@ end 'compiledSource'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.
-function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, pins HashPins, serial Count, directory String) returns TestResult
-	var environment = StringArray.create(0)
+function runNative(exe String, expect Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
+	var environment = options.programAssignments()
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
-	match consumes runExecutable(exe, runner: runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
+	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
 		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
@@ -2101,7 +2102,7 @@ function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, e
 	var errs = diag.ErrorList.create(0)
 	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
-	var environment = StringArray.create(0)
+	var environment = options.programAssignments()
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
 	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)

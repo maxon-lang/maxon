@@ -487,9 +487,16 @@ end 'takeResult'
 
 // routinePrologue starts a routine that keeps its argument and a number of words of its own below the frame pointer. A
 // routine is called once for each level of a nested value, but along a part that it jumps to (jumpToRoutine), so a tree
-// that is deep enough would use up the stack: a routine reserves only what it uses.
-function routinePrologue(mutates u CodeUnit, a ast.TargetArch, locals Count)
-	RoutineOp.prologue(table.successor(locals)).emit(u, a: a)
+// that is deep enough would use up the stack: a routine reserves only what it uses. It starts with the check of its stack, for its
+// frame and for the args words that it passes in a call past the convention's registers.
+function routinePrologue(mutates u CodeUnit, a ast.TargetArch, locals Count, args Count = 0)
+	let words = table.successor(locals)
+	if a != ast.TargetArch.wasm32 'checked'
+		let (frame, _) = routineStackOf(RoutineOp.prologue(words), a: a)
+		let (_, pushed) = routineStackOf(RoutineOp.openArgs(args), a: a)
+		RoutineOp.checkStack(addCounts(frame, b: pushed)).emit(u, a: a)
+	end 'checked'
+	RoutineOp.prologue(words).emit(u, a: a)
 end 'routinePrologue'
 
 // routineReturn ends a copy routine, which returns the new value that the work register holds.
@@ -583,6 +590,8 @@ end 'routineArgument'
 
 // emitRoutine emits the code of one routine.
 function emitRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, routine TypeRoutine)
+	var unrecorded = ast.TargetReads.none()
+	u.system = Option.some(p.targetReadBy(unrecorded).system)
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(routine.symbol, instance: true)
 	let shape = routineShapeOf(p, ms: ms, kind: routine.kind, ty: routine.ty)
@@ -2043,12 +2052,12 @@ function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	emitBehaviourFinish(u, p: p, ms: ms, symbol: finishSymbol(symbol), body: body, instance: instance, posted: posted)
 	nameStart(u, p: p, ms: ms, symbol: finishSymbol(symbol), start: body.threadStart)
 	nameStart(u, p: p, ms: ms, symbol: symbol, start: body.threadStart)
-	beginBehaviourRoutine(u, a: a, p: p, symbol: symbol, instance: instance, posted: posted)
 	let words = parameterWords(body.paramCount, strings: body.stringParams, wide: body.wideArgs)
 	let inRegisters = internalArgsInRegisters(a, count: words)
+	let pushed = try words - inRegisters otherwise panic("routines: more arguments in registers than a body takes")
+	beginBehaviourRoutine(u, a: a, p: p, symbol: symbol, instance: instance, posted: posted, args: pushed)
 	requireThunkScratch(a, count: words)
 	RoutineOp.load(rThunkBase, base: rFrame, disp: routineArg).emit(u, a: a)
-	let pushed = try words - inRegisters otherwise panic("routines: more arguments in registers than a body takes")
 	RoutineOp.openArgs(pushed).emit(u, a: a)
 	var w = words
 	while w > inRegisters 'stack'
@@ -2065,10 +2074,11 @@ function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	releaseAndEnd(u, a: a, p: p, ms: ms, body: body, release: ir.Rt.rtBehaviourRelease, posted: posted)
 end 'emitBehaviourThunk'
 
-function beginBehaviourRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, symbol String, instance bool, posted bool)
+// beginBehaviourRoutine begins a routine whose argument is the record of a behaviour, and which passes args words of a call on the stack.
+function beginBehaviourRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, symbol String, instance bool, posted bool, args Count)
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(symbol, instance: instance)
-	routinePrologue(u, a: a, locals: holdLocals(p, locals: 1 as Count if posted else 0 as Count))
+	routinePrologue(u, a: a, locals: holdLocals(p, locals: 1 as Count if posted else 0 as Count), args: args)
 end 'beginBehaviourRoutine'
 
 // emitBehaviourFinish writes the finish of a behaviour's thunk, which the runtime runs with the record of a behaviour it
@@ -2077,7 +2087,7 @@ end 'beginBehaviourRoutine'
 function emitBehaviourFinish(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, body ir.IrFunction, instance bool, posted bool)
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
-	beginBehaviourRoutine(u, a: a, p: p, symbol: symbol, instance: instance, posted: posted)
+	beginBehaviourRoutine(u, a: a, p: p, symbol: symbol, instance: instance, posted: posted, args: 0)
 	releaseAndEnd(u, a: a, p: p, ms: ms, body: body, release: ir.Rt.rtBehaviourResumed, posted: posted)
 end 'emitBehaviourFinish'
 
@@ -2242,7 +2252,7 @@ function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Module
 	nameStart(u, p: p, ms: ms, symbol: symbol, start: started.start)
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(symbol, instance: instance)
-	routinePrologue(u, a: a, locals: 3)
+	routinePrologue(u, a: a, locals: 3, args: stacked)
 	requireThunkScratch(a, count: words)
 	let join = u.asm.newLabel()
 	let skip = branchOnArgWord(u, a: a, base: rThunkBase, reg: rThunkWord, disp: imm32Of(greenUnwantedOffset), cond: MCond.notEqual)

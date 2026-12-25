@@ -1,0 +1,90 @@
+// A function that asks for its whole depth (__Raw.askWholeStack) has room for it from its entry, so nothing that it calls moves the stack
+// while it runs. A green thread on a small stack calls such a function with room above the limit for the function's frame and not for
+// the calls that it makes: the stack goes over to a larger one at the function's entry and not again before it returns. A like function
+// that does not ask, called at the same place, has the stack go over under its calls.
+// with: runtime/frames
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+//> asking: the stack moved at its entry 1, under its calls 0
+//> not asking: the stack moved under its calls 1
+
+// testLeftBytes is how much of the stack is left above the limit where the functions are called: more than their frames take, and less
+// than what their calls take.
+let testLeftBytes = 300 as Count
+
+// What a function under test gives: whether the stack moved at its entry, and whether it moved while the function ran.
+let testMovedAtEntry = 1 as Count
+
+let testMovedUnder = 2 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldSmallStacks)
+		let asking = testRun(__Raw.codeAddress("testAsking"))
+		print("asking: the stack moved at its entry {asking and testMovedAtEntry}, under its calls {asking shr 1}\n")
+		let plain = testRun(__Raw.codeAddress("testPlain"))
+		print("not asking: the stack moved under its calls {plain shr 1}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testRun is what a function gives that a new green thread calls with testLeftBytes or less left of its stack.
+	function testRun(code Count) returns Count
+		let g = greenSpawn(__Raw.codeAddress("testStart"))
+		greenSetArgument(g, index: 0, value: code)
+		greenReady(g)
+		return greenAwait(g)
+	end 'testRun'
+
+	function testStart(g Count) returns Count
+		return testDown(greenArgument(g, index: 0))
+	end 'testStart'
+
+	// testDown calls itself until no more than testLeftBytes are left above the limit, and calls the function there, which it gives the
+	// span of the stack as it is then.
+	function testDown(code Count) returns Count
+		let left = __Raw.wrappingSub(callersFrame(), right: stackLimit(testSpan()))
+		if left <= testLeftBytes then return __Raw.callCode1(code, arg1: testSpan())
+		let below = testDown(code)
+		return below
+	end 'testDown'
+
+	function testAsking(before Count) returns Count
+		__Raw.askWholeStack()
+		let entered = testSpan()
+		let deepest = testDeep(entered)
+		return testVerdict(before, entered: entered, deepest: deepest, after: testSpan())
+	end 'testAsking'
+
+	function testPlain(before Count) returns Count
+		let entered = testSpan()
+		let deepest = testDeep(entered)
+		return testVerdict(before, entered: entered, deepest: deepest, after: testSpan())
+	end 'testPlain'
+
+	function testVerdict(before Count, entered Count, deepest Count, after Count) returns Count
+		var moved = 0 as Count
+		if entered != before then moved = testMovedAtEntry
+		if deepest != entered or after != entered then moved = __Raw.wrappingAdd(moved, right: testMovedUnder)
+		return moved
+	end 'testVerdict'
+
+	// testSpan is the span of the running stack, another for every stack that it moves to.
+	function testSpan() returns Count
+		return __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordSpanOffset)
+	end 'testSpan'
+
+	// testDeep and testDeeper take the stack far down: each call of testDeeper passes more words than the registers take, and gives the
+	// span that it sees. Each reads its frame pointer, so it is never copied into its caller.
+	function testDeep(seed Count) returns Count
+		if __Raw.framePointer() == 0 then panic("a function has no frame record")
+		return testDeeper(seed, p2: seed, p3: seed, p4: seed, p5: seed, p6: seed, p7: seed, p8: seed, p9: seed, p10: seed, p11: seed, p12: seed, p13: seed, p14: seed, p15: seed, p16: seed, p17: seed, p18: seed, p19: seed, p20: seed, p21: seed, p22: seed, p23: seed, p24: seed, p25: seed, p26: seed, p27: seed, p28: seed, p29: seed, p30: seed, p31: seed, p32: seed, p33: seed, p34: seed, p35: seed, p36: seed, p37: seed, p38: seed, p39: seed, p40: seed, p41: seed, p42: seed, p43: seed, p44: seed, p45: seed, p46: seed, p47: seed, p48: seed, p49: seed, p50: seed, p51: seed, p52: seed, p53: seed, p54: seed, p55: seed, p56: seed, p57: seed, p58: seed, p59: seed, p60: seed, p61: seed, p62: seed, p63: seed, p64: seed, p65: seed, p66: seed, p67: seed, p68: seed, p69: seed, p70: seed, p71: seed, p72: seed, p73: seed, p74: seed, p75: seed, p76: seed, p77: seed, p78: seed, p79: seed, p80: seed)
+	end 'testDeep'
+
+	function testDeeper(p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count, p62 Count, p63 Count, p64 Count, p65 Count, p66 Count, p67 Count, p68 Count, p69 Count, p70 Count, p71 Count, p72 Count, p73 Count, p74 Count, p75 Count, p76 Count, p77 Count, p78 Count, p79 Count, p80 Count) returns Count
+		if __Raw.framePointer() == 0 then panic("a function has no frame record")
+		// The words are all the same and an even number of them, so they add nothing to the span.
+		return __Raw.wrappingAdd(testSpan(), right: p1 xor p2 xor p3 xor p4 xor p5 xor p6 xor p7 xor p8 xor p9 xor p10 xor p11 xor p12 xor p13 xor p14 xor p15 xor p16 xor p17 xor p18 xor p19 xor p20 xor p21 xor p22 xor p23 xor p24 xor p25 xor p26 xor p27 xor p28 xor p29 xor p30 xor p31 xor p32 xor p33 xor p34 xor p35 xor p36 xor p37 xor p38 xor p39 xor p40 xor p41 xor p42 xor p43 xor p44 xor p45 xor p46 xor p47 xor p48 xor p49 xor p50 xor p51 xor p52 xor p53 xor p54 xor p55 xor p56 xor p57 xor p58 xor p59 xor p60 xor p61 xor p62 xor p63 xor p64 xor p65 xor p66 xor p67 xor p68 xor p69 xor p70 xor p71 xor p72 xor p73 xor p74 xor p75 xor p76 xor p77 xor p78 xor p79 xor p80)
+	end 'testDeeper'
+#endif

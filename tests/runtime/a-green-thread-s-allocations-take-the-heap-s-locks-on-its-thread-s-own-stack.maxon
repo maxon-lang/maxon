@@ -1,0 +1,101 @@
+// Every slow path of the allocator that takes the page heap's lock or the central record's runs on its thread's own stack when a green
+// thread comes to it, as lockHeap is fatal on a green thread's: the runs of large boxes, a large box grown in place, chunks, a class's
+// stack grown and spilled to the central record, a batch taken back from it, kept blocks and a scavenge.
+// with: runtime/looks
+// with: runtime/threads
+// with: runtime/watches
+//> a large box grown in place kept its bytes yes
+//> the spill reached the central record yes, and a batch came back yes
+//> every small box kept its bytes
+//> kept blocks were given and taken back
+//> scavenged yes
+
+// Past largeKeptBytes, so a freed run goes back to the page heap and no heap keeps it for the next box.
+let largeBytes = 1048576 as Count
+
+let grownBytes = 2097152 as Count
+
+let boxCount = 4000 as Count
+
+let keptBytes = 100000 as Count
+
+// A box of smallBytes, a linear class of its own.
+let smallBytes = 104 as Count
+
+let lastByte = 0xA5 as Byte
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread. It stays on one thread, whose heap it reads, and the
+	// monitor's rounds, which trim the central record, are held off.
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	holdMonitor(scheduler)
+	testLarge()
+	testSmall()
+	testKept()
+	// The first scavenge leaves the pages freed just before it, which the second gives back.
+	_ = heapScavenge()
+	print("scavenged {testYesNo(heapScavenge() != 0)}\n")
+	releaseMonitor(scheduler)
+	return 0
+end 'main'
+
+// testLarge is a large box, grown where the pages after its run are free or else moved, and given back.
+function testLarge()
+	let box = allocUnzeroed(largeBytes)
+	__Raw.storeByte(box, offset: __Raw.wrappingSub(largeBytes, right: 1), value: lastByte)
+	let grown = grownBox(box, held: largeBytes, kept: largeBytes, bytes: grownBytes)
+	let intact = __Raw.loadByte(grown, offset: __Raw.wrappingSub(largeBytes, right: 1)) == lastByte
+	print("a large box grown in place kept its bytes {testYesNo(intact and grown == box)}\n")
+	free(grown)
+end 'testLarge'
+
+// testSmall fills and empties a class past what the heap holds back, twice.
+function testSmall()
+	let smalls = alloc(boxCount * wordBytes)
+	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
+	let stack = centralStack(centralOf(heap), key: linearKey(smallBytes))
+	takeBoxes(smalls)
+	dropBoxes(smalls)
+	let spilled = __Raw.loadAcquire(stack, offset: centralHeldOffset)
+	takeBoxes(smalls)
+	let left = __Raw.loadAcquire(stack, offset: centralHeldOffset)
+	print("the spill reached the central record {testYesNo(spilled != 0)}, and a batch came back {testYesNo(left < spilled)}\n")
+	dropBoxes(smalls)
+	print("every small box kept its bytes\n")
+	free(smalls)
+end 'testSmall'
+
+// takeBoxes fills table with boxes that each hold their own address, and dropBoxes frees them once each still does.
+function takeBoxes(table Count)
+	for at in 0 upto boxCount 'take'
+		let box = alloc(smallBytes)
+		__Raw.storeWord(box, offset: 0, value: box)
+		__Raw.storeWord(table, offset: frameWordsBytes(at), value: box)
+	end 'take'
+end 'takeBoxes'
+
+function dropBoxes(table Count)
+	for at in 0 upto boxCount 'drop'
+		let box = __Raw.loadWord(table, offset: frameWordsBytes(at))
+		if __Raw.loadWord(box, offset: 0) != box then panic("the box at {box} was written by another holder")
+		free(box)
+	end 'drop'
+end 'dropBoxes'
+
+// testKept is a block of the page heap that the runtime keeps, given back.
+function testKept()
+	let block = keep(keptBytes)
+	__Raw.storeByte(block, offset: __Raw.wrappingSub(keptBytes, right: 1), value: lastByte)
+	unkeep(block, bytes: keptBytes)
+	print("kept blocks were given and taken back\n")
+end 'testKept'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'
+
+// wasm32-wasi has one stack and no green threads.
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,57 @@
+// A function that wipes what its calls left has the room of all of them above its own in one block of the area of its stack: none of them
+// takes another block, where the wipe would not reach. So a key that a call kept in an object of its frame is gone after the wipe
+// wherever in a block the function stands, on a green thread and on a thread's own stack.
+// unsupported-targets: wasm32-wasi
+// expect-ir: testKept calls testHeld
+//> green thread: a key left in 300 places without a wipe, and in 0 after it
+//> own stack: a key left in 300 places without a wipe, and in 0 after it
+
+let testSecret = 0x5EC2E75EC2E75EC2 as Count
+
+let testPlaces = 300 as Count
+
+// testStepBytes is how much further into the area each place lies, and testKeyBytes the object that the key is at the end of.
+let testStepBytes = 80 as Count
+
+let testKeyBytes = 256 as Count
+
+let testKeyEnd = 248 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testReport("green thread", left: testLeft(0), wiped: testLeft(1))
+	testReport("own stack", left: __Raw.onWorkerStack(__Raw.codeAddress("testLeft"), arg1: 0), wiped: __Raw.onWorkerStack(__Raw.codeAddress("testLeft"), arg1: 1))
+	return 0
+end 'main'
+
+function testReport(stack String, left Count, wiped Count)
+	print("{stack}: a key left in {left} places without a wipe, and in {wiped} after it\n")
+end 'testReport'
+
+// testLeft is in how many places the key is still there after the call that kept it, wiped where wiping is 1.
+function testLeft(wiping Count) returns Count
+	return testDeeper(testPlaces, wiping: wiping == 1)
+end 'testLeft'
+
+function testDeeper(places Count, wiping bool) returns Count
+	if places == 0 then return 0
+	let room = __Raw.frameBuffer(testStepBytes)
+	__Raw.storeWord(room, offset: 0, value: places)
+	let left = 1 if testKept(wiping) == testSecret else 0 as Count
+	return __Raw.wrappingAdd(testDeeper(places - 1, wiping: wiping), right: left)
+end 'testDeeper'
+
+// testKept is the word where a call kept the key, after a wipe where wiping says so.
+function testKept(wiping bool) returns Count
+	var at as Count
+	testHeld(testSecret, at: at)
+	if wiping then __Raw.wipeStack(__Raw.calleeStackDepth())
+	return __Raw.loadWord(at, offset: testKeyEnd)
+end 'testKept'
+
+function testHeld(key Count, sets at Count)
+	let room = __Raw.frameBuffer(testKeyBytes)
+	__Raw.storeWord(room, offset: testKeyEnd, value: key)
+	at = room
+end 'testHeld'

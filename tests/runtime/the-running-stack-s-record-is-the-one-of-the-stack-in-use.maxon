@@ -1,0 +1,193 @@
+// The word for the running stack names the record of the stack that code runs on: the green thread's on a green thread, wherever it
+// resumes after a park or a stop, and the thread's own in a function that a call of rt.onWorkerStack runs, in a call from inside one, on a
+// thread from its start, and on one whose stack a switch comes back to.
+// with: runtime/watches
+// with: runtime/threads
+// unsupported-targets: wasm32-wasi
+//> on a green thread: yes
+//> in a call that leaves its stack: yes, and in a call from inside: yes
+//> after the call: yes
+//> in a call into the system: yes
+//> after a park that ended on another thread: yes
+//> on a thread from its start: yes
+//> on a stack that a switch goes to: yes
+//> on the thread's own stack that a switch comes back to: yes
+//> while the monitor stops it: yes
+
+// The room of the two calls: what the outer and the inner one found.
+let testOuterOffset = 0 as Count
+
+let testInnerOffset = 8 as Count
+
+let testRoomBytes = 16 as Count
+
+// testStops is how many stops the spinning green thread goes on through.
+let testStops = 3 as Count
+
+// What a green thread that pins its thread shares with the one whose park it ends: the waiter, that it holds its thread, and that the
+// waiter runs again.
+let testWaiterOffset = 0 as Count
+
+let testPinnedOffset = 8 as Count
+
+let testResumedOffset = 16 as Count
+
+let testMoveBytes = 24 as Count
+
+// The words past a test thread's own argument: the stack record of the switch it makes, and what it found.
+let testStartedOffset = 0 as Count
+
+let testSwitchedOffset = 8 as Count
+
+let testBackOffset = 16 as Count
+
+let testDoneOffset = 24 as Count
+
+let testThreadSwitchOffset = 32 as Count
+
+let testThreadBytes = 40 as Count
+
+let testStackBytes = 65536 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	report("on a green thread", ok: testOnGreen())
+	testCalled()
+	report("after a park that ended on another thread", ok: testMoved())
+	testThread()
+	let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
+	greenReady(spinner)
+	report("while the monitor stops it", ok: greenAwait(spinner) == 1)
+	return 0
+end 'main'
+
+function report(name String, ok bool)
+	print("{name}: {testYesNo(ok)}\n")
+end 'report'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'
+
+function testOnGreen() returns bool
+	return __Raw.runningStackRecord() == __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+end 'testOnGreen'
+
+function testOnOwn() returns bool
+	return __Raw.runningStackRecord() == __Raw.wrappingAdd(__Raw.threadContext(), right: contextSwitchOffset)
+end 'testOnOwn'
+
+function testCalled()
+	let room = keep(testRoomBytes)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testInside"), arg1: room)
+	print("in a call that leaves its stack: {testYesNo(__Raw.loadWord(room, offset: testOuterOffset) == 1)}, and in a call from inside: {testYesNo(__Raw.loadWord(room, offset: testInnerOffset) == 1)}\n")
+	report("after the call", ok: testOnGreen())
+	__Raw.storeWord(room, offset: testInnerOffset, value: 0)
+	#if os(Windows) or os(macOS)
+		_ = __Raw.callHost1(__Raw.codeAddress("testNested"), arg1: room)
+	#else
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testNested"), arg1: room)
+	#endif
+	report("in a call into the system", ok: __Raw.loadWord(room, offset: testInnerOffset) == 1 and testOnGreen())
+end 'testCalled'
+
+function testInside(room Count) returns Count
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testNested"), arg1: room)
+	__Raw.storeWord(room, offset: testOuterOffset, value: 1 if testOnOwn() else 0)
+	return 0
+end 'testInside'
+
+function testNested(room Count) returns Count
+	__Raw.storeWord(room, offset: testInnerOffset, value: 1 if testOnOwn() else 0)
+	return 0
+end 'testNested'
+
+// testMoved is whether the word names the green thread's stack once a park of it has ended on another thread: the green thread that ends
+// the park holds its own thread, pinned to it and never off it, until the parked one runs again, so where that one ran before on that very
+// thread it goes on elsewhere. A try in which another thread took the green thread that ends the park is made again.
+function testMoved() returns bool
+	while true 'tries'
+		let move = keep(testMoveBytes)
+		let left = __Raw.threadContext()
+		__Raw.storeWord(move, offset: testWaiterOffset, value: greenCurrent())
+		let holder = greenSpawn(__Raw.codeAddress("testHolder"))
+		greenSetArgument(holder, index: 0, value: move)
+		greenReady(holder)
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		let own = testOnGreen()
+		let moved = __Raw.threadContext() != left
+		__Raw.storeRelease(move, offset: testResumedOffset, value: 1)
+		_ = greenAwait(holder)
+		if moved or not own then return own
+	end 'tries'
+	panic("a loop without an end ended")
+end 'testMoved'
+
+function testHolder(g Count) returns Count
+	let move = greenArgument(g, index: 0)
+	_ = schedPin()
+	greenReady(__Raw.loadWord(move, offset: testWaiterOffset))
+	while __Raw.loadAcquire(move, offset: testResumedOffset) == 0 'held'
+		__Raw.spinPause()
+	end 'held'
+	schedUnpin()
+	return 0
+end 'testHolder'
+
+// testSpinner reads the word over and over until the monitor's stops of a green thread have been taken testStops times, and is 1 where it
+// named the green thread's stack at every read.
+function testSpinner(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	let counts = keep(preemptCountsBytes)
+	let before = preemptCounts(scheduler)
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: counts)
+	let own = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	var right = 1 as Count
+	while __Raw.loadAcquire(counts, offset: preemptCountStoppedOffset) < testStops 'spin'
+		if __Raw.runningStackRecord() != own then right = 0
+	end 'spin'
+	if __Raw.runningStackRecord() != own then right = 0
+	__Raw.storeRelease(scheduler, offset: schedPreemptCountsOffset, value: before)
+	return right
+end 'testSpinner'
+
+// testThread has a thread of its own look at the word as it starts, on a stack that it switches to, and back on its own.
+function testThread()
+	let room = keep(testThreadBytes)
+	let switched = keep(switchBytes)
+	__Raw.storeWord(room, offset: testThreadSwitchOffset, value: switched)
+	let top = __Raw.wrappingAdd(keep(testStackBytes), right: testStackBytes)
+	let sp = __Raw.wrappingSub(top, right: 2 * wordBytes)
+	__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
+	__Raw.storeWord(switched, offset: switchSpOffset, value: sp)
+	__Raw.storeWord(switched, offset: switchRbxOffset, value: room)
+	__Raw.storeWord(switched, offset: switchR12Offset, value: __Raw.codeAddress("testSwitched"))
+	__Raw.storeWord(switched, offset: switchStackBaseOffset, value: top)
+	__Raw.storeWord(switched, offset: switchStackLimitOffset, value: __Raw.wrappingSub(top, right: testStackBytes))
+	__Raw.storeWord(switched, offset: switchStackLowOffset, value: __Raw.wrappingSub(top, right: testStackBytes))
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testThreadMain"), argument: room)
+	awaitCount(room, offset: testDoneOffset, count: 1)
+	report("on a thread from its start", ok: __Raw.loadWord(room, offset: testStartedOffset) == 1)
+	report("on a stack that a switch goes to", ok: __Raw.loadWord(room, offset: testSwitchedOffset) == 1)
+	report("on the thread's own stack that a switch comes back to", ok: __Raw.loadWord(room, offset: testBackOffset) == 1)
+end 'testThread'
+
+function testThreadMain(context Count) returns Count
+	let room = testThreadArgument(context)
+	__Raw.storeWord(room, offset: testStartedOffset, value: 1 if testOnOwn() else 0)
+	switchStacks(context, from: threadSwitch(context), onto: __Raw.loadWord(room, offset: testThreadSwitchOffset))
+	__Raw.storeWord(room, offset: testBackOffset, value: 1 if testOnOwn() else 0)
+	countTold(room, offset: testDoneOffset)
+	endTestThread(context)
+	return 0
+end 'testThreadMain'
+
+// testSwitched runs on the test's stack and goes back for good.
+function testSwitched(room Count)
+	let own = __Raw.loadWord(room, offset: testThreadSwitchOffset)
+	__Raw.storeWord(room, offset: testSwitchedOffset, value: 1 if __Raw.runningStackRecord() == own else 0)
+	switchStacks(__Raw.threadContext(), from: own, onto: threadSwitch(__Raw.threadContext()))
+	panic("the test's stack was switched to again")
+end 'testSwitched'

@@ -211,7 +211,9 @@ function	Raw	threadContext	static	-	Count	-	RawThreadContext	runtimeOnly	-
 # callCode1 calls the code at an address with one word, as a behaviour's thunk is called with its record.
 function	Raw	callCode1	static	code Count, arg1 Count	Count	-	RawCallCode	runtimeOnly	-
 # onWorkerStack runs the function whose code is at an address with one word on the stack of the thread that runs the green thread, as
-# callCode1 calls it (rt.onWorkerStack). The function may not park, and may not hand its frame's addresses on past its return.
+# callCode1 calls it (rt.onWorkerStack). The function may not park, and may not hand its frame's addresses on past its return. A
+# function that takes a second word is given the frame pointer of the function that calls onWorkerStack, from which a walk of
+# that function's callers starts, so a function that calls it is never copied into a caller.
 function	Raw	onWorkerStack	static	code Count, arg1 Count	Count	-	RawOnWorkerStack	runtimeOnly arch=x64,arm64	-
 function	Raw	threadStartAddress	static	-	Count	-	RawThreadStartAddress	runtimeOnly arch=x64,arm64	-
 # The addresses of the code of the entry stub that green threads switch and are stopped through, which only a
@@ -224,15 +226,23 @@ function	Raw	returnPreemptAddress	static	-	Count	-	RawReturnPreemptAddress	runti
 function	Raw	codeMapAddress	static	-	Count	-	RawCodeMapAddress	runtimeOnly	-
 function	Raw	waitNamesAddress	static	-	Count	-	RawWaitNamesAddress	runtimeOnly	-
 function	Raw	foreignFunctionsAddress	static	-	Count	-	RawForeignFunctionsAddress	runtimeOnly	-
-# calleeStackDepth is the most of the stack that the calls of the function it is written in may have taken below its stack
-# pointer once they have come back, which the link finds from the frames of the functions they reach that come back;
-# wipeStack zeroes the vector and general registers the internal convention lets a call change and then that many bytes
-# below the caller's stack pointer, but none below floor (rt.stackWipe), and the thread's signal stack where a signal came
-# since the last wipe, which leaves nothing of the calls' scratch behind.
+# calleeStackDepth is the most that the calls of the function it is written in may have taken once they have come back, which the link
+# finds from the functions they reach that come back: of the stack below its stack pointer in the low half of the word, and of the
+# stack's area above its room in the high half. A function that asks for it asks for that room at its entry: its entry check asks the stack
+# for them beside its frame, so that none of them grows the stack, and it has the room of those calls beside its own in one block of the
+# area, so that none of them takes another. wipeStack zeroes the vector and general registers the internal convention lets a call
+# change and then that many bytes below the caller's stack pointer, but none past the low end of the stack, and above the top of the area (rt.stackWipe), and
+# the thread's signal stack with the area of its handlers where a signal came since the last wipe, which leaves nothing of the calls'
+# scratch behind.
 function	Raw	calleeStackDepth	static	-	Count	-	RawCalleeStackDepth	runtimeOnly	-
-function	Raw	wipeStack	static	bytes Count, floor Count	-	-	RawWipeStack	runtimeOnly arch=x64,arm64	-
-# framePointer is the address of the frame record of the function it is written in, the start of a walk of the chain of
-# records: such a function always keeps a record of its own and is never copied into a caller, whose record it would give.
+# askWholeStack has the function that it is written in ask for its whole depth at its entry, as one that reads calleeStackDepth does: its
+# entry check asks the stack for its frame and all that its calls take, and its area take asks for theirs, so that nothing it calls grows
+# the stack or links a block.
+function	Raw	askWholeStack	static	-	-	-	RawAskWholeStack	runtimeOnly	-
+function	Raw	wipeStack	static	depths Count	-	-	RawWipeStack	runtimeOnly arch=x64,arm64	-
+# framePointer is the address of the frame record of the function it is written in, which the runtime's tests read a chain of
+# records from: such a function always keeps a record of its own and is never copied into a caller, whose record it would give.
+# The runtime itself takes none (onWorkerStack).
 function	Raw	framePointer	static	-	Count	-	RawFramePointer	runtimeOnly	-
 # heapProfilePathAddress is the address of the NUL-terminated path of the .mxheap file, the start unit's data that only a
 # build given --heap-profile defines (rt.heapProfilePath), so only the form of the runtime that such a build links names it.
@@ -253,8 +263,18 @@ function	Raw	vdsoClockAddress	static	-	Count	-	RawVdsoClockAddress	runtimeOnly o
 # storeVectorRegisters stores the vector registers the internal convention lets a call change at an address, sixteen
 # bytes each, and gives how many (rt.vectorRegistersStore): a test reads through it that a wipe zeroed them.
 function	Raw	storeVectorRegisters	static	at Count	Count	-	RawStoreVectorRegisters	runtimeOnly arch=x64,arm64	-
+# runningStackRecord is the address of the record of the stack in use (rt.runningStackRecord): the parent of a clone puts the area
+# in it right, and a test holds it to the stack that it runs on.
+function	Raw	runningStackRecord	static	-	Count	-	RawRunningStackRecord	runtimeOnly arch=x64,arm64	-
+# stackSwitch goes from the running stack to another (rt.stackSwitch), by the pair of switch records at an address, and gives the record
+# that it left once a switch has come back.
+function	Raw	stackSwitch	static	pair Count	Count	-	RawStackSwitch	runtimeOnly arch=x64,arm64	-
+
+# setStackLimit sets the limit of the stack in use, which an entry check compares the stack pointer with, and gives the one before
+# (rt.setStackLimit): a test has a check meet it so.
+function	Raw	setStackLimit	static	limit Count	Count	-	RawSetStackLimit	runtimeOnly arch=x64,arm64	-
 # codeAddress is the address of the code of the function of the runtime that a string literal names, which takes
-# one word: the run of a behaviour's record that a test of the scheduler builds by hand.
+# one word, or two where onWorkerStack runs it: the run of a behaviour's record that a test of the scheduler builds by hand.
 function	Raw	codeAddress	static	name String	Count	-	RawCodeAddress	checked first=text runtimeOnly	-
 # callHostN calls the code at an address with N words by the host convention, as an import is called: a library function
 # the import table does not name, which the runtime found by its name, or on Linux the clock of the vDSO, whose call goes

@@ -426,8 +426,6 @@ let greenRecord = "test.green"
 
 let workerLow = "test.workerLow"
 
-let workerRecord = "test.worker"
-
 let workerStackBytes = 0x100000
 
 // workerTopBytes is what the worker's stack holds above the stack pointer that its switch kept: the return of the switch, and room.
@@ -726,25 +724,22 @@ end 'exitWith'
 // started on, so that a call through rt.hostCall leaves it for the one made here, as a switch back to the worker would.
 function emitWorkerStack(mutates u CodeUnit)
 	u.defineData(greenRecord, size: addCounts(greenSwitchOffset, b: switchBytes))
-	u.defineData(workerRecord, size: switchBytes)
 	u.asm.movImm(rcx, imm: 0)
 	u.asm.movImm(rdx, imm: workerStackBytes)
 	u.asm.movImm(r8, imm: commitReserve)
 	u.asm.movImm(r9, imm: readWrite)
 	u.asm.callImport(ast.HostImport.virtualAlloc)
 	u.asm.storeSymbol(workerLow, src: rax)
-	u.asm.leaSymbol(rcx, symbol: workerRecord)
-	u.asm.store(rcx, disp: imm32Of(switchStackLowOffset), src: rax)
-	u.asm.store(rcx, disp: imm32Of(switchStackLimitOffset), src: rax)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackLowOffset), src: rax)
+	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackLimitOffset), src: rax)
 	u.asm.lea(rdx, base: rax, disp: workerStackBytes)
-	u.asm.store(rcx, disp: imm32Of(switchStackBaseOffset), src: rdx)
+	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackBaseOffset), src: rdx)
 	u.asm.lea(rdx, base: rax, disp: workerStackBytes - workerTopBytes)
-	u.asm.store(rcx, disp: imm32Of(switchSpOffset), src: rdx)
+	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchSpOffset), src: rdx)
 	u.asm.leaSymbol(r9, symbol: greenRecord)
 	emitWindowsStackBounds(u, record: r9, at: greenSwitchOffset, zero: rdx, scratch: r10, saves: true)
-	u.asm.leaSymbol(r8, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.store(r8, disp: imm32Of(contextSchedSwitchOffset), src: rcx)
-	u.asm.store(r8, disp: imm32Of(contextGreenOffset), src: r9)
+	u.asm.store(rcx, disp: imm32Of(contextGreenOffset), src: r9)
 end 'emitWorkerStack'
 
 // commitReserve is MEM_COMMIT | MEM_RESERVE, and readWrite PAGE_READWRITE.
@@ -759,8 +754,7 @@ function runProgramUnit() returns CodeUnit
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
 	asmPrologue(u)
-	u.defineData(ir.rtSymbol(ir.Rt.rtTlsOffset), size: wordBytes)
-	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
+	defineGlobals(u, globals: [ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext] as ir.RtList)
 	u.defineData(workerLow, size: wordBytes)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
@@ -805,6 +799,6 @@ test 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of 
 	var own = UnitList.create(0)
 	own.push(runProgramUnit())
 	var ready = UnitList.create(0)
-	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	runWherePeLoads(linked.image, name: "maxon_foreign_stubs.exe", expectedCode: 0, expectedOutput: "")
 end 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, and pass and return records, on the stack of the worker'

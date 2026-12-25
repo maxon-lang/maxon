@@ -151,6 +151,36 @@ export type Effects
 	end 'isNone'
 end 'Effects'
 
+// Address is the address cell of a form row: what the result of the form is where a register it reads holds an address into the
+// stack, a number of bytes (isa.Form.addressUnit) where the form has one, and the registers of its fixedUses that hold an
+// address the form reads or writes memory from.
+export type Address
+	export var effect as isa.AddressEffect
+	export var unit as Option with Count
+	export var registers as StringArray
+
+	static function none() returns Address
+		return Address{effect: isa.AddressEffect.none, unit: Option.none, registers: StringArray.create(0)}
+	end 'none'
+
+	// read is the cell's words: the effect, then a number or registers. An empty cell is refused, so that a new form cannot be
+	// one that the check of the stack's addresses says nothing of.
+	static function read(cell String, line Count) returns Address throws tsv.CellError
+		let given = tsv.words(cell)
+		var out = Address.none()
+		out.effect = try isa.AddressEffect.fromName(try given.get(0) otherwise tsv.noneCell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: isa.AddressEffect.allCaseNames)
+		for i in 1 upto given.count() 'words'
+			let word = given.get(i)
+			if ascii.isDigit(word.byteAt(0)) 'number'
+				out.unit = Option.some(try tsv.unsigned(word, line: line))
+			end 'number' else 'register'
+				out.registers.push(word.clone())
+			end 'register'
+		end 'words'
+		return out
+	end 'read'
+end 'Address'
+
 // EffectsSeen are the effects of the forms a check has seen: those some form has, and those every form has.
 export type EffectsSeen
 	var anyForm as Effects
@@ -184,18 +214,37 @@ export let maxMachineOperands = 3 as Count
 // machineLetters are the fields of a machine instruction that hold its register operands, in order.
 let machineLetters = ["a", "b", "c"]
 
-// Register is a register a form's encoder takes, its access none where its row gives none.
+// Register is a register a form's encoder takes, its access none where its row gives none; stack is whether the number of the
+// stack pointer names it there.
 export type Register
 	export var name as String
 	export var access as Option with Access
 	export var vector as bool
+	export var stack as bool
 
-	export static function make(consumes name String, access Option with Access, vector bool) returns Register
-		return Register{name: name, access: access.clone(), vector: vector}
+	export static function make(consumes name String, access Option with Access, vector bool, stack bool) returns Register
+		return Register{name: name, access: access.clone(), vector: vector, stack: stack}
 	end 'make'
 end 'Register'
 
 export typealias Registers = Array with Register
+
+// RegisterTest is a question about a register that a form's encoder takes.
+export typealias RegisterTest = function(Register) returns bool
+
+export function isVectorRegister(r Register) returns bool
+	return r.vector
+end 'isVectorRegister'
+
+function isStackRegister(r Register) returns bool
+	return r.stack
+end 'isStackRegister'
+
+// isAddressRegister is whether a register that a memory form reads is one that it takes the address from: the operands of both
+// tables that are one are named so, and any other is taken for a value that the form stores.
+function isAddressRegister(r Register) returns bool
+	return r.name == "base" or r.name == "index"
+end 'isAddressRegister'
 
 // Form is what every instruction table says of a form beyond its encoding: its name and the line of its row, the
 // registers its encoder takes in operand order, its effects, the registers it fixes and clobbers, and whether it is a call or
@@ -208,19 +257,22 @@ export type Form
 	export var fixedUses as StringArray
 	export var fixedDefs as StringArray
 	export var clobbers as StringArray
+	export var address as Address
 	export var call as bool
 	export var ret as bool
 
 	export static function named(consumes name String, line Count) returns Form
-		return Form{name: name, line: line, registers: Registers.create(0), effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false}
+		return Form{name: name, line: line, registers: Registers.create(0), effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), address: Address.none(), call: false, ret: false}
 	end 'named'
 
-	// readColumns reads a form row's effects cell at a column and the three allocation cells after it.
+	// readColumns reads a form row's effects cell at a column, the three allocation cells after it and the address cell after
+	// them.
 	export function readColumns(mutates self, row tsv.Row, at Count) throws tsv.CellError
 		effects = try Effects.read(row.column(at), line: row.line)
 		fixedUses = tsv.words(row.column(try at + 1 otherwise panic("insn: a column past a word")))
 		fixedDefs = tsv.words(row.column(try at + 2 otherwise panic("insn: a column past a word")))
 		clobbers = tsv.words(row.column(try at + 3 otherwise panic("insn: a column past a word")))
+		address = try Address.read(row.column(try at + 4 otherwise panic("insn: a column past a word")), line: row.line)
 	end 'readColumns'
 
 	// defOf is the register the form writes, where it has one; checkAlloc has made sure there is at most one.
@@ -264,25 +316,62 @@ export type Form
 		return n
 	end 'machineOperands'
 
-	// vectorMask has bit i set where register operand i in machine order is a vector register.
-	export function vectorMask() returns Count
+	// operandMask has bit i set where holds is true of register operand i in machine order.
+	export function operandMask(holds RegisterTest) returns Count
 		var m = 0 as isa.RegMask
 		var bit = 1 as isa.RegMask
 		if hasDef() 'def'
-			if defRegister().vector then m = bit
+			if holds(defRegister()) then m = bit
 			bit = bit shl 1
 		end 'def'
 		for use in uses() 'uses'
 			for r in registers 'registers'
 				if r.name == use 'found'
-					if r.vector then m = m or bit
+					if holds(r) then m = m or bit
 					break 'registers'
 				end 'found'
 			end 'registers'
 			bit = bit shl 1
 		end 'uses'
 		return m as Count
-	end 'vectorMask'
+	end 'operandMask'
+
+	// reachesMemory is whether the form reads or writes memory.
+	function reachesMemory() returns bool
+		return effects.readsMemory or effects.writesMemory
+	end 'reachesMemory'
+
+	// addressMask are the register operands that a memory form takes its address from.
+	function addressMask() returns Count
+		if not reachesMemory() then return 0
+		return operandMask(isAddressRegister)
+	end 'addressMask'
+
+	// computesGeneral is whether the form makes a value in a general register from what general registers hold, by its operands
+	// or by those it fixes.
+	function computesGeneral() returns bool
+		var reads = fixedUses.count() > 0
+		var writesOne = fixedDefs.count() > 0
+		for r in registers 'registers'
+			if r.vector then continue 'registers'
+			if r.access.holds(Access.read) or r.access.holds(Access.readWrite) then reads = true
+			if writes(r.access) then writesOne = true
+		end 'registers'
+		return reads and writesOne and not reachesMemory()
+	end 'computesGeneral'
+
+	// checkAddress refuses a form whose address cell contradicts its operands and its effects.
+	export function checkAddress(arch Arch) throws Problem
+		let computes = computesGeneral()
+		let effect = address.effect
+		if computes and effect == isa.AddressEffect.none then throw Problem.at(arch, line: line, what: "{name} makes a general register's value of what general registers hold, and its address cell says that no address comes of one")
+		if not computes and effect != isa.AddressEffect.none then throw Problem.at(arch, line: line, what: "{name} makes no general register's value of what general registers hold, and its address cell says {effect.name}")
+		let offsets = effect == isa.AddressEffect.adds or effect == isa.AddressEffect.subtracts
+		if address.unit.isSome() != (addressMask() != 0) and not offsets then throw Problem.at(arch, line: line, what: "{name} says how many bytes it reaches exactly when it takes an address of memory from a register operand")
+		for r in address.registers 'registers'
+			if not fixedUses.contains(r) or not reachesMemory() then throw Problem.at(arch, line: line, what: "{name} reaches memory from {r}, which it does not read for that")
+		end 'registers'
+	end 'checkAddress'
 
 	// useLetter is the letter of a register the form reads, in machine order after the definition's a where it has one.
 	export function useLetter(register String) returns String
@@ -305,6 +394,14 @@ export type Form
 			none then panic("{name}: register {register} with no access")
 		end 'access'
 	end 'registerParam'
+
+	// addressUnit is the number of the address cell, 1 for a form that offsets by its immediate and gives none.
+	function addressUnit() returns Count
+		return match address.unit 'unit'
+			some(n) gives n
+			none gives 1 if address.effect == isa.AddressEffect.adds or address.effect == isa.AddressEffect.subtracts else 0
+		end 'unit'
+	end 'addressUnit'
 
 	// rematerializable is whether the form makes its result from its immediates alone: it reads no register, no memory and
 	// no flag, writes nothing but its result and refers to nothing.
@@ -360,7 +457,11 @@ export type Form
 	export function machineForm(arch Arch, file target.RegisterFile, patchField bool) returns isa.Form throws Problem
 		var m = isa.Form.named(output.lowerFirst(name))
 		m.operands = machineOperands()
-		m.vectorOperands = vectorMask()
+		m.vectorOperands = operandMask(isVectorRegister)
+		m.stackOperands = operandMask(isStackRegister)
+		m.addressOperands = addressMask()
+		m.addressEffect = address.effect
+		m.addressUnit = addressUnit()
 		m.defines = hasDef()
 		m.reuses = reuses()
 		m.call = call
@@ -374,6 +475,7 @@ export type Form
 		m.fixedUses = try maskOf(arch, file: file, names: fixedUses)
 		m.fixedDefs = try maskOf(arch, file: file, names: fixedDefs)
 		m.clobbers = try maskOf(arch, file: file, names: clobbers)
+		m.addressRegisters = try maskOf(arch, file: file, names: address.registers)
 		return m
 	end 'machineForm'
 end 'Form'

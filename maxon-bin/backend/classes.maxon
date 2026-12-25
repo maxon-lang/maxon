@@ -328,28 +328,70 @@ end 'conversion'
 // other class than its parameter is moved before the branch, which movq leaves the flags of.
 function legalizeClasses(mutates fn MirFunction, mutates moves MirMoves)
 	if not mixesClasses(fn) then return
+	var legalizer = ClassLegalizer.new()
+	rewriteInstrs(fn, moves: moves, by: legalizer)
+end 'legalizeClasses'
+
+// ClassLegalizer writes each instruction with registers of the classes that its form names.
+type ClassLegalizer implements InstrRewriter
+	static function new() returns ClassLegalizer
+		return ClassLegalizer{}
+	end 'new'
+	function enter(mutates self, fn MirFunction, b Count)
+	end 'enter'
+
+	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
+		return instrLegal(fn, x: x)
+	end 'keeps'
+
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+		legalizeInstr(fn, x: x)
+	end 'rewrite'
+end 'ClassLegalizer'
+
+// InstrRewriter is a pass that writes other instructions in the place of each of a function's.
+interface InstrRewriter
+	// enter is that block b of fn starts, whose instructions come next.
+	function enter(mutates self, fn MirFunction, b Count)
+	// keeps is whether the instruction x, which was at k and comes next, stays as it is.
+	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
+	// rewrite writes what takes the place of the instruction x, which was at k.
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+end 'InstrRewriter'
+
+// rewriteInstrs lays the instructions of fn out again as by writes them, block by block in the layout's order, with their spans and
+// the anchors of its debug list.
+function rewriteInstrs(mutates fn MirFunction, mutates moves MirMoves, mutates by R) uses R where R implements InstrRewriter
 	moves.begin(fn)
-	let old = exchange(fn.instrs, value: MInstrList.create(0))
+	var old = exchange(fn.instrs, value: MInstrList.create(0))
+	fn.instrs.reserve(old.count())
 	var oldSpans = ir.SpanList.create(0)
 	if fn.keepsSpans then oldSpans = exchange(fn.spans, value: ir.SpanList.create(0))
-	for o in 0 upto fn.order.count() 'blocks'
-		let b = fn.orderAt(o) as Count
-		let first = fn.blockAt(b).first
-		let endAt = fn.blockAt(b).endAt
-		fn.blockAt(b).first = fn.instrs.count()
-		for k in first upto endAt 'instrs'
-			if fn.keepsSpans 'anchored'
-				fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
-				moves.reach(k, to: fn.instrs.count())
-			end 'anchored'
-			legalizeInstr(fn, x: (try old.get(k) otherwise panic("old: index out of range")).clone())
-		end 'instrs'
-		fn.blockAt(b).endAt = fn.instrs.count()
-	end 'blocks'
+	var walk = LayoutWalk.start(fn)
+	if walk.inBlock(fn) then by.enter(fn, b: walk.block(fn))
+	var k = 0 as Count
+	for x in old.drain() 'instrs'
+		while walk.endsAt(fn, k: k) 'blocks'
+			walk.next(fn, k: k, written: fn.instrs.count())
+			if walk.inBlock(fn) then by.enter(fn, b: walk.block(fn))
+		end 'blocks'
+		if fn.keepsSpans 'anchored'
+			fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
+			moves.reach(k, to: fn.instrs.count())
+		end 'anchored'
+		if by.keeps(fn, k: k, x: x) 'kept'
+			fn.instrs.push(x)
+			if fn.keepsSpans then fn.spans.push(fn.pos)
+		end 'kept' else 'written'
+			by.rewrite(fn, k: k, x: x)
+		end 'written'
+		k = table.successor(k)
+	end 'instrs'
+	walk.finish(fn, k: k, written: fn.instrs.count())
 	fn.pos = ir.noSpan
 	var laid = exchange(fn.spans, value: oldSpans)
 	moves.apply(fn, spans: laid)
-end 'legalizeClasses'
+end 'rewriteInstrs'
 
 // mixesClasses is whether some operand of fn has a register of another class than it names.
 function mixesClasses(fn MirFunction) returns bool
@@ -366,6 +408,7 @@ function instrLegal(fn MirFunction, x MInstr) returns bool
 		spill or
 		reload or
 		restore or
+		areaBase or
 		parallelCopy or
 		frameSetup or
 		frameTeardown or
@@ -398,6 +441,7 @@ function legalizeInstr(mutates fn MirFunction, consumes x MInstr)
 		spill or
 		reload or
 		restore or
+		areaBase or
 		parallelCopy or
 		frameSetup or
 		frameTeardown or
