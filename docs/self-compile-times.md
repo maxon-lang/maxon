@@ -1595,6 +1595,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 01:47:44 | 9dd0b276 | fuzz: a seed's program of arrays that start empty, in each holder, grown by each built-in | 443499 | 8805 | 7951 | 7863 | 21060580 | 1727.9 | 1817.6 | eric-pc x64-windows | Cached +22.5% since cf5def37, Lint +69.8% since f6d02133 | 5489 | 101316 | 3.8 | 1.3 | 0.3 | 32236 | — | 211793979302 (index 93.945009, 74f62fbe) |
 | 2026-12-25 01:54:18 | 20c3247c | The code map's test knows that rt.hostCall has a frame, and a hello world links nothing of the vDSO's | 443499 | 8356 | 7742 | 7955 | 21060580 | 1727.5 | 1815.4 | eric-pc x64-windows | Cached +22.9% since cf5def37, Lint +69.9% since f6d02133 | 5505 | 101318 | 4.3 | 1.7 | 0.3 | 32259 | — | 211692069652 (index 93.885868, 9dd0b276) |
 | 2026-12-25 02:00:34 | 4b4f045a | Keep the blank line before an empty function; refuse a captured sets argument once | 443537 | 8367 | 7773 | 7798 | 21061732 | 1725.4 | 1815.9 | eric-pc x64-windows | Cached +23.1% since cf5def37, Lint +70.3% since f6d02133 | 5515 | 101318 | 2.5 | 0.4 | 1.3 | 32336 | — | 211832688244 (index 93.891629, 20c3247c) |
+| 2026-12-25 02:04:05 | 8ccf941b | A message that a socket posts to a service is counted as it is queued | 443537 | 8466 | 7780 | 7832 | 21061604 | 1725.1 | 1816.7 | eric-pc x64-windows | Cached +23.2% since cf5def37, Lint +71.2% since f6d02133 | 5522 | 101313 | 1.0 | 1.5 | 0.3 | 32503 | — | 211742231070 (index 93.858062, 4b4f045a) |
 
 ## Accepted rises
 
@@ -2349,6 +2350,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 01:47:44 | 9dd0b276 | eric-pc x64-windows | 6 | 73190728 | 11227.7 | 14593 | 1164.7 | 1.999 | 2.16 | 1.86 | — | 51021701 | 2.000 |
 | 2026-12-25 01:54:18 | 20c3247c | eric-pc x64-windows | 6 | 73190728 | 11227.7 | 15312 | 1163.2 | 1.999 | 2.00 | 1.86 | — | 51021701 | 2.000 |
 | 2026-12-25 02:00:34 | 4b4f045a | eric-pc x64-windows | 6 | 73190728 | 11227.7 | 15015 | 1166.1 | 1.999 | 2.40 | 1.90 | — | 51021701 | 2.000 |
+| 2026-12-25 02:04:05 | 8ccf941b | eric-pc x64-windows | 6 | 73190016 | 11227.6 | 14656 | 1163.7 | 1.999 | 2.13 | 1.85 | — | 51021701 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
