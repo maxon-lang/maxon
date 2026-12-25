@@ -1,0 +1,98 @@
+// A handler sends to one receiver, which lets its service go while the handler still runs, and sends to it again and to another. The first lets the
+// service go once more, and the handler sends to the other again, on whose list the service then stands twice, by its own record and by the hold it
+// had there. Each time its count is of what it has on lists, and after its mute it goes on, once, as the other lets both go. Its hold outlives it:
+// a stop that let it go last may still walk its holds as it ends, so they are freed with the reuse of its record.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+// with: runtime/rings
+//> the service counted 1 0 2 1 2 entries, and went on once
+
+// The words of the handler: its receivers, and for each of its two calls the word it sets in it and the word that ends it.
+let firstAt = 0 as Count
+
+let otherAt = 8 as Count
+
+let callsAt = 16 as Count
+
+let callBytes = 16 as Count
+
+let countsAt = 48 as Count
+
+let counts5 = 5 as Count
+
+let handlerBytes = 96 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	var first = FarBehind.make()
+	let other = FarBehind.make()
+	let words = alloc(handlerBytes)
+	var at = 0 as Count
+	while at < handlerBytes 'zero'
+		__Raw.storeWord(words, offset: at, value: 0)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'zero'
+	__Raw.storeWord(words, offset: firstAt, value: first.svc)
+	__Raw.storeWord(words, offset: otherAt, value: other.svc)
+	let sender = newHandService()
+	handPlace(sender, code: __Raw.codeAddress("sendsByTurns"), word: words)
+	for call in 0 upto 2 'calls'
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: callAt(words, call: call))
+		first = first.steps()
+		opens(__Raw.wrappingAdd(callAt(words, call: call), right: wordBytes))
+	end 'calls'
+	awaitMuted(sender)
+	if onRing(first.svc, sender: sender) != 0 or onRing(other.svc, sender: sender) != 2 then panic("the service is not on the other's list twice, and there alone")
+	var seen = ""
+	for i in 0 upto counts5 'counts'
+		seen = "{seen} {__Raw.loadWord(words, offset: countOffset(i))}"
+	end 'counts'
+	let started = startedOf(sender)
+	other.goes()
+	endsByLast(sender)
+	if startedOf(sender) != __Raw.wrappingAdd(started, right: 1) then panic("the service handled a message twice")
+	if __Raw.loadAcquire(sender, offset: serviceHoldsOffset) == 0 then panic("the holds of an ended service were freed before its record is reused")
+	first.goes()
+	first.ends()
+	other.ends()
+	free(words)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the service counted{seen} entries, and went on once\n")
+	return 0
+end 'main'
+
+function callAt(words Count, call Count) returns Count
+	return __Raw.wrappingAdd(words, right: __Raw.wrappingAdd(callsAt, right: try call * callBytes otherwise panic("a call past memory")))
+end 'callAt'
+
+function countOffset(index Count) returns Count
+	return __Raw.wrappingAdd(countsAt, right: try index * wordBytes otherwise panic("a count past memory"))
+end 'countOffset'
+
+function sendsByTurns(record Count) returns Count
+	handStarts(record)
+	let words = handWord(record)
+	let own = __Raw.loadWord(record, offset: recordWordOffset(0))
+	sendsTo(words, receiverOffset: firstAt)
+	__Raw.storeWord(words, offset: countOffset(0), value: entriesOf(own))
+	inCallUntilSet(callAt(words, call: 0), goes: __Raw.wrappingAdd(callAt(words, call: 0), right: wordBytes))
+	__Raw.storeWord(words, offset: countOffset(1), value: entriesOf(own))
+	sendsTo(words, receiverOffset: firstAt)
+	sendsTo(words, receiverOffset: otherAt)
+	__Raw.storeWord(words, offset: countOffset(2), value: entriesOf(own))
+	inCallUntilSet(callAt(words, call: 1), goes: __Raw.wrappingAdd(callAt(words, call: 1), right: wordBytes))
+	__Raw.storeWord(words, offset: countOffset(3), value: entriesOf(own))
+	sendsTo(words, receiverOffset: otherAt)
+	__Raw.storeWord(words, offset: countOffset(4), value: entriesOf(own))
+	handEnds(record)
+	return 0
+end 'sendsByTurns'
+
+function sendsTo(words Count, receiverOffset Count)
+	if not handSend(__Raw.loadWord(words, offset: receiverOffset), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+end 'sendsTo'
+
+// unsupported-targets: wasm32-wasi

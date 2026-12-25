@@ -4356,13 +4356,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   That is what "behind" and "catches up" mean here, for `underLoad()`, for the backlog policies and for a send, which a task may also have to
   wait its turn for (below). The count and the
   flags are in the gate that every send compare-exchanges already, so one comparison of it lets a send to a
-  service that is not behind through. A service that sends to one that is behind is listed on it and muted at
-  the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
+  service that is not behind through. A service that sends to one that is behind is listed on it, on each such receiver however many there
+  are, and muted at the end of a handler: it keeps its record and runs no next message until every one of them has let it go, and nothing waits
   inside a handler or holds a green thread meanwhile. A listed service that is behind itself, or has senders waiting on
   it, drains on until it has started what it held as its drain began, and is muted then, whatever has come since; it is behind as long as it
   drains, whatever is left. So it is not stopped while overloaded but cannot pass on a refill, and its own timers and sockets, whose messages
-  nothing slows, do not keep it sending: they wait while it is muted, one message queued at most for each. A receiver that lets the service go
-  before its drain has ended leaves the end where it was. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
+  nothing slows, do not keep it sending: they wait while it is muted, one message queued at most for each. Receivers that let the service go
+  before its drain has ended leave the end where it was. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
   helper of a message parks nothing and lists its service, as the message's own code does; and a service's sends to
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
@@ -4390,7 +4390,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind while more than 32 of its messages are left, so `underLoad()`
   and the policies see it so. A service listed on another lets its own senders go only by its mute, which comes within what it held, or by its queue
-  emptying, and a listed service's send to the same receiver moves its mark there, and the service behind whoever was slowed since, so that
+  emptying, and a listed service's send to a receiver that it is listed on moves its mark there, and the service behind whoever was slowed since, so that
   each of those goes at its own mark while the service sends on. So the tasks that send to a service which its timers keep busy, before a slower one, have
   their turns: each waits for the slower one as the service does. The places of slowed tasks that have not run on from their
   sends, let go or not, are a second count in the gate. They make no service behind: a mute lets go every task slowed on a service at once,
@@ -4409,10 +4409,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   last one queued and its next one parked, besides the 64 that a send may find. A message still on its way to the queue as its sender is let go (overtaken by
   posted messages) adds nothing: each bound counts a sender's one place on its way already. A message whose parallel loop
   sends from several parts at once has one place of each other part on its way besides. The header of
-  `runtime/service.maxon` derives each. A
-  service is listed on one receiver at a time: of several slow receivers that it sends to, the first holds it, and it is not held to the others. A
-  second that is slower than the first gets its next handler after each unmute by the first, and its queue has no bound: it grows for as long as the
-  service sends to both. `h.mostQueued()`, in the library tier, is the most messages a send to
+  `runtime/service.maxon` derives each. A relay that sends to several receivers has the same bound, and each of them that of a lone consumer,
+  whatever the others hold and however slow they are, since each that is behind holds the relay: the slowest sets its speed, and a receiver that
+  never comes back from a call holds it for good. A program that wants the others served meanwhile names a policy that drops, replaces or refuses on the
+  message it sends that one. `h.mostQueued()`, in the library tier, is the most messages a send to
   the service found on it with its own, the parked ones of slowed tasks among them, exact once past 64, which tests hold the bound to. An executable run with
   `MAXON_COUNT_SLOWED_SENDS=on` counts its slowed sends (those that found their receiver behind, a closed service's among them) and writes `slowed sends: N` on standard error once everything has
   finished (a measurement aid; off, which is any other value, a slowed send reads one word more and no other send anything). The interpreter models the same rules, with
@@ -4425,8 +4425,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   held (progress); and the most a service held stays within the bound above for
   the shapes it is stated for, for every sender, whatever posts to it, of the messages sent alone, since it is read from the gate, which counts no posted one: a
   service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the
-  turn and two per task, less one; a relay of tasks to one service, the turn and three per task, less one; the lone consumer of such a relay of one task,
-  two turns, 4 and the most posted messages the relay held at once, and, where the relay was closed, one more for its `finish` and one for each posted
+  turn and two per task, less one; a relay of tasks to others, never to itself, the turn and three per task, less one; each consumer that such a relay of one task alone sends to,
+  one message a handler, two turns, 4 and the most posted messages the relay held at once, and, where the relay was closed, one more for its `finish` and one for each posted
   message it started since, the bounds the header proves. The interpreter lets slowed senders
   go as the runtime does, with half its drawn turn, 0 for a turn of 1, in place of the 32, and hold each start to the ground
   of what it does (release ground): it lets a slowed sender go only where the sender's mark has passed, or, where tasks alone

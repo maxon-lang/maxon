@@ -230,12 +230,12 @@ const	serviceHandledOffset	7	words	runtime	-	where a service holds how many of i
 const	serviceReleaseAtOffset	8	words	runtime	-	where a service holds the count of started messages at which the next sender slowed on it goes, the mark of the oldest or the pace of a ring of tasks where that is later, written under the lock of its list, or noMark for none: a start that brings serviceHandledOffset to it looks for whom it lets go.
 const	serviceMutedOffset	9	words	runtime	-	where a service holds the senders slowed on it, a ring of entries named by its newest, whose link names the oldest, 0 for none, changed under serviceMutedLockOffset.
 const	serviceMostOffset	10	words	runtime	-	where a service holds the most places a send found taken with its own, which only a send that finds a turn's worth of them, a slowed task's or a flag writes (notePlace).
-const	serviceLinkOffset	11	words	runtime	-	where a service listed on another holds its link in that one's ring, and once its unmute queues its kept message, the rest of the ring that message unmutes when it runs.
-const	serviceWaitOffset	12	words	runtime	-	where a service holds 0, waitListed while it is listed on another that slows it, or the record of its message whose release is kept while it is muted.
+const	serviceLinkOffset	11	words	runtime	-	where a service listed on another by its own record holds its link in that one's ring, and once its unmute queues its kept message, the rest of the ring that message unmutes when it runs.
+const	serviceWaitOffset	12	words	runtime	-	where a service holds the count of its entries on the rings of the receivers that hold it, waitListed each, plus waitMuted while it is muted, stepped atomically; and where a hold holds its service plus holdTag.
 const	serviceArmedOffset	13	words	runtime	-	where a service holds the posted records armed on event entries that would post to it, linked through their prev and next words, 0 for none, or armedEnded once the service has ended, changed under serviceArmedLockOffset.
 const	servicePostedOffset	14	words	runtime	-	where a service holds how many posted messages are queued on it and have not started, stepped atomically: what a slowed sender's mark counts of them, as the gate counts sent ones.
-const	serviceMarkOffset	15	words	runtime	-	where a service listed on another holds its mark there: the count of the receiver's messages that must start before it is let go.
-const	serviceOnOffset	16	words	runtime	-	where a service holds the receiver whose ring of slowed senders it is on, 0 (noService) while it is on none, written only under that receiver's lock.
+const	serviceMarkOffset	15	words	runtime	-	where an entry of a service on a receiver's ring, its record or a hold, holds its mark there: the count of the receiver's messages that must start before it is let go.
+const	serviceOnOffset	16	words	runtime	-	where an entry of a service, its record or a hold, holds the receiver whose ring of slowed senders it is on, 0 (noService) while it is on none, written only under that receiver's lock.
 const	serviceSpareOffset	17	words	runtime	-	where a service keeps the record of a posted message to it whose delivery has finished, for its next post to take in place of a new one (rt.service.postedTake), or 0: it holds nothing and no hold on the service, and the service's free frees it.
 const	serviceChildrenOffset	18	words	runtime	-	where a service holds the count of the services it ended as their owner that have not ended yet and of an adoption of it under way, plus serviceOwnEnd while it has not ended itself, and its flags serviceParented, serviceDone and serviceReleased (servicetable.maxon), stepped atomically: the step that takes the count to 0 completes it, which its watches see, and bumps its generation.
 const	servicePendingOffset	19	words	runtime	-	where a service whose type has kinds of a coalescing policy holds the box of their pending words, a word each, 0 for none, kept until the record is reused, past the grace period, so that a send that found the service live reads them whatever ends meanwhile.
@@ -245,13 +245,24 @@ const	serviceArmedLockOffset	22	words	runtime	-	where a service holds the lock o
 const	serviceNameOffset	23	words	runtime	-	where a service holds the name of its type, the address of its datum in the executable's read-only data (ir.serviceNameDatum): the text the report of a deadlock names its behaviours by; written once as the service is made, before any message can reach it.
 const	serviceWatchesOffset	24	words	runtime	-	where a service holds the watches of its stop that nothing has taken yet, the newest first, linked through their prev and next words, 0 for none, changed under serviceWatchLockOffset.
 const	serviceWatchLockOffset	25	words	runtime	-	where a service holds the lock of its watches (serviceWatchesOffset), a runtime lock (lock2): only its holder changes the list, or the word by which a cancel or a telling service's end finds a watch on it.
-const	serviceRingServicesOffset	26	words	runtime	-	where a service holds how many of the senders on its ring (serviceMutedOffset) are services, in the low half, changed under serviceMutedLockOffset: a ring of tasks alone goes at a pace (takeProgress). Above it lies the share that its speed gave at the last reading of the clock (shareKept).
-const	serviceShareOffset	27	words	runtime	-	where a service holds the share in force, how many messages a task sends it while others wait before it waits its turn behind them, or noShare for no limit, written under serviceMutedLockOffset and read by each send that finds a slowed task's place in the gate.
+const	serviceRingServicesOffset	26	words	runtime	-	where a service holds how many of the senders on its ring (serviceMutedOffset) are services, in the low half, changed under serviceMutedLockOffset: a ring of tasks alone goes at a pace (takeProgress). Above it lie the share that its speed gave at the last reading of the clock and the share in force, how many messages a task sends it while others wait before it waits its turn behind them (shareKept), which each send that finds a slowed task's place in the gate reads.
+const	serviceHoldsOffset	27	words	runtime	-	where a service holds the box of its holds, its entries on rings past the first (holdsOf), 0 before it needs one, kept until the record is reused, past the grace period.
 const	serviceDrainToOffset	28	words	runtime	-	where a service holds the count of its started messages at which it is muted, noted as it began to drain on while it was listed on another (drainLeft), and 0 from each mute on; only the holder of the service reads or writes it.
+# The mark of a drain and the message that a mute keeps lie in one word: any mute spends the mark.
+const	serviceKeptOffset	28	words	runtime	-	where a muted service holds the record of its message whose release is kept, until its unmute.
 const	serviceShareReadAtOffset	29	words	runtime	-	where a service holds the clock of that reading, in nanoseconds, 0 before the first.
 const	serviceShareHandledOffset	30	words	runtime	-	where a service holds how many of its messages had started (serviceHandledOffset) at that reading.
 const	servicePaceOffset	31	words	runtime	-	where a service holds the count of started messages before which no task still on its ring goes, once a start has let others go (tasksLeave), written under serviceMutedLockOffset: a task that goes as the service catches up, or as its queue empties, goes before it.
 const	serviceBytes	32	words	runtime	-	the size of a service, a whole number of cache lines, so that a record's gate, handle and count of starts lie on one.
+
+# A hold is laid out as a service's record from serviceLinkOffset to serviceOnOffset, its fields counted as that record's are, so a ring reads both alike.
+const	holdNextOffset	13	words	runtime	-	where a hold holds the next of its service's holds, 0 for the last.
+const	serviceHoldBytes	6	words	runtime	-	the size of a hold, from serviceLinkOffset on.
+const	holdsLockOffset	0	words	runtime	-	where the box of a service's holds has its lock, a runtime lock (lock2).
+const	holdsFirstOffset	1	words	runtime	-	where the box of a service's holds has the first of them, 0 for none, read by a closer with no lock.
+const	holdsLastOffset	2	words	runtime	-	where the box of a service's holds has the last of them.
+const	holdsNextOffset	3	words	runtime	-	where the box of a service's holds has the one that the next look begins at, 0 for the first.
+const	holdsBytes	4	words	runtime	-	the size of the box of a service's holds.
 
 # A watch of a service's stop (service.maxon, "Watching a stop").
 const	watchCellOffset	0	words	runtime	-	where a watch holds the cell it gives, a reply's, or a posted record plus postedTag.

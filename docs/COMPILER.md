@@ -7550,7 +7550,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   fails where the service does not end while its receiver is behind, or where the values do not arrive once each and in the
   order sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
 
-  Each run then makes three shapes of slowed senders that no walk of a graph makes. In one, a service holds its backlog
+  Each run then makes four shapes of slowed senders that no walk of a graph makes. In one, a service holds its backlog
   behind while one to three coroutines of main's strand send to it, then a part of a parallel loop, and main lets the
   backlog drain while it holds its strand without giving it up until the part's send has returned: a coroutine that is let
   go cannot send then, so the part is let go past it or never, which is an exit code of its own. The backlog is filled once,
@@ -7558,8 +7558,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   alone sends to a relay that passes each message to a sink that sleeps over it, so the relay runs on while it is listed on
   the sink with its sender parked, and the bound of a relay's consumer holds the sink's queue. In the third, such a relay holds
   tickers, or sockets of the loopback, in turn, which post to it again as each of their messages is handled, so its queue is not empty before they have
-  posted all they are to: the same bound, with the posted messages in it, holds the sink's queue, and main's sends have their turns. The lane fails where one
-  of the relays, or a sink, never handled a message while behind.
+  posted all they are to: the same bound, with the posted messages in it, holds the sink's queue, and main's sends have their turns. In the fourth, such a relay sends to two to four receivers, as many as the coroutines
+  of the first shape and one more: the first is kept behind by tickers of its own, those between are sent a burst for each message, and the last sleeps
+  over each, and the bound holds the queues of the first and the last whatever the others do. The lane fails where one
+  of the relays, a sink, or the last of several receivers never handled a message while behind.
 
   Each run last logs through a `LogRoot` whose custom writer sends every record to a service that logs through the same
   root, at one of the records it handles (maxon#1016). `main`, the parts of a parallel loop or coroutines of `main`'s strand

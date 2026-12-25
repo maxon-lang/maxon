@@ -1,0 +1,158 @@
+// A service is muted with an entry on the ring of each of several receivers. Each lets it go in turn, by starting what it holds, by its own mute,
+// by its close or by its end. The service stays muted until the last does, whichever that is, and then handles its next message, once. The report of
+// a deadlock says of it meanwhile that its muted behaviour holds it, and says nothing of one that is not muted.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+// with: runtime/rings
+//> starts, starts: went on once, as the last let it go
+//> mutes, closes, ends: went on once, as the last let it go
+//> closes, ends, mutes: went on once, as the last let it go
+//> ends, mutes, closes: went on once, as the last let it go
+//> starts, mutes, closes, ends: went on once, as the last let it go
+
+enum Way
+	starts
+	mutes
+	closes
+	ends
+end 'Way'
+
+typealias Ways = Array with Way
+
+typealias Holders = Array with Holder
+
+// Holder is a receiver held behind, which holds a relay and lets it go in its way: one that is to be muted then sends to another that is far
+// behind first.
+type Holder
+	let svc as Count
+	let way as Way
+	let hold as Hold
+	let past as FarBehind
+
+	static function make(way Way) returns Self
+		let svc = newHandService()
+		let past = FarBehind.make()
+		let hold = heldBy(svc)
+		if way == Way.mutes then handPlace(svc, code: __Raw.codeAddress("passesOn"), word: past.svc)
+		fills(svc, n: slowingLine)
+		return Self{svc: svc, way: way, hold: hold, past: past}
+	end 'make'
+
+	// letsGo has the receiver let the relay go.
+	function letsGo()
+		match self.way 'ways'
+			starts then self.hold.ends()
+			mutes then self.runsUntilMuted()
+			closes then self.close()
+			ends then self.closesAndEnds()
+		end 'ways'
+	end 'letsGo'
+
+	function runsUntilMuted()
+		self.hold.ends()
+		awaitMuted(self.svc)
+	end 'runsUntilMuted'
+
+	function closesAndEnds()
+		self.close()
+		self.endsClosed()
+	end 'closesAndEnds'
+
+	function endsClosed()
+		let ended = serviceStopped(handleOf(self.svc))
+		handEndQueued(self.svc)
+		self.hold.ends()
+		_ = asyncAwait(ended)
+	end 'endsClosed'
+
+	function close()
+		if not shutdownRecord(self.svc) then panic("the receiver was closed before")
+	end 'close'
+
+	function finishes(consumes self)
+		self.past.goes()
+		match self.way 'ways'
+			starts then endsByLast(self.svc)
+			mutes then endsByLast(self.svc)
+			closes then self.endsClosed()
+			ends then break
+		end 'ways'
+		self.hold.forget()
+		self.past.ends()
+	end 'finishes'
+end 'Holder'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	goesOnOnce([Way.starts, Way.starts])
+	goesOnOnce([Way.mutes, Way.closes, Way.ends])
+	goesOnOnce([Way.closes, Way.ends, Way.mutes])
+	goesOnOnce([Way.ends, Way.mutes, Way.closes])
+	goesOnOnce([Way.starts, Way.mutes, Way.closes, Way.ends])
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function goesOnOnce(ways Ways)
+	var holders = Holders.create(0)
+	let targets = Targets.make(ways.count())
+	for way in ways 'holders'
+		let holder = Holder.make(way)
+		targets.add(holder.svc)
+		holders.push(holder)
+	end 'holders'
+	let relay = newHandService()
+	if saysMuted(relay) then panic("the report says that a service with no message is muted")
+	let start = heldBy(relay)
+	handPlace(relay, code: __Raw.codeAddress("passesToEach"), word: targets.words)
+	fills(relay, n: 1)
+	let next = Hold.queued(relay)
+	start.ends()
+	awaitMuted(relay)
+	let started = startedOf(relay)
+	var seen = ""
+	for i in 0 upto holders.count() 'turns'
+		let left = __Raw.wrappingSub(holders.count(), right: i)
+		if entriesOf(relay) != left or onRing(holders.get(i).svc, sender: relay) != 1 then panic("the relay has {entriesOf(relay)} entries where {left} receivers hold it")
+		if not saysMuted(relay) then panic("the report does not say that the relay is muted")
+		if not isMutedNow(relay) or startedOf(relay) != started then panic("the relay went on with {left} receivers that hold it")
+		seen = "{seen}{", " if i > 0 else ""}{holders.get(i).way.name}"
+		holders.get(i).letsGo()
+		if holders.get(i).way == Way.starts then watchUntil(__Raw.codeAddress("hasNoSender"), argument: holders.get(i).svc)
+		// Under the ring's lock, so the count of the relay is of what is left.
+		if onRing(holders.get(i).svc, sender: relay) != 0 then panic("a receiver that let the relay go has it on its list")
+	end 'turns'
+	next.awaits()
+	if startedOf(relay) != __Raw.wrappingAdd(started, right: 2) or entriesOf(relay) != 0 then panic("the relay handled {__Raw.wrappingSub(startedOf(relay), right: started)} messages as it was let go")
+	next.ends()
+	endsByLast(relay)
+	if startedOf(relay) != __Raw.wrappingAdd(started, right: 3) then panic("the relay handled a message twice")
+	while holders.count() > 0 'finish'
+		let holder = holders.pop()
+		holder.finishes()
+	end 'finish'
+	holders.dropEmpty()
+	start.forget()
+	next.forget()
+	targets.forget()
+	print("{seen}: went on once, as the last let it go\n")
+end 'goesOnOnce'
+
+// saysMuted is whether the line of a wait for a service that no thread runs a message of names its muted behaviour.
+function saysMuted(svc Count) returns bool
+	let report = alloc(chainFrameBytes)
+	__Raw.storeWord(report, offset: chainAtOffset, value: 0)
+	chainHolder(report, svc: svc, body: noBody)
+	let written = __Raw.loadWord(report, offset: chainAtOffset)
+	free(report)
+	return written != 0
+end 'saysMuted'
+
+function hasNoSender(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceMutedOffset) == noSender else unset
+end 'hasNoSender'
+
+// unsupported-targets: wasm32-wasi

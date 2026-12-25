@@ -1,6 +1,7 @@
 // A service listed on a receiver sends to it again before its handler ends, once a task has been listed behind it: its own mark is then the
 // receiver's newest message, and the task goes at its own mark all the same, while the service waits on for its later one. A second service is listed
-// behind both, at the mark of a later message still. In one round another task stands ahead of the first service, and in the other nobody does.
+// behind both, at the mark of a later message still. In one round another task stands ahead of the first service, and in the other nobody does. In
+// two more another receiver holds the first service already, so that its entry on this one's list is a hold and not its record.
 //
 // And a mark never goes back: one that a start between the reads of the counts made longer is kept by a later send.
 // with: runtime/calls
@@ -8,7 +9,9 @@
 // with: runtime/handservices
 // with: runtime/slowedtasks
 // with: runtime/handrelays
+// with: runtime/rings
 //> the task went at its own mark before the service ahead of it, with a task ahead of both and without
+//> and so it did where the service was held by another receiver before
 //> a mark kept what a start made it longer by
 
 // The messages between two marks.
@@ -20,26 +23,32 @@ let sentAt = 8 as Count
 
 let goesAt = 16 as Count
 
+let besideAt = 24 as Count
+
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
-	goesAtItsMark(true)
-	goesAtItsMark(false)
+	goesAtItsMark(true, heldBefore: false)
+	goesAtItsMark(false, heldBefore: false)
 	print("the task went at its own mark before the service ahead of it, with a task ahead of both and without\n")
+	goesAtItsMark(true, heldBefore: true)
+	goesAtItsMark(false, heldBefore: true)
+	print("and so it did where the service was held by another receiver before\n")
 	keepsTheLater()
 	print("a mark kept what a start made it longer by\n")
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'main'
 
-// Twice is a service that sends to a receiver, is held, and sends to it again, all in one message.
+// Twice is a service that sends to a receiver, is held, and sends to it again, all in one message, and before that to another where it is given one.
 type Twice
 	let svc as Count
 	let words as Count
 
-	static function sending(to Count) returns Self
+	static function sending(to Count, beside Count = noService) returns Self
 		let svc = newHandService()
-		let words = alloc(3 * wordBytes)
+		let words = alloc(4 * wordBytes)
 		__Raw.storeWord(words, offset: toAt, value: to)
+		__Raw.storeWord(words, offset: besideAt, value: beside)
 		__Raw.storeWord(words, offset: sentAt, value: unset)
 		__Raw.storeWord(words, offset: goesAt, value: unset)
 		handPlace(svc, code: __Raw.codeAddress("sendsTwice"), word: words)
@@ -61,28 +70,30 @@ end 'Twice'
 function sendsTwice(record Count) returns Count
 	let words = handWord(record)
 	handStarts(record)
-	passesTo(words)
+	if __Raw.loadWord(words, offset: besideAt) != noService then passesTo(words, offset: besideAt)
+	passesTo(words, offset: toAt)
 	inCallUntilSet(__Raw.wrappingAdd(words, right: sentAt), goes: __Raw.wrappingAdd(words, right: goesAt))
-	passesTo(words)
+	passesTo(words, offset: toAt)
 	handEnds(record)
 	return 0
 end 'sendsTwice'
 
-function passesTo(words Count)
-	if not handSend(__Raw.loadWord(words, offset: toAt), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+function passesTo(words Count, offset Count)
+	if not handSend(__Raw.loadWord(words, offset: offset), code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
 end 'passesTo'
 
 function listedOn(sender Count, receiver Count) returns bool
-	return __Raw.loadAcquire(sender, offset: serviceOnOffset) == receiver
+	return onRing(receiver, sender: sender) == 1
 end 'listedOn'
 
-function goesAtItsMark(taskAhead bool)
+function goesAtItsMark(taskAhead bool, heldBefore bool)
+	let beside = FarBehind.make()
 	let receiver = newHandService()
 	let start = heldBy(receiver)
 	fills(receiver, n: slowingLine)
 	let tally = Tally.make(2)
 	let first = startSender(receiver, tally: tally) if taskAhead else noGreen
-	let twice = Twice.sending(receiver)
+	let twice = Twice.sending(receiver, beside: beside.svc if heldBefore else noService)
 	fills(receiver, n: apart)
 	let atTask = Hold.queued(receiver)
 	let task = startSender(receiver, tally: tally)
@@ -108,6 +119,7 @@ function goesAtItsMark(taskAhead bool)
 	atLast.awaits()
 	if listedOn(twice.svc, receiver: receiver) or listedOn(once, receiver: receiver) then panic("a service waits past its mark")
 	atLast.ends()
+	beside.goes()
 	if taskAhead then _ = greenAwait(first)
 	_ = greenAwait(task)
 	twice.ends()
@@ -118,6 +130,7 @@ function goesAtItsMark(taskAhead bool)
 	beforeService.forget()
 	atLast.forget()
 	tally.forget()
+	beside.ends()
 end 'goesAtItsMark'
 
 function keepsTheLater()

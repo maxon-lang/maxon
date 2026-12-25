@@ -105,8 +105,8 @@ enum UnsentPair implements Error
 end 'UnsentPair'
 
 // Traffic is who sent to a service and whom it sent to, which its queue's bound follows from (queueBound): how many senders it
-// had, how many of them were tasks, the first of them with the pair of the two, and how many services it sent to, the first of
-// them itself or not. place orders the services by their first message. judged is whether the service has completed with a
+// had, how many of them were tasks, the first of them with the pair of the two, and how many services it sent to, itself among
+// them or not. place orders the services by their first message. judged is whether the service has completed with a
 // queue that no bound it may come to have is below (settledQueue), so that nothing more is asked of its senders. closed is
 // whether the service was closed, mostPosted the most posted messages queued on it at once, and postedLate how many started once it was closed:
 // the bound of its consumer counts on them where it is a relay (consumerBound).
@@ -140,7 +140,7 @@ type Traffic
 
 	// noteReceiver counts a service that the service sent to for the first time.
 	function noteReceiver(mutates self, itself bool)
-		if receivers == 0 then tellsItself = itself
+		if itself then tellsItself = true
 		receivers = table.successor(receivers)
 	end 'noteReceiver'
 
@@ -149,9 +149,9 @@ type Traffic
 		return receivers == 0 and senders == 1 and tasks == 0
 	end 'fedByOne'
 
-	// isRelay is whether tasks alone sent to the service, which sent to one other service alone.
+	// isRelay is whether tasks alone sent to the service, which sent to others and never to itself.
 	function isRelay() returns bool
-		return senders > 0 and tasks == senders and receivers == 1 and not tellsItself
+		return senders > 0 and tasks == senders and receivers > 0 and not tellsItself
 	end 'isRelay'
 end 'Traffic'
 
@@ -333,8 +333,8 @@ end 'taskSender'
 // from the gate, which counts no posted one (entryServiceReserve). A service that sends to none and that only tasks send to
 // holds at most a turn, and two for each task but one for the last: a task let go has every message it sent before
 // started, so it holds at most its last one queued and its next one parked; a relay that only tasks send to and that sends
-// to one other service, a turn and three for each task but one for the last, since its mutes let a task go with no such promise; and the consumer
-// that only such a relay of one task sends to what consumerBound gives, where each handler
+// to others, however many, a turn and three for each task but one for the last, since its mutes let a task go with no such promise; and the consumer
+// that only such a relay of one task sends to what consumerBound gives, whatever other services the relay sends to, where each handler
 // of the relay sends it one message. The header counts a service's messages from
 // its first slowed send to its mute, which is a whole handler's, so a relay whose handler sends more passes its consumer
 // more per mute, and that shape states no number.
@@ -395,9 +395,9 @@ end 'judgeQueue'
 // list before it, and released the senders it let go, which were the head of that list.
 function checkReleaseGrounds(mutates vm Vm, svc Count, wasBehind bool, marks project.CountList, released project.CountList)
 	let at = vm.h.oDataAt(svc)
-	if vm.h.sharedAt(at).listedOn != 0 'listed'
-		if wasBehind and not vm.h.sharedAt(at).behind then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}, ended its being behind")
-		if not released.isEmpty() then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}, let a sender go")
+	if not vm.h.sharedAt(at).listedOn.isEmpty() 'listed'
+		if wasBehind and not vm.h.sharedAt(at).behind then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {holdersText(vm, at: at)}, ended its being behind")
+		if not released.isEmpty() then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {holdersText(vm, at: at)}, let a sender go")
 		return
 	end 'listed'
 	if released.isEmpty() then return
@@ -417,9 +417,9 @@ end 'checkReleaseGrounds'
 // as a drain began, which is no more than it ever held at once.
 function checkMarksKept(mutates vm Vm, svc Count)
 	let at = vm.h.oDataAt(svc)
-	if vm.h.sharedAt(at).listedOn != 0 'listed'
+	if not vm.h.sharedAt(at).listedOn.isEmpty() 'listed'
 		let starts = vm.h.sharedAt(at).listedStarts
-		if starts > vm.h.sharedAt(at).mostHeld then oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)}, which is listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}, has started {starts} messages and is not muted, though it never held more than {vm.h.sharedAt(at).mostHeld}")
+		if starts > vm.h.sharedAt(at).mostHeld then oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)}, which is listed on {holdersText(vm, at: at)}, has started {starts} messages and is not muted, though it never held more than {vm.h.sharedAt(at).mostHeld}")
 		return
 	end 'listed'
 	var least = try vm.h.sharedAt(at).marks.first() otherwise return
@@ -441,8 +441,8 @@ function checkClosedUnheld(mutates vm Vm, svc Count)
 	if vm.h.sharedAt(at).gate < serviceClosed then return
 	if vm.h.sharedAt(at).kept != 0 'muted'
 		oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)} is closed and still muted")
-	end 'muted' else if vm.h.sharedAt(at).listedOn != 0 'listed'
-		oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)} is closed and still listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}")
+	end 'muted' else if not vm.h.sharedAt(at).listedOn.isEmpty() 'listed'
+		oracleFails(vm, oracle: Oracle.progress, found: "{objectText(vm, o: svc)} is closed and still listed on {holdersText(vm, at: at)}")
 	end 'listed'
 end 'checkClosedUnheld'
 
@@ -450,6 +450,15 @@ end 'checkClosedUnheld'
 function oracleFails(mutates vm Vm, oracle Oracle, consumes found String)
 	vm.oracleFailures.push(OracleFailure.make(oracle, found: found))
 end 'oracleFails'
+
+// holdersText names the services that one is listed on for a report.
+function holdersText(vm Vm, at Count) returns String
+	var names = ast.StringList.create(0)
+	for receiver in vm.h.sharedAt(at).listedOn 'receivers'
+		names.push(objectText(vm, o: receiver))
+	end 'receivers'
+	return names.joined(", ")
+end 'holdersText'
 
 // senderText names a sender for a report.
 function senderText(vm Vm, key Count) returns String

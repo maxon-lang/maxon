@@ -1,0 +1,169 @@
+// Four services that each send to all four, themselves among them, by a loop and by a parallel one, so each is held by several receivers at once,
+// some of which it holds itself: no cycle of them waits for ever, every message is handled once, which a fifth that all
+// of them send to counts, and services that are stopped meanwhile, by Drain
+// or by Discard, end.
+// schedules: 4
+//> every walk was handled, and every service that was stopped ended
+
+typealias Tally = int(0 to 1000000000)
+
+typealias Hops = int(0 to 10)
+
+// Each of the four is walked three times, and each walk with hops left goes on to all four.
+let expected = 1020 as Tally
+
+let walkHops = 3 as Hops
+
+let laps = 12 as Tally
+
+typealias Waiting = Array with Reply with Tally
+
+// Meter answers once as many walks as are to come have.
+service Meter has stopPolicy Drain
+	var walks as Tally
+	var waiting as Waiting
+
+	static function create() returns Self
+		return Self{walks: 0, waiting: Waiting.create(0)}
+	end 'create'
+
+	export function counts(mutates self)
+		self.walks = (self.walks + 1) mod 1000000000
+		self.answers()
+	end 'counts'
+
+	export function whenAll(mutates self) returns Tally throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.answers()
+		return
+	end 'whenAll'
+
+	function answers(mutates self)
+		if self.walks != expected then return
+		for asked in self.waiting.drain() 'asked'
+			asked.answer(self.walks)
+		end 'asked'
+	end 'answers'
+end 'Meter'
+
+service Drains has stopPolicy Drain
+	let meter as Meter.handle
+	var to as DrainsHandles
+
+	static function create(meter Meter.handle) returns Self
+		return Self{meter: meter.clone(), to: DrainsHandles.create(0)}
+	end 'create'
+
+	export function meets(mutates self, consumes other Drains.handle)
+		self.to.push(other)
+	end 'meets'
+
+	export function walk(hops Hops)
+		try self.meter.counts() otherwise panic("the meter outlives the walks")
+		if hops == 0 then return
+		let left = (hops - 1) as Hops
+		if hops mod 2 == 0 'loop'
+			parallel other in self.to 'each'
+				try other.walk(left) otherwise ignore
+			end 'each'
+			return
+		end 'loop'
+		for other in self.to 'each'
+			try other.walk(left) otherwise ignore
+		end 'each'
+	end 'walk'
+end 'Drains'
+
+typealias DrainsHandles = Array with Drains.handle
+
+typealias DrainsOwners = Array with Drains.owner
+
+service Discards has stopPolicy Discard
+	var to as DiscardsHandles
+
+	static function create() returns Self
+		return Self{to: DiscardsHandles.create(0)}
+	end 'create'
+
+	export function meets(mutates self, consumes other Discards.handle)
+		self.to.push(other)
+	end 'meets'
+
+	export function walk(hops Hops)
+		if hops == 0 then return
+		let left = (hops - 1) as Hops
+		if hops mod 2 == 0 'loop'
+			parallel other in self.to 'each'
+				try other.walk(left) otherwise ignore
+			end 'each'
+			return
+		end 'loop'
+		for other in self.to 'each'
+			try other.walk(left) otherwise ignore
+		end 'each'
+	end 'walk'
+end 'Discards'
+
+typealias DiscardsHandles = Array with Discards.handle
+
+typealias DiscardsOwners = Array with Discards.owner
+
+function drainsLap()
+	let meter = spawn Meter.create()
+	var owners = DrainsOwners.create(0)
+	for _ in 0 upto 4 'spawn'
+		owners.push(spawn Drains.create(meter.handle))
+	end 'spawn'
+	for a in owners 'a'
+		for b in owners 'b'
+			try a.meets(b.handle) otherwise panic("meets")
+		end 'b'
+	end 'a'
+	for _ in 0 upto 3 'walks'
+		for a in owners 'each'
+			try a.walk(walkHops) otherwise panic("walk")
+		end 'each'
+	end 'walks'
+	let all = try meter.whenAll() otherwise panic("whenAll")
+	_ = try await all otherwise panic("the meter stopped before the walks were over")
+	while owners.count() > 0 'stop'
+		let o = owners.pop()
+		o.stop()
+	end 'stop'
+	owners.dropEmpty()
+	meter.stop()
+end 'drainsLap'
+
+function discardsLap()
+	var owners = DiscardsOwners.create(0)
+	for _ in 0 upto 4 'spawn'
+		owners.push(spawn Discards.create())
+	end 'spawn'
+	for a in owners 'a'
+		for b in owners 'b'
+			try a.meets(b.handle) otherwise panic("meets")
+		end 'b'
+	end 'a'
+	for _ in 0 upto 3 'walks'
+		for a in owners 'each'
+			try a.walk(walkHops) otherwise panic("walk")
+		end 'each'
+	end 'walks'
+	while owners.count() > 0 'stop'
+		let o = owners.pop()
+		o.stop()
+	end 'stop'
+	owners.dropEmpty()
+end 'discardsLap'
+
+function main() returns ExitCode
+	for _ in 0 upto laps 'laps'
+		drainsLap()
+		discardsLap()
+	end 'laps'
+	print("every walk was handled, and every service that was stopped ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -480,7 +480,8 @@ release's version as its heading when the release is cut.
   service handle its messages for as long as its queue was not empty, so the slower one's queue grew without end and the tasks that sent to either could
   wait for good. Now the service handles what it held as the slower one fell behind, and then nothing until that one has caught up
   with what it was sent. So its timers are handled later than they were due while it is held, and a ticker skips the ticks it
-  missed. A service that sends to several slow ones is held by the first of them alone.
+  missed. A service that sends to several slow ones is held by each, and goes on once none of those it sent to while they were behind
+  still holds it: the slowest sets its speed, and one that never comes back from a call holds it for good.
   Fix: where a service's timers must not wait for the one it sends to, name `has backlogPolicy DropNewest`, `Latest` or `Refuse` on the message it
   sends: such a send never holds its sender while it is dropped, replaced or refused.
 
@@ -833,7 +834,7 @@ release's version as its heading when the release is cut.
   `underLoad()` is whether the library's service is behind, a `Scheduler.pinToMachine()` lasts for that record's message at
   most, and a send does not wait: what one `write` sends is all queued, and a receiver that is behind holds up the records
   that come after, once the library's service has written those it already held. A writer that sends to several receivers is
-  held up by one of them at a time, so more can queue at the others. A cancel does not end a log call's wait, and a send in `write` is not refused because the coroutine that logged
+  held up by each that is behind, so records go on once none of them holds it. A cancel does not end a log call's wait, and a send in `write` is not refused because the coroutine that logged
   was cancelled: a program that awaits a cancelled coroutine before it lets the writer's receiver go on, where 0.7.0 ended,
   can now wait for good. `wasm32-wasi` has no services, and nothing changes there.
   Fix: nothing for most writers. Release a pin in the `write` that takes it. Where the code after a `stop()` or a one-shot

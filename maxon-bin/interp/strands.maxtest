@@ -320,21 +320,24 @@ test 'a service muted for good is a deadlock'
 	if not heldWaitSays(out, fragments: says("rSecond awaits a reply of xMessage", b: "", c: "", d: "")) then panic("muted for good: {oracleFailuresText(out.oracleFailures)}")
 end 'a service muted for good is a deadlock'
 
-// The close takes a listed service off its receiver, its mark with it, and a send of a closed one lists it nowhere.
+// The close takes a listed service off each receiver, its mark with it, and a send of a closed one lists it nowhere.
 test 'a closed service is listed on no receiver'
 	var s = Sending.start()
 	let receiver = s.service()
+	let other = s.service()
 	let sender = s.service()
 	listService(s.vm, receiver: receiver, sender: sender)
+	listService(s.vm, receiver: other, sender: sender)
 	let into = s.vm.h.oDataAt(receiver)
-	if s.vm.h.sharedAt(into).senders.count() != 1 then panic("an open service that sends to one behind is not listed on it")
+	let beside = s.vm.h.oDataAt(other)
+	if s.vm.h.sharedAt(into).senders.count() != 1 or s.vm.h.sharedAt(beside).senders.count() != 1 then panic("an open service that sends to two behind is not listed on each")
 	let closed = try closeService(s.vm, svc: sender) otherwise panic("a close that halts")
 	let at = s.vm.h.oDataAt(sender)
-	if not closed or s.vm.h.sharedAt(at).listedOn != 0 or s.vm.h.sharedAt(into).senders.count() != 0 or s.vm.h.sharedAt(into).marks.count() != 0 'kept'
+	if not closed or not s.vm.h.sharedAt(at).listedOn.isEmpty() or s.vm.h.sharedAt(into).senders.count() != 0 or s.vm.h.sharedAt(into).marks.count() != 0 or s.vm.h.sharedAt(beside).senders.count() != 0 'kept'
 		panic("a closed service is left on its receiver's list")
 	end 'kept'
 	listService(s.vm, receiver: receiver, sender: sender)
-	if s.vm.h.sharedAt(at).listedOn != 0 or s.vm.h.sharedAt(into).senders.count() != 0 then panic("a send of a closed service listed it")
+	if not s.vm.h.sharedAt(at).listedOn.isEmpty() or s.vm.h.sharedAt(into).senders.count() != 0 then panic("a send of a closed service listed it")
 end 'a closed service is listed on no receiver'
 
 // The turn of the tests of who goes, as the runtime's: half of it is 32, which no turn that a run draws reaches.
@@ -446,7 +449,7 @@ end 'a service busy with posted messages lets a task go at about each start'
 // A drain is muted at what it held as it began, whatever comes since and however often it is asked anew, and one that is past begins again.
 test 'a listed service drains on until it has started what it held as it began'
 	var d = slowing(40, posted: 2, entries: [taskSender(1)] as project.CountList)
-	d.listedOn = 7
+	d.listedOn.push(7)
 	for b in 1 to 50 'queue'
 		d.queuePush(b)
 	end 'queue'
@@ -485,11 +488,11 @@ end 'a list that holds a service goes by its marks'
 
 test 'a service listed on another stays behind and lets nobody go at a start'
 	var d = slowing(64, posted: 0, entries: [taskSender(1), taskSender(2)] as project.CountList)
-	d.listedOn = 9
+	d.listedOn.push(9)
 	d.behind = true
 	table.assertEqStr(goneAt(d, starts: 64), expected: "", label: "listed")
 	if not d.behind then panic("a start of a listed service ended its being behind")
-	d.listedOn = 0
+	d.listedOn.clear()
 	d.gate = 20
 	table.assertEqStr(goneAt(d, starts: 1), expected: "1:1 ", label: "listed no more")
 	if d.behind then panic("a service with less than half a turn left is behind")

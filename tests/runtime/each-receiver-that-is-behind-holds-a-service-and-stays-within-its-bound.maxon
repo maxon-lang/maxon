@@ -1,0 +1,95 @@
+// A relay that one task sends to passes each message to several receivers that are behind. The first of them, and those that it sends a burst to,
+// run through what they hold again and again, and are behind again each time before they let the relay go. The last is held all the while: the
+// relay stays muted for it, and what it holds is within the bound of a lone receiver, though the others had their turns many times over. Once it
+// runs too, every message comes.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+// with: runtime/rings
+//> 2 receivers: the held one stayed within its bound, and every message was handled
+//> 3 receivers, a burst to 1: the held one stayed within its bound, and every message was handled
+//> 5 receivers, a burst to 2: the held one stayed within its bound, and every message was handled
+
+typealias Receivers = Array with FarBehind
+
+// Every message that the task sends would come to a receiver that did not hold the relay: past the bound with what it holds before.
+let feeds = 150 as Count
+
+let laps = 100 as Count
+
+let burst = 10 as Count
+
+// The bound of a lone receiver whose relay has no posted messages (runtime/service.maxon, the header).
+let mostHeld = 2 * slowingLine + 4
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	holds(2, bursts: 0)
+	holds(3, bursts: 1)
+	holds(5, bursts: 2)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function holds(receivers Count, bursts Count)
+	let targets = Targets.make(receivers)
+	var others = Receivers.create(0)
+	for i in 1 upto receivers 'others'
+		let other = FarBehind.make()
+		targets.add(other.svc, sends: burst if i <= bursts else 1)
+		others.push(other)
+	end 'others'
+	let slow = FarBehind.make()
+	targets.add(slow.svc)
+	let relay = newHandService()
+	let task = startsFeeds(relay, targets: targets.words)
+	for _ in 0 upto laps 'laps'
+		awaitMuted(relay)
+		let most = __Raw.loadAcquire(slow.svc, offset: serviceMostOffset)
+		if most > mostHeld then panic("the slowest of {receivers} receivers held {most} messages, past {mostHeld}")
+		for i in 0 upto others.count() 'steps'
+			let other = try others.remove(others.count() - 1) otherwise panic("the test lost a receiver")
+			others.insert(0, value: other.steps())
+		end 'steps'
+	end 'laps'
+	awaitMuted(relay)
+	if onRing(slow.svc, sender: relay) != 1 or entriesOf(relay) != 1 then panic("the relay is not held by the slowest receiver alone")
+	slow.goes()
+	for other in others 'go'
+		other.goes()
+	end 'go'
+	_ = greenAwait(task)
+	endsByLast(relay)
+	if startedOf(relay) != feeds + 1 then panic("the relay handled {startedOf(relay)} messages")
+	// What it was made with, a hold and a line of messages, and one of each of the relay's.
+	let sent = __Raw.wrappingAdd(startedOf(slow.svc), right: placesOf(slow.svc))
+	if sent != slowingLine + 1 + feeds then panic("the slowest receiver was sent {sent} messages")
+	slow.ends()
+	while others.count() > 0 'ends'
+		let other = others.pop()
+		other.ends()
+	end 'ends'
+	others.dropEmpty()
+	targets.forget()
+	print("{receivers} receivers{", a burst to {bursts}" if bursts > 0 else ""}: the held one stayed within its bound, and every message was handled\n")
+end 'holds'
+
+// startsFeeds starts a task that sends the relay so many messages, each for every target.
+function startsFeeds(relay Count, targets Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("feedsRelay"))
+	greenSetArgument(g, index: 0, value: relay)
+	greenSetArgument(g, index: 1, value: targets)
+	greenReady(g)
+	return g
+end 'startsFeeds'
+
+function feedsRelay(g Count) returns Count
+	for _ in 0 upto feeds 'sends'
+		if not handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("passesToEach"), word: greenArgument(g, index: 1)) then panic("a send of a task that nobody cancels is taken")
+	end 'sends'
+	return 0
+end 'feedsRelay'
+
+// unsupported-targets: wasm32-wasi

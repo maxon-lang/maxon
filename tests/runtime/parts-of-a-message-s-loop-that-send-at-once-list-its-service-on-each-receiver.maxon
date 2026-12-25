@@ -1,13 +1,13 @@
-// Two parts of a message's parallel loop that send at once to two receivers that are behind list the message's service on one of them
-// alone: a service has one mark and one link, so on two rings the second receiver would let go a service that the first let go
-// already. Both receivers are held with a turn's worth queued, and main holds the locks of both their lists until each part sleeps on
-// one, past its first look at whether the service is listed, and lets both go. The service is then on one ring, its loop ends, and
+// Two parts of a message's parallel loop that send at once to two receivers that are behind list the message's service on each of them: one
+// part takes the service's own record for its entry, and the other a hold. Both receivers are held with a turn's worth queued, and main holds the locks of both their lists until each part sleeps on
+// one, past its first look at whether the service is listed, and lets both go. The service is then on both rings, its loop ends, and
 // once both receivers run every message has been handled and everything ends.
 // Main and the two parts keep a processor each, so fewer than three cannot hold the case.
 // with: runtime/calls
 // with: runtime/looks
 // with: runtime/heldreceivers
-//> the service was listed on one receiver, and both messages were handled
+// with: runtime/rings
+//> the service was listed on each receiver, and both messages were handled
 
 let receivers = 2 as Count
 
@@ -52,8 +52,9 @@ function main() returns ExitCode
 		if not slept then panic("the two parts did not both sleep on the lists' locks")
 		watchUntil(__Raw.codeAddress("wordIsSet"), argument: name)
 		let svc = __Raw.loadWord(name, offset: 0)
-		let listed = __Raw.wrappingAdd(onRing(first.record, sender: svc), right: onRing(second.record, sender: svc))
-		if listed != 1 then panic("the service is on the lists of {listed} receivers")
+		let onFirst = onRing(first.record, sender: svc)
+		let onSecond = onRing(second.record, sender: svc)
+		if onFirst != 1 or onSecond != 1 or entriesOf(svc) != 2 then panic("the service is {onFirst} times on one receiver's list and {onSecond} times on the other's, and counts {entriesOf(svc)} entries")
 		letGo(goes)
 		first.ends()
 		second.ends()
@@ -65,7 +66,7 @@ function main() returns ExitCode
 		free(ran)
 		free(name)
 	end 'held'
-	print("the service was listed on one receiver, and both messages were handled\n")
+	print("the service was listed on each receiver, and both messages were handled\n")
 	return 0
 end 'main'
 

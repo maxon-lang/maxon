@@ -3,6 +3,7 @@
 // with: runtime/cancelledloops
 // with: runtime/handservices
 // with: runtime/slowedtasks
+// with: runtime/rings
 
 // FarBehind is a receiver held in a message with a turn's worth queued behind it, by the length of which alone it is behind.
 export type FarBehind
@@ -50,13 +51,59 @@ export function passesOn(record Count) returns Count
 	return 0
 end 'passesOn'
 
+// Targets are the receivers of one message (passesToEach), and how many it sends to each.
+export type Targets
+	export let words as Count
+	let room as Count
+
+	export static function make(most Count) returns Self
+		let words = alloc(targetAt(most))
+		__Raw.storeWord(words, offset: 0, value: 0)
+		return Self{words: words, room: most}
+	end 'make'
+
+	export function add(receiver Count, sends Count = 1)
+		let count = __Raw.loadWord(self.words, offset: 0)
+		if count == self.room then panic("more receivers than the test made room for")
+		__Raw.storeWord(self.words, offset: targetAt(count), value: receiver)
+		__Raw.storeWord(self.words, offset: __Raw.wrappingAdd(targetAt(count), right: wordBytes), value: sends)
+		__Raw.storeWord(self.words, offset: 0, value: __Raw.wrappingAdd(count, right: 1))
+	end 'add'
+
+	export function forget(consumes self)
+		free(self.words)
+	end 'forget'
+end 'Targets'
+
+function targetAt(index Count) returns Count
+	return __Raw.wrappingAdd(wordBytes, right: try index * (2 * wordBytes) otherwise panic("targets past memory"))
+end 'targetAt'
+
+// sendsToEach sends what the targets at some words are to be sent, from a message of a service.
+export function sendsToEach(targets Count)
+	for i in 0 upto __Raw.loadWord(targets, offset: 0) 'receivers'
+		let receiver = __Raw.loadWord(targets, offset: targetAt(i))
+		for _ in 0 upto __Raw.loadWord(targets, offset: __Raw.wrappingAdd(targetAt(i), right: wordBytes)) 'sends'
+			if not handSend(receiver, code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+		end 'sends'
+	end 'receivers'
+end 'sendsToEach'
+
+// passesToEach is a message that sends to each of the targets its word names.
+export function passesToEach(record Count) returns Count
+	handStarts(record)
+	sendsToEach(handWord(record))
+	handEnds(record)
+	return 0
+end 'passesToEach'
+
 // awaitMuted waits until a service is muted, its message's release kept.
 export function awaitMuted(svc Count)
 	watchUntil(__Raw.codeAddress("isMuted"), argument: svc)
 end 'awaitMuted'
 
 function isMuted(svc Count) returns Count
-	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed else unset
+	return set if isMutedNow(svc) else unset
 end 'isMuted'
 
 // startedOf is how many messages a service has started.

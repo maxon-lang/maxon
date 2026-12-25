@@ -1,0 +1,135 @@
+// Two relays each send to two receivers that are behind, so each of these holds both, one entry of a relay being its record and the other a hold.
+// Two parts of a loop let go all that is on the two rings at once, as an empty queue or a mute of the receiver does, while the relays' handlers
+// still send or once both are muted, lap after lap with the same records and holds. Last, a relay that both hold is closed, by a shutdown and by a
+// stop at once on two threads, as one of the receivers lets it go and the other is closed itself. A relay counts every entry that it has on a ring, looked at under
+// the ring's lock. Each goes on once: every message of it runs once, one that counts nothing is named by no ring, and it ends.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// with: runtime/handrelays
+// with: runtime/rings
+//> each relay went on once at every let-go, and ended once
+// model-harness: processors 1 2 3 4, steps 1672704
+
+let laps = 9 as Count
+
+let relays = 2 as Count
+
+let rounds = 2 as Count
+
+typealias Records = Array with Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	for _ in 0 upto rounds 'rounds'
+		plays()
+	end 'rounds'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("each relay went on once at every let-go, and ended once\n")
+	return 0
+end 'main'
+
+// sendsByTurns is a message that sends to each of its targets, and to each again once others have run.
+function sendsByTurns(record Count) returns Count
+	handStarts(record)
+	sendsToEach(handWord(record))
+	Scheduler.yield()
+	sendsToEach(handWord(record))
+	handEnds(record)
+	return 0
+end 'sendsByTurns'
+
+// isOver is the message behind it, which runs once the relay has gone on, so with its record on no ring and the word of its kept message spent.
+function isOver(record Count) returns Count
+	handStarts(record)
+	let own = runningService()
+	if __Raw.loadAcquire(own, offset: serviceOnOffset) != noService then panic("a relay went on with a ring that names it")
+	if __Raw.loadWord(own, offset: serviceDrainToOffset) != 0 then panic("a relay went on with the message that its mute kept")
+	_ = __Raw.atomicAdd(handWord(record), offset: 0, value: 1)
+	handEnds(record)
+	return 0
+end 'isOver'
+
+function plays()
+	let first = newHandService()
+	let second = newHandService()
+	let firstHold = heldBy(first)
+	let secondHold = heldBy(second)
+	setGateFlag(first, flag: serviceBehind)
+	setGateFlag(second, flag: serviceBehind)
+	let targets = Targets.make(2)
+	targets.add(first)
+	targets.add(second)
+	let receivers = [first, second] as Records
+	let stopped = newHandService()
+	let last = newHandService()
+	let senders = [stopped, last] as Records
+	let over = newWord()
+	for lap in 1 to laps 'laps'
+		for relay in senders 'sends'
+			handPlace(relay, code: __Raw.codeAddress("sendsByTurns"), word: targets.words)
+			handPlace(relay, code: __Raw.codeAddress("isOver"), word: over)
+			if lap mod 3 != 0 then awaitMuted(relay)
+		end 'sends'
+		while __Raw.loadAcquire(over, offset: 0) < lap * relays 'held'
+			meets(receivers, senders: senders)
+		end 'held'
+		for relay in senders 'after'
+			if entriesOf(relay) != 0 or isMutedNow(relay) or __Raw.loadAcquire(relay, offset: serviceOnOffset) != noService then panic("a relay that every receiver let go is held")
+		end 'after'
+	end 'laps'
+	if __Raw.loadAcquire(over, offset: 0) != laps * relays then panic("a relay handled a message twice")
+	closesAll(first, second: second, relay: stopped, targets: targets.words)
+	endsByLast(last)
+	firstHold.ends()
+	endsByLast(first)
+	handEndQueued(second)
+	let ended = serviceStopped(handleOf(second))
+	secondHold.ends()
+	_ = asyncAwait(ended)
+	firstHold.forget()
+	secondHold.forget()
+	targets.forget()
+	free(over)
+end 'plays'
+
+// meets has both rings let go at once, each looked at first.
+function meets(receivers Records, senders Records)
+	parallel at in 0 upto receivers.count() 'rings'
+		let receiver = receivers.get(at)
+		lock(receiver, offset: serviceMutedLockOffset)
+		for relay in senders 'relays'
+			let on = entriesOn(receiver, sender: relay)
+			let counted = entriesOf(relay)
+			if on > counted then panic("a relay with {on} entries on a ring counts {counted}")
+		end 'relays'
+		listedLetGo(receiver, closed: false)
+	end 'rings'
+	Scheduler.yield()
+end 'meets'
+
+function closesAll(first Count, second Count, relay Count, targets Count)
+	handPlace(relay, code: __Raw.codeAddress("sendsByTurns"), word: targets)
+	fills(relay, n: 1)
+	awaitMuted(relay)
+	let before = startedOf(relay)
+	let given = handleOf(relay)
+	let ended = serviceStopped(given)
+	parallel part in 0 upto 4 'parts'
+		if part == 0 'relay'
+			if shutdownCloses(given) then handEndQueued(relay)
+		end 'relay' else if part == 3 'atOnce'
+			if stopNowCloses(given) then handEndQueued(relay)
+		end 'atOnce' else if part == 1 'letsGo'
+			lock(first, offset: serviceMutedLockOffset)
+			listedLetGo(first, closed: false)
+		end 'letsGo' else 'receiver'
+			if not shutdownRecord(second) then panic("the receiver was closed before")
+		end 'receiver'
+	end 'parts'
+	_ = asyncAwait(ended)
+	if startedOf(relay) != __Raw.wrappingAdd(before, right: 2) then panic("a closed relay ran {__Raw.wrappingSub(startedOf(relay), right: before)} messages")
+end 'closesAll'
+
+// unsupported-targets: wasm32-wasi

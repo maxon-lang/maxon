@@ -47,7 +47,7 @@ sender reads the record and compares the generation in runtime code with no park
 | `serviceGateOffset` | The gate word (below) |
 | `serviceHandleOffset` | The service's own handle |
 | `serviceHandledOffset` | How many of its messages have started |
-| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceRingServicesOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceDrainToOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
+| `serviceReleaseAtOffset`, `serviceMutedOffset`, `serviceRingServicesOffset`, `serviceWaitOffset`, `serviceLinkOffset`, `serviceMarkOffset`, `serviceOnOffset`, `serviceHoldsOffset`, `serviceDrainToOffset`, `serviceKeptOffset`, `serviceMostOffset` | Slowed senders and muting (below) |
 | `serviceArmedOffset`, `servicePostedOffset`, `serviceSpareOffset` | Posted messages (below) |
 | `serviceWatchesOffset`, `serviceWatchLockOffset` | The watches of the service's stop that nothing has taken, and their lock (below) |
 | `serviceChildrenOffset`, `serviceParentOffset` | Completion: the services this one ended as their owner that have not completed |
@@ -147,7 +147,7 @@ muting never stops the program; in short:
   the send with its place taken, until the receiver lets it go. Its place is parked until the task runs on from the send and takes
   it off the parked ones itself (`keptPlace`). A mute lets go every task slowed on a service at once, and the places of those that have
   not run yet, whose messages are not queued, are in no length and in no mark.
-- While a place is parked, any other task has a **share** (`serviceShareOffset`): `shareNanos` (20 us) of the receiver's time in messages, by
+- While a place is parked, any other task has a **share** (the one in force, above the count in `serviceRingServicesOffset`): `shareNanos` (20 us) of the receiver's time in messages, by
   the receiver's speed, from one up, and no limit (`noShare`) from `fullShare` (33) on. A task counts what it sends beside others in its own
   record (`greenSentOffset`), one count for all services, from 1 as any lets it go, since the count bounds how long a task that runs sends
   before it waits, and one that has sent its share parks as a slowed task does, though the receiver is not
@@ -167,19 +167,26 @@ muting never stops the program; in short:
   mute's list that it carries.
   A coroutine or a loop's helper of a message works for the message's service, however deeply nested: `messageOf` goes up
   from it to the thread that runs the message.
-- A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
+- A slowed **service** is listed on each receiver that is behind and that it sends to, and **muted** at the end of its handler until all of them have
+  let it go (ponyc's `ponyint_sched_mute` and `ponyint_sched_unmute_senders`): its behaviour's release is kept (`serviceKeptOffset`), so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
   (`behaviourResumed`). A listed service that slows its own senders or has some on its list drains on before
   it is muted (`drainsOn`): it is made behind and then notes how many messages will have started once those it holds have (`serviceDrainToOffset`,
   `drainLeft`), and is muted at that count, whatever is queued then. So it passes on no refill, though timers and sockets post to it, and no start lets its
   own senders go meanwhile. The count stands where the receiver lets the service go and it is listed again, and any mute spends it. A listed service
   that sends to its receiver again has its mark raised where it stands on the list, and the start that comes to it puts it at the end (`raisedGoBack`), so
-  one listed behind it goes at its own mark. A service that sends to several slow receivers is listed on the first alone. Where several
+  one listed behind it goes at its own mark. Where several
   entries go at once, a turn's worth at a time goes onto the global run queue in one batch (`unmuteFrom`).
-- A **closed** service is slowed by no receiver. The stop takes it off the list of the receiver that slows it and unmutes
+- Its entry on the first ring is its own record, and on each further one a **hold** (`holdFor`): a box laid out as the record's words from
+  `serviceLinkOffset` to `serviceOnOffset`, which a ring reads alike. The holds are on a list of the service's own (`serviceHoldsOffset`) that only
+  grows, one that is on no ring is used again, and all are freed as the record is reused, past the grace period, with its pending words. A service has
+  at most as many as the slowed sends of one listing. `serviceWaitOffset` counts the entries and has `waitMuted` above them while the service is
+  muted. Whoever takes an entry off a ring clears its `serviceOnOffset` and then steps the count down, and the one step that leaves `waitMuted` alone
+  unmutes the service (`entriesLeave`).
+- A **closed** service is slowed by no receiver. The stop takes it off the list of each receiver that holds it and so unmutes
   it (`letGoOfReceiver`), and a send of it lists it nowhere. A stop may also come between that send's look at the gate and
   its listing, where the stop finds it on no list: a release therefore reads the gate once it has offered its record
-  (`keepsRelease`). The stop exchanges the gate and then reads the listing, the release exchanges the wait word and then
+  (`keepsRelease`). The stop exchanges the gate and then reads the entries, the release adds to the wait word and then
   reads the gate, so one of the two sees the other.
 - A type's backlog policies (`has backlogPolicy`) decide what a send does while its service is behind: queue, refuse, discard, replace
   the pending message of a coalescing kind, or let a shedding policy drop queued messages as a message starts.
@@ -199,7 +206,7 @@ A service with a stop policy of the program's own closes as a `Drain` one does, 
 one calls `rt.service.stopDropped`, which ends the program unless the service is closed, and then does what a `Discard`
 behaviour does. A message that a shedding policy marked is not asked.
 
-Every stop lets go at once every sender the service slows (`letSendersGo`), and the service itself where a receiver slows
+Every stop lets go at once every sender the service slows (`letSendersGo`), and the service itself where receivers slow
 it (`letGoOfReceiver`, "Slowed senders"). Nothing slows it from then on, so what it still sends is queued, once each and
 in order, and its end waits only for its own work and for the services it stopped as their owner.
 

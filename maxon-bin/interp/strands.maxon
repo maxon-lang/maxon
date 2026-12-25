@@ -1186,7 +1186,7 @@ function startMessage(mutates vm Vm, svc Count, posted bool) returns Count throw
 	let passed = startTaken(vm.h.sharedAt(at), posted: posted, turn: vm.turnLimit, share: vm.shareLimit)
 	checkReleaseGrounds(vm, svc: svc, wasBehind: wasBehind, marks: marks, released: passed)
 	checkMarksKept(vm, svc: svc)
-	try unmuteEntries(vm, senders: passed)
+	try unmuteEntries(vm, receiver: svc, senders: passed)
 	vm.threadAt(vm.cur).svc = svc
 	return vm.threadAt(vm.cur).behaviour
 end 'startMessage'
@@ -1194,7 +1194,7 @@ end 'startMessage'
 // Backpressure, as the runtime's (runtime/service.maxon), with vm.turnLimit for its turn: a service is behind when a send
 // finds a turn's worth of its messages queued or on their way; once a turn of its messages has run with more than half a turn left, or as
 // it drains on, until a start leaves half a turn or its queue empties (slackOf); and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
-// worker, is listed on it, with a mark, and muted at the end of a handler unless it drains on (drainsOn), which it does for what it held as the drain
+// worker, is listed on it, with a mark, whichever others it is listed on, and muted at the end of a handler, until each has let it go, unless it drains on (drainsOn), which it does for what it held as the drain
 // began (drainBegins): its behaviour keeps
 // its services until it is let go, and a service that is muted lets go the senders listed on it. A task, a thread that works
 // for no service, parks at the send, with a mark. A sender's mark is how many of the receiver's messages will have started
@@ -1250,33 +1250,29 @@ function senderSlowed(mutates vm Vm, receiver Count)
 	waitHere(vm, reason: ParkKind.send, subject: receiver)
 end 'senderSlowed'
 
-// listService lists a sender on a receiver once, however many receivers that are behind it sends to, never on itself and not
-// once it is closed, as the runtime's.
+// listService lists a sender on a receiver, once, whichever others it is listed on, never on itself and not once it is closed, as the
+// runtime's.
 function listService(mutates vm Vm, receiver Count, sender Count)
 	let own = vm.h.oDataAt(sender)
 	if sender == receiver or vm.h.sharedAt(own).gate >= serviceClosed then return
-	let on = vm.h.sharedAt(own).listedOn
 	let at = vm.h.oDataAt(receiver)
 	let entry = serviceSender(sender)
-	if on == receiver 'again'
+	if vm.h.sharedAt(own).listedOn.contains(receiver) 'again'
 		markAgain(vm.h.sharedAt(at), entry: entry)
 		return
 	end 'again'
-	if on != 0 then return
 	listSender(vm.h.sharedAt(at), entry: entry)
-	vm.h.sharedAt(own).listedOn = receiver
+	vm.h.sharedAt(own).listedOn.push(receiver)
 end 'listService'
 
-// letGoOfReceiver takes a closed service off the list of the receiver that slows it and unmutes it, which releases a message of
+// letGoOfReceiver takes a closed service off the list of each receiver that holds it and so unmutes it, which releases a message of
 // it kept muted, as the runtime's letGoOfReceiver.
 function letGoOfReceiver(mutates vm Vm, svc Count) throws Halt
-	let receiver = vm.h.sharedAt(vm.h.oDataAt(svc)).listedOn
-	if receiver == 0 then return
 	let entry = serviceSender(svc)
-	removeSender(vm.h.sharedAt(vm.h.oDataAt(receiver)), entry: entry)
-	var gone = project.CountList.create(0)
-	gone.push(entry)
-	try unmuteEntries(vm, senders: gone)
+	for receiver in vm.h.sharedAt(vm.h.oDataAt(svc)).listedOn.clone() 'receivers'
+		removeSender(vm.h.sharedAt(vm.h.oDataAt(receiver)), entry: entry)
+		try unmuteEntries(vm, receiver: receiver, senders: [entry] as project.CountList)
+	end 'receivers'
 end 'letGoOfReceiver'
 
 // removeSender takes a waiting sender and its mark off a service's list.
@@ -1379,7 +1375,7 @@ end 'roomTaken'
 function startTaken(mutates d SharedData, posted bool, turn Count, share Count) returns project.CountList
 	let held = countedAhead(d)
 	if held > d.mostHeld then d.mostHeld = held
-	d.listedStarts = table.successor(d.listedStarts) if d.listedOn != 0 else 0
+	d.listedStarts = 0 if d.listedOn.isEmpty() else table.successor(d.listedStarts)
 	if posted 'posted'
 		d.posted = table.predecessor(d.posted)
 	end 'posted' else 'sent'
@@ -1387,7 +1383,7 @@ function startTaken(mutates d SharedData, posted bool, turn Count, share Count) 
 	end 'sent'
 	d.handled = table.successor(d.handled)
 	var passed = project.CountList.create(0)
-	if d.listedOn != 0 then return passed
+	if not d.listedOn.isEmpty() then return passed
 	let left = countedAhead(d)
 	let slack = left <= slackOf(turn)
 	let catchesUp = slack and d.behind
@@ -1439,7 +1435,7 @@ end 'isMessageOf'
 function mutes(vm Vm, b Count, svc Count) returns bool
 	if svc == 0 or not isMessageOf(vm, b: b, svc: svc) then return false
 	let at = vm.h.oDataAt(svc)
-	return vm.h.sharedAt(at).listedOn != 0 and vm.h.sharedAt(at).gate < serviceClosed and not drainsOn(vm, at: at)
+	return not vm.h.sharedAt(at).listedOn.isEmpty() and vm.h.sharedAt(at).gate < serviceClosed and not drainsOn(vm, at: at)
 end 'mutes'
 
 // drainsOn is whether a listed service runs on instead of being muted: messages are queued behind the one that ran, the
@@ -1461,7 +1457,7 @@ function drainBegins(mutates d SharedData)
 end 'drainBegins'
 
 // keepMuted mutes a service as its message's handler ends, and says whether it did: it lets go the senders listed on it so
-// far (the progress argument), which may make the receiver it waits on catch up first. Muted, its behaviour keeps its
+// far (the progress argument), which may make the receivers it waits on catch up first. Muted, its behaviour keeps its
 // services and its service runs no message. Any mute spends the mark of a drain.
 function keepMuted(mutates vm Vm, b Count, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
@@ -1469,7 +1465,7 @@ function keepMuted(mutates vm Vm, b Count, svc Count) returns bool throws Halt
 	vm.h.sharedAt(at).listedStarts = 0
 	vm.h.sharedAt(at).muted = true
 	try unmuteSenders(vm, svc: svc)
-	if vm.h.sharedAt(at).listedOn == 0 'caughtUp'
+	if vm.h.sharedAt(at).listedOn.isEmpty() 'caughtUp'
 		vm.h.sharedAt(at).muted = false
 		return false
 	end 'caughtUp'
@@ -1514,17 +1510,17 @@ function caughtUp(mutates vm Vm, svc Count) throws Halt
 	end 'tasks'
 end 'caughtUp'
 
-// unmuteSenders unmutes the senders listed on a service, in order: a muted one's kept behaviour releases its services, a running
-// one is no longer listed, and a parked task is readied. A kept message's release counts as its service's own messages' do:
+// unmuteSenders unmutes the senders listed on a service, in order: one that is still listed elsewhere waits on or runs on, the
+// kept behaviour of another releases its services, and a parked task is readied. A kept message's release counts as its service's own messages' do:
 // one that empties the queue makes the service catch up, which a task parked on it while it was muted waits for.
 function unmuteSenders(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
 	let senders = takeSenders(vm.h.sharedAt(at))
-	try unmuteEntries(vm, senders: senders)
+	try unmuteEntries(vm, receiver: svc, senders: senders)
 end 'unmuteSenders'
 
-// unmuteEntries lets go the senders taken off a list, in order.
-function unmuteEntries(mutates vm Vm, senders project.CountList) throws Halt
+// unmuteEntries lets go the senders taken off a receiver's list, in order.
+function unmuteEntries(mutates vm Vm, receiver Count, senders project.CountList) throws Halt
 	for e in senders 'senders'
 		if e mod senderTag == 1 'task'
 			readyThread(vm, t: e / senderTag)
@@ -1532,9 +1528,10 @@ function unmuteEntries(mutates vm Vm, senders project.CountList) throws Halt
 		end 'task'
 		let s = e / senderTag
 		let sat = vm.h.oDataAt(s)
-		vm.h.sharedAt(sat).listedOn = 0
+		let held = try vm.h.sharedAt(sat).listedOn.findFirst(receiver) otherwise panic("interp: a service let go by a receiver that it is not listed on")
+		_ = try vm.h.sharedAt(sat).listedOn.remove(held) otherwise panic("interp: a receiver past its list")
 		let b = vm.h.sharedAt(sat).kept
-		if b == 0 then continue 'senders'
+		if b == 0 or not vm.h.sharedAt(sat).listedOn.isEmpty() then continue 'senders'
 		vm.h.sharedAt(sat).kept = 0
 		vm.h.sharedAt(sat).muted = false
 		try vm.behaviours.mute.set(b, value: muteNone) otherwise panic("Behaviours.mute: an index past the end")

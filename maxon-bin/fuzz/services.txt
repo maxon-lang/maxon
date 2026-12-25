@@ -18,8 +18,9 @@
 // the service slowed, then which two of the door's services the run knocks at, '0', '1' or '2', and last three digits of the
 // end ("The end's receiver", below): what the leaver's first message does, '0' to '2', how it is stopped, '0' or '1', and how
 // many messages that send a parcel wait behind the first, '0' to '3', and after those two of the slowed senders ("The slowed
-// senders", below): how many coroutines of main's strand send, '0' to '2' for one to three, and whether the backlog is filled
-// again after the first, '0' or '1', then what posts to the relay that never empties, '0' for tickers and '1' for sockets, and
+// senders", below): how many coroutines of main's strand send, '0' to '2' for one to three, and beside that how many
+// receivers a relay sends to, two to four, and whether the backlog is filled again after the first, '0' or '1', then what posts to
+// the relay that never empties, '0' for tickers and '1' for sockets, and
 // last nine of the log writer that sends ("The log writer that sends", below): when its collector sleeps, '0' to '2', whether it
 // logs at its first record or a later one, '0' or '1', who logs, '0' to '2', whether a cancelled coroutine logs too, '0' or '1',
 // who ends the root, '0' to '3', where the writer sends from, '0' to '2', whether a second logger is of a group, '0' or '1',
@@ -2768,7 +2769,7 @@ function leaves(first FirstSend, way LeaveWay, waiting Amount, phase Count) retu
 	return 0 if all else faulted(Fault.parcelsWrong)
 end 'leaves'
 
-// The slowed senders. Three shapes that no walk of a graph makes. In the first, main starts coroutines of its own strand that
+// The slowed senders. Four shapes that no walk of a graph makes. In the first, main starts coroutines of its own strand that
 // send to a backlog that is behind, then a parallel loop's part that does, and holds the strand without giving it up until the
 // part's send has returned: a coroutine that is let go cannot send while main holds the strand, so the part goes past it or
 // never. With two waves the backlog is filled again after the first coroutine has parked, so those that park after it wait for
@@ -2777,7 +2778,9 @@ end 'leaves'
 // sink's queue holds only where the relay lets the task go by no start of its own. The third is the second with a source that posts to the relay
 // again as each of its messages is handled, its tickers or its sockets, so the relay's queue is not empty before they have posted all they
 // are to. The bound of the sink's queue, and the task's turns, hold only where the relay is held to the sink all the same. The relay
-// is stopped with some of them still to come.
+// is stopped with some of them still to come. The fourth is the second with two to four receivers: the first runs on, kept behind by tickers of
+// its own, those between are sent a burst for each message, and the last sleeps over each. The bound of the first and of the last, which are sent
+// one message for each, holds only where every receiver that is behind holds the relay.
 
 // backlogFills is how many messages a wave queues on the backlog, more than the largest turn the interpreter draws.
 let backlogFills = 8 as Amount
@@ -2792,6 +2795,14 @@ let postingSources = 2 as ElementIndex
 let postedInAll = 16 as Amount
 
 let postedFeeds = 4 as Amount
+
+// severalFeeds is how many messages the relay of several receivers is sent, more than the bound of the last's queue at the least turn,
+// severalBurst how many it sends one between for each, and severalTicks how many messages the first's tickers post.
+let severalFeeds = 9 as Amount
+
+let severalBurst = 2 as Amount
+
+let severalTicks = 6 as Amount
 
 // strandedReads is how many readings of the clock main waits through for the part's send, far more than the run takes to get
 // there where the part is let go.
@@ -2966,12 +2977,7 @@ service Ticked implements Ends has stopPolicy Drain
 	end 'pass'
 
 	function finish(consumes self)
-		var rest = self.clocks
-		while rest.count() > 0 'cancel'
-			let clock = rest.pop()
-			clock.cancel()
-		end 'cancel'
-		rest.dropEmpty()
+		cancelsAll(self.clocks)
 		print("shape cases tickers={self.behind}\n")
 	end 'finish'
 end 'Ticked'
@@ -3064,6 +3070,105 @@ function neverEmpties(sockets bool)
 	sink.stop()
 	print("shape cases {"tickers" if sockets else "sockets"}=0\n")
 end 'neverEmpties'
+
+// Absorber is a receiver of the relay of several. Its place says what it does: the first arms tickers that post to it as its first message comes, by
+// itself, since a message of main's would make main a second sender, whose receiver has no bound; the last sleeps over each message.
+enum AbsorberPlace
+	first
+	between
+	last
+end 'AbsorberPlace'
+
+service Absorber implements Ends has stopPolicy Drain
+	let place as AbsorberPlace
+	var clocks as Clocks
+	var ticks as Amount
+	var behind as Amount
+
+	static function create(place AbsorberPlace) returns Self
+		return Self{place: place, clocks: Clocks.create(0), ticks: 0, behind: 0}
+	end 'create'
+
+	export function take(mutates self) has backlogPolicy Keep
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		if self.place == AbsorberPlace.last then sleep(1)
+		if self.place != AbsorberPlace.first or self.clocks.count() > 0 then return
+		for i in 0 upto postingSources 'tickers'
+			self.clocks.push(Ticker.notifyEvery(0, message: self.handle.post(Absorber.Message.tick(i))))
+		end 'tickers'
+	end 'take'
+
+	export function tick(mutates self, at ElementIndex)
+		if self.ticks == severalTicks then return
+		self.ticks = try self.ticks + 1 otherwise panic("services: more ticks than a word")
+		var clock = try self.clocks.remove(at) otherwise panic("services: a tick of no ticker")
+		clock.next(self.handle.post(Absorber.Message.tick(at)))
+		self.clocks.insert(at, value: clock)
+	end 'tick'
+
+	function finish(consumes self)
+		cancelsAll(self.clocks)
+		if self.place == AbsorberPlace.last then print("shape cases slowest={self.behind}\n")
+	end 'finish'
+end 'Absorber'
+
+typealias AbsorberHandles = Array with Absorber.handle
+
+typealias AbsorberOwners = Array with Absorber.owner
+
+service Spreads implements Ends has stopPolicy Drain
+	let to as AbsorberHandles
+	var behind as Amount
+
+	static function create(consumes to AbsorberHandles) returns Self
+		return Self{to: to, behind: 0}
+	end 'create'
+
+	export function pass(mutates self)
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		let last = try self.to.count() - 1 otherwise panic("services: a relay of no receiver")
+		for i in 0 upto self.to.count() 'absorbers'
+			let sends = severalBurst if i > 0 and i < last else 1
+			for _ in 0 upto sends 'sends'
+				try self.to.get(i).take() otherwise panic("services: a receiver is stopped after the relay")
+			end 'sends'
+		end 'absorbers'
+	end 'pass'
+
+	function finish(consumes self)
+		print("shape cases several={self.behind}\n")
+	end 'finish'
+end 'Spreads'
+
+// spreads runs the fourth shape, with so many receivers.
+function spreads(receivers Amount)
+	var absorbers = AbsorberOwners.create(0)
+	var handles = AbsorberHandles.create(0)
+	for i in 0 upto receivers 'absorbers'
+		let absorber = spawn Absorber.create(AbsorberPlace.first if i == 0 else (AbsorberPlace.last if i == receivers - 1 else AbsorberPlace.between))
+		handles.push(absorber.handle)
+		absorbers.push(absorber)
+	end 'absorbers'
+	let relay = spawn Spreads.create(handles)
+	for _ in 0 upto severalFeeds 'feeds'
+		try relay.pass() otherwise panic("services: the relay is stopped only later")
+	end 'feeds'
+	relay.stop()
+	while absorbers.count() > 0 'stop'
+		let absorber = absorbers.pop()
+		absorber.stop()
+	end 'stop'
+	absorbers.dropEmpty()
+end 'spreads'
+
+function cancelsAll(consumes clocks Clocks)
+	var rest = clocks
+	while rest.count() > 0 'cancel'
+		let clock = rest.pop()
+		clock.cancel()
+	end 'cancel'
+	rest.dropEmpty()
+end 'cancelsAll'
 
 // The log writer that sends (maxon#1016). A root's writer sends each record it is given to a collector, which logs through
 // the same root: at one of the records it handles it logs one of its own, and needs the sink while the collector is behind
@@ -3562,6 +3667,7 @@ function main() returns ExitCode
 	let strandedFound = strands(try (members + 1) as Amount otherwise panic("services: more members than a word"), refilled: refills > 0)
 	relayed()
 	neverEmpties(postedBy > 0)
+	spreads(try (members + 2) as Amount otherwise panic("services: more receivers than a word"))
 	let loggedFound = logsAndSends(logPace, logsAt: logsEarly if triggerDigit == 0 else logsLater, from: logsFrom, cancelled: cancelDigit > 0, rootEnd: rootEnd, writesFrom: writesFrom, grouped: groupDigit > 0, helps: helpDigit > 0, records: fewRecords if manyDigit == 0 else manyRecords)
 	if found != 0 then return found
 	if doorFound != 0 then return doorFound
