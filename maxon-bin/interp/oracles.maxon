@@ -11,7 +11,9 @@
 // - progress: the run never stops with only backpressure holding it, every live service muted and every task parked at a send,
 //   and no closed service is left listed on a receiver or muted once a step is over, since nothing may slow it;
 // - queue bound: a service's queue stays within the bound the header of runtime/service.maxon states for the shape of its
-//   senders and receivers, where it states one.
+//   senders and receivers, where it states one;
+// - release ground: a start lets a sender go only where its mark has passed, or, of a list of tasks alone, where half a turn or
+//   less is left; and a start of a service that is listed on another lets none go and leaves it behind.
 //
 // A sender is a service, for the messages of all its handlers, or a thread that runs no message (a task), as senderTag
 // encodes them.
@@ -42,6 +44,7 @@ export enum Oracle
 	senderOrder
 	progress
 	queueBound
+	releaseGround
 	heldWait
 	dataRace
 	timerOwed
@@ -61,6 +64,7 @@ function oracleName(oracle Oracle) returns String
 		senderOrder gives "sender order"
 		progress gives "progress"
 		queueBound gives "queue bound"
+		releaseGround gives "release ground"
 		heldWait gives "held wait"
 		dataRace gives "data race"
 		timerOwed gives "timer owed"
@@ -376,6 +380,26 @@ end 'judgeQueue'
 function postedOutstanding() returns Count
 	return 0
 end 'postedOutstanding'
+
+// checkReleaseGrounds checks what a start on a service did: wasBehind is whether it was behind before it, marks those of its
+// list before it, and released the senders it let go, which were the head of that list.
+function checkReleaseGrounds(mutates vm Vm, svc Count, wasBehind bool, marks project.CountList, released project.CountList)
+	let at = vm.h.oDataAt(svc)
+	if vm.h.sharedAt(at).listedOn != 0 'listed'
+		if wasBehind and not vm.h.sharedAt(at).behind then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}, ended its being behind")
+		if not released.isEmpty() then oracleFails(vm, oracle: Oracle.releaseGround, found: "a start of {objectText(vm, o: svc)}, which is listed on {objectText(vm, o: vm.h.sharedAt(at).listedOn)}, let a sender go")
+		return
+	end 'listed'
+	if released.isEmpty() then return
+	let tasksOnly = not listsService(vm.h.sharedAt(at))
+	let low = countedAhead(vm.h.sharedAt(at)) <= slackOf(vm.turnLimit)
+	for i in 0 upto released.count() 'released'
+		let sender = released.get(i)
+		let mark = try marks.get(i) otherwise panic("interp: a sender let go past the marks of its list")
+		if mark <= vm.h.sharedAt(at).handled or (low and tasksOnly and isTaskSender(sender)) then continue 'released'
+		oracleFails(vm, oracle: Oracle.releaseGround, found: "{objectText(vm, o: svc)} let {senderText(vm, key: sender)} go at message {vm.h.sharedAt(at).handled}, before its mark {mark}, with {countedAhead(vm.h.sharedAt(at))} left and a turn of {vm.turnLimit}")
+	end 'released'
+end 'checkReleaseGrounds'
 
 // checkClosedUnheld checks a service that a step closed, listed or muted: once closed it waits on no receiver, so the step
 // leaves it neither listed nor muted.

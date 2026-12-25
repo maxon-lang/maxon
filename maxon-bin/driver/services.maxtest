@@ -3,18 +3,36 @@ test 'the stopping run of a graph takes one of the schedules seeds, and seed 0 w
 	if stoppingSeed(5, schedules: 0) != 0 then panic("services: the stopping run of a lane of no schedules does not take seed 0")
 end 'the stopping run of a graph takes one of the schedules seeds, and seed 0 where there are none'
 
+// expectStarved fails unless a tally names wanted as what was never seen.
+function expectStarved(starved Option with String, wanted String)
+	let named = starved.clone().unwrap() if starved.isSome() else "nothing"
+	if named != wanted then panic("services: a tally that lacks a case passes or names another, naming {named}")
+end 'expectStarved'
+
 test 'the lane fails while a sender in an ending service never sent a parcel to a receiver that was behind'
 	var ends = EndTally.new()
 	ends.add(DoorEndCase.discards, printed: "door cases ordered\nend cases muted=1 stopped=1 unrun=2 finish=1\n")
 	ends.add(DoorEndCase.drains, printed: "end cases muted=1 stopped=1 finish=1\n")
-	let unsent = ends.starved()
-	let named = unsent.unwrap() if unsent.isSome() else "nothing"
-	if named != "a parcel sent by a waiting message that ran after the stop of a service declared `has stopPolicy Drain`" then panic("services: a draining copy that drained nothing passes, naming {named}")
+	expectStarved(ends.starved(), wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has stopPolicy Drain`")
 	ends.add(DoorEndCase.drains, printed: "end cases drained=3\n")
 	ends.add(DoorEndCase.asks, printed: "end cases muted=1 stopped=1 unrun=2 finish=1\n")
-	let unrun = ends.starved()
-	let asking = unrun.unwrap() if unrun.isSome() else "nothing"
-	if asking != "a parcel sent by a waiting message that ran after the stop of a service declared `has a stop policy of its own`" then panic("services: a copy with its own policy that ran no waiting message passes, naming {asking}")
+	expectStarved(ends.starved(), wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has a stop policy of its own`")
 	ends.add(DoorEndCase.asks, printed: "end cases drained=1\n")
 	if ends.starved().isSome() then panic("services: a lane that saw every sender of each copy fails")
 end 'the lane fails while a sender in an ending service never sent a parcel to a receiver that was behind'
+
+test 'a graph s input ends with how many coroutines send to the backlog and how often it is filled again'
+	let graph = SendGraph.make(1, mask: 0)
+	for (slowed, digits) in [(0 as Count, "00"), (2 as Count, "20"), (3 as Count, "01"), (5 as Count, "21")] 'draws'
+		let input = graph.input(0, asked: 0, policy: 0, draw: 0, leaver: 0, slowed: slowed)
+		if not input.endsWith("000{digits}") then panic("services: the slowed senders {slowed} are written as {input}")
+	end 'draws'
+end 'a graph s input ends with how many coroutines send to the backlog and how often it is filled again'
+
+test 'the lane fails while the relay or its sink was never behind'
+	var slowed = SlowedTally.new()
+	slowed.add("slowed cases relay=3\nslowed cases sink=0\n")
+	expectStarved(slowed.starved(), wanted: "a message handled by the sink of the slowed senders while it was behind")
+	slowed.add("slowed cases sink=2\nslowed cases relay=0\n")
+	if slowed.starved().isSome() then panic("services: a lane whose relay and sink were behind fails")
+end 'the lane fails while the relay or its sink was never behind'

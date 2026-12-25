@@ -232,6 +232,15 @@ test 'a parked place slows nobody'
 	if not slowsSenders(s.vm, at: at) then panic("a turn's worth of places besides a parked one slows nobody")
 end 'a parked place slows nobody'
 
+// expectFailures fails unless the oracle failed once for each of said, in order, saying it.
+function expectFailures(vm Vm, oracle Oracle, said ast.StringList)
+	if vm.oracleFailures.count() != said.count() then panic("{vm.oracleFailures.count()} failures, not {said.count()}")
+	for i in 0 upto said.count() 'failures'
+		let failure = vm.oracleFailures.get(i)
+		if failure.oracle != oracle or not table.contains(failure.found, fragment: said.get(i)) then panic("wanted the {oracleName(oracle)} oracle saying '{said.get(i)}':\n{failure.text()}")
+	end 'failures'
+end 'expectFailures'
+
 // The close of the model leaves no service listed or muted, so the states the progress check refuses are made by hand.
 test 'a closed service that is listed or muted fails progress'
 	var s = Sending.start()
@@ -244,9 +253,22 @@ test 'a closed service that is listed or muted fails progress'
 	checkClosedUnheld(s.vm, svc: svc)
 	s.vm.h.sharedAt(at).kept = 1
 	checkClosedUnheld(s.vm, svc: svc)
-	if s.vm.oracleFailures.count() != 2 then panic("{s.vm.oracleFailures.count()} states of a closed service failed progress, not 2")
-	for (i, said) in [(0 as Count, "is closed and still listed on"), (1 as Count, "is closed and still muted")] 'states'
-		let failure = s.vm.oracleFailures.get(i)
-		if failure.oracle != Oracle.progress or not table.contains(failure.found, fragment: said) then panic("wanted progress saying '{said}':\n{failure.text()}")
-	end 'states'
+	expectFailures(s.vm, oracle: Oracle.progress, said: says("is closed and still listed on", b: "is closed and still muted", c: "", d: ""))
 end 'a closed service that is listed or muted fails progress'
+
+// The model decides no start that fails these, so what a start did is made by hand: a task let go before its mark with more
+// than half a turn left, and a listed service whose start let a sender go and ended its being behind.
+test 'a start that lets a sender go with no ground fails release ground'
+	var s = Sending.start()
+	let svc = s.service()
+	let at = s.vm.h.oDataAt(svc)
+	s.vm.h.sharedAt(at).gate = s.vm.turnLimit
+	let marks = [9 as Count] as project.CountList
+	let released = [taskSender(s.vm.cur)] as project.CountList
+	checkReleaseGrounds(s.vm, svc: svc, wasBehind: true, marks: marks, released: released)
+	let receiver = s.service()
+	s.vm.h.sharedAt(at).listedOn = receiver
+	checkReleaseGrounds(s.vm, svc: svc, wasBehind: true, marks: marks, released: released)
+	let said = says("before its mark 9", b: "ended its being behind", c: "let a sender go", d: "")
+	expectFailures(s.vm, oracle: Oracle.releaseGround, said: said)
+end 'a start that lets a sender go with no ground fails release ground'

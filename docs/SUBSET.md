@@ -4390,7 +4390,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the
   turn and two per task, less one; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets slowed senders
-  go as the runtime does, with half its drawn turn, 0 for a turn of 1, in place of the 32. An oracle that fails is an internal
+  go as the runtime does, with half its drawn turn, 0 for a turn of 1, in place of the 32, and hold each start to the ground
+  of what it does (release ground): it lets a slowed sender go only where the sender's mark has passed, or, where tasks alone
+  wait, where that half turn or less is left, and a start of a service listed on another lets none go and leaves it behind.
+  An oracle that fails is an internal
   error that names it, the seed of the schedule and the standard input, never a report of the program; the fuzz lanes take
   the failures as data, each with its oracle, and fail the run with them. `fuzz --services`
   runs the brute force of them over services that drain and services that discard, and counts that each linear value it sends

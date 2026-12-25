@@ -26,6 +26,11 @@
 // program fails a run in which the service does not end or the parcels do not arrive once each and in order, and the lane
 // fails when one of those never sent one (EndTally).
 //
+// And every run makes the two shapes of slowed senders that no walk of a graph makes: a backlog's senders among coroutines of
+// main's strand while main holds it, each number of them and a backlog filled once or twice in turn, and a relay that one task
+// alone sends to, whose sink sleeps. The lane fails when the relay, or its sink, never handled a message while behind
+// (SlowedTally).
+//
 // Before the graphs the lane checks its conditioned programs, of services whose 'where' keeps a kind from some instances
 // (fuzzconditioned.maxon).
 
@@ -82,6 +87,14 @@ let leaverStops = 2 as Count
 let leaverWaiting = 4 as Count
 
 let leaverDraws = (leaverSends * leaverStops * leaverWaiting) as Count
+
+// The slowed senders that the program's standard input draws, a digit each: how many coroutines of main's strand send to the
+// backlog, and whether it is filled again after the first.
+let slowedMembers = 3 as Count
+
+let slowedWaves = 2 as Count
+
+let slowedDraws = (slowedMembers * slowedWaves) as Count
 
 // DoorEndCase is the end that the services under test are declared with, one for each copy of the program. The raw value of
 // discards is the clause as the program writes it, and of drains as that copy does.
@@ -161,6 +174,14 @@ let doorCasesPrefix = "door cases "
 
 let endCasesPrefix = "end cases"
 
+let slowedCasesPrefix = "slowed cases "
+
+// SlowedCase is which of the second shape's services handled a message while behind, named as the program prints it.
+enum SlowedCase
+	relay
+	sink
+end 'SlowedCase'
+
 // SentByCase is what of an ending service sent a parcel to a receiver that is behind, named as the program's own enum names
 // it; a raw value is how the lane's reports say it.
 enum SentByCase
@@ -183,6 +204,15 @@ function endSendsBy(ending DoorEndCase, by SentByCase) returns bool
 	end 'by'
 end 'endSendsBy'
 
+// printedCount is the name and the count of a word that the program printed for what it counts, of.
+function printedCount(word String, of String) returns (String, Count)
+	let parts = word.split("=")
+	if parts.count() != 2 then panic("fuzz: the services lane's program printed '{word}' for a count of its {of}")
+	let count = parseCount(parts.get(1))
+	if not count.isSome() then panic("fuzz: the services lane's program printed '{word}' for a count of its {of}")
+	return (parts.get(0).clone(), count.unwrap())
+end 'printedCount'
+
 // EndTally is how many parcels of an ending service each of its senders sent over the runs, for each copy of the program.
 type EndTally
 	var counts as project.CountList
@@ -198,14 +228,11 @@ type EndTally
 			let listed = try line.cutPrefix(endCasesPrefix) otherwise continue 'lines'
 			let words = listed.split(spaceText)
 			for i in 1 upto words.count() 'words'
-				let parts = words.get(i).split("=")
-				if parts.count() != 2 then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its parcels")
-				let by = try SentByCase.fromName(parts.get(0)) otherwise panic("fuzz: the services lane's program counts a sender of parcels the lane does not have: {parts.get(0)}")
-				let count = parseCount(parts.get(1))
-				if not count.isSome() then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its parcels")
+				let (name, count) = printedCount(words.get(i), of: "parcels")
+				let by = try SentByCase.fromName(name.clone()) otherwise panic("fuzz: the services lane's program counts a sender of parcels the lane does not have: {name}")
 				let slot = self.slotOf(ending, by: by)
 				let before = try counts.get(slot) otherwise panic("fuzz: a sender past the lane's")
-				let total = try before + count.unwrap() otherwise panic("fuzz: more parcels than a word")
+				let total = try before + count otherwise panic("fuzz: more parcels than a word")
 				try counts.set(slot, value: total) otherwise panic("fuzz: a sender past the lane's")
 			end 'words'
 			return
@@ -241,6 +268,49 @@ type EndTally
 		return text
 	end 'report'
 end 'EndTally'
+
+// SlowedTally is how many messages the relay and its sink handled while behind, over the runs.
+type SlowedTally
+	var counts as project.CountList
+
+	static function new() returns SlowedTally
+		return SlowedTally{counts: project.CountList.filled(SlowedCase.allCases.count() as Count, value: 0)}
+	end 'new'
+
+	// add takes in the counts that a run printed, a line for each service.
+	function add(mutates self, printed String)
+		var counted = 0 as Count
+		for line in printed.split(newlineText) 'lines'
+			let listed = try line.cutPrefix(slowedCasesPrefix) otherwise continue 'lines'
+			let (name, count) = printedCount(listed, of: "slowed senders")
+			let which = try SlowedCase.fromName(name.clone()) otherwise panic("fuzz: the services lane's program counts a service the lane does not have: {name}")
+			let total = try self.behind(which) + count otherwise panic("fuzz: more messages than a word")
+			try counts.set(which.ordinal, value: total) otherwise panic("fuzz: a service past the lane's")
+			counted = table.successor(counted)
+		end 'lines'
+		if counted != SlowedCase.allCases.count() as Count then panic("fuzz: the services lane's program printed {counted} counts of its slowed senders")
+	end 'add'
+
+	function behind(which SlowedCase) returns Count
+		return try counts.get(which.ordinal) otherwise panic("fuzz: a service past the lane's")
+	end 'behind'
+
+	// starved names the first of the two that was never behind.
+	function starved() returns Option with String
+		for which in SlowedCase.allCases 'services'
+			if self.behind(which) == 0 then return Option.some("a message handled by the {which.name} of the slowed senders while it was behind")
+		end 'services'
+		return Option.none
+	end 'starved'
+
+	function report() returns String
+		var text = ""
+		for which in SlowedCase.allCases 'services'
+			text = "{text}\n  the {which.name}: {self.behind(which)} messages handled while behind"
+		end 'services'
+		return text
+	end 'report'
+end 'SlowedTally'
 
 // doorReaches is whether the door sends a message with its value held so through that handle.
 function doorReaches(held DoorHeldCase, via DoorViaCase) returns bool
@@ -418,14 +488,10 @@ type DoorTally
 			var run = project.CountList.filled(self.names.count(), value: 0)
 			var taken = project.CountList.create(0)
 			for i in 1 upto words.count() 'words'
-				let parts = words.get(i).split("=")
-				if parts.count() != 2 then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its door")
-				let at = (try names.findFirst(parts.get(0)) otherwise panic("fuzz: the services lane's program counts a case of its door the lane does not have: {parts.get(0)}")) as Count
-				if taken.contains(at) then panic("fuzz: the services lane's program counts {parts.get(0)} twice")
+				let (name, seen) = printedCount(words.get(i), of: "door")
+				let at = (try names.findFirst(name) otherwise panic("fuzz: the services lane's program counts a case of its door the lane does not have: {name}")) as Count
+				if taken.contains(at) then panic("fuzz: the services lane's program counts {name} twice")
 				taken.push(at)
-				let count = parseCount(parts.get(1))
-				if not count.isSome() then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its door")
-				let seen = count.unwrap()
 				try run.set(at, value: seen) otherwise panic("fuzz: a case past the door's")
 				let slot = self.slotOf(ending, group: group, at: at)
 				let before = try counts.get(slot) otherwise panic("fuzz: a case past the door's")
@@ -604,8 +670,9 @@ type SendGraph
 	// input is the program's standard input for the graph, with main asking service asked to stop after its first start by
 	// the way numbered way, or asking none for 0, every walk sent as the kind of the policy numbered policy (the program's
 	// keeps to byHops), the door's stop, time, delay and pair of services as the draw, below doorDraws, gives them, and what
-	// the service that ends first does as leaver, below leaverDraws, gives it.
-	function input(way Count, asked Count, policy Count, draw Count, leaver Count) returns String
+	// the service that ends first does as leaver, below leaverDraws, gives it, and the slowed senders as slowed, below
+	// slowedDraws, draws them.
+	function input(way Count, asked Count, policy Count, draw Count, leaver Count, slowed Count) returns String
 		var text = ""
 		for a in 0 upto laneServices 'from'
 			for b in 0 upto laneServices 'to'
@@ -615,7 +682,7 @@ type SendGraph
 		let timed = draw / doorStops
 		let delayed = timed / doorTimings
 		let stopped = leaver / leaverSends
-		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}"
+		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}{slowed mod slowedMembers}{slowed / slowedMembers}"
 	end 'input'
 end 'SendGraph'
 
@@ -768,6 +835,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	var hooks = HookTally.new()
 	var door = DoorTally.new()
 	var ends = EndTally.new()
+	var slowed = SlowedTally.new()
 	for k in 0 upto last 'graphs'
 		// A count below every graph takes them evenly across the sizes, so a sample has graphs of four services too.
 		let g = try k * graphs.count() / last otherwise panic("fuzz: more graphs than a word")
@@ -786,7 +854,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			end 'stopping'
 			let policy = try (g + schedule) mod lanePolicies otherwise panic("fuzz: a policy past a word")
 			let drawn = try runs / copies.count() otherwise panic("fuzz: a lane of no copy")
-			let input = graph.input(way, asked: asked, policy: policy, draw: drawn mod doorDraws, leaver: drawn mod leaverDraws)
+			let input = graph.input(way, asked: asked, policy: policy, draw: drawn mod doorDraws, leaver: drawn mod leaverDraws, slowed: runs mod slowedDraws)
 			let at = try runs mod copies.count() otherwise panic("fuzz: a lane of no copy")
 			let copy = try copies.get(at) otherwise panic("fuzz: a copy past the lane's")
 			let out = interpretGenerated(copy.project, generated: copy.generated, stepLimit: laneStepLimit, seed: seed, stdin: input, pins: options.pins)
@@ -798,6 +866,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			end 'faulted'
 			hooks.add(policy, out: out)
 			ends.add(copy.ending, printed: out.stdout)
+			slowed.add(out.stdout)
 			runs = table.successor(runs)
 			behaviours = try behaviours + out.behaviours otherwise panic("fuzz: more behaviours than a word")
 		end 'schedules'
@@ -817,6 +886,11 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		printError("fuzz --services: {unsent.unwrap()} never happened in {runs} runs of {last} send graphs; the parcels were{ends.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unsent'
-	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\nand the parcels of an ending service to a receiver that was behind were{ends.report()}\n")
+	let unslowed = slowed.starved()
+	if unslowed.isSome() 'unslowed'
+		printError("fuzz --services: {unslowed.unwrap()} never happened in {runs} runs of {last} send graphs; the slowed senders were{slowed.report()}\nRun more graphs with a larger --count\n")
+		return diagnosticsExitCode
+	end 'unslowed'
+	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\nand the parcels of an ending service to a receiver that was behind were{ends.report()}\nand the slowed senders' were{slowed.report()}\n")
 	return 0
 end 'servicesLane'

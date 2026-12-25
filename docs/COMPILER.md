@@ -7417,6 +7417,15 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   fails where the service does not end while its receiver is behind, or where the values do not arrive once each and in the
   order sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
 
+  Each run last makes two shapes of slowed senders that no walk of a graph makes. In one, a service holds its backlog
+  behind while one to three coroutines of main's strand send to it, then a part of a parallel loop, and main lets the
+  backlog drain while it holds its strand without giving it up until the part's send has returned: a coroutine that is let
+  go cannot send then, so the part is let go past it or never, which is an exit code of its own. The backlog is filled once,
+  or again after the first coroutine has parked, so that those parked later wait for more than it does. In the other, main
+  alone sends to a relay that passes each message to a sink that sleeps over it, so the relay runs on while it is listed on
+  the sink with its sender parked, and the bound of a relay's consumer holds the sink's queue. The lane fails where the
+  relay, or the sink, never handled a message while behind.
+
   All of the graphs take over twenty minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`), and
   the nightly runs them all (see "Continuous integration").
 - **`fuzz --scheduler [--seed=N] [--count=M] [--list-races]`** searches the runtime's scheduler on the machine model (see "The machine model"),
