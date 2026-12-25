@@ -192,6 +192,9 @@ export type Asm
 	export var dataFixups as DataFixupList
 	export var importFixups as ImportFixupList
 	export var symbolFixups as SymbolFixupList
+	// unnamedCalls are where the last byte of each call that no symbol fixup names the callee of is, in the order of the code: a call
+	// through a register or through the import slot of a library function.
+	export var unnamedCalls as project.CountList
 	var labels as LabelList
 	// The uses of labels not bound yet: where each field is, its kind, and the use before it of the same label, one past
 	// its index, or 0 for none.
@@ -205,7 +208,7 @@ export type Asm
 	var farBranches as project.CountList
 
 	export static function new() returns Asm
-		return Asm{code: ByteArray.create(0), dataFixups: DataFixupList.create(0), importFixups: ImportFixupList.create(0), symbolFixups: SymbolFixupList.create(0), labels: LabelList.create(0), useAt: project.CountList.create(0), useKind: Array.create(0), usePrevious: project.CountList.create(0), relaxes: false, farBranches: project.CountList.create(0)}
+		return Asm{code: ByteArray.create(0), dataFixups: DataFixupList.create(0), importFixups: ImportFixupList.create(0), symbolFixups: SymbolFixupList.create(0), unnamedCalls: project.CountList.create(0), labels: LabelList.create(0), useAt: project.CountList.create(0), useKind: Array.create(0), usePrevious: project.CountList.create(0), relaxes: false, farBranches: project.CountList.create(0)}
 	end 'new'
 
 	export function pos() returns Count
@@ -226,6 +229,11 @@ export type Asm
 	function addImportFixup(mutates self, kind FixupKind, at Count, name String)
 		importFixups.push(ImportFixup.make(kind, pos: at, name: name))
 	end 'addImportFixup'
+
+	// noteUnnamedCall says that the instruction written last is one of unnamedCalls.
+	function noteUnnamedCall(mutates self)
+		unnamedCalls.push(table.predecessor(self.pos()))
+	end 'noteUnnamedCall'
 
 	// newLabel makes a label that stays valid until the next section starts.
 	export function newLabel(mutates self) returns LabelID
@@ -373,9 +381,14 @@ export type CodeSection
 	// neverReturns says that control never goes back to the caller. False wherever that is not known, which counts as
 	// coming back: a stack depth may then count too much, never too little.
 	export var neverReturns as bool
+	// headBytes and tailBytes are what the section's entry check takes of its code, both 0 for a section that has none: the head is its
+	// first bytes, which go on to the tail where the stack is too short, and the tail its last, which come back to the code between
+	// them. The link keeps both or cuts both (entrychecks.maxon), so nothing between them names a place in them.
+	export var headBytes as Count
+	export var tailBytes as Count
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false, headBytes: 0, tailBytes: 0}
 	end 'make'
 end 'CodeSection'
 
@@ -898,15 +911,30 @@ export type CodeUnit
 	end 'setSectionFramed'
 
 	// noteStep records op, whose code RoutineOp.emit wrote from at to here, among the steps of the routine begun last. A unit
-	// that begins no section (a test's runtime) is one section of intrinsic code to the link (newLinkUnit), which keeps no step.
-	function noteStep(mutates self, consumes op RoutineOp, at Count)
+	// that begins no section (a test's runtime) is one section of intrinsic code to the link (newLinkUnit), which keeps no step. What
+	// the routine takes of the stack (setSectionStack, setSectionPushes) is what its steps say on the architecture a.
+	function noteStep(mutates self, consumes op RoutineOp, a ast.TargetArch, at Count)
 		if sections.count() == 0 then return
+		if a != ast.TargetArch.wasm32 then self.noteStepStack(op, a: a)
 		match (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).kind 'kind'
 			routine then steps.push(RoutineStep.make(op, at: at, finish: asm.pos()))
 			intrinsic then panic("backend: a routine's step written in intrinsic code")
 			compiled then panic("backend: a routine's step written in the code of a compiled function")
 		end 'kind'
 	end 'noteStep'
+
+	// noteStepStack counts what op takes of the stack: a routine has at most one frame at a time, and passes the arguments of one call at
+	// a time below it.
+	function noteStepStack(mutates self, op RoutineOp, a ast.TargetArch)
+		let last = self.lastSection()
+		let taken = (try sections.get(last) otherwise panic("sections: index out of range")).stackBytes
+		let before = (try sections.get(last) otherwise panic("sections: index out of range")).pushedBytes
+		let (frame, pushed) = routineStackOf(op, a: a)
+		let held = try taken - before otherwise panic("backend: a routine that pushes more than it takes")
+		let pushes = maxOf(before, b: pushed)
+		self.setSectionStack(addCounts(maxOf(held, b: addCounts(returnAddressBytes(a), b: frame)), b: pushes))
+		self.setSectionPushes(pushes)
+	end 'noteStepStack'
 
 	// beginWasmFunction starts a function of a WebAssembly unit here, of the signature, which the code written next is: the bytes of
 	// a compiled function, or the steps of a routine.
@@ -948,6 +976,13 @@ export type CodeUnit
 		(try sections.get(last) otherwise panic("sections: index out of range")).neverReturns = true
 	end 'setSectionNeverReturns'
 
+	// setSectionCheck says how many bytes of the section begun last are the head and the tail of its entry check.
+	export function setSectionCheck(mutates self, head Count, tail Count)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).headBytes = head
+		(try sections.get(last) otherwise panic("sections: index out of range")).tailBytes = tail
+	end 'setSectionCheck'
+
 	// sectionOffset is how far the code written next is from the start of the section begun last.
 	function sectionOffset() returns Count
 		return try asm.pos() - (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).code otherwise panic("backend: code before its section")
@@ -968,6 +1003,9 @@ export type CodeUnit
 		asm.symbolFixups.truncate(s.symbolFixups)
 		asm.dataFixups.truncate(s.dataFixups)
 		asm.importFixups.truncate(s.importFixups)
+		while asm.unnamedCalls.count() > 0 and asm.unnamedCalls.get(asm.unnamedCalls.count() - 1) >= s.code 'calls'
+			_ = asm.unnamedCalls.pop()
+		end 'calls'
 		steps.truncate(s.steps)
 		asm.endLabels()
 		while lineOffsets.count() > 0 and lineOffsets.get(lineOffsets.count() - 1) >= s.code 'rows'
