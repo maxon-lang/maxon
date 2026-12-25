@@ -110,12 +110,26 @@ function frameLeaf(op ir.Opcode) returns ir.IrFunction
 	return b.f
 end 'frameLeaf'
 
-// leafMeasured is whether measure takes frameLeaf(op) as a function a copy may be made of.
-function leafMeasured(op ir.Opcode) returns bool
+// entryLeaf is a leaf that gives the result of a call of the runtime's entry symbol.
+function entryLeaf(symbol ir.Rt) returns ir.IrFunction
+	var b = ir.FnBuilder.new(1 as ast.FuncID, name: "leaf", paramCount: 0)
+	let value = b.reg()
+	b.emit(ir.newCallRuntime(value, symbol: symbol, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+	b.finish(ir.newRet(value))
+	return b.f
+end 'entryLeaf'
+
+// copyable is whether measure takes a function as one a copy may be made of.
+function copyable(f ir.IrFunction) returns bool
 	var hot as Count
 	var cold as Count
 	var calls as bool
-	return measure(frameLeaf(op), hot: hot, cold: cold, calls: calls)
+	return measure(f, hot: hot, cold: cold, calls: calls)
+end 'copyable'
+
+// leafMeasured is whether frameLeaf(op) is a function a copy may be made of.
+function leafMeasured(op ir.Opcode) returns bool
+	return copyable(frameLeaf(op))
 end 'leafMeasured'
 
 // A function whose code means its own frame, its frame record or the depth of the stack its calls take, is never copied into a
@@ -125,6 +139,12 @@ test 'a leaf that reads its frame pointer or its calls stack depth is never copi
 	if leafMeasured(ir.Opcode.opCalleeStackDepth) then panic("a leaf of its calls' stack depth is measured as a copy")
 	if not leafMeasured(ir.Opcode.opThreadContext) then panic("a leaf of the thread context is refused a copy")
 end 'a leaf that reads its frame pointer or its calls stack depth is never copied, and one of the thread context is'
+
+// rt.onWorkerStack gives the function it runs the frame record of the function that calls it.
+test 'a function that runs another on the worker stack is never copied, and one that calls another entry is'
+	if copyable(entryLeaf(ir.Rt.rtOnWorkerStack)) then panic("a leaf that calls rt.onWorkerStack is measured as a copy")
+	if not copyable(entryLeaf(ir.Rt.rtStrByteAt)) then panic("a leaf that calls another entry of the runtime is refused a copy")
+end 'a function that runs another on the worker stack is never copied, and one that calls another entry is'
 
 // emptyLeaf is a leaf of handle decl that gives back its parameter and does nothing else, as an empty hook of the runtime does.
 function emptyLeaf(decl ast.FuncID) returns ir.IrFunction
