@@ -1681,6 +1681,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 17:27:20 | 496db880 | A deadlock behind a deadline that was met is reported at once, not at the deadline's time | 457485 | 8520 | 7390 | 7169 | 21679076 | 1684.4 | 1774.3 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4408 | 105597 | 0.7 | 2.2 | 0.3 | 31179 | — | 215160510395 (index 93.218541, 32690a10) |
 | 2026-12-25 17:32:42 | 2909e315 | On Windows a wait beside a write that is in flight neither takes its completion nor cancels it | 457485 | 8575 | 7388 | 7268 | 21678116 | 1708.8 | 1796.0 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4412 | 105630 | 3.9 | 1.2 | 0.0 | 31227 | — | 215318563919 (index 93.210845, 496db880) |
 | 2026-12-25 17:41:05 | 91e7f122 | The interpreter lets a closure change the self it captured, and E3186 advises only what compiles | 457797 | 8441 | 7369 | 7202 | 21708964 | 1687.7 | 1775.6 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4448 | 105630 | 1.4 | 2.3 | 1.4 | 31223 | — | 215563343477 (index 93.227304, 2909e315) |
+| 2026-12-25 17:45:37 | 2c65937a | A closure that mutates its captures borrows what it only reads to be read | 457814 | 8643 | 7354 | 7172 | 21709284 | 1683.8 | 1772.5 | eric-pc x64-windows | Lint +58.3% since f6d02133 | 4461 | 105630 | 1.7 | 0.9 | 0.2 | 31085 | — | 215767896427 (index 93.177796, 91e7f122) |
 
 ## Accepted rises
 
@@ -2521,6 +2522,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 17:27:20 | 496db880 | eric-pc x64-windows | 6 | 49509039 | 10732.4 | 14578 | 1113.4 | 1.998 | 2.07 | 1.84 | — | 32885912 | 2.000 |
 | 2026-12-25 17:32:42 | 2909e315 | eric-pc x64-windows | 6 | 49503895 | 10731.3 | 14203 | 1112.6 | 1.998 | 1.96 | 1.80 | — | 32885912 | 2.000 |
 | 2026-12-25 17:41:05 | 91e7f122 | eric-pc x64-windows | 6 | 49506558 | 10731.9 | 14468 | 1109.5 | 1.998 | 2.56 | 1.90 | — | 32885912 | 2.000 |
+| 2026-12-25 17:45:37 | 2c65937a | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 13843 | 1115.2 | 1.998 | 2.09 | 1.83 | — | 32885917 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
