@@ -6,7 +6,8 @@
 // of the target has an argument of its C type (foreignconventions.maxon), calls, writes the errors of the call into the record
 // before anything else runs, and widens the result by its C type. A function with no result gives 0. The errors are errno and, on
 // Windows alone, GetLastError, whose word of the record a stub of another system leaves as it was. What a stub does, and in which
-// order, is the plan of the call (StubPlan), whose steps the emitter of a processor writes (foreignstubs_x64.maxon).
+// order, is the plan of the call (StubPlan), whose steps the emitter of a processor writes (foreignstubs_x64.maxon,
+// foreignstubs_arm64.maxon).
 //
 // The argument word of a record is the address of its bytes, which the stub reads and C never gets the address of. Where the
 // result is a record, one word more, after the last argument's, is the address of the place that the stub writes the result's
@@ -109,7 +110,7 @@ end 'emitForeignStubTable'
 function emitForeignStubEntry(mutates u CodeUnit, stub String, platform ast.Target)
 	match platform.arch 'arch'
 		x64 then emitX64ForeignStubEntry(u, stub: stub)
-		arm64 or
+		arm64 then emitArm64ForeignStubEntry(u, stub: stub)
 		wasm32 panic("backend: no code of a stub of a foreign function is written for {platform.name()}")
 	end 'arch'
 end 'emitForeignStubEntry'
@@ -121,7 +122,7 @@ function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, pla
 	u.defineFunction(foreignStubSymbol(signature), instance: true)
 	match platform.arch 'arch'
 		x64 then emitX64ForeignStub(u, plan: plan, system: platform.system)
-		arm64 or
+		arm64 then emitArm64ForeignStub(u, plan: plan, system: platform.system)
 		wasm32 panic("backend: no code of a stub of a foreign function is written for {platform.name()}")
 	end 'arch'
 end 'emitForeignStub'
@@ -337,6 +338,66 @@ function largestMove(rest Count) returns ast.CTypeBytes
 	if rest >= 2 then return 2
 	return 1
 end 'largestMove'
+
+// The bits of the C types narrower than a word.
+let cByteBits = 8 as Count
+
+let cShortBits = 16 as Count
+
+let cIntBits = 32 as Count
+
+// A block of more bytes than this is copied by a loop, and a shorter one word by word.
+let mostBytesCopiedByWords = 64 as Count
+
+// StubWidening is what makes the low end of a register, which has a value of a C type, a word: nothing, its low bits extended, by their
+// sign where signed, 0 or 1 of a bool, or the double of a 32-bit float.
+union StubWidening
+	none
+	extended(bits Count, signed bool)
+	truth
+	double
+end 'StubWidening'
+
+// resultWidening is that of a result, to the whole word that the internal convention has a value in.
+function resultWidening(t ast.CType) returns StubWidening
+	return match t 'type'
+		int8 gives StubWidening.extended(cByteBits, signed: true)
+		int16 gives StubWidening.extended(cShortBits, signed: true)
+		int32 gives StubWidening.extended(cIntBits, signed: true)
+		uint8 gives StubWidening.extended(cByteBits, signed: false)
+		uint16 gives StubWidening.extended(cShortBits, signed: false)
+		uint32 gives StubWidening.extended(cIntBits, signed: false)
+		byteBool gives StubWidening.truth
+		float32 gives StubWidening.double
+		int64 or
+		uint64 or
+		float64 or
+		pointer gives StubWidening.none
+	end 'type'
+end 'resultWidening'
+
+// argumentWidening is that of an argument of less than 32 bits, to them. The word of a bool is 0 or 1 in its low byte.
+function argumentWidening(t ast.CType) returns StubWidening
+	return match t 'type'
+		int8 or
+		int16 or
+		uint8 or
+		uint16 gives resultWidening(t)
+		byteBool gives StubWidening.extended(cByteBits, signed: false)
+		int32 or
+		uint32 or
+		int64 or
+		uint64 or
+		float32 or
+		float64 or
+		pointer gives StubWidening.none
+	end 'type'
+end 'argumentWidening'
+
+// stubArgumentOffset is where the argument word index lies from the start of the record of a call.
+function stubArgumentOffset(index Count) returns Count
+	return try foreignCallArgumentsOffset + index * wordBytes otherwise panic("backend: more arguments than memory")
+end 'stubArgumentOffset'
 
 // stubStackStart is how far from the stack pointer the first stack argument lies: Win64 has the shadow space below it.
 function stubStackStart(platform ast.Target) returns Count

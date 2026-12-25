@@ -231,9 +231,16 @@ extension Asm
 		return way
 	end 'arm64Reach'
 
-	// arm64LoadVector and arm64StoreVector move the d register n at base plus disp, which the scaled offset holds.
+	// arm64StoreVector and arm64LoadVector move the d register n at base plus disp, which the scaled offset holds for the store, and
+	// which the load reaches as arm64Load does.
 	function arm64LoadVector(mutates self, n Count, base target.Arm64Register, disp FullRangeInt)
-		encodeArm64LdrDOff(code, dest: arm64VectorOfNumber(n), base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
+		let way = self.arm64Reach(base, disp: disp)
+		let dst = arm64VectorOfNumber(n)
+		match way 'way'
+			scaled then encodeArm64LdrDOff(code, dest: dst, base: base, disp: arm64Field32(disp))
+			unscaled then encodeArm64LdrDUnscaled(code, dest: dst, base: base, disp: arm64Field32(disp))
+			added then encodeArm64LdrDOff(code, dest: dst, base: arm64AddressScratch, disp: 0)
+		end 'way'
 	end 'arm64LoadVector'
 
 	function arm64StoreVector(mutates self, base target.Arm64Register, disp FullRangeInt, n Count)
@@ -253,6 +260,31 @@ extension Asm
 	function arm64LoadWord32(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt)
 		encodeArm64Ldr32Off(code, dest: dst, base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64LoadWord32'
+
+	function arm64StoreWord32(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register)
+		encodeArm64Str32Off(code, src: src, base: base, disp: arm64Field32(disp))
+	end 'arm64StoreWord32'
+
+	function arm64LoadWord16(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt)
+		encodeArm64LdrhOff(code, dest: dst, base: base, disp: arm64Field32(disp))
+	end 'arm64LoadWord16'
+
+	function arm64StoreWord16(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register)
+		encodeArm64StrhOff(code, src: src, base: base, disp: arm64Field32(disp))
+	end 'arm64StoreWord16'
+
+	// arm64CopyWords copies count words, one at least, from the address in from to the one in to, through a register, and leaves count 0
+	// and each address past its last word.
+	function arm64CopyWords(mutates self, to target.Arm64Register, from target.Arm64Register, count target.Arm64Register, through target.Arm64Register)
+		let next = self.newLabel()
+		self.bind(next)
+		self.arm64Load(through, base: from, disp: 0)
+		self.arm64Store(to, disp: 0, src: through)
+		self.arm64AddImm(from, src: from, value: arm64Disp(wordBytes))
+		self.arm64AddImm(to, src: to, value: arm64Disp(wordBytes))
+		self.arm64AddImm(count, src: count, value: -1)
+		self.arm64BranchIfNotZero(count, label: next)
+	end 'arm64CopyWords'
 
 	function arm64LoadByte(mutates self, dst target.Arm64Register, base target.Arm64Register, index target.Arm64Register)
 		encodeArm64LdrbIdx(code, dest: dst, base: base, index: index)

@@ -8,11 +8,11 @@
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
-// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // model-gap: files
 // expect-stderr: maxon: a foreign library's worker is of another version than the program that started it
-//> no loader: 2, the system has no loader of C's libraries, by which the worker process starts, at ROOT/lib64/ld-linux-x86-64.so.2 or ROOT/lib/ld-musl-x86_64.so.1
-//> a loader that is no program: 8, the worker process did not start: ROOT/lib/ld-musl-x86_64.so.1: os error 8
+//> no loader: 2, the system has no loader of C's libraries, by which the worker process starts, at GLIBC'S LOADER or MUSL'S LOADER
+//> a loader that is no program: 8, the worker process did not start: MUSL'S LOADER: os error 8
 //> another version of the program: 0, the worker process runs another version of the program: its file was replaced while the program ran
 //> a program that ends at once: 0, the worker process exited with code 0 before it answered its start
 //> a program that crashes at once: 4, the worker process crashed with code 4 before it answered its start
@@ -26,6 +26,22 @@
 //> socketpair: 24, the system refused socketpair as the worker process was started: os error 24
 //> pipe: 24, the worker process did not start: too many files are open
 
+// The paths of the loaders under the root of the test, as a reason has to name them on each processor, and an instruction that the
+// processor does not have: arm64's udf, x64's ud2.
+#if arch(arm64)
+	let glibcLoaderNamed = "ROOT/lib/ld-linux-aarch64.so.1"
+
+	let muslLoaderNamed = "ROOT/lib/ld-musl-aarch64.so.1"
+
+	let undefinedInstruction = 0 as Count
+#else
+	let glibcLoaderNamed = "ROOT/lib64/ld-linux-x86-64.so.2"
+
+	let muslLoaderNamed = "ROOT/lib/ld-musl-x86_64.so.1"
+
+	let undefinedInstruction = 0x0B0F as Count
+#endif
+
 let stepVerb = "step"
 
 let runBoundMs = 20000 as Count
@@ -36,10 +52,10 @@ function main() returns ExitCode
 	let root = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-foreign-root-{osProcessId()}"
 	if not osCreateDirectory(root) or not osCreateDirectory("{root}/lib") then panic("the root of the test was not made")
 	let own = ownPath()
-	print("no loader: {textReplaced(reasonOf("{root}/", image: own), part: root, by: "ROOT")}\n")
+	print("no loader: {loadersNamed(reasonOf("{root}/", image: own), root: root)}\n")
 	let broken = "{root}/{foreignMuslLoader}"
 	written(broken, text: "no program\n")
-	print("a loader that is no program: {textReplaced(reasonOf("{root}/", image: own), part: root, by: "ROOT")}\n")
+	print("a loader that is no program: {loadersNamed(reasonOf("{root}/", image: own), root: root)}\n")
 	let other = "{root}/other"
 	print("another version of the program: {otherVersion(own, path: other)}\n")
 	print("a program that ends at once: {reasonOf("/", image: "/bin/true")}\n")
@@ -131,14 +147,14 @@ function crashing(own String, path String) returns String
 	let segment = fieldAt(room, offset: __Raw.loadWord(room, offset: elfSegmentsOffset))
 	if __Raw.loadWord32(segment, offset: 0) != elfLoaded then panic("the first segment of the test's image is not its code")
 	let at = __Raw.wrappingAdd(__Raw.loadWord(segment, offset: segmentPlaceOffset), right: __Raw.wrappingSub(entry, right: __Raw.loadWord(segment, offset: segmentAddressOffset)))
-	__Raw.storeWord16(room, offset: at, value: undefinedInstruction)
+	__Raw.storeWord32(room, offset: at, value: undefinedInstruction)
 	if writeFile(path, data: room, length: length, executable: true) != 0 then panic("{path} was not written")
 	freeUncounted(room)
 	return reasonOf("/", image: path)
 end 'crashing'
 
 // Where a 64-bit ELF file has the address of its entry and the place of its segments, and a segment its type, its place in the file and its
-// address, PT_LOAD, and x64's ud2.
+// address, and PT_LOAD.
 let elfEntryOffset = 24 as Count
 
 let elfSegmentsOffset = 32 as Count
@@ -148,8 +164,6 @@ let segmentPlaceOffset = 8 as Count
 let segmentAddressOffset = 16 as Count
 
 let elfLoaded = 1 as Count
-
-let undefinedInstruction = 0x0B0F as Count
 
 function copied(own String, path String)
 	var length as Count
@@ -172,3 +186,9 @@ end 'written'
 function textReplaced(text String, part String, by String) returns String
 	return text.replace(part, with: by)
 end 'textReplaced'
+
+function loadersNamed(reason String, root String) returns String
+	let placed = textReplaced(reason, part: root, by: "ROOT")
+	let glibc = textReplaced(placed, part: glibcLoaderNamed, by: "GLIBC'S LOADER")
+	return textReplaced(glibc, part: muslLoaderNamed, by: "MUSL'S LOADER")
+end 'loadersNamed'

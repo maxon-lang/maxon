@@ -1,0 +1,247 @@
+// The entry of an arm64 Linux program that can open a foreign library, as start.maxtest holds x64's: the branch into the worker's role, by
+// its bytes and by programs that are started each way, and what the walk of the role's reach reads of it on both processors.
+
+let arm64Linux = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+
+test 'the entry of an arm64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
+	let plain = startUnitOf(arm64Linux, coverage: Option.none, heapProfile: Option.none)
+	for symbol in [foreignRoleSymbol, foreignRoleMainSymbol, foreignSignalSymbol] 'symbols'
+		if codeDefined(plain, symbol: symbol) then panic("a plain build has the {symbol}")
+	end 'symbols'
+	let u = servingUnitOf(arm64Linux)
+	let call = namedAt(u, symbol: foreignRoleSymbol)
+	if call <= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtStderr)) or call >= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)) then panic("the entry does not call the role between the standard handles and the thread's context")
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	var expected = ByteArray.create(0)
+	for (i, b) in sectionCode(plain, symbol: entry).enumerated() 'plain'
+		if i == call then emitHex(expected, hex: "00 00 00 94") // bl the role
+		expected.push(b)
+	end 'plain'
+	expectSectionCode(u, symbol: entry, golden: expected)
+end 'the entry of an arm64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
+
+// Up to its return the branch writes x9 to x14 and x17 alone, so x0 is C's fini in both ways out.
+test 'the role of a foreign worker on arm64 Linux leaves x0 to C, whose start it calls with the stack aligned, or is refused by system calls alone'
+	let u = servingUnitOf(arm64Linux)
+	var golden = ByteArray.create(0)
+	target.pushU32(golden, v: 0x90000011) // adrp x17, g.processStart
+	target.pushU32(golden, v: 0xF9400229) // ldr x9, [x17, :lo12:g.processStart]
+	target.pushU32(golden, v: 0xF940012A) // ldr x10, [x9]
+	target.pushU32(golden, v: 0xF100055F) // cmp x10, #1
+	target.pushU32(golden, v: 0x54000369) // b.ls ordinary
+	target.pushU32(golden, v: 0xF940092A) // ldr x10, [x9, #16]
+	target.pushU32(golden, v: 0x9000000B) // adrp x11, the marker
+	target.pushU32(golden, v: 0x9100016B) // add x11, x11, :lo12:the marker
+	target.pushU32(golden, v: 0xD280000C) // mov x12, #0
+	target.pushU32(golden, v: 0x386C694D) // again: ldrb w13, [x10, x12]
+	target.pushU32(golden, v: 0x386C696E) // ldrb w14, [x11, x12]
+	target.pushU32(golden, v: 0xEB0E01BF) // cmp x13, x14
+	target.pushU32(golden, v: 0x54000261) // b.ne ordinary
+	target.pushU32(golden, v: 0x9100058C) // add x12, x12, #1
+	target.pushU32(golden, v: 0xB5FFFF6D) // cbnz x13, again
+	target.pushU32(golden, v: 0x9000000A) // adrp x10, g.foreignImports
+	target.pushU32(golden, v: 0x9100014A) // add x10, x10, :lo12:g.foreignImports
+	target.pushU32(golden, v: 0xF940014A) // ldr x10, [x10]
+	target.pushU32(golden, v: 0xB40001CA) // cbz x10, unloaded
+	target.pushU32(golden, v: 0xD280001D) // mov x29, #0
+	target.pushU32(golden, v: 0xAA0003E5) // mov x5, x0
+	target.pushU32(golden, v: 0x90000000) // adrp x0, the worker's main
+	target.pushU32(golden, v: 0x91000000) // add x0, x0, :lo12:the worker's main
+	target.pushU32(golden, v: 0xF9400121) // ldr x1, [x9]
+	target.pushU32(golden, v: 0x91002122) // add x2, x9, #8
+	target.pushU32(golden, v: 0xD2800003) // mov x3, #0
+	target.pushU32(golden, v: 0xD2800004) // mov x4, #0
+	target.pushU32(golden, v: 0xAA0903E6) // mov x6, x9
+	target.pushU32(golden, v: 0x927CED3F) // and sp, x9, #-16
+	target.pushU32(golden, v: 0xD63F0140) // blr x10
+	target.pushU32(golden, v: 0xD4200000) // brk #0
+	target.pushU32(golden, v: 0xD65F03C0) // ordinary: ret
+	target.pushU32(golden, v: 0x9000000A) // unloaded: adrp x10, the refusal, after its length
+	target.pushU32(golden, v: 0x9100014A) // add x10, x10, :lo12:the refusal
+	target.pushU32(golden, v: 0xF9400142) // ldr x2, [x10]
+	target.pushU32(golden, v: 0x91002141) // add x1, x10, #8
+	target.pushU32(golden, v: 0x90000011) // adrp x17, g.stderr
+	target.pushU32(golden, v: 0xF9400220) // ldr x0, [x17, :lo12:g.stderr]
+	target.pushU32(golden, v: 0xD2800808) // mov x8, #64
+	target.pushU32(golden, v: 0xD4000001) // svc #0
+	target.pushU32(golden, v: 0xD2800FE0) // mov x0, #127
+	target.pushU32(golden, v: 0xD2800BC8) // mov x8, #94
+	target.pushU32(golden, v: 0xD4000001) // svc #0
+	expectSectionCode(u, symbol: foreignRoleSymbol, golden: golden)
+	golden.clear()
+	target.pushU32(golden, v: 0xAA0103E0) // mov x0, x1
+	target.pushU32(golden, v: 0x90000001) // adrp x1, the signal handler
+	target.pushU32(golden, v: 0x91000021) // add x1, x1, :lo12:the signal handler
+	target.pushU32(golden, v: 0x14000000) // b rt.serveForeign
+	expectSectionCode(u, symbol: foreignRoleMainSymbol, golden: golden)
+	golden.clear()
+	target.pushU32(golden, v: 0xD65F03C0) // ret
+	expectSectionCode(u, symbol: foreignSignalSymbol, golden: golden)
+end 'the role of a foreign worker on arm64 Linux leaves x0 to C, whose start it calls with the stack aligned, or is refused by system calls alone'
+
+// roleUnitOf is the role of a processor with a stand-in for the worker's life, which reads the thread's context or not.
+function roleUnitOf(arch ast.TargetArch, readsContext bool) returns CodeUnit
+	var u = CodeUnit.new()
+	let serve = ir.rtSymbol(ir.Rt.rtServeForeign)
+	if arch == ast.TargetArch.arm64 'arm64'
+		emitArm64LinuxForeignRole(u)
+		beginOwn(u, symbol: serve)
+		if readsContext then emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
+		u.asm.arm64Ret()
+	end 'arm64' else 'x64'
+		emitLinuxForeignRole(u)
+		beginOwn(u, symbol: serve)
+		if readsContext then emitLoadContext(u, system: ast.TargetSystem.linux, dst: rax)
+		u.asm.ret()
+	end 'x64'
+	u.asm.endLabels()
+	return u
+end 'roleUnitOf'
+
+test 'the role of a foreign worker on Linux says each call through a register that its code makes, and the walk finds a read of the context past its main'
+	for platform in linuxTargets 'platforms'
+		let role = RoleReach.ofForeignWorker(foreignRoleSymbol, main: foreignRoleMainSymbol, callers: ast.StringList.create(0), signatures: ast.ForeignSignatures.create(0))
+		expectRole(roleUnitOf(platform.arch, readsContext: false), role: role, expected: "", label: platform.name())
+		expectRole(roleUnitOf(platform.arch, readsContext: true), role: role, expected: "the foreign worker's role reaches the thread context: {foreignRoleMainSymbol} -> {ir.rtSymbol(ir.Rt.rtServeForeign)}", label: platform.name())
+		let u = servingUnitOf(platform)
+		for symbol in [foreignRoleSymbol, foreignRoleMainSymbol, foreignSignalSymbol] 'symbols'
+			let (section, next) = u.sectionBounds(sectionHolding(u, offset: codeSymbolAt(u, symbol: symbol)))
+			let expected = "context false, register {symbol == foreignRoleSymbol}"
+			table.assertEqStr(noted(section), expected: expected, label: "{platform.name()}: what the {symbol} says")
+			table.assertEqStr(scanned(u, first: section.code, past: next.code, machine: platform), expected: expected, label: "{platform.name()}: what the {symbol} does")
+		end 'symbols'
+	end 'platforms'
+end 'the role of a foreign worker on Linux says each call through a register that its code makes, and the walk finds a read of the context past its main'
+
+function codeSymbolAt(u CodeUnit, symbol String) returns Count
+	for def in u.codeSymbols 'symbols'
+		if def.symbol == symbol then return def.offset
+	end 'symbols'
+	panic("the unit does not define the code of {symbol}")
+end 'codeSymbolAt'
+
+// The words that a loader leaves in tpidr_el0, the thread's of C, which the role may not write before C's start.
+let loaderThread = 0x7A7A7A
+
+// requireWord ends the program with a code unless a register holds the word in stubTemp.
+function requireWord(mutates u CodeUnit, held target.Arm64Register, code FullRangeInt)
+	let same = u.asm.newLabel()
+	u.asm.arm64Cmp(held, right: stubTemp)
+	u.asm.arm64BranchIf(MCond.equal, label: same)
+	exitArm64Linux(u, code: code)
+	u.asm.bind(same)
+end 'requireWord'
+
+function exitArm64Linux(mutates u CodeUnit, code FullRangeInt)
+	u.asm.arm64MovImm(arm64StubArg(0), value: code)
+	emitArm64Exit(u, system: ast.TargetSystem.linux)
+end 'exitArm64Linux'
+
+// requireAlignedStack holds the stack pointer to AAPCS64, and leaves 0 in stubTemp.
+function requireAlignedStack(mutates u CodeUnit, code FullRangeInt)
+	u.asm.arm64Mov(stubSecond, src: target.Arm64Register.sp)
+	encodeArm64AndRegMask(u.asm.code, dest: stubSecond, src: stubSecond, imm: arm64StackAlignment - 1)
+	u.asm.arm64MovImm(stubTemp, value: 0)
+	requireWord(u, held: stubSecond, code: code)
+end 'requireAlignedStack'
+
+// arm64WorkerProgram is workerProgram for arm64. From loadedSymbol it starts as musl's loader, which moves the arguments up by a word for
+// each of its own, starts an image that it was asked for by one: with the stack pointer no multiple of 16. The worker's life calls the
+// signal handler by its symbol, once it has found its address to be the one it was given, so that the walk of the role can follow it.
+function arm64WorkerProgram() returns CodeUnit
+	var u = CodeUnit.new()
+	let start = ir.rtSymbol(ir.Rt.rtProcessStart)
+	let sp = target.Arm64Register.sp
+	beginOwn(u, symbol: "main")
+	u.asm.arm64MovImm(arm64InternalResult, value: ownExitCode as FullRangeInt)
+	u.asm.arm64Ret()
+	beginOwn(u, symbol: loadedSymbol)
+	u.asm.arm64AddImm(stubTemp, src: sp, value: -5 * wordBytes)
+	for word in 0 upto 3 'words'
+		u.asm.arm64Load(stubSecond, base: sp, disp: arm64Disp(word * wordBytes))
+		u.asm.arm64Store(stubTemp, disp: arm64Disp(word * wordBytes), src: stubSecond)
+	end 'words'
+	// The ends of the arguments and of the environment.
+	for word in 3 upto 5 'ends'
+		u.asm.arm64Store(stubTemp, disp: arm64Disp(word * wordBytes), src: arm64ZeroRegister)
+	end 'ends'
+	u.asm.arm64Address(stubSecond, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.arm64Address(stubThird, symbol: libcSymbol)
+	u.asm.arm64Store(stubSecond, disp: foreignImportDisp(WorkerImport.libcStartMain) as FullRangeInt, src: stubThird)
+	u.asm.arm64MovImm(stubSecond, value: loaderThread)
+	encodeArm64MsrTpidr(u.asm.code, src: stubSecond)
+	u.asm.arm64MovImm(target.Arm64Register.x0, value: loaderFini)
+	u.asm.arm64Mov(sp, src: stubTemp)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtEntry))
+	beginOwn(u, symbol: libcSymbol)
+	requireAlignedStack(u, code: 1)
+	requireWord(u, held: arm64FramePointer, code: 2)
+	requireWord(u, held: arm64LinuxHostArg(3), code: 3)
+	requireWord(u, held: arm64LinuxHostArg(4), code: 4)
+	encodeArm64MrsTpidr(u.asm.code, dest: stubSecond)
+	u.asm.arm64MovImm(stubTemp, value: loaderThread)
+	requireWord(u, held: stubSecond, code: 5)
+	u.asm.arm64MovImm(stubTemp, value: loaderFini)
+	requireWord(u, held: arm64LinuxHostArg(5), code: 6)
+	u.asm.arm64MovImm(stubTemp, value: 2)
+	requireWord(u, held: arm64LinuxHostArg(1), code: 8)
+	u.asm.arm64LoadSymbol(stubTemp, symbol: start)
+	requireWord(u, held: arm64LinuxHostArg(6), code: 9)
+	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: wordBytes)
+	requireWord(u, held: arm64LinuxHostArg(2), code: 10)
+	u.asm.arm64Mov(stubSecond, src: arm64LinuxHostArg(0))
+	u.asm.arm64Mov(arm64LinuxHostArg(0), src: arm64LinuxHostArg(1))
+	u.asm.arm64Mov(arm64LinuxHostArg(1), src: arm64LinuxHostArg(2))
+	u.arm64CallRegister(stubSecond)
+	exitArm64Linux(u, code: 11)
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtServeForeign))
+	requireAlignedStack(u, code: 12)
+	u.asm.arm64LoadSymbol(stubTemp, symbol: start)
+	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: wordBytes)
+	requireWord(u, held: arm64InternalArg(0), code: 13)
+	u.asm.arm64Address(stubTemp, symbol: foreignSignalSymbol)
+	requireWord(u, held: arm64InternalArg(1), code: 14)
+	u.asm.arm64CallSymbol(foreignSignalSymbol)
+	exitArm64Linux(u, code: servedExitCode as FullRangeInt)
+	u.asm.endLabels()
+	return u
+end 'arm64WorkerProgram'
+
+// Arm64Start is how such a program is started: by the kernel, by the stand-in for a loader, or by this host's loader, whose C then calls the
+// worker's main.
+enum Arm64Start
+	byHand
+	loaded
+	underLoader
+end 'Arm64Start'
+
+function arm64WorkerLinked(start Arm64Start) returns Linked
+	var own = UnitList.create(0)
+	own.push(servingUnitOf(arm64Linux))
+	own.push(arm64WorkerProgram())
+	let entry = loadedSymbol if start == Arm64Start.loaded else ir.rtSymbol(ir.Rt.rtEntry)
+	return linkedFrom(LinkUnits.make(testReady(arm64Linux, count: false), own: own), entry: entry, platform: arm64Linux)
+end 'arm64WorkerLinked'
+
+// expectArm64Start holds a start with the argument to its exit code and to what it writes to standard error, and on a host that does not
+// run arm64 Linux links the program alone.
+function expectArm64Start(start Arm64Start, argument String, code ExitCode, told String)
+	let linked = arm64WorkerLinked(start)
+	if ast.Target.host().name() != arm64Linux.name() then return
+	let under = Option.some(hostLoader(ast.TargetArch.arm64)) if start == Arm64Start.underLoader else Option.none
+	let out = runImageCollected(linked.image, name: "maxon_foreign_role", arguments: [argument.clone()], under: under)
+	if target.shellExitCodeOf(out.status) != code then panic("started {start.name} with {Hex.encode(argument.toByteArray())}, the program {target.endWords(out.status)}, expected {code}")
+	table.assertEqStr(out.stderr, expected: told, label: "standard error")
+end 'expectArm64Start'
+
+test 'an arm64 Linux program with the marker of a foreign worker is refused when started by hand and serves inside C under a loader, and else runs main'
+	expectArm64Start(Arm64Start.byHand, argument: foreignMarkerArgument, code: 127, told: foreignRoleUnloaded)
+	for start in [Arm64Start.loaded, Arm64Start.underLoader] 'loaders'
+		expectArm64Start(start, argument: foreignMarkerArgument, code: servedExitCode, told: "")
+	end 'loaders'
+	for start in Arm64Start.allCases 'starts'
+		for other in ["", "\u0001", "maxon-foreign", "\u0001maxon-foreig", "\u0001maxon-foreigner", "\u0001maxon-reaper"] 'others'
+			expectArm64Start(start, argument: other, code: ownExitCode, told: "")
+		end 'others'
+	end 'starts'
+end 'an arm64 Linux program with the marker of a foreign worker is refused when started by hand and serves inside C under a loader, and else runs main'

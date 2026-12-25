@@ -148,7 +148,7 @@ end 'MapNumbers'
 
 // emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
 // count. It zeroes the frame pointer before it runs main, as x64's does (emitDeepestFrame).
-function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
+function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: stubTemp)
 	u.asm.arm64MovImm(stubTemp, value: linuxStdinFd)
@@ -157,6 +157,7 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: stubTemp)
 	u.asm.arm64MovImm(stubTemp, value: linuxStderrFd)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: stubTemp)
+	if servesForeign then u.asm.arm64CallSymbol(foreignRoleSymbol)
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
 	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
@@ -170,6 +171,66 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64LinuxEntry'
+
+// emitArm64LinuxForeignRole is emitLinuxForeignRole on arm64, whose loader passes the function that ends the libraries it loaded in x0.
+// Nothing reads or writes by the stack pointer before the call of C, nor in the entry before the main thread has its own stack: musl's
+// loader moves the arguments up by a word for each of its own and leaves the stack pointer at them, which may be no multiple of 16.
+function emitArm64LinuxForeignRole(mutates u CodeUnit)
+	let start = stubTemp
+	let found = stubFourth
+	let foundByte = stubFifth
+	let markerByte = target.Arm64Register.x14
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignRoleSymbol)
+	let ordinary = u.asm.newLabel()
+	let unloaded = u.asm.newLabel()
+	u.asm.arm64LoadSymbol(start, symbol: ir.rtSymbol(ir.Rt.rtProcessStart))
+	u.asm.arm64Load(stubSecond, base: start, disp: 0)
+	u.asm.arm64CmpImm(stubSecond, value: foreignMarkerIndex)
+	u.asm.arm64BranchIf(MCond.belowEqual, label: ordinary)
+	u.asm.arm64Load(stubSecond, base: start, disp: (1 + foreignMarkerIndex) * wordBytes)
+	u.asm.arm64AddressData(stubThird, dataOffset: u.data.textOffset(foreignMarker()))
+	u.asm.arm64MovImm(found, value: 0)
+	let next = u.asm.newLabel()
+	u.asm.bind(next)
+	u.asm.arm64LoadByte(foundByte, base: stubSecond, index: found)
+	u.asm.arm64LoadByte(markerByte, base: stubThird, index: found)
+	// It stops at the first byte that differs, so it reads nothing past the end of a shorter argument.
+	u.asm.arm64Cmp(foundByte, right: markerByte)
+	u.asm.arm64BranchIf(MCond.notEqual, label: ordinary)
+	u.asm.arm64AddImm(found, src: found, value: 1)
+	u.asm.arm64BranchIfNotZero(foundByte, label: next)
+	u.asm.arm64Address(stubSecond, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.arm64Load(stubSecond, base: stubSecond, disp: foreignImportDisp(WorkerImport.libcStartMain) as FullRangeInt)
+	u.asm.arm64BranchIfZero(stubSecond, label: unloaded)
+	emitArm64DeepestFrame(u)
+	u.asm.arm64Mov(arm64LinuxHostArg(5), src: arm64LinuxHostArg(0))
+	u.asm.arm64Address(arm64LinuxHostArg(0), symbol: foreignRoleMainSymbol)
+	u.asm.arm64Load(arm64LinuxHostArg(1), base: start, disp: 0)
+	u.asm.arm64AddImm(arm64LinuxHostArg(2), src: start, value: wordBytes)
+	u.asm.arm64MovImm(arm64LinuxHostArg(3), value: noStartFunction)
+	u.asm.arm64MovImm(arm64LinuxHostArg(4), value: noStartFunction)
+	u.asm.arm64Mov(arm64LinuxHostArg(6), src: start)
+	encodeArm64AndRegMask(u.asm.code, dest: target.Arm64Register.sp, src: start, imm: 0 - (arm64StackAlignment as FullRangeInt))
+	u.arm64CallRegister(stubSecond)
+	u.asm.arm64Brk()
+	u.asm.bind(ordinary)
+	u.asm.arm64Ret()
+	emitArm64LineAndExit(u, system: ast.TargetSystem.linux, at: unloaded, line: foreignRoleUnloaded, code: startRefusedExitCode)
+	emitArm64ForeignRoleMain(u)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignSignalSymbol)
+	u.asm.arm64Ret()
+end 'emitArm64LinuxForeignRole'
+
+// emitArm64ForeignRoleMain is emitForeignRoleMain on arm64 (AAPCS64: argc in x0, argv in x1).
+function emitArm64ForeignRoleMain(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignRoleMainSymbol)
+	u.asm.arm64Mov(arm64InternalArg(0), src: arm64LinuxHostArg(1))
+	u.asm.arm64Address(arm64InternalArg(1), symbol: foreignSignalSymbol)
+	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+end 'emitArm64ForeignRoleMain'
 
 // emitArm64RunMainAndExit runs main by rt.runMain and ends the program with what it returns through the exit door, as x64's
 // emitRunMainAndExit does.
@@ -191,14 +252,19 @@ end 'emitArm64StubPanic'
 // emitArm64ContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's
 // panic is not to run, as x64's emitContextlessPanic does: the stub writes the line itself and exits with the panic code.
 function emitArm64ContextlessPanic(mutates u CodeUnit, system ast.TargetSystem, at LabelID, message String)
+	emitArm64LineAndExit(u, system: system, at: at, line: "panic: {message}\n", code: fatalExitCode)
+end 'emitArm64ContextlessPanic'
+
+// emitArm64LineAndExit is emitLineAndExit on arm64.
+function emitArm64LineAndExit(mutates u CodeUnit, system ast.TargetSystem, at LabelID, line String, code FullRangeInt)
 	u.asm.bind(at)
-	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
+	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset(line))
 	u.asm.arm64Load(arm64StubArg(2), base: stubSecond, disp: 0)
 	u.asm.arm64AddImm(arm64StubArg(1), src: stubSecond, value: wordBytes)
 	emitArm64StderrWrite(u, system: system)
-	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
+	u.asm.arm64MovImm(arm64StubArg(0), value: code)
 	emitArm64Exit(u, system: system)
-end 'emitArm64ContextlessPanic'
+end 'emitArm64LineAndExit'
 
 // emitArm64GuardedMap maps bytes as emitArm64Map does and makes their lowest page the guard, which faults when the stack
 // above it overflows; the address is in stubReserve. It goes to failed when the system refuses either.
