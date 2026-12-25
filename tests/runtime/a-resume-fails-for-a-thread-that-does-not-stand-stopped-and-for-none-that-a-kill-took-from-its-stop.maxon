@@ -1,7 +1,8 @@
 // The kernel refuses a resume with one error for a thread that runs, for one that another OS thread traces, and for one that a kill has
 // taken from its stop. The first two are mistakes of the caller, who is told so. Of the last the caller could not know, and it learns of
 // the end by the thread's next report. The kill is seen here by a wait of the kernel's that takes nothing, so that the resume comes
-// after the thread's end and before the runtime has taken it.
+// after the thread's end and before the runtime has taken it, and then again once the runtime has taken it and nobody has read it. A
+// resume by another OS thread is refused at both, and takes nothing from the tracer's own.
 // with: runtime/leavers
 // with: runtime/members
 // with: runtime/looks
@@ -10,7 +11,12 @@
 //> a thread that runs: resumed false
 //> a stopped thread, by another OS thread: resumed false
 //> a stopped thread: resumed true, and again: false
-//> a thread that was killed at its stop: resumed true, and again: false
+//> killed at its stop, by another OS thread: resumed false
+//> killed at its stop: resumed true, and again: false
+//> its end is then reported: true
+//> once the end was read: resumed false
+//> killed at its stop, its end taken in, by another OS thread: resumed false
+//> killed at its stop, its end taken in: resumed true, and again: false
 //> its end is then reported: true
 //> once the end was read: resumed false
 
@@ -40,20 +46,34 @@ function endedUntaken(thread Count)
 	if failed(answered) then panic("the end of the thread {thread} cannot be awaited: {errnoOf(answered)}")
 end 'endedUntaken'
 
-function main() returns ExitCode
-	let pin = schedPinToken()
+function seizedChild() returns Count
 	let child = waitingChild()
 	if traceRequest(ptraceSeize, a1: child, a2: 0, a3: 0) == 0 then panic("the child {child} was not seized")
+	return child
+end 'seizedChild'
+
+// resumedOnceKilled kills a stopped thread and resumes it once its end is in the kernel, or taken into the runtime.
+function resumedOnceKilled(child Count, how String, taken bool)
+	stopped(child)
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	endedUntaken(child)
+	var status = 0 as Count
+	if taken and traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventNoDeadline, looks: false, leaves: true, cancels: false) != child then panic("the end of {child} was not taken in")
+	print("{how}, by another OS thread: resumed {await async resumes(child)}\n")
+	print("{how}: resumed {resumes(child)}, and again: {resumes(child)}\n")
+	print("its end is then reported: {traceIsEnd(reported(child))}\n")
+	print("once the end was read: resumed {resumes(child)}\n")
+end 'resumedOnceKilled'
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let child = seizedChild()
 	print("a thread that runs: resumed {resumes(child)}\n")
 	stopped(child)
 	print("a stopped thread, by another OS thread: resumed {await async resumes(child)}\n")
 	print("a stopped thread: resumed {resumes(child)}, and again: {resumes(child)}\n")
-	stopped(child)
-	_ = osProcessSignal(child, signal: heldKillSignal)
-	endedUntaken(child)
-	print("a thread that was killed at its stop: resumed {resumes(child)}, and again: {resumes(child)}\n")
-	print("its end is then reported: {traceIsEnd(reported(child))}\n")
-	print("once the end was read: resumed {resumes(child)}\n")
+	resumedOnceKilled(child, how: "killed at its stop", taken: false)
+	resumedOnceKilled(seizedChild(), how: "killed at its stop, its end taken in", taken: true)
 	schedUnpinToken(pin)
 	return 0
 end 'main'
