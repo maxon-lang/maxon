@@ -106,7 +106,7 @@ end 'storePlaced'
 // loadNumber is the word that the program has for the number or the bool of C at place, a value of the type t.
 function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, place ForeignPlace, t ast.TypeID, cType ast.CType) returns Reg
 	let raw = loadPlaced(l, place: place, cType: cType)
-	let word = match cType 'type'
+	let number = match cType 'type'
 		int8 or
 		int16 or
 		int32 gives signExtended(l, v: raw, bits: bitsOfC(cType))
@@ -115,24 +115,27 @@ function loadNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		uint16 or
 		uint32 or
 		uint64 or
+		float32 or
 		float64 gives raw
 		byteBool gives compareWith(l, op: CmpOp.cmpNe, a: raw, value: 0 as Word, unsigned: true)
-		float32 gives runtime(l, symbol: Rt.rtForeignWidened, kind: IrKind.kindScalar, args: argsOf1(raw))
 		pointer gives panic("ir: a pointer of C's among its numbers")
 	end 'type'
-	return heldAtEnds(l, p: p, ms: ms, v: word, t: t, cType: cType)
+	return numberOfC(l, p: p, ms: ms, v: number, t: t, cType: cType)
 end 'loadNumber'
 
-// heldAtEnds is the number that the program has for v, its word for a value of the type t that crossed as cType. An end of t
-// that no float is comes back as itself for the float of C's nearest to it that lies past it, which is what a value at that end
-// goes to C as. Any other float past an end stays itself, for the range check to refuse.
-function heldAtEnds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
+// numberOfC is the number that the program has for v, the word of a value of the type t that crossed as cType: the double of the 32-bit
+// float whose bits v has, and v itself for any other. An end of t that no float is comes back as itself for the float of C's
+// nearest to it that lies past it, which is what a value at that end goes to C as. Any other float past an end stays itself, for the range
+// check to refuse.
+function numberOfC(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, cType ast.CType) returns Reg
 	if cType != ast.CType.float32 then return v
-	let low = heldAtEnd(l, v: v, bound: ast.floatLowBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.less)
+	let double = runtime(l, symbol: Rt.rtForeignWidened, kind: IrKind.kindScalar, args: argsOf1(v))
+	let low = heldAtEnd(l, v: double, bound: ast.floatLowBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.less)
 	return heldAtEnd(l, v: low, bound: ast.floatHighBits(ms.types, reads: p.types, t: t), past: ast.FloatOrder.greater)
-end 'heldAtEnds'
+end 'numberOfC'
 
-// heldAtEnd is heldAtEnds of one end, which past says the side of.
+// heldAtEnd is the end bound of a type for a double v that is the float nearest to it and past it, on the side that past says, and v
+// itself for any other.
 function heldAtEnd(mutates l Lowerer, v Reg, bound Count, past ast.FloatOrder) returns Reg
 	let nearest = ast.floatSingleNearest(bound)
 	if ast.floatCompare(nearest, b: bound) != past then return v
@@ -149,8 +152,15 @@ function signExtended(mutates l Lowerer, v Reg, bits Count) returns Reg
 	return binConst(l, op: BinOp.binSub, a: turned, value: sign, unsigned: true)
 end 'signExtended'
 
+// numberToC is the word that C is given for the number v as cType: the bits of the nearest 32-bit float, and v itself for any other. The
+// program makes them, and the double of a float that comes back (numberOfC), and no stub does: in the worker the processor rounds, and
+// flushes denormals to 0, as the library last had it do.
+function numberToC(mutates l Lowerer, v Reg, cType ast.CType) returns Reg
+	return runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v)) if cType == ast.CType.float32 else v
+end 'numberToC'
+
 function storeNumber(mutates l Lowerer, place ForeignPlace, cType ast.CType, v Reg)
-	let word = runtime(l, symbol: Rt.rtForeignNarrowed, kind: IrKind.kindScalar, args: argsOf1(v)) if cType == ast.CType.float32 else v
+	let word = numberToC(l, v: v, cType: cType)
 	storePlaced(l, place: place, cType: cType, v: word)
 end 'storeNumber'
 

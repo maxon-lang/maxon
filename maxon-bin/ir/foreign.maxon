@@ -486,7 +486,8 @@ function lendByValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		_ = lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: argument.given)
 		return
 	end 'record'
-	let word = checkedAddress(l, p: p, ms: ms, call: call, t: argument.ty, v: argument.given) if value.scalarType() == ast.CType.pointer else argument.given
+	let cType = value.scalarType()
+	let word = checkedAddress(l, p: p, ms: ms, call: call, t: argument.ty, v: argument.given) if cType == ast.CType.pointer else numberToC(l, v: argument.given, cType: cType)
 	giveWord(l, call: call, at: argument.at, v: word)
 end 'lendByValue'
 
@@ -626,8 +627,9 @@ end 'crossedResult'
 function scalarResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, word Reg, crossed ast.CType, t ast.TypeID) returns Reg
 	if crossed == ast.CType.pointer then return addressValue(l, p: p, ms: ms, number: call.number, address: word, t: t)
 	if crossed == ast.CType.byteBool then return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
-	let number = heldAtEnds(l, p: p, ms: ms, v: word, t: t, cType: crossed)
 	let outside = call.failing(ForeignFailure.outOfRange, l: l)
+	if crossed == ast.CType.float32 then requireSingle(l, word: word, outside: outside)
+	let number = numberOfC(l, p: p, ms: ms, v: word, t: t, cType: crossed)
 	requireNumber(l, p: p, ms: ms, word: number, t: t, crossed: crossed, outside: outside)
 	return number
 end 'scalarResult'
@@ -680,12 +682,13 @@ function requireFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		branchUnless(l, cond: inRange, fail: outside)
 		return
 	end 'bounded'
-	let past = table.successor(largest)
-	if past == ast.floatInfinityBits then return
-	let magnitude = binConst(l, op: BinOp.binAnd, a: v, value: floatWord(ast.floatMagnitudeMask), unsigned: true)
-	// What is larger than the C type holds and still finite starts at past: less past, it is below the span up to infinity.
-	let over = binConst(l, op: BinOp.binSub, a: magnitude, value: floatWord(past), unsigned: true)
-	let span = try ast.floatInfinityBits - past otherwise panic("ir: a C type whose largest number is past infinity")
-	let inside = compareWith(l, op: CmpOp.cmpGe, a: over, value: floatWord(span), unsigned: true)
-	branchUnless(l, cond: inside, fail: outside)
 end 'requireFloat'
+
+// requireSingle goes to outside where the word that a C function gave as a float has a bit above the float's 32, which no stub leaves:
+// widened without them it would pass for a value that nobody gave.
+function requireSingle(mutates l Lowerer, word Reg, outside BlockID)
+	let inside = compareWith(l, op: CmpOp.cmpLe, a: word, value: singleMostWord as Word, unsigned: true)
+	branchUnless(l, cond: inside, fail: outside)
+end 'requireSingle'
+
+let singleMostWord = 0xFFFFFFFF

@@ -9489,7 +9489,7 @@ field of a record, an element of an array and a result.
 
 `bool` is C's one-byte `bool`: 0 from C is `false` and any other byte is `true`. Windows' `BOOL` is an `int`, so declare
 it `CInt`. NaN and the infinities cross where the type is `CFloat` or `CDouble` itself. A `CFloat` is held as a double and
-rounded to a `float` where it crosses. Where an end of a range under `CFloat` is no `float`, the `float` nearest to it
+rounded to the nearest `float` where it crosses, whatever rounding the library left on. Where an end of a range under `CFloat` is no `float`, the `float` nearest to it
 comes back from C as that end, so a value sent and given back unchanged is in its range, and any other `float` past an end
 is outside it.
 

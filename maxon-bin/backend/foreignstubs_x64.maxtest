@@ -76,8 +76,8 @@ function resultCases() returns ResultCases
 	cases.push(ResultCase.make(Option.some(ast.CType.uint64), keep: keepWord, widen: ""))
 	// and r8, 255; setne r8b; movzx r8, r8b
 	cases.push(ResultCase.make(Option.some(ast.CType.byteBool), keep: keepWord, widen: "49 81 e0 ff 00 00 00 41 0f 95 c0 4d 0f b6 c0"))
-	// movq xmm0, r8; cvtss2sd xmm0, xmm0; movq r8, xmm0
-	cases.push(ResultCase.make(Option.some(ast.CType.float32), keep: keepFloat, widen: "66 49 0f 6e c0 f3 0f 5a c0 66 49 0f 7e c0"))
+	// shl r8, 32; shr r8, 32
+	cases.push(ResultCase.make(Option.some(ast.CType.float32), keep: keepFloat, widen: "49 c1 e0 20 49 c1 e8 20"))
 	cases.push(ResultCase.make(Option.some(ast.CType.float64), keep: keepFloat, widen: ""))
 	cases.push(ResultCase.make(Option.some(ast.CType.pointer), keep: keepWord, widen: ""))
 	return cases
@@ -114,22 +114,19 @@ test 'a stub passes words and floats by their position, and those past the fourt
 	goldenPrefix(golden, frame: "48 83 ec 50")
 	emitHex(golden, hex: "49 8b 42 40") // mov rax, [r10+64]
 	emitHex(golden, hex: "48 89 44 24 20") // mov [rsp+32], rax
-	emitHex(golden, hex: "f2 41 0f 10 42 48") // movsd xmm0, [r10+72]
-	emitHex(golden, hex: "f2 0f 5a c0") // cvtsd2ss xmm0, xmm0
-	emitHex(golden, hex: "66 48 0f 7e c0") // movq rax, xmm0
+	emitHex(golden, hex: "49 8b 42 48") // mov rax, [r10+72]
 	emitHex(golden, hex: "48 89 44 24 28") // mov [rsp+40], rax
 	emitHex(golden, hex: "49 8b 42 50") // mov rax, [r10+80]
 	emitHex(golden, hex: "48 89 44 24 30") // mov [rsp+48], rax
 	emitHex(golden, hex: "f2 41 0f 10 42 20") // movsd xmm0, [r10+32]
 	emitHex(golden, hex: "49 8b 52 28") // mov rdx, [r10+40]
 	emitHex(golden, hex: "f2 41 0f 10 52 30") // movsd xmm2, [r10+48]
-	emitHex(golden, hex: "f2 0f 5a d2") // cvtsd2ss xmm2, xmm2
 	emitHex(golden, hex: "4d 8b 4a 38") // mov r9, [r10+56]
 	emitHex(golden, hex: "41 ff d3") // call r11
 	emitHex(golden, hex: keepFloat)
 	goldenErrors(golden)
 	emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
-	emitHex(golden, hex: "66 49 0f 6e c0 f3 0f 5a c0 66 49 0f 7e c0") // widen the 32-bit float
+	emitHex(golden, hex: "49 c1 e0 20 49 c1 e8 20") // shl r8, 32; shr r8, 32
 	goldenEpilogue(golden)
 	expectStubCode(mixedSignature(), golden: golden)
 end 'a stub passes words and floats by their position, and those past the fourth above the shadow space'
@@ -139,7 +136,6 @@ test 'a stub passes the float registers of the odd positions and the word regist
 	goldenPrefix(golden, frame: "48 83 ec 30")
 	emitHex(golden, hex: "49 8b 4a 20") // mov rcx, [r10+32]
 	emitHex(golden, hex: "f2 41 0f 10 4a 28") // movsd xmm1, [r10+40]
-	emitHex(golden, hex: "f2 0f 5a c9") // cvtsd2ss xmm1, xmm1
 	emitHex(golden, hex: "4d 8b 42 30") // mov r8, [r10+48]
 	emitHex(golden, hex: "f2 41 0f 10 5a 38") // movsd xmm3, [r10+56]
 	emitHex(golden, hex: "41 ff d3") // call r11
@@ -300,13 +296,20 @@ let fourBits = 0x4010000000000000
 
 let tenBits = 0x4024000000000000
 
-let eightBits = 0x4020000000000000
-
 let fortyEightBits = 0x4048000000000000
 
 let tenTwentyFourBits = 0x4090000000000000
 
 let twoAndAHalfBits = 0x4004000000000000
+
+// The bits of the 32-bit floats: a word that a stub passes or gives has them, and zeros above.
+let twoSingle = 0x40000000
+
+let threeSingle = 0x40400000
+
+let eightSingle = 0x41000000
+
+let twoAndAHalfSingle = 0x40200000
 
 function ownSignature(args CTypes, result ast.CType) returns ast.ForeignSignature
 	return stubSignature(args, result: Option.some(result))
@@ -546,7 +549,7 @@ function runChecks() returns RunChecks
 	checks.push(libraryCall(ucrtSlot, name: "pow\0", args: [d, d], result: d, values: wordArgs([twoBits, tenBits]), expected: tenTwentyFourBits))
 	checks.push(libraryCall(ucrtSlot, name: "ldexp\0", args: [d, i], result: d, values: wordArgs([threeBits, 4]), expected: fortyEightBits))
 	checks.push(libraryCall(ucrtSlot, name: "fma\0", args: [d, d, d], result: d, values: wordArgs([twoBits, threeBits, fourBits]), expected: tenBits))
-	checks.push(libraryCall(ucrtSlot, name: "powf\0", args: [f, f], result: f, values: wordArgs([twoBits, threeBits]), expected: eightBits))
+	checks.push(libraryCall(ucrtSlot, name: "powf\0", args: [f, f], result: f, values: wordArgs([twoSingle, threeSingle]), expected: eightSingle))
 	checks.push(libraryCall(ucrtSlot, name: "atoi\0", args: [p], result: i, values: [StubArg.text("-5\0")], expected: -5))
 	checks.push(libraryCall(ucrtSlot, name: "strlen\0", args: [p], result: ast.CType.uint64, values: [StubArg.text("hello\0")], expected: 5))
 	checks.push(ordinalComparison(1, expected: 2))
@@ -576,9 +579,9 @@ function runChecks() returns RunChecks
 	checks.push(ownCall(stackAlignment, args: [w, w, w, w, w, w], result: p, values: wordArgs([1, 2, 3, 4, 5, 6]), expected: 8))
 	checks.push(ownCall(clobbersShadow, args: [w], result: w, values: wordArgs([77]), expected: 77))
 	checks.push(ownCall(fifthWord, args: [w, w, w, w, w], result: w, values: wordArgs([1, 2, 3, 4, 55]), expected: 55))
-	checks.push(ownCall(fifthFloat, args: [w, w, w, w, f], result: f, values: wordArgs([1, 2, 3, 4, twoAndAHalfBits]), expected: twoAndAHalfBits))
+	checks.push(ownCall(fifthFloat, args: [w, w, w, w, f], result: f, values: wordArgs([1, 2, 3, 4, twoAndAHalfSingle]), expected: twoAndAHalfSingle))
 	checks.push(ownCall(sixthDouble, args: [w, w, w, w, w, d], result: d, values: wordArgs([1, 2, 3, 4, 5, twoAndAHalfBits]), expected: twoAndAHalfBits))
-	checks.push(ownCall(secondFloat, args: [d, f], result: f, values: wordArgs([oneBits, twoAndAHalfBits]), expected: twoAndAHalfBits))
+	checks.push(ownCall(secondFloat, args: [d, f], result: f, values: wordArgs([oneBits, twoAndAHalfSingle]), expected: twoAndAHalfSingle))
 	checks.push(manyArgumentsCall())
 	pushRecordChecks(checks)
 	return checks
@@ -685,13 +688,44 @@ function expectAfter(mutates u CodeUnit, disp Imm32, expected Option with FullRa
 	end 'expected'
 end 'expectAfter'
 
-function exitWith(mutates u CodeUnit, code FullRangeInt)
-	u.asm.movImm(rcx, imm: code)
-	u.asm.callImport(ast.HostImport.exitProcess)
+function exitWith(mutates u CodeUnit, code FullRangeInt, system ast.TargetSystem)
+	match system 'system'
+		windows then exitWindows(u, code: code)
+		linux then exitLinux(u, code: code)
+		macos or
+		wasi panic("x64 has no stub of a foreign function on {system.name}")
+	end 'system'
 end 'exitWith'
 
-// runProgramUnit is a program that makes every check and exits with 0, or with the number, from 1, of the first that
-// fails.
+function exitWindows(mutates u CodeUnit, code FullRangeInt)
+	u.asm.movImm(rcx, imm: code)
+	u.asm.callImport(ast.HostImport.exitProcess)
+end 'exitWindows'
+
+// emitRunChecks makes every check, ends the program with 0, or with the number, from 1, of the first that fails, and writes the table of
+// the stubs that it calls through.
+function emitRunChecks(mutates u CodeUnit, checks RunChecks, platform ast.Target)
+	u.defineData(recordSlot, size: foreignCallArgumentsOffset + manyArguments * wordBytes)
+	u.defineData(placeSlot, size: placeOffset + longRecord + placeMarks.byteLength())
+	var failures = FailLabels.create(0)
+	for (index, check) in checks.enumerated() 'checks'
+		let fail = u.asm.newLabel()
+		failures.push(fail)
+		emitRunCheck(u, check: check, index: index as Count, fail: fail)
+	end 'checks'
+	exitWith(u, code: 0, system: platform.system)
+	for (index, fail) in failures.enumerated() 'failures'
+		u.asm.bind(fail)
+		exitWith(u, code: try (index as FullRangeInt) + 1 otherwise panic("a check past memory"), system: platform.system)
+	end 'failures'
+	var signatures = ast.ForeignSignatures.create(0)
+	for check in checks 'signatures'
+		signatures.push(check.signature.clone())
+	end 'signatures'
+	emitForeignStubTable(u, signatures: signatures, platform: platform)
+end 'emitRunChecks'
+
+// runProgramUnit is a program for Windows that makes the checks (emitRunChecks).
 function runProgramUnit(checks RunChecks) returns CodeUnit
 	var u = CodeUnit.new()
 	u.beginSection(SectionKind.intrinsic)
@@ -704,34 +738,13 @@ function runProgramUnit(checks RunChecks) returns CodeUnit
 	findFunction(u, slot: ucrtSlot, name: "_errno\0")
 	u.callRegister(rax)
 	u.asm.storeSymbol(errnoSlot, src: rax)
-	u.defineData(recordSlot, size: foreignCallArgumentsOffset + manyArguments * wordBytes)
-	u.defineData(placeSlot, size: placeOffset + longRecord + placeMarks.byteLength())
-	var failures = FailLabels.create(0)
-	for (index, check) in checks.enumerated() 'checks'
-		let fail = u.asm.newLabel()
-		failures.push(fail)
-		emitRunCheck(u, check: check, index: index as Count, fail: fail)
-	end 'checks'
-	exitWith(u, code: 0)
-	for (index, fail) in failures.enumerated() 'failures'
-		u.asm.bind(fail)
-		exitWith(u, code: try (index as FullRangeInt) + 1 otherwise panic("a check past memory"))
-	end 'failures'
+	emitRunChecks(u, checks: checks, platform: ast.Target.windowsX64())
 	emitOwnFunctions(u)
 	emitRecordFunctions(u)
-	var signatures = ast.ForeignSignatures.create(0)
-	for check in checks 'signatures'
-		signatures.push(check.signature.clone())
-	end 'signatures'
-	emitForeignStubTable(u, signatures: signatures, platform: ast.Target.windowsX64())
 	return u
 end 'runProgramUnit'
 
 test 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, and pass and return records'
-	var own = UnitList.create(0)
-	own.push(runProgramUnit(runChecks()))
-	var ready = UnitList.create(0)
-	var shares = table.Shares.make(Option.none)
-	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = linkedAlone(runProgramUnit(runChecks()), platform: ast.Target.windowsX64())
 	runWherePeLoads(linked.image, name: "maxon_foreign_stubs.exe", expectedCode: 0, expectedOutput: "")
 end 'stubs call functions of ucrtbase.dll and kernel32.dll, and C functions of each kind of result, and pass and return records'

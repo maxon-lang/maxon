@@ -31,9 +31,6 @@ let arm64StubTo = target.Arm64Register.x13
 
 let arm64StubCount = target.Arm64Register.x14
 
-// arm64StubVector is the number of a vector register that holds no argument.
-let arm64StubVector = 16 as Count
-
 // arm64ResultRoomRegister is the register that AAPCS64 gives C the address of the room for a result in memory in.
 let arm64ResultRoomRegister = target.Arm64Register.x8
 
@@ -203,7 +200,7 @@ end 'arm64StubPassScalar'
 function arm64StubPassInRegister(mutates u CodeUnit, t ast.CType, index Count, class CRegisterClass, number Count, widens bool)
 	match class 'class'
 		word then arm64StubLoadWord(u, into: arm64LinuxHostArg(number), t: t, index: index, widens: widens)
-		float then arm64StubLoadFloat(u, into: arm64StubFloatArg(number), t: t, index: index)
+		float then u.asm.arm64LoadVector(arm64StubFloatArg(number), base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
 	end 'class'
 end 'arm64StubPassInRegister'
 
@@ -212,20 +209,8 @@ function arm64StubLoadWord(mutates u CodeUnit, into target.Arm64Register, t ast.
 	if widens then arm64StubWiden(u, reg: into, widening: argumentWidening(t))
 end 'arm64StubLoadWord'
 
-// arm64StubLoadFloat loads the double whose bits the argument word index holds into the vector register of a number, narrowed where C
-// takes a 32-bit float.
-function arm64StubLoadFloat(mutates u CodeUnit, into Count, t ast.CType, index Count)
-	u.asm.arm64LoadVector(into, base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
-	if t == ast.CType.float32 then encodeArm64FcvtSD(u.asm.code, dest: arm64VectorOfNumber(into), src: arm64VectorOfNumber(into))
-end 'arm64StubLoadFloat'
-
 function arm64StubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, place CPlace, widens bool)
-	if t == ast.CType.float32 'narrowed'
-		arm64StubLoadFloat(u, into: arm64StubVector, t: t, index: index)
-		encodeArm64FmovXD(u.asm.code, dest: arm64StubWord, src: arm64VectorOfNumber(arm64StubVector))
-	end 'narrowed' else 'word'
-		arm64StubLoadWord(u, into: arm64StubWord, t: t, index: index, widens: widens)
-	end 'word'
+	arm64StubLoadWord(u, into: arm64StubWord, t: t, index: index, widens: widens)
 	arm64StubSettle(u, place: place, src: arm64StubWord)
 end 'arm64StubPassOnStack'
 
@@ -291,14 +276,12 @@ function arm64StubGiveScalar(mutates u CodeUnit, t ast.CType)
 	arm64StubWiden(u, reg: arm64ResultWord(), widening: resultWidening(t))
 end 'arm64StubGiveScalar'
 
-// arm64StubWiden widens the value of a C type in the low end of a register to a word. Its bool and its float are a result alone, when no
-// float register holds an argument.
+// arm64StubWiden widens the value of a C type in the low end of a register to a word.
 function arm64StubWiden(mutates u CodeUnit, reg target.Arm64Register, widening StubWidening)
 	match widening 'widening'
 		none then return
 		extended(bits, signed) then arm64StubExtend(u, reg: reg, bits: bits, signed: signed)
 		truth then arm64StubTruth(u, reg: reg)
-		double then arm64StubWidenFloat(u, reg: reg)
 	end 'widening'
 end 'arm64StubWiden'
 
@@ -307,11 +290,3 @@ function arm64StubTruth(mutates u CodeUnit, reg target.Arm64Register)
 	encodeArm64TstRegMask(u.asm.code, left: reg, imm: lowByteMask)
 	encodeArm64CsetReg(u.asm.code, dest: reg, cond: MCond.notEqual)
 end 'arm64StubTruth'
-
-// arm64StubWidenFloat makes the bits of a 32-bit float in the low half of a register the bits of its double.
-function arm64StubWidenFloat(mutates u CodeUnit, reg target.Arm64Register)
-	let scratch = arm64VectorOfNumber(arm64StubFloatArg(0))
-	encodeArm64FmovDX(u.asm.code, dest: scratch, src: reg)
-	encodeArm64FcvtDS(u.asm.code, dest: scratch, src: scratch)
-	encodeArm64FmovXD(u.asm.code, dest: reg, src: scratch)
-end 'arm64StubWidenFloat'

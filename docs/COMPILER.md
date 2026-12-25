@@ -6103,7 +6103,9 @@ room for: `rt.foreign.word` writes a number, a `bool` or an address there, `lend
 C gets the address of, a number, a record or the elements of an array, and has the word point at it. The parts of a value are written to
 the block, and read from it, at the offsets and in the widths that C has for them (`ast.foreignShape`, `maxon-bin/ir/foreignvalues.maxon`):
 a `CFloat` is narrowed from the double that the program has and widened again (`runtime/foreignfloats.maxon`), where an end of its
-type's range that no float is comes back as itself for the float nearest to it that lies past it (`heldAtEnds`). The elements of an array
+type's range that no float is comes back as itself for the float nearest to it that lies past it (`numberOfC`). One that is an argument or
+the result crosses so too, by its bits, and no stub converts it: in the worker the processor rounds, and gives and takes a denormal, as the
+library last set it to. The elements of an array
 cross in one copy where the program has them with the bytes that C has, and one by one elsewhere (`copiesWhole`). A block with padding, and one
 that only C writes, is cleared first, so that C and the program find the same bytes there in every call.
 

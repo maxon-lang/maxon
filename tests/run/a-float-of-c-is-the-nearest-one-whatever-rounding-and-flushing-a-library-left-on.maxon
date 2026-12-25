@@ -1,0 +1,105 @@
+// A C function changes how its thread rounds, and has it take and give a denormal as 0, and leaves that on, as C may. A 32-bit float that
+// crosses after it is still the nearest one to the program's number, and comes back as the number that it is: as an argument, as a
+// result, in an array and in a record. The function tells the bits that arrived, and that C still has the mode that it set.
+// with: foreigners
+// with: dlls
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> to the nearest: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
+//> to the nearest: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
+//> to the nearest: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
+//> toward zero: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
+//> toward zero: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
+//> toward zero: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
+//> up: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
+//> up: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
+//> up: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
+//> denormals as 0: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
+//> denormals as 0: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
+//> denormals as 0: 000116c2 000116c2 000116c2, 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476 0.0000000000000000000000000000000000000000999994610111476
+//> left behind: 0
+
+typealias Floats = Array with CFloat
+
+// Seen is what the function found: the mode without the marks of what C computed since, and the bits of each float that it was given.
+type Seen
+	export var mode as CUint32
+	export var argument as CUint32
+	export var element as CUint32
+	export var field as CUint32
+
+	static function nothing() returns Self
+		return Self{mode: 0, argument: 0, element: 0, field: 0}
+	end 'nothing'
+end 'Seen'
+
+type Weight
+	export var before as CUint32
+	export var value as CFloat
+
+	static function of(value CFloat) returns Self
+		return Self{before: 7, value: value}
+	end 'of'
+end 'Weight'
+
+// The function leaves the mode on, where it is not 0, and gives x back.
+foreign type Modes has library "mx-modes.dll"
+	foreign function which_copy(mode CUint32, x CFloat, mutates seen Seen, mutates list Floats, mutates weight Weight) returns CFloat
+end 'Modes'
+
+// Of the word that says how a thread of x64 computes with floats (MXCSR): every exception masked, and rounding to the nearest; the
+// two bits of the rounding; and the bits that have it give 0 for a denormal and take one as 0.
+let nearest = 0x1F80 as CUint32
+
+let towardZero = 0x7F80 as CUint32
+
+let upward = 0x5F80 as CUint32
+
+let denormalsAsZero = 0x9FC0 as CUint32
+
+// leavesMode is the code of the function, which clang made of this C:
+//   seen->mode = _mm_getcsr() & 0xFFC0; seen->argument = bits of x; seen->element = bits of list[0]; seen->field = bits of weight->value;
+//   if (mode) _mm_setcsr(mode); return x;
+function leavesMode() returns ByteArray
+	// push rax; movaps xmm0, xmm1; mov rax, [rsp + 0x30]; mov [rsp], ecx; stmxcsr [rsp + 4]; mov ecx, 0xFFC0
+	var code = [0x50, 0x0F, 0x28, 0xC1, 0x48, 0x8B, 0x44, 0x24, 0x30, 0x89, 0x0C, 0x24, 0x0F, 0xAE, 0x5C, 0x24, 0x04, 0xB9, 0xC0, 0xFF, 0x00, 0x00] as ByteArray
+	// and ecx, [rsp + 4]; mov [r8], ecx; movss [r8 + 4], xmm1; mov ecx, [r9]; mov [r8 + 8], ecx; mov eax, [rax + 4]
+	code.append([0x23, 0x4C, 0x24, 0x04, 0x41, 0x89, 0x08, 0xF3, 0x41, 0x0F, 0x11, 0x48, 0x04, 0x41, 0x8B, 0x09, 0x41, 0x89, 0x48, 0x08, 0x8B, 0x40, 0x04])
+	// mov [r8 + 12], eax; cmp dword [rsp], 0; je end; ldmxcsr [rsp]; end: pop rax; ret
+	code.append([0x41, 0x89, 0x40, 0x0C, 0x83, 0x3C, 0x24, 0x00, 0x74, 0x04, 0x0F, 0xAE, 0x14, 0x24, 0x58, 0xC3])
+	return code
+end 'leavesMode'
+
+function crossesIn(mutates c Modes, name String, mode CUint32) throws ForeignError
+	var seen = Seen.nothing()
+	var list = [1.0] as Floats
+	var weight = Weight.of(1.0)
+	_ = try c.which_copy(mode, x: 1.0, seen: seen, list: list, weight: weight)
+	for number in [0.1, 0.7, 1.0e-40] as Floats 'numbers'
+		list = [number] as Floats
+		weight = Weight.of(number)
+		let given = try c.which_copy(0, x: number, seen: seen, list: list, weight: weight)
+		if seen.mode != mode then print("C has another mode than it set: {seen.mode:x}\n")
+		print("{name}: {seen.argument:08x} {seen.element:08x} {seen.field:08x}, {given} {list.joined(" ")} {weight.value}\n")
+	end 'numbers'
+end 'crossesIn'
+
+function crosses(mutates c Modes) throws ForeignError
+	try crossesIn(c, name: "to the nearest", mode: nearest)
+	try crossesIn(c, name: "toward zero", mode: towardZero)
+	try crossesIn(c, name: "up", mode: upward)
+	try crossesIn(c, name: "denormals as 0", mode: denormalsAsZero)
+end 'crosses'
+
+function main() returns ExitCode
+	let top = try Directory.createTemporary("mx-foreign-modes-*") otherwise panic("no directory to work in")
+	try File.writeBinary(top.join("mx-modes.dll"), content: dllRunning(leavesMode())) otherwise panic("the DLL was not written")
+	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	var c = try Modes.open() otherwise panic("a worker did not start")
+	try crosses(c) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -97,9 +97,7 @@ test 'a System V stub counts words and floats apart, and passes those past the r
 	// The seventh word and the ninth float.
 	emitHex(golden, hex: "49 8b 82 80 00 00 00") // mov rax, [r10+128]
 	emitHex(golden, hex: "48 89 04 24") // mov [rsp], rax
-	emitHex(golden, hex: "f2 41 0f 10 82 98 00 00 00") // movsd xmm0, [r10+152]
-	emitHex(golden, hex: "f2 0f 5a c0") // cvtsd2ss xmm0, xmm0
-	emitHex(golden, hex: "66 48 0f 7e c0") // movq rax, xmm0
+	emitHex(golden, hex: "49 8b 82 98 00 00 00") // mov rax, [r10+152]
 	emitHex(golden, hex: "48 89 44 24 08") // mov [rsp+8], rax
 	emitHex(golden, hex: "49 8b 7a 20") // mov rdi, [r10+32]
 	emitHex(golden, hex: "f2 41 0f 10 42 28") // movsd xmm0, [r10+40]
@@ -345,3 +343,56 @@ test 'a System V stub keeps a record from the result registers of its words, and
 		expectSysVResult(Option.some(case.value.clone()), keep: case.keep, give: "48 8b 7d f8 48 8b 7f 20 48 8d 75 e8 {case.copies} 4d 31 c0")
 	end 'results'
 end 'a System V stub keeps a record from the result registers of its words, and writes its bytes and no more'
+
+let leavesModes = "test.leavesModes"
+
+let givesFloat = "test.givesFloat"
+
+let bitsOfFloat = "test.bitsOfFloat"
+
+let lastOnStack = "test.lastOnStack"
+
+// modesUnit is a program whose first call of C has its thread round toward zero and take and give a denormal as 0, and leaves that on, and
+// whose other calls pass a 32-bit float, in a register and on the stack, and get one.
+function modesUnit() returns CodeUnit
+	let f = ast.CType.float32
+	let i = ast.CType.uint32
+	// The float nearest to 0.1, which is above it, and a denormal.
+	let tenth = 0x3DCCCCCD
+	let denormal = 0x000116C2
+	var checks = RunChecks.create(0)
+	checks.push(ownCall(leavesModes, args: CTypes.create(0), result: i, values: StubArgs.create(0), expected: 0))
+	for bits in [tenth, denormal] 'floats'
+		checks.push(ownCall(bitsOfFloat, args: [f], result: i, values: wordArgs([bits]), expected: bits))
+		checks.push(ownCall(givesFloat, args: [f], result: f, values: wordArgs([bits]), expected: bits))
+		checks.push(ownCall(lastOnStack, args: repeated(f, count: 9), result: i, values: wordArgs([0, 0, 0, 0, 0, 0, 0, 0, bits]), expected: bits))
+	end 'floats'
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	asmPrologue(u)
+	u.defineData("test.errnoWord", size: wordBytes)
+	u.defineData(errnoSlot, size: wordBytes)
+	u.asm.leaSymbol(rax, symbol: "test.errnoWord")
+	u.asm.storeSymbol(errnoSlot, src: rax)
+	emitRunChecks(u, checks: checks, platform: ast.Target.linuxX64())
+	beginOwn(u, symbol: leavesModes)
+	// mov eax, 0xFFC0; push rax; ldmxcsr [rsp]; pop rax; xor eax, eax
+	emitHex(u.asm.code, hex: "b8 c0 ff 00 00 50 0f ae 14 24 58 31 c0")
+	u.asm.ret()
+	beginOwn(u, symbol: givesFloat)
+	u.asm.ret()
+	beginOwn(u, symbol: bitsOfFloat)
+	u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64LinuxHostFloatArg(0)))
+	u.asm.ret()
+	beginOwn(u, symbol: lastOnStack)
+	u.asm.loadWord32(rax, base: rsp, disp: wordBytes)
+	u.asm.ret()
+	return u
+end 'modesUnit'
+
+test 'a System V stub passes and gives a 32-bit float by its bits, whatever rounding and flushing C left on'
+	let platform = ast.Target.linuxX64()
+	let linked = linkedAlone(modesUnit(), platform: platform)
+	if ast.Target.host().name() == platform.name() then runImage(linked.image, name: "maxon_foreign_modes", expectedCode: 0, expectedOutput: "")
+end 'a System V stub passes and gives a 32-bit float by its bits, whatever rounding and flushing C left on'

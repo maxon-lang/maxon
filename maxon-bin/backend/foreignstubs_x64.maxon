@@ -218,35 +218,22 @@ function stubPassScalar(mutates u CodeUnit, t ast.CType, index Count, place CPla
 	end 'place'
 end 'stubPassScalar'
 
-// stubPassInRegister puts the argument whose word is at disp of the record in the register of a class with a number. A 32-bit float is
-// narrowed from the double's bits of its word.
+// stubPassInRegister puts the argument whose word is at disp of the record in the register of a class with a number.
 function stubPassInRegister(mutates u CodeUnit, t ast.CType, disp Imm32, class CRegisterClass, number Count, widens bool, system ast.TargetSystem)
 	match class 'class'
-		word then stubLoadWord(u, into: x64HostArg(system, index: number), t: t, disp: disp, widens: widens, system: system)
-		float then stubLoadFloat(u, into: stubFloatArg(system, number: number), t: t, disp: disp)
+		word then stubLoadWord(u, into: x64HostArg(system, index: number), t: t, disp: disp, widens: widens)
+		float then u.asm.loadFloatWord(stubFloatArg(system, number: number), base: r10, disp: disp)
 	end 'class'
 end 'stubPassInRegister'
 
-function stubLoadWord(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32, widens bool, system ast.TargetSystem)
+function stubLoadWord(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32, widens bool)
 	u.asm.load(into, base: r10, disp: disp)
-	if widens then stubWiden(u, reg: into, widening: argumentWidening(t), system: system)
+	if widens then stubWiden(u, reg: into, widening: argumentWidening(t))
 end 'stubLoadWord'
 
-function stubLoadFloat(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32)
-	u.asm.loadFloatWord(into, base: r10, disp: disp)
-	if t == ast.CType.float32 then u.asm.narrowFloat(into, src: into)
-end 'stubLoadFloat'
-
-// stubPassOnStack stores the argument whose word is at disp of the record in its place on the stack: the low half of the word of a
-// 32-bit float holds the float.
+// stubPassOnStack stores the argument whose word is at disp of the record in its place on the stack.
 function stubPassOnStack(mutates u CodeUnit, t ast.CType, disp Imm32, place CPlace, widens bool, system ast.TargetSystem)
-	if t == ast.CType.float32 'narrowed'
-		let scratch = stubFloatArg(system, number: 0)
-		stubLoadFloat(u, into: scratch, t: t, disp: disp)
-		u.asm.moveFromVector(rax, src: scratch)
-	end 'narrowed' else 'word'
-		stubLoadWord(u, into: rax, t: t, disp: disp, widens: widens, system: system)
-	end 'word'
+	stubLoadWord(u, into: rax, t: t, disp: disp, widens: widens)
 	stubSettle(u, place: place, src: rax, system: system)
 end 'stubPassOnStack'
 
@@ -345,16 +332,15 @@ end 'stubGiveRecord'
 // stubGiveScalar puts the C function's result in the internal convention's result register, widened by its type.
 function stubGiveScalar(mutates u CodeUnit, t ast.CType, system ast.TargetSystem)
 	u.asm.load(resultWord(), base: rbp, disp: stubResultSlot(system, offset: 0))
-	stubWiden(u, reg: resultWord(), widening: resultWidening(t), system: system)
+	stubWiden(u, reg: resultWord(), widening: resultWidening(t))
 end 'stubGiveScalar'
 
 // stubWiden widens the value of a C type in the low end of a register to a word.
-function stubWiden(mutates u CodeUnit, reg target.X64Register, widening StubWidening, system ast.TargetSystem)
+function stubWiden(mutates u CodeUnit, reg target.X64Register, widening StubWidening)
 	match widening 'widening'
 		none then return
 		extended(bits, signed) then stubExtend(u, reg: reg, bits: bits, signed: signed)
 		truth then stubTruth(u, reg: reg)
-		double then stubWidenFloat(u, reg: reg, system: system)
 	end 'widening'
 end 'stubWiden'
 
@@ -363,11 +349,3 @@ function stubTruth(mutates u CodeUnit, reg target.X64Register)
 	u.asm.andImm(reg, imm: lowByteMask)
 	u.asm.setccByte(MCond.notEqual, reg: reg)
 end 'stubTruth'
-
-// stubWidenFloat makes the bits of a 32-bit float in the low half of a register the bits of its double.
-function stubWidenFloat(mutates u CodeUnit, reg target.X64Register, system ast.TargetSystem)
-	let scratch = stubFloatArg(system, number: 0)
-	u.asm.moveToVector(scratch, src: reg)
-	u.asm.widenFloat(scratch, src: scratch)
-	u.asm.moveFromVector(reg, src: scratch)
-end 'stubWidenFloat'
