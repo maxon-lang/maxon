@@ -2712,3 +2712,39 @@ test 'a scan on one, two or every worker, in one chunk, a few or many, taken in 
 		if findings != "" then panic("dupescan: at {least} tokens,{findings}")
 	end 'sizes'
 end 'a scan on one, two or every worker, in one chunk, a few or many, taken in any order, is one thread taking every piece in order'
+
+// handled is a value with a handler block of its own, written on a line that indent starts.
+function handled(indent String) returns String
+	return "(try values.get(0) otherwise (e) 'bad'\n{indent}\tvar seen = 0 as Count\n{indent}\tseen = try seen + 1 otherwise panic(\"a\")\n{indent}\tseen = try seen + 1 otherwise panic(\"a\")\n{indent}\tpanic(\"handled \{seen\}\")\n{indent}end 'bad')"
+end 'handled'
+
+// requireCopies holds two files of the text to one group of the scope's two places.
+function requireCopies(text String, scope String)
+	requireScopes(scanned([text.clone(), text.clone()]), scopes: [scope.clone(), scope.clone()])
+end 'requireCopies'
+
+test 'a block of a parameter default is in no body'
+	let matched = "(match first 'kind'\n\t0 then print(\"none\")\n\tdefault then print(\"some\")\nend 'kind')"
+	for value in [handled(""), matched] 'defaults'
+		requireCopies("function sumPositive(values Array with Count, limit Count, first Count = {value}) returns Count\n{bodyOfOriginal}end 'sumPositive'\n", scope: "sumPositive")
+	end 'defaults'
+	let method = "type Sums\n\tfunction sum(values Array with Count, first Count = {handled("\t")}) returns Count\n\t\tvar total = first\n\t\tfor v in values 'each'\n\t\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\t\tend 'each'\n\t\treturn total\n\tend 'sum'\nend 'Sums'\n"
+	requireCopies(method, scope: "Sums.sum")
+end 'a block of a parameter default is in no body'
+
+test 'a clause holds the blocks it opens, whether or not a body follows it'
+	requireCopies("function run(values Array with Count) requires {handled("")} > 0\nend 'run'\n", scope: "run")
+	let both = "function run(values Array with Count) returns Count requires {handled("")} > 0\n\tvar seen = 0 as Count\n\tseen = try seen + 1 otherwise panic(\"a\")\n\tseen = try seen + 1 otherwise panic(\"a\")\n\tpanic(\"handled \{seen\}\")\nend 'run'\n"
+	let g = onlyGroup(scanned([both]))
+	requirePlace(g, at: 0, file: 0, firstLine: 2, lastLine: 5)
+	requirePlace(g, at: 1, file: 0, firstLine: 7, lastLine: 10)
+end 'a clause holds the blocks it opens, whether or not a body follows it'
+
+test 'a match with no arm does not end the statement that holds it'
+	let text = "function sum(values Array with Count, limit Count) returns Count\n\treturn (match limit 'm'\n\tend 'm') + values.count() + lowest(values, above: limit) + highest(values, below: limit) + middle(values, near: limit)\nend 'sum'\n"
+	requireCopies(text, scope: "sum")
+end 'a match with no arm does not end the statement that holds it'
+
+test 'a call of a name in parentheses names it'
+	requireCopies("function sum(values Array with Count, pick Picks) returns Count\n\tvar total = (lowest)(values, pick.first)\n\ttotal = try total + ((pick.last))(values) otherwise panic(\"sum overflows\")\n\treturn total\nend 'sum'\n", scope: "sum")
+end 'a call of a name in parentheses names it'

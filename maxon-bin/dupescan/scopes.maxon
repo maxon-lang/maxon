@@ -187,18 +187,22 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens, seed HashSeed) returns 
 	built.named = namedTokens(m.tree, toks: toks)
 	var next = 0 as Count
 	for d in drafts 'callables'
-		while next < blocks.count() and blockStart(blocks, at: next) < d.start 'before'
+		let lines = d.lines(m.tree)
+		let firstLine = m.tree.startOf(try lines.get(0) otherwise panic("dupescan: a callable with no line")) as Count
+		// A block before the first line is of a value that the header writes, a parameter's default, which is in no body.
+		while next < blocks.count() and blockStart(blocks, at: next) < firstLine 'before'
 			next = next + 1
 		end 'before'
 		let firstStretch = built.stretches.count()
+		let bodyStatements = built.statements.count()
+		let until = syntax.firstTokenFrom(toks, offset: d.until)
 		while next < blocks.count() and blockStart(blocks, at: next) < d.until 'blocks'
-			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, seed: seed, into: built)
+			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, until: until, seed: seed, into: built)
 			next = next + 1
 		end 'blocks'
-		let lines = d.lines(m.tree)
-		let first = syntax.firstTokenFrom(toks, offset: m.tree.startOf(try lines.get(0) otherwise panic("dupescan: a callable with no line")) as Count)
-		let last = syntax.firstTokenFrom(toks, offset: m.tree.startOf(try lines.get(backward(lines.count(), by: 1)) otherwise panic("dupescan: a callable with no line")) as Count)
-		built.callables.push(Callable.make(syntax.firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: syntax.firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
+		// The body is the first of the blocks, which the others lie in.
+		let lastLine = built.statementAt(backward(forward(bodyStatements, by: lines.count()), by: 1))
+		built.callables.push(Callable.make(syntax.firstTokenFrom(toks, offset: d.start), bodyFirst: syntax.firstTokenFrom(toks, offset: firstLine), bodyLimit: lastLine.limit, endLimit: lineLimit(toks, at: until), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
 	end 'callables'
 	alikeOwners(m.tree, toks: toks, into: built)
 	addOperandChains(m.tree, toks: toks, into: built)
@@ -470,12 +474,16 @@ function lineLimit(toks syntax.Tokens, at Count) returns Count
 	return at
 end 'lineLimit'
 
-// addBlock adds the block's statements, in order, and the stretches among them.
-function addBlock(tree ast.Tree, toks syntax.Tokens, stmts ast.NodeIDList, seed HashSeed, mutates into SyntaxTable)
+// addBlock adds the block's statements, in order, and the stretches among them. The block's last line ends before the
+// token at until.
+function addBlock(tree ast.Tree, toks syntax.Tokens, stmts ast.NodeIDList, until Count, seed HashSeed, mutates into SyntaxTable)
 	let first = into.statements.count()
-	for id in stmts 'statements'
+	for (i, id) in stmts.enumerated() 'statements'
 		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(id) as Count)
-		let limit = statementLimit(toks, start: start)
+		var following = until
+		let after = table.successor(i as Count)
+		if after < stmts.count() then following = syntax.firstTokenFrom(toks, offset: tree.startOf(stmts.get(after)) as Count)
+		let limit = statementLimit(toks, start: start, following: following)
 		into.statements.push(Statement.make(start, limit: limit, block: into.blocks, shape: shapeOf(seed, toks: toks, text: tree.text, named: into.named, start: start, limit: limit)))
 	end 'statements'
 	into.blocks = table.successor(into.blocks)
@@ -483,9 +491,10 @@ function addBlock(tree ast.Tree, toks syntax.Tokens, stmts ast.NodeIDList, seed 
 end 'addBlock'
 
 // statementLimit is past the newline that ends the statement whose first token is at start: the first at the statement's
-// own depth that no indented block follows. A `requires` clause of a header ends before the clause or the newline after it.
-function statementLimit(toks syntax.Tokens, start Count) returns Count
-	if (try toks.get(start) otherwise panic("dupescan: a statement past its tokens")).kind == syntax.TokenKind.kw_requires then return clauseLimit(toks, start: start)
+// own depth that no block of it follows. A `requires` clause of a header ends where clauseLimit says, before the line
+// that starts at following.
+function statementLimit(toks syntax.Tokens, start Count, following Count) returns Count
+	if (try toks.get(start) otherwise panic("dupescan: a statement past its tokens")).kind == syntax.TokenKind.kw_requires then return clauseLimit(toks, start: start, following: following)
 	var depth = 0 as Count
 	for t in start upto toks.count() 'tokens'
 		let kind = toks.get(t).kind
@@ -494,19 +503,38 @@ function statementLimit(toks syntax.Tokens, start Count) returns Count
 		end 'deeper' else if kind == syntax.TokenKind.dedent 'shallower'
 			depth = table.predecessor(depth)
 		end 'shallower' else if kind == syntax.TokenKind.newline and depth == 0 'line'
-			if t + 1 >= toks.count() or toks.get(t + 1).kind != syntax.TokenKind.indent then return t + 1
+			if t + 1 >= toks.count() then return t + 1
+			// A block with no line, a `match` with no arm, has its `end` right below its first line, not indented.
+			let next = toks.get(t + 1).kind
+			if next != syntax.TokenKind.indent and next != syntax.TokenKind.kw_end then return t + 1
 		end 'line'
 	end 'tokens'
 	panic("dupescan: a statement with no end of line")
 end 'statementLimit'
 
-function clauseLimit(toks syntax.Tokens, start Count) returns Count
-	for t in table.successor(start) upto toks.count() 'tokens'
-		let kind = toks.get(t).kind
-		if kind == syntax.TokenKind.kw_requires then return t
-		if kind == syntax.TokenKind.newline then return table.successor(t)
+// clauseLimit is past the clause's last line of code before following. Layout does not end a clause: a block that it
+// opens is indented as the body below it is. A directive's line between the clause and following is no part of it. Only
+// another clause may stand on the clause's own line, and the clause ends where that one starts.
+function clauseLimit(toks syntax.Tokens, start Count, following Count) returns Count
+	var limit = following
+	var ended = false
+	var first = syntax.TokenKind.kw_requires
+	var startsLine = false
+	for t in start upto following 'tokens'
+		let kind = (try toks.get(t) otherwise panic("dupescan: a clause past its tokens")).kind
+		if kind == syntax.TokenKind.newline 'newline'
+			if not syntax.isDirective(first) 'code'
+				limit = table.successor(t)
+				ended = true
+			end 'code'
+			startsLine = true
+		end 'newline' else if startsLine and kind != syntax.TokenKind.indent and kind != syntax.TokenKind.dedent 'word'
+			first = kind
+			startsLine = false
+		end 'word'
 	end 'tokens'
-	panic("dupescan: a clause with no end of line")
+	if not ended and (try toks.get(following) otherwise panic("dupescan: a clause past its tokens")).kind != syntax.TokenKind.kw_requires then panic("dupescan: a clause with no end of line")
+	return limit
 end 'clauseLimit'
 
 // shapeOf is the hash of the keys of the statement's tokens that are not layout, under the seed of the scan. It is kept
@@ -618,10 +646,14 @@ function caseToken(tree ast.Tree, toks syntax.Tokens, pattern ast.NodeID, at Cou
 	return nameBefore(tree, toks: toks, open: forward(at, by: 3), name: ast.patternMember(tree, id: pattern))
 end 'caseToken'
 
-// nameBefore is the token before the `(` at open, which the parse says is written name.
+// nameBefore is the token before the `(` at open, which the parse says is written name, inside the grouping parentheses
+// that a callee may stand in.
 function nameBefore(tree ast.Tree, toks syntax.Tokens, open Count, name String) returns Count
 	if (try toks.get(open) otherwise panic("dupescan: a name past its tokens")).kind != syntax.TokenKind.lParen then panic("dupescan: a call or a pattern with no '(' after its name")
-	let at = backward(open, by: 1)
+	var at = backward(open, by: 1)
+	while (try toks.get(at) otherwise panic("dupescan: a name past its tokens")).kind == syntax.TokenKind.rParen 'grouped'
+		at = backward(at, by: 1)
+	end 'grouped'
 	let tok = try toks.get(at) otherwise panic("dupescan: a name past its tokens")
 	let from = tok.start as Count
 	if tree.text.sliceBytes(from, endPos: forward(from, by: tok.length as Count)) != name then panic("dupescan: a '(' that does not follow the name the parse gives it")
