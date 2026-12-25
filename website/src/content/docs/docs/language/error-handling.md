@@ -113,7 +113,7 @@ written where the sidecar is beside the executable, as `maxon build` leaves it a
 build's sidecar (see [Stack traces](/docs/cli/#stack-traces)). A `wasm32-wasi` program writes the first line only.
 A panic ends the process at once, and a value still alive is not ended: no destructor runs and nothing is dropped. A
 recursion that outgrows its thread's stack stops with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, a stack trace and exit code 2 on
-every native target: `diag_base` is where the program's code starts in memory, against which `maxon debug --symbolize` maps
+every native target, and one whose calls lend one another more than 256 MiB of values with `panic: stack overflow` and the same: `diag_base` is where the program's code starts in memory, against which `maxon debug --symbolize` maps
 `rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](/docs/language/ranged-typealiases/#range-checks)).
 
