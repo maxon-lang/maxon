@@ -1,0 +1,41 @@
+// The system says which file a lock is of, and the identity that its file system gives only which waits may park. The test gives the
+// record of a second file the identity of the first, as a file system whose identities are not each a file's own does.
+// - The lock of the second is free, so its first try has it while this program holds the first's.
+// - Where the file system is not known to keep identities apart, a wait for the second, which another process holds, is in the system and no
+//   park behind the first's lock, and ends once that process lets go. The lock of the other process is here one that the test takes past
+//   the table (lockFileHandle).
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> the second lock is taken beside the first
+//> the second lock is waited for in the system
+
+function main() returns ExitCode
+	let onePath = pathOfLocked("one-identity-1.lock")
+	let otherPath = pathOfLocked("one-identity-2.lock")
+	let one = lockableFile(onePath)
+	let other = lockableFile(otherPath)
+	let elsewhere = lockableFile(otherPath)
+	let record = __Raw.loadWord(other, offset: fileLockOffset)
+	copyBytes(__Raw.wrappingAdd(__Raw.loadWord(one, offset: fileLockOffset), right: fileLockIdentityOffset), target: __Raw.wrappingAdd(record, right: fileLockIdentityOffset), count: fileIdentityBytes)
+	requireTaken(startParty(__Raw.codeAddress("locks"), argument: one))
+	requireTaken(startParty(__Raw.codeAddress("locks"), argument: other))
+	write(standardOutputStream, text: "the second lock is taken beside the first\n")
+	givesUp(other)
+	otherLocks(elsewhere)
+	__Raw.storeWord(record, offset: fileLockTrustOffset, value: fileLockUntrusted)
+	let waits = startHeld(__Raw.codeAddress("locks"), argument: other, holds: testHoldFileLockRefused, step: "the wait in the system")
+	otherGivesUp(elsewhere)
+	letHeldGo()
+	requireTaken(waits)
+	write(standardOutputStream, text: "the second lock is waited for in the system\n")
+	closes(one)
+	closes(other)
+	closes(elsewhere)
+	deletesLocked("one-identity-1.lock", path: onePath)
+	deletesLocked("one-identity-2.lock", path: otherPath)
+	return 0
+end 'main'

@@ -1,0 +1,24 @@
+// This program holds a shared lock of a file while a second run of it takes another and has a service ask for an exclusive one, which needs
+// both to let go. The second run waits for its service, so whatever the first does the wait never ends: it is reported there. The first
+// lets go only once the second has ended.
+// with: lockkeepers
+//> the second run: exited with 2, names the file: true
+
+function main() returns ExitCode
+	let lock = takenLock("halves.lock", kind: FileLockKind.shared)
+	if isSecondRun() then asksForAll()
+	print("the second run: {secondRunReporting([lockWaitLine("LockKeeper.take", path: "halves.lock")])}\n")
+	lockLetGo(lock)
+	deleteFiles(["halves.lock"])
+	return 0
+end 'main'
+
+function asksForAll()
+	let keeper = spawn LockKeeper.create()
+	let asked = try keeper.take("halves.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	print("unreached {await asked}\n")
+	keeper.stop()
+	Process.exit(1)
+end 'asksForAll'
+
+// unsupported-targets: wasm32-wasi

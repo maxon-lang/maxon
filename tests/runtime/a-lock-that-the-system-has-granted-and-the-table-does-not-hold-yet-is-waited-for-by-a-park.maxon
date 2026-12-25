@@ -1,0 +1,37 @@
+// The system's grant of a file's lock and the runtime's record of it are two steps. A green thread that is held between them
+// (testHoldFileLockTaken) has the lock with nothing that says so but its try: another that the system refuses then parks behind the try,
+// where a wait in the system would be for a lock of this program that nothing sees. It parks again once the hold is recorded, and has the
+// lock when that is given up.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> the second parks behind the grant
+//> the second parks behind the hold
+//> the second has the lock
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let path = pathOfLocked("granted.lock")
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	let holder = startHeld(__Raw.codeAddress("locks"), argument: first, holds: testHoldFileLockTaken, step: "the first lock")
+	let waiter = parksFor(second)
+	write(standardOutputStream, text: "the second parks behind the grant\n")
+	testHoldsChange(scheduler, clear: testHoldFileLockTaken, add: 0)
+	letHeldGo()
+	requireTaken(holder)
+	// The holder's end cleared every hold, the watch among them (heldStartRunner).
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	awaitLockParked(waiter)
+	write(standardOutputStream, text: "the second parks behind the hold\n")
+	givesUp(first)
+	requireTaken(waiter)
+	write(standardOutputStream, text: "the second has the lock\n")
+	closes(first)
+	closes(second)
+	deletesLocked("granted.lock", path: path)
+	return 0
+end 'main'

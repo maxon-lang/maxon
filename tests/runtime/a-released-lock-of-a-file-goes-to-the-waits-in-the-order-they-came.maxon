@@ -1,0 +1,123 @@
+// A released lock is handed on in order (Go's queue in filelock_fcntl.go). Main holds the exclusive lock of a file while green threads come to
+// wait for it one after the other, an x for an exclusive lock and an s for a shared one, then lets go and at once asks again, for an
+// exclusive one: main is served last. The first in line has the lock, and with a shared one every other shared one, whichever exclusive
+// one is before them.
+//
+// Nor does a wait lose its place by a refusal. In the third line another process has the lock once main has let it go (main's own, which the
+// table no longer has), and a try with no wait is in hand, so the shared waits that were picked are refused and queue again, in no order. The
+// try fails and the lock is free: the first in line is still the first, before the exclusive wait that came second.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 0x 1x 2x 3x 4x 5x 6x 7x main
+//> 0x s s 2x 4x main
+//> s s s s s s 1x main
+
+let servedAtOffset = 0 as Count
+
+let servedOffset = 8 as Count
+
+let mainPlace = 99 as Count
+
+// Every shared wait has one name, since those that are served together are served in no order.
+let sharedPlace = 98 as Count
+
+let mostParties = 8 as Count
+
+function main() returns ExitCode
+	print("{servedOrder("xxxxxxxx", refused: false)}\n")
+	print("{servedOrder("xsxsx", refused: false)}\n")
+	print("{servedOrder("sxsssss", refused: true)}\n")
+	return 0
+end 'main'
+
+// servedOrder has a green thread wait for each letter of kinds, and is the order in which they and then main had the lock, where refused is
+// set after those that were picked first have been refused.
+function servedOrder(kinds String, refused bool) returns String
+	let path = pathOfLocked("in-order.lock")
+	let own = lockableFile(path)
+	let log = allocUncounted(__Raw.wrappingAdd(servedOffset, right: (mostParties + 1) * wordBytes))
+	let count = __Raw.stringLength(kinds)
+	let files = allocUncounted(mostParties * wordBytes)
+	let waits = allocUncounted(mostParties * wordBytes)
+	asksFor(own, exclusive: true)
+	for at in 0 upto count 'each'
+		let file = lockableFile(path)
+		__Raw.storeWord(files, offset: placeOf(at), value: file)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let party = greenSpawn(__Raw.codeAddress("isServed"))
+		greenSetArgument(party, index: 0, value: file)
+		greenSetArgument(party, index: 1, value: log)
+		greenSetArgument(party, index: 2, value: at if __Raw.loadByte(__Raw.stringBytes(kinds), offset: at) == 0x78 else sharedPlace)
+		greenReady(party)
+		awaitLockParked(party)
+		__Raw.storeWord(waits, offset: placeOf(at), value: party)
+	end 'each'
+	if refused 'late'
+		givesUpPastARefusal(own, path: path, waits: count)
+	end 'late' else 'once'
+		givesUp(own)
+	end 'once'
+	asksFor(own, exclusive: true)
+	serves(log, place: mainPlace)
+	closes(own)
+	for at in 0 upto count 'ends'
+		_ = greenAwait(__Raw.loadWord(waits, offset: placeOf(at)))
+		closes(__Raw.loadWord(files, offset: placeOf(at)))
+	end 'ends'
+	var order = ""
+	for at in 0 upto count 'names'
+		order = "{order}{placeName(__Raw.loadWord(log, offset: __Raw.wrappingAdd(servedOffset, right: placeOf(at))))} "
+	end 'names'
+	order = "{order}{placeName(__Raw.loadWord(log, offset: __Raw.wrappingAdd(servedOffset, right: placeOf(count))))}"
+	freeUncounted(log)
+	freeUncounted(files)
+	freeUncounted(waits)
+	deletesLocked("in-order.lock", path: path)
+	return order
+end 'servedOrder'
+
+// givesUpPastARefusal gives a file's lock up in the table first, and in the system once those that were picked wait again.
+function givesUpPastARefusal(own Count, path Count, waits Count)
+	let trying = lockableFile(path)
+	let fails = startHeld(__Raw.codeAddress("failsToTry"), argument: trying, holds: testHoldFileLockTaken, step: "the failing try")
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	fileLockGiven(__Raw.loadWord(own, offset: fileLockOffset))
+	awaitLockWaits("in-order.lock", inSystem: 0, queued: waits)
+	otherGivesUp(own)
+	testHoldsChange(schedulerOfThread(), clear: testHoldFileLockTaken, add: 0)
+	if greenAwait(fails) == 0 then panic("a lock was taken of a handle that names no file")
+	closes(trying)
+end 'givesUpPastARefusal'
+
+// failsToTry asks for the lock of a file by a handle that names none, with no wait, and gives the system's error.
+function failsToTry(g Count) returns Count
+	return fileLockAcquire(__Raw.loadWord(greenArgument(g, index: 0), offset: fileLockOffset), handle: __Raw.wrappingSub(0, right: 1), exclusive: true, wait: false)
+end 'failsToTry'
+
+function placeOf(index Count) returns Count
+	return shiftedUp(index, bits: wordBytesShift)
+end 'placeOf'
+
+function placeName(place Count) returns String
+	if place == mainPlace then return "main"
+	if place == sharedPlace then return "s"
+	return "{place}x"
+end 'placeName'
+
+// isServed is the code of a green thread that waits for the lock of its file, writes its place in the log and lets the lock go.
+function isServed(g Count) returns Count
+	let place = greenArgument(g, index: 2)
+	asksFor(greenArgument(g, index: 0), exclusive: place != sharedPlace)
+	serves(greenArgument(g, index: 1), place: place)
+	givesUp(greenArgument(g, index: 0))
+	return set
+end 'isServed'
+
+function serves(log Count, place Count)
+	let at = __Raw.atomicAdd(log, offset: servedAtOffset, value: 1)
+	__Raw.storeWord(log, offset: __Raw.wrappingAdd(servedOffset, right: placeOf(at)), value: place)
+end 'serves'

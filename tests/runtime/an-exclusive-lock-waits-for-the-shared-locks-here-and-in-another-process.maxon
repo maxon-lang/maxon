@@ -1,0 +1,38 @@
+// Another process and main each hold a shared lock of a file, and a green thread asks for an exclusive one, which parks behind main's. While
+// main sleeps only its timer can run anything here, and that is no deadlock. Once main has let go the other process alone keeps the wait
+// out, which is then in the system, and has the lock when that process has ended.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> the exclusive lock is waited for in a park
+//> it is waited for in the system
+//> it is taken
+
+let HeldNanos = 200000000 as Count
+
+function main() returns ExitCode
+	if servedAsLockHolder() then return 0
+	let elsewhere = lockedElsewhere("both.lock", exclusive: false)
+	let path = pathOfLocked("both.lock")
+	let own = lockableFile(path)
+	let other = lockableFile(path)
+	asksFor(own, exclusive: false)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let waiter = startParty(__Raw.codeAddress("locks"), argument: other)
+	awaitLockWaits("both.lock", inSystem: 0, queued: 1)
+	greenSleep(HeldNanos)
+	write(standardOutputStream, text: "the exclusive lock is waited for in a park\n")
+	givesUp(own)
+	awaitLockWaits("both.lock", inSystem: 1, queued: 0)
+	write(standardOutputStream, text: "it is waited for in the system\n")
+	memberLetEnd(elsewhere)
+	requireTaken(waiter)
+	write(standardOutputStream, text: "it is taken\n")
+	closes(own)
+	closes(other)
+	deletesLocked("both.lock", path: path)
+	return 0
+end 'main'

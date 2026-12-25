@@ -4233,12 +4233,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   last take of the events that have come readies none; the program then exits with 99 when `main` left a message or green
   thread live, as a leak does. A park never holds the end off (an `await`, a `sleep`, a mailbox, a socket, a child's or a process's
   end): a sleep not yet due or an event not yet come is cut off at that moment. A blocking call (the read of standard input, a
-  file's read, write or lock, the start of a child) holds it off: the program waits for the call to return, and its green thread
-  goes on from it. While one lasts, the sleeps that come due and the events that come still wake the others, so a wait for a
-  file's lock ends once the green thread that sleeps with the lock has given it up. A call that never returns keeps such a program
-  from ending, as an endless loop does, and so does a call that waits for a message that has not started as `main` returns, since
-  it never starts. The interpreter reports what is left live as a violation, and a wait for a file's lock that nothing ends as a
-  deadlock. maxon drains its services' queues after `main` instead. The end is
+  file's read or write, a wait for a file's lock that another process holds, the start of a child) holds it off: the program
+  waits for the call to return, and its green thread goes on from it. While one lasts, the sleeps that come due and the events
+  that come still wake the others. A wait for a file's lock that the program itself holds is a park. A call that never returns
+  keeps such a program from ending, as an endless loop does, and so does a call that waits for a message that has not started as
+  `main` returns, since it never starts. The interpreter reports what is left live as a violation. maxon drains its services'
+  queues after `main` instead. The end is
   decided once, under the scheduler's lock, and is final (`letHandGo`, `runtime/sched.maxon`): once `main` has returned and every
   processor is idle, events that have already come are taken once more, until one readies a green thread or none is left; with none readied,
   nothing queued, no thread holding events it has not queued (the event queue's claim, the hands of the takes that do not wait),
@@ -4914,7 +4914,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   a service's messages on one runner, up to 64 a turn; here each is its own behaviour on the one service.
 - **Holders never wait** (`E3221`): a message or a factory of a `service` the module declares that keeps a reply, starts a
   service whose factory throws, calls through a function value or an interface, whose target the check cannot see (an
-  interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait on each other in a cycle. The error says
+  interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait
+  for each other's replies in a cycle. A wait for a file's lock is not refused, since no check knows which file a path names:
+  services that wait for each other's locks park (`runtime/filelocks.maxon`), and the running program reports the deadlock
+  once nothing in it can run. On a file system that the runtime does not know to give each file an identity of its own, the waits are in the system
+  and nothing is reported ("A wait for a file's lock" in COMPILER.md). The error says
   what waits and names the function that does where the holder only calls it. Where
   what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a

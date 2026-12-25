@@ -1,0 +1,27 @@
+// The lock is the file's and not the path's: two services that name the file by two paths wait for the lock that main took by a third, and
+// the report gives each its own path, as FilePath spells it on the host.
+// with: lockkeepers
+//> the second run: exited with 2, names the file: true
+
+function main() returns ExitCode
+	if isSecondRun() then waitsByTwoPaths()
+	let report = ["fatal error: all green threads are asleep - deadlock!\n", "main awaits a reply of LockKeeper.take", lockWaitLine("LockKeeper.take", path: "./one.lock"), lockWaitLine("LockKeeper#2.take", path: "././one.lock")]
+	print("the second run: {secondRunReporting(report)}\n")
+	deleteFiles(["one.lock"])
+	return 0
+end 'main'
+
+function waitsByTwoPaths()
+	let lock = takenLock("one.lock", kind: FileLockKind.exclusive)
+	let one = spawn LockKeeper.create()
+	let other = spawn LockKeeper.create()
+	let first = try one.take("./one.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	let second = try other.take("././one.lock", kind: FileLockKind.shared) otherwise panic("the keeper runs")
+	print("unreached {await first} {await second}\n")
+	lockLetGo(lock)
+	one.stop()
+	other.stop()
+	Process.exit(1)
+end 'waitsByTwoPaths'
+
+// unsupported-targets: wasm32-wasi

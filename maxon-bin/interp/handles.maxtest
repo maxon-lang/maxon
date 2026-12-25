@@ -303,73 +303,94 @@ test 'a lock wait that nothing ends is a deadlock'
 	let waiter = lockedOpen(net, exclusive: false, wait: true)
 	doneOn(net, symbol: ir.Rt.rtFileClose, handle: waiter)
 	doneOn(net, symbol: ir.Rt.rtFileClose, handle: holder)
-	expectDeadlock("a lock its own thread holds", out: runMain(p, main: net.b.idle()), chain: "main waits for a socket to be ready or a lock of a file that another handle holds\n")
+	expectDeadlock("a lock its own thread holds", out: runMain(p, main: net.b.idle()), chain: "main waits for the lock of the file locked, which this program holds\n")
 end 'a lock wait that nothing ends is a deadlock'
 
-// Once main has returned a thread that waits for a lock is in a blocking call, which the program's end waits for: it takes the lock
-// and goes on to its end where main gave the lock up, and with the lock held for good it is stuck, not cut off.
-test 'a lock wait that main returns during is waited for'
+// A wait for a lock of the program's own is a park: once main has returned the thread goes on where main gave the lock up, and is cut
+// off as any parked thread where the lock is held still.
+test 'a lock wait that main returns during is cut unless main gave the lock up'
 	var freeing = WaiterRun.begin()
 	freeing.closeHandle()
 	let freed = freeing.outcome(0)
 	if not freed.stdout.contains("taken 0 ") then panic("the lock given up: stdout {freed.stdout}")
 	var holding = WaiterRun.begin()
 	let held = holding.outcome(0)
-	if not held.deadlocked or not held.stderr.contains("waits for a socket to be ready or a lock of a file that another handle holds") then panic("the lock held for good: deadlocked {held.deadlocked}, stderr {held.stderr}")
-end 'a lock wait that main returns during is waited for'
+	if held.deadlocked or held.stdout.contains("taken") then panic("the lock held for good: deadlocked {held.deadlocked}, stdout {held.stdout}, stderr {held.stderr}")
+	if not violationReportsText(held.violations, separator: "\n").contains("main returned while 1 threads") then panic("the lock held for good: the parked waiter is not named")
+end 'a lock wait that main returns during is cut unless main gave the lock up'
 
-// While a thread waits for a lock the run goes on past main's return, and its clock with it: the sleep that holds the lock ends and gives
-// it up, under every seed.
-test 'a lock that a sleep holds as main returns is taken once the sleep has ended'
+// Neither a sleep nor a wait for the lock that the sleeper holds keeps the run past main's return, under any seed.
+test 'a sleep that holds a lock as main returns is cut and the wait for the lock with it'
 	for seed in 0 upto seedsToTry 'seeds'
 		var p = ir.irProject()
 		var b = Fn.main(p)
 		let users = startLockUsers(p, b: b)
 		b.sleep(1)
 		let out = runWith(p, main: b.idle(), others: users, seed: seedOfTest(seed), wantFrees: false)
-		if out.deadlocked or not out.stdout.endsWith("slept 0 1/0 taken 0 ") then panic("seed {seed}: deadlocked {out.deadlocked}, stdout {out.stdout}, stderr {out.stderr}")
+		if out.deadlocked or out.stdout.contains("slept") or out.stdout.contains("taken") then panic("seed {seed}: deadlocked {out.deadlocked}, stdout {out.stdout}, stderr {out.stderr}")
+		if not violationReportsText(out.violations, separator: "\n").contains("main returned while 2 threads and 0 queued") then panic("seed {seed}: the two parked threads are not named")
 	end 'seeds'
-end 'a lock that a sleep holds as main returns is taken once the sleep has ended'
+end 'a sleep that holds a lock as main returns is cut and the wait for the lock with it'
 
-// While a lock's wait keeps the run going past main's return, the end of a state that nothing is queued ahead of runs, and so does a
-// coroutine that one that has started starts and awaits; a message queued behind one that sleeps does not, under any seed, and is named.
+// onceUnlocked has a function wait for the lock of the locked file, write a word once it has it, and give it up.
+function onceUnlocked(mutates net Net, word String)
+	let handle = lockedOpen(net, exclusive: true, wait: true)
+	net.b.write(word)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+end 'onceUnlocked'
+
+// main gives the lock up as the last thing it does, so what waits for it goes on once main has returned, under some seed. There the
+// end of a state that nothing is queued ahead of runs, and so does a coroutine that one that has started starts and awaits; a message
+// queued behind one that sleeps does not, under any seed, and is named.
 test 'once main has returned a state ends and a coroutine starts, and a queued message does not'
+	var startedAfter = false
 	for seed in 0 upto seedsToTry 'seeds'
 		var p = ir.irProject()
-		let childFn = sleeper(p, name: "child", convs: ir.convs0(), before: "", ms: 1, after: "child ")
-		var parent = childAwaiter(p, name: "parent", child: childFn.decl, before: LockedMs / 2, between: 0)
-		let parentFn = parent.idle()
-		let first = sleeper(p, name: "first", convs: convs1(ast.Convention.convMutates), before: "", ms: LockedMs / 2, after: "first ")
+		var child = Fn.new(p, name: "child", convs: ir.convs0())
+		child.write("child ")
+		let childFn = child.idle()
+		var parent = Net.over(Fn.new(p, name: "parent", convs: ir.convs0()))
+		onceUnlocked(parent, word: "parent ")
+		let promise = startAsync(parent.b, target: childFn.decl, args: ir.RegList.create(0))
+		awaitPromise(parent.b, promise: promise)
+		let parentFn = parent.b.idle()
+		var first = Net.over(message(p, name: "first", convs: convs1(ast.Convention.convMutates)))
+		onceUnlocked(first, word: "first ")
+		first.b.sleep(1)
 		let second = writer(p, name: "second", word: "second ")
-		var b = Fn.main(p)
-		let idle = b.service(1)
-		let busy = b.service(1)
-		var others = startLockUsers(p, b: b)
-		_ = startAsync(b, target: parentFn.decl, args: ir.RegList.create(0))
-		b.send(first, handle: busy, captures: ir.RegList.create(0))
-		b.send(second, handle: busy, captures: ir.RegList.create(0))
-		b.sleep(1)
-		shutDownWriting(p, b: b, handle: idle, word: "ended ")
-		others.push(childFn)
-		others.push(parentFn)
-		let out = runWith(p, main: b.idle(), others: others, seed: seedOfTest(seed), wantFrees: false)
-		for word in ["ended ", "child ", "first ", "taken "] 'ran'
+		var net = Net.over(Fn.main(p))
+		let idle = net.b.service(1)
+		let busy = net.b.service(1)
+		let handle = lockedOpen(net, exclusive: true, wait: false)
+		_ = startAsync(net.b, target: parentFn.decl, args: ir.RegList.create(0))
+		net.b.send(first.b.idle(), handle: busy, captures: ir.RegList.create(0))
+		net.b.send(second, handle: busy, captures: ir.RegList.create(0))
+		net.b.sleep(1)
+		shutDownWriting(p, b: net.b, handle: idle, word: "ended ")
+		doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+		net.b.write("returns ")
+		let out = runWith(p, main: net.b.idle(), others: twoFunctions(childFn, b: parentFn), seed: seedOfTest(seed), wantFrees: false)
+		for word in ["ended ", "child ", "first "] 'ran'
 			if not out.stdout.contains(word) then panic("seed {seed}: no {word}in {out.stdout}")
 		end 'ran'
 		if out.stdout.contains("second ") then panic("seed {seed}: the queued message ran: {out.stdout}")
-		if not violationReportsText(out.violations, separator: "\n").contains(" 0 threads and 1 queued messages") then panic("seed {seed}: the queued message is not named")
+		if not violationReportsText(out.violations, separator: "\n").contains(" 1 threads and 1 queued messages") then panic("seed {seed}: the queued message is not named")
+		let halves = out.stdout.split("returns ")
+		if halves.get(halves.count() - 1).contains("child ") then startedAfter = true
 	end 'seeds'
+	if not startedAfter then panic("no seed started the coroutine after main had returned")
 end 'once main has returned a state ends and a coroutine starts, and a queued message does not'
 
-// A thread in a lock's wait is in a blocking call, which is no idle one: a quiesce beside it is not answered, and with nothing left that
-// could give the lock up both are stuck.
-test 'a quiesce beside a lock wait that nothing ends is a deadlock'
+// A thread parked for a lock of the program's own is idle, so the quiesce beside it is answered: its caller may be the one that
+// gives the lock up, as main then does.
+test 'a quiesce beside a wait for a lock of the program s own is answered'
 	var run = WaiterRun.begin()
 	_ = run.net.b.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
 	run.net.b.write("quiet ")
-	let out = run.outcome(0)
-	if not out.deadlocked or out.stdout.contains("quiet") then panic("deadlocked {out.deadlocked}, stdout {out.stdout}, stderr {out.stderr}")
-end 'a quiesce beside a lock wait that nothing ends is a deadlock'
+	run.closeHandle()
+	awaitPromise(run.net.b, promise: run.promise)
+	expectOutput("quiesce", out: run.outcome(0), wanted: "0 1/0 0 0/0 quiet 1/0 taken 0 ")
+end 'a quiesce beside a wait for a lock of the program s own is answered'
 
 // The resolve of a path is its one path from the root, `.` and `..` walked, in the extended spelling on Windows; a name an open
 // directory lacks is notFound.

@@ -1,0 +1,38 @@
+// A custom log writer that locks a file for each record is called for a record that main logs while it holds that lock: main waits for the
+// record, and the hand that writes it for the lock.
+// expect-deadlock: main waits for its log record to be written
+// expect-deadlock: LogHand.write waits for the lock of the file records.lock, which this program holds
+// with: lockkeepers
+//> written: first
+
+type LockedWriter implements LogWriter
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		let lock = takenLock("records.lock", kind: FileLockKind.exclusive)
+		print("written: first\n")
+		lockLetGo(lock)
+	end 'write'
+
+	function finish(consumes self)
+	end 'finish'
+end 'LockedWriter'
+
+function main() returns ExitCode
+	var root = LogRoot.create()
+	try root.addWriter("locked", writer: LockedWriter.create()) otherwise panic("the name is free")
+	let log = root.logger()
+	log.info("first")
+	let lock = takenLock("records.lock", kind: FileLockKind.exclusive)
+	let deleting = async deletesOnceAllWait(["records.lock"])
+	log.info("second")
+	print("unreached\n")
+	lockLetGo(lock)
+	_ = try root.end() otherwise panic("the root ends")
+	await deleting
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

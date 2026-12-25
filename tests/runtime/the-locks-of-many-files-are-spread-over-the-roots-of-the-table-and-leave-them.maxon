@@ -1,0 +1,58 @@
+// A program that holds the locks of five hundred files has them in as many entries, spread over the table's roots by the files' identities, so
+// that the look for one steps over few others. Once each file is closed no root has an entry left.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 500 files have an entry each: true
+//> a look steps over few others: true
+//> no entry is left: true
+
+let filesCount = 500 as Count
+
+// Five hundred files thrown at random at the roots have some eight in the fullest, and twenty in one of them in no run.
+let mostInRoot = 20 as Count
+
+function main() returns ExitCode
+	let files = allocUncounted(filesCount * wordBytes)
+	for at in 0 upto filesCount 'opened'
+		let path = pathOfLocked(nameOf(at))
+		let file = lockableFile(path)
+		dropBytes(path)
+		asksFor(file, exclusive: true)
+		__Raw.storeWord(files, offset: at * wordBytes, value: file)
+	end 'opened'
+	print("{filesCount} files have an entry each: {entries(true) == filesCount}\n")
+	print("a look steps over few others: {entries(false) <= mostInRoot}\n")
+	for at in 0 upto filesCount 'closed'
+		closes(__Raw.loadWord(files, offset: at * wordBytes))
+		deletesLocked(nameOf(at), path: pathOfLocked(nameOf(at)))
+	end 'closed'
+	print("no entry is left: {entries(true) == 0}\n")
+	freeUncounted(files)
+	return 0
+end 'main'
+
+function nameOf(at Count) returns String
+	return "many-files-{at}.lock"
+end 'nameOf'
+
+// entries is how many entries the table's roots have, all of them or the fullest one.
+function entries(all bool) returns Count
+	var sum = 0 as Count
+	var most = 0 as Count
+	for at in 0 upto fileLockRoots 'roots'
+		let root = __Raw.wrappingAdd(fileLockTable(), right: at * sharingBytes)
+		var here = 0 as Count
+		var file = __Raw.loadWord(root, offset: fileRootFirstOffset)
+		while file != listEnd 'each'
+			here = __Raw.wrappingAdd(here, right: 1)
+			file = __Raw.loadWord(file, offset: lockFileNextOffset)
+		end 'each'
+		sum = __Raw.wrappingAdd(sum, right: here)
+		if here > most then most = here
+	end 'roots'
+	return sum if all else most
+end 'entries'

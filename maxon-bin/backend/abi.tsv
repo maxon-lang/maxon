@@ -818,6 +818,9 @@ bit	schedTestHoldsOffset	testRefuseAnchor	1	36	has the system give no absolute p
 bit	schedTestHoldsOffset	testHoldCatchUp	1	37	holds a release that empties the queue of a service on which senders wait, between its look for them and the hold of the lock in which it lets one go (caughtUpIfSlowing), as endHold holds it: the service can fill again meanwhile, which no timing reaches otherwise.
 bit	schedTestHoldsOffset	testRefuseQueueTimer	1	44	has the event queue on Windows set its wait timer through a handle that names none, while it stands, so that the system refuses it (eventTimerQueue), which a test cannot cause otherwise.
 bit	schedTestHoldsOffset	testHoldPendingTransfer	1	45	holds a green thread on Windows between the issue of an operation whose end it is to wait for, a pipe's read or write that is pending (transferMade), and its wait (endHold): the operation then completes and the wait's deadline passes before the wait looks, which no timing reaches for certain.
+bit	schedTestHoldsOffset	testHoldFileLockTaken	1	46	holds a green thread to which the system has granted the lock of a file, or whose try of it failed otherwise than by another's lock, before the table of locks has that (fileLockAcquire, fileLockFromSystem), as endHold holds it: another that asks for the lock meanwhile is refused by the system and finds no hold, which no timing reaches for certain.
+bit	schedTestHoldsOffset	testHoldFileLockRefused	1	47	holds a green thread whose try of the lock of a file the system refused before it looks at the table of locks (fileLockAcquire), and each one before it waits in the system (fileLockFromSystem), as endHold holds it: what kept it out is let go meanwhile, or another asks for the lock, which no timing reaches for certain.
+bit	schedTestHoldsOffset	testFailFileLockTry	1	48	has the next try of the lock of a file fail with an error that is no refusal (fileLockAcquire, holdTaken), as a system that has no locks left for a moment does, which no test can cause.
 bit	schedTestHoldsOffset	testHoldPieceAway	1	38	holds a release of the page heap whose piece is taken, once the page heap's lock is let go and before the system call that gives the piece back (holdPieceAway), until the test clears testPieceAwayHeld; one release at a time, a release that finds one held going on.
 bit	schedTestHoldsOffset	testPieceAwayHeld	1	39	set by the thread testHoldPieceAway holds, and cleared by the test to let it give its piece back; while it is set no other release is held.
 const	schedDescendantWalkOffset	98	words	runtime	-	where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
@@ -883,6 +886,7 @@ const	schedClaimWaitCodeOffset	140	words	runtime	-	where the scheduler's record 
 const	schedMainEndedOffset	138	words	runtime	-	where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no message starts after it, and what has started goes on; and drainDecided once the end of the main thread's run of the scheduler is decided, which comes with every processor idle and no green thread in a blocking call, and after which nothing runs.
 const	schedTestEndOffset	141	words	runtime	-	where the scheduler's record holds, in an executable of tests started with a token, the address of the record that the exit door writes last (testEndMake): its count of bytes, then the bytes; 0 in every other process.
 const	schedSemTableOffset	142	words	runtime	-	where the scheduler's record holds the table of what waits for a semaphore (sema.maxon, Go's semtable), written once as the scheduler is made and read by every wait and release of one.
+const	schedFileLocksOffset	143	words	runtime	-	where the scheduler's record holds the table of the file locks that the program holds, asks for and waits for (filelocks.maxon), 0 until the first, set once by a compare-and-swap.
 const	schedForkLockOffset	144	words	runtime	-	where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many opens and closes of a file open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
 const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record holds the interrupts' mutex (interrupts.maxon), of mutexWords words, which the first watch makes the hub under, a watch starts the hub's green thread under and a cancel holds until that thread has ended where it was the last.
 const	schedSystemRootsLockOffset	148	words	runtime	-	where the scheduler's record holds the mutex of the claim of the system's roots (trust_roots.maxon), of mutexWords words, which the claimant holds from the claim to the end of its load.
@@ -1503,6 +1507,7 @@ const	linuxSysRead	0	plain	runtime model	63	read(fd, buffer, count).
 const	linuxSysWrite	1	plain	runtime backend model	64	write(fd, buffer, count).
 const	linuxSysClose	3	plain	runtime model	57	close(fd).
 const	linuxSysFstat	5	plain	runtime model	80	fstat(fd, stat).
+const	linuxSysFstatfs	138	plain	runtime model	44	fstatfs(fd, statfs): what the file system of an open file is.
 const	linuxSysIoctl	16	plain	runtime model	29	ioctl(fd, request, argument).
 const	linuxSysMmap	9	plain	runtime backend model	222	mmap(address, length, protection, flags, fd, offset).
 const	linuxSysMprotect	10	plain	runtime backend model	226	mprotect(address, length, protection).
@@ -1825,6 +1830,13 @@ const	linuxPrivateFileMode	0x180	plain	runtime	-	0600, which the umask narrows: 
 const	linuxDirectoryMode	0x1FF	plain	runtime	-	0777, which the umask narrows: the mode of a directory the runtime makes.
 const	linuxStatBytes	144	plain	runtime model	128	the size of a struct stat.
 const	linuxStatDeviceOffset	0	plain	runtime model	-	where a struct stat holds st_dev, the device of the file, on x64 and arm64: with st_ino the file's identity.
+const	linuxStatfsBytes	120	plain	runtime	-	the size of a struct statfs, on x64 and arm64.
+const	linuxStatfsTypeOffset	0	plain	runtime	-	where a struct statfs holds f_type, the number of the file system's kind, a word.
+const	linuxExtMagic	0xEF53	plain	runtime	-	EXT4_SUPER_MAGIC: f_type of ext2, ext3 and ext4 (include/uapi/linux/magic.h, as those below).
+const	linuxXfsMagic	0x58465342	plain	runtime	-	XFS_SUPER_MAGIC: f_type of xfs.
+const	linuxBtrfsMagic	0x9123683E	plain	runtime	-	BTRFS_SUPER_MAGIC: f_type of btrfs, each of whose subvolumes has a device of its own.
+const	linuxTmpfsMagic	0x01021994	plain	runtime	-	TMPFS_MAGIC: f_type of tmpfs.
+const	linuxF2fsMagic	0xF2F52010	plain	runtime	-	F2FS_SUPER_MAGIC: f_type of f2fs.
 const	linuxStatInodeOffset	8	plain	runtime model	-	where a struct stat holds st_ino, the file's inode on its device, on x64 and arm64.
 const	linuxStatModeOffset	24	plain	runtime model	16	where a struct stat holds st_mode, 32 bits.
 const	linuxStatSizeOffset	48	plain	runtime	-	where a struct stat holds st_size.
@@ -2074,6 +2086,10 @@ const	macosStatModifiedNanosOffset	56	plain	runtime	-	where a struct stat holds 
 const	macosStatCreatedOffset	80	plain	runtime	-	where a struct stat holds st_birthtimespec, the time the file was made, whose first word is its seconds.
 const	macosStatCreatedNanosOffset	88	plain	runtime	-	where a struct stat holds the nanoseconds of st_birthtimespec, whose low 32 bits are all that they use.
 const	macosStatSizeOffset	96	plain	runtime	-	where a struct stat holds st_size.
+const	macosStatfsBytes	2168	plain	runtime	-	the size of a struct statfs with 64-bit inodes, the one form of arm64.
+const	macosStatfsFlagsOffset	64	plain	runtime	-	where a struct statfs holds f_flags, 32 bits.
+const	macosStatfsTypeNameOffset	72	plain	runtime	-	where a struct statfs holds f_fstypename, the file system's name, zero-terminated.
+const	macosMountLocal	0x1000	plain	runtime	-	MNT_LOCAL: the flag of a mount whose file system is stored on the machine.
 const	macosTimespecNanosOffset	8	plain	runtime	-	where a timespec holds its nanoseconds, after its seconds.
 const	macosAtCwdNegated	2	plain	runtime	-	AT_FDCWD, -2, negated: the directory fd of a path relative to the working directory.
 const	macosAtEaccess	0x10	plain	runtime	-	AT_EACCESS: the flag that makes faccessat ask of the effective ids, not the real ones.
@@ -2415,6 +2431,7 @@ import	macos	open	2	-
 import	macos	close	-	-
 import	macos	fcntl	2	-
 import	macos	fstat	-	-
+import	macos	fstatfs	-	-
 import	macos	fchmod	-	-
 import	macos	stat	-	-
 import	macos	lstat	-	-
@@ -2885,6 +2902,7 @@ detail	waitCycleMark	 (a cycle)	the text after a target whose holder is a thread
 detail	waitTargetSeparator	, 	the text between two targets of a clause.
 detail	waitMoreStart	, and 	the text before how many targets a clause leaves out past waitMostTargets.
 detail	waitMoreEnd	 more	the text after how many targets a clause leaves out past waitMostTargets.
+detail	waitFileLockEnd	, which this program holds	the text after the path of the file whose lock a green thread waits for, as the program wrote the path; a space goes between the reason's text and the path.
 detail	waitCutMark	...	the text that ends a name cut to waitNameBytes.
 detail	waitOrdinalMark	#	the text before the ordinal of an instance of a type that the listing has already named, which the name of its behaviour holds after the type's name: T#2.get.
 detail	waitMemberMark	.	the text between a service's type name and the name of its behaviour, where an ordinal goes before it.
@@ -2907,7 +2925,7 @@ waitReason	joins	4	joins	waits for the helpers of a parallel loop to finish its 
 waitReason	sleep	5	sleeps	waits for its timer to fall due.
 waitReason	quiesce	6	waits in quiesce for every other green thread to idle	waits in Scheduler.quiesce for every other green thread and behaviour to idle.
 waitReason	send	7	is slowed at a send	waits for the receiver of a send to start the messages queued ahead of it; its subject is the receiver.
-waitReason	event	8	waits for a socket to be ready or a lock of a file that another handle holds	waits for an event entry: readiness of a socket or a lock of a file that another handle keeps out.
+waitReason	event	8	waits for a socket to be ready	waits for an event entry: readiness of a socket.
 waitReason	interruptWatch	9	waits for a signal on an interrupt watch	waits for a signal on an interrupt watch.
 waitReason	logSink	10	waits for the lock of a log sink	waits for the lock of a log sink that another thread holds.
 waitReason	mutex	11	waits for a mutex	waits for the semaphore of a mutex that another green thread holds; its subject is the mutex.
@@ -2915,6 +2933,7 @@ waitReason	strand	12	waits for the strand's turn	waits for its turn in a strand,
 waitReason	processExit	13	waits for a process to exit	waits for the process it started to exit, which a latch holds a start for.
 waitReason	semaphore	14	waits for a semaphore	waits for a unit of a semaphore of the runtime's; its subject is the record that the wait names, 0 for none.
 waitReason	logRecord	15	waits for its log record to be written	waits for the record it sent a custom log sink's hand to be written; its subject is the turn.
+waitReason	fileLock	16	waits for the lock of the file	waits for the lock of a file that this program holds; its subject is, in the runtime, the record of the lock that it asks for, which holds the path.
 
 # The kinds of box, in the order of their numbers: the interpreter's kinds keep the numbers it gave them, then the kinds only the
 # native code makes. A place no kind holds is written - for its text.

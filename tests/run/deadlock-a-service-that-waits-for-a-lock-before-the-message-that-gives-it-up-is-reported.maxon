@@ -1,0 +1,34 @@
+// One service holds the lock of a file until a message tells it to let go, and the other asks for the lock before it sends that message, so
+// the message never comes. Main waits for the second to stop.
+// expect-deadlock: main awaits the stop of Second, which Second.work holds
+// expect-deadlock: Second.work waits for the lock of the file kept.lock, which this program holds
+// with: lockkeepers
+
+service Second has stopPolicy Drain
+	var first as LockKeeper.handle
+
+	static function create(first LockKeeper.handle) returns Self
+		return Self{first: first.clone()}
+	end 'create'
+
+	export function work(mutates self) has backlogPolicy Keep
+		let lock = takenLock("kept.lock", kind: FileLockKind.exclusive)
+		try self.first.letGoLater() otherwise panic("the first runs")
+		lockLetGo(lock)
+	end 'work'
+end 'Second'
+
+function main() returns ExitCode
+	let first = spawn LockKeeper.create()
+	_ = try await first.take("kept.lock", kind: FileLockKind.exclusive) otherwise panic("the first runs")
+	let second = spawn Second.create(first)
+	try second.work() otherwise panic("the second runs")
+	let deleting = async deletesOnceAllWait(["kept.lock"])
+	second.stop()
+	first.stop()
+	print("unreached\n")
+	await deleting
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

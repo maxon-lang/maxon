@@ -14,11 +14,11 @@ let WaitingMainFunction = "export::main"
 // the system call once it waits in it, which the first does.
 let WaitingRounds = 3
 
-// waitingSource prints ready and then waits in a system call that never returns: it takes the exclusive lock of a file that its
-// own first lock holds, which the system makes it wait for in the thread that asked, with the program's frames beneath. The case
-// never releases it.
+// waitingSource prints ready and then waits in a system call that does not return while the session runs: it takes the exclusive
+// lock of a file that the case, another process, holds, which the system makes it wait for in the thread that asked, with the
+// program's frames beneath.
 function waitingSource() returns String
-	return ["function waitOnLock()", "\tlet path = try FilePath.from(\"{WaitingLockFileName}\") otherwise panic(\"the lock's path\")", "\tlet first = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the first lock\")", "\tlet second = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the second lock\")", "\ttry second.release() otherwise panic(\"the second lock's release\")", "\ttry first.release() otherwise panic(\"the first lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\tprint(\"ready\\n\")", "\twaitOnLock()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+	return ["function waitOnLock()", "\tlet path = try FilePath.from(\"{WaitingLockFileName}\") otherwise panic(\"the lock's path\")", "\tlet lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the lock\")", "\ttry lock.release() otherwise panic(\"the lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\tprint(\"ready\\n\")", "\twaitOnLock()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
 end 'waitingSource'
 
 // waitingCommands run the program, which waits, then pause it, list its threads and walk it and let it go on, WaitingRounds times over, and
@@ -39,7 +39,12 @@ test 'a program waiting in a system call pauses with a program frame, walks back
 	if not (try harness.sessionsRun()) then return
 	let executable = harness.debuggeeIn(WaitingCaseDirName, source: waitingSource())
 	let caseDir = harness.testScratchDir().join(WaitingCaseDirName)
+	let lockFile = caseDir.join(WaitingLockFileName)
+	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
+		panic("the gate could not run: could not take the lock {lockFile.path}: {e.name}")
+	end 'untaken'
 	let ran = harness.spawnCompiler([harness.DebugCommandName, WaitingBatchFlag, waitingCommands(), WaitingStopTimeoutFlag, "--cwd={caseDir.path}", "{executable.path}"], staged: caseDir)
+	try lock.release() otherwise panic("the gate could not run: could not give up the program's lock {lockFile.path}")
 	harness.discardStagedDir(caseDir)
 	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
 	var settled = false

@@ -1,0 +1,20 @@
+// The close of a file gives its lock up with no unlock before it, and a green thread that waits for that lock has it then.
+// with: lockkeepers
+//> the file is closed with its lock held
+//> taken: true
+
+function main() returns ExitCode
+	var file = try __ManagedFileLock.open(lockPathOf("closed.lock").path.addressableBytes()) otherwise panic("the file cannot be opened")
+	if not (try file.lock(true, wait: true) otherwise panic("the lock cannot be asked for")) then panic("the lock is not free")
+	let keeper = spawn LockKeeper.create()
+	let asked = try keeper.take("closed.lock", kind: FileLockKind.exclusive) otherwise panic("the keeper runs")
+	_ = Scheduler.quiesce()
+	print("the file is closed with its lock held\n")
+	try file.close() otherwise panic("the file cannot be closed")
+	print("taken: {await asked}\n")
+	keeper.stop()
+	deleteFiles(["closed.lock"])
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

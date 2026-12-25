@@ -1,0 +1,66 @@
+// A wait for a file's lock is made in the system only for a lock that the program does not hold, or nothing would see whose it is. The
+// lock of another process is here one that the test takes past the table (lockFileHandle).
+// - A try that the system refused, while this program had the lock and gave it up before the table was looked at (testHoldFileLockRefused),
+//   is made again, since that lock may be what refused it, and takes the lock with no wait in the system.
+// - Behind one green thread that is about to wait in the system, a second that asks for the lock parks, though the other process has let
+//   it go meanwhile: it would have the lock, and the first would wait in the system for it.
+// - A try that fails of itself (testHoldFileLockTaken) wakes the one that parked behind it, which then waits in the system.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> a refusal by a lock that is gone is a try again
+//> the second parks behind the one that waits in the system
+//> both had the lock
+//> the one behind a failed try waits in the system and has the lock
+
+function main() returns ExitCode
+	let path = pathOfLocked("system.lock")
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	let third = lockableFile(path)
+	otherLocks(third)
+	let again = startHeld(__Raw.codeAddress("locks"), argument: second, holds: testHoldFileLockRefused, step: "the refused try")
+	otherGivesUp(third)
+	requireTaken(startParty(__Raw.codeAddress("locks"), argument: first))
+	givesUp(first)
+	letHeldGo()
+	if awaitHeld(testHoldFileLockRefused) then panic("a refusal by a lock that this program gave up led to a wait in the system")
+	requireTaken(again)
+	givesUp(second)
+	write(standardOutputStream, text: "a refusal by a lock that is gone is a try again\n")
+	otherLocks(third)
+	let waits = startHeld(__Raw.codeAddress("locks"), argument: first, holds: testHoldFileLockRefused, step: "the refused try")
+	letHeldGo()
+	if not awaitHeld(testHoldFileLockRefused) then panic("the wait for another process's lock is not made in the system")
+	otherGivesUp(third)
+	let behind = parksFor(second)
+	write(standardOutputStream, text: "the second parks behind the one that waits in the system\n")
+	letHeldGo()
+	requireTaken(waits)
+	givesUp(first)
+	requireTaken(behind)
+	givesUp(second)
+	write(standardOutputStream, text: "both had the lock\n")
+	otherLocks(third)
+	let fails = startHeld(__Raw.codeAddress("failsToLock"), argument: first, holds: testHoldFileLockTaken, step: "the failing try")
+	let woken = parksFor(second)
+	testHoldsChange(schedulerOfThread(), clear: testHoldFileLockTaken, add: 0)
+	letHeldGo()
+	if greenAwait(fails) == 0 then panic("a lock was taken of a handle that names no file")
+	otherGivesUp(third)
+	requireTaken(woken)
+	write(standardOutputStream, text: "the one behind a failed try waits in the system and has the lock\n")
+	closes(first)
+	closes(second)
+	closes(third)
+	deletesLocked("system.lock", path: path)
+	return 0
+end 'main'
+
+// failsToLock asks for the lock of a file by a handle that names none, and gives the system's error.
+function failsToLock(g Count) returns Count
+	return fileLockAcquire(__Raw.loadWord(greenArgument(g, index: 0), offset: fileLockOffset), handle: __Raw.wrappingSub(0, right: 1), exclusive: true, wait: true)
+end 'failsToLock'

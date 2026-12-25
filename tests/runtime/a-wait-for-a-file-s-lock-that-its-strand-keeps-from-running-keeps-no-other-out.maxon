@@ -1,0 +1,78 @@
+// Two coroutines of one green thread are the first to wait for the lock of a file, which main holds, and the green thread sits in a call into
+// the system, so that neither can run. The lock is let go: the two waits that came after them have it all the same, one after the other. The
+// strand is free again while main has the lock, and the coroutines' waits are queued again; each has the lock once main has let it go.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> the waits behind the coroutines' had the lock
+//> the coroutines wait again
+//> the coroutines had the lock
+
+let coroutinesCount = 2 as Count
+
+function main() returns ExitCode
+	let path = pathOfLocked("strand.lock")
+	let elsewhere = pathOfLocked("strand-elsewhere.lock")
+	let own = lockableFile(path)
+	let first = lockableFile(path)
+	let second = lockableFile(path)
+	let other = lockableFile(elsewhere)
+	otherLocks(other)
+	asksFor(own, exclusive: true)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let sitter = startParty(__Raw.codeAddress("sitsBesideCoroutines"), argument: path, second: elsewhere)
+	awaitLockWaits("strand.lock", inSystem: 0, queued: coroutinesCount)
+	let next = parksFor(first)
+	let last = parksFor(second)
+	givesUp(own)
+	requireTaken(next)
+	givesUp(first)
+	requireTaken(last)
+	write(standardOutputStream, text: "the waits behind the coroutines' had the lock\n")
+	givesUp(second)
+	asksFor(own, exclusive: true)
+	otherGivesUp(other)
+	awaitLockWaits("strand.lock", inSystem: 0, queued: coroutinesCount)
+	write(standardOutputStream, text: "the coroutines wait again\n")
+	givesUp(own)
+	requireTaken(sitter)
+	write(standardOutputStream, text: "the coroutines had the lock\n")
+	closes(own)
+	closes(first)
+	closes(second)
+	closes(other)
+	deletesLocked("strand.lock", path: path)
+	deletesLocked("strand-elsewhere.lock", path: elsewhere)
+	return 0
+end 'main'
+
+// sitsBesideCoroutines is the code of a green thread whose coroutines wait for the lock of its first path, while it waits in the system for
+// that of its second.
+function sitsBesideCoroutines(g Count) returns Count
+	let coroutines = __Raw.frameBuffer(coroutinesCount * wordBytes)
+	for at in 0 upto coroutinesCount 'starts'
+		let coroutine = asyncNew(__Raw.codeAddress("takesOnce"))
+		greenSetArgument(coroutine, index: 0, value: greenArgument(g, index: 0))
+		asyncStart(coroutine)
+		__Raw.storeWord(coroutines, offset: at * wordBytes, value: coroutine)
+	end 'starts'
+	let sat = lockableFile(greenArgument(g, index: 1))
+	greenYield()
+	if lockFileHandle(__Raw.loadWord(sat, offset: fileHandleOffset), exclusive: true, wait: true) != 0 then panic("the call into the system failed")
+	for at in 0 upto coroutinesCount 'ends'
+		_ = asyncAwait(__Raw.loadWord(coroutines, offset: at * wordBytes))
+	end 'ends'
+	closes(sat)
+	return set
+end 'sitsBesideCoroutines'
+
+function takesOnce(g Count) returns Count
+	let file = lockableFile(greenArgument(g, index: 0))
+	asksFor(file, exclusive: true)
+	givesUp(file)
+	closes(file)
+	return set
+end 'takesOnce'

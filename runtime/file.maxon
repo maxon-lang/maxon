@@ -26,7 +26,10 @@
 	// fileWritesOffset is where the box holds 1 for a file open for writing, which its close on Linux takes off the writers' list.
 	let fileWritesOffset = slotBytes + 8
 
-	let fileBoxBytes = slotBytes + 16
+	// fileLockOffset is where the box of a file opened to be locked holds its record (filelocks.maxon), noFileLock in any other.
+	let fileLockOffset = slotBytes + 16
+
+	let fileBoxBytes = slotBytes + 24
 
 	// These values must match the compiler's fileOpenTo* words. Every way shares reading, writing and deleting on Windows.
 	let openToRead = 0 as Count
@@ -92,6 +95,7 @@
 		initSlot(box, handle: handle)
 		storeEntryKey(box, offset: fileKeyOffset, entry: entry)
 		__Raw.storeWord(box, offset: fileWritesOffset, value: 0 if how == openToRead else 1)
+		__Raw.storeWord(box, offset: fileLockOffset, value: fileLockRecord(handle, path: bytes, length: length) if how == openToLock else noFileLock)
 		succeed(errorAddress)
 		return box
 	end 'fileOpen'
@@ -213,13 +217,14 @@
 
 	// fileLock takes the advisory lock of the whole file whose box is the handle's word, as Go's cmd/go/internal/filelock takes
 	// one: exclusive (nonzero) keeps every other lock out, and a shared one keeps only an exclusive one out. Where wait is nonzero it
-	// waits for a lock that another holds, in the blocking bracket, so the green threads of other processors run meanwhile; where it
-	// is zero it gives false at once when another holds a lock that keeps this one out. It gives true when the lock is taken, and sets the
+	// waits for a lock that another holds, parked where the table knows this program to hold it and in the blocking bracket otherwise, so the
+	// other green threads run meanwhile (fileLockAcquire); where it is zero it gives false at once when another holds a lock that keeps this
+	// one out. It gives true when the lock is taken, and sets the
 	// error word with writeFailed with what else the system reports (lockFileHandle). The lock is the handle's (Windows' LockFileEx
 	// of every byte, Linux's and macOS's flock of the open file description), so a second handle of the same file in this process is
 	// kept out as another process is, and the system gives it up when the handle is closed, the process's end among the ways.
 	function fileLock(handle Count, exclusive Count, wait Count, errorAddress Count) returns bool
-		let osError = lockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), exclusive: exclusive != 0, wait: wait != 0)
+		let osError = fileLockAcquire(__Raw.loadWord(handle, offset: fileLockOffset), handle: __Raw.loadWord(handle, offset: fileHandleOffset), exclusive: exclusive != 0, wait: wait != 0)
 		if osError == 0 'taken'
 			succeed(errorAddress)
 			return true
@@ -236,6 +241,7 @@
 	// writeFailed with what the system reports. The handle stays open, and its close would give the lock up all the same.
 	function fileUnlock(handle Count, errorAddress Count)
 		let osError = unlockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
+		if osError == 0 then fileLockGiven(__Raw.loadWord(handle, offset: fileLockOffset))
 		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileUnlock'
 
@@ -247,6 +253,8 @@
 		if entry != noEntry then eventRelease(entry)
 		flushSlot(handle)
 		let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
+		let record = __Raw.loadWord(handle, offset: fileLockOffset)
+		if record != noFileLock then fileLockEnded(record)
 		free(handle)
 		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileClose'

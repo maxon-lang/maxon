@@ -732,6 +732,20 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
+	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity),
+	// which each of these does and FUSE, 9p and the network's need not. Nor does overlayfs, whose files may have the identities of its
+	// layers' files: two btrfs subvolumes as its layers give two files one, and fstatfs shows no layer.
+	function fileIdentitiesUnique(fd Count) returns bool
+		let statfs = allocUncounted(linuxStatfsBytes)
+		enterBlocking()
+		let result = __Raw.syscall2(linuxSysFstatfs, arg1: fd, arg2: statfs)
+		exitBlocking()
+		let kind = __Raw.loadWord(statfs, offset: linuxStatfsTypeOffset)
+		freeUncounted(statfs)
+		if failed(result) then return false
+		return kind == linuxExtMagic or kind == linuxXfsMagic or kind == linuxBtrfsMagic or kind == linuxTmpfsMagic or kind == linuxF2fsMagic
+	end 'fileIdentitiesUnique'
+
 	// writeFile replaces a file with bytes at an address, as Go's os.WriteFile does, and gives the errno that stopped it, the
 	// write's or else the close's, or 0. The mode applies to a file that it creates; one that is there keeps its own. It is a
 	// writer as any other (openWriterBytes, closeFileHandle), and its write holds no lock, since a write may wait on another

@@ -1380,6 +1380,9 @@ let schedTestEndOffset = 1128 as Count
 // schedSemTableOffset is where the scheduler's record holds the table of what waits for a semaphore (sema.maxon, Go's semtable), written once as the scheduler is made and read by every wait and release of one.
 let schedSemTableOffset = 1136 as Count
 
+// schedFileLocksOffset is where the scheduler's record holds the table of the file locks that the program holds, asks for and waits for (filelocks.maxon), 0 until the first, set once by a compare-and-swap.
+let schedFileLocksOffset = 1144 as Count
+
 // schedForkLockOffset is where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many opens and closes of a file open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
 let schedForkLockOffset = 1152 as Count
 
@@ -3219,6 +3222,27 @@ let linuxDirectoryMode = 511 as Count
 // linuxStatDeviceOffset is where a struct stat holds st_dev, the device of the file, on x64 and arm64: with st_ino the file's identity.
 let linuxStatDeviceOffset = 0 as Count
 
+// linuxStatfsBytes is the size of a struct statfs, on x64 and arm64.
+let linuxStatfsBytes = 120 as Count
+
+// linuxStatfsTypeOffset is where a struct statfs holds f_type, the number of the file system's kind, a word.
+let linuxStatfsTypeOffset = 0 as Count
+
+// linuxExtMagic is EXT4_SUPER_MAGIC: f_type of ext2, ext3 and ext4 (include/uapi/linux/magic.h, as those below).
+let linuxExtMagic = 61267 as Count
+
+// linuxXfsMagic is XFS_SUPER_MAGIC: f_type of xfs.
+let linuxXfsMagic = 1481003842 as Count
+
+// linuxBtrfsMagic is BTRFS_SUPER_MAGIC: f_type of btrfs, each of whose subvolumes has a device of its own.
+let linuxBtrfsMagic = 2435016766 as Count
+
+// linuxTmpfsMagic is TMPFS_MAGIC: f_type of tmpfs.
+let linuxTmpfsMagic = 16914836 as Count
+
+// linuxF2fsMagic is F2FS_SUPER_MAGIC: f_type of f2fs.
+let linuxF2fsMagic = 4076150800 as Count
+
 // linuxStatInodeOffset is where a struct stat holds st_ino, the file's inode on its device, on x64 and arm64.
 let linuxStatInodeOffset = 8 as Count
 
@@ -3752,6 +3776,18 @@ let macosStatCreatedNanosOffset = 88 as Count
 
 // macosStatSizeOffset is where a struct stat holds st_size.
 let macosStatSizeOffset = 96 as Count
+
+// macosStatfsBytes is the size of a struct statfs with 64-bit inodes, the one form of arm64.
+let macosStatfsBytes = 2168 as Count
+
+// macosStatfsFlagsOffset is where a struct statfs holds f_flags, 32 bits.
+let macosStatfsFlagsOffset = 64 as Count
+
+// macosStatfsTypeNameOffset is where a struct statfs holds f_fstypename, the file system's name, zero-terminated.
+let macosStatfsTypeNameOffset = 72 as Count
+
+// macosMountLocal is MNT_LOCAL: the flag of a mount whose file system is stored on the machine.
+let macosMountLocal = 4096 as Count
 
 // macosTimespecNanosOffset is where a timespec holds its nanoseconds, after its seconds.
 let macosTimespecNanosOffset = 8 as Count
@@ -5013,6 +5049,9 @@ let linuxSig64 = 64 as Count
 	// linuxSysFstat is fstat(fd, stat).
 	let linuxSysFstat = 80 as Count
 
+	// linuxSysFstatfs is fstatfs(fd, statfs): what the file system of an open file is.
+	let linuxSysFstatfs = 44 as Count
+
 	// linuxSysIoctl is ioctl(fd, request, argument).
 	let linuxSysIoctl = 29 as Count
 
@@ -5306,6 +5345,9 @@ let linuxSig64 = 64 as Count
 
 	// linuxSysFstat is fstat(fd, stat).
 	let linuxSysFstat = 5 as Count
+
+	// linuxSysFstatfs is fstatfs(fd, statfs): what the file system of an open file is.
+	let linuxSysFstatfs = 138 as Count
 
 	// linuxSysIoctl is ioctl(fd, request, argument).
 	let linuxSysIoctl = 16 as Count
@@ -5695,6 +5737,9 @@ let waitMoreStart = ", and "
 // waitMoreEnd is the text after how many targets a clause leaves out past waitMostTargets.
 let waitMoreEnd = " more"
 
+// waitFileLockEnd is the text after the path of the file whose lock a green thread waits for, as the program wrote the path; a space goes between the reason's text and the path.
+let waitFileLockEnd = ", which this program holds"
+
 // waitCutMark is the text that ends a name cut to waitNameBytes.
 let waitCutMark = "..."
 
@@ -5955,7 +6000,7 @@ let quiesceWaitReason = 6 as Count
 // sendWaitReason is the park reason of a green thread that waits for the receiver of a send to start the messages queued ahead of it; its subject is the receiver.
 let sendWaitReason = 7 as Count
 
-// eventWaitReason is the park reason of a green thread that waits for an event entry: readiness of a socket or a lock of a file that another handle keeps out.
+// eventWaitReason is the park reason of a green thread that waits for an event entry: readiness of a socket.
 let eventWaitReason = 8 as Count
 
 // interruptWatchWaitReason is the park reason of a green thread that waits for a signal on an interrupt watch.
@@ -5979,6 +6024,9 @@ let semaphoreWaitReason = 14 as Count
 // logRecordWaitReason is the park reason of a green thread that waits for the record it sent a custom log sink's hand to be written; its subject is the turn.
 let logRecordWaitReason = 15 as Count
 
+// fileLockWaitReason is the park reason of a green thread that waits for the lock of a file that this program holds; its subject is, in the runtime, the record of the lock that it asks for, which holds the path.
+let fileLockWaitReason = 16 as Count
+
 // waitReasonText is the text of a park reason that follows the green thread's name in a line of the report of a deadlock.
 function waitReasonText(reason Count) returns String
 	return match reason 'reason'
@@ -5989,7 +6037,7 @@ function waitReasonText(reason Count) returns String
 		5 gives "sleeps"
 		6 gives "waits in quiesce for every other green thread to idle"
 		7 gives "is slowed at a send"
-		8 gives "waits for a socket to be ready or a lock of a file that another handle holds"
+		8 gives "waits for a socket to be ready"
 		9 gives "waits for a signal on an interrupt watch"
 		10 gives "waits for the lock of a log sink"
 		11 gives "waits for a mutex"
@@ -5997,6 +6045,7 @@ function waitReasonText(reason Count) returns String
 		13 gives "waits for a process to exit"
 		14 gives "waits for a semaphore"
 		15 gives "waits for its log record to be written"
+		16 gives "waits for the lock of the file"
 		default gives panic("runtime: {reason} is no park reason")
 	end 'reason'
 end 'waitReasonText'
@@ -6324,6 +6373,15 @@ let testRefuseQueueTimer = 144132780261900288 as Count
 
 // testHoldPendingTransfer is a bit of schedTestHoldsOffset: holds a green thread on Windows between the issue of an operation whose end it is to wait for, a pipe's read or write that is pending (transferMade), and its wait (endHold): the operation then completes and the wait's deadline passes before the wait looks, which no timing reaches for certain.
 let testHoldPendingTransfer = 144150372447944704 as Count
+
+// testHoldFileLockTaken is a bit of schedTestHoldsOffset: holds a green thread to which the system has granted the lock of a file, or whose try of it failed otherwise than by another's lock, before the table of locks has that (fileLockAcquire, fileLockFromSystem), as endHold holds it: another that asks for the lock meanwhile is refused by the system and finds no hold, which no timing reaches for certain.
+let testHoldFileLockTaken = 144185556820033536 as Count
+
+// testHoldFileLockRefused is a bit of schedTestHoldsOffset: holds a green thread whose try of the lock of a file the system refused before it looks at the table of locks (fileLockAcquire), and each one before it waits in the system (fileLockFromSystem), as endHold holds it: what kept it out is let go meanwhile, or another asks for the lock, which no timing reaches for certain.
+let testHoldFileLockRefused = 144255925564211200 as Count
+
+// testFailFileLockTry is a bit of schedTestHoldsOffset: has the next try of the lock of a file fail with an error that is no refusal (fileLockAcquire, holdTaken), as a system that has no locks left for a moment does, which no test can cause.
+let testFailFileLockTry = 144396663052566528 as Count
 
 // testHoldPieceAway is a bit of schedTestHoldsOffset: holds a release of the page heap whose piece is taken, once the page heap's lock is let go and before the system call that gives the piece back (holdPieceAway), until the test clears testPieceAwayHeld; one release at a time, a release that finds one held going on.
 let testHoldPieceAway = 144115462953762816 as Count

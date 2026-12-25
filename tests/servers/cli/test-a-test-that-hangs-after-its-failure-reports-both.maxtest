@@ -1,14 +1,26 @@
 let HangsAfterFailureCaseDirName = "cli-test-a-test-that-hangs-after-its-failure-reports-both"
 
-// HangingLedger is a test that fails while it holds the lock that a coroutine it started waits for, which the end of the test
-// then waits for: only the deadline ends it. The coroutine holds a loan of the test's words, which ties it to the test.
-let HangingLedger = "typealias Words = Array with String\n\nenum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom(fails bool) throws Boom\n\tif fails then throw Boom.bang\nend 'boom'\n\nfunction ledgerLock() returns FilePath\n\treturn (try TestScratch.outsideCheckout() otherwise panic(\"no scratch directory\")).join(\"ledger.lock\")\nend 'ledgerLock'\n\nfunction countedUnderLock(words Words) returns Count\n\tsleep(20)\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\treturn words.count()\nend 'countedUnderLock'\n\ntest 'fails and hangs'\n\tvar words = Words.create(0)\n\twords.push(\"lent\")\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\tlet counted = async countedUnderLock(words)\n\tsleep(5)\n\tprintError(\"before the failure\\n\")\n\ttry boom(true)\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\t_ = await counted\nend 'fails and hangs'\n"
+let HeldLockFileName = "held.lock"
+
+// hangingLedger is a test that fails while it holds a lock, having started a coroutine that the end of the test waits for and that
+// then asks for a lock which the case, another process, holds: only the deadline ends it. The coroutine sleeps until the cancel
+// that the test's end gives it, so it is in the wait for that lock only once the test has failed, and it holds a loan of the
+// test's words, which ties it to the test.
+function hangingLedger(held FilePath) returns String
+	return "typealias Words = Array with String\n\nenum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom(fails bool) throws Boom\n\tif fails then throw Boom.bang\nend 'boom'\n\nfunction ledgerLock() returns FilePath\n\treturn (try TestScratch.outsideCheckout() otherwise panic(\"no scratch directory\")).join(\"ledger.lock\")\nend 'ledgerLock'\n\nfunction countedUnderLock(words Words) returns Count\n\tsleep(600000)\n\tlet lock = try FileLock.acquire(heldLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\treturn words.count()\nend 'countedUnderLock'\n\ntest 'fails and hangs'\n\tvar words = Words.create(0)\n\twords.push(\"lent\")\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\tlet counted = async countedUnderLock(words)\n\tScheduler.yield()\n\tprintError(\"before the failure\\n\")\n\ttry boom(true)\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\t_ = await counted\nend 'fails and hangs'\n\nfunction heldLock() returns FilePath\n\treturn try FilePath.from({Json.quote(held.path)}) otherwise panic(\"the held lock's path\")\nend 'heldLock'\n"
+end 'hangingLedger'
 
 let HangDeadline = "--timeout=700"
 
 test 'test reports the error of a test that fails and then hangs with its deadline'
-	let staged = harness.CommandCase.stagedIn(HangsAfterFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: HangingLedger)])
+	let lockFile = harness.testScratchDir().join(HeldLockFileName)
+	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
+		panic("the gate could not run: could not take the lock {lockFile.path}: {e.name}")
+	end 'untaken'
+	let staged = harness.CommandCase.stagedIn(HangsAfterFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: hangingLedger(lockFile))])
 	let ran = staged.runWithEnvironment(testRunArguments([HangDeadline]), overrides: harness.pinnedHashOverrides())
+	try lock.release() otherwise panic("the gate could not run: could not give up the program's lock {lockFile.path}")
+	try File.delete(lockFile) otherwise panic("the gate could not run: could not delete the lock file {lockFile.path}")
 	for part in ["  ✗ fails and hangs                               TIMED OUT\n", "TIMED OUT  ledger.maxtest > fails and hangs\n  threw Boom.bang\n  at ledger.maxtest:29\n  before the failure\n  still running when the process hit its deadline, and was killed\n  maxon: SIGQUIT: runtime state\n", "{ThrewTrailer}\n 0 pass\n 1 fail\n"] 'parts'
 		Expect.contains(ran.stdout, needle: part, message: "a test that timed out keeps its error and what it wrote. The run wrote {ran.stdout}{ran.stderr}")
 	end 'parts'

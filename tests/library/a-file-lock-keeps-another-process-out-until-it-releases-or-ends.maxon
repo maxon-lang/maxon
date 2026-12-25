@@ -5,83 +5,30 @@
 // the child's end and takes it. While the child holds a shared lock, the parent's try of a shared one takes it and its try of
 // an exclusive one finds it held. No step sleeps: the parent reads the child's line before it tries.
 // native-only: streams
+// with: lockkeepers
 //> exclusive held by the child: exclusive try held, shared try held
 //> after the child ended: acquired
 //> shared held by the child: shared try acquired, exclusive try held
 //> after the child ended: acquired
 
-function kindOf(word String) returns FileLockKind
-	if word == "exclusive" then return FileLockKind.exclusive
-	return FileLockKind.shared
-end 'kindOf'
-
-// hold is the child: it takes the lock, says so, and ends the process holding it once its input ends.
-function hold(path FilePath, kind FileLockKind) returns ExitCode
-	let lock = try FileLock.acquire(path, kind: kind) otherwise return 10
-	print("held\n")
-	var input = Console.stdin()
-	var reading = true
-	while reading 'lines'
-		let read = try input.readLine() otherwise Process.exit(11)
-		match read 'read'
-			line(_) then reading = true
-			ended then reading = false
-		end 'read'
-	end 'lines'
-	Process.exit(0)
-end 'hold'
-
-// tried says what a try of the lock found, and releases what it took.
-function tried(path FilePath, kind FileLockKind) returns String
-	let attempt = try FileLock.tryAcquire(path, kind: kind) otherwise return "failed"
-	return match consumes attempt 'attempt'
-		acquired(lock) gives released(lock)
-		heldByAnother gives "held"
-	end 'attempt'
-end 'tried'
-
-function released(consumes lock FileLock) returns String
-	try lock.release() otherwise return "release failed"
-	return "acquired"
-end 'released'
-
-// whileHeld runs a child that holds the lock of the kind, and gives what the tries of the kinds found while it held it and what
-// an acquire found once it had ended.
-function whileHeld(path FilePath, kind String, first String, second String) returns String
-	let own = try Process.executablePath() otherwise return "no executable"
-	var arguments = StringArray.create(0)
-	arguments.push("hold")
-	arguments.push(path.path.clone())
-	arguments.push(kind.clone())
-	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise return "no child"
-	var out = try child.takeStdout() otherwise return "no output"
-	let said = try out.readLine() otherwise return "unread"
-	let ready = match said 'said'
-		line(text) gives text == "held"
-		ended gives false
-	end 'said'
-	if not ready then return "the child did not hold the lock"
-	let firstTry = tried(path, kind: kindOf(first))
-	let secondTry = tried(path, kind: kindOf(second))
-	child.closeStdin()
-	let after = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise return "unacquired"
-	let ended = released(after)
-	let status = try child.wait() otherwise return "unwaited"
-	child.release()
-	if not status.isSuccess() then return "the child {status.description()}"
-	return "{kind} held by the child: {first} try {firstTry}, {second} try {secondTry}\nafter the child ended: {ended}"
+// whileHeld runs a child that holds the lock of the kind, and says what the tries of the other kinds found while it held it and
+// that an acquire took it once the child had ended.
+function whileHeld(path String, kind FileLockKind, first FileLockKind, second FileLockKind) returns String
+	var child = OtherHolder.start(path, kind: kind)
+	let firstTry = triedLock(path, kind: first)
+	let secondTry = triedLock(path, kind: second)
+	child.letGo()
+	lockLetGo(takenLock(path, kind: FileLockKind.exclusive))
+	child.end()
+	return "{kindName(kind)} held by the child: {kindName(first)} try {firstTry}, {kindName(second)} try {secondTry}\nafter the child ended: acquired"
 end 'whileHeld'
 
 function main() returns ExitCode
-	let args = CommandLine.args()
-	if args.count() > 3 'child'
-		let path = try FilePath.from(args.get(2)) otherwise return 12
-		return hold(path, kind: kindOf(args.get(3)))
-	end 'child'
-	let path = try FilePath.from("maxon_file_lock_{Process.id()}.lock") otherwise return 1
-	print("{whileHeld(path, kind: "exclusive", first: "exclusive", second: "shared")}\n")
-	print("{whileHeld(path, kind: "shared", first: "shared", second: "exclusive")}\n")
-	try File.delete(path) otherwise return 2
+	holdsLockElsewhere()
+	let path = "maxon_file_lock.lock"
+	print("{whileHeld(path, kind: FileLockKind.exclusive, first: FileLockKind.exclusive, second: FileLockKind.shared)}\n")
+	print("{whileHeld(path, kind: FileLockKind.shared, first: FileLockKind.shared, second: FileLockKind.exclusive)}\n")
+	deleteFiles([path])
 	return 0
 end 'main'
 

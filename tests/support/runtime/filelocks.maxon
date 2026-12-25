@@ -1,0 +1,170 @@
+// What the tests of the table of file locks share: a file opened to be locked by its box, a green thread that asks for its lock, the watch
+// of one that has parked for it, and the lock of another process, which is one that a test takes past the table (otherLocks) or a member of
+// the test holds (lockedElsewhere).
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/watches
+
+// wasm32-wasi has no locks of files.
+#if os(Windows) or os(Linux) or os(macOS)
+	export function lockableFile(path Count) returns Count
+		var error = 0 as Count
+		let file = fileOpen(path, how: openToLock, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+		return file
+	end 'lockableFile'
+
+	export function pathOfLocked(text String) returns Count
+		let path = bytesWithOwnBox()
+		bytesAppendStr(path, text: text)
+		return path
+	end 'pathOfLocked'
+
+	// locks is the code of a green thread that waits for the exclusive lock of the file whose box is its first argument, and gives set.
+	export function locks(g Count) returns Count
+		asksFor(greenArgument(g, index: 0), exclusive: true)
+		return set
+	end 'locks'
+
+	// asksFor waits for the lock of a file, and has it.
+	export function asksFor(file Count, exclusive bool)
+		var error = 0 as Count
+		let taken = fileLock(file, exclusive: set if exclusive else unset, wait: set, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+		if not taken then panic("a wait for the lock of a file ended without it")
+	end 'asksFor'
+
+	export function otherLocks(file Count)
+		if lockFileHandle(__Raw.loadWord(file, offset: fileHandleOffset), exclusive: true, wait: false) != 0 then panic("the lock of the other process is not free")
+	end 'otherLocks'
+
+	export function otherGivesUp(file Count)
+		if unlockFileHandle(__Raw.loadWord(file, offset: fileHandleOffset)) != 0 then panic("the other process has no lock")
+	end 'otherGivesUp'
+
+	export function requireTaken(g Count)
+		if greenAwait(g) != set then panic("a lock that was waited for was not taken")
+	end 'requireTaken'
+
+	export function givesUp(file Count)
+		var error = 0 as Count
+		fileUnlock(file, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'givesUp'
+
+	export function closes(file Count)
+		var error = 0 as Count
+		fileClose(file, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'closes'
+
+	// awaitLockParked sleeps until a green thread waits in a park for the lock of a file, and fails where it parked for something else.
+	export function awaitLockParked(g Count)
+		awaitParked(g)
+		if __Raw.loadWord(g, offset: greenParkReasonOffset) != fileLockWaitReason then panic("the green thread waits for something else than the lock of a file")
+	end 'awaitLockParked'
+
+	// parksFor starts a green thread that asks for the lock of a file, and gives it once it waits for the lock in a park.
+	export function parksFor(file Count) returns Count
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let waiter = startParty(__Raw.codeAddress("locks"), argument: file)
+		awaitLockParked(waiter)
+		return waiter
+	end 'parksFor'
+
+	// The record of the waits that awaitLockWaits watches for, on the stack of the green thread that waits: the record of an open file, and how
+	// many waits for that file's lock are in the system and how many are queued.
+	let waitsRecordOffset = 0 as Count
+
+	let waitsInSystemOffset = 8 as Count
+
+	let waitsQueuedOffset = 16 as Count
+
+	let waitsBytes = 24 as Count
+
+	// awaitLockWaits sleeps until so many waits for the lock of the file that a path names are in the system and so many are queued. The caller
+	// has set testWatch.
+	export function awaitLockWaits(path String, inSystem Count, queued Count)
+		let bytes = pathOfLocked(path)
+		let file = lockableFile(bytes)
+		let watched = __Raw.frameBuffer(waitsBytes)
+		__Raw.storeWord(watched, offset: waitsRecordOffset, value: __Raw.loadWord(file, offset: fileLockOffset))
+		__Raw.storeWord(watched, offset: waitsInSystemOffset, value: inSystem)
+		__Raw.storeWord(watched, offset: waitsQueuedOffset, value: queued)
+		watchUntil(__Raw.codeAddress("lockWaitsReached"), argument: watched)
+		closes(file)
+		dropBytes(bytes)
+	end 'awaitLockWaits'
+
+	// lockWaitsReached takes a root's lock, a watch's condition though it is, since nothing that holds one tells of a change or wakes.
+	function lockWaitsReached(watched Count) returns Count
+		let identity = __Raw.wrappingAdd(__Raw.loadWord(watched, offset: waitsRecordOffset), right: fileLockIdentityOffset)
+		let root = fileLockRoot(__Raw.loadWord(watched, offset: waitsRecordOffset))
+		lock(root, offset: fileRootLockOffset)
+		var file = __Raw.loadWord(root, offset: fileRootFirstOffset)
+		while file != listEnd and not sameIdentity(__Raw.wrappingAdd(file, right: lockFileIdentityOffset), second: identity) 'find'
+			file = __Raw.loadWord(file, offset: lockFileNextOffset)
+		end 'find'
+		let inSystem = bothKinds(file, counts: lockFileInSystemOffset)
+		let queued = __Raw.wrappingAdd(queuedOf(file, kind: set), right: queuedOf(file, kind: unset))
+		unlock(root, offset: fileRootLockOffset)
+		return set if inSystem == __Raw.loadWord(watched, offset: waitsInSystemOffset) and queued == __Raw.loadWord(watched, offset: waitsQueuedOffset) else unset
+	end 'lockWaitsReached'
+
+	function bothKinds(file Count, counts Count) returns Count
+		if file == listEnd then return 0
+		return __Raw.wrappingAdd(__Raw.loadWord(file, offset: fileLockWord(counts, kind: set)), right: __Raw.loadWord(file, offset: fileLockWord(counts, kind: unset)))
+	end 'bothKinds'
+
+	function queuedOf(file Count, kind Count) returns Count
+		if file == listEnd then return 0
+		var count = 0 as Count
+		var at = __Raw.loadWord(file, offset: fileLockWord(lockFileHeadsOffset, kind: kind))
+		while at != listEnd 'each'
+			count = __Raw.wrappingAdd(count, right: 1)
+			var behind = __Raw.loadWord(at, offset: fileLockFollowersOffset)
+			while behind != listEnd 'follow'
+				count = __Raw.wrappingAdd(count, right: 1)
+				behind = __Raw.loadWord(behind, offset: fileLockNextOffset)
+			end 'follow'
+			at = __Raw.loadWord(at, offset: fileLockNextOffset)
+		end 'each'
+		return count
+	end 'queuedOf'
+
+	// The first byte of the line of a member that holds a lock, before the path: the lock's kind.
+	let exclusiveKind = 0x78 as Byte
+
+	// lockedElsewhere is a member (runtime/members) that holds the lock of the file that a path names, until memberLetEnd has it end with it.
+	export function lockedElsewhere(path String, exclusive bool) returns Count
+		let line = "{"x" if exclusive else "s"}{path}"
+		let rendezvous = rendezvousOpen()
+		_ = spawnMember(line, rendezvous: rendezvous)
+		let member = heldMember(rendezvous, line: line, step: "the process that holds a lock")
+		rendezvousClose(rendezvous)
+		return member
+	end 'lockedElsewhere'
+
+	// servedAsLockHolder is whether this program was run as the member of lockedElsewhere, whose lock it has then held. It begins the main of
+	// a test that has one.
+	export function servedAsLockHolder() returns bool
+		if not streq(ownArgument(verbArgument), right: awaitVerb) then return false
+		let line = osCommandLineArg(lineArgument)
+		let path = pathOfLocked(bytesToStringSpan(line, at: 1, count: __Raw.wrappingSub(bytesLength(line), right: 1)))
+		asksFor(lockableFile(path), exclusive: bytesGet(line, index: 0) == exclusiveKind)
+		dropBytes(line)
+		dropBytes(path)
+		return servedAsMember()
+	end 'servedAsLockHolder'
+
+	export function deletesLocked(name String, path Count)
+		var error = 0 as Count
+		dropBytes(path)
+		osDelete(name, errorAddress: __Raw.addressOf(error))
+		requireNone(error)
+	end 'deletesLocked'
+
+	function requireNone(error Count)
+		if error != 0 then panic("a call of a file that is locked failed")
+	end 'requireNone'
+#endif
