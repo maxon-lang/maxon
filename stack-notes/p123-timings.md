@@ -19,17 +19,18 @@ $rows = foreach ($round in 0..7) {
         foreach ($a in $order) {
             $rest = @($p | Select-Object -Skip 1)
             $ms = (Measure-Command { & ".\$a\temp\t\$($p[0]).exe" @rest | Out-Null }).TotalMilliseconds
+            if ($LASTEXITCODE) { throw "${a}: $($p[0]) failed" }
             if ($round) { [pscustomobject]@{ program = $p[0]; arm = $a; ms = $ms } }
         }
     }
 }
-# the compiler of each arm compiles the same sources, those of base, to an output of one name
+# the compiler of each arm checks its own tree: it refuses the other's, which lies outside its library
 $rows += foreach ($round in 0..5) {
     $order = if ($round % 2) { 'new', 'base' } else { $arms }
     foreach ($a in $order) {
-        $m = Resolve-Path ".\$a\maxon-bin\.maxon\maxon.exe"
-        Push-Location base
-        $ms = (Measure-Command { & $m check maxon-bin | Out-Null }).TotalMilliseconds
+        Push-Location $a
+        $ms = (Measure-Command { & .\maxon-bin\.maxon\maxon.exe check maxon-bin | Out-Null }).TotalMilliseconds
+        if ($LASTEXITCODE) { throw "${a}: check failed" }
         Pop-Location
         if ($round) { [pscustomobject]@{ program = 'check maxon-bin'; arm = $a; ms = $ms } }
     }
@@ -40,6 +41,7 @@ $rows | Group-Object program, arm | ForEach-Object {
 }
 ```
 
+The sources of the two trees differ by the three changes, so a difference under 1% in `check maxon-bin` says nothing.
 Each program checks its own answer and fails with another exit code. The self compile proper is `.\tools\gate.ps1 selftime` in each tree, with a table outside of it:
 `--table=<copy of docs\self-compile-times.md> --note=<arm>`.
 
