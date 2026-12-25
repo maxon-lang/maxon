@@ -1622,6 +1622,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 06:50:58 | b07bf088 | The compiler can make the image of a foreign library's worker on x64 Linux | 451683 | 8701 | 7410 | 7274 | 21362788 | 1664.4 | 1754.9 | eric-pc x64-windows | Lint +61.5% since f6d02133 | 4352 | 101757 | 1.7 | 5.2 | 0.4 | 31133 | — | 211502982501 (index 92.612523, f6162f87) |
 | 2026-12-25 06:53:13 | eac2b426 | The check can say what each closure waits for, and what a C call reads before C starts | 451810 | 8859 | 7466 | 7226 | 21371620 | 1698.2 | 1782.4 | eric-pc x64-windows | Lint +60.2% since f6d02133 | 4360 | 101757 | 2.7 | 0.9 | 2.8 | 30897 | — | 211508579722 (index 92.671722, b07bf088) |
 | 2026-12-25 07:03:19 | 54e4a012 | The class plans live on the wiki, and the Maxon Roadmap is the Maxon Plan | 451810 | 8399 | 7588 | 7088 | 21371620 | 1670.2 | 1756.0 | eric-pc x64-windows | Lint +59.1% since f6d02133 | 4366 | 101757 | 0.5 | 1.7 | 2.3 | 30684 | — | 211629350795 (index 92.691265, eac2b426) |
+| 2026-12-25 07:18:16 | b384d84e | On arm64 the server tests run in a job of their own, and the fuzz steps with the checks | 451810 | 8444 | 7273 | 7078 | 21371620 | 1663.9 | 1750.9 | eric-pc x64-windows | Lint +59.7% since f6d02133 | 4345 | 101757 | 4.8 | 1.2 | 1.4 | 30795 | — | 211611464046 (index 92.793889, 54e4a012) |
 
 ## Accepted rises
 
@@ -2403,6 +2404,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 06:50:58 | b07bf088 | eric-pc x64-windows | 6 | 49212476 | 10683.6 | 14187 | 1106.4 | 1.998 | 2.06 | 1.84 | — | 32680299 | 2.000 |
 | 2026-12-25 06:53:13 | eac2b426 | eric-pc x64-windows | 6 | 49222733 | 10684.1 | 14296 | 1109.0 | 1.998 | 2.32 | 1.86 | — | 32688677 | 2.000 |
 | 2026-12-25 07:03:19 | 54e4a012 | eric-pc x64-windows | 6 | 49222733 | 10684.1 | 14296 | 1105.8 | 1.998 | 2.40 | 1.90 | — | 32688677 | 2.000 |
+| 2026-12-25 07:18:16 | b384d84e | eric-pc x64-windows | 6 | 49222733 | 10684.1 | 14078 | 1108.4 | 1.998 | 2.23 | 1.85 | — | 32688677 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
