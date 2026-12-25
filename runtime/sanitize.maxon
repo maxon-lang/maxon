@@ -140,7 +140,12 @@ let rootLogOpenOffset = 96 as Count
 // (sanitizeReadOptions).
 let rootReportOffset = 104 as Count
 
-let rootBytes = 112 as Count
+// The records of the slots that trims drop (sanitizeForgetSlot), linked through their link words. A trim holds the central
+// record's lock, under which no other lock is taken (locksHeldStep), so they go on a list that needs none, which carveRecord
+// takes whole.
+let rootDroppedSparesOffset = 112 as Count
+
+let rootBytes = 120 as Count
 
 let noReportAddress = 0 as Count
 
@@ -556,6 +561,8 @@ end 'sanitizeRecordAlloc'
 function carveRecord(heap Count, root Count) returns Count
 	let spare = takeSpare(root, offset: rootSpareOffset, link: recordLinkOffset)
 	if spare != noSpareEntry then return spare
+	let dropped = takeDroppedSpares(root)
+	if dropped != noSpareEntry then return dropped
 	var next = __Raw.loadWord(heap, offset: heapRecordsNextOffset)
 	if __Raw.wrappingAdd(next, right: recordBytes) > __Raw.loadWord(heap, offset: heapRecordsEndOffset) 'block'
 		let block = pageAlloc(heapPages(heap), count: pagesFor(recordBlockBytes), zeroFrom: 0, zeroTo: recordBlockBytes)
@@ -636,9 +643,31 @@ function sanitizeForgetSlot(pages Count, box Count)
 	let at = box and pageMask
 	let record = __Raw.loadWord(records, offset: at)
 	if record == noBoxRecord then return
-	forgetRecord(records, at: at, record: record, next: noSpareEntry)
-	giveSpares(root, offset: rootSpareOffset, first: record, last: record, link: recordLinkOffset)
+	var head = __Raw.loadAcquire(root, offset: rootDroppedSparesOffset)
+	forgetRecord(records, at: at, record: record, next: head)
+	while true 'push'
+		let found = __Raw.compareExchange(root, offset: rootDroppedSparesOffset, expected: head, desired: record)
+		if found == head then return
+		head = found
+		__Raw.storeWord(record, offset: recordLinkOffset, value: head)
+	end 'push'
 end 'sanitizeForgetSlot'
+
+// takeDroppedSpares takes every record that trims dropped, gives the first and puts the others with the spares, or gives
+// noSpareEntry where there is none.
+function takeDroppedSpares(root Count) returns Count
+	if __Raw.loadAcquire(root, offset: rootDroppedSparesOffset) == noSpareEntry then return noSpareEntry
+	let first = __Raw.atomicExchange(root, offset: rootDroppedSparesOffset, value: noSpareEntry)
+	if first == noSpareEntry then return noSpareEntry
+	let rest = __Raw.loadWord(first, offset: recordLinkOffset)
+	if rest == noSpareEntry then return first
+	var last = rest
+	while __Raw.loadWord(last, offset: recordLinkOffset) != noSpareEntry 'walk'
+		last = __Raw.loadWord(last, offset: recordLinkOffset)
+	end 'walk'
+	giveSpares(root, offset: rootSpareOffset, first: rest, last: last, link: recordLinkOffset)
+	return first
+end 'takeDroppedSpares'
 
 // forgetRecord takes a box record that a quarantine released out of the page record records, at the offset at, and links it
 // before next for the root's spares.
