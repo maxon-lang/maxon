@@ -1,0 +1,61 @@
+// What a library starts after it had its worker lead a session of its own is in the worker's group and not in the run's, and ends with the close
+// all the same, that of a worker which ended by itself before too. A process that makes a session of its own is in neither group and goes on, and so
+// does another library's worker whose run's group the closed one was moved into, and did not lead.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> closed: there true, then false
+//> ended by itself in a call: there true, then exited 3 and false
+//> a process in a session of its own: there true, then true
+//> the worker of a run whose group the closed one was in still answers: true
+
+let ownSession = "perl -MPOSIX -e 'POSIX::setsid(); sleep 600'"
+
+let sessionWithinMs = 20000 as Count
+
+function main() returns ExitCode
+	let closed = leading()
+	let ofClosed = leftByLibrary(closed)
+	print("closed: there {isThere(ofClosed)}, ")
+	foreignClose(closed)
+	print("then {isThere(ofClosed)}\n")
+	let ends = leading()
+	let ofEnds = leftByLibrary(ends)
+	print("ended by itself in a call: there {isThere(ofEnds)}, ")
+	let status = calledOf(ends, name: "_exit", words: 1, first: 3)
+	print("then {endingName(ends, status: status)} and ")
+	foreignClose(ends)
+	print("{isThere(ofEnds)}\n")
+	let worker = clibrary()
+	let leaver = leftByLibrary(worker, command: ownSession)
+	let left = lookedUntil(__Raw.codeAddress("leadsLooked"), subject: leaver, deadline: boundAfter(monotonicNanos(), ms: sessionWithinMs), greenThread: true)
+	print("a process in a session of its own: there {left}, ")
+	foreignClose(worker)
+	print("then {isThere(leaver)}\n")
+	_ = signalProcess(leaver, signal: killSignal)
+	let host = clibrary()
+	let guest = clibrary()
+	let hosts = runGroup(wordAt(host, offset: foreignRun))
+	if resultOf(guest, name: "setpgid", words: 2, first: 0, second: hosts) != 0 then panic("the worker did not join the other's group")
+	foreignClose(guest)
+	print("the worker of a run whose group the closed one was in still answers: {(resultOf(host, name: "getpgrp", words: 0) and lowHalfMask) == hosts}\n")
+	foreignClose(host)
+	return 0
+end 'main'
+
+// leading is a worker that leads a session of its own.
+function leading() returns Count
+	let worker = clibrary()
+	if (resultOf(worker, name: "setsid", words: 0) and lowHalfMask) != workerPid(worker) then panic("the worker leads no session")
+	return worker
+end 'leading'
+
+function leadsLooked(pid Count) returns Count
+	return set if hostLeadsGroup(pid) else unset
+end 'leadsLooked'
+
+function isThere(pid Count) returns bool
+	return not noSuchProcess(signalProcess(pid, signal: noSignal))
+end 'isThere'

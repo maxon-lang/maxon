@@ -290,6 +290,19 @@
 		if not isReaped(wait) then _ = signalProcess(wordAt(wait, offset: waitChildOffset), signal: killSignal)
 	end 'foreignKilled'
 
+	// foreignOwnGroupEnded ends the group that a worker leads, where a library had it leave its run's (setsid, setpgid): the processes that it
+	// started since are in that one, and no end of the run finds them. The worker has ended or been killed, and its zombie holds the group's
+	// id until the close has the run let go (foreignEndCode). In a group that it does not lead, as of another run of the program's, it has no
+	// more than itself.
+	function foreignOwnGroupEnded(wait Count)
+		if isReaped(wait) or not hostLeadsGroup(wordAt(wait, offset: waitChildOffset)) then return
+		var opened = 0 as Count
+		let record = memberOpen(wordAt(wait, offset: waitChildOffset), answerAddress: __Raw.addressOf(opened))
+		if record == noMember then return
+		ledGroupEnded(record, greenThread: greenWalk())
+		memberRelease(record)
+	end 'foreignOwnGroupEnded'
+
 	// foreignEndCode is the wait status that a worker which has ended did so with. It leaves the worker for the close to reap, since the
 	// zombie holds the id of its group (foreignMade). The system tells of an exit a moment before a wait can take it, so the wait may last
 	// that moment.
@@ -320,7 +333,8 @@
 	//
 	// What it sets for itself comes before any library can start a process or a thread: it writes no core, which would hold up the end of a
 	// worker that crashed; and it ignores the two signals by which the system stops a process behind the terminal, so that a library
-	// which opens the terminal itself is refused where it would else stop for good. Its anchor's group is never in front, so no key reaches it.
+	// which opens the terminal itself is refused where it would else stop for good. Its run's group is behind the terminal, where no key
+	// reaches it, unless a library puts it in front.
 	function serveForeign(startData Count, handler Count)
 		if wordAt(startData, offset: 0) <= startMarkerIndex then return
 		let arguments = fieldAt(startData, offset: wordBytes)
