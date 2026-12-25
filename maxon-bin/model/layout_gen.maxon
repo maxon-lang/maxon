@@ -87,9 +87,6 @@ let contextHeapOffset = 24 as Count
 // contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler: some thread's names a green thread for as long as its status says that it runs (execute, leaveGreen). Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 let contextGreenOffset = 48 as Count
 
-// contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
-let contextSchedSwitchOffset = 56 as Count
-
 // contextSwitchFromOffset is where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 let contextSwitchFromOffset = 64 as Count
 
@@ -150,8 +147,14 @@ let contextDyingOffset = 240 as Count
 // threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
 let threadEndGone = 2 as Count
 
+// contextSwitchOffset is where a thread's context holds the switch record of the thread's own stack, on which its scheduler runs (Go's g0) and which a green thread switches back to. Its stack record is the one in use while the thread runs on that stack, from the thread's start on, with a scheduler or without one.
+let contextSwitchOffset = 256 as Count
+
+// contextHandlerRecordOffset is where a thread's context holds the stack record that is in use while a handler that the system called on the thread runs the runtime's code: a signal's on the thread's signal stack, and on Windows a vectored handler on the stack that failed, which nothing may move under the CONTEXT that the handler was given.
+let contextHandlerRecordOffset = 544 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 256 as Count
+let contextBytes = 592 as Count
 
 // systemRecordSpOffset is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 let systemRecordSpOffset = 0 as Count
@@ -175,16 +178,16 @@ let interruptWakeOffset = 256 as Count
 let interruptWatchedOffset = 272 as Count
 
 // switchSpOffset is where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
-let switchSpOffset = 0 as Count
+let switchSpOffset = 48 as Count
 
 // switchRbpOffset is where a switch record holds rbp.
-let switchRbpOffset = 16 as Count
+let switchRbpOffset = 64 as Count
 
 // switchStackBaseOffset is where a switch record holds the top of its stack, the TEB's StackBase on Windows.
-let switchStackBaseOffset = 56 as Count
+let switchStackBaseOffset = 104 as Count
 
 // switchStackLowOffset is where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
-let switchStackLowOffset = 72 as Count
+let switchStackLowOffset = 120 as Count
 
 // switchKeptGprs is how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
 let switchKeptGprs = 6 as Count
@@ -291,20 +294,20 @@ let greenStackOffset = 16 as Count
 // greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 let greenPreemptOffset = 72 as Count
 
-// greenSwitchOffset is where a green thread holds the switch record of its stack while it does not run.
+// greenSwitchOffset is where a green thread holds the switch record of its stack: the stack record of it, and the registers while it does not run.
 let greenSwitchOffset = 160 as Count
 
 // greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
-let greenAllNextOffset = 600 as Count
+let greenAllNextOffset = 648 as Count
 
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
-let greenReturnSlotOffset = 808 as Count
+let greenReturnSlotOffset = 856 as Count
 
 // greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
-let greenReturnToOffset = 816 as Count
+let greenReturnToOffset = 864 as Count
 
 // greenBytes is the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
-let greenBytes = 832 as Count
+let greenBytes = 880 as Count
 
 // noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
 let noReturnSlot = 0 as Count
@@ -1437,56 +1440,56 @@ function greenWordName(word Count) returns Option with String
 		11 gives Option.some("greenSentOffset")
 		12 gives Option.some("greenArgsOffset")
 		20 gives Option.some("greenSwitchOffset")
-		50 gives Option.some("greenStrandOffset")
-		51 gives Option.some("greenStrandHolderOffset")
-		52 gives Option.some("greenStrandHeadOffset")
-		53 gives Option.some("greenStrandTailOffset")
-		54 gives Option.some("greenStrandLockOffset")
-		55 gives Option.some("greenErrorOffset")
-		56 gives Option.some("greenLastFailureOffset")
-		57 gives Option.some("greenUnwantedOffset")
-		58 gives Option.some("greenCancelOffset")
-		59 gives Option.some("greenHandedOffset")
-		60 gives Option.some("greenLockedOffset")
-		61 gives Option.some("greenPinsOffset")
-		62 gives Option.some("greenCpuKeptOffset")
-		63 gives Option.some("greenCpuClockOffset")
-		64 gives Option.some("greenTimerIndexOffset")
-		65 gives Option.some("greenEventOffset")
-		66 gives Option.some("greenServiceOffset")
-		67 gives Option.some("greenMuteOffset")
-		68 gives Option.some("greenMarkOffset")
-		81 gives Option.some("greenSendOnOffset")
-		69 gives Option.some("greenTimerHeapOffset")
-		70 gives Option.some("greenTimerLockOffset")
-		71 gives Option.some("greenTimerKeyedOffset")
-		72 gives Option.some("greenSemTimedOffset")
-		73 gives Option.some("greenIdOffset")
-		74 gives Option.some("greenHoldOffset")
-		75 gives Option.some("greenAllNextOffset")
-		76 gives Option.some("greenParkReasonOffset")
-		77 gives Option.some("greenParkSubjectOffset")
-		78 gives Option.some("greenWalkOffset")
-		79 gives Option.some("greenReplyServiceOffset")
-		80 gives Option.some("greenReplyBodyOffset")
-		82 gives Option.some("greenHeapAllocsOffset")
-		83 gives Option.some("greenHeapFreesOffset")
-		84 gives Option.some("greenHeapBytesOffset")
-		85 gives Option.some("greenParkedAtOffset")
-		86 gives Option.some("greenChildrenOffset")
-		87 gives Option.some("greenChildrenLockOffset")
-		88 gives Option.some("greenCancelParentOffset")
-		89 gives Option.some("greenSiblingNextOffset")
-		90 gives Option.some("greenSiblingPrevOffset")
-		91 gives Option.some("greenDropHeadOffset")
-		92 gives Option.some("greenDropTailOffset")
-		93 gives Option.some("greenDropLinkOffset")
-		94 gives Option.some("greenDropSettleOffset")
-		95 gives Option.some("greenPartOffset")
-		96 gives Option.some("greenSemWaiterOffset")
-		101 gives Option.some("greenReturnSlotOffset")
-		102 gives Option.some("greenReturnToOffset")
-		103 gives Option.some("greenWatchOffset")
+		56 gives Option.some("greenStrandOffset")
+		57 gives Option.some("greenStrandHolderOffset")
+		58 gives Option.some("greenStrandHeadOffset")
+		59 gives Option.some("greenStrandTailOffset")
+		60 gives Option.some("greenStrandLockOffset")
+		61 gives Option.some("greenErrorOffset")
+		62 gives Option.some("greenLastFailureOffset")
+		63 gives Option.some("greenUnwantedOffset")
+		64 gives Option.some("greenCancelOffset")
+		65 gives Option.some("greenHandedOffset")
+		66 gives Option.some("greenLockedOffset")
+		67 gives Option.some("greenPinsOffset")
+		68 gives Option.some("greenCpuKeptOffset")
+		69 gives Option.some("greenCpuClockOffset")
+		70 gives Option.some("greenTimerIndexOffset")
+		71 gives Option.some("greenEventOffset")
+		72 gives Option.some("greenServiceOffset")
+		73 gives Option.some("greenMuteOffset")
+		74 gives Option.some("greenMarkOffset")
+		87 gives Option.some("greenSendOnOffset")
+		75 gives Option.some("greenTimerHeapOffset")
+		76 gives Option.some("greenTimerLockOffset")
+		77 gives Option.some("greenTimerKeyedOffset")
+		78 gives Option.some("greenSemTimedOffset")
+		79 gives Option.some("greenIdOffset")
+		80 gives Option.some("greenHoldOffset")
+		81 gives Option.some("greenAllNextOffset")
+		82 gives Option.some("greenParkReasonOffset")
+		83 gives Option.some("greenParkSubjectOffset")
+		84 gives Option.some("greenWalkOffset")
+		85 gives Option.some("greenReplyServiceOffset")
+		86 gives Option.some("greenReplyBodyOffset")
+		88 gives Option.some("greenHeapAllocsOffset")
+		89 gives Option.some("greenHeapFreesOffset")
+		90 gives Option.some("greenHeapBytesOffset")
+		91 gives Option.some("greenParkedAtOffset")
+		92 gives Option.some("greenChildrenOffset")
+		93 gives Option.some("greenChildrenLockOffset")
+		94 gives Option.some("greenCancelParentOffset")
+		95 gives Option.some("greenSiblingNextOffset")
+		96 gives Option.some("greenSiblingPrevOffset")
+		97 gives Option.some("greenDropHeadOffset")
+		98 gives Option.some("greenDropTailOffset")
+		99 gives Option.some("greenDropLinkOffset")
+		100 gives Option.some("greenDropSettleOffset")
+		101 gives Option.some("greenPartOffset")
+		102 gives Option.some("greenSemWaiterOffset")
+		107 gives Option.some("greenReturnSlotOffset")
+		108 gives Option.some("greenReturnToOffset")
+		109 gives Option.some("greenWatchOffset")
 		default gives Option.none
 	end 'word'
 end 'greenWordName'
@@ -1501,7 +1504,7 @@ function contextWordName(word Count) returns Option with String
 		4 gives Option.some("contextRandomOffset")
 		5 gives Option.some("contextProcOffset")
 		6 gives Option.some("contextGreenOffset")
-		7 gives Option.some("contextSchedSwitchOffset")
+		7 gives Option.some("contextBlockOffset")
 		8 gives Option.some("contextSwitchFromOffset")
 		9 gives Option.some("contextSwitchToOffset")
 		10 gives Option.some("contextIntentOffset")
@@ -1524,6 +1527,8 @@ function contextWordName(word Count) returns Option with String
 		29 gives Option.some("contextSignalStackOffset or contextSavedFlagsOffset")
 		30 gives Option.some("contextDyingOffset")
 		31 gives Option.some("contextScavengingOffset")
+		32 gives Option.some("contextSwitchOffset")
+		68 gives Option.some("contextHandlerRecordOffset")
 		default gives Option.none
 	end 'word'
 end 'contextWordName'

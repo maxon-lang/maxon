@@ -26,6 +26,7 @@ end 'switchSlotOffset'
 // slots as many as the xmm registers the convention keeps. A register the convention comes to keep, or one it stops
 // keeping, would otherwise be lost across a switch without a word.
 function requireSwitchLayout()
+	requireStackRecordLayout()
 	let kept = x64InternalCalleeSaved()
 	let gprs = maskCount(kept and classMask(x64Arch, class: RegClass.gpr))
 	let xmms = maskCount(kept and classMask(x64Arch, class: RegClass.xmm))
@@ -60,7 +61,8 @@ export let xmmSlotBytes = 16
 
 // emitStackSwitch writes rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the
 // running stack into the first, goes on the stack of the second with its registers, and returns there, on that stack,
-// with the first record. A stack that has not run returns to rt.greenStart.
+// with the first record. The second's stack record, which it starts with, is the one in use from there on. A stack that has not run
+// returns to rt.greenStart.
 function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	requireSwitchLayout()
 	u.beginSection(SectionKind.intrinsic)
@@ -77,6 +79,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchFrom, at: 0, zero: tebBase, scratch: tebScratch, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
+	emitX64SetStackWord(u, system: system, record: switchTo, scratch: tebScratch)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchTo, at: 0, zero: tebBase, scratch: tebScratch, saves: false)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
@@ -342,7 +345,7 @@ function emitSwitchAsked(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextGreenOffset))
 	u.asm.lea(askedWord, base: askedWord, disp: imm32Of(greenSwitchOffset))
 	u.asm.store(askedContext, disp: imm32Of(contextSwitchFromOffset), src: askedWord)
-	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextSchedSwitchOffset))
+	u.asm.lea(askedWord, base: askedContext, disp: imm32Of(contextSwitchOffset))
 	u.asm.store(askedContext, disp: imm32Of(contextSwitchToOffset), src: askedWord)
 	u.asm.movImm(askedWord, imm: intentAsked)
 	u.asm.store(askedContext, disp: imm32Of(contextIntentOffset), src: askedWord)
@@ -382,12 +385,6 @@ function emitPreemptGenerals(mutates u CodeUnit, saves bool) returns Count
 	end 'generals'
 	return at
 end 'emitPreemptGenerals'
-
-// emitX64CallCodeAt calls the code whose address the word at offset of the record in holder names, through rax.
-function emitX64CallCodeAt(mutates u CodeUnit, holder target.X64Register, offset Count)
-	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
-	u.asm.callRegister(target.X64Register.rax)
-end 'emitX64CallCodeAt'
 
 // isFrameKept is whether rt.asyncPreempt stores a register apart from its frame record: every one but the stack pointer and rbp,
 // which the record holds.
@@ -452,8 +449,7 @@ end 'emitLoadContext'
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
 	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
-	emitX64CallCodeAt(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
-	u.asm.ret()
+	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
 end 'emitPreemptHandler'
 
 // ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
@@ -471,18 +467,41 @@ let x64HandlerContext = target.X64Register.rax
 
 let arm64HandlerContext = target.Arm64Register.x9
 
+// x64HandlerRecord holds the stack record that a handler puts in use, and x64HandlerWord the word that it found.
+let x64HandlerRecord = target.X64Register.r11
+
+let x64HandlerWord = target.X64Register.r10
+
 // emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
 // rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, the note that the signal came,
-// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext.
+// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext. The stack record in use is the
+// thread's of its handlers from here on, and the word that the handler found lies on the stack until emitX64SignalHandlerCall gives it
+// back: the stopped code goes on with it, or, inside another handler, that one.
 function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
+	let start = u.asm.pos()
 	u.asm.mov(argWord(), src: target.X64Register.rdx)
 	match contextless 'contextless'
 		leave then emitX64LeaveContextless(u)
-		serve then emitX64NoteSignal(u)
+		serve then emitX64ServeContextless(u)
 	end 'contextless'
+	emitX64LoadStackWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
+	u.asm.push(x64HandlerWord)
+	_ = describeWrittenFrame(u, start: start, size: wordBytes)
+	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, scratch: x64HandlerWord)
 end 'emitX64SignalHandlerEntry'
+
+// emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
+// the record in holder names, gives the word for the running stack back as the handler found it, and returns.
+function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count)
+	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
+	u.asm.callRegister(target.X64Register.rax)
+	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
+	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerWord, scratch: x64HandlerRecord)
+	u.asm.pop(x64HandlerWord)
+	u.asm.ret()
+end 'emitX64SignalHandlerCall'
 
 // emitX64NoteSignal notes in the thread's context, where the thread has one, that a signal's handler has run on its signal stack
 // (contextSignalledOffset), which every handler that comes back to the code it stopped does: rt.stackWipe reads it. It changes rax.
@@ -500,12 +519,29 @@ function emitX64StoreSignalled(mutates u CodeUnit)
 end 'emitX64StoreSignalled'
 
 // emitX64LeaveContextless returns from a handler on a thread with no context, and on every other notes the signal and goes on with
-// the thread's context in x64HandlerContext.
+// the thread's context in x64HandlerContext and its handlers' stack record in x64HandlerRecord.
 function emitX64LeaveContextless(mutates u CodeUnit)
 	let held = u.asm.newLabel()
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
 	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
 	u.asm.ret()
 	u.asm.bind(held)
-	emitX64StoreSignalled(u)
+	emitX64HeldContext(u)
 end 'emitX64LeaveContextless'
+
+// emitX64ServeContextless goes on in a handler on every thread, on one with no context with g.contextlessRecord in x64HandlerRecord.
+function emitX64ServeContextless(mutates u CodeUnit)
+	let placed = u.asm.newLabel()
+	u.asm.leaSymbol(x64HandlerRecord, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord))
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
+	u.asm.jumpIfZero(x64HandlerContext, label: placed)
+	emitX64HeldContext(u)
+	u.asm.bind(placed)
+end 'emitX64ServeContextless'
+
+// emitX64HeldContext notes the signal in the context in x64HandlerContext, never 0, and has x64HandlerRecord address the stack record
+// of the thread's handlers.
+function emitX64HeldContext(mutates u CodeUnit)
+	emitX64StoreSignalled(u)
+	u.asm.lea(x64HandlerRecord, base: x64HandlerContext, disp: imm32Of(contextHandlerRecordOffset))
+end 'emitX64HeldContext'
