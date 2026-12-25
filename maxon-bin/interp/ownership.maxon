@@ -15,7 +15,8 @@ function objectText(vm Vm, o Count) returns String
 	let made = siteText(vm, site: vm.h.oAllocAt(o))
 	let number = vm.h.numberAt(o)
 	if kind == kindString then return "string#{number} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
-	return "{ir.boxKindName(kind)}#{number} (made in {made})"
+	let was = vm.h.oSizeAt(o) if kind == kindStale else kind
+	return "{ir.boxKindName(was)}#{number} (made in {made})"
 end 'objectText'
 
 // cellText is a place, for a report.
@@ -158,12 +159,19 @@ function haltWith(mutates vm Vm, consumes halted Halted) returns Halt
 end 'haltWith'
 
 function freedText(vm Vm, o Count, what String) returns String
+	if vm.h.oKindAt(o) == kindStale then return "{what} reaches the stale box of {objectText(vm, o: o)}, whose array an own at {siteText(vm, site: vm.h.oFreedAtAt(o))} moved to a new box: compiled code does that to the empty box, so whatever keeps a box across a growth is wrong"
 	return "{objectText(vm, o: o)} is {what} after it was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
 end 'freedText'
 
 function requireLive(mutates vm Vm, o Count, what String) throws Halt
-	if vm.h.oFreedFlagAt(o) then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: o, what: what))
+	if vm.h.oFreedFlagAt(o) then throw freedViolation(vm, o: o, what: what)
 end 'requireLive'
+
+// freedViolation is a use of the object o, which is no longer live: a use after its free, or, of a box that its array left,
+// a stale borrow.
+function freedViolation(mutates vm Vm, o Count, what String) returns Halt
+	return violation(vm, kind: staleBorrow if vm.h.oKindAt(o) == kindStale else useAfterFree, message: freedText(vm, o: o, what: what))
+end 'freedViolation'
 
 // HolderFault is what has become of the structure that a borrow was taken into, since its version was drawn: nothing, a free
 // or a change of its structure.
@@ -189,7 +197,7 @@ end 'holderFaultOf'
 function requireHolder(mutates vm Vm, holder Count, version Count, borrow String, what String) throws Halt
 	match holderFaultOf(vm, holder: holder, version: version) 'fault'
 		sound then break
-		freed then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: holder, what: what))
+		freed then throw freedViolation(vm, o: holder, what: what)
 		changed then throw violation(vm, kind: staleBorrow, message: "{what} uses {borrow} {objectText(vm, o: holder)} that was taken before the structure changed")
 	end 'fault'
 end 'requireHolder'
@@ -575,6 +583,7 @@ function drop(mutates vm Vm, o Count) throws Halt
 		try unref(vm, o: o)
 		return
 	end 'shared'
+	if vm.h.oKindAt(o) == kindStale then throw freedViolation(vm, o: o, what: "a drop")
 	if vm.h.oFreedFlagAt(o) 'twice'
 		let message = "{objectText(vm, o: o)} was already freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
 		throw violation(vm, kind: doubleFree, message: message)

@@ -1,0 +1,100 @@
+// The interpreter's guard of the arrays that grow. Compiled code puts a new box in an array's place only where the place holds
+// the one box that every empty array is (rt.array.empty), so what keeps the box across a growth is wrong there and right for
+// any other array. Here every own of an array moves it to a new box and poisons the old one (Heap.moveBox), so that the
+// mistake shows from any start: a slot, a word, a capture, an argument or a register of another frame keeps the old box, and
+// a use of it is a violation.
+//
+// The registers of the frame that owns follow to the new box, since lowering reads one array a second time before an own and
+// reads through it after (an append of a slice of the array itself). A stale read in the very frame that owns is the guard's
+// blind spot.
+
+function execOwnSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try giveNewBox(vm, f: f, x: x, place: slotCell(vm, slot: ir.ownSlotSlot(x)))
+end 'execOwnSlot'
+
+function execOwnAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let base = ir.ownAtBase(x)
+	let offset = ir.ownAtOffset(x)
+	let what = "an own"
+	var place = 0 as Count
+	if offset == 0 and vm.address(base) != 0 'addressed'
+		place = try target(vm, addr: base, what: what)
+	end 'addressed' else 'field'
+		place = try fieldOf(vm, obj: base, offset: offset, what: what)
+	end 'field'
+	try giveNewBox(vm, f: f, x: x, place: place)
+end 'execOwnAt'
+
+// giveNewBox is the own x of an array, which place holds. A constant's box stays, as compiled code writes none, and so does
+// that of a place that holds another by now, which has nowhere to take a new one.
+function giveNewBox(mutates vm Vm, f ir.IrFunction, x ir.Instr, place Count) throws Halt
+	let src = ir.ownedArray(x)
+	let old = try live(vm, o: vm.ref(src), what: "an own")
+	if not vm.h.oImmortalAt(old) and vm.h.refOf(place) == old 'moves'
+		let made = vm.h.moveBox(old, site: vm.site())
+		let n = vm.h.cellWords.nAt(place)
+		let lent = vm.h.cellWords.lentAt(place)
+		vm.h.cellWords.set(place, n: n, r: handleWord(made), lent: lent)
+		try vm.regR.set(vm.regAt(src), value: handleWord(made)) otherwise panic("regR: index out of range")
+		followRegisters(vm, f: f, from: old, to: made)
+		// A borrow that a waiting call holds is of the array, whichever box it has.
+		for i in 0 upto vm.windows.count() 'windows'
+			if vm.windowAt(i).obj == old then vm.windowAt(i).obj = made
+		end 'windows'
+		if vm.race.on then vm.race.moveObject(old, to: made)
+	end 'moves'
+	retag(vm, dst: x.dst, at: vm.regAt(src), key: 0)
+end 'giveNewBox'
+
+// followRegisters gives every register of the running frame, one of f, that holds the box from and is still to be read the
+// box to. The word alone changes: the register holds the same array, lent or owned as before.
+function followRegisters(mutates vm Vm, f ir.IrFunction, from Count, to Count)
+	let fi = vm.curFn
+	let k = vm.curIdx
+	var listAt = try vm.prog.infoAt(fi).followAt.get(k) otherwise panic("Info.followAt: an index past the end")
+	if listAt == 0 'first'
+		vm.prog.infoAt(fi).follows.push(readAfter(f, b: vm.curBlock, k: k))
+		listAt = vm.prog.infoAt(fi).follows.count()
+		try vm.prog.infoAt(fi).followAt.set(k, value: listAt) otherwise panic("Info.followAt: an index past the end")
+	end 'first'
+	let listed = try vm.prog.infoAt(fi).follows.get(table.predecessor(listAt)) otherwise panic("Info.follows: an index past the end")
+	let stale = handleWord(from)
+	let box = handleWord(to)
+	let base = vm.regBase
+	for r in listed 'registers'
+		let word = try base + r otherwise panic("interp: a register past memory")
+		if (try vm.regR.get(word) otherwise panic("regR: index out of range")) != stale then continue 'registers'
+		try vm.regR.set(word, value: box) otherwise panic("regR: index out of range")
+	end 'registers'
+end 'followRegisters'
+
+// readAfter are the registers of f that hold an object and that some way on from the instruction k of the block b reads.
+function readAfter(f ir.IrFunction, b Count, k Count) returns project.CountList
+	var reads = ir.RegList.create(0)
+	for i in table.successor(k) upto f.blockAt(b).endAt 'rest'
+		ir.instrReads(f, x: f.instrAt(i), out: reads)
+	end 'rest'
+	ir.termReads(f, t: f.blockAt(b).term, out: reads)
+	var seen = BoolList.filled(f.blocks.count(), value: false)
+	var successors = ir.SuccessorVisitor.new()
+	var work = successorsOf(successors, f: f, b: b)
+	while work.count() > 0 'walk'
+		let next = work.pop()
+		if (try seen.get(next) otherwise panic("seen: index out of range")) then continue 'walk'
+		try seen.set(next, value: true) otherwise panic("seen: index out of range")
+		for i in f.blockAt(next).first upto f.blockAt(next).endAt 'instrs'
+			ir.instrReads(f, x: f.instrAt(i), out: reads)
+		end 'instrs'
+		ir.termReads(f, t: f.blockAt(next).term, out: reads)
+		work.append(successorsOf(successors, f: f, b: next))
+	end 'walk'
+	var taken = BoolList.filled(f.regs.count(), value: false)
+	var found = project.CountList.create(0)
+	for reg in reads 'reads'
+		let r = try reg as Count otherwise panic("interp: a register that does not exist")
+		if (try taken.get(r) otherwise panic("taken: index out of range")) then continue 'reads'
+		try taken.set(r, value: true) otherwise panic("taken: index out of range")
+		if holdsObject(f.regAt(r)) then found.push(r)
+	end 'reads'
+	return found
+end 'readAfter'

@@ -5953,7 +5953,8 @@ may be the shared one.
   gives the array back; the others ask `rt.array.own` or `rt.bytes.own` first. What the call gives is stored in the slot or the
   place, and is the array from there on. Anywhere else
   the operation is a test of the capacity against 0 and, in a seldom block ("The machine IR"), the call of `rt.array.own`, which compares the address.
-- *The interpreter's* arrays are objects of its own, none shared: each form gives its operand.
+- *The interpreter's* arrays are objects of its own, none shared. Each `ownslot` and `ownat` moves the array it names to a new
+  box, whatever it holds, and poisons the old one ("The interpreter"); an `own`, which only optimized IR has, gives its operand.
 
 ### Frozen values and the engine under services in the IR
 
@@ -6700,6 +6701,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   frame holds the slot. The place of an element that an array gave up goes to its next element, so an address of one is stale
   by the change of that array. An array that is freed keeps the places of its elements until a sweep gives them back (below),
   so a use of an address of one is a use after free of that array.
+  An `ownslot` or an `ownat` gives its array a new box in the slot or the place, whether or not the array is empty
+  (`maxon-bin/interp/staleboxes.maxon`): compiled code moves a box only away from the shared empty one, so whatever keeps a box
+  across a growth is wrong there alone, and here it is a stale borrow from any start. A slot, a word, a capture, an argument
+  or a register of another frame keeps the old box. The registers of the frame that owns follow to the new one, since
+  lowering reads one array a second time before an `own` and reads through it after (an append of a slice of the array
+  itself), so a stale read in the very frame that grows the array is not told. A constant's box stays.
   A String that views another String's bytes (`rt.str.view`: a trim, a slice, a cursor's `current()`) holds its own copy of
   them and records the root String it lends from, a view of a view lending from the root of its source and a view of a
   literal from none, with that String's version, as an address does (Miri's pointer provenance); every read of a String
@@ -6788,8 +6795,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a leak (a value still live when the program ends, a slot that owns a value when its function returns, or the place of a `sets`
   parameter that owns one when its function throws), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
-  another owner holds it, a stale borrow (an element's address used after its structure changed, or a frame area or frame
-  box read through a reference made before it was given new contents), exclusivity (two argument
+  another owner holds it, a stale borrow (an element's address used after its structure changed, an array's box used after
+  an own gave the array a new one, or a frame area or frame box read through a reference made before it was given new
+  contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
   what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), and three that only threads can break (below). A violation in a program the checker
