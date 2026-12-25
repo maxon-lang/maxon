@@ -53,12 +53,14 @@ end 'runCode'
 
 function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	m.memory.races.stands(at, step: 0)
-	let start = m.program.part(at).start
+	let entry = m.program.part(at).entry
+	let checks = m.program.part(at).kind.irFunction().isSome() and m.thread.pc == entry and m.program.part(at).checkedBytes > 0
+	if checks and not passesCheck(m, bytes: m.program.part(at).checkedBytes) then return
 	let kind = m.program.part(at).kind.clone()
 	match consumes kind 'kind'
-		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, start: start, walk: m.program.part(at).walk.clone())
+		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, entry: entry, body: m.program.part(at).body, walk: m.program.part(at).walk.clone())
 		routineCode(routine) then runRoutine(m, routine: routine)
-		intrinsicCode(symbol) then runIntrinsic(m, symbol: symbol, start: start)
+		intrinsicCode(symbol) then runIntrinsic(m, symbol: symbol, start: entry)
 		unloweredCode(symbol) then m.gap(GapKind.unmodelled, what: "{symbol}, whose IR the build kept none of")
 		dataBytes then unheldCode(m)
 	end 'kind'
@@ -72,11 +74,12 @@ function unheldCode(mutates m Machine)
 	if not m.halted() then m.gap(GapKind.unmodelled, what: "a jump to {address:x}, which holds no code of the image")
 end 'unheldCode'
 
-function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, start Count, walk backend.CodeWalk)
+// runFunction runs a function that a call enters at entry, whose code past its entry check starts at body.
+function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, entry Count, body Count, walk backend.CodeWalk)
 	let path = m.program.pathOf(code).clone()
 	let f = functionAlong(lowered, path: path)
-	if m.thread.pc == start 'entered'
-		m.enterFrame(f, code: code, unit: unit, entry: start, walk: walk)
+	if m.thread.pc == entry 'entered'
+		m.enterFrame(f, code: code, unit: unit, entry: body, walk: walk)
 	end 'entered' else 'resumed'
 		// The call that returns is before the instruction that its frame goes on at.
 		if m.thread.frames.atInstr != 0 then m.memory.races.steps(instrStep(table.predecessor(m.thread.frames.atInstr)))

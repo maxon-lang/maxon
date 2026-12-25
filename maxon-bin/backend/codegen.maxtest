@@ -1082,6 +1082,12 @@ function x64ConditionalBranches(code ByteArray) returns Count
 	return found
 end 'x64ConditionalBranches'
 
+// bodyCode is the code of a unit past the entry check of its first function, whose branch is none of the body's.
+function bodyCode(u CodeUnit) returns ByteArray
+	let check = (try u.sections.get(0) otherwise panic("a unit of no section")).headBytes
+	return (try u.asm.code.slice(check, endIndex: u.asm.code.count()) otherwise panic("an entry check past its unit")).toArray()
+end 'bodyCode'
+
 // expectStringTests requires the selected code of a String's copy and of its drop on a target to branch on the String's word
 // before each call of its routine: a conditional branch more than the code without them, for each.
 function expectStringTests(machine ast.Target)
@@ -1089,11 +1095,11 @@ function expectStringTests(machine ast.Target)
 	let text = p.builtins.stringTy
 	let plain = addFunction(p, name: "plain", errTy: ast.noType)
 	let tested = addFunction(p, name: "tested", errTy: ast.noType)
-	let without = conditionalBranches(unitOf(p, f: stringRoutines(plain, text: text, routines: false)).asm.code, arch: machine.arch)
+	let without = conditionalBranches(bodyCode(unitOf(p, f: stringRoutines(plain, text: text, routines: false))), arch: machine.arch)
 	let u = unitOf(p, f: stringRoutines(tested, text: text, routines: true))
 	if not callsSymbol(u, symbol: u.needed.lookup(RoutineKind.copyRoutine, ty: text)) then panic("the copy of a String calls no copy routine")
 	if not callsSymbol(u, symbol: u.needed.lookup(RoutineKind.dropRoutine, ty: text)) then panic("the drop of a String calls no drop routine")
-	let branches = conditionalBranches(u.asm.code, arch: machine.arch)
+	let branches = conditionalBranches(bodyCode(u), arch: machine.arch)
 	let routineCalls = 2 as Count
 	if branches != target.sum(without, b: routineCalls) then panic("a String's copy and drop take {branches} conditional branches, and the code without them {without}: not one for each routine call")
 end 'expectStringTests'

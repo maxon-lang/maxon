@@ -8923,27 +8923,50 @@ then a word for each run of the code of one kind, in the order of the code, and 
 that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
 (`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
 their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
-function its kind as it writes the prologue. The head and the tail of an entry check that the link keeps (see "Entry checks") are leaves that
-push nothing, rows of their own, except in a function where a green thread may be stopped, which is one row whole. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
+function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
+pushes nothing, a row of its own, except in a function where a green thread may be stopped, which is one row whole. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
 address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
 on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
 
-**Entry checks.** A section of a unit may hold an entry check around the body of its function: a head
-(`CodeSection.headBytes`), which goes to the tail where the stack has too little room, and a tail (`CodeSection.tailBytes`),
-which has the stack grown and goes on to the body. The encoders write none yet, so no stack grows. A unit holds every check,
-and the link chooses after its last mark which to keep (`maxon-bin/backend/entrychecks.maxon`): it leaves both the head and
-the tail of any other out of the image, so the body, the unit and the build cache are the same either way. A function goes
-without a check where its stack and the most under any of its calls fit 128 bytes, a callee that keeps its check counting as
-the return address and any other, hand-written code too, as all it takes. A function that calls code no symbol names
-(`Asm.unnamedCalls`: through a register or an import slot) keeps its check, and each recursion keeps one. Where a function
-does not fit, a callee that is too deep and has four callers or more keeps the check for them all. `requireStackRoom` then
-proves the result by a walk of its own, from the callers to the callees: compiled code without a check takes at most 128
-bytes under the last check, and hand-written code that may run on a stack that grows 800, which each such section says of
+**Entry checks.** A function starts with a check that its stack has room for it (`maxon-bin/backend/stackcheck.maxon`), as Go's
+do: it compares the stack pointer with the limit that the record of the stack in use holds, and where the stack is too short
+calls `rt.moreStack`, before it has taken any of the stack. No stack grows yet: every limit is 0, which no stack pointer is at, and
+`rt.moreStack` ends the program (`fatal error: stack check failed`, `stackCheckFailed`, `runtime/stacks.maxon`). On x64 Linux a check is
+
+```text
+grow:  call rt.moreStack
+       jmp body
+f:     mov r11, fs:[8]       ; the record of the stack in use
+       cmp rsp, [r11]        ; its limit
+       jbe grow
+body:
+```
+
+with the function's symbol at the compare, so that the branch back and the jump over are both short: 21 bytes, 23 on Windows, where
+the record is read in two instructions, and 24 on arm64, whose record's address is in x28. That is the form for a function that takes
+at most 128 bytes of the stack (`uncheckedChainBytes`). One that takes more compares the place 128 above the end of what it takes and hands
+it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page first asks that the place is not past 0. The way back
+from `rt.moreStack` is to the body and not to the check. It runs in the room under the limit and makes a second frame record with the
+function's own return, so that a walk of the callers misses none. A function that calls nothing and takes at most 128 bytes has no
+check, nor has WebAssembly. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
+the head of its section (`CodeSection.headBytes`): the link aligns the body, not the head, and the loops and tables of a body are
+placed from its start.
+
+A unit holds every check, and the link chooses after its last mark which to keep (`maxon-bin/backend/entrychecks.maxon`): it leaves
+any other out of the image, so the body, the unit and the build cache are the same either way. A program without the scheduler has
+no stack that grows, and keeps none. In any other a function goes without a check where its stack and that of the functions under
+any of its calls fit 128 bytes, a callee that keeps its check counting as the return address, and with the hand-written code there 800
+(`handWrittenChainBytes`). A function that calls code no symbol names
+(`Asm.unnamedCalls`: through a register or an import slot) keeps its check, so a cycle of calls through a function value or the
+table of an interface value has one, and each recursion keeps one. Where a function
+does not fit, a callee that is too deep keeps the check for all its callers, if at least four of them, and one in twelve of all, go
+without one for it: a function that most callers call from under a check of their own would only be checked twice. `requireStackRoom` then
+proves the result by a walk of its own, from the callers to the callees: a check asks for no less than its function takes, compiled
+code without a check takes at most 128 bytes under the last check, and hand-written code that may run on a stack that grows 800, which each such section says of
 itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf`). It ends the compiler with the chain of
 calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
 address a program may take is listed in `takenCodeOf`, and the stubs of foreign functions, which only the link's table of
 them names, are held to the room too. Every place that makes an address of an offset of a unit's code asks `LinkUnit.placed`.
-A link in which no live section holds a check chooses and proves nothing.
 
 **A stop at a return.** An ask that finds the asked green thread outside a bracketed call, in code where no stop is made, is
 taken as the runtime returns to the program (`stopAtReturn`, `runtime/green.maxon`): the nearest return into the program's

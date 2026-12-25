@@ -396,14 +396,17 @@ export type CodeSection
 	// neverReturns says that control never goes back to the caller. False wherever that is not known, which counts as
 	// coming back: a stack depth may then count too much, never too little.
 	export var neverReturns as bool
-	// headBytes and tailBytes are what the section's entry check takes of its code, both 0 for a section that has none: the head is its
-	// first bytes, which go on to the tail where the stack is too short, and the tail its last, which come back to the code between
-	// them. The link keeps both or cuts both (entrychecks.maxon), so nothing between them names a place in them.
+	// headBytes is what the section's entry check takes of its code, its first bytes, 0 for a section that has none: the check that
+	// goes on to the body where the stack has the room, and before it what has the stack grown where not. growBytes is how much of the
+	// head lies before the check, where the symbol of the section is. The link keeps the head or cuts it (entrychecks.maxon), so
+	// nothing in the body names a place in it.
 	export var headBytes as Count
-	export var tailBytes as Count
+	export var growBytes as Count
+	// checkedBytes is what the check asks of the stack for the body, under the stack pointer that the section is entered with.
+	export var checkedBytes as Count
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, areaBytes: 0, neverReturns: false, headBytes: 0, tailBytes: 0}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, areaBytes: 0, neverReturns: false, headBytes: 0, growBytes: 0, checkedBytes: 0}
 	end 'make'
 end 'CodeSection'
 
@@ -656,6 +659,9 @@ export type CodeUnit
 	// preemptible is whether the monitor may stop a green thread in the compiled sections it begins from now on
 	// (CodeWalk.program): in none until the unit's maker says that what it writes next is the program's own code.
 	export var preemptible as bool
+	// system is the system that the unit's code is for, whose threads keep the word for the running stack that the entry check of a routine
+	// reads: none in a unit that writes no such routine.
+	export var system as Option with ast.TargetSystem
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
 	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineContinues whether it
@@ -709,7 +715,7 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, system: Option.none, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
 
 	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
@@ -754,7 +760,7 @@ export type CodeUnit
 		opensRows = true
 		blockOpens = false
 		tableEnds = false
-		rowStart = asm.pos()
+		rowStart = self.sectionStart()
 		firstRow = lineOffsets.count()
 	end 'startRows'
 
@@ -954,7 +960,9 @@ export type CodeUnit
 		let (frame, pushed) = routineStackOf(op, a: a)
 		let held = try taken - before otherwise panic("backend: a routine that pushes more than it takes")
 		let pushes = maxOf(before, b: pushed)
-		self.setSectionStack(addCounts(maxOf(held, b: addCounts(returnAddressBytes(a), b: frame)), b: pushes))
+		let own = addCounts(maxOf(after(returnAddressBytes(a), at: maxOf(held, b: returnAddressBytes(a))), b: frame), b: pushes)
+		if (try sections.get(last) otherwise panic("sections: index out of range")).headBytes > 0 and own > (try sections.get(last) otherwise panic("sections: index out of range")).checkedBytes then panic("backend: a routine that takes {own} bytes of the stack, which its entry check did not ask for")
+		self.setSectionStack(addCounts(returnAddressBytes(a), b: own))
 		self.setSectionPushes(pushes)
 	end 'noteStepStack'
 
@@ -1004,16 +1012,32 @@ export type CodeUnit
 		(try sections.get(last) otherwise panic("sections: index out of range")).neverReturns = true
 	end 'setSectionNeverReturns'
 
-	// setSectionCheck says how many bytes of the section begun last are the head and the tail of its entry check.
-	export function setSectionCheck(mutates self, head Count, tail Count)
+	// setSectionCheck says that the code of the section begun last up to here is its entry check, which starts grow bytes in and asks the
+	// stack for bytes.
+	export function setSectionCheck(mutates self, grow Count, bytes Count)
 		let last = self.lastSection()
+		let head = self.sectionOffset()
 		(try sections.get(last) otherwise panic("sections: index out of range")).headBytes = head
-		(try sections.get(last) otherwise panic("sections: index out of range")).tailBytes = tail
+		(try sections.get(last) otherwise panic("sections: index out of range")).growBytes = grow
+		(try sections.get(last) otherwise panic("sections: index out of range")).checkedBytes = bytes
 	end 'setSectionCheck'
 
-	// sectionOffset is how far the code written next is from the start of the section begun last.
+	// enterHere has the symbol of the section begun last, the one defined last, name the code written next.
+	export function enterHere(mutates self)
+		let last = table.predecessor(codeSymbols.count())
+		if (try codeSymbols.get(last) otherwise panic("codeSymbols: index out of range")).offset < self.sectionStart() then panic("backend: a section entered before its symbol is defined")
+		(try codeSymbols.get(last) otherwise panic("codeSymbols: index out of range")).offset = asm.pos()
+	end 'enterHere'
+
+	// sectionStart is where the section begun last starts.
+	function sectionStart() returns Count
+		return (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).code
+	end 'sectionStart'
+
+	// sectionOffset is how far the code written next is from the start of the body of the section begun last, which the link puts on a
+	// boundary.
 	function sectionOffset() returns Count
-		return try asm.pos() - (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).code otherwise panic("backend: code before its section")
+		return try asm.pos() - self.sectionStart() - (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).headBytes otherwise panic("backend: code before the body of its section")
 	end 'sectionOffset'
 
 	// writeTable writes the table of an indexed jump here, on a boundary of a doubleword. The boundary is counted from the start
@@ -1035,6 +1059,7 @@ export type CodeUnit
 			_ = asm.unnamedCalls.pop()
 		end 'calls'
 		steps.truncate(s.steps)
+		(try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).headBytes = 0
 		asm.endLabels()
 		while lineOffsets.count() > 0 and lineOffsets.get(lineOffsets.count() - 1) >= s.code 'rows'
 			self.popRow()

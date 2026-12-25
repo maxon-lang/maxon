@@ -35,16 +35,20 @@ union CodeKind
 end 'CodeKind'
 
 // CodePart is a live part of the image, from its first address up to the one past its last, with what its code is to a stop of
-// a green thread (backend.CodeWalk), which the map of the code in the image says.
+// a green thread (backend.CodeWalk), which the map of the code in the image says. A function is entered at entry, and its code past
+// its entry check starts at body (backend.LinkedSection).
 type CodePart
 	var start as Count
+	var entry as Count
+	var body as Count
+	var checkedBytes as Count
 	var finish as Count
 	var kind as CodeKind
 	var walk as backend.CodeWalk
 
-	static function make(start Count, finish Count, consumes kind CodeKind, consumes walk backend.CodeWalk) returns CodePart
-		return CodePart{start: start, finish: finish, kind: kind, walk: walk}
-	end 'make'
+	static function of(section backend.LinkedSection, consumes kind CodeKind) returns CodePart
+		return CodePart{start: section.start, entry: section.entry, body: section.body, checkedBytes: section.checkedBytes, finish: section.finish, kind: kind, walk: section.walk.clone()}
+	end 'of'
 end 'CodePart'
 
 // isProgramCode is whether a stop is made at any instruction of code of walk.
@@ -154,7 +158,7 @@ type ProgramIndex
 		for section in linked.sections() 'sections'
 			let kind = index.kindOf(section.source)
 			index.starts.push(section.start)
-			index.parts.push(CodePart.make(section.start, finish: section.finish, kind: kind, walk: section.walk.clone()))
+			index.parts.push(CodePart.of(section, kind: kind))
 		end 'sections'
 		return index
 	end 'of'
@@ -223,7 +227,7 @@ type ProgramIndex
 	function irCodeWithin(bytes Count) returns Option with String
 		for part in parts 'parts'
 			let code = part.kind.irFunction()
-			if code.isSome() and ir.wrapSub(part.finish, b: part.start) <= bytes then return Option.some(self.symbolOf(code.unwrap()).clone())
+			if code.isSome() and ir.wrapSub(part.finish, b: part.body) <= bytes then return Option.some(self.symbolOf(code.unwrap()).clone())
 		end 'parts'
 		return Option.none
 	end 'irCodeWithin'

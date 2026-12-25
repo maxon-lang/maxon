@@ -145,16 +145,29 @@ end 'SectionSource'
 
 // LinkedSection is a live part of a linked image, from its first address up to the one past its last, and what it came from: a
 // section of code, whose walk says what it is to a stop of a green thread (the map of the code), or the read-only data or the data
-// whole, which is opaque to one.
+// whole, which is opaque to one. A function with an entry check is entered at its symbol, inside the check, and its own code starts at
+// body, for which the check asks the stack for checkedBytes; any other section has both at its start.
 export type LinkedSection
 	export var start as Count
+	export var entry as Count
+	export var body as Count
+	export var checkedBytes as Count
 	export var finish as Count
 	export var source as SectionSource
 	export var walk as CodeWalk
 
 	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
-		return LinkedSection{start: start, finish: finish, source: source, walk: walk}
+		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, finish: finish, source: source, walk: walk}
 	end 'make'
+
+	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between.
+	static function checked(consumes section LinkedSection, entry Count, body Count, bytes Count) returns LinkedSection
+		var made = section
+		made.checkedBytes = bytes
+		made.entry = entry
+		made.body = body
+		return made
+	end 'checked'
 end 'LinkedSection'
 
 export typealias LinkedSections = Array with LinkedSection
@@ -361,9 +374,12 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 		let start = target.sum(codeStart, b: l.placedStart(s))
 		let finish = target.sum(start, b: l.keptLength(s))
 		let named = symbolAtStart(u, symbol: symbol, section: section)
+		let entry = target.sum(codeStart, b: l.placed(s, offset: l.entryAt(s)))
+		let body = target.sum(codeStart, b: l.placed(s, offset: l.bodyStart(s)))
+		let bytes = 0 as Count if l.cutAt(s) else section.checkedBytes
 		match section.kind 'kind'
-			compiled then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()))
-			routine then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()))
+			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes))
+			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes))
 			intrinsic then addIntrinsicParts(parts, l: l, u: u, s: s, symbol: symbol, codeStart: codeStart)
 		end 'kind'
 	end 'sections'
@@ -397,22 +413,25 @@ function intrinsicEnd(u CodeUnit, at Count, limit Count) returns (Count, Count)
 	return (after, u.codeSymbolAt(after).offset)
 end 'intrinsicEnd'
 
-// symbolAtStart is the symbol u defines at the start of section, which symbol, the first of its code symbols not defined before
+// symbolAtStart is the symbol u defines where section is entered, which symbol, the first of its code symbols not defined before
 // the section, is.
 function symbolAtStart(u CodeUnit, symbol Count, section CodeSection) returns String
-	if symbol >= u.codeSymbols.count() or u.codeSymbolAt(symbol).offset != section.code then panic("link: a section that defines no symbol at its start")
+	if symbol >= u.codeSymbols.count() or u.codeSymbolAt(symbol).offset != addCounts(section.code, b: section.growBytes) then panic("link: a section that defines no symbol where it is entered")
 	return u.codeSymbolAt(symbol).symbol.clone()
 end 'symbolAtStart'
 
 // placedSteps are the steps of the routine's section s that the image holds, at their addresses in an image whose code starts at codeStart.
+// An entry check starts where the routine is entered: the code before it runs only for a stack that has too little room.
 function placedSteps(l LinkUnit, u CodeUnit, s Count, codeStart Count) returns RoutineSteps
 	var placed = RoutineSteps.create(0)
 	for k in l.sectionAt(s).steps upto l.sectionAt(table.successor(s)).steps 'steps'
 		let step = try u.steps.get(k) otherwise panic("link: a section's step past the unit's")
 		if cutWhole(l, s: s, start: step.at, stop: step.finish) then continue 'steps'
-		let at = l.placed(s, offset: step.at)
+		let entered = l.hasCheck(s) and step.at == l.sectionAt(s).code
+		let from = l.entryAt(s) if entered else step.at
+		let at = l.placed(s, offset: from)
 		let finish = l.placed(s, offset: step.finish)
-		if after(at, at: finish) != after(step.at, at: step.finish) then panic("link: a step of a routine that is partly in its entry check")
+		if after(at, at: finish) != after(from, at: step.finish) then panic("link: a step of a routine that is partly in its entry check")
 		placed.push(RoutineStep.make(step.op.clone(), at: target.sum(codeStart, b: at), finish: target.sum(codeStart, b: finish)))
 	end 'steps'
 	return placed

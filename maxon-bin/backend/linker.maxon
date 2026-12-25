@@ -119,36 +119,32 @@ type LinkUnit
 		return self.sectionAt(at).headBytes > 0
 	end 'hasCheck'
 
-	// bodyStart and bodyEnd bound the code of a section between the head and the tail of its entry check, as offsets of the unit's code.
+	// entryAt is where the symbol of a section that has an entry check is, as an offset of the unit's code.
+	function entryAt(at Count) returns Count
+		return addCounts(self.sectionAt(at).code, b: self.sectionAt(at).growBytes)
+	end 'entryAt'
+
+	// bodyStart is where the code of a section goes on past its entry check, as an offset of the unit's code.
 	function bodyStart(at Count) returns Count
 		return addCounts(self.sectionAt(at).code, b: self.sectionAt(at).headBytes)
 	end 'bodyStart'
 
-	function bodyEnd(at Count) returns Count
-		return try self.sectionAt(table.successor(at)).code - self.sectionAt(at).tailBytes otherwise panic("link: a section that ends before it starts")
-	end 'bodyEnd'
-
-	// keptStart and keptEnd bound what the image holds of a section, as offsets of the unit's code.
+	// keptStart is where what the image holds of a section starts, as an offset of the unit's code. It ends where the section does.
 	function keptStart(at Count) returns Count
 		return self.bodyStart(at) if self.cutAt(at) else self.sectionAt(at).code
 	end 'keptStart'
 
-	function keptEnd(at Count) returns Count
-		return self.bodyEnd(at) if self.cutAt(at) else self.sectionAt(table.successor(at)).code
-	end 'keptEnd'
-
 	// keptLength is how many bytes of a section the image holds.
 	function keptLength(at Count) returns Count
-		return try self.keptEnd(at) - self.keptStart(at) otherwise panic("link: a section that ends before it starts")
+		return try self.sectionAt(table.successor(at)).code - self.keptStart(at) otherwise panic("link: a section that ends before it starts")
 	end 'keptLength'
 
 	// placed is where in the image's code an offset of the unit's code in a live section is, or the section's end. An offset in a check
-	// that the link cut is at the end of the section's body that the check was on, so a range of code becomes what is left of it.
+	// that the link cut is at the start of the section's body, so a range of code becomes what is left of it.
 	// Everything that makes an address of an offset of a unit's code asks it here.
 	function placed(at Count, offset Count) returns Count
 		if offset < self.sectionAt(at).code or offset > self.sectionAt(table.successor(at)).code then panic("link: an offset of the code outside its section")
-		var kept = maxOf(offset, b: self.keptStart(at))
-		if kept > self.keptEnd(at) then kept = self.keptEnd(at)
+		let kept = maxOf(offset, b: self.keptStart(at))
 		return try codeBase + self.codeAtAt(at) + (kept - self.keptStart(at)) otherwise panic("link: code past memory")
 	end 'placed'
 
@@ -262,14 +258,14 @@ function requireRoutineSteps(sections CodeSectionList, steps RoutineSteps)
 	end 'sections'
 end 'requireRoutineSteps'
 
-// requireWholeChecks holds each entry check, of sections that end with one past the last, to a head, a tail and code between them, in a
-// section that one symbol enters at its start: hand-written code has none.
+// requireWholeChecks holds each entry check, of sections that end with one past the last, to a check with the code that grows the stack
+// before it and a body behind it, in a section that one symbol enters: hand-written code has none.
 function requireWholeChecks(sections CodeSectionList)
 	for i in 0 upto table.predecessor(sections.count()) 'sections'
 		let section = try sections.get(i) otherwise panic("link: a section past the end")
-		if section.headBytes == 0 and section.tailBytes == 0 then continue 'sections'
+		if section.headBytes == 0 then continue 'sections'
 		let next = try sections.get(table.successor(i)) otherwise panic("link: a section without its end")
-		if section.headBytes == 0 or section.tailBytes == 0 or addCounts(section.code, b: addCounts(section.headBytes, b: section.tailBytes)) >= next.code then panic("link: an entry check of {section.headBytes} and {section.tailBytes} bytes in a section of {after(section.code, at: next.code)}")
+		if section.growBytes == 0 or section.growBytes >= section.headBytes or addCounts(section.code, b: section.headBytes) >= next.code then panic("link: an entry check of {section.headBytes} bytes, {section.growBytes} of them before the symbol, in a section of {after(section.code, at: next.code)}")
 		if section.kind == SectionKind.intrinsic then panic("link: hand-written code with an entry check")
 	end 'sections'
 end 'requireWholeChecks'
@@ -599,8 +595,8 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: startsHostProcess, copies: copies, parts: LinkedParts.none())
 	end 'wasm'
 	// After the last mark, whose live code the choice is made of.
-	cutEntryChecks(links, units: units, defined: defined, arch: platform.arch)
-	requireStackRoom(links, units: units, symbols: symbols, defined: defined, arch: platform.arch)
+	cutEntryChecks(links, units: units, defined: defined, arch: platform.arch, grows: scheduled)
+	if scheduled then requireStackRoom(links, units: units, symbols: symbols, defined: defined, arch: platform.arch)
 	let sizes = layOut(links, arch: platform.arch)
 	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
 	var waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
@@ -970,12 +966,12 @@ function place(mutates l LinkUnit, boundary Count)
 			end 'boundary'
 			// The body is what is aligned, whether a head lies before it or not: its loops are placed from its start.
 			let head = after(l.keptStart(s), at: l.bodyStart(s))
-			let length = after(l.bodyStart(s), at: l.bodyEnd(s))
+			let length = after(l.bodyStart(s), at: l.sectionAt(table.successor(s)).code)
 			l.hasCode = true
 			var body = target.alignUp(addCounts(l.codeSize, b: head), alignment: alignment)
 			body = addCounts(body, b: fitLine(body, bytes: length))
 			try l.codeAt.set(s, value: after(head, at: body)) otherwise panic("LinkUnit.codeAt: an index past the end")
-			l.codeSize = addCounts(body, b: after(l.bodyStart(s), at: l.keptEnd(s)))
+			l.codeSize = addCounts(body, b: length)
 		end 'live'
 	end 'sections'
 	for p in 0 upto l.liveData.count() 'pieces'
@@ -1002,7 +998,7 @@ end 'placePiece'
 function codeOffset(links LinkUnitList, t LinkTarget) returns Count
 	if t.kind != LinkTargetKind.linkCode then panic("link: a target of kind {t.kind.name} has no place in the code")
 	let l = try links.get(t.unit) otherwise panic("links: index out of range")
-	if l.hasCheck(t.part) and t.offset != l.sectionAt(t.part).code then panic("link: a symbol inside a section that has an entry check")
+	if l.hasCheck(t.part) and t.offset != l.entryAt(t.part) then panic("link: a symbol of a section that has an entry check, which is not at the check")
 	return l.placed(t.part, offset: t.offset)
 end 'codeOffset'
 
@@ -1062,6 +1058,7 @@ function writeStubRange(mutates data ByteArray, at Count, entry ir.Rt, startWord
 	if not live.isSome() then return
 	let stub = live.unwrap()
 	let start = target.sum(textRva, b: codeOffset(links, t: stub))
+	if (try links.get(stub.unit) otherwise panic("links: index out of range")).hasCheck(stub.part) then panic("link: a routine of the entry stub's with an entry check")
 	let finish = target.sum(start, b: (try links.get(stub.unit) otherwise panic("links: index out of range")).keptLength(stub.part))
 	writeFactBelow(data, at: at, word: startWord, record: record, address: start)
 	writeFactBelow(data, at: at, word: endWord, record: record, address: finish)
@@ -1384,7 +1381,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		let begin = l.sectionAt(s).clone()
 		let finish = l.sectionAt(s + 1).clone()
 		let from = l.keptStart(s)
-		let to = l.keptEnd(s)
+		let to = finish.code
 		encodeTraps(code, arch: arch, bytes: try l.placedStart(s) - code.count() otherwise panic("link: sections out of the order of their places"))
 		appendRange(code, src: u.asm.code, begin: from, finish: to)
 		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'

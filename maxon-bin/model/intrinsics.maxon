@@ -69,6 +69,21 @@ function setStackWord(mutates m Machine, record Count)
 	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count), value: record)
 end 'setStackWord'
 
+// passesCheck is the entry check of a function that asks its stack for bytes (backend's stackcheck.maxon), and says whether the function
+// goes on. Where the stack is too short the thread goes to what ends the program for rt.moreStack, on its own stack.
+function passesCheck(mutates m Machine, bytes Count) returns bool
+	let record = stackWord(m)
+	let limit = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	let under = bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0
+	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
+	if wanted > limit then return true
+	let ends = m.resolve(ir.rtSymbol(ir.Rt.rtStackCheckFailed))
+	m.thread.regs.setWord(argNumber(0), value: ends)
+	m.thread.regs.setWord(argNumber(1), value: wanted)
+	callSymbol(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), finish: m.thread.pc)
+	return false
+end 'passesCheck'
+
 // ownStack makes the record of the running thread's own stack the one in use.
 function ownStack(mutates m Machine, context Count)
 	setStackWord(m, record: ir.wrapAdd(context, b: contextSwitchOffset))
