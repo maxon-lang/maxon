@@ -1602,6 +1602,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 02:55:03 | 76910838 | A TransmitFile that its deadline ends leaves the file's position where it was | 444502 | 8354 | 7341 | 7175 | 21106532 | 1773.1 | 1861.8 | eric-pc x64-windows | Lint +70.1% since f6d02133 | 4441 | 101542 | 0.9 | 1.0 | 0.9 | 32363 | — | 213087821948 (index 94.363051, c94e1cb9) |
 | 2026-12-25 03:10:49 | b7d032e7 | The visibility of intrinsicWaiting comes from the generator's outside rows | 444502 | 8395 | 7180 | 7012 | 21106532 | 1665.4 | 1748.2 | eric-pc x64-windows | Lint +59.5% since f6d02133 | 4319 | 101539 | 2.6 | 3.2 | 1.4 | 30338 | — | 208702365825 (index 92.346920, 76910838) |
 | 2026-12-25 03:23:09 | 4365da01 | A file is sent on every Windows by reads and sends, so a write deadline ends it as it does elsewhere | 444503 | 8411 | 7148 | 7037 | 21105060 | 1644.9 | 1731.2 | eric-pc x64-windows | Lint +59.3% since f6d02133 | 4294 | 101425 | 1.7 | 1.2 | 1.3 | 30306 | — | 208719289469 (index 92.345808, b7d032e7) |
+| 2026-12-25 03:45:20 | cd3c9125 | Three red groups of tests: two fixed texts, a fuzz case's stage, and what a function parks on | 444513 | 8283 | 7145 | 6996 | 21099172 | 1665.1 | 1750.6 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4382 | 101425 | 0.1 | 2.0 | 1.7 | 30243 | — | 208653890995 (index 92.359029, 4365da01) |
 
 ## Accepted rises
 
@@ -2363,6 +2364,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 02:55:03 | 76910838 | eric-pc x64-windows | 6 | 73261939 | 11231.7 | 15093 | 1168.3 | 1.999 | 2.48 | 1.94 | — | 51024325 | 2.000 |
 | 2026-12-25 03:10:49 | b7d032e7 | eric-pc x64-windows | 6 | 49149195 | 10679.7 | 14171 | 1105.8 | 1.998 | 2.27 | 1.87 | — | 32649349 | 2.000 |
 | 2026-12-25 03:23:09 | 4365da01 | eric-pc x64-windows | 6 | 49133174 | 10678.2 | 14015 | 1104.2 | 1.998 | 2.29 | 1.85 | — | 32649349 | 2.000 |
+| 2026-12-25 03:45:20 | cd3c9125 | eric-pc x64-windows | 6 | 49142206 | 10679.1 | 14078 | 1105.3 | 1.998 | 2.08 | 1.83 | — | 32656503 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
