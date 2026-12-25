@@ -1627,6 +1627,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 07:23:18 | b7dda96c | The worker of a foreign library runs on arm64 Linux | 451515 | 8695 | 7389 | 7196 | 21391012 | 1668.2 | 1751.9 | eric-pc x64-windows | Lint +61.4% since f6d02133 | 4366 | 102512 | 1.6 | 1.6 | 1.6 | 31159 | — | 211679442298 (index 92.873610, per 1000 lines) |
 | 2026-12-25 07:31:12 | e35bbc7e | A log writer that sends to a service which logs through the same sink no longer deadlocks | 451754 | 8518 | 7238 | 7090 | 21401828 | 1670.4 | 1754.8 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4370 | 102619 | 0.2 | 1.2 | 1.4 | 30986 | — | 211675418964 (index 92.813881, per 1000 lines) |
 | 2026-12-25 07:36:40 | dbe8be62 | A cast that changes nothing is judged as the place it casts | 451724 | 8517 | 7306 | 7103 | 21401700 | 1669.5 | 1755.5 | eric-pc x64-windows | busy machine | 4365 | 102619 | 0.4 | 1.1 | 1.7 | 34170 | — | 211874507643 (index 92.835910, e35bbc7e) |
+| 2026-12-25 07:38:13 | eea663cc | The compiler's instructions name the parts that CI's gate jobs run today | 451724 | 8492 | 7457 | 7193 | 21401700 | 1688.6 | 1777.1 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4351 | 102619 | 2.3 | 1.9 | 0.1 | 30707 | — | 211643518060 (index 92.781804, e35bbc7e) |
 
 ## Accepted rises
 
@@ -2413,6 +2414,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 07:23:18 | b7dda96c | eric-pc x64-windows | 6 | 49252713 | 10691.6 | 14265 | 1108.1 | 1.998 | 1.76 | 1.77 | — | 32690800 | 2.000 |
 | 2026-12-25 07:31:12 | e35bbc7e | eric-pc x64-windows | 6 | 49257038 | 10691.9 | 14171 | 1109.1 | 1.998 | 2.35 | 1.88 | — | 32690972 | 2.000 |
 | 2026-12-25 07:36:40 | dbe8be62 | eric-pc x64-windows | 6 | 49257040 | 10691.9 | 14046 | 1108.8 | 1.998 | 2.20 | 1.87 | — | 32690974 | 2.000 |
+| 2026-12-25 07:38:13 | eea663cc | eric-pc x64-windows | 6 | 49257040 | 10691.9 | 13937 | 1109.5 | 1.998 | 2.13 | 1.84 | — | 32690974 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
