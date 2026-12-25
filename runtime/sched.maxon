@@ -2592,11 +2592,10 @@ function addThread(scheduler Count, context Count, machine Count, proc Count, sp
 end 'addThread'
 
 // initThread gives a thread's context what is made once and kept for as long as the process: its scheduler, its block with its
-// sema, the code a preemption calls and its random state.
+// sema, the code that the preemption signal calls and its random state.
 function initThread(scheduler Count, context Count)
 	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
 	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
-	__Raw.storeWord(context, offset: contextPreemptCodeOffset, value: __Raw.codeAddress("asyncPreempted"))
 	#if os(Linux) or os(macOS)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
 	#endif
@@ -2679,17 +2678,12 @@ function handToTemplate(scheduler Count, thread Count)
 	unlock(scheduler, offset: schedNewThreadsLockOffset)
 end 'handToTemplate'
 
-// newRuntimeThread is the context of a thread of the runtime's own, which runs code and no green thread: its block, and the code
-// that SIGQUIT calls on it. It is on no list and in no count of the threads that run green threads (Go's sched.nmsys), so neither
-// checkDead nor quiesceForCount waits for it.
+// newRuntimeThread is the context of a thread of the runtime's own, which runs code and no green thread. It is on no list and in no count of
+// the threads that run green threads (Go's sched.nmsys), so neither checkDead nor quiesceForCount waits for it.
 function newRuntimeThread(scheduler Count, code Count) returns Count
 	let context = newContext()
-	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
-	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
+	initThread(scheduler, context: context)
 	__Raw.storeWord(context, offset: contextStartCodeOffset, value: code)
-	#if os(Linux) or os(macOS)
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
-	#endif
 	return context
 end 'newRuntimeThread'
 

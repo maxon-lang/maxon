@@ -438,7 +438,7 @@ let contextSwitchFromOffset = 64 as Count
 // contextSwitchToOffset is where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
 let contextSwitchToOffset = 72 as Count
 
-// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, or finish it.
+// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, finish it or, for intentAsked, to judge the ask that stopped it.
 let contextIntentOffset = 80 as Count
 
 // contextSyscallOffset is where a thread's context holds, while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops, the syscalltick of the processor as the call began (Go's m.syscalltick), from 1, and 0 otherwise.
@@ -456,11 +456,32 @@ let contextSignalPendingOffset = 112 as Count
 // contextThreadOffset is where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
 let contextThreadOffset = 120 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
-let asyncPreemptStackBytes = 2048 as Count
+// asyncPreemptX64FrameBytes is the size of the part of x64's rt.asyncPreempt frame that its first instruction makes, the word the stop wrote the address it stopped at into its top word: a walk adds it to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's.
+let asyncPreemptX64FrameBytes = 384 as Count
 
-// contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
-let contextPreemptCodeOffset = 128 as Count
+// asyncPreemptX64PrologueBytes is how many bytes of x64's rt.asyncPreempt come before rbp points at its frame record, which holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+let asyncPreemptX64PrologueBytes = 24 as Count
+
+// asyncPreemptArm64FrameBytes is the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction, or at its release, to find the stopped code's, whose word below holds the address the stop wrote.
+let asyncPreemptArm64FrameBytes = 272 as Count
+
+// asyncPreemptArm64PrologueBytes is how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+let asyncPreemptArm64PrologueBytes = 136 as Count
+
+// asyncPreemptArm64EpilogueBytes is how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
+let asyncPreemptArm64EpilogueBytes = 8 as Count
+
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+let asyncPreemptStackBytes = 512 as Count
+
+// intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
+let intentAsked = 7 as Count
+
+// preemptVectorsBytes is the room of arm64's vector registers, v0 to v31 whole, that rt.asyncPreempt saves in the thread's block and the scheduler keeps for a stopped green thread.
+let preemptVectorsBytes = 512 as Count
+
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 128 as Count
 
 // contextSignalCodeOffset is where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 let contextSignalCodeOffset = 136 as Count
@@ -519,9 +540,6 @@ let contextDyingOffset = 240 as Count
 // contextScavengingOffset is where a thread's context holds 1 while the thread runs an explicit scavenge (heapScavenge), whose own takes and frees of pages decide no release, as Go's scavengeAll marks its M for the duration.
 let contextScavengingOffset = 248 as Count
 
-// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
-let contextEndOffset = 256 as Count
-
 // threadEndNone is the word at contextEndOffset of a thread that goes on.
 let threadEndNone = 0 as Count
 
@@ -532,7 +550,7 @@ let threadEndRetires = 1 as Count
 let threadEndGone = 2 as Count
 
 // contextBytes is the size of a thread's context.
-let contextBytes = 264 as Count
+let contextBytes = 256 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -1080,6 +1098,9 @@ let schedCarveEndOffset = 248 as Count
 // schedCarveBytesOffset is where the scheduler's record holds the size of the next block that records are carved from, 0 before the first, under the lock.
 let schedCarveBytesOffset = 256 as Count
 
+// schedFreeVectorsOffset is where the scheduler's record holds the rooms of stopped green threads' vector registers (preemptVectorsBytes) that are free, each linked to the next by its first word, 0 for none, under the lock (Go's xRegAlloc).
+let schedFreeVectorsOffset = 288 as Count
+
 // schedFreeStackCountOffset is where the scheduler's record holds how many stacks its list of free ones holds, under the lock.
 let schedFreeStackCountOffset = 264 as Count
 
@@ -1623,7 +1644,7 @@ let greenCodeOffset = 24 as Count
 // greenArgOffset is where a green thread holds the word its code is called with: a behaviour's record, or the green thread itself.
 let greenArgOffset = 32 as Count
 
-// greenResultOffset is where a green thread holds the word its code gave back once it finished.
+// greenResultOffset is where a green thread holds the word its code gave back once it finished, and until then, from a stop that its ask was taken at (rt.asyncPreempt) until it runs again, that the frame of rt.asyncPreempt is on its stack: on arm64 the address of the room that keeps its vector registers (preemptVectorsBytes), elsewhere stoppedWhole, and notStopped at any other time. Both have the one word because every switch to the green thread reads it (execute), and it lies on a cache line that the switch reads anyway.
 let greenResultOffset = 40 as Count
 
 // greenWaiterOffset is where a green thread holds the green thread that waits for it to finish, or greenFinished once it has, exchanged atomically.
@@ -1803,7 +1824,7 @@ let greenSentOffset = 816 as Count
 // greenLocksOutOffset is where the root of a strand holds the first of its members' waits for a file's lock that were picked while another member held the strand (runtime/filelocks.maxon), 0 for none, under the strand's lock. Each takes itself off, so the word of a finished green thread is 0, and of a record's first use too.
 let greenLocksOutOffset = 824 as Count
 
-// greenBytes is the size of a green thread's record, a multiple of 16 bytes.
+// greenBytes is the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 let greenBytes = 832 as Count
 
 // semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
@@ -2433,8 +2454,11 @@ let threadBlockParkOffset = 2512 as Count
 // threadBlockSemWaiterOffset is where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
 let threadBlockSemWaiterOffset = 2520 as Count
 
-// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note and its entry in the queue of a semaphore.
-let threadBlockBytes = 2568 as Count
+// threadBlockVectorsOffset is where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
+let threadBlockVectorsOffset = 2568 as Count
+
+// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note its entry in the queue of a semaphore and the vector registers of stopped code.
+let threadBlockBytes = 3080 as Count
 
 // windowsEntryKeyOffset is where an OVERLAPPED_ENTRY holds the completion key.
 let windowsEntryKeyOffset = 0 as Count

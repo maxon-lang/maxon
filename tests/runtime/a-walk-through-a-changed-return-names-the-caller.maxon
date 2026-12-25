@@ -1,8 +1,8 @@
 // A walk of a green thread's stack gives the address that a changed return had (stopAtReturn), never rt.returnPreempt's: the walk of the
 // heap profile and of the sanitizer (runningFrames), the start of a failing stack (failingStart), the likely caller that a word of the
 // stack or arm64's link register tells, and the list of a green thread that has stopped at such a return since. A green thread that a
-// signal stops in rt.returnPreempt itself is at the address it goes on at, as is one that SIGQUIT stops at the first instruction of
-// rt.asyncPreempt, before it has made its record: the address is then the word below the stack pointer.
+// signal stops in rt.returnPreempt itself is at the address it goes on at, as is one that SIGQUIT stops in rt.asyncPreempt before it has
+// made its record or after it has given it up: the address is then the word below the stack pointer that the stopped code had.
 // with: runtime/watches
 // with: runtime/threads
 // with: runtime/returns
@@ -11,13 +11,17 @@
 //> the walk is the one before the change
 //> the failing stack starts at the caller's call
 //> a stop in rt.returnPreempt is one at the return
-//> a stop at rt.asyncPreempt's first instruction is one at the address it resumes
+//> a stop in rt.asyncPreempt with no record is one at the address it resumes
+//> a stop in rt.asyncPreempt with its record is one there
 //> an address elsewhere is itself
 
 // testFrames is how many return addresses a walk keeps, more than the calls of the test.
 let testFrames = 16 as Count
 
 let testFramesBytes = 128 as Count
+
+// testPastPrologue is how far into rt.asyncPreempt an instruction is that runs with its record made.
+let testPastPrologue = 256 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
@@ -53,16 +57,44 @@ function testWalked()
 	end 'instructions'
 	print("a stop in rt.returnPreempt is one at the return\n")
 	#if not os(Windows)
-		let slots = __Raw.frameBuffer(wordBytes + wordBytes)
-		__Raw.storeWord(slots, offset: 0, value: returned)
-		if testFirst(stoppedWith(__Raw.asyncPreemptAddress(), stackPointer: __Raw.wrappingAdd(slots, right: wordBytes), framePointer: 0, link: 0), own: own) != returned then panic("a stop at rt.asyncPreempt's first instruction is not at the address it resumes")
+		testUnrecorded(returned, own: own)
 	#endif
-	print("a stop at rt.asyncPreempt's first instruction is one at the address it resumes\n")
+	print("a stop in rt.asyncPreempt with no record is one at the address it resumes\n")
+	let inside = __Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: testPastPrologue)
+	if testFirst(stoppedWith(inside, stackPointer: own, framePointer: 0, link: 0), own: own) != inside then panic("a stop in the midst of rt.asyncPreempt is taken for one of the code that it stopped")
+	print("a stop in rt.asyncPreempt with its record is one there\n")
 	let below = __Raw.wrappingSub(stub, right: 1)
 	if testFirst(stoppedWith(below, stackPointer: own, framePointer: 0, link: 0), own: own) != below then panic("a stop before rt.returnPreempt is taken for one in it")
 	if returnHeld(g, slot: own) != __Raw.loadWord(own, offset: 0) then panic("a word that is no changed return is not itself")
 	print("an address elsewhere is itself\n")
 end 'testWalked'
+
+#if not os(Windows)
+	// testUnrecorded stops rt.asyncPreempt at its first instruction, past the one that lowers the stack pointer, and at its last ones.
+	function testUnrecorded(returned Count, own Count)
+		let room = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(room, offset: 0, value: returned)
+		let from = __Raw.wrappingAdd(room, right: wordBytes)
+		let first = __Raw.asyncPreemptAddress()
+		let past = __Raw.wrappingSub(__Raw.traceFactsAddress(), right: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsPreemptEndOffset))
+		testResumes(first, stackPointer: from, returned: returned, own: own)
+		#if arch(arm64)
+			let made = __Raw.wrappingSub(from, right: asyncPreemptArm64FrameBytes)
+			testResumes(__Raw.wrappingAdd(first, right: asyncPreemptArm64PrologueBytes - inAFrame), stackPointer: made, returned: returned, own: own)
+			testResumes(__Raw.wrappingSub(past, right: asyncPreemptArm64EpilogueBytes), stackPointer: made, returned: returned, own: own)
+			testResumes(__Raw.wrappingSub(past, right: inAFrame), stackPointer: from, returned: returned, own: own)
+		#else
+			let made = __Raw.wrappingSub(from, right: asyncPreemptX64FrameBytes)
+			testResumes(__Raw.wrappingAdd(first, right: asyncPreemptX64PrologueBytes - 1), stackPointer: made, returned: returned, own: own)
+			testResumes(__Raw.wrappingSub(past, right: 1), stackPointer: room, returned: returned, own: own)
+		#endif
+	end 'testUnrecorded'
+
+	function testResumes(instruction Count, stackPointer Count, returned Count, own Count)
+		let registers = stoppedWith(instruction, stackPointer: stackPointer, framePointer: 0, link: 0)
+		if testFirst(registers, own: own) != returned then panic("a stop {__Raw.wrappingSub(instruction, right: __Raw.asyncPreemptAddress())} bytes into rt.asyncPreempt is not at the address it resumes")
+	end 'testResumes'
+#endif
 
 // testFirst is where the list of a failing stack starts.
 function testFirst(registers Count, own Count) returns Count
