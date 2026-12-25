@@ -198,8 +198,8 @@ let contextStackRootOffset = 16
 // contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler: some thread's names a green thread for as long as its status says that it runs (execute, leaveGreen). Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 let contextGreenOffset = 48
 
-// contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
-let contextSchedSwitchOffset = 56
+// contextBlockOffset is where a thread's context holds the address of its block (threadBlock rows), which the runtime makes, 0 on the main thread until its scheduler is made.
+let contextBlockOffset = 56
 
 // contextSwitchFromOffset is where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 let contextSwitchFromOffset = 64
@@ -255,8 +255,14 @@ let contextDyingOffset = 240
 // threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
 let threadEndGone = 2
 
+// contextSwitchOffset is where a thread's context holds the switch record of the thread's own stack, on which its scheduler runs (Go's g0) and which a green thread switches back to. Its stack record is the one in use while the thread runs on that stack, from the thread's start on, with a scheduler or without one.
+let contextSwitchOffset = 256
+
+// contextHandlerRecordOffset is where a thread's context holds the stack record that is in use while a handler that the system called on the thread runs the runtime's code: a signal's on the thread's signal stack, and on Windows a fault's on the thread's own stack, which its vectored handler has left a green thread's for. It is not the record of that stack, whose limit a fault that spent the stack has passed.
+let contextHandlerRecordOffset = 544
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 256
+let contextBytes = 608
 
 // slotBytes is the size of a slot; a zeroed slot beside its handle is undecided with nothing held.
 let slotBytes = 32
@@ -357,38 +363,110 @@ let foreignRowBytes = 48
 // environmentStoreBytes is the size of the environment store, g.environment.
 let environmentStoreBytes = 24
 
+// stackRecordLimitOffset is where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
+let stackRecordLimitOffset = 0
+
+// stackRecordAreaTopOffset is where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
+let stackRecordAreaTopOffset = 8
+
+// stackRecordAreaEndOffset is where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
+let stackRecordAreaEndOffset = 16
+
+// stackRecordAreaBlockOffset is where a stack record holds the address of the first object of that block, 0 where the block is the stack's first: the function that gives this address back is the one that a new block was linked for.
+let stackRecordAreaBlockOffset = 24
+
+// stackRecordAreaSpareOffset is where a stack record holds the address of the first object of the block that it keeps for the next need, 0 for none. That block was linked above the one that the top lies in now, which its header still names.
+let stackRecordAreaSpareOffset = 32
+
+// stackRecordBytes is the size of a stack record.
+let stackRecordBytes = 48
+
+// threadWordsBytes is the room of the words that an x64 Linux thread has around its thread pointer, a multiple of what a stack is aligned to: the address of the record of the stack in use, the limit of that stack, and at the thread pointer its context's address.
+let threadWordsBytes = 32
+
+// threadPointerOffset is where in that room the thread pointer points, at the address of the context. The two words below are ours in a process that the C library started too, where the thread pointer is its own: the image of a foreign library's worker asks the loader for them (PT_TLS), which gives them, 0 at first, to every thread, one that C makes among them.
+let threadPointerOffset = 16
+
+// calledByCFunctionOffset is where the address of the function's code is.
+let calledByCFunctionOffset = 0
+
+// calledByCArgumentOffset is where its one word is.
+let calledByCArgumentOffset = 8
+
+// calledByCBytes is the two.
+let calledByCBytes = 16
+
+// stackUnderLimitBytes is the room between the limit in a stack's record and the lowest address of the stack that code may write: what a function that passed its check takes under the limit, and the hand-written code under that (backend's uncheckedChainBytes and handWrittenChainBytes).
+let stackUnderLimitBytes = 928
+
+// systemAreaBytes is the first block of the area of a thread's own stack, which lies at the stack's top from the thread's start on.
+let systemAreaBytes = 65536
+
+// handlerAreaBytes is the one block of the area that the handlers which the system calls on a thread have, beside systemAreaBytes, or in the handler's own frame on a thread that has no context.
+let handlerAreaBytes = 16384
+
+// areaReserveBytes is how much of a block of a thread's own area, and of its handlers', the slow path alone uses: it runs on the thread's own stack, and what it calls takes an area there as any code does.
+let areaReserveBytes = 8192
+
+// areaBelowOffset is where a block's header holds what the record held for its block (stackRecordAreaBlockOffset) when the block was linked.
+let areaBelowOffset = 0
+
+// areaBelowEndOffset is where a block's header holds the record's end from then.
+let areaBelowEndOffset = 8
+
+// areaBelowTopOffset is where a block's header holds the record's top from when its first object was taken.
+let areaBelowTopOffset = 16
+
+// areaReachOffset is where a block's header holds the end that the record gets with the block, or 0 for one of a moved area, whose every take and give is the runtime's.
+let areaReachOffset = 24
+
+// areaHeaderBytes is the size of a header, a multiple of what an object's address is a multiple of.
+let areaHeaderBytes = 64
+
+// areaCallRecordOffset is where a call of the area's slow path holds the stack record whose area it changes.
+let areaCallRecordOffset = 0
+
+// areaCallWordOffset is where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
+let areaCallWordOffset = 8
+
+// areaCallBytes is the size of the words of a call of the area's slow path.
+let areaCallBytes = 48
+
 // switchSpOffset is where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
-let switchSpOffset = 0
+let switchSpOffset = 48
 
 // switchRbxOffset is where a switch record holds rbx, which rt.greenStart passes to the code it calls.
-let switchRbxOffset = 8
+let switchRbxOffset = 56
 
 // switchRbpOffset is where a switch record holds rbp.
-let switchRbpOffset = 16
+let switchRbpOffset = 64
 
 // switchR12Offset is where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
-let switchR12Offset = 24
+let switchR12Offset = 72
 
 // switchStackBaseOffset is where a switch record holds the top of its stack, the TEB's StackBase on Windows.
-let switchStackBaseOffset = 56
+let switchStackBaseOffset = 104
 
 // switchStackLimitOffset is where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
-let switchStackLimitOffset = 64
+let switchStackLimitOffset = 112
 
 // switchStackLowOffset is where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
-let switchStackLowOffset = 72
+let switchStackLowOffset = 120
 
 // switchXmmOffset is where a switch record holds xmm6 to xmm15, two words each.
-let switchXmmOffset = 80
+let switchXmmOffset = 128
 
 // switchBytes is the size of a switch record.
-let switchBytes = 240
+let switchBytes = 288
 
 // switchKeptGprs is how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
 let switchKeptGprs = 6
 
 // switchKeptXmms is how many xmm registers a switch record holds, those the internal convention keeps.
 let switchKeptXmms = 10
+
+// tebArbitraryPointerOffset is where the TEB holds a word that Windows leaves to the program (NT_TIB.ArbitraryUserPointer).
+let tebArbitraryPointerOffset = 40
 
 // tebStackBaseOffset is where the TEB holds the top of the running stack (NT_TIB.StackBase).
 let tebStackBaseOffset = 8
@@ -398,6 +476,9 @@ let tebStackLimitOffset = 16
 
 // tebDeallocationStackOffset is where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
 let tebDeallocationStackOffset = 5240
+
+// windowsContextRbpOffset is where a CONTEXT holds Rbp.
+let windowsContextRbpOffset = 160
 
 // windowsErrorModeNoDialogs is SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX: the error mode bits that keep the system's dialogs from a failing program.
 let windowsErrorModeNoDialogs = 32771
@@ -417,20 +498,20 @@ let greenArgsOffset = 80
 // greenArgWords is how many words of arguments a green thread holds: an async call that passes more puts every word in an argument image, which its thunk frees.
 let greenArgWords = 8
 
-// greenSwitchOffset is where a green thread holds the switch record of its stack while it does not run.
+// greenSwitchOffset is where a green thread holds the switch record of its stack: the stack record of it, and the registers while it does not run.
 let greenSwitchOffset = 144
 
 // greenErrorOffset is where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
-let greenErrorOffset = 424
+let greenErrorOffset = 472
 
 // greenUnwantedOffset is where a coroutine holds 1 once its promise was ended with nobody to take what it gives, so its thunk does not start a function that has not started.
-let greenUnwantedOffset = 440
+let greenUnwantedOffset = 488
 
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
-let greenReturnSlotOffset = 792
+let greenReturnSlotOffset = 840
 
 // greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
-let greenReturnToOffset = 800
+let greenReturnToOffset = 848
 
 // noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
 let noReturnSlot = 0
@@ -445,16 +526,16 @@ let foreignSlotStubBytes = 8
 let foreignSlotEntryOffset = 8192
 
 // foreignSlotHandlerOffset is where the entry ends and its handler starts, a multiple of 4.
-let foreignSlotHandlerOffset = 8448
+let foreignSlotHandlerOffset = 8704
 
 // foreignSlotUnwindOffset is where the UNWIND_INFO of the entry lies, a multiple of 4.
-let foreignSlotUnwindOffset = 8512
+let foreignSlotUnwindOffset = 8768
 
 // foreignSlotLeafUnwindOffset is where the UNWIND_INFO of the stubs lies, which have no frame.
-let foreignSlotLeafUnwindOffset = 8528
+let foreignSlotLeafUnwindOffset = 8784
 
 // foreignSlotCodeBytes is the size of the stubs, the entry, the handler and the unwind data.
-let foreignSlotCodeBytes = 8532
+let foreignSlotCodeBytes = 8788
 
 // foreignFrameWordsOffset is where the record of an entry holds the registers of whole numbers and addresses that C passes arguments in, up to eight.
 let foreignFrameWordsOffset = 0
@@ -522,6 +603,9 @@ let codeRowPushesShift = 4
 // codeRowPushesMask is the bits of the count of pushes of a row, once shifted down.
 let codeRowPushesMask = 15
 
+// codeRowAsks is the bit of a row of the map of the code, among those of the count of pushes, which only a codeLeaf has, that says that the function of the code asks for its whole depth (CodeSection.asksDepth), so that nothing under it moves the stack.
+let codeRowAsks = 16
+
 // codeRowPrologueShift is where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
 let codeRowPrologueShift = 8
 
@@ -547,7 +631,13 @@ let codeLeaf = 3
 let codeOpaque = 4
 
 // threadBlockVectorsOffset is where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
-let threadBlockVectorsOffset = 2568
+let threadBlockVectorsOffset = 2328
+
+// threadBlockArgumentsOffset is where a thread's block holds the registers that rt.moreStack keeps for the function whose check called it, while its stack grows (backend/stackcheck.maxon): a multiple of 16 bytes, as arm64's stores of whole vector registers have it.
+let threadBlockArgumentsOffset = 2848
+
+// threadBlockArgumentsBytes is the room of those registers.
+let threadBlockArgumentsBytes = 640
 
 // heapProfileBuildIdBelow is how far below the path at rt.heapProfilePath the start unit of a build given --heap-profile holds the build id of the code, which the link stamps there and the exit door copies to mxheapBuildIdOffset.
 let heapProfileBuildIdBelow = 8
@@ -695,6 +785,9 @@ let linuxFpeIntegerOverflow = 2
 
 // macosPageBytes is the size of a page of arm64 macOS, which mprotect works in.
 let macosPageBytes = 16384
+
+// windowsPageBytes is the size of a page of x64 Windows.
+let windowsPageBytes = 4096
 
 // macosProtNone is PROT_NONE: a page that faults when touched, a stack's guard.
 let macosProtNone = 0

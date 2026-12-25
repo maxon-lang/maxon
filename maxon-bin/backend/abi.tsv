@@ -329,7 +329,7 @@ const	contextHeapOffset	3	words	runtime model	-	where a thread's context holds t
 const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
 const	contextGreenOffset	6	words	runtime backend debugger model	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler: some thread's names a green thread for as long as its status says that it runs (execute, leaveGreen). Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
-const	contextSchedSwitchOffset	7	words	runtime backend model	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
+const	contextBlockOffset	7	words	runtime backend	-	where a thread's context holds the address of its block (threadBlock rows), which the runtime makes, 0 on the main thread until its scheduler is made.
 const	contextSwitchFromOffset	8	words	runtime backend model	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 const	contextSwitchToOffset	9	words	runtime backend debugger model	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
 const	contextIntentOffset	10	words	runtime backend model	-	where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, finish it or, for intentAsked, to judge the ask that stopped it.
@@ -341,7 +341,7 @@ const	contextThreadOffset	15	words	runtime	-	where a thread's context holds what
 const	asyncPreemptX64FrameBytes	48	words	runtime target debugger model	-	the size of the part of x64's rt.asyncPreempt frame that its first instruction makes, the word the stop wrote the address it stopped at into its top word: a walk adds it to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's.
 const	asyncPreemptX64PrologueBytes	24	plain	runtime target debugger	-	how many bytes of x64's rt.asyncPreempt come before rbp points at its frame record, which holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	asyncPreemptArm64FrameBytes	34	words	runtime target debugger	-	the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction, or at its release, to find the stopped code's, whose word below holds the address the stop wrote.
-const	asyncPreemptArm64PrologueBytes	136	plain	runtime target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+const	asyncPreemptArm64PrologueBytes	132	plain	runtime target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	asyncPreemptArm64EpilogueBytes	8	plain	runtime target debugger	-	how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
 const	stackSwitchArm64PushedBytes	12	plain	target debugger	-	how many bytes of arm64's rt.stackSwitch come before its return address is on the stack it goes off: past them, a walk of a thread still on that stack finds its caller's stack pointer above the pair pushed.
 const	asyncPreemptArm64LinkBelowRecordBytes	16	plain	target debugger	-	how far below the frame record of arm64's rt.asyncPreempt the stub keeps the stopped code's link register, x30: the frame record is the stopped code's frame, whose link register a walk past the stub's prologue reads there.
@@ -364,7 +364,7 @@ const	contextStackGuardOffset	23	words	runtime backend debugger model	-	where a 
 const	contextInterruptHandlerOffset	21	words	runtime backend model	-	where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
 const	contextDumpHandlerOffset	20	words	runtime backend model	-	where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the context needs no word of its own for it.
 const	contextSystemRecordOffset	24	words	runtime backend debugger model	-	where a thread's context holds the record of where the thread's code called the system's code that it is in, or left its green thread's stack for the worker's (Go's m.libcallsp and m.libcallpc), a system record, which rt.hostCall and rt.onWorkerStack write before the call where the record's sp is 0 and clear after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A thread whose green thread runs is off that green thread's stack only while the record is held, but for the switch itself. A call that finds the sp not 0, one made in a callback from the system or in a function that runs on the worker's stack, leaves the outer call's record.
-const	contextLocksOffset	27	words	runtime model	-	where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
+const	contextLocksOffset	27	words	runtime model	-	where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0. A hold of the page heap's lock or of the central record's adds a mark above the count (runtime/pages.maxon, lockHeap), by which a lock taken under one is found.
 const	contextSignalledOffset	28	words	backend model	-	where a thread's context holds a word that is not 0 once a signal's handler has run on the thread's signal stack, where the system saved the registers of the code it stopped, since rt.stackWipe last zeroed that stack. Linux and macOS alone write it.
 const	contextSuspenderOffset	28	words	runtime debugger	-	where a thread's context on Windows holds the context of the thread suspending it for preemption, or 0. Linux and macOS use this word for contextSignalledOffset.
 const	faultStackGuarantee	32768	plain	runtime backend debugger model	-	the stack Windows keeps past the guard page for the fault handler (SetThreadStackGuarantee), since a stack overflow runs the handler on the stack it has spent; and the size of a thread's signal stack above its guard page on Linux and macOS.
@@ -375,7 +375,11 @@ const	contextScavengingOffset	31	words	runtime	-	where a thread's context holds 
 const	threadEndNone	0	plain	runtime	-	the word at contextEndOffset of a thread that goes on.
 const	threadEndRetires	1	plain	runtime	-	the word at contextEndOffset of a thread that runs no green thread any more and is about to end; main's waits for the drain's end so.
 const	threadEndGone	2	plain	runtime backend model	-	the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
-const	contextBytes	32	words	runtime backend model	-	the size of a thread's context.
+const	contextSwitchOffset	32	words	runtime backend model	-	where a thread's context holds the switch record of the thread's own stack, on which its scheduler runs (Go's g0) and which a green thread switches back to. Its stack record is the one in use while the thread runs on that stack, from the thread's start on, with a scheduler or without one.
+const	contextHandlerRecordOffset	68	words	runtime backend model	-	where a thread's context holds the stack record that is in use while a handler that the system called on the thread runs the runtime's code: a signal's on the thread's signal stack, and on Windows a fault's on the thread's own stack, which its vectored handler has left a green thread's for. It is not the record of that stack, whose limit a fault that spent the stack has passed.
+const	contextMovingOffset	74	words	runtime	-	where a thread's context holds how far a move of its green thread's stack is (stackGrown): stackStays, stackCopied while the words are copied and the old stack is still the green thread's, and stackChanges while the records go over to the new one.
+const	contextMoveChecksOffset	75	words	runtime	-	where a thread's context holds how many checks have come to rt.moreStack since a move, where MAXON_MOVE_STACKS has the stacks move at one check of so many.
+const	contextBytes	76	words	runtime backend model	-	the size of a thread's context.
 
 # A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
 # g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
@@ -454,25 +458,69 @@ const	environmentEntriesOffset	1	words	runtime	-	where the environment store hol
 const	environmentCapacityOffset	2	words	runtime	-	where the environment store holds how many words its vector has room for, the null's among them.
 const	environmentStoreBytes	3	words	runtime backend	-	the size of the environment store, g.environment.
 
-# A switch record: the registers of a stack that is not running, which rt.stackSwitch saves when it leaves the stack
-# and loads when it goes back on it. The registers are those the internal convention keeps across a call, which is
+# A stack record: what code that runs on a stack has to know of it. The word for the running stack holds the address of the
+# record of the stack in use: the second word below fs on Linux, in a thread-local slot of its own on Windows
+# (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads the limit yet, so 0,
+# which no stack pointer is below, and a span of 0 say nothing of the stack.
+const	stackRecordLimitOffset	0	words	runtime backend model	-	where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
+const	stackRecordAreaTopOffset	1	words	runtime backend model	-	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
+const	stackRecordAreaEndOffset	2	words	runtime backend model	-	where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
+const	stackRecordAreaBlockOffset	3	words	runtime backend	-	where a stack record holds the address of the first object of that block, 0 where the block is the stack's first: the function that gives this address back is the one that a new block was linked for.
+const	stackRecordAreaSpareOffset	4	words	runtime backend	-	where a stack record holds the address of the first object of the block that it keeps for the next need, 0 for none. That block was linked above the one that the top lies in now, which its header still names.
+const	stackRecordSpanOffset	5	words	runtime model	-	where a stack record holds the top of its stack with the class of the stack's size in the low bits, in one word so that no reader sees the top of one stack with the size of another, 0 for no stack.
+const	stackRecordBytes	6	words	runtime backend model	-	the size of a stack record.
+const	threadWordsBytes	4	words	runtime backend	-	the room of the words that an x64 Linux thread has around its thread pointer, a multiple of what a stack is aligned to: the address of the record of the stack in use, the limit of that stack, and at the thread pointer its context's address.
+const	threadPointerOffset	2	words	runtime backend model	-	where in that room the thread pointer points, at the address of the context. The two words below are ours in a process that the C library started too, where the thread pointer is its own: the image of a foreign library's worker asks the loader for them (PT_TLS), which gives them, 0 at first, to every thread, one that C makes among them.
+# The words whose address macOS gives rt.calledByC: a function of the runtime's, and the word that it is called with.
+const	calledByCFunctionOffset	0	words	runtime backend	-	where the address of the function's code is.
+const	calledByCArgumentOffset	1	words	runtime backend	-	where its one word is.
+const	calledByCBytes	2	words	runtime backend	-	the two.
+const	stackClassUnit	2048	plain	runtime model	-	the size of the smallest stack that a stack record's span can say (stackRecordSpanOffset): the span's bits below it hold how often it is doubled.
+const	stackUnderLimitBytes	928	plain	runtime backend model	-	the room between the limit in a stack's record and the lowest address of the stack that code may write: what a function that passed its check takes under the limit, and the hand-written code under that (backend's uncheckedChainBytes and handWrittenChainBytes).
+const	systemAreaBytes	65536	plain	runtime backend	-	the first block of the area of a thread's own stack, which lies at the stack's top from the thread's start on.
+const	handlerAreaBytes	16384	plain	backend	-	the one block of the area that the handlers which the system calls on a thread have, beside systemAreaBytes, or in the handler's own frame on a thread that has no context.
+const	areaReserveBytes	8192	plain	runtime backend	-	how much of a block of a thread's own area, and of its handlers', the slow path alone uses: it runs on the thread's own stack, and what it calls takes an area there as any code does.
+
+# The words before the first object of a block linked to an area, which rt.areaMore and rt.areaLess read and write where they only cross
+# to the block that a record keeps and back. A room that a moved area takes in the block it stands in has them too, and is a block of no
+# size (runtime/areas.maxon).
+const	areaBelowOffset	0	words	runtime backend	-	where a block's header holds what the record held for its block (stackRecordAreaBlockOffset) when the block was linked.
+const	areaBelowEndOffset	1	words	runtime backend	-	where a block's header holds the record's end from then.
+const	areaBelowTopOffset	2	words	runtime backend	-	where a block's header holds the record's top from when its first object was taken.
+const	areaReachOffset	3	words	runtime backend	-	where a block's header holds the end that the record gets with the block, or 0 for one of a moved area, whose every take and give is the runtime's.
+const	areaBytesOffset	4	words	runtime	-	where a block's header holds the block's own size, 0 for a room of a moved area.
+const	areaTotalOffset	5	words	runtime	-	where a block's header holds the sizes of all blocks linked up to it.
+const	areaRoomOffset	6	words	runtime	-	where a block's header holds the size of its first object's room.
+const	areaHeaderBytes	8	words	runtime backend	-	the size of a header, a multiple of what an object's address is a multiple of.
+
+# What rt.areaMoreSlow and rt.areaLessSlow hand the runtime's code on the worker's stack (areaGrown, areaShrunk): the address of these words in
+# their own frame.
+const	areaCallRecordOffset	0	words	runtime backend	-	where a call of the area's slow path holds the stack record whose area it changes.
+const	areaCallWordOffset	1	words	runtime backend	-	where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
+const	areaCallPagesOffset	2	words	runtime	-	where a call of the area's slow path has the four words that it hands a function of the page heap (callFirstOffset and those after it), so that it needs no area for them itself.
+const	areaCallBytes	6	words	runtime backend	-	the size of the words of a call of the area's slow path.
+
+# A switch record: the record of a stack, then the registers of the stack while it is not running, which rt.stackSwitch saves when it
+# leaves the stack and loads when it goes back on it. The stack record comes first, so the address of the one is that of the other,
+# and a switch makes its record the one in use with one store. The registers are those the internal convention keeps across a call, which is
 # what the switch is to the code that calls it, and the frame pointer; on Windows also the stack's bounds in the TEB,
 # which the kernel reads to grow a stack and to raise its overflow.
-const	switchSpOffset	0	words	runtime backend debugger model	-	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
-const	switchRbxOffset	1	words	runtime backend	-	where a switch record holds rbx, which rt.greenStart passes to the code it calls.
-const	switchRbpOffset	2	words	runtime backend debugger model	-	where a switch record holds rbp.
-const	switchR12Offset	3	words	runtime backend	-	where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
-const	switchStackBaseOffset	7	words	runtime backend debugger model	-	where a switch record holds the top of its stack, the TEB's StackBase on Windows.
-const	switchStackLimitOffset	8	words	runtime backend	-	where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
-const	switchStackLowOffset	9	words	runtime backend debugger model	-	where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
-const	switchXmmOffset	10	words	runtime backend	-	where a switch record holds xmm6 to xmm15, two words each.
-const	switchBytes	30	words	runtime backend	-	the size of a switch record.
+const	switchSpOffset	6	words	runtime backend debugger model	-	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
+const	switchRbxOffset	7	words	runtime backend	-	where a switch record holds rbx, which rt.greenStart passes to the code it calls.
+const	switchRbpOffset	8	words	runtime backend debugger model	-	where a switch record holds rbp.
+const	switchR12Offset	9	words	runtime backend	-	where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
+const	switchStackBaseOffset	13	words	runtime backend debugger model	-	where a switch record holds the top of its stack, the TEB's StackBase on Windows.
+const	switchStackLimitOffset	14	words	runtime backend	-	where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
+const	switchStackLowOffset	15	words	runtime backend debugger model	-	where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
+const	switchXmmOffset	16	words	runtime backend	-	where a switch record holds xmm6 to xmm15, two words each.
+const	switchBytes	36	words	runtime backend	-	the size of a switch record.
 const	switchKeptGprs	6	plain	backend model	-	how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
 const	switchKeptXmms	10	plain	backend	-	how many xmm registers a switch record holds, those the internal convention keeps.
 
 # The words of a Windows thread's TEB that bound the stack it runs on, which the kernel reads to grow the stack a page
 # at a time and to raise a stack overflow, and which a switch to another stack therefore moves with it.
 const	tebTlsSlotsOffset	0x1480	plain	target	-	where a thread's TEB, which gs addresses, holds its inline thread-local slots (TlsSlots), a word each; a slot that TlsAlloc gives from tebTlsSlots on lives elsewhere, which a read of the context could not reach.
+const	tebArbitraryPointerOffset	5	words	backend	-	where the TEB holds a word that Windows leaves to the program (NT_TIB.ArbitraryUserPointer).
 const	tebStackBaseOffset	1	words	backend	-	where the TEB holds the top of the running stack (NT_TIB.StackBase).
 const	tebStackLimitOffset	2	words	backend	-	where the TEB holds the lowest committed address of the running stack (NT_TIB.StackLimit).
 const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
@@ -481,7 +529,7 @@ const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the l
 # pointer and the instruction pointer of a thread it stops; the record is aligned to 16 bytes.
 const	windowsContextFlagsOffset	0x30	plain	runtime	-	where a CONTEXT holds which of its parts a call reads or writes (ContextFlags, 32 bits).
 const	windowsContextEFlagsOffset	0x44	plain	runtime	-	where a CONTEXT holds the processor flags (EFlags, 32 bits).
-const	windowsContextRbpOffset	0xA0	plain	runtime	-	where a CONTEXT holds Rbp.
+const	windowsContextRbpOffset	0xA0	plain	runtime backend	-	where a CONTEXT holds Rbp.
 const	windowsContextRspOffset	0x98	plain	runtime	-	where a CONTEXT holds Rsp.
 const	windowsContextRipOffset	0xF8	plain	runtime	-	where a CONTEXT holds Rip.
 const	windowsContextBytes	0x4D0	plain	runtime	-	the size of a CONTEXT.
@@ -823,6 +871,7 @@ bit	schedTestHoldsOffset	testRefuseQueueTimer	1	44	has the event queue on Window
 bit	schedTestHoldsOffset	testHoldPendingTransfer	1	45	holds a green thread on Windows between the issue of an operation whose end it is to wait for, a pipe's read or write that is pending (transferMade), and its wait (endHold): the operation then completes and the wait's deadline passes before the wait looks, which no timing reaches for certain.
 bit	schedTestHoldsOffset	testHoldPieceAway	1	38	holds a release of the page heap whose piece is taken, once the page heap's lock is let go and before the system call that gives the piece back (holdPieceAway), until the test clears testPieceAwayHeld; one release at a time, a release that finds one held going on.
 bit	schedTestHoldsOffset	testPieceAwayHeld	1	39	set by the thread testHoldPieceAway holds, and cleared by the test to let it give its piece back; while it is set no other release is held.
+bit	schedTestHoldsOffset	testHoldSmallStacks	1	40	gives each green thread that starts a stack of smallStackBytes (takeFreeStack), which grows as the ones of MAXON_MOVE_STACKS do.
 const	schedDescendantWalkOffset	98	words	runtime	-	where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 const	schedDescendantExaminedOffset	99	words	runtime	-	where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
 const	schedAnchorPipeOffset	102	words	runtime	-	where the scheduler's record holds, on macOS, the read end of the pipe of the anchors (macos_anchor.maxon) plus one, 0 until the first anchor makes the pipe; its write end, which no child inherits, is closed only by the program's end, which every anchor reads as its own.
@@ -891,7 +940,9 @@ const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record
 const	schedSystemRootsLockOffset	148	words	runtime	-	where the scheduler's record holds the mutex of the claim of the system's roots (trust_roots.maxon), of mutexWords words, which the claimant holds from the claim to the end of its load.
 const	schedSystemRootsOwnerOffset	150	words	runtime	-	where the scheduler's record holds the green thread that holds the claim of the system's roots, the main thread's number on wasm32-wasi, 0 for none: written by the holder alone.
 const	schedTraceHubOffset	151	words	runtime	-	where the scheduler's record holds, on Linux, the address of the record of the threads that this process traces and of their reports (linux_trace.maxon), 0 until the first seize, which makes it for the life of the process.
-const	schedProcessorsOffset	152	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+const	schedMoveStacksOffset	152	words	runtime	-	where the scheduler's record holds the count that MAXON_MOVE_STACKS names, or 0 where it is not set, stored before main runs.
+const	schedRetiredStacksOffset	153	words	runtime	-	where the scheduler's record holds the address of the ring of the stacks that a move left last, which nobody may touch any more, or 0 where MAXON_MOVE_STACKS is not set (retireStack).
+const	schedProcessorsOffset	154	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # What the parking protocol owes at an instant when every thread is blocked (deadlock.maxon, schedOwed): one code, a skip, a judgement or a
 # loss, which the machine model reads and counts.
@@ -1005,82 +1056,83 @@ const	greenWhenOffset	8	words	runtime	-	where a green thread holds when its slee
 const	greenPreemptOffset	9	words	runtime model	-	where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 const	greenArgsOffset	10	words	runtime backend	-	where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function, or, for a call of more, the address of the argument image that holds them all.
 const	greenArgWords	8	plain	runtime backend	-	how many words of arguments a green thread holds: an async call that passes more puts every word in an argument image, which its thunk frees.
-const	greenSwitchOffset	18	words	runtime backend debugger model	-	where a green thread holds the switch record of its stack while it does not run.
+const	greenSwitchOffset	18	words	runtime backend debugger model	-	where a green thread holds the switch record of its stack: the stack record of it, and the registers while it does not run.
 # A strand is a green thread that made a coroutine, its root, and the coroutines it and they make, which run one at a
 # time: the root's record holds the strand, and every member names the root.
-const	greenStrandOffset	48	words	runtime	-	where a green thread holds the root of the strand it is a member of, 0 for one that has made no coroutine and is none.
-const	greenStrandHolderOffset	49	words	runtime	-	where the root of a strand holds the member that may run, 0 while each waits for something other than the strand, under the strand's lock.
-const	greenStrandHeadOffset	50	words	runtime	-	where the root of a strand holds the first of the members that wait to run, linked through greenLinkOffset, under the strand's lock.
-const	greenStrandTailOffset	51	words	runtime	-	where the root of a strand holds the last of the members that wait to run, under the strand's lock.
-const	greenStrandLockOffset	52	words	runtime	-	where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
-const	greenErrorOffset	53	words	runtime backend	-	where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
-const	greenLastFailureOffset	54	words	runtime	-	where a green thread holds the last failure that a call of the runtime's subprocess and process rows recorded on it (setLastError), 0 while none has, as a thread holds its errno: a failure another green thread records meanwhile never replaces the one the caller reads after its call.
-# The pinned seed emits C1's coroutine thunk, which tests greenUnwantedOffset, so that row moves only with a seed.
-const	greenUnwantedOffset	55	words	runtime backend	-	where a coroutine holds 1 once its promise was ended with nobody to take what it gives, so its thunk does not start a function that has not started.
-const	greenCancelOffset	56	words	runtime	-	where a coroutine holds 1 once it is asked to end early: its sleeps end at once; while it waits in an await before its cancel, the await's selector, tagged, which the cancel exchanges 1 for and wakes as a finish does a promise's waiter.
-const	greenHandedOffset	57	words	runtime	-	where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
+const	greenStrandOffset	54	words	runtime	-	where a green thread holds the root of the strand it is a member of, 0 for one that has made no coroutine and is none.
+const	greenStrandHolderOffset	55	words	runtime	-	where the root of a strand holds the member that may run, 0 while each waits for something other than the strand, under the strand's lock.
+const	greenStrandHeadOffset	56	words	runtime	-	where the root of a strand holds the first of the members that wait to run, linked through greenLinkOffset, under the strand's lock.
+const	greenStrandTailOffset	57	words	runtime	-	where the root of a strand holds the last of the members that wait to run, under the strand's lock.
+const	greenStrandLockOffset	58	words	runtime	-	where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
+const	greenErrorOffset	59	words	runtime backend	-	where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
+const	greenLastFailureOffset	60	words	runtime	-	where a green thread holds the last failure that a call of the runtime's subprocess and process rows recorded on it (setLastError), 0 while none has, as a thread holds its errno: a failure another green thread records meanwhile never replaces the one the caller reads after its call.
+const	greenUnwantedOffset	61	words	runtime backend	-	where a coroutine holds 1 once its promise was ended with nobody to take what it gives, so its thunk does not start a function that has not started.
+const	greenCancelOffset	62	words	runtime	-	where a coroutine holds 1 once it is asked to end early: its sleeps end at once; while it waits in an await before its cancel, the await's selector, tagged, which the cancel exchanges 1 for and wakes as a finish does a promise's waiter.
+const	greenHandedOffset	63	words	runtime	-	where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
 # A pin (Go's LockOSThread): the thread a green thread runs on alone, and how many pins it holds.
-const	greenLockedOffset	58	words	runtime	-	where a green thread holds the context of the thread it is pinned to (Go's g.lockedm), 0 while it is pinned to none.
-const	greenPinsOffset	59	words	runtime	-	where a green thread holds how many pins it holds, which nest: the last unpin frees it from its thread.
+const	greenLockedOffset	64	words	runtime	-	where a green thread holds the context of the thread it is pinned to (Go's g.lockedm), 0 while it is pinned to none.
+const	greenPinsOffset	65	words	runtime	-	where a green thread holds how many pins it holds, which nest: the last unpin frees it from its thread.
 # A green thread's CPU clock (osThreadCpuTicks) is its thread's plus what the threads it ran on before gave it, kept
 # from its first read on, as maxon's GtOffCpuOffset is.
-const	greenCpuKeptOffset	60	words	runtime	-	where a green thread holds 1 once it has read its CPU clock, from when each switch keeps greenCpuClockOffset; only its own thread reads and writes it.
-const	greenCpuClockOffset	61	words	runtime	-	where a green thread holds what its CPU clock adds to the CPU time of the thread it runs on: the time of the threads it ran on before, less what the thread it runs on had used when it came to it; only its own thread reads and writes it.
-const	greenTimerIndexOffset	62	words	runtime	-	where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
-const	greenEventOffset	63	words	runtime	-	where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there, the cancel only where the address does not carry the mark of a wait that no cancel ends (eventKeptFromCancel).
+const	greenCpuKeptOffset	66	words	runtime	-	where a green thread holds 1 once it has read its CPU clock, from when each switch keeps greenCpuClockOffset; only its own thread reads and writes it.
+const	greenCpuClockOffset	67	words	runtime	-	where a green thread holds what its CPU clock adds to the CPU time of the thread it runs on: the time of the threads it ran on before, less what the thread it runs on had used when it came to it; only its own thread reads and writes it.
+const	greenTimerIndexOffset	68	words	runtime	-	where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
+const	greenEventOffset	69	words	runtime	-	where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there, the cancel only where the address does not carry the mark of a wait that no cancel ends (eventKeptFromCancel).
 # What a green thread that runs behaviours knows of backpressure (service.maxon).
-const	greenServiceOffset	64	words	runtime	-	where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
-const	greenMuteOffset	65	words	runtime	-	where a task readied from a list of slowed senders holds the entries its wake goes on to unmute; 0 otherwise.
-const	greenMarkOffset	66	words	runtime	-	where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
-const	greenSendOnOffset	79	words	runtime	-	where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
-const	greenTimerHeapOffset	67	words	runtime	-	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
-const	greenTimerLockOffset	68	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
-const	greenTimerKeyedOffset	69	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
-const	greenSemTimedOffset	70	words	runtime	-	where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
+const	greenServiceOffset	70	words	runtime	-	where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
+const	greenMuteOffset	71	words	runtime	-	where a task readied from a list of slowed senders holds the entries its wake goes on to unmute; 0 otherwise.
+const	greenMarkOffset	72	words	runtime	-	where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
+const	greenSendOnOffset	85	words	runtime	-	where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
+const	greenTimerHeapOffset	73	words	runtime	-	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
+const	greenTimerLockOffset	74	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
+const	greenTimerKeyedOffset	75	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
+const	greenSemTimedOffset	76	words	runtime	-	where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
 # What a debugger reads of every green thread (docs/COMPILER.md, "Green threads"): the list of every record ever carved, the
 # record's id and its hold.
-const	greenIdOffset	71	words	runtime debugger	-	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
-const	greenHoldOffset	72	words	runtime debugger	-	where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
-const	greenAllNextOffset	73	words	runtime debugger model	-	where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+const	greenIdOffset	77	words	runtime debugger	-	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
+const	greenHoldOffset	78	words	runtime debugger	-	where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
+const	greenAllNextOffset	79	words	runtime debugger model	-	where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
 # What the report of a deadlock reads of a parked green thread (Go's checkdead and gopark's waitreason): why it parked and on
 # what, the walk's mark, and, in the cell of a reply, the message it answers. A record that is reused holds the last green
 # thread's words until each is written again.
-const	greenParkReasonOffset	74	words	runtime	-	where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
-const	greenParkSubjectOffset	75	words	runtime	-	where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the record a semaphore's waiter names, the loop), written by park with the reason.
-const	greenWalkOffset	76	words	runtime	-	where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
-const	greenReplyServiceOffset	77	words	runtime	-	where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
-const	greenReplyBodyOffset	78	words	runtime	-	where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
+const	greenParkReasonOffset	80	words	runtime	-	where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
+const	greenParkSubjectOffset	81	words	runtime	-	where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the record a semaphore's waiter names, the loop), written by park with the reason.
+const	greenWalkOffset	82	words	runtime	-	where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
+const	greenReplyServiceOffset	83	words	runtime	-	where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
+const	greenReplyBodyOffset	84	words	runtime	-	where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
 # A green thread's heap figures (heapThreadAllocs) are its thread's heap's counters plus what the heaps it ran on before
 # gave it, kept by each switch, as its CPU clock is.
-const	greenHeapAllocsOffset	80	words	runtime	-	where a green thread holds what its count of allocations adds to the count of the heap of the thread it runs on: what the heaps it ran on before counted while it ran, less what the heap it runs on had counted when it came to it; only its own thread reads and writes it.
-const	greenHeapFreesOffset	81	words	runtime	-	where a green thread holds what its count of frees adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
-const	greenHeapBytesOffset	82	words	runtime	-	where a green thread holds what its count of bytes allocated adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
+const	greenHeapAllocsOffset	86	words	runtime	-	where a green thread holds what its count of allocations adds to the count of the heap of the thread it runs on: what the heaps it ran on before counted while it ran, less what the heap it runs on had counted when it came to it; only its own thread reads and writes it.
+const	greenHeapFreesOffset	87	words	runtime	-	where a green thread holds what its count of frees adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
+const	greenHeapBytesOffset	88	words	runtime	-	where a green thread holds what its count of bytes allocated adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
 # When a green thread parked, which the dump of the runtime's state reads of each green thread that waits (runtime/dump.maxon).
-const	greenParkedAtOffset	83	words	runtime	-	where a green thread holds the scheduler's clock (schedClockOffset) as its last park read it, Go's g.waitsince, which only the dump of the runtime's state reads: how long a green thread that waits has waited, to within the monitor's longest sleep.
+const	greenParkedAtOffset	89	words	runtime	-	where a green thread holds the scheduler's clock (schedClockOffset) as its last park read it, Go's g.waitsince, which only the dump of the runtime's state reads: how long a green thread that waits has waited, to within the monitor's longest sleep.
 # A green thread's cancel children (Go's cancelCtx.children, context.go): the green threads the runtime runs on behalf of it,
 # a parallel loop's helpers, which a cancel of it reaches (cancelChildren).
-const	greenChildrenOffset	84	words	runtime	-	where a green thread holds the first of its cancel children, linked through greenSiblingNextOffset, 0 (noGreen) for none, under its children lock.
-const	greenChildrenLockOffset	85	words	runtime	-	where a green thread holds the lock of its cancel children (Go's cancelCtx.mu): 1 while a thread holds it. It guards the list, and each child's parent and sibling words. It comes before every other lock of the runtime's, and a parent's before its child's: a cascade holds the lock of every list on its path down while it ends each child's waits, which take the others.
-const	greenCancelParentOffset	86	words	runtime	-	where a cancel child holds the green thread it is attached to, 0 (noGreen) while it is none's, written under that parent's children lock.
-const	greenSiblingNextOffset	87	words	runtime	-	where a cancel child holds the next of its parent's children, 0 for the last, under the parent's children lock.
-const	greenSiblingPrevOffset	88	words	runtime	-	where a cancel child holds the one before it among its parent's children, 0 for the first, under the parent's children lock.
+const	greenChildrenOffset	90	words	runtime	-	where a green thread holds the first of its cancel children, linked through greenSiblingNextOffset, 0 (noGreen) for none, under its children lock.
+const	greenChildrenLockOffset	91	words	runtime	-	where a green thread holds the lock of its cancel children (Go's cancelCtx.mu): 1 while a thread holds it. It guards the list, and each child's parent and sibling words. It comes before every other lock of the runtime's, and a parent's before its child's: a cascade holds the lock of every list on its path down while it ends each child's waits, which take the others.
+const	greenCancelParentOffset	92	words	runtime	-	where a cancel child holds the green thread it is attached to, 0 (noGreen) while it is none's, written under that parent's children lock.
+const	greenSiblingNextOffset	93	words	runtime	-	where a cancel child holds the next of its parent's children, 0 for the last, under the parent's children lock.
+const	greenSiblingPrevOffset	94	words	runtime	-	where a cancel child holds the one before it among its parent's children, 0 for the first, under the parent's children lock.
 # The promises that the drop a green thread is in the middle of cancelled and has not settled, a queue that the green thread's own
 # record holds as Go's g holds its sudogs (runtime2.go, g.waiting and sudog.waitlink): the ends on the green thread that drops, the
 # link and the settle routine on each promise's record. Only the green thread that drops reads and writes them.
-const	greenDropHeadOffset	89	words	runtime	-	where a green thread holds the first of the promises its drops have cancelled and not settled (asyncDrop), linked through greenDropLinkOffset, 0 (noGreen) for none.
-const	greenDropTailOffset	90	words	runtime	-	where a green thread holds the last of the promises its drops have cancelled and not settled, 0 (noGreen) for none.
-const	greenDropLinkOffset	91	words	runtime	-	where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
-const	greenDropSettleOffset	92	words	runtime	-	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
-const	greenPartOffset	93	words	runtime	-	where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
-const	greenSemWaiterOffset	94	words	runtime	-	where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
+const	greenDropHeadOffset	95	words	runtime	-	where a green thread holds the first of the promises its drops have cancelled and not settled (asyncDrop), linked through greenDropLinkOffset, 0 (noGreen) for none.
+const	greenDropTailOffset	96	words	runtime	-	where a green thread holds the last of the promises its drops have cancelled and not settled, 0 (noGreen) for none.
+const	greenDropLinkOffset	97	words	runtime	-	where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
+const	greenDropSettleOffset	98	words	runtime	-	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
+const	greenPartOffset	99	words	runtime	-	where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
+const	greenSemWaiterOffset	100	words	runtime	-	where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
 # A return into the program's code that the runtime changed to rt.returnPreempt, so that the call into the runtime that was running when
 # the monitor asked for a stop ends in it (rt.returnPreempt). One stands at a time, and its two words are written before the return is, so
 # that wherever a return's address is rt.returnPreempt's, they say what it was.
-const	greenReturnSlotOffset	99	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
-const	greenReturnToOffset	100	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
-const	greenWatchOffset	101	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
-const	greenSentOffset	102	words	runtime	-	where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
-const	greenBytes	104	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
+const	greenReturnSlotOffset	105	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
+const	greenReturnToOffset	106	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
+const	greenWatchOffset	107	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
+const	greenSentOffset	108	words	runtime	-	where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
+const	greenAreaOffset	110	words	runtime	-	where a green thread's record has the first block of the area of its stack.
+const	greenAreaBytes	512	plain	runtime	-	the size of that block, which most green threads never need more than.
+const	greenBytes	174	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.
@@ -1215,10 +1267,10 @@ const	foreignCallbackTypeBytes	9	words	runtime	-	the size of the record of a cal
 # unwinds past the entry, and on Windows the unwind data of the two (runtime/windows_foreign.maxon, foreignSlotsDescribed).
 const	foreignSlotStubBytes	8	plain	runtime backend ir	-	how far apart the stubs of two slots are: a call of the entry, whose return address says which slot it is, padded so that no low bit of a function's address is set.
 const	foreignSlotEntryOffset	8192	plain	runtime backend	-	where the entry starts, past the last stub.
-const	foreignSlotHandlerOffset	8448	plain	runtime backend	-	where the entry ends and its handler starts, a multiple of 4.
-const	foreignSlotUnwindOffset	8512	plain	runtime backend	-	where the UNWIND_INFO of the entry lies, a multiple of 4.
-const	foreignSlotLeafUnwindOffset	8528	plain	runtime backend	-	where the UNWIND_INFO of the stubs lies, which have no frame.
-const	foreignSlotCodeBytes	8532	plain	backend	-	the size of the stubs, the entry, the handler and the unwind data.
+const	foreignSlotHandlerOffset	8704	plain	runtime backend	-	where the entry ends and its handler starts, a multiple of 4.
+const	foreignSlotUnwindOffset	8768	plain	runtime backend	-	where the UNWIND_INFO of the entry lies, a multiple of 4.
+const	foreignSlotLeafUnwindOffset	8784	plain	runtime backend	-	where the UNWIND_INFO of the stubs lies, which have no frame.
+const	foreignSlotCodeBytes	8788	plain	backend	-	the size of the stubs, the entry, the handler and the unwind data.
 
 # The record that the entry of a callback makes on C's stack, in words from its start: what C passed in registers, by their number in the
 # order of the convention (backend/foreignconventions.maxon), and what it gets back in them.
@@ -1278,7 +1330,10 @@ const	pooledStackHighOffset	1	words	runtime model	-	where a pooled stack holds t
 const	pooledStackLimitOffset	2	words	runtime	-	where a pooled stack holds the lowest address committed, the TEB's StackLimit on Windows, as its last green thread left it.
 const	pooledStackNextOffset	3	words	runtime	-	where a pooled stack holds the next free stack of the list it is on.
 const	pooledStackTrimmedOffset	4	words	runtime	-	where a pooled stack holds whether the pages below its kept part have been given back since its last green thread ended: unset when it is put in a pool, set by its processor's trim (trimFreeStacks) or a spill past its processor's room.
-const	pooledStackBytes	6	words	runtime	-	the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
+const	pooledStackSpanOffset	5	words	runtime	-	where a pooled stack holds its span (stackRecordSpanOffset), which its green thread's record gets.
+const	pooledStackCheckOffset	6	words	runtime	-	where a pooled stack holds the limit that its green thread's record gets (stackRecordLimitOffset).
+const	pooledStackReusedOffset	7	words	runtime	-	where a pooled stack holds whether it goes back to a pool when its green thread ends: set for one of the size that a stack starts with, unset for one that has grown from a small one and for every one that MAXON_MOVE_STACKS moves.
+const	pooledStackBytes	8	words	runtime	-	the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
 
 # The map of the code (g.codeMap), which the link writes: a row for each run of the code of one kind, in the order of the code, a row
 # of its own for each leaf that pushes, and a last row of codeOutside where the code ends. A row says what the code from its start to
@@ -1289,6 +1344,7 @@ const	codeMapFirstRowOffset	2	words	runtime backend	-	where the first row of the
 const	codeRowKindMask	15	plain	runtime backend	-	the bits of a row that hold its kind.
 const	codeRowPushesShift	4	plain	runtime backend	-	where in a row the count of the registers that a codeLeaf pushes, which it does before anything else and undoes right before its return, starts: the word above them is its return on x64. 0 in every other row and on arm64.
 const	codeRowPushesMask	15	plain	runtime backend	-	the bits of the count of pushes of a row, once shifted down.
+const	codeRowAsks	16	plain	runtime backend	-	the bit of a row of the map of the code, among those of the count of pushes, which only a codeLeaf has, that says that the function of the code asks for its whole depth (CodeSection.asksDepth), so that nothing under it moves the stack.
 const	codeRowPrologueShift	8	plain	runtime backend	-	where in a row the bytes that a codeLeaf's pushes take starts, from the row's start, which is the function's where it pushes. 0 in every other row.
 const	codeRowPrologueMask	255	plain	runtime backend	-	the bits of a row's prologue, once shifted down.
 const	codeRowStartShift	16	plain	runtime backend	-	where in a row its start, which counts from the code's first byte, starts: the bits from there up, so that the rows are in the order of their words too.
@@ -1335,31 +1391,32 @@ const	runBufferSegmentsOffset	2	words	runtime	-	where a buffer's records begin, 
 const	runBufferSegments	170	plain	runtime	-	how many records a buffer holds: with its two words, as many as fit in one of the page heap's pages (pageBytes).
 const	runBufferBytes	1022	words	runtime	-	the size of a buffer of run records.
 
-# A thread's block, which its context names: the switch record of its scheduler, the timespec its clock and sleeps go
-# through on Linux, and the room the event queue writes its events into, so that neither allocates.
-const	threadBlockClockOffset	30	words	runtime	-	where a thread's block holds a timespec, two words.
-const	threadBlockEventsOffset	32	words	runtime	-	where a thread's block holds the event queue's events, eventSlots of them.
+# A thread's block, which its context names: the timespec its clock and sleeps go through on Linux, and the room the event queue
+# writes its events into, so that neither allocates.
+const	threadBlockClockOffset	0	words	runtime	-	where a thread's block holds a timespec, two words.
+const	threadBlockEventsOffset	2	words	runtime	-	where a thread's block holds the event queue's events, eventSlots of them.
 const	eventSlots	64	plain	runtime	-	how many events a thread takes from the event queue at once.
-# The context of the main thread is the entry's, of the size of the seed that compiled the runtime, so what a pin adds
-# to a thread is in its block, which the runtime makes.
-const	threadBlockLockedOffset	288	words	runtime	-	where a thread's block holds the green thread pinned to the thread (Go's m.lockedg), which it runs and no other, 0 for none.
+# What a pin adds to a thread is in its block, since a program without the scheduler, whose thread has none, needs none of it.
+const	threadBlockLockedOffset	258	words	runtime	-	where a thread's block holds the green thread pinned to the thread (Go's m.lockedg), which it runs and no other, 0 for none.
 # The changes a thread makes to a kqueue on macOS, at most two kevents of four words each (a handle's read and write
 # filters), have a place of their own, apart from the events, since a take passes a break on and gives an orphan's entry
 # back while it reads them, and a box would be live while the thread makes a change, which the leak check after a drain
 # counts when another thread breaks the event queue's wait at the end.
-const	threadBlockChangesOffset	289	words	runtime	-	where a thread's block holds the changes the thread makes to the event queue in one call, two struct kevents on macOS, and on Linux the struct itimerspec that arms the wait timer.
-const	threadBlockMachineOffset	297	words	runtime	-	where a thread's block holds the thread's number among those the scheduler started, from 1 in the order they started, which Scheduler.currentMachine gives.
+const	threadBlockChangesOffset	259	words	runtime	-	where a thread's block holds the changes the thread makes to the event queue in one call, two struct kevents on macOS, and on Linux the struct itimerspec that arms the wait timer.
+const	threadBlockMachineOffset	267	words	runtime	-	where a thread's block holds the thread's number among those the scheduler started, from 1 in the order they started, which Scheduler.currentMachine gives.
 # The thread's sleep (Go's semasleep and semawakeup, which count, so a wake that comes first is kept): on Linux a futex whose low
 # 32 bits are the count, on Windows an auto-reset event, on macOS a count under a pthread mutex and condition; then the link of
 # the waiters it is among (Go's mWaitList.next) and the note it parks on (Go's m.park).
-const	threadBlockSemaOffset	298	words	runtime	-	where a thread's block holds its sleep's count on Linux and macOS, and its auto-reset event on Windows.
-const	threadBlockSemaMutexOffset	299	words	runtime	-	where a thread's block holds its sleep's pthread_mutex_t on macOS, macosPthreadMutexBytes.
-const	threadBlockSemaCondOffset	307	words	runtime	-	where a thread's block holds its sleep's pthread_cond_t on macOS, macosPthreadCondBytes.
-const	threadBlockWaitNextOffset	313	words	runtime	-	where a thread's block holds the next of the waiters it is among while it sleeps (Go's mWaitList.next): a lock's, a published word's or a test's hold's, 0 for none.
-const	threadBlockParkOffset	314	words	runtime	-	where a thread's block holds the note it parks on while it has no processor (Go's m.park).
-const	threadBlockSemWaiterOffset	315	words	runtime	-	where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
-const	threadBlockVectorsOffset	321	words	runtime backend	-	where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
-const	threadBlockBytes	385	words	runtime	-	the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note its entry in the queue of a semaphore and the vector registers of stopped code.
+const	threadBlockSemaOffset	268	words	runtime	-	where a thread's block holds its sleep's count on Linux and macOS, and its auto-reset event on Windows.
+const	threadBlockSemaMutexOffset	269	words	runtime	-	where a thread's block holds its sleep's pthread_mutex_t on macOS, macosPthreadMutexBytes.
+const	threadBlockSemaCondOffset	277	words	runtime	-	where a thread's block holds its sleep's pthread_cond_t on macOS, macosPthreadCondBytes.
+const	threadBlockWaitNextOffset	283	words	runtime	-	where a thread's block holds the next of the waiters it is among while it sleeps (Go's mWaitList.next): a lock's, a published word's or a test's hold's, 0 for none.
+const	threadBlockParkOffset	284	words	runtime	-	where a thread's block holds the note it parks on while it has no processor (Go's m.park).
+const	threadBlockSemWaiterOffset	285	words	runtime	-	where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
+const	threadBlockVectorsOffset	291	words	runtime backend	-	where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
+const	threadBlockArgumentsOffset	356	words	runtime backend	-	where a thread's block holds the registers that rt.moreStack keeps for the function whose check called it, while its stack grows (backend/stackcheck.maxon): a multiple of 16 bytes, as arm64's stores of whole vector registers have it.
+const	threadBlockArgumentsBytes	80	words	runtime backend	-	the room of those registers.
+const	threadBlockBytes	436	words	runtime	-	the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note its entry in the queue of a semaphore, the vector registers of stopped code and the arguments that rt.moreStack keeps.
 
 # An event entry's layout differs by system (runtime/eventqueue.maxon).
 
@@ -2042,6 +2099,7 @@ const	macosTimespecBytes	16	plain	runtime	-	a timespec: the seconds, then the na
 
 # mmap and mprotect.
 const	macosPageBytes	16384	plain	runtime backend	-	the size of a page of arm64 macOS, which mprotect works in.
+const	windowsPageBytes	4096	plain	runtime backend	-	the size of a page of x64 Windows.
 const	macosProtNone	0	plain	runtime backend	-	PROT_NONE: a page that faults when touched, a stack's guard.
 const	macosProtReadWrite	3	plain	runtime backend	-	PROT_READ | PROT_WRITE.
 const	macosMapAnonPrivate	0x1002	plain	runtime backend	-	MAP_ANON | MAP_PRIVATE: zeroed pages of no file.
@@ -2964,6 +3022,7 @@ detail	foreignRoleName	maxon-foreign	the name of the role of a foreign library's
 
 variable	maxProcsVariable	MAXON_MAX_PROCS	runtime ir	the environment variable that sets the number of processors the scheduler runs on.
 variable	preemptVariable	MAXON_PREEMPT	runtime ir	the environment variable whose value off has the monitor take no processor from the thread holding it.
+variable	moveStacksVariable	MAXON_MOVE_STACKS	runtime ir	the environment variable, a count n, that has the runtime move a green thread's stack at every nth entry check of a thread (stackGrown), take and give back every function's room in the area of its stack itself, and fill what is given back (movesStacks).
 variable	asyncTraceVariable	MAXON_ASYNC_TRACE	runtime ir	the environment variable that has a program built with --async-trace run under the held schedule (testHoldSchedule); any other program does not read it.
 variable	countPreemptsVariable	MAXON_COUNT_PREEMPTS	runtime	the environment variable that has the scheduler count what the monitor's asks to stop a green thread did.
 variable	countSlowedVariable	MAXON_COUNT_SLOWED_SENDS	runtime	the environment variable that has the scheduler count the sends that found their receiver behind and were slowed.
@@ -2994,7 +3053,7 @@ variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime	the value that turns a
 
 # The header starts with the magic, MXDBG and three zero bytes, so that it stays 4- and 8-byte aligned.
 const	mxdbgMagicWord	0x474244584D	plain	runtime sidecar	-	the file's first eight bytes as a little-endian word, MXDBG and three zeros; a reader refuses a file that lacks it.
-const	mxdbgFormatVersion	17	plain	runtime sidecar	-	maxon's version of what the file means; a reader refuses one it does not know.
+const	mxdbgFormatVersion	18	plain	runtime sidecar	-	maxon's version of what the file means; a reader refuses one it does not know.
 
 # The header's slots. A table's slot holds where the table starts, and 4 bytes on how many records it has; a text's slot holds
 # its offset in the string pool, and 4 bytes on its length. The slots are not in the order of the sections.
@@ -3031,7 +3090,7 @@ const	mxdbgHeaderSize	184	plain	sidecar	-	the size of the header.
 
 # The bytes of a record of each table.
 const	mxdbgFileEntrySize	8	plain	runtime sidecar	-	the size of a file's record.
-const	mxdbgFuncEntrySize	56	plain	runtime sidecar	-	the size of a function's record.
+const	mxdbgFuncEntrySize	60	plain	runtime sidecar	-	the size of a function's record.
 const	mxdbgLineEntrySize	20	plain	runtime sidecar	-	the size of a line row, a fixed stride because a reader binary-searches the table.
 const	mxdbgTypeEntrySize	36	plain	sidecar	-	the size of a type's record.
 const	mxdbgFieldEntrySize	16	plain	sidecar	-	the size of a field's record.
@@ -3063,6 +3122,7 @@ const	mxdbgFuncDisplayNameOff	40	plain	runtime sidecar	-	where a function's reco
 const	mxdbgFuncDisplayNameLen	44	plain	sidecar	-	where a function's record holds the length of the name it is shown by.
 const	mxdbgFuncOrigin	48	plain	runtime sidecar	-	where a function's record holds its origin.
 const	mxdbgFuncPrologueOffset	52	plain	runtime sidecar	-	where a function's record holds the bytes of its prologue.
+const	mxdbgFuncAreaBase	56	plain	sidecar	-	where a function's record holds where its frame keeps the address of the function's area, from the frame pointer, 0 for a function that has none.
 
 # A line row: where code of a source place starts.
 const	mxdbgLineCodeOffset	0	plain	runtime sidecar	-	where a line row holds its code offset.

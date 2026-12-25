@@ -103,7 +103,7 @@ end 'testReady'
 // runtimeUnit is the entries of the runtime that the test programs and the entry stub call, for the target the programs
 // run on, written in assembly by the internal convention: alloc, free, write, a stand-in for itoa, checkLeaks, which
 // exits with the runtime's leak code and writes no report, panic and the fatal door's end (fatalEnd), which exit with the panic
-// code and write nothing, aloneAtStart, cpuAtStart and exitClaim, which return, and stubExit, which exits with its
+// code and write nothing, aloneAtStart, cpuAtStart and exitClaim, which return, the slow path of an area, which panics, and stubExit, which exits with its
 // code. A test program uses no scheduler, so its entry calls main itself (start.maxon) and needs nothing of the scheduler's.
 function runtimeUnit(target ast.Target, count bool) returns CodeUnit
 	if target.isWasm() then return wasmRuntimeUnit(count)
@@ -122,6 +122,10 @@ function runtimeUnit(target ast.Target, count bool) returns CodeUnit
 	// Nor does a test program have a second thread to contend for the exit claim, which the fault handler takes first.
 	u.defineCode(ir.rtSymbol(ir.Rt.rtExitClaim))
 	RoutineOp.ret.emit(u, a: target.arch)
+	// No area of a test program goes past the thread's first block.
+	u.defineCode(ir.rtSymbol(ir.Rt.rtAreaGrown))
+	u.defineCode(ir.rtSymbol(ir.Rt.rtAreaShrunk))
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtPanic)).emit(u, a: target.arch)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStubExit))
 	match target.arch 'door'
 		x64 then emitTestX64StubExit(u, system: target.system)
@@ -185,7 +189,7 @@ end 'newTestRuntime'
 // and its room right after its words in the same box, which the drop of a copy then sees as the box's own.
 function emitTestArrayRoom(mutates u CodeUnit, a ast.TargetArch)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtArrayRoom))
-	routinePrologue(u, a: a, locals: 0)
+	RoutineOp.prologue(1).emit(u, a: a)
 	RoutineOp.mul(rArg, src: rArgWord).emit(u, a: a)
 	RoutineOp.addImm(rArg, imm: imm32Of(arrayHeaderBytes)).emit(u, a: a)
 	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtAlloc)).emit(u, a: a)
@@ -440,8 +444,3 @@ let testLiveSymbol = "test.live"
 
 // testPanicExitCode is the runtime's exit code for a panic, which a fault ends as.
 let testPanicExitCode = 2
-
-// codeByte is the byte of code at an offset.
-function codeByte(code ByteArray, at Count) returns Count
-	return (try code.get(at) otherwise panic("backend: an offset past the code")) as Count
-end 'codeByte'

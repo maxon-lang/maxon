@@ -8,6 +8,7 @@
 // green thread's record; the next switch writes both again before it reads them, so no case puts them back.
 // with: runtime/watches
 // with: runtime/stops
+// with: runtime/frames
 // unsupported-targets: wasm32-wasi
 //> onto a green thread, the stack pointer loaded: yes
 //> onto a green thread, the frame pointer loaded: yes
@@ -33,7 +34,12 @@ let testInAFrame = 4 as Count
 // testPairBytes is what arm64's switch pops with the return address.
 let testPairBytes = 16 as Count
 
-let testSlotsBytes = 32 as Count
+// testSlotsBelow is how far below the caller's frame record the slots of a case lie, on the running stack and past what the calls of the case
+// take of it.
+let testSlotsBelow = 16384 as Count
+
+// testCommitLevels is how many calls of testCommitted take more of the stack than the slots lie below it: two words each at least.
+let testCommitLevels = 2048 as Count
 
 // testNowhere is an address above every stack.
 let testNowhere = 0xFFFFFFFFFFFFFFF0 as Count
@@ -47,10 +53,11 @@ function main() returns ExitCode
 	holdMonitor(scheduler)
 	exitBlocking()
 	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	if testCommitted(testCommitLevels) != testCommitLevels then panic("a level is lost")
 	report("onto a green thread, the stack pointer loaded", ok: testOntoGreen(false))
 	report("onto a green thread, the frame pointer loaded", ok: testOntoGreen(true))
 	report("onto the thread's own stack, the stack pointer loaded", ok: testOntoThread())
-	report("before the stack pointer is loaded", ok: testUnswitched(testSwitchCode(), onto: threadBlockSwitch(__Raw.threadContext())))
+	report("before the stack pointer is loaded", ok: testUnswitched(testSwitchCode(), onto: threadSwitch(__Raw.threadContext())))
 	report("past the pop of the return", ok: testPopped())
 	report("onto a stack that has not run", ok: testOntoUnrun())
 	report("outside the switch", ok: testUnswitched(testCallee(), onto: testOwnRecord()))
@@ -93,6 +100,15 @@ function testOwnRecord() returns Count
 	return __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
 end 'testOwnRecord'
 
+// testCommitted has the system commit the stack that the slots lie in, which Windows does a page at a time.
+function testCommitted(levels Count) returns Count
+	return 0 if levels == 0 else __Raw.wrappingAdd(testCommitted(levels - 1), right: 1)
+end 'testCommitted'
+
+function testSlots() returns Count
+	return __Raw.wrappingSub(callersFrame(), right: testSlotsBelow)
+end 'testSlots'
+
 // testSeed has the running green thread's record go on at slots, with a return there and a frame pointer, as a switch onto it would.
 function testSeed(slots Count, returned Count, fp Count)
 	let record = testOwnRecord()
@@ -106,14 +122,14 @@ function testGoesOn(record Count)
 end 'testGoesOn'
 
 function testThreadWord(offset Count) returns Count
-	return __Raw.loadWord(threadBlockSwitch(__Raw.threadContext()), offset: offset)
+	return __Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: offset)
 end 'testThreadWord'
 
 // The frame record that each case below goes on with is its caller's, which lies above the slots of its own frame on every target.
 
 function testOntoGreen(framed bool) returns bool
-	let slots = __Raw.frameBuffer(testSlotsBytes)
-	let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+	let slots = testSlots()
+	let fp = __Raw.loadWord(callersFrame(), offset: 0)
 	testSeed(slots, returned: testResumed(), fp: fp)
 	testGoesOn(testOwnRecord())
 	let held = fp if framed else testThreadWord(switchRbpOffset)
@@ -121,16 +137,16 @@ function testOntoGreen(framed bool) returns bool
 end 'testOntoGreen'
 
 function testOntoThread() returns bool
-	testGoesOn(threadBlockSwitch(__Raw.threadContext()))
+	testGoesOn(threadSwitch(__Raw.threadContext()))
 	let sp = testThreadWord(switchSpOffset)
-	let registers = stoppedWith(testSwitchCode(), stackPointer: sp, framePointer: __Raw.framePointer(), link: testLeft())
+	let registers = stoppedWith(testSwitchCode(), stackPointer: sp, framePointer: callersFrame(), link: testLeft())
 	return testListed(registers, fp: testThreadWord(switchRbpOffset), place: __Raw.wrappingSub(__Raw.loadWord(sp, offset: 0), right: 1))
 end 'testOntoThread'
 
 // testUnswitched stops code whose registers are all of the running stack, which are listed as they are.
 function testUnswitched(instruction Count, onto Count) returns bool
-	let slots = __Raw.frameBuffer(testSlotsBytes)
-	let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+	let slots = testSlots()
+	let fp = __Raw.loadWord(callersFrame(), offset: 0)
 	testSeed(slots, returned: testLeft(), fp: testThreadWord(switchRbpOffset))
 	testGoesOn(onto)
 	return testListed(stoppedWith(instruction, stackPointer: slots, framePointer: fp, link: testLeft()), fp: fp, place: __Raw.wrappingSub(testLeft(), right: 1))
@@ -140,8 +156,8 @@ end 'testUnswitched'
 // frame pointer.
 function testPopped() returns bool
 	#if arch(arm64)
-		let slots = __Raw.frameBuffer(testSlotsBytes)
-		let fp = __Raw.loadWord(__Raw.framePointer(), offset: 0)
+		let slots = testSlots()
+		let fp = __Raw.loadWord(callersFrame(), offset: 0)
 		testSeed(slots, returned: testLeft(), fp: fp)
 		testGoesOn(testOwnRecord())
 		return testListed(stoppedWith(testSwitchCode(), stackPointer: __Raw.wrappingAdd(slots, right: testPairBytes), framePointer: fp, link: testResumed()), fp: fp, place: __Raw.wrappingSub(testResumed(), right: 1))
@@ -151,7 +167,7 @@ function testPopped() returns bool
 end 'testPopped'
 
 function testOntoUnrun() returns bool
-	let slots = __Raw.frameBuffer(testSlotsBytes)
+	let slots = testSlots()
 	testSeed(slots, returned: __Raw.greenStartAddress(), fp: 0)
 	testGoesOn(testOwnRecord())
 	return testListed(stoppedWith(testSwitchCode(), stackPointer: slots, framePointer: testThreadWord(switchRbpOffset), link: testLeft()), fp: 0, place: __Raw.greenStartAddress())
@@ -198,15 +214,15 @@ end 'testSame'
 // testOffStack lists every thread as for the running thread stopped in the switch with a stack pointer, and gives the line, which is left
 // with the last list: main's, whose record is the oldest.
 function testOffStack(line Count, stackPointer Count)
-	testGoesOn(threadBlockSwitch(__Raw.threadContext()))
+	testGoesOn(threadSwitch(__Raw.threadContext()))
 	let registers = stoppedWith(testSwitchCode(), stackPointer: stackPointer, framePointer: testThreadWord(switchRbpOffset), link: testLeft())
 	dumpThreads(line, scheduler: schedulerOfThread(), registers: registers, own: stackPointer, now: monotonicNanos())
 end 'testOffStack'
 
 // testOff is whether the running green thread, its record going on at returned, is listed from place by a thread that has gone off it.
 function testOff(returned Count, place Count) returns bool
-	let slots = __Raw.frameBuffer(testSlotsBytes)
-	testSeed(slots, returned: returned, fp: __Raw.loadWord(__Raw.framePointer(), offset: 0))
+	let slots = testSlots()
+	testSeed(slots, returned: returned, fp: __Raw.loadWord(callersFrame(), offset: 0))
 	let line = traceLine(__Raw.frameBuffer(traceListBytes))
 	testOffStack(line, stackPointer: testThreadWord(switchSpOffset))
 	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
@@ -267,7 +283,7 @@ function testBounded() returns bool
 	let guard = __Raw.loadWord(stack, offset: pooledStackLowOffset)
 	let floor = pooledStackFloor(stack)
 	__Raw.storeRelease(g, offset: greenStackOffset, value: keep(pooledStackBytes))
-	let live = __Raw.framePointer()
+	let live = callersFrame()
 	let bounded = testInGreen(live, green: true, low: live, high: stack) and testInGreen(guard, green: true, low: floor, high: stack) and testInGreen(stack, green: true, low: stack, high: stack)
 	let outside = testInGreen(__Raw.wrappingSub(guard, right: 1), green: false, low: 0, high: 0) and testInGreen(__Raw.wrappingAdd(stack, right: 1), green: false, low: 0, high: 0)
 	__Raw.storeRelease(g, offset: greenStackOffset, value: stack)

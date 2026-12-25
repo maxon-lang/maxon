@@ -11,7 +11,7 @@
 
 // The entry's frame from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
 // arguments; below it the flags and the registers that Win64 has a callee keep and the internal convention does not, C's two words of
-// float modes, the word of its errors, and the record of its registers at the stack pointer.
+// float modes, the word of its errors, the words of the running stack that it left, and the record of its registers.
 let slotStubReturn = 8
 
 let slotCallerStack = slotStubReturn + 8
@@ -31,7 +31,12 @@ let slotX87Modes = slotSseModes - 4
 
 let slotErrors = slotX87Modes - 8
 
-let slotLocalBytes = 16 as Count
+let slotStackWords = slotErrors - fromCKeptBytes
+
+let slotLocalBytes = 16 + fromCKeptBytes
+
+// slotRecordDisp is where the record of the registers lies from rbp, at the stack pointer until the entry takes more of the stack.
+let slotRecordDisp = slotSavedDisp - foreignFrameBytes - slotLocalBytes
 
 // The state of the flags and of an exception record that the handler reads: EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_TARGET_UNWIND
 // and EXCEPTION_COLLIDED_UNWIND, any of which says that frames are being left, and the bit of a code that says a program raised it and not the system.
@@ -119,6 +124,7 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: slotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
+	emitX64EnterFromC(u, system: ast.TargetSystem.windows, keeps: slotStackWords)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
 	u.asm.store(rbp, disp: slotErrors, src: resultWord())
 	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
@@ -126,13 +132,14 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
 	u.asm.sub(argWord(), src: rax)
 	u.asm.shrImm(argWord(), imm: slotStubShift)
-	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.lea(x64InternalArg(1), base: rbp, disp: slotRecordDisp)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
 	u.asm.load(argWord(), base: rbp, disp: slotErrors)
 	u.asm.store(rbp, disp: slotErrors, src: resultWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
+	emitX64LeaveToC(u, system: ast.TargetSystem.windows, keeps: slotStackWords)
 	u.asm.load(rax, base: rbp, disp: slotErrors)
-	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
+	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rbp, disp: slotRecordDisp + foreignFrameResultFloatsOffset)
 	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
 	u.asm.lea(rsp, base: rbp, disp: slotSavedDisp)
 	for register in entryRestores 'restores'

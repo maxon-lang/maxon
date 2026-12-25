@@ -1718,7 +1718,7 @@ A type that is no service implements `Ends`, or an interface that extends it, in
 
 ### E3999 — `entryLeavesKey`
 
-A runtime entry can leave key material behind: the function of an entry that maxon-bin/ir/runtime\_entries.tsv says wipes has a way back to its caller that does not end with the stack wipe of its own depth and floor, or keeps something in its own frame (a vector, a slot, a frame area or buffer, a load or a store); or the function of an entry reaches one of the processor's cipher or hash instructions, or the crypto routines' refusal of a wrong size, and the table has neither a wipes nor an unwiped row of it. Only the runtime's source, or a test of the runtime, meets it: end every return, and the end of the body, with \_\_Raw.wipeStack(\_\_Raw.calleeStackDepth(), floor: stackFloor()), let the entry only compute in registers, call functions and wipe, or give the entry its row.
+A runtime entry can leave key material behind: the function of an entry that maxon-bin/ir/runtime\_entries.tsv says wipes has a way back to its caller that does not end with the stack wipe of its own depth, or keeps something in its own frame (a vector, a slot, a frame area or buffer, a load or a store); or the function of an entry reaches one of the processor's cipher or hash instructions, or the crypto routines' refusal of a wrong size, and the table has neither a wipes nor an unwiped row of it. Only the runtime's source, or a test of the runtime, meets it: end every return, and the end of the body, with \_\_Raw.wipeStack(\_\_Raw.calleeStackDepth()), let the entry only compute in registers, call functions and wipe, or give the entry its row.
 
 ## IR (E4xxx)
 

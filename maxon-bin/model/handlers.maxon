@@ -71,12 +71,41 @@ function callCodeAt(mutates m Machine, record Count, offset Count, first Count, 
 	m.thread.pc = code
 end 'callCodeAt'
 
-// handlerSteps is a handler that calls code and returns once it has: a step past those is no step of it.
+// useHandlerRecord puts a stack record in use for as long as a handler runs the runtime's code, and keeps the words that it found on the
+// stack, which handlerReturned gives back, with a word between them that aligns it.
+function useHandlerRecord(mutates m Machine, record Count)
+	let found = stackWord(m)
+	let limit = limitWord(m)
+	m.push(found)
+	m.push(found)
+	m.push(limit)
+	setStackWord(m, record: record)
+end 'useHandlerRecord'
+
+// recordOnStack is the stack record that a handler which serves every thread makes on its stack where the thread has no context. It has no
+// area: the machine keeps the objects of a function in its frame.
+function recordOnStack(mutates m Machine) returns Count
+	for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
+		m.push(0)
+	end 'words'
+	return m.thread.regs.sp()
+end 'recordOnStack'
+
+// handlerReturned is a handler that calls code and returns once it has: a step past those is no step of it.
 function handlerReturned(mutates m Machine, symbol String, step Count)
 	if step != handlerCallReturned 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its steps")
 		return
 	end 'inside'
+	let limit = m.pop()
+	_ = m.pop()
+	let found = m.pop()
+	giveWordsBack(m, record: found, limit: limit)
+	if m.threadContext() == 0 'contextless'
+		for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
+			_ = m.pop()
+		end 'words'
+	end 'contextless'
 	m.returnFrom()
 end 'handlerReturned'
 
@@ -94,6 +123,7 @@ function preemptHandler(mutates m Machine, step Count, start Count)
 		return
 	end 'contextless'
 	noteSignal(m)
+	useHandlerRecord(m, record: ir.wrapAdd(context, b: contextHandlerRecordOffset))
 	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
 end 'preemptHandler'
 
@@ -112,6 +142,9 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 	end 'returned'
 	let args = HandlerArgs.of(m)
 	noteSignal(m)
+	let context = m.threadContext()
+	let record = ir.wrapAdd(context, b: contextHandlerRecordOffset) if context != 0 else recordOnStack(m)
+	useHandlerRecord(m, record: record)
 	let scheduler = schedulerOfMain(m)
 	m.thread.regs.setWord(argNumber(1), value: scheduler)
 	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
@@ -164,8 +197,7 @@ function asyncPreempt(mutates m Machine, step Count, start Count)
 		let context = m.threadContext()
 		let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
 		m.storeWord(ir.wrapAdd(context, b: contextSwitchFromOffset), value: ir.wrapAdd(green, b: greenSwitchOffset))
-		let scheduler = m.loadWord(ir.wrapAdd(context, b: contextSchedSwitchOffset))
-		m.storeWord(ir.wrapAdd(context, b: contextSwitchToOffset), value: scheduler)
+		m.storeWord(ir.wrapAdd(context, b: contextSwitchToOffset), value: ir.wrapAdd(context, b: contextSwitchOffset))
 		m.storeWord(ir.wrapAdd(context, b: contextIntentOffset), value: intentAsked)
 		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStackSwitch), first: ir.wrapAdd(context, b: contextSwitchFromOffset), second: Option.none, start: start, step: handlerCallReturned)
 		return
@@ -294,6 +326,7 @@ function faultStart(mutates m Machine, start Count)
 		faultReport(m, start: start)
 		return
 	end 'unclaimed'
+	setStackWord(m, record: ir.wrapAdd(context, b: contextHandlerRecordOffset))
 	m.thread.regs.setWord(argNumber(0), value: context)
 	m.push(ir.wrapAdd(start, b: handlerCallReturned))
 	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))

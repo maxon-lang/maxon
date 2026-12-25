@@ -3,6 +3,7 @@
 // callback, before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
 // elsewhere, and a text that the section has no room for as too large. A jump by hand that unwinds nothing gives no sign then: the next callback finds
 // that C is no deeper in the stack than the callback it left, and ends the worker, while two callbacks one after the other come from one depth too.
+// A callback on a thread that C made ends the worker too, by code of the runtime's that runs on that thread.
 // The system's own walk of the stack goes from the library's function through the entry to the code of C that called it.
 // Windows alone has the entry of a callback.
 // with: runtime/foreigners
@@ -23,6 +24,7 @@
 //> an exception: protocol broken, around it: ended
 //> an exception of C++: protocol broken, around it: ended
 //> an unwind: protocol broken, around it: ended
+//> a callback on a thread of C's: protocol broken
 //> a fault: crashed 3221225477, around it: ended
 //> a pointer at nothing: crashed 3221225477
 //> a text without room: too large
@@ -82,6 +84,22 @@
 		callFreed(call)
 		return answered(record, result: 0)
 	end 'callsOnce'
+
+	// callsOnThread is a scene: C starts a thread at a function of the program's, and waits for the thread's end.
+	function callsOnThread(record Count) returns Count
+		let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: sceneFunction(record, index: 0), arg4: 0, arg5: 0, arg6: 0)
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
+		return answered(record, result: 0)
+	end 'callsOnThread'
+
+	function calledOnThread(library String)
+		print("a callback on a thread of C's: ")
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsOnThread"))
+		let ran = (function(mutates _ Calls) gives print("[it ran] ")) as OfNothing
+		let scene = sceneBegun(worker, functions: 1)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(ran, record: typeOf(scene, index: 0)))
+		sceneEnded(scene, worker: worker)
+	end 'calledOnThread'
 
 	// playedWithin has the worker play the other scene, in a function of the program that C called, and says how that ended.
 	function playedWithin(worker Count, part Count)
@@ -293,6 +311,7 @@
 		left("an exception", library: library, within: __Raw.codeAddress("raisesOfTest"))
 		left("an exception of C++", library: library, within: __Raw.codeAddress("raisesOfCpp"))
 		left("an unwind", library: library, within: __Raw.codeAddress("unwinds"))
+		calledOnThread(library)
 		left("a fault", library: library, within: __Raw.codeAddress("faults"))
 		textGiven("a pointer at nothing", library: library, part: 0)
 		textGiven("a text without room", library: library, part: 1)
