@@ -1,4 +1,4 @@
-// The image of an x64-linux program whose code names the words of its imports, as the entry of one that serves foreign types
+// The image of a Linux program whose code names the words of its imports, as the entry of one that serves foreign types
 // does: what the system's loader reads to bind them, read back from the image's bytes, and the build ID that the link writes
 // after the count of the workers of foreign types. The units are written by hand.
 
@@ -8,14 +8,24 @@ let boundExitCode = 42
 // importingUnit is an entry that counts the words of its imports that are zero. With none it leaves through the word of exit
 // with boundExitCode; else it leaves by the kernel with the count, as it does when the kernel starts it, which reads no dynamic
 // section.
-function importingUnit() returns CodeUnit
+function importingUnit(arch ast.TargetArch) returns CodeUnit
 	var u = CodeUnit.new()
 	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	match arch 'arch'
+		x64 then importingX64(u)
+		arm64 then importingArm64(u)
+		wasm32 then panic("wasm32 has no image that a system's loader binds")
+	end 'arch'
+	u.asm.endLabels()
+	return u
+end 'importingUnit'
+
+function importingX64(mutates u CodeUnit)
 	u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
 	u.asm.bitXor(rdi, src: rdi)
 	for kind in WorkerImport.allCases 'words'
 		let written = u.asm.newLabel()
-		u.asm.load(rax, base: rbx, disp: imm32Of(target.product(kind.ordinal as Count, b: wordBytes)))
+		u.asm.load(rax, base: rbx, disp: foreignImportDisp(kind))
 		u.asm.test(rax, right: rax)
 		u.asm.jcc(MCond.notEqual, label: written)
 		u.asm.addImm(rdi, imm: 1)
@@ -25,48 +35,95 @@ function importingUnit() returns CodeUnit
 	u.asm.test(rdi, right: rdi)
 	u.asm.jcc(MCond.notEqual, label: unbound)
 	u.asm.movImm(rdi, imm: boundExitCode)
-	u.asm.load(rax, base: rbx, disp: imm32Of(target.product(WorkerImport.exit.ordinal as Count, b: wordBytes)))
+	u.asm.load(rax, base: rbx, disp: foreignImportDisp(WorkerImport.exit))
 	u.callRegister(rax)
 	u.asm.bind(unbound)
 	emitExit(u, system: ast.TargetSystem.linux)
-	u.asm.endLabels()
-	return u
-end 'importingUnit'
+end 'importingX64'
+
+function importingArm64(mutates u CodeUnit)
+	let unwritten = arm64StubArg(0)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.arm64MovImm(unwritten, value: 0)
+	for kind in WorkerImport.allCases 'words'
+		let written = u.asm.newLabel()
+		u.asm.arm64Load(stubSecond, base: stubTemp, disp: foreignImportDisp(kind) as FullRangeInt)
+		u.asm.arm64BranchIfNotZero(stubSecond, label: written)
+		u.asm.arm64AddImm(unwritten, src: unwritten, value: 1)
+		u.asm.bind(written)
+	end 'words'
+	let unbound = u.asm.newLabel()
+	u.asm.arm64BranchIfNotZero(unwritten, label: unbound)
+	u.asm.arm64MovImm(unwritten, value: boundExitCode)
+	u.asm.arm64Load(stubSecond, base: stubTemp, disp: foreignImportDisp(WorkerImport.exit) as FullRangeInt)
+	u.arm64CallRegister(stubSecond)
+	u.asm.bind(unbound)
+	emitArm64Exit(u, system: ast.TargetSystem.linux)
+end 'importingArm64'
 
 // countingUnit is an entry whose unit holds the count of the workers with the word after it, and whose code holds marker, so
 // that two markers make two programs. named says whether the code names the count.
-function countingUnit(marker FullRangeInt, named bool) returns CodeUnit
+function countingUnit(arch ast.TargetArch, marker FullRangeInt, named bool) returns CodeUnit
 	var u = CodeUnit.new()
 	u.defineData(ir.rtSymbol(ir.Rt.rtForeignWorkers), size: foreignImageStampOffset + wordBytes)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
-	if named then u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
-	u.asm.movImm(rax, imm: marker)
-	u.asm.ret()
+	match arch 'arch'
+		x64 then countingX64(u, marker: marker, named: named)
+		arm64 then countingArm64(u, marker: marker, named: named)
+		wasm32 then panic("wasm32 has no foreign types")
+	end 'arch'
 	u.asm.endLabels()
 	return u
 end 'countingUnit'
 
+function countingX64(mutates u CodeUnit, marker FullRangeInt, named bool)
+	if named then u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
+	u.asm.movImm(rax, imm: marker)
+	u.asm.ret()
+end 'countingX64'
+
+function countingArm64(mutates u CodeUnit, marker FullRangeInt, named bool)
+	if named then u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
+	u.asm.arm64MovImm(arm64InternalResult, value: marker)
+	u.asm.arm64Ret()
+end 'countingArm64'
+
 function linkedAlone(consumes u CodeUnit, platform ast.Target) returns Linked
 	var own = UnitList.create(0)
 	own.push(u)
-	var ready = UnitList.create(0)
+	return linkedFrom(LinkUnits.make(freeze(UnitList.create(0)), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform)
+end 'linkedAlone'
+
+// linkedFrom is the image of the units that starts at entry, which the link must not refuse.
+function linkedFrom(consumes units LinkUnits, entry String, platform ast.Target) returns Linked
 	var shares = table.Shares.make(Option.none)
-	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.get(0)}")
 	return linked
-end 'linkedAlone'
+end 'linkedFrom'
 
 // addressNamed is the address that the first reference of u's code to symbol reaches in the image linked of it, u being the
 // only unit, whose code the image's code starts with.
 function addressNamed(linked Linked, u CodeUnit, symbol String) returns Count
 	for fixup in u.asm.symbolFixups 'fixups'
 		if fixup.symbol != symbol then continue 'fixups'
-		let after = target.sum(fixup.pos, b: linkFieldBytes)
-		let distance = target.readLittle(linked.image.file, at: target.sum(linked.image.codeOffset, b: fixup.pos), width: linkFieldBytes)
-		return target.sum(linked.image.base, b: target.sum(linked.image.textRva, b: target.sum(after, b: distance)))
+		let field = target.sum(linked.image.codeOffset, b: fixup.pos)
+		let place = target.sum(linked.image.base, b: target.sum(linked.image.textRva, b: fixup.pos))
+		if fixup.kind == FixupKind.page21 then return pageAddressAt(linked.image.file, at: field, place: place)
+		let distance = target.readLittle(linked.image.file, at: field, width: linkFieldBytes)
+		return target.sum(place, b: target.sum(linkFieldBytes, b: distance))
 	end 'fixups'
 	panic("the code does not name {symbol}")
 end 'addressNamed'
+
+// pageAddressAt is the address that the adrp at an offset of the file, which is at the address place, and the add after it give: of a page
+// that is not below place's.
+function pageAddressAt(file ByteArray, at Count, place Count) returns Count
+	let adrp = fileWord32(file, at: at)
+	let pages = (((adrp shr 5) and 0x7FFFF) shl 2) or ((adrp shr 29) and 3)
+	let low = (fileWord32(file, at: target.sum(at, b: arm64InstrBytes)) shr 10) and 0xFFF
+	return target.sum(target.sum(place and 0xFFFFFFFFFFFFF000, b: target.product(pages, b: 0x1000)), b: low)
+end 'pageAddressAt'
 
 // ProgramHeader is a program header of an ELF image, of any type.
 type ProgramHeader
@@ -197,8 +254,24 @@ test 'the hash of a symbol name is the one of the gABI'
 	if elfSymbolHash("__libc_start_main") != 0x177FF8E then panic("the hash of __libc_start_main is {elfSymbolHash("__libc_start_main")}")
 end 'the hash of a symbol name is the one of the gABI'
 
-test 'an x64-linux image whose code names the words of its imports holds what the loader reads to bind them'
-	let linked = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
+test 'a Linux image whose code names the words of its imports holds what the loader reads to bind them'
+	for platform in linuxTargets 'platforms'
+		expectBoundImage(platform)
+	end 'platforms'
+end 'a Linux image whose code names the words of its imports holds what the loader reads to bind them'
+
+// globalDataRelocation is the type of the relocation that writes a symbol's address into a word: R_X86_64_GLOB_DAT and
+// R_AARCH64_GLOB_DAT.
+function globalDataRelocation(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives 6
+		arm64 gives 1025
+		wasm32 gives panic("wasm32 has no ELF image")
+	end 'arch'
+end 'globalDataRelocation'
+
+function expectBoundImage(platform ast.Target)
+	let linked = linkedAlone(importingUnit(platform.arch), platform: platform)
 	let file = linked.image.file.clone()
 	let headers = programHeadersOf(file)
 	if headers.count() != 5 then panic("the image has {headers.count()} program headers")
@@ -236,7 +309,7 @@ test 'an x64-linux image whose code names the words of its imports holds what th
 	if fileWord32(file, at: target.sum(hashHead, b: halfWordBytes)) != symbolCount then panic("the hash table counts {fileWord32(file, at: target.sum(hashHead, b: halfWordBytes))} symbols")
 	let tableBytes = target.product(target.sum(2, b: target.sum(buckets, b: symbolCount)), b: halfWordBytes)
 	let table32 = fileOffsetOf(headers, address: hashAddress, bytes: tableBytes, flags: readOnly)
-	let importWords = addressNamed(linked, u: importingUnit(), symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	let importWords = addressNamed(linked, u: importingUnit(platform.arch), symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
 	let importAt = fileOffsetOf(headers, address: importWords, bytes: target.product(words, b: wordBytes), flags: readWrite)
 	for kind in WorkerImport.allCases 'imports'
 		let index = kind.ordinal as Count
@@ -259,27 +332,33 @@ test 'an x64-linux image whose code names the words of its imports holds what th
 		let relocation = target.sum(relocations, b: target.product(index, b: target.elfRelocationBytes))
 		if fileWord64(file, at: relocation) != target.sum(importWords, b: target.product(index, b: wordBytes)) then panic("the relocation of {name} is not of word {index}")
 		let info = fileWord64(file, at: target.sum(relocation, b: 8))
-		if info != (symbol shl target.elfRelocationSymbolShift) + target.elfRelocationX64GlobalData then panic("the relocation of {name} has info {info}")
+		if info shr target.elfRelocationSymbolShift != symbol or (info and 0xFFFFFFFF) != globalDataRelocation(platform.arch) then panic("the relocation of {name} has info {info}")
 		if fileWord64(file, at: target.sum(relocation, b: 16)) != 0 then panic("the relocation of {name} has an addend")
 		if fileWord64(file, at: target.sum(importAt, b: target.product(index, b: wordBytes))) != 0 then panic("the word of {name} is not zero in the file")
 	end 'imports'
-end 'an x64-linux image whose code names the words of its imports holds what the loader reads to bind them'
+end 'expectBoundImage'
 
-// loadersOfX64 are where glibc and musl put the loader of an x64 program.
-let loadersOfX64 = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-musl-x86_64.so.1"]
+// hostLoader is the loader of this Linux host, at the path where glibc or musl puts that of its processor.
+function hostLoader(arch ast.TargetArch) returns FilePath
+	let paths = match arch 'arch'
+		x64 gives ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-musl-x86_64.so.1"]
+		arm64 gives ["/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-aarch64.so.1"]
+		wasm32 gives panic("no host is wasm32")
+	end 'arch'
+	for path in paths 'loaders'
+		let loader = try FilePath.from(path) otherwise panic("not a path")
+		if File.exists(loader) then return loader
+	end 'loaders'
+	panic("this Linux has no loader")
+end 'hostLoader'
 
 test 'the system loader writes every word of the imports of such an image, which the kernel leaves zero'
 	let host = ast.Target.host()
-	if host.arch != ast.TargetArch.x64 or host.system != ast.TargetSystem.linux then return
-	var loader = ""
-	for path in loadersOfX64 'loaders'
-		if File.exists(try FilePath.from(path) otherwise panic("not a path")) then loader = path.clone()
-	end 'loaders'
-	if loader == "" then panic("this x64 Linux has no loader")
-	var forLoader = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
-	let loaded = runImageCollected(exchange(forLoader.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports", under: Option.some(try FilePath.from(loader) otherwise panic("not a path")))
+	if host.system != ast.TargetSystem.linux then return
+	var forLoader = linkedAlone(importingUnit(host.arch), platform: host)
+	let loaded = runImageCollected(exchange(forLoader.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports", under: Option.some(hostLoader(host.arch)))
 	if target.shellExitCodeOf(loaded.status) != boundExitCode then panic("under the loader the image {target.endWords(loaded.status)}: {loaded.stderr}")
-	var forKernel = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
+	var forKernel = linkedAlone(importingUnit(host.arch), platform: host)
 	let direct = runImageCollected(exchange(forKernel.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports")
 	let unwritten = try WorkerImport.allCases.count() as ExitCode otherwise panic("more imports than an exit code holds")
 	if target.shellExitCodeOf(direct.status) != unwritten then panic("started by the kernel the image {target.endWords(direct.status)}")
@@ -287,8 +366,8 @@ end 'the system loader writes every word of the imports of such an image, which 
 
 // stampedWord is the word after the count of the workers in the image of countingUnit, held to the build ID of its code.
 function stampedWord(platform ast.Target, marker FullRangeInt) returns Count
-	let linked = linkedAlone(countingUnit(marker, named: true), platform: platform)
-	let count = addressNamed(linked, u: countingUnit(marker, named: true), symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
+	let linked = linkedAlone(countingUnit(platform.arch, marker: marker, named: true), platform: platform)
+	let count = addressNamed(linked, u: countingUnit(platform.arch, marker: marker, named: true), symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
 	let at = target.sum(linked.image.dataOffset, b: try count - linked.image.base - linked.image.dataRva otherwise panic("the count of the workers is not in the data"))
 	if fileWord64(linked.image.file, at: at) != 0 then panic("the count of the workers is not zero")
 	let stamp = fileWord64(linked.image.file, at: target.sum(at, b: foreignImageStampOffset))
@@ -300,10 +379,12 @@ function stampedWord(platform ast.Target, marker FullRangeInt) returns Count
 end 'stampedWord'
 
 test 'the link writes the build ID of the code after the count of the workers of foreign libraries, on Linux and Windows'
-	for platform in [ast.Target.linuxX64(), ast.Target.windowsX64()] 'platforms'
+	var platforms = linuxTargets.clone()
+	platforms.push(ast.Target.windowsX64())
+	for platform in platforms 'platforms'
 		if stampedWord(platform, marker: 1) == stampedWord(platform, marker: 2) then panic("two programs for {platform.name()} have one stamp")
 		// Nothing reads the word where no code names the count, so the link drops it.
-		_ = linkedAlone(countingUnit(1, named: false), platform: platform)
+		_ = linkedAlone(countingUnit(platform.arch, marker: 1, named: false), platform: platform)
 	end 'platforms'
 end 'the link writes the build ID of the code after the count of the workers of foreign libraries, on Linux and Windows'
 

@@ -9053,8 +9053,8 @@ by a reserved first argument (`runtime/startroles.maxon`), and an image holds th
 reaper or a macOS anchor (`rt.serveRun`) where the program starts a child (`rt.startRequest`), and WSL's launcher and its asker
 (`rt.serveLaunch`) where it calls `Wsl.serveLaunch()` (`rt.launchServed`). On Windows the one role is a foreign library's worker
 (`rt.serveForeign`), which the entry stub calls before it registers its fault handlers where the program can open one
-(`RuntimeOptions.servesForeign`). On x64 Linux the entry stub of such a program calls a branch of its own before it sets the thread's
-context, the signal stack or the fault actions (`emitLinuxForeignRole`, `maxon-bin/backend/entry_linux.maxon`): a process that the system's
+(`RuntimeOptions.servesForeign`). On Linux the entry stub of such a program calls a branch of its own before it sets the thread's
+context, the signal stack or the fault actions (`emitLinuxForeignRole`, `maxon-bin/backend/entry_linux.maxon`, and arm64's `emitArm64LinuxForeignRole`, `maxon-bin/backend/entry_arm64.maxon`): a process that the system's
 loader started with the worker's marker goes on inside C's `__libc_start_main`, whose main enters `rt.serveForeign`, and one started
 with the marker and no loader is refused with 127. A first argument that begins with the control byte
 0x01 then `maxon-` is reserved: one that no role of the image serves is refused with 127 before `main`, on Windows by an image
