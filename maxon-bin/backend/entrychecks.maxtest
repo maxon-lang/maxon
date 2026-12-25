@@ -819,3 +819,27 @@ end 'a kept unit keeps the lengths of its checks'
 test 'the stubs of foreign functions are held to the room, though no code names them'
 	expectRoomRefused(RoomFault.foreignStub, expected: "link: {foreignStubTableSymbol} takes 808 bytes under the last check of the stack, past the 800 there are for it")
 end 'the stubs of foreign functions are held to the room, though no code names them'
+
+test 'a program that serves foreign workers and has no foreign function has no table of stubs'
+	var code = CheckedCode.new(ast.TargetArch.x64)
+	code.checked(checkRoot, stack: 136, calls: noCalls)
+	code.slowPath(wordBytes)
+	emitForeignStubTable(code.u, signatures: ast.ForeignSignatures.create(0), platform: ast.Target.windowsX64())
+	expectKept(code, kept: checkRoot, label: "a table of no stubs")
+	if codeDefined(code.u, symbol: foreignStubTableSymbol) then panic("the unit defines a table of no stubs")
+end 'a program that serves foreign workers and has no foreign function has no table of stubs'
+
+test 'a section of no code is refused, since its symbol would name the section after it'
+	let option = "stops-at-a-section-of-no-code"
+	if startedWith(option) 'child'
+		var code = CheckedCode.new(ast.TargetArch.x64)
+		code.checked(checkRoot, stack: 8, calls: ["empty"])
+		code.u.beginSection(SectionKind.compiled)
+		code.u.defineCode("empty")
+		code.checked("a", stack: 8, calls: noCalls)
+		code.slowPath(wordBytes)
+		_ = newLinkUnit(code.u)
+		return
+	end 'child'
+	expectPanicOfSecondRun(option, expected: "link: a section of the code that holds no byte")
+end 'a section of no code is refused, since its symbol would name the section after it'
