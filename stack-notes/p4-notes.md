@@ -52,7 +52,7 @@
 - **K9 owes a case:** `coroutine-churn 200000` on x64 Linux with the default `vm.max_map_count` (65,530) prints its sum. It panics at 5af44a5b's layout and on K5b (`posix.maxon:630: cannot guard a green thread's stack`, near 32,750 stacks), as each guard costs two mappings. The case runs a program of `tests/runtime` with 100,000 or more parked at once, and K9 also takes the paragraph on `vm.max_map_count` and the "about 9 KB" out of `bench/concurrency/README.md` (lines 98-99 and 112-117).
 
 - K5b fafbf5cb on real hosts (2026-12-25): x64-windows corpus 127 passed, 0 failed, 6 unsupported; backend 292, debugger 226, driver 25, servers 5, 0 fail; arm64-macos 116 passed, 0 failed, 17 unsupported, and the same counts of the rest. The compiler built with and without MAXON_MOVE_STACKS=1 is the same bytes on both.
-- RULED (orchestrator): a cost of K5b that cannot come under about 2% is a QUESTION with its choices.
+- Ruled: a cost of K5b that cannot come under about 2% is a QUESTION with its choices.
 
 ## K5b as built, for K6, K7, K8, K10 (fafbf5cb; its slow path is being made cheaper on top)
 - The take of an area follows the frame's setup, so the entry check goes before it. The own frame of `rt.areaMore` is hand-written stack use ahead of the body.
