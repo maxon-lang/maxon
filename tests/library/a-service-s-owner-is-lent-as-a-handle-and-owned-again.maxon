@@ -1,0 +1,66 @@
+// A service's owner and a handle of it are one word (__ServiceWord with the service's type): lent gives the owner up and gives a
+// handle, which a value that crosses to another service can hold, and owned gives an owner of the handle again, which ends the
+// service as the first would have.
+//> noted: 3
+//> ended: true
+//> a spawn lent at once: 1
+// unsupported-targets: wasm32-wasi
+service Keeper has stopPolicy Drain
+	var notes as Count
+
+	static function create() returns Self
+		return Self{notes: 0}
+	end 'create'
+
+	export function note(mutates self) returns Count
+		self.notes = try self.notes + 1 otherwise self.notes
+		return self.notes
+	end 'note'
+end 'Keeper'
+
+typealias KeeperWord = __ServiceWord with Keeper
+
+// Kept holds what ends a keeper in a value that a service can be given.
+type Kept
+	let keeper as Keeper.handle
+
+	static function make(consumes owner Keeper.owner) returns Kept
+		return Kept{keeper: KeeperWord.lent(owner)}
+	end 'make'
+end 'Kept'
+
+service Ender has stopPolicy Drain
+	var ended as Count
+
+	static function create() returns Self
+		return Self{ended: 0}
+	end 'create'
+
+	export function end(mutates self, consumes kept Kept) returns Count
+		KeeperWord.owned(kept.keeper).stop()
+		self.ended = try self.ended + 1 otherwise self.ended
+		return self.ended
+	end 'end'
+end 'Ender'
+
+function ask(keeper Keeper.handle) returns Count
+	let pending = try keeper.note() otherwise panic("the keeper is running")
+	return await pending
+end 'ask'
+
+function main() returns ExitCode
+	let kept = Kept.make(spawn Keeper.create())
+	let keeper = kept.keeper.clone()
+	_ = ask(keeper)
+	_ = ask(keeper)
+	let ender = spawn Ender.create()
+	print("noted: {ask(keeper)}\n")
+	let pending = try ender.end(kept) otherwise panic("the ender is running")
+	if await pending != 1 then panic("the ender ended no keeper")
+	ender.stop()
+	print("ended: {keeper.isStopRequested()}\n")
+	let other = KeeperWord.lent(spawn Keeper.create())
+	print("a spawn lent at once: {ask(other)}\n")
+	KeeperWord.owned(other).stop()
+	return 0
+end 'main'

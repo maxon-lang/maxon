@@ -1,0 +1,35 @@
+// A record of main to a custom writer is written before the call that logged it returns, and one logged just before a panic is
+// written before the process ends.
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: after the record
+//> written: level=INFO msg=first
+//> after
+//> written: level=INFO msg=last
+// unsupported-targets: wasm32-wasi
+type Printing implements LogWriter
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		print("written: {String.from(bytes)}")
+	end 'write'
+
+	function finish(consumes self)
+		print("unreached\n")
+	end 'finish'
+end 'Printing'
+
+function main() returns ExitCode
+	var root = LogRoot.create()
+	let format = LogFormat.text(LogOptions.create(addTime: false, addSource: false))
+	try root.addWriter("print", writer: Printing.create(), format: format) otherwise panic("the name is free")
+	let log = root.logger()
+	log.info("first")
+	print("after\n")
+	log.info("last")
+	if log.droppedRecords() == 0 then panic("after the record")
+	_ = try root.end() otherwise panic("the root ends")
+	return 0
+end 'main'

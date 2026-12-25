@@ -20,9 +20,14 @@
 //   (fstat) or its volume and file index (GetFileInformationByHandle), so two paths of one file give one record, one fd and
 //   one lock; they are never ended, and the system closes their files at exit. A record that a root opens (logOpenRootFile) is
 //   its own, which logEnd ends and whose file it closes.
+// - The lock of a custom writer's sink is held by code that works for a service, whose sends never park and whose stops of an
+//   owner wait for nobody, or by whoever finds the sink ended and runs no write. So no holder waits for a mailbox, a reply or the
+//   end of a service. A task has its record written by such code and waits for its turn (logTurn) with nothing held. A task that
+//   calls __LogSink.write must hold to that: LogCustomWriter is the library's one W.
 // - Re-entry: a write by a sink's holder (the green thread that holds its lock, on wasm32-wasi mainMachine), which no program can
 //   make and only library code over __LogSink can, is dropped and counted so that it never waits for itself; only the holder
-//   writes its own id there, so the read before the lock is safe.
+//   writes its own id there, so the read before the lock is safe. A coroutine or a loop's part of a write is another green
+//   thread, so a write of its own to the sink would wait for the lock its writer holds, for good: only library code can make one.
 //
 // A panic writes without any lock, so its line may come between a log record's bytes.
 
@@ -131,6 +136,14 @@ function logRecord(id Count) returns Count
 	return id
 end 'logRecord'
 
+// logLock is mutexLock (Go's (*Mutex).Lock) of a sink's record, whose wait a deadlock's report names as a log sink's. The exchange is its
+// own, since a call of mutexLock here would leave logLock out of line: a call more on every record.
+function logLock(record Count)
+	let state = __Raw.wrappingAdd(record, right: logMutexOffset)
+	if __Raw.compareExchange(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
+	mutexLockSlow(state, reason: logSinkWaitReason)
+end 'logLock'
+
 // logHasEnded is whether the sink of a record has ended, for a caller that holds its lock or is its last holder.
 function logHasEnded(record Count) returns bool
 	return __Raw.loadWord(record, offset: logEndedOffset) != unset
@@ -145,7 +158,7 @@ function logEnterRecord(id Count) returns Count
 		countDropped(record)
 		return noLogRecord
 	end 'reentered'
-	mutexLock(record, offset: logMutexOffset)
+	logLock(record)
 	if logHasEnded(record) 'ended'
 		countDropped(record)
 		mutexUnlock(record, offset: logMutexOffset)
@@ -175,7 +188,7 @@ function logStream(stream Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let scheduler = schedulerOf(__Raw.threadContext())
 		let bit = streamBit(stream)
-		mutexLock(record, offset: logMutexOffset)
+		logLock(record)
 		var word = __Raw.loadAcquire(scheduler, offset: schedLoggedStreamsOffset)
 		while (word and bit) == 0 'join'
 			let seen = __Raw.compareExchange(scheduler, offset: schedLoggedStreamsOffset, expected: word, desired: word or bit)
@@ -212,7 +225,7 @@ function logStandardWrite(stream Count, data Count, length Count)
 		return
 	end 'unjoined'
 	let record = logStreamRecord(logTable(), stream: stream)
-	mutexLock(record, offset: logMutexOffset)
+	logLock(record)
 	_ = writeSlotBlocking(slot, data: data, length: length)
 	mutexUnlock(record, offset: logMutexOffset)
 end 'logStandardWrite'
@@ -310,7 +323,7 @@ end 'logDropped'
 // ended already is left as it is. Its fd was never on the Linux writers' list, so the close takes no fork lock (openLogFile).
 function logEnd(id Count, errorAddress Count)
 	let record = logRecord(id)
-	mutexLock(record, offset: logMutexOffset)
+	logLock(record)
 	if logHasEnded(record) 'ended'
 		mutexUnlock(record, offset: logMutexOffset)
 		succeed(errorAddress)
@@ -343,7 +356,7 @@ end 'logOpen'
 // its writer's box back, as the writes left it. A sink that is no custom writer's, or has ended, is the library tier's misuse.
 function logTake(id Count) returns Count
 	let record = logRecord(id)
-	mutexLock(record, offset: logMutexOffset)
+	logLock(record)
 	if logHasEnded(record) or __Raw.loadWord(record, offset: logKindOffset) != logKindCustom 'refused'
 		mutexUnlock(record, offset: logMutexOffset)
 		runtimeFatal("a take of a log sink that is no live custom writer's")
@@ -353,6 +366,41 @@ function logTake(id Count) returns Count
 	mutexUnlock(record, offset: logMutexOffset)
 	return writer
 end 'logTake'
+
+// logTurn is a new turn for a record that the caller hands to another thread to write and waits for, one semaphore word, or 0
+// where the caller is to write it itself: its code works for a service, whose sends never park, or there is no green thread.
+function logTurn() returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) == noGreen or runningService() != noService then return 0
+		return allocUncounted(wordBytes)
+	#endif
+	#if os(Wasi)
+		return 0
+	#endif
+end 'logTurn'
+
+// logWritten gives a turn's unit (greenSemRelease, Go's semrelease1). The record is the waiter's to free from then on.
+function logWritten(turn Count)
+	#if os(Windows) or os(Linux) or os(macOS)
+		greenSemRelease(turn, handoff: false)
+	#endif
+	#if os(Wasi)
+		runtimeFatal("no wasm32-wasi implementation: the turn of a log record, which logTurn gives none of there")
+	#endif
+end 'logWritten'
+
+// logAwaitWritten parks until a turn is given (greenSemAcquire, Go's semacquire1) and frees it. A service's code is given no
+// turn and may not wait for one: the hand that gives it may wait for that service.
+function logAwaitWritten(turn Count)
+	#if os(Windows) or os(Linux) or os(macOS)
+		if runningService() != noService then runtimeFatal("a service's code waits for the turn of a log record")
+		greenSemAcquire(turn, lifo: false, greenThread: true, reason: logRecordWaitReason, subject: turn)
+		freeUncounted(turn)
+	#endif
+	#if os(Wasi)
+		runtimeFatal("no wasm32-wasi implementation: the turn of a log record, which logTurn gives none of there")
+	#endif
+end 'logAwaitWritten'
 
 // logDrop is the drop of a __ManagedLogSink, its last holder's, given its box: it frees the record of a root's file or of a custom
 // writer, and leaves a standard stream's and a shared file's, which never end. A sink of a root's ends before the root goes, since

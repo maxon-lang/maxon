@@ -816,6 +816,23 @@ release's version as its heading when the release is cut.
   a `MAXON_MAX_PROCS` that the program set for itself, an affinity mask or a CPU quota that changed, while the scheduler did not.
   Fix: set `MAXON_MAX_PROCS` before the program starts.
 
+#### Logging
+
+- The `write` of a `LogWriter` runs in a service's code. A record that a task logs (`main`, a test body, their coroutines
+  and the parts of their parallel loops) is written by a service of the library's, one for each such sink, while the task
+  waits; 0.7.0 ran it on the thread that logged, where a writer that sent to a service which logged through the same root
+  could deadlock. So in `write` of a task's record an owner's `stop()` and a one-shot no longer wait for the end,
+  `underLoad()` is whether the library's service is behind, a `Scheduler.pinToMachine()` lasts for that record's message at
+  most, and a send does not wait: what one `write` sends is all queued, and a receiver that is behind holds up the records
+  that come after, once the library's service has written those it already held. A writer that sends to several receivers is
+  held up by one of them at a time, so more can queue at the others. A cancel does not end a log call's wait, and a send in `write` is not refused because the coroutine that logged
+  was cancelled: a program that awaits a cancelled coroutine before it lets the writer's receiver go on, where 0.7.0 ended,
+  can now wait for good. `wasm32-wasi` has no services, and nothing changes there.
+  Fix: nothing for most writers. Release a pin in the `write` that takes it. Where the code after a `stop()` or a one-shot
+  in `write` needs the end to have come, do that work in `finish`; where `write` must run where the record is logged, log
+  from a service that does what it needs. Where a program awaits a cancelled coroutine that logs to a writer whose receiver
+  is held up, let the receiver go on first, or log before the receiver is held up.
+
 ### Added
 
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,

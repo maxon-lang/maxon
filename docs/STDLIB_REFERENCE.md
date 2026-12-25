@@ -2836,9 +2836,15 @@ end 'LogLevelListener'
 
 ### Formats and writers of your own
 
-`LogFormatter` and `LogWriter` require `service`, since they run on whatever thread logs. A writer is moved into its
+`LogFormatter` and `LogWriter` require `service`. A formatter runs on whatever thread logs. A writer is moved into its
 sink and called under the sink's lock, one record whole at a time, so it keeps its state with no lock of its own. It must be
 droppable to be an interface value, so an open file is no writer: `addFile` is the file sink.
+
+A writer's `write` runs in a service's code: in the service that logs, or, for a record that a task logs (`main`, a test,
+their coroutines and loop parts), in a service of the library's for the sink while the task waits. So a send in it does not
+wait, and it may send to a service that logs through the same root. A task waits for its record whether it is cancelled or
+not: a cancel ends no wait of a log call, and no send in `write` is refused for it. On `wasm32-wasi` `write` runs where the
+record is logged.
 
 #### LogFormatter
 

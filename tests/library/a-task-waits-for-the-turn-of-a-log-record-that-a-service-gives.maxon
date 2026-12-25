@@ -1,0 +1,57 @@
+// A task that hands a log record to a service to write takes a turn (__Builtins.logTurn), which the service gives once it has
+// (logWritten), and the task waits for it (logAwaitWritten): its own coroutine too, whichever of the two comes first. A service's
+// code is given no turn.
+//> main: written before its wait went on
+//> coroutine: written before its wait went on
+//> the service was given a turn of its own: 0
+// schedules: 20
+// unsupported-targets: wasm32-wasi
+let turnsEach = 20 as Count
+
+service Writer has stopPolicy Drain
+	var given as Count
+	var ownTurns as Count
+
+	static function create() returns Self
+		return Self{given: 0, ownTurns: 0}
+	end 'create'
+
+	export function write(mutates self, turn Count) has backlogPolicy Keep
+		self.ownTurns = try self.ownTurns + __Builtins.logTurn() otherwise panic("turns past a count")
+		self.given = try self.given + 1 otherwise panic("turns past a count")
+		__Builtins.logWritten(turn)
+	end 'write'
+
+	export function ownTurnsTaken(mutates self) returns Count
+		return self.ownTurns
+	end 'ownTurnsTaken'
+end 'Writer'
+
+function writesThrough(writer Writer.handle) returns Count
+	var waited = 0 as Count
+	for i in 0 upto turnsEach 'turns'
+		let turn = __Builtins.logTurn()
+		if turn == 0 then panic("a task is given a turn")
+		try writer.write(turn) otherwise panic("the writer is running")
+		// Every other wait finds its turn given: the writer has handled a message sent behind the one that gives it.
+		if i mod 2 == 0 'given'
+			let behind = try writer.ownTurnsTaken() otherwise panic("the writer is running")
+			_ = await behind
+		end 'given'
+		__Builtins.logAwaitWritten(turn)
+		waited = try waited + 1 otherwise panic("turns past a count")
+	end 'turns'
+	return waited
+end 'writesThrough'
+
+function main() returns ExitCode
+	let writer = spawn Writer.create()
+	let beside = async writesThrough(writer.handle)
+	if writesThrough(writer.handle) == turnsEach then print("main: written before its wait went on\n")
+	if await beside == turnsEach then print("coroutine: written before its wait went on\n")
+	let asked = try writer.ownTurnsTaken() otherwise panic("the writer is running")
+	let taken = await asked
+	print("the service was given a turn of its own: {taken}\n")
+	writer.stop()
+	return 0
+end 'main'

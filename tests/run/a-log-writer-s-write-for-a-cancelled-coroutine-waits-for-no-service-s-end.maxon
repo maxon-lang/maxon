@@ -1,0 +1,69 @@
+// A cancelled coroutine logs while the sink's hand is full. Its record is written by a service's code all the same, so its write waits
+// for no end: not of a helper that it stops, and then, in a second run, not of a one-shot, which log through the same root.
+//> stopped: level=INFO msg=cancelled
+//> shot: level=INFO msg=cancelled
+//> done
+// with: behind
+// with: full_hand
+// schedules: 6
+// unsupported-targets: wasm32-wasi
+service Helper implements Sayer has stopPolicy Drain
+	// A one-shot ends as its factory does, so the factory lasts until the bag has lent.
+	static function create(bag Bag.handle, queued Gate.handle) returns Self
+		try bag.lend(self.handle, queued: queued.clone()) otherwise panic("the bag has stopped")
+		heldAt(queued)
+		return Self{}
+	end 'create'
+
+	export function say(log Logger) has backlogPolicy Keep
+		log.info("helper")
+	end 'say'
+end 'Helper'
+
+type Stopping implements LogWriter
+	let gate as Gate.handle
+	let bag as Bag.handle
+	let queued as Gate.handle
+	let shoots as bool
+
+	static function create(gate Gate.handle, bag Bag.handle, queued Gate.handle, shoots bool) returns Self
+		return Self{gate: gate.clone(), bag: bag.clone(), queued: queued.clone(), shoots: shoots}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		heldAt(self.gate)
+		let text = String.from(bytes)
+		if not text.contains("msg=cancelled") then return
+		if self.shoots 'shoots'
+			_ = spawn Helper.create(self.bag.clone(), queued: self.queued.clone())
+			print("shot: {text}")
+			return
+		end 'shoots'
+		let helper = spawn Helper.create(self.bag.clone(), queued: self.queued.clone())
+		heldAt(self.queued)
+		helper.stop()
+		print("stopped: {text}")
+	end 'write'
+
+	function finish(consumes self)
+	end 'finish'
+end 'Stopping'
+
+function main() returns ExitCode
+	for shoots in [false, true] 'ways'
+		let gate = spawn Gate.create()
+		let queued = spawn Gate.create()
+		let bag = spawn Bag.create()
+		var root = LogRoot.create()
+		let format = LogFormat.text(LogOptions.create(addTime: false, addSource: false))
+		try root.addWriter("ends", writer: Stopping.create(gate, bag: bag, queued: queued, shoots: shoots), format: format) otherwise panic("the name is free")
+		try bag.use(root.logger()) otherwise panic("the bag runs")
+		logsBehindFullHand(root, gate: gate)
+		_ = try root.end() otherwise panic("the root ends")
+		bag.stop()
+		queued.stop()
+		gate.stop()
+	end 'ways'
+	print("done\n")
+	return 0
+end 'main'

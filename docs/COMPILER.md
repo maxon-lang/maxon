@@ -6728,6 +6728,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | pending message | the send that puts a message in its kind's pending word | the message's behaviour, or the send whose message replaces it | the exchange of the word |
   | stop asked | an owner's `stop()`, a `requestStop()`, a one-shot | an `isStopRequested()` that says true | the service's gate |
   | log lock | a write of a custom writer | the sink's next write, and `end`, which takes the writer back | the sink's mutex |
+  | log record | the writer of a task's record, up to the give of its turn | the task's wait for the turn | the turn's semaphore |
 
   The racer that comes second has what the first did up to there, and nothing the first does after. An ordering passes
   through every family: a record that an iteration of a loop sends to a service, which hands it to another iteration, is
@@ -6765,7 +6766,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `drops and waits for <target>`, `joins <target>, ...` and, for a reason that takes no promise, the reason's own words
   (`sleeps`, `is slowed at a send`, `waits in quiesce for every other green thread to idle`, `waits for a socket to be ready
   or a lock of a file that another handle holds`, `waits for a signal on an interrupt watch`, `waits for the lock of a log
-  sink`). A target is a coroutine by its name, `the stop of Idle` or `a reply of Asker.ask`, a reply being named by the
+  sink`, `waits for its log record to be written`). A target is a coroutine by its name, `the stop of Idle` or `a reply of Asker.ask`, a reply being named by the
   service and the body its cell holds (`rt.reply.new`); what holds the service follows as `, which Asker.put holds`, or
   `, which its muted behaviour holds`, or nothing where it holds nothing, and a walk that returns to a thread on its path
   ends the clause with ` (a cycle)`. Of two instances of one service type the first is bare and each further one, in the
@@ -7523,7 +7524,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   fails where the service does not end while its receiver is behind, or where the values do not arrive once each and in the
   order sent. The lane counts what was sent from each of those places in each copy, and fails naming one that never sent.
 
-  Each run last makes three shapes of slowed senders that no walk of a graph makes. In one, a service holds its backlog
+  Each run then makes three shapes of slowed senders that no walk of a graph makes. In one, a service holds its backlog
   behind while one to three coroutines of main's strand send to it, then a part of a parallel loop, and main lets the
   backlog drain while it holds its strand without giving it up until the part's send has returned: a coroutine that is let
   go cannot send then, so the part is let go past it or never, which is an exit code of its own. The backlog is filled once,
@@ -7533,6 +7534,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   tickers, or sockets of the loopback, in turn, which post to it again as each of their messages is handled, so its queue is not empty before they have
   posted all they are to: the same bound, with the posted messages in it, holds the sink's queue, and main's sends have their turns. The lane fails where one
   of the relays, or a sink, never handled a message while behind.
+
+  Each run last logs through a `LogRoot` whose custom writer sends every record to a service that logs through the same
+  root, at one of the records it handles (maxon#1016). `main`, the parts of a parallel loop or coroutines of `main`'s strand
+  log, a cancelled coroutine beside them, through two loggers, one of a level group in some runs. The writer sends from its
+  `write`, a coroutine of it or a loop part of it, and the service sleeps over every record, over the one it logs at, or not
+  at all. `main` ends the root before or after it stops the service, or hands it to the service, which ends it in a message
+  `main` sends among the records or in that of one of them. The input's last nine digits draw these, taken from the run's
+  number by a stride over every combination. In half the runs the writer's `write` also stops a helper that logs through the
+  same root, for each record of the cancelled coroutine and for every third of all. A run fails where a record is neither written by the writer nor counted as
+  dropped, where one the writer was given never reached a service that still took it, or where a send of `write` is refused for
+  a cancel; the lane fails where the writer's
+  service never handled a record while behind, never logged one, no record was dropped, or no helper was stopped.
 
   All of the graphs take over twenty minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`), and
   the nightly runs them all (see "Continuous integration").
@@ -8842,7 +8855,7 @@ reason says what it names, in the green thread's record (`greenParkReasonOffset`
 scheduler marks it waiting, and nothing clears them: they are read of a green thread whose status is `greenWaiting` and of
 none else. The subject is the awaited record for `awaits` and `drops`, the selector for `awaitsAny` (whose
 `selectorArrayOffset` word holds the array in its order), the loop's job for `joins`, the mutex, the receiver of a slowed
-send, the strand's root, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
+send, the strand's root, the turn for `logRecord`, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
 for a behaviour body is its thunk, the code its record runs), in `greenReplyServiceOffset` and `greenReplyBodyOffset`.
 The settle routine of a dropped promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
@@ -9201,14 +9214,14 @@ runs under the runtime's lock and keeps its state without one of its own. W must
 whose parameter is no record is refused where it is made): a requirement by name, which the table cannot state as a bound yet. The
 enter and the leave have no row of their own, so only that lowering calls them; a write by the writer to its own sink is the
 lock's holder writing again, dropped and counted, and a panic inside a writer ends the process with the lock held. Generic code
-names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. The interpreter models the sinks as rows of a table
+names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. A wait for a sink's lock parks for `logSink` (`logLock`), and no holder of a custom writer's lock may wait for a mailbox or a reply, so a caller of `__LogSink.write` works for a service or finds the sink ended. A task may have its record written by another thread and wait for that with nothing held, by a turn: a semaphore word (`sema.maxon`) that `__Builtins.logTurn` gives, or 0 where the running code works for a service or there is no green thread, that the writer of the record gives (`logWritten`) and that the task parks for (`logAwaitWritten`, for `logRecord`), which frees it; a service's code that waits for one is a fatal error, and no cancel ends the wait. `wasm32-wasi` gives no turn. The library does this for a program's writer (`writeCustom`, `stdlib/system/log/Logger.maxon`): `LogRoot.addWriter` starts a service for the sink, its hand, whose one message writes a record (`has backlogPolicy Keep`), and keeps it as a handle, so that a root crosses into a service and the level tables hold each sink's hand. A task's record is copied into that message. Where the send fails, a one-shot of the library's, `LogCourier`, makes it: its factory is a service's code, whose send is refused for no cancel, so it fails only where the hand has stopped, and then the sink has ended and its write only counts the drop. `LogRoot.end` takes the writer, runs its `finish` and then stops the hand, so a courier whose send fails finds the sink ended. `wasm32-wasi` starts no hand. A service's one end can be kept by a value that crosses between threads as a handle: `__ServiceWord with T`, a library-tier type of static functions, `lent` giving an owner up for a handle and `owned` an owner of the handle again, one word both ways. The interpreter models the sinks as rows of a table
 (`maxon-bin/interp/logsinks.maxon`), none of which is used again, so the use of one that its last holder's drop gave back is a use after free, its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file. A custom writer's sink has
 the native sink's lock: a thread that enters it while another holds it (a write that parks inside its writer, or a `take` in progress) parks
 until the holder leaves, then every thread parked on it runs its call again and the seed's schedule picks the one that takes it, and a
 park that nothing can end is the run's deadlock. A `take` of a sink waits for the write in progress too.
 
 **Scratch bytes.** A log record is formatted into the running OS thread's scratch bytes (`runtime/scratch.maxon`, the library-tier
-rows `__Builtins.scratchBytes` and `returnScratchBytes`), so writing one allocates nothing: a byte array with room for
+rows `__Builtins.scratchBytes` and `returnScratchBytes`), so formatting one allocates nothing: a byte array with room for
 `scratchRoomBytes` (1024) that a word of the thread's heap record keeps between records. A take moves it out, empty, and leaves the
 word empty, so it is the taker's owned value until the give: whatever code it is lent to may grow it, a green thread that
 parks between the two holds it on whichever thread it goes on, and a take while it is out, as by a writer that logs again from

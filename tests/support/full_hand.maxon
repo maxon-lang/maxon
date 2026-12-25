@@ -1,0 +1,63 @@
+// A custom sink whose hand is full: the test's writer holds its first write at a gate while more coroutines of main's strand than
+// the hand queues log, and a cancelled one that logs behind them finds its send refused. The bag lends a logger of the same root to
+// a service that the writer then starts, whose log call waits for the sink while the write it stands in goes on.
+// with: behind
+
+// More than the hand queues before it slows a send.
+let waiting = 70 as Count
+
+typealias Lent = Array with Logger
+
+typealias Logged = Array with Promise with bool
+
+// Sayer logs through the logger it is lent.
+export interface Sayer
+	function say(log Logger)
+end 'Sayer'
+
+// Bag lends its logger, and then stops the gate that says the sayer has it queued.
+export service Bag has stopPolicy Drain
+	var logs as Lent
+
+	static function create() returns Self
+		return Self{logs: Lent.create(0)}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	export function lend(to Sayer.handle, queued Gate.handle) has backlogPolicy Keep
+		for log in self.logs 'logs'
+			try to.say(log.clone()) otherwise panic("the sayer has stopped")
+		end 'logs'
+		queued.requestStop()
+	end 'lend'
+end 'Bag'
+
+function logged(log Logger, message String) returns bool
+	log.info(message)
+	return true
+end 'logged'
+
+function opens(gate Gate.handle)
+	gate.requestStop()
+end 'opens'
+
+// logsBehindFullHand logs "waits" from more coroutines than the hand queues and "cancelled" from one that is cancelled before it
+// starts, opens the gate once they all wait, and waits for them all.
+export function logsBehindFullHand(mutates root LogRoot, gate Gate.handle)
+	var waits = Logged.create(0)
+	for _ in 0 upto waiting 'fill'
+		waits.push(async logged(root.logger(), message: "waits"))
+	end 'fill'
+	let cancelled = async logged(root.logger(), message: "cancelled")
+	cancelled.requestCancel()
+	// The strand's coroutines start in the order they were made, so this one opens the gate once the others wait.
+	let opener = async opens(gate)
+	_ = await cancelled
+	await opener
+	for one in waits.drain() 'waits'
+		_ = await one
+	end 'waits'
+end 'logsBehindFullHand'

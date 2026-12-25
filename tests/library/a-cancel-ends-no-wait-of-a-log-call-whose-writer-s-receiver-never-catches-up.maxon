@@ -1,0 +1,54 @@
+// A coroutine that is cancelled logs twice through a custom writer whose receiver is held, far behind, and main releases the
+// receiver only once the coroutine has ended. A cancel ends no wait of a log call, so the program ends with the report of a
+// deadlock.
+// expect-deadlock: main awaits logsTwice
+// expect-deadlock: logsTwice waits for its log record to be written
+// expect-deadlock: holdsReceiver awaits a reply of Latch.until
+// expect-deadlock: Held.hold waits for the lock of a log sink
+// with: library/held_receiver
+// with: behind
+// with: latches
+// with: waiters
+// schedules: 6
+// unsupported-targets: wasm32-wasi
+type Filling implements LogWriter
+	let to as Held.handle
+
+	static function create(to Held.handle) returns Self
+		return Self{to: to.clone()}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		try self.to.wrote() otherwise ignore
+	end 'write'
+
+	function finish(consumes self)
+	end 'finish'
+end 'Filling'
+
+function logsTwice(log Logger)
+	log.info("first")
+	log.info("second")
+end 'logsTwice'
+
+function main() returns ExitCode
+	let held = spawn Held.create()
+	let full = spawn Latch.create()
+	let release = spawn Latch.create()
+	var root = LogRoot.create()
+	try root.addWriter("filling", writer: Filling.create(held)) otherwise panic("the name is free")
+	let log = root.logger()
+	let holder = async holdsReceiver(held, full: full, release: release)
+	awaitArrivals(full, n: 1)
+	let cancelled = async logsTwice(log.clone())
+	cancelled.requestCancel()
+	await cancelled
+	print("unreached\n")
+	try release.arrived() otherwise panic("the latch stopped")
+	await holder
+	_ = try root.end() otherwise panic("the root ends")
+	release.stop()
+	full.stop()
+	held.stop()
+	return 0
+end 'main'

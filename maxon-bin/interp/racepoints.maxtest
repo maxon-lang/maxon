@@ -23,12 +23,13 @@ enum Crossing
 	stopAsked
 	logWritten
 	logWriterTaken
+	recordWritten
 	queueViewed
 end 'Crossing'
 
 typealias Crossings = Array with Crossing
 
-let crossings = Crossings from [Crossing.sent, Crossing.spawned, Crossing.replied, Crossing.answered, Crossing.replyDropped, Crossing.endWatched, Crossing.endWatchedLate, Crossing.parentWatched, Crossing.timerArmed, Crossing.timerMoved, Crossing.endNoticed, Crossing.endNoticeAsked, Crossing.endNoticedLate, Crossing.pendingTaken, Crossing.pendingReplaced, Crossing.stopAsked, Crossing.logWritten, Crossing.logWriterTaken, Crossing.queueViewed]
+let crossings = Crossings from [Crossing.sent, Crossing.spawned, Crossing.replied, Crossing.answered, Crossing.replyDropped, Crossing.endWatched, Crossing.endWatchedLate, Crossing.parentWatched, Crossing.timerArmed, Crossing.timerMoved, Crossing.endNoticed, Crossing.endNoticeAsked, Crossing.endNoticedLate, Crossing.pendingTaken, Crossing.pendingReplaced, Crossing.stopAsked, Crossing.logWritten, Crossing.logWriterTaken, Crossing.recordWritten, Crossing.queueViewed]
 
 // Flaw is what is wrong with a program: nothing, the coroutine's write after the crossing, or main's read before it.
 enum Flaw
@@ -222,6 +223,10 @@ function prepared(mutates p ast.Project, mutates b Fn, crossing Crossing) return
 		let sink = openSink(b)
 		return Ends.make(sink, second: none, kept: sink)
 	end 'sink'
+	if crossing == Crossing.recordWritten 'turn'
+		let turn = newTurn(b)
+		return Ends.make(turn, second: none, kept: turn)
+	end 'turn'
 	if crossing == Crossing.queueViewed 'viewed'
 		let handle = pendingService(b, words: 2)
 		let reply = b.sendKeeping(viewsQueue(p), handle: handle, captures: ir.RegList.create(0))
@@ -284,6 +289,10 @@ function passes(mutates p ast.Project, mutates b Fn, crossing Crossing, first ir
 		leaveSink(b, sink: first)
 		return
 	end 'written'
+	if crossing == Crossing.recordWritten 'gives'
+		giveTurn(b, turn: first)
+		return
+	end 'gives'
 	if crossing == Crossing.queueViewed 'queued'
 		let mark = b.konst(viewedPolicy * (markPolicyUnit as ir.Word))
 		let zero = b.konst(0)
@@ -338,6 +347,10 @@ function receives(mutates p ast.Project, mutates b Fn, crossing Crossing, ends E
 		takeSink(b, sink: ends.kept)
 		return
 	end 'takes'
+	if crossing == Crossing.recordWritten 'waits'
+		awaitTurn(b, turn: ends.kept)
+		return
+	end 'waits'
 	panic("no crossing {crossing.name}")
 end 'receives'
 

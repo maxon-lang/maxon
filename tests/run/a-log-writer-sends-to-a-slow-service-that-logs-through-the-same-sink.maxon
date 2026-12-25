@@ -1,0 +1,91 @@
+// A custom writer sends each record to a service that is slower than main, and that service logs through the same root while main
+// logs more records than the service's queue holds. Every record arrives, main's in the order main logged them.
+//> main logged all
+//> in order
+//> done
+// schedules: 20
+// unsupported-targets: wasm32-wasi
+let lines = 200 as Count
+
+let ownAt = 5 as Count
+
+let ownLine = "level=INFO msg=\"collector saw five\"\n"
+
+typealias Logs = Array with Logger
+
+function mainLine(i Count) returns String
+	return "level=INFO msg=\"line {i}\"\n"
+end 'mainLine'
+
+service Collector implements Ends has stopPolicy Drain
+	var logs as Logs
+	var seen as Count
+	var own as Count
+	var stray as Count
+
+	static function create() returns Self
+		return Self{logs: Logs.create(0), seen: 0, own: 0, stray: 0}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	export function keep(mutates self, consumes record ByteArray) has backlogPolicy Keep
+		sleep(1)
+		let text = String.from(record)
+		if text == ownLine 'ownRecord'
+			self.own = try self.own + 1 otherwise panic("too many")
+			return
+		end 'ownRecord'
+		if text != mainLine(self.seen) 'misplaced'
+			self.stray = try self.stray + 1 otherwise panic("too many")
+			return
+		end 'misplaced'
+		self.seen = try self.seen + 1 otherwise panic("too many")
+		if self.seen != ownAt then return
+		for log in self.logs 'logs'
+			log.info("collector saw five")
+		end 'logs'
+	end 'keep'
+
+	function finish(consumes self)
+		if self.seen == lines and self.own == 1 and self.stray == 0 'whole'
+			print("in order\n")
+		end 'whole' else 'broken'
+			print("{self.seen} in order, {self.own} of its own, {self.stray} out of order\n")
+		end 'broken'
+	end 'finish'
+end 'Collector'
+
+type Shipping implements LogWriter
+	let to as Collector.handle
+
+	static function create(to Collector.handle) returns Self
+		return Self{to: to.clone()}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		try self.to.keep(bytes.clone()) otherwise panic("the collector stopped")
+	end 'write'
+
+	function finish(consumes self)
+	end 'finish'
+end 'Shipping'
+
+function main() returns ExitCode
+	let collector = spawn Collector.create()
+	var root = LogRoot.create()
+	let format = LogFormat.text(LogOptions.create(addTime: false, addSource: false))
+	try root.addWriter("ship", writer: Shipping.create(collector), format: format) otherwise panic("the name is free")
+	try collector.use(root.logger()) otherwise panic("the collector runs")
+	let log = root.logger()
+	for i in 0 upto lines 'lines'
+		log.info("line {i}")
+	end 'lines'
+	print("main logged all\n")
+	collector.stop()
+	_ = try root.end() otherwise panic("the root ends")
+	print("done\n")
+	return 0
+end 'main'

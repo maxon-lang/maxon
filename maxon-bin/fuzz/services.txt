@@ -19,8 +19,13 @@
 // end ("The end's receiver", below): what the leaver's first message does, '0' to '2', how it is stopped, '0' or '1', and how
 // many messages that send a parcel wait behind the first, '0' to '3', and after those two of the slowed senders ("The slowed
 // senders", below): how many coroutines of main's strand send, '0' to '2' for one to three, and whether the backlog is filled
-// again after the first, '0' or '1', and last what posts to the relay that never empties, '0' for tickers and '1' for sockets. main starts a walk of the graph at service 0 a few
-// times, and a service
+// again after the first, '0' or '1', then what posts to the relay that never empties, '0' for tickers and '1' for sockets, and
+// last nine of the log writer that sends ("The log writer that sends", below): when its collector sleeps, '0' to '2', whether it
+// logs at its first record or a later one, '0' or '1', who logs, '0' to '2', whether a cancelled coroutine logs too, '0' or '1',
+// who ends the root, '0' to '3', where the writer sends from, '0' to '2', whether a second logger is of a group, '0' or '1',
+// whether there are few records or many, '0' or '1', and whether a write stops a helper that logs through the root, '0' or '1'.
+//
+// main starts a walk of the graph at service 0 a few times, and a service
 // that is handed a walk with hops left passes it on along each of its edges, so a cycle carries a walk round until its hops are
 // spent. A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind
 // of walk is a requirement of, as does every settle at the end, so the stubs of an interface handle's table are under the
@@ -40,7 +45,8 @@
 //
 // Last, main keeps a receiver behind until a leaver has ended, which sends it numbered parcels before its stop and from all that
 // an ending service still runs, and then holds that each arrived once and in order. Then main makes the shapes of slowed
-// senders that no walk of a graph makes ("The slowed senders", below).
+// senders that no walk of a graph makes ("The slowed senders", below), and a log writer that sends to a service which logs
+// through the same root ("The log writer that sends", below).
 //
 // A run that finds something wrong prints what, and exits with the code of its Fault.
 //
@@ -107,6 +113,7 @@ enum Fault
 	endHeld = 15
 	parcelsWrong = 16
 	senderStranded = 17
+	logRecordsLost = 18
 end 'Fault'
 
 function reasonOf(fault Fault) returns String
@@ -128,6 +135,7 @@ function reasonOf(fault Fault) returns String
 		endHeld gives "a service that was asked to stop did not end while its receiver was behind"
 		parcelsWrong gives "what an ending service sent did not arrive once each and in order"
 		senderStranded gives "a task that a backlog slowed was never let go while another that was let go could not send"
+		logRecordsLost gives "the records of a log writer that sends are not each written or counted as dropped"
 	end 'fault'
 end 'reasonOf'
 
@@ -2890,7 +2898,7 @@ service Sink implements Ends has stopPolicy Drain
 	end 'take'
 
 	function finish(consumes self)
-		print("slowed cases sink={self.behind}\n")
+		print("shape cases sink={self.behind}\n")
 	end 'finish'
 end 'Sink'
 
@@ -2907,7 +2915,7 @@ service Relay implements Ends has stopPolicy Drain
 	end 'pass'
 
 	function finish(consumes self)
-		print("slowed cases relay={self.behind}\n")
+		print("shape cases relay={self.behind}\n")
 	end 'finish'
 end 'Relay'
 
@@ -2964,7 +2972,7 @@ service Ticked implements Ends has stopPolicy Drain
 			clock.cancel()
 		end 'cancel'
 		rest.dropEmpty()
-		print("slowed cases tickers={self.behind}\n")
+		print("shape cases tickers={self.behind}\n")
 	end 'finish'
 end 'Ticked'
 
@@ -3014,7 +3022,7 @@ service ReadsSockets implements Ends has stopPolicy Drain
 	function finish(consumes self)
 		closesAll(self.mine)
 		closesAll(self.theirs)
-		print("slowed cases sockets={self.behind}\n")
+		print("shape cases sockets={self.behind}\n")
 	end 'finish'
 end 'ReadsSockets'
 
@@ -3054,8 +3062,367 @@ function neverEmpties(sockets bool)
 		relay.stop()
 	end 'tickers'
 	sink.stop()
-	print("slowed cases {"tickers" if sockets else "sockets"}=0\n")
+	print("shape cases {"tickers" if sockets else "sockets"}=0\n")
 end 'neverEmpties'
+
+// The log writer that sends (maxon#1016). A root's writer sends each record it is given to a collector, which logs through
+// the same root: at one of the records it handles it logs one of its own, and needs the sink while the collector is behind
+// the writer's sends. main, the parts of a parallel loop or coroutines of main's strand log, and a cancelled coroutine
+// beside them. main ends the root, before or after it stops the collector, or the collector does, in a
+// message that main sends it among those records or in that of one of them. Where the run draws so, a write of the writer also
+// stops a helper that logs through the root. Every record that is logged is written or counted as dropped, every one the writer
+// was given reaches the collector unless that has stopped, and no send of a write is refused for a cancel.
+
+// LogPace is when the collector sleeps over a record, which is what keeps it behind: otherwise the schedule alone does.
+enum LogPace
+	everyRecord
+	beforeItLogs
+	never
+end 'LogPace'
+
+// LogsFrom is who logs a run's records beside the collector.
+enum LogsFrom
+	mainAlone
+	loopParts
+	strandCoroutines
+end 'LogsFrom'
+
+// RootEnd is who ends the root: main once its records are logged, or the collector, to which main hands it.
+enum RootEnd
+	mainBeforeStop
+	mainAfterStop
+	handedAmong
+	collectorAtItsRecord
+end 'RootEnd'
+
+// WritesFrom is where the writer's write sends from.
+enum WritesFrom
+	itself
+	coroutine
+	loopPart
+end 'WritesFrom'
+
+typealias LogRoots = Array with LogRoot
+
+typealias Loggers = Array with Logger
+
+typealias Sents = Array with bool
+
+// logTasks is how many parts or coroutines share a run's records.
+let logTasks = 4 as Amount
+
+// The record the collector logs at, and how many records main's side logs, a multiple of logTasks.
+let logsEarly = 1 as Amount
+
+let logsLater = 4 as Amount
+
+let fewRecords = 8 as Amount
+
+let manyRecords = 24 as Amount
+
+// What the records of main's side, of the cancelled coroutine and of a helper say.
+let plainRecord = "record"
+
+let asideRecord = "aside"
+
+let helperRecord = "of a helper"
+
+// Where a run's writer stops helpers, it stops one for each record of the cancelled coroutine and for one of this many of all
+// it is given.
+let helpsEvery = 3 as Amount
+
+// LogCount holds what a run's parties counted of its records. Each tells it what it counted as it ends.
+service LogCount has stopPolicy Drain
+	var written as Amount
+	var unsent as Amount
+	var helped as Amount
+	var handled as Amount
+	var own as Amount
+	var behind as Amount
+
+	static function create() returns Self
+		return Self{written: 0, unsent: 0, helped: 0, handled: 0, own: 0, behind: 0}
+	end 'create'
+
+	export function wrote(mutates self, given Amount, stopped Amount, helpers Amount) has backlogPolicy Keep
+		self.written = given
+		self.unsent = stopped
+		self.helped = helpers
+	end 'wrote'
+
+	export function collected(mutates self, kept Amount, logged Amount, slow Amount) has backlogPolicy Keep
+		self.handled = kept
+		self.own = logged
+		self.behind = slow
+	end 'collected'
+
+	// balances is whether every record is accounted for, given how many main's side logged and how many the sink dropped, and
+	// prints the lane's counts of the shape.
+	export function balances(logged Amount, dropped Amount) returns bool throws ReplyStopped
+		print("shape cases writerBehind={self.behind}\nshape cases collectorRecords={self.own}\nshape cases droppedRecords={dropped}\nshape cases helperRecords={self.helped}\n")
+		return logged + self.own + self.helped == self.written + dropped and self.handled + self.unsent == self.written
+	end 'balances'
+end 'LogCount'
+
+// LogBag holds a logger of the writer's root and lends it to each helper that a write of the writer starts.
+service LogBag has stopPolicy Drain
+	var logs as Loggers
+
+	static function create() returns Self
+		return Self{logs: Array.create(0)}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	// lend sends the helper the logger, and then asks it to stop: what it was sent runs before it ends.
+	export function lend(helper LogHelper.handle) has backlogPolicy Keep
+		for log in self.logs 'loggers'
+			try helper.say(log.clone()) otherwise panic("services: a helper that was not asked to stop takes the send")
+		end 'loggers'
+		helper.requestStop()
+	end 'lend'
+end 'LogBag'
+
+// LogHelper logs one record through the writer's root, which waits for the sink while the write that started it goes on.
+service LogHelper has stopPolicy Drain
+	static function create(bag LogBag.handle) returns Self
+		try bag.lend(self.handle) otherwise panic("services: the bag is stopped only later")
+		return Self{}
+	end 'create'
+
+	export function say(log Logger) has backlogPolicy Keep
+		log.info(helperRecord)
+	end 'say'
+end 'LogHelper'
+
+// LogCollector is the service the writer sends to, which logs through the writer's root, and holds the root where it is to
+// end it.
+service LogCollector implements Ends has stopPolicy Drain
+	var logs as Loggers
+	var roots as LogRoots
+	var handled as Amount
+	var own as Amount
+	var behind as Amount
+	var endsAt as Amount
+	let logsAt as Amount
+	let pace as LogPace
+	let tally as LogCount.handle
+
+	static function create(tally LogCount.handle, pace LogPace, logsAt Amount) returns Self
+		return Self{logs: Array.create(0), roots: Array.create(0), handled: 0, own: 0, behind: 0, endsAt: 0, logsAt: logsAt, pace: pace, tally: tally.clone()}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	// holds takes the root, to end it once more records are handled, at once where that is none.
+	export function holds(mutates self, consumes root LogRoot, more Amount) has backlogPolicy Keep
+		self.roots.push(root)
+		self.endsAt = try self.handled + more otherwise panic("services: more records than a word")
+		if more == 0 then endsRoots(self.roots)
+	end 'holds'
+
+	export function keep(mutates self) has backlogPolicy Keep
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more records than a word")
+		self.handled = try self.handled + 1 otherwise panic("services: more records than a word")
+		let logsNow = self.handled == self.logsAt
+		if self.pace == LogPace.everyRecord or (logsNow and self.pace == LogPace.beforeItLogs) then sleep(1)
+		if logsNow 'logs'
+			for log in self.logs 'loggers'
+				self.own = try self.own + 1 otherwise panic("services: more records than a word")
+				log.info("the collector handled {self.logsAt}")
+			end 'loggers'
+		end 'logs'
+		if self.handled == self.endsAt then endsRoots(self.roots)
+	end 'keep'
+
+	function finish(consumes self)
+		var held = self.roots
+		endsRoots(held)
+		held.dropEmpty()
+		try self.tally.collected(self.handled, logged: self.own, slow: self.behind) otherwise panic("services: the count is stopped last")
+	end 'finish'
+end 'LogCollector'
+
+// Forwarder is the writer that sends, which tells the count in its finish how many records it was given. Where it helps, a write
+// of it also stops a helper that logs through the root.
+type Forwarder implements LogWriter
+	let to as LogCollector.handle
+	let tally as LogCount.handle
+	let bag as LogBag.handle
+	let writesFrom as WritesFrom
+	let helps as bool
+	var written as Amount
+	var unsent as Amount
+	var helped as Amount
+
+	static function create(to LogCollector.handle, tally LogCount.handle, bag LogBag.handle, writesFrom WritesFrom, helps bool) returns Self
+		return Self{to: to.clone(), tally: tally.clone(), bag: bag.clone(), writesFrom: writesFrom, helps: helps, written: 0, unsent: 0, helped: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.written = try self.written + 1 otherwise panic("services: more records than a word")
+		if not self.sends() then self.unsent = try self.unsent + 1 otherwise panic("services: more records than a word")
+		if self.helps and self.helpsFor(String.from(bytes)) then self.stopsHelper()
+	end 'write'
+
+	function helpsFor(text String) returns bool
+		if text.contains(helperRecord) then return false
+		return text.contains(asideRecord) or self.written mod helpsEvery == 0
+	end 'helpsFor'
+
+	// stopsHelper stops a helper once the call that logs is queued at it, so the helper's end waits for that call, which waits for
+	// the sink: a stop in a service's code waits for nothing.
+	function stopsHelper(mutates self)
+		let helper = spawn LogHelper.create(self.bag.clone())
+		while not helper.handle.isStopRequested() 'lent'
+			sleep(1)
+		end 'lent'
+		helper.stop()
+		self.helped = try self.helped + 1 otherwise panic("services: more helpers than a word")
+	end 'stopsHelper'
+
+	// sends sends the collector a record from where the writer's writes send from, and is whether it was sent.
+	function sends() returns bool
+		match self.writesFrom 'from'
+			itself then return sendsRecord(self.to)
+			coroutine then return await async sendsRecord(self.to.clone())
+			loopPart then return sendsRecordFromPart(self.to)
+		end 'from'
+	end 'sends'
+
+	function finish(consumes self)
+		try self.tally.wrote(self.written, stopped: self.unsent, helpers: self.helped) otherwise panic("services: the count is stopped last")
+	end 'finish'
+end 'Forwarder'
+
+// sendsRecord is whether the collector took the record. A stopped collector takes none, and no send of a write is refused for a
+// cancel, whoever's record it writes.
+function sendsRecord(to LogCollector.handle) returns bool
+	try to.keep() otherwise (e) 'refused'
+		match e 'why'
+			serviceStopped then return false
+			cancelled then panic("services: a send of a log writer's write was refused for a cancel")
+		end 'why'
+	end 'refused'
+	return true
+end 'sendsRecord'
+
+function sendsRecordFromPart(to LogCollector.handle) returns bool
+	var sent = Sents.filled(1, value: false)
+	parallel (_, done) in sent.enumerated() 'part'
+		done = sendsRecord(to)
+	end 'part'
+	return try sent.get(0) otherwise panic("services: a part past its one")
+end 'sendsRecordFromPart'
+
+function endsRoots(mutates roots LogRoots)
+	for root in roots.drain() 'roots'
+		_ = try root.end() otherwise panic("services: a root of a custom writer alone ends")
+	end 'roots'
+end 'endsRoots'
+
+function handsRoot(mutates roots LogRoots, to LogCollector.handle, more Amount)
+	for root in roots.drain() 'roots'
+		try to.holds(root, more: more) otherwise panic("services: the collector is stopped only later")
+	end 'roots'
+end 'handsRoot'
+
+// logsRecords logs count records of the text kind, by turns through two loggers.
+function logsRecords(first Logger, second Logger, kind String, count Amount) returns bool
+	for i in 0 upto count 'records'
+		if i mod 2 == 0 'even'
+			first.info("{kind} {i}")
+		end 'even' else 'odd'
+			second.info("{kind} {i}")
+		end 'odd'
+	end 'records'
+	return true
+end 'logsRecords'
+
+function logsFromParts(first Logger, second Logger, each Amount) returns bool
+	parallel _ in 0 upto logTasks 'parts'
+		_ = logsRecords(first, second: second, kind: plainRecord, count: each)
+	end 'parts'
+	return true
+end 'logsFromParts'
+
+// logsOnceCancelled logs its records as a cancelled coroutine, and then closes done, since a cancel leaves nothing to await.
+function logsOnceCancelled(first Logger, second Logger, count Amount, done Gate.handle) returns bool
+	sleep(ForeverMs)
+	_ = logsRecords(first, second: second, kind: asideRecord, count: count)
+	done.requestStop()
+	return true
+end 'logsOnceCancelled'
+
+// logsOnMain, logsInParts and logsInCoroutines log a run's records from each LogsFrom, and hand the root to the collector
+// among them where hands.
+function logsOnMain(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	_ = logsRecords(first, second: second, kind: plainRecord, count: records / 2)
+	if hands then handsRoot(roots, to: to, more: 0)
+	_ = logsRecords(first, second: second, kind: plainRecord, count: records / 2)
+end 'logsOnMain'
+
+function logsInParts(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	let parts = async logsFromParts(first.clone(), second: second.clone(), each: records / logTasks)
+	Scheduler.yield()
+	if hands then handsRoot(roots, to: to, more: 0)
+	_ = await parts
+end 'logsInParts'
+
+function logsInCoroutines(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	var loggers = [async logsRecords(first.clone(), second: second.clone(), kind: plainRecord, count: records / logTasks)]
+	for _ in 1 upto logTasks 'tasks'
+		loggers.push(async logsRecords(first.clone(), second: second.clone(), kind: plainRecord, count: records / logTasks))
+	end 'tasks'
+	Scheduler.yield()
+	if hands then handsRoot(roots, to: to, more: 0)
+	for logger in loggers.drain() 'loggers'
+		_ = await logger
+	end 'loggers'
+end 'logsInCoroutines'
+
+function logsAndSends(pace LogPace, logsAt Amount, from LogsFrom, cancelled bool, rootEnd RootEnd, writesFrom WritesFrom, grouped bool, helps bool, records Amount) returns ExitCode
+	let tally = spawn LogCount.create()
+	let collector = spawn LogCollector.create(tally.handle, pace: pace, logsAt: logsAt)
+	let bag = spawn LogBag.create()
+	var root = LogRoot.create()
+	try root.addWriter("ship", writer: Forwarder.create(collector.handle, tally: tally.handle, bag: bag.handle, writesFrom: writesFrom, helps: helps)) otherwise panic("services: the root has no sink of the name")
+	let log = root.logger()
+	let other = root.logger("net" if grouped else "")
+	try collector.use(other.clone()) otherwise panic("services: the collector is stopped only later")
+	try bag.use(other.clone()) otherwise panic("services: the bag is stopped only later")
+	var roots = LogRoots.create(0)
+	roots.push(root)
+	if rootEnd == RootEnd.collectorAtItsRecord then handsRoot(roots, to: collector.handle, more: records / 2)
+	let asideRecords = records if cancelled else 0
+	let done = spawn Gate.create()
+	let aside = async logsOnceCancelled(log.clone(), second: other.clone(), count: asideRecords, done: done.handle)
+	Scheduler.yield()
+	aside.cancel()
+	let hands = rootEnd == RootEnd.handedAmong
+	match from 'from'
+		mainAlone then logsOnMain(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+		loopParts then logsInParts(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+		strandCoroutines then logsInCoroutines(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+	end 'from'
+	await done.handle.stopped()
+	done.stop()
+	if rootEnd == RootEnd.mainBeforeStop then endsRoots(roots)
+	collector.stop()
+	endsRoots(roots)
+	roots.dropEmpty()
+	bag.stop()
+	let logged = try (records + asideRecords) as Amount otherwise panic("services: more records than a run logs")
+	let dropped = try log.droppedRecords() as Amount otherwise panic("services: more records dropped than a run logs")
+	let asked = try tally.balances(logged, dropped: dropped) otherwise panic("services: the count is stopped only later")
+	let sound = try await asked otherwise panic("services: the count is stopped only later")
+	tally.stop()
+	return 0 if sound else faulted(Fault.logRecordsLost)
+end 'logsAndSends'
 
 // digitAt is what one byte of the input after the edges says.
 function digitAt(read ByteArray, at Amount) returns Amount throws Fault
@@ -3079,10 +3446,10 @@ end 'asksAsWalker'
 function main() returns ExitCode
 	var input = Console.stdin()
 	let read = try input.readToEnd() otherwise return faulted(Fault.unreadableInput)
-	if read.count() <= nodes * nodes + 12 'malformed'
+	if read.count() <= nodes * nodes + 21 'malformed'
 		return faulted(Fault.noSendGraph)
 	end 'malformed'
-	let edges = try read.slice(0, endIndex: nodes * nodes) otherwise return faulted(Fault.noSendGraph)
+	let edges = read.slice(0, endIndex: nodes * nodes)
 	let way = try digitAt(read, at: nodes * nodes) otherwise return faulted(Fault.noSendGraph)
 	let asked = try digitAt(read, at: nodes * nodes + 1) otherwise return faulted(Fault.noSendGraph)
 	let policy = try digitAt(read, at: nodes * nodes + 2) otherwise return faulted(Fault.noSendGraph)
@@ -3096,11 +3463,24 @@ function main() returns ExitCode
 	let members = try digitAt(read, at: nodes * nodes + 10) otherwise return faulted(Fault.noSendGraph)
 	let refills = try digitAt(read, at: nodes * nodes + 11) otherwise return faulted(Fault.noSendGraph)
 	let postedBy = try digitAt(read, at: nodes * nodes + 12) otherwise return faulted(Fault.noSendGraph)
+	let paceDigit = try digitAt(read, at: nodes * nodes + 13) otherwise return faulted(Fault.noSendGraph)
+	let triggerDigit = try digitAt(read, at: nodes * nodes + 14) otherwise return faulted(Fault.noSendGraph)
+	let fromDigit = try digitAt(read, at: nodes * nodes + 15) otherwise return faulted(Fault.noSendGraph)
+	let cancelDigit = try digitAt(read, at: nodes * nodes + 16) otherwise return faulted(Fault.noSendGraph)
+	let rootDigit = try digitAt(read, at: nodes * nodes + 17) otherwise return faulted(Fault.noSendGraph)
+	let writesDigit = try digitAt(read, at: nodes * nodes + 18) otherwise return faulted(Fault.noSendGraph)
+	let groupDigit = try digitAt(read, at: nodes * nodes + 19) otherwise return faulted(Fault.noSendGraph)
+	let manyDigit = try digitAt(read, at: nodes * nodes + 20) otherwise return faulted(Fault.noSendGraph)
+	let helpDigit = try digitAt(read, at: nodes * nodes + 21) otherwise return faulted(Fault.noSendGraph)
 	let doorStop = try DoorStop.fromRawValue(stopDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorTiming = try DoorTiming.fromRawValue(timingDigit) otherwise return faulted(Fault.noSendGraph)
 	let doorPair = try DoorPair.fromRawValue(pair) otherwise return faulted(Fault.noSendGraph)
 	let firstSend = try FirstSend.fromRawValue(firstDigit) otherwise return faulted(Fault.noSendGraph)
 	let leaveWay = try LeaveWay.fromRawValue(leaveDigit) otherwise return faulted(Fault.noSendGraph)
+	let logPace = try LogPace.fromRawValue(paceDigit) otherwise return faulted(Fault.noSendGraph)
+	let logsFrom = try LogsFrom.fromRawValue(fromDigit) otherwise return faulted(Fault.noSendGraph)
+	let rootEnd = try RootEnd.fromRawValue(rootDigit) otherwise return faulted(Fault.noSendGraph)
+	let writesFrom = try WritesFrom.fromRawValue(writesDigit) otherwise return faulted(Fault.noSendGraph)
 	// The phase of the stop policies with state, from two digits that the lane draws apart from each other.
 	let phase = ((policy + delay) as Count) mod runsEvery
 	let n0 = spawn Node.create(phase)
@@ -3182,7 +3562,9 @@ function main() returns ExitCode
 	let strandedFound = strands(try (members + 1) as Amount otherwise panic("services: more members than a word"), refilled: refills > 0)
 	relayed()
 	neverEmpties(postedBy > 0)
+	let loggedFound = logsAndSends(logPace, logsAt: logsEarly if triggerDigit == 0 else logsLater, from: logsFrom, cancelled: cancelDigit > 0, rootEnd: rootEnd, writesFrom: writesFrom, grouped: groupDigit > 0, helps: helpDigit > 0, records: fewRecords if manyDigit == 0 else manyRecords)
 	if found != 0 then return found
 	if doorFound != 0 then return doorFound
-	return leftFound if leftFound != 0 else strandedFound
+	if leftFound != 0 then return leftFound
+	return strandedFound if strandedFound != 0 else loggedFound
 end 'main'

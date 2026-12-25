@@ -138,7 +138,8 @@
     message, not at once on every thread, since nothing is shared (there is no `SharedValue`);
   - the arguments are lazy: a refused call evaluates none of them, where maxon evaluates them all before its check;
   - no handler is a service: each record is written before the call returns, under the sink's lock in the runtime, so on a
-    panic no record is queued to write out, as maxon's are; maxon's `LogHandler`, `TextLogHandler`, `JsonLogHandler` and
+    panic no record is queued to write out, as maxon's are (a program's own writer has a service of the library's, which
+    writes a task's record while the task waits); maxon's `LogHandler`, `TextLogHandler`, `JsonLogHandler` and
     `LogHandlerOptions` are `LogFormat` (`text`, `json` or `custom` with a `LogFormatter`), `LogOptions` and `LogWriter`;
   - a root has any number of named sinks, each with its own levels, where maxon's logger has one sink;
   - `withGroup` nests attributes only, and level groups are the root's (`root.logger(group:)`), where maxon's `withGroup`

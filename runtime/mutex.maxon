@@ -67,7 +67,7 @@ end 'mutexInit'
 function mutexLock(record Count, offset Count)
 	let state = __Raw.wrappingAdd(record, right: offset)
 	if __Raw.compareExchange(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
-	mutexLockSlow(state)
+	mutexLockSlow(state, reason: mutexWaitReason)
 end 'mutexLock'
 
 // mutexTryLock is Go's (*Mutex).TryLock: it takes the mutex at offset of record where no green thread holds it and it is not in
@@ -80,7 +80,7 @@ function mutexTryLock(record Count, offset Count) returns bool
 end 'mutexTryLock'
 
 // mutexLockSlow is Go's lockSlow, on the mutex whose words begin at m.
-function mutexLockSlow(m Count)
+function mutexLockSlow(m Count, reason Count)
 	var waitStart = 0 as Count
 	var starving = false
 	var awoke = false
@@ -117,7 +117,7 @@ function mutexLockSlow(m Count)
 		if (old and (mutexLocked or mutexStarving)) == 0 then return
 		let lifo = waitStart != 0
 		if waitStart == 0 then waitStart = monotonicNanos()
-		greenSemAcquire(__Raw.wrappingAdd(m, right: mutexSemOffset), lifo: lifo, greenThread: true, reason: mutexWaitReason, subject: m)
+		greenSemAcquire(__Raw.wrappingAdd(m, right: mutexSemOffset), lifo: lifo, greenThread: true, reason: reason, subject: m)
 		starving = starving or __Raw.wrappingSub(monotonicNanos(), right: waitStart) > starvationNanos
 		old = __Raw.loadAcquire(m, offset: mutexStateOffset)
 		if (old and mutexStarving) != 0 'handed'

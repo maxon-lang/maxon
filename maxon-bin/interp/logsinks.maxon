@@ -6,6 +6,8 @@
 // which a write appends to as print does, and take no lock. A file sink appends to its node of the machine's files
 // (files.maxon), and Logger.file's sinks of one node share a row, whatever paths name it, as the native runtime shares one record
 // per file identity.
+// The turn of a record that a task has written for it (rt.log.turn) is a row of a table of its own: the writer of the record
+// gives it, and the task parks on it until it has, then frees it.
 
 // The kinds of a sink.
 let logKindOutput = 0 as Count
@@ -17,6 +19,13 @@ let logKindSharedFile = 2 as Count
 let logKindRootFile = 3 as Count
 
 let logKindCustom = 4 as Count
+
+// The states of a turn, in turn: not yet given, given, and freed by its waiter.
+let logTurnPending = 0 as Count
+
+let logTurnGiven = 1 as Count
+
+let logTurnFreed = 2 as Count
 
 // The rows of the standard streams, by the number of the stream plus logFirstStreamRow.
 let logFirstStreamRow = 1 as Count
@@ -32,7 +41,8 @@ let logSinkGivenBack = 2 as Count
 
 // LogSinks are the program's log sinks by their row from 1: each one's kind, the node of a file sink, its state and how many writes it
 // dropped, and of a custom writer's the writer's object, which the table keeps from open to take, and the
-// thread that holds its lock, 0 for none. Row 0 is no sink.
+// thread that holds its lock, 0 for none. Row 0 is no sink. turns are the states of the turns by their row from 1, none of
+// which is used again, as no sink's is; row 0 is no turn.
 type LogSinks
 	var kinds as project.CountList
 	var nodes as project.CountList
@@ -40,9 +50,11 @@ type LogSinks
 	var dropped as project.CountList
 	var writers as project.CountList
 	var holders as project.CountList
+	var turns as project.CountList
 
 	static function new() returns LogSinks
-		var sinks = LogSinks{kinds: project.CountList.create(0), nodes: project.CountList.create(0), states: project.CountList.create(0), dropped: project.CountList.create(0), writers: project.CountList.create(0), holders: project.CountList.create(0)}
+		var sinks = LogSinks{kinds: project.CountList.create(0), nodes: project.CountList.create(0), states: project.CountList.create(0), dropped: project.CountList.create(0), writers: project.CountList.create(0), holders: project.CountList.create(0), turns: project.CountList.create(0)}
+		sinks.turns.push(logTurnFreed)
 		_ = sinks.add(logKindOutput, node: 0)
 		_ = sinks.add(logKindOutput, node: 0)
 		_ = sinks.add(logKindError, node: 0)
@@ -115,6 +127,21 @@ type LogSinks
 	function setState(mutates self, row Count, state Count)
 		try states.set(row, value: state) otherwise panic("interp: a log sink's row past the table")
 	end 'setState'
+
+	// addTurn gives the row of a new turn.
+	function addTurn(mutates self) returns Count
+		let turn = turns.count()
+		turns.push(logTurnPending)
+		return turn
+	end 'addTurn'
+
+	function turnStateAt(turn Count) returns Count
+		return try turns.get(turn) otherwise panic("interp: a log turn's row past the table")
+	end 'turnStateAt'
+
+	function setTurnState(mutates self, turn Count, state Count)
+		try turns.set(turn, value: state) otherwise panic("interp: a log turn's row past the table")
+	end 'setTurnState'
 end 'LogSinks'
 
 // logSinkRow is the row of the sink whose id is the call's argument at index, which a holder of the sink lent to the call.
@@ -224,6 +251,44 @@ function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	vm.logSinks.setWriter(row, o: 0)
 	giveRef(vm, x: x, o: o)
 end 'entryLogTake'
+
+// entryLogTurn gives a task a new turn, and 0 where the thread works for a service.
+function entryLogTurn(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	if messageOf(vm, t: vm.cur) != 0 'service'
+		giveCount(vm, x: x, n: 0)
+		return
+	end 'service'
+	let turn = vm.logSinks.addTurn()
+	giveCount(vm, x: x, n: turn)
+end 'entryLogTurn'
+
+// logTurnRow is the row of the turn that the call's first argument names, which a use after its waiter freed it breaks the
+// run at.
+function logTurnRow(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+	let turn = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	if turn == 0 or turn >= vm.logSinks.turns.count() then panic("interp: a log turn that no rt.log.turn gave")
+	if vm.logSinks.turnStateAt(turn) == logTurnFreed then throw violation(vm, kind: useAfterFree, message: "log turn {turn} is used after its waiter freed it")
+	return turn
+end 'logTurnRow'
+
+function entryLogWritten(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let turn = try logTurnRow(vm, f: f, x: x)
+	vm.logSinks.setTurnState(turn, state: logTurnGiven)
+	raceRelease(vm, kind: PointKind.logRecord, id: turn)
+	readyHeldWaiters(vm, kind: ParkKind.logRecord, key: turn)
+end 'entryLogWritten'
+
+// entryLogAwaitWritten parks a task until its turn is given, and frees it.
+function entryLogAwaitWritten(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if messageOf(vm, t: vm.cur) != 0 then throw runtimeFatalExit(vm, message: "a service's code waits for the turn of a log record")
+	let turn = try logTurnRow(vm, f: f, x: x)
+	if vm.logSinks.turnStateAt(turn) == logTurnPending 'pending'
+		parkOnHeld(vm, kind: ParkKind.logRecord, key: turn)
+		return
+	end 'pending'
+	raceTake(vm, kind: PointKind.logRecord, id: turn, t: vm.cur)
+	vm.logSinks.setTurnState(turn, state: logTurnFreed)
+end 'entryLogAwaitWritten'
 
 // dropLogSink is the drop of the sink's last holder: a sink of a root's gives its row back, and one that never ends stays.
 function dropLogSink(mutates vm Vm, row Count) throws Halt

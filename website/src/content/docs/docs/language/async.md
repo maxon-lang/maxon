@@ -443,7 +443,8 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A task's send that
   is parked for backpressure (see Backpressure) stops waiting for room and fails with `SendError.cancelled`, its
   arguments given back where its kind gives them back; a later send of the coroutine that would park fails so too, so a
-  cancelled coroutine never waits for room. A coroutine of a message, a factory or a `finish` never parks at a send, so
+  cancelled coroutine never waits for room. A log call to a program's own `LogWriter` is no such send: a cancel does not
+  end its wait, which is over once the record is written. A coroutine of a message, a factory or a `finish` never parks at a send, so
   a cancel fails none of its sends. A send that nothing slows is still queued, so the coroutine may end a
   linear value it holds by sending it. A run of a child process that collects its output (`MxSubprocess.run`,
   `Subprocess.run`, `runChildFedAfterLine`), and a `StreamingSubprocess.wait`, ends its wait and fails with `ioFailed`: the cancel ends the wait, not the child, which runs on

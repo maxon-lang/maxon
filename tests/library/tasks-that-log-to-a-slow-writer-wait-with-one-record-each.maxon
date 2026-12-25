@@ -1,0 +1,73 @@
+// The parts of a parallel loop log through a custom writer faster than the service it sends to takes the records. Each waits with
+// its one record, so the service's queue stays within a bound in messages, however many records there are and whatever the
+// speeds: at most two turns of the runtime's (turnBehaviours, 64) and a few more (runtime/service.maxon).
+// schedules: 6
+//> handled=400, within its bound
+// unsupported-targets: wasm32-wasi
+let parts = 8 as Count
+
+let linesEach = 50 as Count
+
+let spins = 2000 as Count
+
+let bound = (2 * 64 + 4) as Count
+
+let sinkModulus = 1000 as Count
+
+// Taking handles each record with spins turns of work, so that it takes the records slower than they are logged.
+service Taking has stopPolicy Drain
+	var handled as Count
+	var sink as Count
+
+	static function create() returns Self
+		return Self{handled: 0, sink: 0}
+	end 'create'
+
+	export function take(mutates self) has backlogPolicy Keep
+		var spun = self.sink
+		for i in 0 upto spins 'work'
+			spun = try spun + i otherwise 0
+			spun = spun mod sinkModulus
+		end 'work'
+		self.sink = spun
+		self.handled = try self.handled + 1 otherwise panic("too many")
+	end 'take'
+
+	export function total() returns Count
+		return self.handled
+	end 'total'
+end 'Taking'
+
+type Shipping implements LogWriter
+	let to as Taking.handle
+
+	static function create(to Taking.handle) returns Self
+		return Self{to: to.clone()}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		try self.to.take() otherwise panic("the service stopped")
+	end 'write'
+
+	function finish(consumes self)
+	end 'finish'
+end 'Shipping'
+
+function main() returns ExitCode
+	let taking = spawn Taking.create()
+	var root = LogRoot.create()
+	try root.addWriter("ship", writer: Shipping.create(taking)) otherwise panic("the name is free")
+	let log = root.logger()
+	parallel part in 0 upto parts 'parts'
+		for line in 0 upto linesEach 'lines'
+			log.info("line {part} {line}")
+		end 'lines'
+	end 'parts'
+	_ = try root.end() otherwise panic("the root ends")
+	let handled = await (try taking.total() otherwise panic("the service runs"))
+	let most = taking.mostQueued()
+	print("handled={handled}, {"within" if most <= bound else "past"} its bound\n")
+	if most > bound then print("most queued: {most}\n")
+	taking.stop()
+	return 0
+end 'main'

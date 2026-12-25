@@ -143,3 +143,76 @@ test 'a custom sink that is dropped before its end is a fatal error'
 	let out = runMain(p, main: b.idle())
 	if not out.stderr.contains("fatal error: a log sink dropped before its end") then panic("stderr {out.stderr}")
 end 'a custom sink that is dropped before its end is a fatal error'
+
+// A turn (rt.log.turn) is how a task waits for a record that another thread writes: the writer gives it (rt.log.written), and
+// the task parks on it until it has (rt.log.awaitWritten). A service's code is given none.
+
+function newTurn(mutates b Fn) returns ir.Reg
+	return b.runtime(ir.Rt.rtLogTurn, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+end 'newTurn'
+
+function giveTurn(mutates b Fn, turn ir.Reg)
+	_ = b.runtime(ir.Rt.rtLogWritten, kind: ir.IrKind.kindScalar, args: ir.regs1(turn))
+end 'giveTurn'
+
+function awaitTurn(mutates b Fn, turn ir.Reg)
+	_ = b.runtime(ir.Rt.rtLogAwaitWritten, kind: ir.IrKind.kindScalar, args: ir.regs1(turn))
+end 'awaitTurn'
+
+// turnGiver is a message, given a turn, that writes the turn it is given itself, sleeps for nap, says it has written and gives
+// the turn.
+function turnGiver(mutates p ast.Project, nap ir.Word) returns ir.IrFunction
+	var b = message(p, name: "give", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let turn = b.param(1, kind: ir.IrKind.kindScalar)
+	let own = newTurn(b)
+	b.writeAnswer(own)
+	b.sleep(nap)
+	b.write("written ")
+	giveTurn(b, turn: turn)
+	return b.idle()
+end 'turnGiver'
+
+// expectTurnAwaited runs, under each seed, a main that gives a turn to a message that sleeps for writes before it gives it
+// back, and that itself sleeps for waits before it waits for the turn.
+function expectTurnAwaited(writes ir.Word, waits ir.Word)
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		let give = turnGiver(p, nap: writes)
+		var b = Fn.main(p)
+		let s = b.service(1)
+		let turn = newTurn(b)
+		b.send(give.clone(), handle: s, captures: ir.regs1(turn))
+		b.sleep(waits)
+		awaitTurn(b, turn: turn)
+		b.write("awaited ")
+		shutDown(p, b: b, handle: s)
+		expectOutput("seed {seed}", out: runWith(p, main: b.idle(), others: others1(give), seed: seedOfTest(seed), wantFrees: false), wanted: "0 written awaited ")
+	end 'seeds'
+end 'expectTurnAwaited'
+
+test 'a task waits until its record is written'
+	expectTurnAwaited(writerNap, waits: 0)
+end 'a task waits until its record is written'
+
+test 'a record written before its task waits'
+	expectTurnAwaited(0, waits: writerNap)
+end 'a record written before its task waits'
+
+test 'a turn that nobody gives is a deadlock'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let turn = newTurn(b)
+	awaitTurn(b, turn: turn)
+	expectDeadlock("a turn nobody gives", out: runMain(p, main: b.idle()), chain: "main waits for its log record to be written\n")
+end 'a turn that nobody gives is a deadlock'
+
+test 'a service that waits for a turn is a fatal error'
+	var p = ir.irProject()
+	var w = message(p, name: "waits", convs: convs1(ast.Convention.convMutates))
+	let own = newTurn(w)
+	awaitTurn(w, turn: own)
+	let waits = w.idle()
+	var b = oneMessageMain(p, body: waits, capturesBox: false, waits: true)
+	let out = runWith(p, main: b.idle(), others: others1(waits), seed: 0, wantFrees: false)
+	if not out.stderr.contains("fatal error: a service's code waits for the turn of a log record") then panic("stderr {out.stderr}")
+end 'a service that waits for a turn is a fatal error'

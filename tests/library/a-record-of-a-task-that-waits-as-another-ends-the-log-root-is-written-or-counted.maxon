@@ -1,0 +1,86 @@
+// Coroutines log through a custom writer whose receiver is held, far behind, so they wait; main ends the root while they do.
+// The first record is written, and the sink's hand is muted on the receiver before the others log. The cancelled coroutine's
+// send to the muted hand is refused, and no task runs a writer, so a courier carries its record, which waits at the hand as the
+// root ends. Each record is written before the writer's finish or dropped and counted, and the receiver takes nothing from the
+// writer after finish.
+//> written before finish: 1
+//> logged 10, dropped 9
+//> taken after finish: 0
+// with: library/held_receiver
+// with: behind
+// with: latches
+// with: waiters
+// schedules: 20
+// unsupported-targets: wasm32-wasi
+let others = 3 as Count
+
+let linesEach = 2 as Count
+
+type Counting implements LogWriter
+	let to as Held.handle
+	var written as Count
+
+	static function create(to Held.handle) returns Self
+		return Self{to: to.clone(), written: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.written = try self.written + 1 otherwise panic("too many")
+		try self.to.wrote() otherwise panic("a send in write was refused")
+	end 'write'
+
+	function finish(consumes self)
+		print("written before finish: {self.written}\n")
+		try self.to.ended() otherwise panic("the receiver stopped")
+	end 'finish'
+end 'Counting'
+
+function logs(log Logger, logger Count) returns Count
+	for line in 0 upto linesEach 'lines'
+		log.info("line {logger} {line}")
+	end 'lines'
+	return linesEach
+end 'logs'
+
+function releases(release Latch.handle)
+	try release.arrived() otherwise panic("the latch stopped")
+end 'releases'
+
+typealias Logging = Array with Promise with Count
+
+function main() returns ExitCode
+	let held = spawn Held.create()
+	let full = spawn Latch.create()
+	let release = spawn Latch.create()
+	var root = LogRoot.create()
+	try root.addWriter("count", writer: Counting.create(held)) otherwise panic("the name is free")
+	let log = root.logger()
+	let holder = async holdsReceiver(held, full: full, release: release)
+	awaitArrivals(full, n: 1)
+	var loggings = Logging.create(0)
+	loggings.push(async logs(log.clone(), logger: 0))
+	// Everything that can run has: the first record is written, and the hand is muted.
+	_ = Scheduler.quiesce()
+	for logger in 1 upto others + 1 'others'
+		loggings.push(async logs(log.clone(), logger: logger))
+	end 'others'
+	let cancelled = async logs(log.clone(), logger: others + 1)
+	cancelled.requestCancel()
+	_ = Scheduler.quiesce()
+	// The receiver is released once main parks, which the end of the root does only after the sink has ended.
+	let releaser = async releases(release)
+	_ = try root.end() otherwise panic("the root ends")
+	await releaser
+	await holder
+	var logged = await cancelled
+	for one in loggings.drain() 'loggings'
+		logged = try logged + await one otherwise panic("too many")
+	end 'loggings'
+	print("logged {logged}, dropped {log.droppedRecords()}\n")
+	let late = await (try held.after() otherwise panic("the receiver runs"))
+	print("taken after finish: {late}\n")
+	release.stop()
+	full.stop()
+	held.stop()
+	return 0
+end 'main'

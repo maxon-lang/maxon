@@ -3843,7 +3843,8 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   that close, so the end of the file is read when a timeout ends. An open of a FIFO that a signal breaks off
   is made again (`openPathBytes`, as Go's `os.OpenFile` on macOS, golang.org/issue/11180), so a writer that opens, writes,
   closes and exits between the signal and the retry leaves the retried open of the reader waiting for a writer that
-  will not come, as Go's does. The cancel then waits for the coroutine
+  will not come, as Go's does. Nor does a cancel end a log call to a program's own `LogWriter`, which waits until its
+  record is written ("The log library"). The cancel then waits for the coroutine
   as an await does and drops what its function gave, a value or an error. **Only the end of a promise keeps a function from
   starting**: a coroutine that a cancelled one awaits is marked too (`rt.async.requestCancel`), but it starts, has its waits
   end at once, and gives the await its own value or error. `p.isComplete()` is whether the
@@ -5264,8 +5265,9 @@ end 'load'
   `emit`, which is out of line: a refused call loads the floor (from the logger's box where it is a parameter or a local,
   through one more load where it is a field), compares it with the level's rank and branches, with no call, no allocation and
   nothing zeroed in the caller's prologue (`tests/ir/a-disabled-log-call-over-two-sinks-is-one-compare.maxon`). The rank of `LogLevel.debug`, a field of a `static let` laid out as data, is loaded from the data (#444). An admitted call formats its record into the thread's scratch bytes (see "Scratch bytes" in COMPILER.md in "The
-  runtime") and writes it to each sink whose own floor admits it, whole, under the sink's lock, before it returns: the record
-  allocates nothing of its own. What the call's arguments make is theirs: an interpolated message allocates its String, an
+  runtime") and writes it to each sink whose own floor admits it, whole, under the sink's lock, before it returns. A record to a
+  stream or a file allocates nothing of its own; one that a task logs to a program's own writer is copied and written by a
+  service of the library's while the task waits. What the call's arguments make is theirs: an interpolated message allocates its String, an
   attribute array its array and each attribute, a float attribute its digits, and the default of `attrs`, an empty array,
   one allocation where the call is admitted (not yet a frame area). `log.enabled(level)` guards work that only a record
   needs.
@@ -5367,10 +5369,15 @@ end 'load'
   a value quoted with JSON's escapes where it is empty or holds a space, a control byte, a quote, `=` or the delete byte; and
   one JSON object per line, a float that JSON cannot hold written as a string.
 - **A program's own format and writer.** `LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`)
-  and `LogWriter` (`write(mutates self, bytes ByteArray)` and `finish(consumes self)`) require service, since they run on
+  and `LogWriter` (`write(mutates self, bytes ByteArray)` and `finish(consumes self)`) require service. A formatter runs on
   whatever thread logs. A writer is moved into its sink (`__LogSink`, see "Log sinks" in COMPILER.md), which calls it under the sink's lock,
   so it keeps its state with no lock of its own. It must be droppable to be an interface value (`E3919`), so an open file is
   no writer: `addFile` is the file sink.
+  Its `write` runs in a service's code: in the service that logs, or, for a record that a task logs (`main`, a test, their
+  coroutines and loop parts), in a service of the library's for the sink while the task waits. So a send in it does not
+  wait, and it may send to a service that logs through the same root. A task waits for its record whether it is cancelled or
+  not: a cancel ends no wait of a log call, and no send in `write` is refused for it. On `wasm32-wasi` `write` runs where
+  the record is logged.
 
 ### The debug stream
 

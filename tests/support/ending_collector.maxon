@@ -1,0 +1,88 @@
+// A service that a custom writer sends to, which makes the root and ends it in its own message while the parts of a parallel loop
+// log more than its queue holds. The writer also sends from a coroutine that it awaits.
+
+let parts = 8 as Count
+
+let linesEach = 25 as Count
+
+let sendsAtEnd = 100 as Count
+
+typealias Roots = Array with LogRoot
+
+export service Collector implements Ends has stopPolicy Drain
+	var roots as Roots
+	var sends as Count
+
+	static function create() returns Self
+		return Self{roots: Roots.create(0), sends: 0}
+	end 'create'
+
+	export function open(mutates self) returns Logger has backlogPolicy Keep
+		var root = LogRoot.create()
+		try root.addWriter("ship", writer: Shipping.create(self.handle)) otherwise panic("the name is free")
+		let log = root.logger()
+		self.roots.push(root)
+		return log
+	end 'open'
+
+	export function keep(mutates self) has backlogPolicy Keep
+		sleep(1)
+		self.sends = try self.sends + 1 otherwise panic("too many")
+		if self.sends == sendsAtEnd then self.close()
+	end 'keep'
+
+	function close(mutates self)
+		for root in self.roots.drain() 'roots'
+			_ = try root.end() otherwise panic("the root ends")
+		end 'roots'
+	end 'close'
+
+	export function count() returns Count
+		return self.sends
+	end 'count'
+
+	function finish(consumes self)
+		var mine = self.roots
+		for root in mine.drain() 'left'
+			_ = try root.end() otherwise panic("the root ends")
+		end 'left'
+	end 'finish'
+end 'Collector'
+
+type Shipping implements LogWriter
+	let to as Collector.handle
+
+	static function create(to Collector.handle) returns Self
+		return Self{to: to.clone()}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		let beside = async ship(self.to)
+		try self.to.keep() otherwise panic("a send in write was refused")
+		await beside
+	end 'write'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Shipping'
+
+function ship(to Collector.handle)
+	try to.keep() otherwise panic("a send of write's coroutine was refused")
+end 'ship'
+
+export function logsFromParts(log Logger)
+	parallel i in 0 upto parts 'parts'
+		for j in 0 upto linesEach 'lines'
+			log.info("line {i} {j}")
+		end 'lines'
+	end 'parts'
+end 'logsFromParts'
+
+// reportSends prints what the writer sent and twice what the sink dropped: each record is two sends or a drop.
+export function reportSends(collector Collector.handle, log Logger)
+	let sends = await (try collector.count() otherwise panic("the collector runs"))
+	let drops = try log.droppedRecords() * 2 otherwise panic("too many")
+	let both = try sends + drops otherwise panic("too many")
+	print("sends and drops twice over: {both}\n")
+end 'reportSends'

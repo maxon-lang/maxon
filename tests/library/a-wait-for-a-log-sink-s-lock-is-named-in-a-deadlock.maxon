@@ -1,0 +1,49 @@
+// The report of a deadlock names a wait for the lock of a log sink as that, and not as a wait for a mutex, which the lock is made
+// of. The writer of the sink asks a service and waits for the reply under the sink's lock, and that service writes to the same sink
+// before it answers.
+// expect-deadlock: main awaits a reply of Keeper.note
+// expect-deadlock: Keeper.note waits for the lock of a log sink
+typealias AskingSink = __LogSink with Asking
+
+service Keeper has stopPolicy Drain
+	var notes as Count
+
+	static function create() returns Self
+		return Self{notes: 0}
+	end 'create'
+
+	export function note(mutates self, sink Count) returns Count
+		AskingSink.write(sink, bytes: "noted".toByteArray())
+		self.notes = try self.notes + 1 otherwise self.notes
+		return self.notes
+	end 'note'
+end 'Keeper'
+
+// Asking asks the keeper to note each write, and waits until it has.
+type Asking
+	var keeper as Keeper.handle
+	var answered as Count
+
+	static function create(consumes keeper Keeper.handle) returns Asking
+		return Asking{keeper: keeper, answered: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		let own = try bytes.readWord64(0) otherwise panic("the record holds the sink's id")
+		let pending = try self.keeper.note(own as Count) otherwise panic("a running service takes the send")
+		self.answered = await pending
+	end 'write'
+end 'Asking'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let sink = __ManagedLogSink.holding(AskingSink.open(Asking.create(keeper.handle)))
+	var id = ByteArray.create(0)
+	id.appendWord64(sink.id() as Word64)
+	AskingSink.write(sink.id(), bytes: id)
+	print("unreached {AskingSink.take(sink.id()).answered}\n")
+	keeper.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

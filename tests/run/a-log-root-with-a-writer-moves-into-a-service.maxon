@@ -1,0 +1,59 @@
+// A root whose sinks mix custom writers, a console and a file crosses into a service, which logs through it and ends it. A
+// record that main logs before and one that the service logs reach every sink, each writer its own.
+//> A: level=INFO msg="from main"
+//> level=INFO msg="from main"
+//> B: level=INFO msg="from main"
+//> A: level=INFO msg="from the service"
+//> level=INFO msg="from the service"
+//> B: level=INFO msg="from the service"
+//> A finished
+//> B finished
+//> ended: 3
+//> file: level=INFO msg="from main"|level=INFO msg="from the service"|
+// unsupported-targets: wasm32-wasi
+type Tagged implements LogWriter
+	let tag as String
+
+	static function create(consumes tag String) returns Self
+		return Self{tag: tag}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		print("{self.tag}: {String.from(bytes)}")
+	end 'write'
+
+	function finish(consumes self)
+		print("{self.tag} finished\n")
+	end 'finish'
+end 'Tagged'
+
+service Keeper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function close(consumes root LogRoot) returns Count
+		var held = root
+		held.logger().info("from the service")
+		return try held.end() otherwise panic("the root ends")
+	end 'close'
+end 'Keeper'
+
+function main() returns ExitCode
+	let plain = LogFormat.text(LogOptions.create(addTime: false, addSource: false))
+	let path = try FilePath.from("maxon_movedroot_{Process.id()}.log") otherwise panic("a plain name is a path")
+	var root = LogRoot.create()
+	try root.addWriter("a", writer: Tagged.create("A"), format: plain.clone()) otherwise panic("the name is free")
+	try root.addConsole("console", format: plain.clone()) otherwise panic("the name is free")
+	try root.addFile("file", path: path, format: plain.clone()) otherwise panic("the file opens")
+	try root.addWriter("b", writer: Tagged.create("B"), format: plain) otherwise panic("the name is free")
+	root.logger().info("from main")
+	let keeper = spawn Keeper.create()
+	let ended = await (try keeper.close(root) otherwise panic("the keeper runs"))
+	keeper.stop()
+	print("ended: {ended}\n")
+	let text = try File.readText(path) otherwise panic("the file was written")
+	print("file: {text.replace("\n", with: "|")}\n")
+	try File.delete(path) otherwise panic("the file is deleted")
+	return 0
+end 'main'

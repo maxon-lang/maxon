@@ -1,0 +1,77 @@
+// A receiver held far behind with no timer armed, so that Scheduler.quiesce() answers once the rest of the program waits, and a
+// deadlock is found: its first message writes to a sink of the test's own, whose lock a coroutine of main holds until the test
+// releases it.
+// with: behind
+// with: latches
+// with: waiters
+
+typealias HoldingSink = __LogSink with Holding
+
+// Held counts what a log writer sends it, apart from what the filler does.
+export service Held implements Fillable has stopPolicy Drain
+	var finished as bool
+	var late as Count
+
+	static function create() returns Self
+		return Self{finished: false, late: 0}
+	end 'create'
+
+	export function hold(sink Count)
+		HoldingSink.write(sink, bytes: "held".toByteArray())
+	end 'hold'
+
+	export function fill(mutates self)
+		return
+	end 'fill'
+
+	export function wrote(mutates self) has backlogPolicy Keep
+		if self.finished then self.late = try self.late + 1 otherwise panic("too many")
+	end 'wrote'
+
+	export function ended(mutates self) has backlogPolicy Keep
+		self.finished = true
+	end 'ended'
+
+	export function after() returns Count
+		return self.late
+	end 'after'
+end 'Held'
+
+// Holding is the writer of the test's sink. Its first write is the holder's: under the sink's lock it sends the receiver the
+// message that waits for that lock, fills it past what slows a sender, and returns once the test releases it.
+type Holding
+	let held as Held.handle
+	let filler as Filler.handle
+	let full as Latch.handle
+	let release as Latch.handle
+	var holding as bool
+
+	static function create(held Held.handle, filler Filler.handle, full Latch.handle, release Latch.handle) returns Self
+		return Self{held: held.clone(), filler: filler.clone(), full: full.clone(), release: release.clone(), holding: false}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		if self.holding then return
+		self.holding = true
+		let sink = try bytes.readWord64(0) otherwise panic("the holder's bytes hold the sink's id")
+		try self.held.hold(sink as Count) otherwise panic("the receiver stopped")
+		let filled = try self.filler.fill(self.held.clone()) otherwise panic("the filler stopped")
+		_ = await filled
+		try self.full.arrived() otherwise panic("the latch stopped")
+		awaitArrivals(self.release, n: 1)
+	end 'write'
+end 'Holding'
+
+// holdsReceiver is the coroutine that holds the receiver: it says on full that the receiver is far behind, and lets it go once
+// release has had an arrival.
+export function holdsReceiver(held Held.handle, full Latch.handle, release Latch.handle)
+	let filler = spawn Filler.create()
+	let sink = __ManagedLogSink.holding(HoldingSink.open(Holding.create(held, filler: filler.handle, full: full, release: release)))
+	var id = ByteArray.create(0)
+	id.appendWord64(sink.id() as Word64)
+	HoldingSink.write(sink.id(), bytes: id)
+	// The receiver writes to the sink too, and its write is over once it answers a message sent behind that one.
+	_ = await (try held.after() otherwise panic("the receiver stopped"))
+	_ = HoldingSink.take(sink.id())
+	filler.stop()
+end 'holdsReceiver'

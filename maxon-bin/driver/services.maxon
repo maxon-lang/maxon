@@ -29,7 +29,13 @@
 // And every run makes the shapes of slowed senders that no walk of a graph makes: a backlog's senders among coroutines of
 // main's strand while main holds it, each number of them and a backlog filled once or twice in turn; a relay that one task
 // alone sends to, whose sink sleeps; and such a relay whose tickers or whose sockets, in turn, keep it from ever being empty. The lane fails when
-// one of the relays, or a sink, never handled a message while behind (SlowedTally).
+// one of the relays, or a sink, never handled a message while behind (ShapeTally).
+//
+// And every run logs through a custom writer that sends each record to a service which logs through the same root
+// (maxon#1016), and whose writes sometimes stop a helper that logs through it too. The input draws who logs, who ends the root
+// and what else varies, by a stride over every combination. The program fails a run in which a record is neither written nor
+// counted as dropped, or a send of a write is refused for a cancel, and the lane fails when the service was never behind the
+// writer or never logged, no record was dropped, or no write stopped a helper (ShapeTally).
 //
 // Before the graphs the lane checks its conditioned programs, of services whose 'where' keeps a kind from some instances
 // (fuzzconditioned.maxon).
@@ -97,6 +103,32 @@ let slowedWaves = 2 as Count
 let slowedSources = 2 as Count
 
 let slowedDraws = (slowedMembers * slowedWaves * slowedSources) as Count
+
+// The log writer that sends, which the program's standard input draws, a digit each: when its collector sleeps, at which
+// record it logs, who logs, whether a cancelled coroutine does, who ends the root, where the writer sends from, whether a
+// second logger is of a group, how many records there are, and whether a write stops a helper that logs through the root.
+let logPaces = 3 as Count
+
+let logTriggers = 2 as Count
+
+let logSenders = 3 as Count
+
+let logCancels = 2 as Count
+
+let logRootEnds = 4 as Count
+
+let logWrites = 3 as Count
+
+let logGroups = 2 as Count
+
+let logSizes = 2 as Count
+
+let logHelps = 2 as Count
+
+let logDraws = (logPaces * logTriggers * logSenders * logCancels * logRootEnds * logWrites * logGroups * logSizes * logHelps) as Count
+
+// logStride is prime to logDraws, so the runs of a sample take every value of every digit.
+let logStride = 1009 as Count
 
 // DoorEndCase is the end that the services under test are declared with, one for each copy of the program. The raw value of
 // discards is the clause as the program writes it, and of drains as that copy does.
@@ -176,16 +208,22 @@ let doorCasesPrefix = "door cases "
 
 let endCasesPrefix = "end cases"
 
-let slowedCasesPrefix = "slowed cases "
+let shapeCasesPrefix = "shape cases "
 
-// SlowedCase is which of the slowed shapes' services handled a message while behind, named as the program prints it: the relay, a sink, and the
-// relay that never empties, by its tickers or its sockets, whose posted messages alone count.
-enum SlowedCase
-	relay
-	sink
-	tickers
-	sockets
-end 'SlowedCase'
+// ShapeCase is what every run must come to in the shapes it makes beside its door and its parcels, named as the program
+// prints it: a message handled while behind by the relay of the slowed senders, by a sink, or by the relay that never empties,
+// by its tickers or its sockets, whose posted messages alone count, and what the log writer that sends must be seen to meet. A
+// raw value is how the lane's reports say it.
+enum ShapeCase
+	relay = "a message handled by the relay of the slowed senders while behind"
+	sink = "a message handled by the sink of the slowed senders while behind"
+	tickers = "a message handled by the tickers of the slowed senders while behind"
+	sockets = "a message handled by the sockets of the slowed senders while behind"
+	writerBehind = "a record handled by the collector of a log writer that sends while it was behind"
+	collectorRecords = "a record logged by the collector of a log writer that sends"
+	droppedRecords = "a record dropped after the end of the root of a log writer that sends"
+	helperRecords = "a helper that a write of the log writer that sends stopped as its call logged"
+end 'ShapeCase'
 
 // SentByCase is what of an ending service sent a parcel to a receiver that is behind, named as the program's own enum names
 // it; a raw value is how the lane's reports say it.
@@ -274,48 +312,49 @@ type EndTally
 	end 'report'
 end 'EndTally'
 
-// SlowedTally is how many messages the relays and their sinks handled while behind, over the runs.
-type SlowedTally
+// ShapeTally is how often each ShapeCase was seen over the runs.
+type ShapeTally
 	var counts as project.CountList
 
-	static function new() returns SlowedTally
-		return SlowedTally{counts: project.CountList.filled(SlowedCase.allCases.count() as Count, value: 0)}
+	static function new() returns ShapeTally
+		return ShapeTally{counts: project.CountList.filled(ShapeCase.allCases.count() as Count, value: 0)}
 	end 'new'
 
-	// add takes in the counts that a run printed: a line for each relay, and one for the sink of each of the two that ran.
+	// add takes in the counts that a run printed: a line for each case, and one more for the sink, which each of the two shapes
+	// that ran it prints.
 	function add(mutates self, printed String)
 		var counted = 0 as Count
 		for line in printed.split(newlineText) 'lines'
-			let listed = try line.cutPrefix(slowedCasesPrefix) otherwise continue 'lines'
-			let (name, count) = printedCount(listed, of: "slowed senders")
-			let which = try SlowedCase.fromName(name.clone()) otherwise panic("fuzz: the services lane's program counts a service the lane does not have: {name}")
-			let total = try self.behind(which) + count otherwise panic("fuzz: more messages than a word")
-			try counts.set(which.ordinal, value: total) otherwise panic("fuzz: a service past the lane's")
+			let listed = try line.cutPrefix(shapeCasesPrefix) otherwise continue 'lines'
+			let (name, count) = printedCount(listed, of: "shapes")
+			let which = try ShapeCase.fromName(name.clone()) otherwise panic("fuzz: the services lane's program counts a case the lane does not have: {name}")
+			let total = try self.seen(which) + count otherwise panic("fuzz: more messages than a word")
+			try counts.set(which.ordinal, value: total) otherwise panic("fuzz: a case past the lane's")
 			counted = table.successor(counted)
 		end 'lines'
-		if counted != SlowedCase.allCases.count() + 1 as Count then panic("fuzz: the services lane's program printed {counted} counts of its slowed senders")
+		if counted != ShapeCase.allCases.count() + 1 as Count then panic("fuzz: the services lane's program printed {counted} counts of its shapes")
 	end 'add'
 
-	function behind(which SlowedCase) returns Count
-		return try counts.get(which.ordinal) otherwise panic("fuzz: a service past the lane's")
-	end 'behind'
+	function seen(which ShapeCase) returns Count
+		return try counts.get(which.ordinal) otherwise panic("fuzz: a case past the lane's")
+	end 'seen'
 
-	// starved names the first of them that was never behind.
+	// starved names the first case that was never seen.
 	function starved() returns Option with String
-		for which in SlowedCase.allCases 'services'
-			if self.behind(which) == 0 then return Option.some("a message handled by the {which.name} of the slowed senders while behind")
-		end 'services'
+		for which in ShapeCase.allCases 'cases'
+			if self.seen(which) == 0 then return Option.some(which.rawValue.clone())
+		end 'cases'
 		return Option.none
 	end 'starved'
 
 	function report() returns String
 		var text = ""
-		for which in SlowedCase.allCases 'services'
-			text = "{text}\n  the {which.name}: {self.behind(which)} messages handled while behind"
-		end 'services'
+		for which in ShapeCase.allCases 'cases'
+			text = "{text}\n  {which.rawValue}: {self.seen(which)}"
+		end 'cases'
 		return text
 	end 'report'
-end 'SlowedTally'
+end 'ShapeTally'
 
 // doorReaches is whether the door sends a message with its value held so through that handle.
 function doorReaches(held DoorHeldCase, via DoorViaCase) returns bool
@@ -595,6 +634,18 @@ end 'DoorTally'
 // everyGraph is the count of a lane that runs every graph.
 let everyGraph = 1000000 as Count
 
+// digitsOf writes draw as a digit for each of the radices, the first of them the one that varies fastest.
+function digitsOf(draw Count, radices project.CountList) returns String
+	var text = ""
+	var left = draw
+	for radix in radices 'digits'
+		if radix == 0 then panic("fuzz: a digit of no value")
+		text = "{text}{left mod radix}"
+		left = left / radix
+	end 'digits'
+	return text
+end 'digitsOf'
+
 // edgeBit is the bit of the edge from service a to service b in a graph's mask, laid out as the program reads its input.
 function edgeBit(a Count, b Count) returns Count
 	return bitAt(try a * laneServices + b otherwise panic("fuzz: an edge past a word"))
@@ -675,9 +726,9 @@ type SendGraph
 	// input is the program's standard input for the graph, with main asking service asked to stop after its first start by
 	// the way numbered way, or asking none for 0, every walk sent as the kind of the policy numbered policy (the program's
 	// keeps to byHops), the door's stop, time, delay and pair of services as the draw, below doorDraws, gives them, and what
-	// the service that ends first does as leaver, below leaverDraws, gives it, and the slowed senders as slowed, below
-	// slowedDraws, draws them.
-	function input(way Count, asked Count, policy Count, draw Count, leaver Count, slowed Count) returns String
+	// the service that ends first does as leaver, below leaverDraws, gives it, the slowed senders as slowed, below
+	// slowedDraws, draws them, and the log writer that sends as logging, below logDraws, draws it.
+	function input(way Count, asked Count, policy Count, draw Count, leaver Count, slowed Count, logging Count) returns String
 		var text = ""
 		for a in 0 upto laneServices 'from'
 			for b in 0 upto laneServices 'to'
@@ -688,7 +739,7 @@ type SendGraph
 		let delayed = timed / doorTimings
 		let stopped = leaver / leaverSends
 		let waves = slowed / slowedMembers
-		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}{slowed mod slowedMembers}{waves mod slowedWaves}{waves / slowedWaves}"
+		return "{text}{way}{asked}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}{leaver mod leaverSends}{stopped mod leaverStops}{stopped / leaverStops}{slowed mod slowedMembers}{waves mod slowedWaves}{waves / slowedWaves}{digitsOf(logging, radices: [logPaces, logTriggers, logSenders, logCancels, logRootEnds, logWrites, logGroups, logSizes, logHelps])}"
 	end 'input'
 end 'SendGraph'
 
@@ -841,7 +892,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	var hooks = HookTally.new()
 	var door = DoorTally.new()
 	var ends = EndTally.new()
-	var slowed = SlowedTally.new()
+	var shapes = ShapeTally.new()
 	for k in 0 upto last 'graphs'
 		// A count below every graph takes them evenly across the sizes, so a sample has graphs of four services too.
 		let g = try k * graphs.count() / last otherwise panic("fuzz: more graphs than a word")
@@ -860,7 +911,8 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			end 'stopping'
 			let policy = try (g + schedule) mod lanePolicies otherwise panic("fuzz: a policy past a word")
 			let drawn = try runs / copies.count() otherwise panic("fuzz: a lane of no copy")
-			let input = graph.input(way, asked: asked, policy: policy, draw: drawn mod doorDraws, leaver: drawn mod leaverDraws, slowed: runs mod slowedDraws)
+			let logging = (try runs * logStride otherwise panic("fuzz: more runs than a word")) mod logDraws
+			let input = graph.input(way, asked: asked, policy: policy, draw: drawn mod doorDraws, leaver: drawn mod leaverDraws, slowed: runs mod slowedDraws, logging: logging)
 			let at = try runs mod copies.count() otherwise panic("fuzz: a lane of no copy")
 			let copy = try copies.get(at) otherwise panic("fuzz: a copy past the lane's")
 			let out = interpretGenerated(copy.project, generated: copy.generated, stepLimit: laneStepLimit, seed: seed, stdin: input, pins: options.pins)
@@ -872,7 +924,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			end 'faulted'
 			hooks.add(policy, out: out)
 			ends.add(copy.ending, printed: out.stdout)
-			slowed.add(out.stdout)
+			shapes.add(out.stdout)
 			runs = table.successor(runs)
 			behaviours = try behaviours + out.behaviours otherwise panic("fuzz: more behaviours than a word")
 		end 'schedules'
@@ -892,11 +944,11 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		printError("fuzz --services: {unsent.unwrap()} never happened in {runs} runs of {last} send graphs; the parcels were{ends.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unsent'
-	let unslowed = slowed.starved()
-	if unslowed.isSome() 'unslowed'
-		printError("fuzz --services: {unslowed.unwrap()} never happened in {runs} runs of {last} send graphs; the slowed senders were{slowed.report()}\nRun more graphs with a larger --count\n")
+	let unshaped = shapes.starved()
+	if unshaped.isSome() 'unshaped'
+		printError("fuzz --services: {unshaped.unwrap()} never happened in {runs} runs of {last} send graphs; the other shapes held{shapes.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
-	end 'unslowed'
-	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\nand the parcels of an ending service to a receiver that was behind were{ends.report()}\nand the slowed senders' were{slowed.report()}\n")
+	end 'unshaped'
+	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\nand the parcels of an ending service to a receiver that was behind were{ends.report()}\nand the other shapes held{shapes.report()}\n")
 	return 0
 end 'servicesLane'
