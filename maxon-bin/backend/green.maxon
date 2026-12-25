@@ -618,19 +618,36 @@ let x64HandlerReturn = target.X64Register.rbx
 
 let arm64HandlerReturn = target.Arm64Register.x19
 
-// madeRecordBytes is the room of a stack record that code makes at the stack pointer for a thread which has none, with an area above it.
-function madeRecordBytes() returns Count
-	return addCounts(stackRecordBytes, b: handlerAreaBytes)
-end 'madeRecordBytes'
+// MadeRecord is what a stack record that code makes at the stack pointer is for: a handler of the system's on a thread that has none, whose area has
+// the reserve of every thread's (blockReach), or an entry from C, whose area is the smallest that its code needs (entryAreaBytes).
+enum MadeRecord
+	handler
+	entry
 
-// emitX64MadeRecord makes such a record in the room that the stack pointer has taken for it, with no limit, and has its address in record,
-// given a register that holds 0.
-function emitX64MadeRecord(mutates u CodeUnit, zero target.X64Register, record target.X64Register)
+	// bytes is the room of the record with the area above it, and reach how much of the area its code may take.
+	function bytes() returns Count
+		return match self 'record'
+			handler gives addCounts(stackRecordBytes, b: handlerAreaBytes)
+			entry gives addCounts(stackRecordBytes, b: entryAreaBytes)
+		end 'record'
+	end 'bytes'
+
+	function reach() returns Count
+		return match self 'record'
+			handler gives blockReach(handlerAreaBytes)
+			entry gives entryAreaBytes
+		end 'record'
+	end 'reach'
+end 'MadeRecord'
+
+// emitX64MadeRecord makes one in the room that the stack pointer has taken for it, with no limit, and has its address in record, given a register
+// that holds 0.
+function emitX64MadeRecord(mutates u CodeUnit, made MadeRecord, zero target.X64Register, record target.X64Register)
 	let sp = target.X64Register.rsp
 	for word in 0 upto stackRecordBytes / wordBytes 'empty'
 		u.asm.store(sp, disp: imm32Of(target.product(word, b: wordBytes)), src: zero)
 	end 'empty'
-	emitX64AreaBlock(u, holder: sp, record: 0, low: sp, from: stackRecordBytes, bytes: handlerAreaBytes, scratch: record)
+	emitX64AreaBlock(u, holder: sp, record: 0, low: sp, from: stackRecordBytes, reach: made.reach(), scratch: record)
 	u.asm.mov(record, src: sp)
 end 'emitX64MadeRecord'
 
@@ -641,7 +658,8 @@ let fromCKeptBytes = 16
 // on. Every entry from C into compiled code goes through it, or through emitArm64EnterFromC. C may call on a stack that it made, on a
 // signal's, on a thread that it made, in the middle of a take on the record that the thread has in use, and under a function of the program
 // that it was called by. So no entry asks which of them it is: the record is at the stack pointer, has no limit, and has an area of
-// handlerAreaBytes above it. The area grows on a thread that has a context (runtime/areas.maxon, isOwnArea), and what the entry runs gives the
+// entryAreaBytes above it: C's stack may be small, as a signal's of 8 KiB, and have C's own data below it, so an entry takes what it uses and
+// touches nothing beyond. The area grows on a thread that has a context (runtime/areas.maxon, isEntryArea), and what the entry runs gives the
 // last block back at its end (endEntryArea); where a worker's thread has none, the link holds what the entry may run to the first block
 // (rolereach.maxon). The objects of the frames above lie in the area of another record, which nothing touches meanwhile. Nor does an entry
 // read anything by the words that it finds: once C has jumped over an entry they name a record on stack that C has taken again. The words that
@@ -655,8 +673,8 @@ function emitX64EnterFromC(mutates u CodeUnit, system ast.TargetSystem, keeps Im
 	emitX64LoadStackWord(u, system: system, dst: found)
 	u.asm.store(target.X64Register.rbp, disp: keeps, src: found)
 	u.asm.movImm(found, imm: 0)
-	x64ReserveStack(u.asm.code, bytes: madeRecordBytes(), probes: true)
-	emitX64MadeRecord(u, zero: found, record: record)
+	u.asm.subImm(target.X64Register.rsp, imm: imm32Of(MadeRecord.entry.bytes()))
+	emitX64MadeRecord(u, made: MadeRecord.entry, zero: found, record: record)
 	emitX64SetStackWord(u, system: system, record: record, limit: record, scratch: target.X64Register.r10)
 end 'emitX64EnterFromC'
 
@@ -683,8 +701,8 @@ function emitX64ServeContextless(mutates u CodeUnit)
 	u.asm.mov(x64HandlerReturn, src: sp)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
 	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
-	u.asm.lea(sp, base: sp, disp: negatedImm32(madeRecordBytes()))
-	emitX64MadeRecord(u, zero: x64HandlerContext, record: x64HandlerRecord)
+	u.asm.lea(sp, base: sp, disp: negatedImm32(MadeRecord.handler.bytes()))
+	emitX64MadeRecord(u, made: MadeRecord.handler, zero: x64HandlerContext, record: x64HandlerRecord)
 	u.asm.jmp(placed)
 	u.asm.bind(held)
 	emitX64HeldContext(u)

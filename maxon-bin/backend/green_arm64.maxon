@@ -493,22 +493,22 @@ function emitArm64ServeContextless(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Mov(arm64HandlerReturn, src: target.Arm64Register.sp)
 	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
 	u.asm.arm64BranchIfNotZero(arm64HandlerContext, label: held)
-	emitArm64UseMadeRecord(u)
+	emitArm64UseMadeRecord(u, made: MadeRecord.handler)
 	u.asm.arm64Jump(placed)
 	u.asm.bind(held)
 	emitArm64HeldContext(u)
 	u.asm.bind(placed)
 end 'emitArm64ServeContextless'
 
-// emitArm64UseMadeRecord makes a stack record at the stack pointer, with no limit and an area above it (madeRecordBytes), and puts it in use. It
+// emitArm64UseMadeRecord makes a stack record at the stack pointer, with no limit and an area above it, and puts it in use. It
 // touches each page that it takes, and changes the stack pointer and x28 alone.
-function emitArm64UseMadeRecord(mutates u CodeUnit)
+function emitArm64UseMadeRecord(mutates u CodeUnit, made MadeRecord)
 	let sp = target.Arm64Register.sp
-	arm64ReserveTouching(u, bytes: madeRecordBytes())
+	arm64ReserveTouching(u, bytes: made.bytes())
 	for word in 0 upto stackRecordBytes / wordBytes 'empty'
 		u.asm.arm64Store(sp, disp: arm64Disp(target.product(word, b: wordBytes)), src: arm64ZeroRegister)
 	end 'empty'
-	emitArm64AreaBlock(u, holder: sp, record: 0, low: sp, from: stackRecordBytes, bytes: handlerAreaBytes, scratch: arm64StackWord)
+	emitArm64AreaBlock(u, holder: sp, record: 0, low: sp, from: stackRecordBytes, reach: made.reach(), scratch: arm64StackWord)
 	u.asm.arm64Mov(arm64StackWord, src: sp)
 end 'emitArm64UseMadeRecord'
 
@@ -517,7 +517,7 @@ end 'emitArm64UseMadeRecord'
 // before the registers of C's arguments are stored, and what the caller has in its frame it finds from x29.
 function emitArm64EnterFromC(mutates u CodeUnit, keeps FullRangeInt)
 	u.asm.arm64Store(arm64FramePointer, disp: keeps, src: arm64StackWord)
-	emitArm64UseMadeRecord(u)
+	emitArm64UseMadeRecord(u, made: MadeRecord.entry)
 end 'emitArm64EnterFromC'
 
 // emitArm64LeaveToC gives C the x28 back that emitArm64EnterFromC kept. It changes nothing else.
