@@ -7,6 +7,7 @@
 // 18.1.3, whose sections `.text.<function>` are the bytes:
 //   clang --target=x86_64-linux-gnu -std=c11 -O1 -fPIC -fno-plt -ffreestanding -fno-stack-protector -fcf-protection=none
 //     -fno-asynchronous-unwind-tables -ffunction-sections -c, and for arm64 --target=aarch64-linux-gnu -mcmodel=tiny with the same rest.
+// What addsSmallRecords adds is, for Linux too, Apple clang 21.0.0's.
 // For macOS, run Apple clang 21.0.0 on the same file with `#define __errno_location __error` before it and `__attribute__((weak))` on
 // mx_writes_on, whose address is then taken through a word as another library's is:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
@@ -116,6 +117,7 @@ export function recordedC() returns RecordedC
 	addsAnswers(image)
 	addsWindows(image)
 	addsWhole(image)
+	addsSmallRecords(image)
 	return image
 end 'recordedC'
 
@@ -651,3 +653,28 @@ function addsWhole(mutates image RecordedC)
 	// void mx_faults_at_once(void) { *(volatile int32_t *)8 = 0; }
 	image.adds("mx_faults_at_once", x64: ["c704250800000000000000c3"], arm64: ["080180521f0100b9c0035fd6"])
 end 'addsWhole'
+
+// Records of members narrower than 32 bits, by value in both directions.
+function addsSmallRecords(mutates image RecordedC)
+	// typedef struct { int8_t a; uint8_t b; int16_t c; uint16_t d; bool e; } Small5;
+	// typedef struct { int8_t a; } Small1;
+	// void mx_small_seen(int64_t *seen, Small5 five, Small1 one) {
+	// 	seen[0] = five.a;
+	// 	seen[1] = five.b;
+	// 	seen[2] = five.c;
+	// 	seen[3] = five.d;
+	// 	seen[4] = five.e;
+	// 	seen[5] = one.a;
+	// }
+	image.addsApart("mx_small_seen", x64: ["4889f04889f148c1e920480fbef04889370fb6f44889770889c6c1ee10480fbff6488977100fb7c948894f1848c1e83083e00148894720480fbec248894728c3"], arm64: ["281c4093293c48d32a7c5093082400a928bc60d329c070d30a2001a9481c4093092002a9c0035fd6"], apple: ["281c4093293c48d32a7c5093082400a928bc60d329c070d30a2001a9481c4093092002a9c0035fd6"])
+	// Small5 mx_small5_of(const int64_t *v) {
+	// 	Small5 five = {(int8_t)v[0], (uint8_t)v[1], (int16_t)v[2], (uint16_t)v[3], v[4] != 0};
+	// 	return five;
+	// }
+	image.addsApart("mx_small5_of", x64: ["0fb60f8b47088b5710488b77184531c048837f2000410f95c049c1e0300fb7f648c1e620c1e210c1e0080fb7c04809c84809d04809f04c09c0c3"], arm64: ["0aac40a92800e0d209004039491d78b30ab041a9693d70b39f0100f1493d60b3e803889a200108aac0035fd6"], apple: ["0aac40a92800e0d209004039491d78b30ab041a9693d70b39f0100f1493d60b3e803889a200108aac0035fd6"])
+	// Small1 mx_small1_of(int64_t word) {
+	// 	Small1 one = {(int8_t)word};
+	// 	return one;
+	// }
+	image.addsApart("mx_small1_of", x64: ["4889f8c3"], arm64: ["c0035fd6"], apple: ["c0035fd6"])
+end 'addsSmallRecords'

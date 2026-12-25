@@ -1,0 +1,84 @@
+// A member of a record that crosses by value is read at its own width and by its own sign, by C and by the program, in a record of several and in one
+// of nothing else. A bool that C gives is its low byte alone, whatever lies above it in the register.
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> to C: -128 255 -32768 65535 1 -5
+//> to C: 127 128 32767 40000 0 -128
+//> from C: -128 255 -32768 65535 true -5
+//> from C: 127 128 32767 40000 false -128
+//> bools: false true
+
+typealias Numbers = Array with CInt64
+
+typealias Place = int(0 to 5)
+
+type Five
+	export var a as CInt8
+	export var b as CUint8
+	export var c as CInt16
+	export var d as CUint16
+	export var e as bool
+
+	static function of(a CInt8, b CUint8, c CInt16, d CUint16, e bool) returns Self
+		return Self{a: a, b: b, c: c, d: d, e: e}
+	end 'of'
+end 'Five'
+
+type One
+	export var a as CInt8
+
+	static function of(a CInt8) returns Self
+		return Self{a: a}
+	end 'of'
+end 'One'
+
+foreign type Small has library recordedLibraryName
+	foreign function mx_small_seen(mutates seen Numbers, consumes five Five, consumes one One)
+	foreign function mx_small5_of(numbers Numbers) returns Five
+	foreign function mx_small1_of(word CUint64) returns One
+end 'Small'
+
+foreign type Truth has library recordedLibraryName
+	foreign function _rotl64(word CUint64, by CInt) returns bool
+end 'Truth'
+
+function seenByC(mutates c Small, consumes five Five, consumes one One)
+	var seen = [0, 0, 0, 0, 0, 0] as Numbers
+	try c.mx_small_seen(seen, five: five, one: one) otherwise panic("the call of C failed")
+	print("to C:")
+	for at in 0 upto 6 'members'
+		print(" {try seen.get(at as ElementIndex) otherwise panic("no member")}")
+	end 'members'
+	print("\n")
+end 'seenByC'
+
+// givenByC has C make each record: a record of one member from a word whose bytes above that member C leaves in the register.
+function givenByC(mutates c Small, numbers Numbers, word CUint64)
+	let five = try c.mx_small5_of(numbers) otherwise panic("the call of C failed")
+	let one = try c.mx_small1_of(word) otherwise panic("the call of C failed")
+	print("from C: {five.a} {five.b} {five.c} {five.d} {five.e} {one.a}\n")
+end 'givenByC'
+
+function main() returns ExitCode
+	let top = recordedLibraryPlaced()
+	var c = try Small.open() otherwise panic("a worker did not start")
+	seenByC(c, five: Five.of(-128, b: 255, c: -32768, d: 65535, e: true), one: One.of(-5))
+	seenByC(c, five: Five.of(127, b: 128, c: 32767, d: 40000, e: false), one: One.of(-128))
+	givenByC(c, numbers: [-128, 255, -32768, 65535, 1] as Numbers, word: 0x5AA55AA55AA55AFB)
+	givenByC(c, numbers: [127, 128, 32767, 40000, 0] as Numbers, word: 0x5AA55AA55AA55A80)
+	c.close()
+	var truth = try Truth.open() otherwise panic("a worker did not start")
+	let none = try truth._rotl64(0x5AA55AA55AA55A00, by: 0) otherwise panic("the call of C failed")
+	let one = try truth._rotl64(0x5AA55AA55AA55A01, by: 0) otherwise panic("the call of C failed")
+	print("bools: {none} {one}\n")
+	truth.close()
+	recordedLibraryRemoved(top)
+	return 0
+end 'main'
