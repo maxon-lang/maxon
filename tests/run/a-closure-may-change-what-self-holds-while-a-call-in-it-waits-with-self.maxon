@@ -1,0 +1,65 @@
+// A closure in a method names the method's `self`: an argument computed after `self` may change what it holds, as in the
+// method itself. The interpreter holds no borrow of it against that change, whether the closure captured the address of an
+// array or the box of a record, directly or through a closure around it.
+//> array 1/2
+//> nested 1/2 2
+//> record 1/2
+typealias Grows = function() returns String mutates captures
+
+typealias Counts = Array with Count
+
+function call(mutates f Grows) returns String
+	return f()
+end 'call'
+
+extension Array where Element implements Copyable
+	function added(mutates self, x Element) returns Count
+		self.push(x.clone())
+		return self.count()
+	end 'added'
+
+	function noted(mutates self, n Count, x Element) returns String
+		self.push(x.clone())
+		return "{n}/{self.count()}"
+	end 'noted'
+
+	function inAClosure(mutates self, x Element) returns String
+		return call(function() returns String gives self.noted(self.added(x), x: x))
+	end 'inAClosure'
+
+	function inTwoClosures(mutates self, x Element) returns String
+		return call(function() returns String gives call(function() returns String gives self.noted(self.added(x), x: x)))
+	end 'inTwoClosures'
+end 'Array'
+
+type Tally
+	var items as Count
+
+	static function create() returns Self
+		return Self{items: 0}
+	end 'create'
+
+	function added(mutates self) returns Count
+		self.items = try self.items + 1 otherwise panic("a tally past a word")
+		return self.items
+	end 'added'
+
+	function noted(mutates self, n Count) returns String
+		self.items = try self.items + 1 otherwise panic("a tally past a word")
+		return "{n}/{self.items}"
+	end 'noted'
+
+	function inAClosure(mutates self) returns String
+		return call(function() returns String gives self.noted(self.added()))
+	end 'inAClosure'
+end 'Tally'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("array {a.inAClosure(1)}\n")
+	var b = Counts.create(0)
+	print("nested {b.inTwoClosures(1)} {b.count()}\n")
+	var t = Tally.create()
+	print("record {t.inAClosure()}\n")
+	return 0
+end 'main'

@@ -60,15 +60,27 @@ function buildInfo(mutates vm Vm, f ir.IrFunction, fi Count)
 	try vm.prog.infoBuilt.set(fi, value: true) otherwise panic("Program.infoBuilt: an index past the end")
 end 'buildInfo'
 
+// selfWord is the word of the `self` that the code that runs names, a method's receiver or what a closure's body in one
+// captured of it, or 0 where it names none.
+function selfWord(vm Vm) returns ir.Word
+	let capture = vm.prog.fnSelfCaptureAt(vm.curFn)
+	if capture > 0 'captured'
+		let closure = try vm.regRAt(vm.paramAt(0)) as Count otherwise panic("interp: a closure that is no object")
+		return vm.h.cellWords.rAt(vm.h.field(closure, i: captureWord(table.predecessor(capture))))
+	end 'captured'
+	if vm.prog.fnHasReceiverAt(vm.curFn) then return vm.regRAt(vm.paramAt(0))
+	return 0
+end 'selfWord'
+
 // openWindow holds the borrow that the instruction at index k, which has just run in block def, gave to a call that is waiting for
 // the arguments after it.
 function openWindow(mutates vm Vm, f ir.IrFunction, k Count, call Count, callBlock Count, def Count)
 	let dst = f.instrAt(k).dst
 	let at = vm.regAt(dst)
 	let word = vm.regRAt(at)
-	// The receiver of the method that runs, whole, is no place a call can replace or move (the checker's keepsItsPlace): a call
+	// `self`, whole, is no place a call can replace or move (the checker's keepsItsPlace): a call
 	// that changes it writes only what it holds, and the call waiting for it reads it after, as maxon's order has it.
-	if vm.prog.fnHasReceiverAt(vm.curFn) and word != 0 and word == vm.regRAt(vm.paramAt(0)) then return
+	if word != 0 and word == selfWord(vm) then return
 	var cell = 0 as Count
 	var obj = 0 as Count
 	if word < 0 'address'

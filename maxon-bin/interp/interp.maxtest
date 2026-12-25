@@ -652,23 +652,39 @@ function closureOf(mutates b Fn, consumes body ir.IrFunction, v ir.Reg) returns 
 	return closure
 end 'closureOf'
 
+// closureFn is the body to build of a closure of main that mutates its captures and takes one Count.
+function closureFn(mutates p ast.Project) returns Fn
+	let decl = oneLetFunction(p, name: "main.closure", result: ast.noType, mutatingClosure: true)
+	return Fn.of(p, decl: decl)
+end 'closureFn'
+
+// capturing ends body, a closure's, which borrows one value of the type captured.
+function capturing(mutates body Fn, captured ast.TypeID) returns ir.IrFunction
+	var bodyFn = body.idle()
+	bodyFn.captureTypes.push(captured)
+	bodyFn.captureOwned.push(false)
+	return bodyFn
+end 'capturing'
+
+// callClosureOf calls a closure of body that captures v with argument, and drops the closure.
+function callClosureOf(mutates b Fn, consumes body ir.IrFunction, v ir.Reg, argument ir.Reg)
+	let closure = closureOf(b, body: body, v: v)
+	let calling = b.b.callValueInstr(ir.noReg, target: closure, args: ir.regs1(argument), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	b.emit(calling)
+	b.drop(closure)
+end 'callClosureOf'
+
 // A closure that mutates its captures changes the variables it holds the addresses of: an argument that reaches one of them,
 // passed to a call of the closure, reaches what the callee changes.
 test 'an argument that overlaps what a mutating closure captured'
 	var p = ir.irProject()
-	let decl = oneLetFunction(p, name: "main.closure", result: ast.noType, mutatingClosure: true)
-	var body = Fn.of(p, decl: decl)
-	var bodyFn = body.idle()
-	bodyFn.captureTypes.push(p.builtins.countTy)
-	bodyFn.captureOwned.push(false)
+	var body = closureFn(p)
+	let bodyFn = capturing(body, captured: p.builtins.countTy)
 	var b = Fn.main(p)
 	let s = b.boxedSlot()
 	let captured = b.addr(s)
-	let closure = closureOf(b, body: bodyFn, v: captured)
 	let value = b.load(s)
-	let calling = b.b.callValueInstr(ir.noReg, target: closure, args: ir.regs1(value), sig: ir.FloatSignature.words(), owns: table.noArgs)
-	b.emit(calling)
-	b.drop(closure)
+	callClosureOf(b, body: bodyFn, v: captured, argument: value)
 	expectViolation("closure", out: runMain(p, main: b.endWith(s)), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to", b: "", c: "", d: ""))
 end 'an argument that overlaps what a mutating closure captured'
 
@@ -687,6 +703,37 @@ test 'changing what an argument borrows before the call runs'
 	b.call(callee.decl, args: ir.regs2(first, b: zeroArg))
 	expectViolation("borrow", out: runAlone(p, main: b.endWith(s), other: callee), kind: "exclusivity", fragments: says("still waiting to use", b: "", c: "", d: ""))
 end 'changing what an argument borrows before the call runs'
+
+// writingItsCapture runs a closure that writes the record it captured while a call waits for it, the capture marked as
+// the closure's `self` by selfCapture (ir.IrFunction.selfCapture).
+function writingItsCapture(selfCapture Count) returns Outcome
+	var p = ir.irProject()
+	let pair = ir.pairOfCounts(p)
+	let callee = idleFunction(p, name: "look", convs: convs2(ast.Convention.convLet, b: ast.Convention.convLet))
+	var body = closureFn(p)
+	let closure = body.param(0, kind: ir.IrKind.kindManaged)
+	let captured = body.reg(ir.IrKind.kindManaged)
+	body.emit(ir.newLoadField(captured, obj: closure, offset: closureHeaderWords * wordBytes))
+	let three = body.konst(3)
+	body.storeField(captured, src: three)
+	let zero = body.konst(0)
+	body.call(callee.decl, args: ir.regs2(captured, b: zero))
+	var bodyFn = capturing(body, captured: pair)
+	bodyFn.selfCapture = selfCapture
+	var b = Fn.main(p)
+	let box = b.alloc(1)
+	let value = b.konst(1)
+	callClosureOf(b, body: bodyFn, v: box, argument: value)
+	b.drop(box)
+	return runAlone(p, main: b.idle(), other: callee)
+end 'writingItsCapture'
+
+// The `self` that a closure's body names is no place a call can replace or move, as a method's receiver is none, so the
+// call that waits for it may write what it holds. Another capture that the call writes is the violation.
+test 'what a closure captured of self may be written while a call waits for it'
+	expectClean("the captured self", out: writingItsCapture(1), exit: 0)
+	expectViolation("another capture", out: writingItsCapture(0), kind: "exclusivity", fragments: says("still waiting to use", b: "", c: "", d: ""))
+end 'what a closure captured of self may be written while a call waits for it'
 
 // expectStaleElement ends main with a read through element, the address of an element, and holds the run to the violation it is.
 function expectStaleElement(p ast.Project, mutates b Fn, element ir.Reg, kind String, fragments ast.StringList)

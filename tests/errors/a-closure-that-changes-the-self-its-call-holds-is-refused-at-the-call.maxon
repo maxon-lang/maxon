@@ -1,0 +1,68 @@
+// A closure given to a call that holds the 'self' of an array changes it while the call runs: there is nothing to compute
+// into a 'let' first, so the refusal names the closure. A call that only computes an argument with a closure still runs
+// before the call that holds 'self', and is advised so.
+// expect-error: E3186 at 38:20 containing the closure passed to this call changes 'self', which overlaps it
+// expect-error: E3186 at 42:29 containing the closure passed to this call changes 'self', which overlaps it
+// expect-error: E3186 at 46:20 containing the closure passed to this call changes 'self', which overlaps it
+// expect-error: E3186 at 50:20 containing the closure passed to this call changes 'self', which overlaps it
+// expect-error: E3186 at 54:32 containing the closure passed to this call changes 'self', which overlaps it
+// expect-error: E3186 at 58:53 containing compute the argument into a 'let' first
+typealias Counts = Array with Count
+
+typealias Grows = function() returns Count mutates captures
+
+function call(mutates f Grows) returns Count
+	return f()
+end 'call'
+
+extension Array where Element implements Copyable
+	function added(mutates self, x Element) returns Count
+		self.push(x.clone())
+		return self.count()
+	end 'added'
+
+	function runs(mutates f Grows) returns Count
+		return f()
+	end 'runs'
+
+	static function pair(a Self, mutates f Grows) returns Count
+		let n = f()
+		return try a.count() + n otherwise panic("past a word")
+	end 'pair'
+
+	static function beside(a Self, b Count) returns Count
+		return try a.count() + b otherwise panic("past a word")
+	end 'beside'
+
+	function asTheReceiver(mutates self, x Element) returns Count
+		return self.runs(function() gives self.added(x))
+	end 'asTheReceiver'
+
+	function asAnArgument(mutates self, x Element) returns Count
+		return Self.pair(self, f: function() gives self.added(x))
+	end 'asAnArgument'
+
+	function inAClosureOfAClosure(mutates self, x Element) returns Count
+		return self.runs(function() gives call(function() gives self.added(x)))
+	end 'inAClosureOfAClosure'
+
+	function besideACondition(mutates self, x Element) returns Count
+		return self.runs(function() gives self.added(x) if self.count() > 0 else 0)
+	end 'besideACondition'
+
+	function asTheReceiverOfAnAsyncCall(mutates self, x Element) returns Count
+		return await async self.runs(function() gives self.added(x))
+	end 'asTheReceiverOfAnAsyncCall'
+
+	function besideAResult(mutates self, x Element) returns Count
+		return Self.beside(self, b: call(function() gives self.added(x)))
+	end 'besideAResult'
+end 'Array'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("{a.asTheReceiver(1)} {a.asAnArgument(1)}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

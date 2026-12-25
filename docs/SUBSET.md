@@ -1091,7 +1091,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   array that never grows (a `FixedArray`, a `SideTable`): it is never assigned, and is passed `mutates` only as a receiver,
   so its box and its field's slot stay put, and the read or the store after the call sees what the call left, as maxon's
   order has it; a move out of either is still refused (`check.keepsItsPlace`, and the interpreter's windows leave out the
-  receiver of the frame that runs). A method may replace what a union's `self` holds, through a payload its match binds with
+  `self` that the running code names, a method's receiver or what a closure's body captured of it). A method may replace what a union's `self` holds, through a payload its match binds with
   `mutates`, a String's is taken as one it may, and the first growth of an empty `Array` or `Table` puts a new box in its
   place (`ast.selfBoxMayMove`), so the first hold leaves such a `self` alone only as the receiver of a `mutates self` method,
   and an `extension` of an interface, whose `self` may be any of them, is held to the same (`check.methodsReplaceSelf`). A
