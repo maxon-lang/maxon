@@ -1,0 +1,641 @@
+// The C functions that a test calls in a library that it writes, since no test has a C compiler: each as its C and as the machine code that
+// clang made of that, for x64 and for arm64, so that what a call gives is C's answer and not this repository's reading of a calling
+// convention. The file of a library is its writer's. The functions named as Windows' own do what those do, for a case that runs on both
+// systems.
+//
+// To compile a function again, put the lines after this paragraph in one file with the C of the functions, in their order, and run clang
+// 18.1.3, whose sections `.text.<function>` are the bytes:
+//   clang --target=x86_64-linux-gnu -std=c11 -O1 -fPIC -fno-plt -ffreestanding -fno-stack-protector -fcf-protection=none
+//     -fno-asynchronous-unwind-tables -ffunction-sections -c, and for arm64 --target=aarch64-linux-gnu -mcmodel=tiny with the same rest.
+// A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name.
+//
+//   #include <stdbool.h>
+//   #include <stddef.h>
+//   #include <stdint.h>
+//   typedef struct { int32_t a, b; } Ints2;
+//   typedef struct { int8_t a; int16_t b; int32_t c; } Narrow;
+//   typedef struct { int32_t a; float b; } IntFloat;
+//   typedef struct { int64_t a, b; } Longs2;
+//   typedef struct { int64_t a; int32_t b; } LongInt;
+//   typedef struct { int64_t a, b, c; } Longs3;
+//   typedef struct { int64_t a; double b; } LongDouble;
+//   typedef struct { double a; int64_t b; } DoubleLong;
+//   typedef struct { float a; int32_t b; double c; } FloatIntDouble;
+//   typedef struct { double a; float b; } DoubleFloat;
+//   typedef struct { int64_t a; double b; int32_t c; float d; } Mixed4;
+//   typedef struct { float a, b; } Floats2;
+//   typedef struct { float a, b, c; } Floats3;
+//   typedef struct { float a, b, c, d; } Floats4;
+//   typedef struct { float a, b, c, d, e; } Floats5;
+//   typedef struct { double a; } Doubles1;
+//   typedef struct { double a, b; } Doubles2;
+//   typedef struct { double a, b, c; } Doubles3;
+//   typedef struct { double a, b, c, d; } Doubles4;
+//   typedef struct { double a, b, c, d, e; } Doubles5;
+//   typedef struct { uint8_t b[1]; } Bytes1;
+//   typedef struct { uint8_t b[2]; } Bytes2;
+//   typedef struct { uint8_t b[3]; } Bytes3;
+//   typedef struct { uint8_t b[4]; } Bytes4;
+//   typedef struct { uint8_t b[8]; } Bytes8;
+//   typedef struct { uint8_t b[12]; } Bytes12;
+//   typedef struct { uint8_t b[16]; } Bytes16;
+//   typedef struct { uint8_t b[24]; } Bytes24;
+//   typedef struct { bool on; float weight; } Mark;
+//   typedef struct { uint8_t narrow; int64_t wide; Mark first; struct { bool first, second; } flags; float weight; int16_t shorts[3]; double half; uint8_t last; } Row;
+//   typedef struct { int32_t n; int64_t row[3]; int32_t list[3]; void *stream; int32_t result; } Sent;
+//   typedef struct { int32_t next; } Counter;
+//   typedef struct { long x, y; } Point;
+//   typedef struct { long left, top, right, bottom; } Rect;
+//   typedef struct { uint16_t year, month, weekday, day, hour, minute, second, milliseconds; } SystemTime;
+//   typedef struct { uint32_t low, high; } FileTime;
+//   typedef struct { int second, minute, hour, day, month, year, weekday, yearday, summer; long offset; const char *zone; } Calendar;
+//   typedef struct { int64_t seconds; long nanoseconds; } Span;
+//   typedef struct { uint32_t mode, argument, element, field; } Seen;
+//   typedef struct { uint32_t before; float value; } Weight;
+//   extern int mx_number, mx_code, mx_live;
+//   extern int *__errno_location(void);
+//   extern void abort(void), exit(int), free(void *);
+//   extern void *malloc(size_t), *fopen(const char *, const char *);
+//   extern char *strdup(const char *), *getcwd(char *, size_t);
+//   extern int setenv(const char *, const char *, int), getpid(void), open(const char *, int, ...), close(int);
+//   extern long read(int, void *, size_t), write(int, const void *, size_t);
+//   extern int nanosleep(const Span *, Span *), clock_gettime(int, Span *);
+//   extern int64_t timegm(Calendar *);
+//   extern Calendar *gmtime_r(const int64_t *, Calendar *);
+//   extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+//   extern int needed_copy(void);
+
+// RecordedFunction is a function recorded here: its name, and its bytes for each processor in lines of hexadecimal digits.
+export type RecordedFunction
+	export let name as String
+	export let x64 as StringArray
+	export let arm64 as StringArray
+
+	static function of(name String, x64 StringArray, arm64 StringArray) returns Self
+		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone()}
+	end 'of'
+end 'RecordedFunction'
+
+export typealias RecordedFunctions = Array with RecordedFunction
+
+// RecordedC is recorded functions, in the order in which a library has them.
+export type RecordedC
+	export var functions as RecordedFunctions
+
+	static function empty() returns Self
+		return Self{functions: RecordedFunctions.create(0)}
+	end 'empty'
+
+	function adds(mutates self, name String, x64 StringArray, arm64 StringArray)
+		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64))
+	end 'adds'
+end 'RecordedC'
+
+// recordedC is every function recorded here but mx_asks_needed.
+export function recordedC() returns RecordedC
+	var image = RecordedC.empty()
+	addsNumbers(image)
+	addsRecords(image)
+	addsLateRecords(image)
+	addsPlaces(image)
+	addsArrays(image)
+	addsPointers(image)
+	addsEndings(image)
+	addsAnswers(image)
+	addsWindows(image)
+	addsWhole(image)
+	return image
+end 'recordedC'
+
+// recordedAsksNeeded is mx_asks_needed, which calls a function that its library does not have: a library that has it needs another.
+export function recordedAsksNeeded() returns RecordedC
+	var image = RecordedC.empty()
+	// int32_t mx_asks_needed(void) { return needed_copy() + 100; }
+	image.adds("mx_asks_needed", x64: ["50ff1500000000<needed_copy>83c06459c3"], arm64: ["fd7bbfa9fd03009100000094<needed_copy>00900111fd7bc1a8c0035fd6"])
+	return image
+end 'recordedAsksNeeded'
+
+// Numbers.
+function addsNumbers(mutates image RecordedC)
+	// int64_t mx_weighs_narrow(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, bool g, int8_t h, uint16_t i) {
+	// 	return a + 2 * (int64_t)b + 3 * (int64_t)c + 4 * (int64_t)d + 5 * (int64_t)e + 6 * (int64_t)f + 7 * (int64_t)g + 8 * (int64_t)h + 9 * (int64_t)i;
+	// }
+	image.adds("mx_weighs_narrow", x64: ["0fb74424184c0fbe5424104863ff89f6488d34774863d2488d14524801f289c9488d0c8a4963d0488d14924801ca4489c9488d0c49807c240800488d344a488d", "4c4a07480f44ce4a8d0cd1488d04c04801c8c3"], arm64: ["281c4092493c40938a7c409308f97fd3df00007229a5228b0881208b0801098b49c9248bca0080520829238b0801098be9008052a820aa9bea03407929119f9a", "0801098b490d0a8b088d278b0001098bc0035fd6"])
+	// int64_t mx_weighs_twenty(int32_t a, float b, int64_t c, double d, int32_t e, float f, int64_t g, double h, int32_t i, float j,
+	// 	int64_t k, double l, int32_t m, float n, int64_t o, double p, int32_t q, float r, int64_t s, double t) {
+	// 	return a + 2 * (int64_t)b + 3 * c + 4 * (int64_t)d + 5 * (int64_t)e + 6 * (int64_t)f + 7 * g + 8 * (int64_t)h + 9 * (int64_t)i + 10 * (int64_t)j
+	// 		+ 11 * k + 12 * (int64_t)l + 13 * (int64_t)m + 14 * (int64_t)n + 15 * o + 16 * (int64_t)p + 17 * (int64_t)q + 18 * (int64_t)r + 19 * s + 20 * (int64_t)t;
+	// }
+	image.adds("mx_weighs_twenty", x64: ["415653488b4424384c635424284c8b5c242048635c2418f34c0f2cf04863ff4a8d3c77488d34764801fef2480f2cf9488d34be4863d2488d14924801f2f3480f", "2cf2488d3476488d1472488d34cd000000004829ce4801d6f2480f2ccb488d0cce4963d0488d14d2f3480f2cf44801ca488d0cb6488d0c4a4b8d1489498d1451", "4801caf2480f2ccd488d0c49488d0c8a488d145b488d1493f3480f2cf6488d3c3648c1e6044829fe4801d64b8d149b488d14524801f2f2480f2cf748c1e60448", "01d64c89d248c1e2044c01d24801f2f3480f2c7424304801ca488d0cf6488d0c4a488d14c0488d0450f2480f2c5424404801c8488d0c92488d04885b415ec3"], arm64: ["0800389e2900789e2a04018b4b7c40934c00389ee00b40bd08f97fd308c1208b08010a8bca0080520809098b69c9228b8b00389e0801098b6900789e88210a9b", "8a7c4093080103cb080d038b080d098b49cd248b4a0180520801098b6901805268210a9baa00789e0b00389ee00f40fda820099b890180524821099bc900389e", "aa018052c8202a9bca01805228210a9be900789eea0380b9080107cb0811078b0811098b49110a8b4a0280520801098be90b40f968210a9b6a0280520b00789e", "28210a9b890280526021099bc0035fd6"])
+	// int8_t mx_int8_of(int64_t n) { return (int8_t)n; }
+	image.adds("mx_int8_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// uint8_t mx_uint8_of(int64_t n) { return (uint8_t)n; }
+	image.adds("mx_uint8_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// int16_t mx_int16_of(int64_t n) { return (int16_t)n; }
+	image.adds("mx_int16_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// uint16_t mx_uint16_of(int64_t n) { return (uint16_t)n; }
+	image.adds("mx_uint16_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// int32_t mx_int32_of(int64_t n) { return (int32_t)n; }
+	image.adds("mx_int32_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// uint32_t mx_uint32_of(int64_t n) { return (uint32_t)n; }
+	image.adds("mx_uint32_of", x64: ["4889f8c3"], arm64: ["c0035fd6"])
+	// bool mx_is_odd(int64_t n) { return n & 1; }
+	image.adds("mx_is_odd", x64: ["4889f82401c3"], arm64: ["00000012c0035fd6"])
+	// float mx_float_of(double x) { return (float)x; }
+	image.adds("mx_float_of", x64: ["f20f5ac0c3"], arm64: ["0040621ec0035fd6"])
+	// float mx_leaves_float_mode(uint32_t mode, float x, Seen *seen, float *list, Weight *weight) {
+	// #ifdef __x86_64__
+	// 	seen->mode = __builtin_ia32_stmxcsr() & 0xFFC0;
+	// #else
+	// 	seen->mode = (uint32_t)__builtin_arm_rsr64("fpcr");
+	// #endif
+	// 	__builtin_memcpy(&seen->argument, &x, 4);
+	// 	__builtin_memcpy(&seen->element, list, 4);
+	// 	__builtin_memcpy(&seen->field, &weight->value, 4);
+	// 	if (mode) {
+	// #ifdef __x86_64__
+	// 		__builtin_ia32_ldmxcsr(mode);
+	// #else
+	// 		__builtin_arm_wsr64("fpcr", mode);
+	// #endif
+	// 	}
+	// 	return x;
+	// }
+	image.adds("mx_leaves_float_mode", x64: ["0fae5c24fcb8c0ff0000234424fc8906f30f1146048b028946088b410489460c85ff7409897c24f80fae5424f8c3"], arm64: ["08443bd5200400bd280000b9480040b9280800b9680440b9280c00b960000034e803002a08441bd5c0035fd6"])
+end 'addsNumbers'
+
+// Records by value.
+function addsRecords(mutates image RecordedC)
+	// Bytes1 mx_moves_1(Bytes1 v) { for (int i = 0; i < 1; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_1", x64: ["8d4701c3"], arm64: ["00040011c0035fd6"])
+	// Bytes2 mx_moves_2(Bytes2 v) { for (int i = 0; i < 2; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_2", x64: ["66897c24fe31c0660f1f840000000000fe4404fe48ffc04883f80174f30fb74424fec3"], arm64: ["ff4300d1e8031faae9330091e01b00792a6968384a0500112a692838080500911f0500f160ffff54e01b4079ff430091c0035fd6"])
+	// Bytes3 mx_moves_3(Bytes3 v) { for (int i = 0; i < 3; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_3", x64: ["66897c24fcc1ef1040887c24fe31c090fe4404fc48ffc04883f80375f30fb64c24fec1e1100fb74424fc09c8c3"], arm64: ["ff4300d10a7c50d3e8031faae9330091e01b0079ea3b00392a6968384a0500112a692838080500911f0d00f161ffff54e83b4039e91b40792041082aff430091", "c0035fd6"])
+	// Bytes4 mx_moves_4(Bytes4 v) { for (int i = 0; i < 4; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_4", x64: ["897c24fc31c0662e0f1f840000000000fe4404fc48ffc04883f80475f38b4424fcc3"], arm64: ["ff4300d1e8031faae9330091e00f00b92a6968384a0500112a692838080500911f1100f161ffff54e00f40b9ff430091c0035fd6"])
+	// Bytes8 mx_moves_8(Bytes8 v) { for (int i = 0; i < 8; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_8", x64: ["48897c24f831c0660f1f840000000000fe4404f848ffc04883f80875f3488b4424f8c3"], arm64: ["ff4300d1e8031faae9230091e00700f92a6968384a0500112a692838080500911f2100f161ffff54e00740f9ff430091c0035fd6"])
+	// Bytes12 mx_moves_12(Bytes12 v) { for (int i = 0; i < 12; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_12", x64: ["48897c24f0897424f831c00f1f440000fe4404f048ffc04883f80c75f3488b4424f08b5424f8c3"], arm64: ["e8031faae00f1ff8e9030091e10b00b92a6968384a0500112a692838080500911f3100f161ffff54e00340f9e10b40b9ff430091c0035fd6"])
+	// Bytes16 mx_moves_16(Bytes16 v) { for (int i = 0; i < 16; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_16", x64: ["48897c24f048897424f831c00f1f4000fe4404f048ffc04883f81075f3488b4424f0488b5424f8c3"], arm64: ["e8031faae007bfa9e90300912a6968384a0500112a692838080500911f4100f161ffff54e007c1a8c0035fd6"])
+	// Bytes24 mx_moves_24(Bytes24 v) { for (int i = 0; i < 24; i++) v.b[i]++; return v; }
+	image.adds("mx_moves_24", x64: ["4889f8488d4c240831d2660f1f440000fe041148ffc24883fa1875f4488b5110488950100f10010f1100c3"], arm64: ["e9031faa0a6869384a0500110a682938290500913f6100f161ffff540000c03d090840f90001803d090900f9c0035fd6"])
+	// Ints2 mx_turned_ints2(Ints2 v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_ints2", x64: ["8d043748c1ef208d0c7748c1e1204809c8c3"], arm64: ["08fc60d30900010b0805010b208108aac0035fd6"])
+	// Narrow mx_turned_narrow(Narrow v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; return v; }
+	image.adds("mx_turned_narrow", x64: ["4889f848c1e8208d0c3789fa81e20000ffff448d04764101c049c1e020c1e61101f24c09c281e700ff00004809d70fb6c14809f8c3"], arm64: ["08fc60d3093c10122a04010b2945010b0b00010b4801080b6a1d0012288108aa091c789229010aaa000109aac0035fd6"])
+	// IntFloat mx_turned_int_float(IntFloat v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_int_float", x64: ["8d043748c1ef20660f6ec701f6f30f2acef30f58c8660f7ec948c1e1204809c8c3"], arm64: ["28781f530001221e08fc60d30101271e0800010b2028201e0900261e008109aac0035fd6"])
+	// Longs2 mx_turned_longs2(Longs2 v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_longs2", x64: ["4863ca488d040f01c94863d14801f2c3"], arm64: ["48781f5300c0228b21c0288bc0035fd6"])
+	// LongInt mx_turned_long_int(LongInt v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_long_int", x64: ["4863ca488d040f8d144ec3"], arm64: ["2804020b00c0228b297c6092210108aac0035fd6"])
+	// Longs3 mx_turned_longs3(Longs3 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; return v; }
+	image.adds("mx_turned_longs3", x64: ["4863ce48014c24084889f88d14094863d248015424108d0c494863c948034c241848894c241848894f100f284424080f1107c3"], arm64: ["092c40a92a781f530c0840f929c1218b6bc12a8b4a01010b8ac12a8b092c00a90000c03d0a0800f90a0900f90001803dc0035fd6"])
+	// LongDouble mx_turned_long_double(LongDouble v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_long_double", x64: ["4863ce488d040f01c9f20f2ac9f20f58c1c3"], arm64: ["48781f532100679e00c0228b0001621e2028601e0100669ec0035fd6"])
+	// DoubleLong mx_turned_double_long(DoubleLong v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_double_long", x64: ["f20f2acef20f58c101f64863c64801f8c3"], arm64: ["4000621e0100679e48781f5321c0288b2028601e0000669ec0035fd6"])
+	// FloatIntDouble mx_turned_float_int_double(FloatIntDouble v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; return v; }
+	image.adds("mx_turned_float_int_double", x64: ["660f6ecff30f2ad648c1ef20f30f58ca660f7ec88d0c778d14760f57c9f20f2acaf20f58c148c1e1204809c8c3"], arm64: ["4000221e48781f530100271e2200679e0901020b0028211e2101621e09fc60d30801090b0a00261e4028611e408108aa0100669ec0035fd6"])
+	// DoubleFloat mx_turned_double_float(DoubleFloat v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_double_float", x64: ["f20f2ad701fff30f2adff20f58c2f30f58cbc3"], arm64: ["48781f532200271e4100621e297c60920001221e4028201e0200679e4128611e0800261e2000669e210108aac0035fd6"])
+	// Mixed4 mx_turned_mixed4(Mixed4 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; v.d += 4 * by; return v; }
+	image.adds("mx_turned_mixed4", x64: ["4863ce48014c24088d0409f20f2ac04889f8f20f58442410f20f114424108d144901542418c1e1020f57c0f30f2ac1f30f5844241cf30f1144241c488b4c2418", "48894f100f284424080f1107c3"], arm64: ["29781f532a741e53020440fd031440bd0b1040b92001621e4101221e0a0040f92901010b4ac1218b6901090b091000b94028601e6128211e0a0000f9000400fd", "011400bd0000c03d090840f90001803d090900f9c0035fd6"])
+	// Floats2 mx_turned_floats2(Floats2 v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_floats2", x64: ["f30f2acff30f58c801fff30f2ad70fc6c055f30f58c20f14c80f28c1c3"], arm64: ["08781f530200221e0301221e0028221e2128231ec0035fd6"])
+	// Floats3 mx_turned_floats3(Floats3 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; return v; }
+	image.adds("mx_turned_floats3", x64: ["f30f2ad78d043ff30f2ad8f30f58d00fc6c055f30f58c38d047f0f57dbf30f2ad80f14d0f30f58cb0f28c2c3"], arm64: ["08781f530300221e0901000b0401221e2501221e0028231e2128241e4228251ec0035fd6"])
+	// Floats4 mx_turned_floats4(Floats4 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; v.d += 4 * by; return v; }
+	image.adds("mx_turned_floats4", x64: ["f30f2ad7f30f58d08d043ff30f2ae00fc6c0558d047ff30f2ad8f30f58c40f14d0f30f58d9c1e7020f57c0f30f2ac70fc6c955f30f58c80f14d90f28c20f28cb", "c3"], arm64: ["08781f5309741e530400221e0a01000b0501221e2701221e4601221e0028241e2128251e6328271e4228261ec0035fd6"])
+	// Floats5 mx_turned_floats5(Floats5 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; v.d += 4 * by; v.e += 5 * by; return v; }
+	image.adds("mx_turned_floats5", x64: ["f30f2ac6f30f584424088d0436f30f2ac84889f8f30f11442408f30f584c240c8d0c760f57c0f30f2ac1f30f114c240cf30f5844241089f1c1e1020f57c9f30f", "2ac98d0cb6f30f11442410f30f584c2414f30f114c24140f57c0f30f2ac1f30f58442418f30f114424188b4c2418894f100f284424080f1107c3"], arm64: ["29781f532000221e2a741e530310402d2101221e2901010b4501221e2201221e4901010b6028201e2601221e8128211e0310412d6228221e031040bd8428251e", "0004002d6328261e0210012d0000c03d031000bd091040b90001803d091100b9c0035fd6"])
+	// Doubles1 mx_turned_doubles1(Doubles1 v, int32_t by) { v.a += by; return v; }
+	image.adds("mx_turned_doubles1", x64: ["f20f2acff20f58c1c3"], arm64: ["0100621e0028611ec0035fd6"])
+	// Doubles2 mx_turned_doubles2(Doubles2 v, int32_t by) { v.a += by; v.b += 2 * by; return v; }
+	image.adds("mx_turned_doubles2", x64: ["f20f2ad701fff20f2adff20f58c2f20f58cbc3"], arm64: ["08781f530200621e0301621e0028621e2128631ec0035fd6"])
+	// Doubles3 mx_turned_doubles3(Doubles3 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; return v; }
+	image.adds("mx_turned_doubles3", x64: ["4889f8f20f2ac6f20f58442408f20f114424088d0c360f57c0f20f2ac1f20f58442410f20f114424108d0c760f57c0f20f2ac1f20f58442418f20f114424180f", "284424080f1107488b4c241848894f10c3"], arm64: ["08781f530300621e0901000b0401621e2501621e0028631e2128641e4228651ec0035fd6"])
+	// Doubles4 mx_turned_doubles4(Doubles4 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; v.d += 4 * by; return v; }
+	image.adds("mx_turned_doubles4", x64: ["4889f8f20f2ac6f20f58442408f20f114424088d0c360f57c0f20f2ac1f20f58442410f20f114424108d0c760f57c0f20f2ac1f20f58442418f20f11442418c1", "e6020f57c0f20f2ac6f20f58442420f20f114424200f284424080f11070f284424180f114710c3"], arm64: ["08781f5309741e530400621e0a01000b0501621e2701621e4601621e0028641e2128651e6328671e4228661ec0035fd6"])
+	// Doubles5 mx_turned_doubles5(Doubles5 v, int32_t by) { v.a += by; v.b += 2 * by; v.c += 3 * by; v.d += 4 * by; v.e += 5 * by; return v; }
+	image.adds("mx_turned_doubles5", x64: ["f20f2ac6f20f58442408f20f114424088d04360f57c0f20f2ac0f20f584424104889f88d0c76f20f2ac9f20f11442410f20f584c24188d0cb689f2c1e2020f57", "c0f20f2ac2f20f114c2418f20f58442420f20f114424200f57c0f20f2ac1f20f58442428f20f114424280f284424080f11070f284424180f114710488b4c2428", "48894f20c3"], arm64: ["29781f532000621e2a741e530310406d2101621e2901010b4501621e2201621e4901010b6028601e2601621e8128611e0310416d6228621e031040fd8428651e", "0004006d6328661e0210016d000440ad031000fd091040f9000500ad091100f9c0035fd6"])
+end 'addsRecords'
+
+// Records after the registers are taken, and results by an address.
+function addsLateRecords(mutates image RecordedC)
+	// int64_t mx_longs2_after_five(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, Longs2 v, int64_t f) {
+	// 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * v.a + 7 * v.b + 8 * f;
+	// }
+	image.adds("mx_longs2_after_five", x64: ["488d0477488d14524801c2488d048a4b8d0c804801c1488b442408488b542410488d0440488d34d5000000004829d64a8d0cc9488d04414801f0c3"], arm64: ["0804018b4904028bca0080520801098b8908048b0809038b0801098ba8200a9b080106cb080d068b000d078bc0035fd6"])
+	// int64_t mx_longs2_after_seven(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, Longs2 v, int64_t h) {
+	// 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * v.a + 9 * v.b + 10 * h;
+	// }
+	image.adds("mx_longs2_after_seven", x64: ["488b4424204c8b542408488d3477488d14524801f2488d0c8a4b8d14804801ca4b8d0c49488d0c4a4a8d14d5000000004c29d24801ca488b4c2410488b742418", "488d34f6488d0480488d0442488d04c84801f0c3"], arm64: ["0804018b4904028bca008052eb0b40f90801098b8908048b0809038b0801098ba8200a9bea2740a9290d098b080106cb080d068b080d0a8b4a0180520801098b", "60210a9bc0035fd6"])
+	// int64_t mx_long_double_after_six(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, LongDouble v, double g) {
+	// 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * v.a + 8 * (int64_t)v.b + 9 * (int64_t)g;
+	// }
+	image.adds("mx_long_double_after_six", x64: ["488d0477488d14524801c2488d048a4b8d0c804801c14b8d0449488d0441488b4c2408488d14cd00000000f2480f2c7424104829caf2480f2cc8488d0cc94801", "c14801d1488d04f1c3"], arm64: ["0804018b4904028bca0080520801098b8908048b0809038b0801098b0900789ee000679ea8200a9b0a00789e290d098b080106cb080d068b0801098b000d0a8b", "c0035fd6"])
+	// int64_t mx_doubles2_after_seven(double a, double b, double c, double d, double e, double f, double g, Doubles2 v, double h) {
+	// 	return (int64_t)a + 2 * (int64_t)b + 3 * (int64_t)c + 4 * (int64_t)d + 5 * (int64_t)e + 6 * (int64_t)f + 7 * (int64_t)g
+	// 		+ 8 * (int64_t)v.a + 9 * (int64_t)v.b + 10 * (int64_t)h;
+	// }
+	image.adds("mx_doubles2_after_seven", x64: ["f2480f2cc0f2480f2cc9488d0448f2480f2cca488d0c494801c1f2480f2cc3488d0481f2480f2ccc488d0c894801c1f2480f2cc5488d0440488d0441f2480f2c", "ce488d14cd000000004829caf2480f2c4c24084801c2f2480f2c442410488d34c0f2480f2cc7488d0480488d0442488d04c84801f0c3"], arm64: ["0800789e2900789e4a00789e6b00789ee103406d8c00789ee20b40fd0805098b49050a8baa00789e0801098b89090c8b08090b8bcb0080520801098bc900789e", "48210b9b2a00789e0b00789e080109cb080d098b4900789e080d0a8b6a0d0b8b4b01805208010a8b20210b9bc0035fd6"])
+	// int64_t mx_floats3_after_six(float a, float b, float c, float d, float e, float f, Floats3 v, float g) {
+	// 	return (int64_t)a + 2 * (int64_t)b + 3 * (int64_t)c + 4 * (int64_t)d + 5 * (int64_t)e + 6 * (int64_t)f
+	// 		+ 7 * (int64_t)v.a + 8 * (int64_t)v.b + 9 * (int64_t)v.c + 10 * (int64_t)g;
+	// }
+	image.adds("mx_floats3_after_six", x64: ["f3480f2cc0f3480f2cc9488d0448f3480f2cca488d0c494801c1f3480f2cc3488d0481f3480f2ccc488d0c894801c1f3480f2cc5488d0440488d0441f3480f2c", "ce488d14cd000000004829ca0fc6f655f3480f2cce4801c2488d04caf3480f2ccf488d0cc9f3480f2c5424084801c1488d0492488d0441c3"], arm64: ["0800389e2900389e4a00389e6b00389ee103402d8c00389ee21340bd0805098b49050a8baa00389e0801098b89090c8b08090b8bcb0080520801098b2900389e", "e10b40bd48210b9b0a00389e2b00389e080109cb080d098b4900389e080d0a8b6a0d0b8b4b01805208010a8b20210b9bc0035fd6"])
+	// int64_t mx_longs3_after_eight(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, Longs3 v, int64_t i) {
+	// 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * v.a + 10 * v.b + 11 * v.c + 12 * i;
+	// }
+	image.adds("mx_longs3_after_eight", x64: ["488b4424304c8b5424104c8b5c2408488d3477488d14524801f2488d0c8a4b8d14804801ca4b8d0c49488d0c4a4a8d14dd000000004c29da4801ca4a8d0cd248", "8b542418488b742420488d14d2488d34b6488b7c24284c8d04bf4a8d3c47488d0440488d04814801d0488d04704801f8c3"], arm64: ["0804018b4904028bca0080528b0180524c0180520801098b8908048b0809038b0801098ba8200a9bea2740a9080106cb080d068b080d078b28210b9b492d40a9", "290d098b0801098b490940f96a01805268210c9b20210a9bc0035fd6"])
+	// Longs3 mx_longs3_of(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f) {
+	// 	return (Longs3){a + 2 * d, b + 3 * e, c + 4 * f};
+	// }
+	image.adds("mx_longs3_of", x64: ["4889f8488b7c24084a8d34464889304b8d34494801d648897008488d0cb948894810c3"], arm64: ["8a04048b0904038b4b08058b4a01018b0b0900f9092900a9c0035fd6"])
+	// Doubles4 mx_doubles4_of(int64_t a, double b, int64_t c, double d) { return (Doubles4){(double)a, b, (double)c, d}; }
+	image.adds("mx_doubles4_of", x64: ["f2480f2ad64889f8f20f11170f57d2f2480f2ad2f20f114708f20f115710f20f114f18c3"], arm64: ["2340601e0100629e0440601e2200629e2040601e8140601ec0035fd6"])
+	// LongDouble mx_long_double_of(double b, int64_t a) { return (LongDouble){a, b}; }
+	image.adds("mx_long_double_of", x64: ["4889f8c3"], arm64: ["0100669ec0035fd6"])
+end 'addsLateRecords'
+
+// Records and numbers at an address.
+function addsPlaces(mutates image RecordedC)
+	// int64_t mx_weighs_row(const Row *row) {
+	// 	if (!row) return -1;
+	// 	return row->narrow + 2 * row->wide + 3 * (int64_t)row->first.on + 4 * (int64_t)row->first.weight + 5 * (int64_t)row->flags.first
+	// 		+ 6 * (int64_t)row->flags.second + 7 * (int64_t)row->weight + 8 * (int64_t)row->shorts[0] + 9 * (int64_t)row->shorts[1]
+	// 		+ 10 * (int64_t)row->shorts[2] + 11 * (int64_t)row->half + 12 * (int64_t)row->last;
+	// }
+	image.adds("mx_weighs_row", x64: ["4885ff0f848b0000000fb607488b4f08488d04480fb64f10f3480f2c5714488d0c494801c1488d04910fb64f18488d0c894801c10fb64719488d0440488d0441", "f3480f2c4f1c488d14cd000000004829ca4801c2480fbf4720488d04c2480fbf4f22488d0cc94801c1480fbf4724f2480f2c5728488d0480488d0441488d0c92", "488d0c4a4801c10fb64730488d0440488d0481c348c7c0ffffffffc3"], arm64: ["800400b4001440bd08004039090440f90a4040390b00389e0805098b001c40bd49050a8b0a6040390c00389e001440fd0801098b49090a8b0a64403908090b8b", "cb0080520801098b094080794821ab9b0a4480790b00789e08010ccb080d0c8b4c018052080d098b490d0a8b0a4880790801098b6901805248212c9b8a018052", "6821099b09c040392021aa9bc0035fd600008092c0035fd6"])
+	// void mx_turns_row(Row *row, int32_t by) {
+	// 	row->narrow += by;
+	// 	row->wide += 2 * by;
+	// 	row->first.on = !row->first.on;
+	// 	row->first.weight += 3 * by;
+	// 	row->flags.first = !row->flags.first;
+	// 	row->flags.second = !row->flags.second;
+	// 	row->weight += 4 * by;
+	// 	row->shorts[0] += 5 * by;
+	// 	row->shorts[1] += 6 * by;
+	// 	row->shorts[2] += 7 * by;
+	// 	row->half += 8 * by;
+	// 	row->last += 9 * by;
+	// }
+	image.adds("mx_turns_row", x64: ["4000378d0436489848014708807710018d0c76f30f2ac1f30f584714f30f11471480771801807719018d0cb5000000000f57c0f30f2ac1f30f58471cf30f1147", "1c8d0cb666014f208d0440660147228d04f5000000000f57c0f20f2ac029f066014724f20f584728f20f1147288d04f6004730c3"], arm64: ["29781f53011440bd2c741e530b404039c8008052021c40bd2a01010b0d6040390e6440394001221e0a0040396b0100520b4000392b701d53ad0100524a01010b", "0d600039cd0100520a0000390a4440792828081b2028201e8101221e0a0440f98c01010b0d64003949c1298b084400796801014b0a4040794128211e6201621e", "001400bd001440fd090400f9094840794a010c0b2801080b09c040390a4000790028621e084800796801010b2801080b011c00bd08c00039001400fdc0035fd6"])
+	// void mx_sets_row(Row *row, int32_t n) {
+	// 	row->narrow = n;
+	// 	row->wide = -2 * (int64_t)n;
+	// 	row->first.on = true;
+	// 	row->first.weight = 3 * n;
+	// 	row->flags.first = false;
+	// 	row->flags.second = true;
+	// 	row->weight = -4 * n;
+	// 	row->shorts[0] = 5 * n;
+	// 	row->shorts[1] = -6 * n;
+	// 	row->shorts[2] = 7 * n;
+	// 	row->half = -8 * n;
+	// 	row->last = 9 * n;
+	// }
+	image.adds("mx_sets_row", x64: ["4088374863c6488d0c0048f7d948894f08c64710018d0c40f30f2ac1f30f11471466c7471800018d0c8500000000f7d90f57c0f30f2ac1f30f11471c8d0c8066", "894f208d0c008d0c49f7d966894f228d0cc50000000089ca29c2f7d90f57c0f20f2ac166895724f20f1147288d04c0884730c3"], arm64: ["29781f53e8031faa0100003908c521cb2a01010b4001221e2a741e53080400f9eb030a4b001400bd6001221e2b0080520b4000390b2080520b3000792b701d53", "e8030b4b001c00bd29010b4b0001621e4801010b09440079084000796801014b084800796801010b08c00039001400fdc0035fd6"])
+	// int64_t mx_turns_marks(Mark *marks, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) {
+	// 		if (marks[i].on) sum += (int64_t)(i + 1) * (int64_t)marks[i].weight;
+	// 		marks[i].on = !marks[i].on;
+	// 		marks[i].weight += (int32_t)i;
+	// 	}
+	// 	return sum;
+	// }
+	image.adds("mx_turns_marks", x64: ["4885f6744831c931c0eb260f1f4400000f57c0f30f2ac180f2018814cff30f5844cf04f30f1144cf0448ffc14839ce741e0fb614cf84d274d7f34c0f2c44cf04", "4c8d49014d0fafc14c01c0ebc331c0c3"], arm64: ["c10200b4e80300aae9031faae0031faa081100910a0000142001221e010140bd290500914a0100523f0009eb0ac11f382028201e008500bc200100540ac15f38", "cafeff34000140bd0b00389e6b2d099b6001008bf1ffff17e0031faac0035fd6"])
+	// void mx_sets_numbers(int64_t n, int8_t *a, uint8_t *b, int16_t *c, uint16_t *d, int32_t *e, uint32_t *f, int64_t *g, uint64_t *h, float *i,
+	// 	double *j, bool *k) {
+	// 	*a = n; *b = n; *c = n; *d = n; *e = n; *f = n; *g = n; *h = n; *i = n; *j = n; *k = n & 1;
+	// }
+	image.adds("mx_sets_numbers", x64: ["415653488b4424404c8b5424304c8b5c2428488b5c24204c8b74241840883e40883a6689396641893841893941893e48893bf3480f2ac749893bf3410f11020f", "57c0f2480f2ac7488b4c2438f20f11014080e7014088385b415ec3"], arm64: ["0000229ee80740f92000003940000039e90340f9ea0f40f96000007980000079000100bd0000629ee80b40f9a00000b9c00000b9e00000f9000100fd08000012", "200100f948010039c0035fd6"])
+end 'addsPlaces'
+
+// Arrays.
+function addsArrays(mutates image RecordedC)
+	// int64_t mx_turns_int8s(int8_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_int8s", x64: ["4885f6743248f7deb90100000031c090480fbe540fff4989c84c0fafc24c01c001ca88540fff488d140e48ffc248ffc14883fa0175dac331c0c3"], arm64: ["a10100b4e9031faae8031faa0a68a9382b0500913f000beb68210a9b4a010b0b0a682938e9030baa21ffff54e00308aac0035fd6e8031faae00308aac0035fd6"])
+	// int64_t mx_turns_uint8s(uint8_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_uint8s", x64: ["4885f6743148f7deb90100000031c0900fb6540fff4989d04c0fafc14c01c001ca88540fff488d140e48ffc248ffc14883fa0175dbc331c0c3"], arm64: ["a10100b4e9031faae8031faa0a6869382b0500913f000beb68210a9b4a010b0b0a682938e9030baa21ffff54e00308aac0035fd6e8031faae00308aac0035fd6"])
+	// int64_t mx_turns_int16s(int16_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_int16s", x64: ["4885f6743348f7deb90100000031c090480fbf544ffe4989c84c0fafc24c01c001ca6689544ffe488d140e48ffc248ffc14883fa0175d9c331c0c3"], arm64: ["a10100b4e9031faae8031faa2af97fd3290500913f0009eb0b68aa7828210b9b6b01090b0b682a7821ffff54e00308aac0035fd6e8031faae00308aac0035fd6"])
+	// int64_t mx_turns_uint16s(uint16_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_uint16s", x64: ["4885f6743248f7deb90100000031c0900fb7544ffe4989d04c0fafc14c01c001ca6689544ffe488d140e48ffc248ffc14883fa0175dac331c0c3"], arm64: ["a10100b4e9031faae8031faa2af97fd3290500913f0009eb0b686a7828210b9b6b01090b0b682a7821ffff54e00308aac0035fd6e8031faae00308aac0035fd6"])
+	// int64_t mx_turns_int32s(int32_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_int32s", x64: ["4885f6743148f7deb90100000031c0904863548ffc4989c84c0fafc24c01c001ca89548ffc488d140e48ffc248ffc14883fa0175dbc331c0c3"], arm64: ["e10100b4e9031faae8031faa2af57ed32c0500913f000ceb0b68aab888210b9b29010b0b2905001109682ab8e9030caae1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// int64_t mx_turns_uint32s(uint32_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_uint32s", x64: ["4885f6743048f7deb90100000031c0908b548ffc448d0411480fafd14801d04489448ffc488d140e48ffc248ffc14883fa0175dcc331c0c3"], arm64: ["e10100b4e9031faae8031faa2af57ed32c0500913f000ceb0b686ab888210b9b29010b0b2905001109682ab8e9030caae1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// int64_t mx_turns_int64s(int64_t *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_int64s", x64: ["4885f6743348f7deb90100000031c090488b54cff84989d04c0fafc14c01c04801ca488954cff8488d140e48ffc248ffc14883fa0175d9c331c0c3"], arm64: ["e10100b4e9031faae8031faa2af17dd32c0500913f000ceb0b686af868210c9b29010b8b2905009109682af8e9030caae1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// uint64_t mx_turns_uint64s(uint64_t *list, size_t count) {
+	// 	uint64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (i + 1) * list[i]; list[i] += i + 1; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_uint64s", x64: ["4885f6743348f7deb90100000031c090488b54cff84989d04c0fafc14c01c04801ca488954cff8488d140e48ffc248ffc14883fa0175d9c331c0c3"], arm64: ["e10100b4e9031faae8031faa2af17dd32c0500913f000ceb0b686af868210c9b29010b8b2905009109682af8e9030caae1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// int64_t mx_turns_floats(float *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * (int64_t)list[i]; list[i] += (int64_t)(i + 1); }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_floats", x64: ["4885f6744048f7deb90100000031c090f30f10448ffcf3480f2cd0480fafd14801d00f57c9f3480f2ac9f30f58c8f30f114c8ffc488d140e48ffc248ffc14883", "fa0175ccc331c0c3"], arm64: ["e10100b4e9031faae8031faa2af57ed3290500912101229e3f0009eb00686abc0b00389e0028211e28210b9b00682abce1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// int64_t mx_turns_doubles(double *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * (int64_t)list[i]; list[i] += (int64_t)(i + 1); }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_doubles", x64: ["4885f6744048f7deb90100000031c090f20f1044cff8f2480f2cd0480fafd14801d00f57c9f2480f2ac9f20f58c8f20f114ccff8488d140e48ffc248ffc14883", "fa0175ccc331c0c3"], arm64: ["e10100b4e9031faae8031faa2af17dd3290500912101629e3f0009eb00686afc0b00789e0028611e28210b9b00682afce1feff54e00308aac0035fd6e8031faa", "e00308aac0035fd6"])
+	// int64_t mx_turns_bools(bool *list, size_t count) {
+	// 	int64_t sum = 0;
+	// 	for (size_t i = 0; i < count; i++) { sum += (int64_t)(i + 1) * list[i]; list[i] = !list[i]; }
+	// 	return sum;
+	// }
+	image.adds("mx_turns_bools", x64: ["4885f6743248f7deb90100000031c0900fb6540fff4989d04c0fafc14c01c080f20188540fff488d140e48ffc248ffc14883fa0175dac331c0c3"], arm64: ["a10100b4e9031faae8031faa0a6869382b0500913f000beb68210a9b4a0100520a682938e9030baa21ffff54e00308aac0035fd6e8031faae00308aac0035fd6"])
+end 'addsArrays'
+
+// Pointers of C's own.
+function addsPointers(mutates image RecordedC)
+	// Counter *mx_counter_open(int32_t first) {
+	// 	if (first < 0) return NULL;
+	// 	Counter *counter = malloc(sizeof *counter);
+	// 	if (!counter) return NULL;
+	// 	counter->next = first;
+	// 	mx_live++;
+	// 	return counter;
+	// }
+	image.adds("mx_counter_open", x64: ["85ff78205389fbbf04000000ff1500000000<malloc>4885c074108918488b0d00000000<mx_live>ff015bc331c0c331c05bc3"], arm64: ["0002f837fd7bbea9f30b00f9f303002a80008052fd03009100000094<malloc>c00000b408000058<mx_live>130000b9090140b929050011090100b9", "f30b40f9fd7bc2a8c0035fd6e0031faac0035fd6"])
+	// int32_t mx_counter_sets(Counter **counter, int32_t first) {
+	// 	*counter = mx_counter_open(first);
+	// 	return *counter ? 0 : 1;
+	// }
+	image.adds("mx_counter_sets", x64: ["5553504889fb85f6781f89f5bf04000000ff1500000000<malloc>4885c0740d8928488b0d00000000<mx_live>ff01eb0231c048890331c94885c00f94", "c189c84883c4085b5dc3"], arm64: ["fd7bbea9f44f01a9f30300aafd0300918101f83780008052f403012a00000094<malloc>e80300aa000100b409000058<mx_live>140100b92a0140b9", "4a0500112a0100b902000014e8031faa680200f9f44f41a91f0100f1e0179f1afd7bc2a8c0035fd6"])
+	// int32_t mx_counter_next(Counter *counter) { return counter ? counter->next++ : -1; }
+	image.adds("mx_counter_next", x64: ["4885ff74088b078d4801890fc3b8ffffffffc3"], arm64: ["c00000b4e80300aa000040b909040011090100b9c0035fd600008012c0035fd6"])
+	// int32_t mx_counter_close(Counter *counter) {
+	// 	int32_t next = counter->next;
+	// 	free(counter);
+	// 	mx_live--;
+	// 	return next;
+	// }
+	image.adds("mx_counter_close", x64: ["538b1fff1500000000<free>488b0500000000<mx_live>ff0889d85bc3"], arm64: ["fd7bbea9f30b00f9130040b9fd03009100000094<free>08000058<mx_live>e003132af30b40f9090140b929050051090100b9fd7bc2a8c0035fd6"])
+	// int32_t mx_counters_live(void) { return mx_live; }
+	image.adds("mx_counters_live", x64: ["488b0500000000<mx_live>8b00c3"], arm64: ["08000058<mx_live>000140b9c0035fd6"])
+end 'addsPointers'
+
+// Functions that fail, end the process or take their time.
+function addsEndings(mutates image RecordedC)
+	// int32_t mx_fails(int32_t error) { *__errno_location() = error; return -1; }
+	image.adds("mx_fails", x64: ["5389fbff1500000000<__errno_location>8918b8ffffffff5bc3"], arm64: ["fd7bbea9f30b00f9fd030091f303002a00000094<__errno_location>e80300aa00008012130100b9f30b40f9fd7bc2a8c0035fd6"])
+	// int32_t mx_reads_address(uint64_t address) { return *(volatile uint8_t *)address; }
+	image.adds("mx_reads_address", x64: ["0fb607c3"], arm64: ["00004039c0035fd6"])
+	// void mx_aborts(void) { abort(); }
+	image.adds("mx_aborts", x64: ["ff2500000000<abort>"], arm64: ["00000014<abort>"])
+	// void mx_exits(int32_t code) { exit(code); }
+	image.adds("mx_exits", x64: ["ff2500000000<exit>"], arm64: ["00000014<exit>"])
+	// int32_t mx_sleeps(int32_t milliseconds) {
+	// 	Span left = {milliseconds / 1000, milliseconds % 1000 * 1000000L};
+	// 	while (nanosleep(&left, &left)) {}
+	// 	return milliseconds;
+	// }
+	image.adds("mx_sleeps", x64: ["41574156534883ec1089fb4863c74869c8d34d62104889ca48c1ea3f48c1f92601d14863c948890c2469c9e803000029c869c040420f00489848894424084989", "e64c8b3d00000000<nanosleep>0f1f8400000000004c89f74c89f641ffd785c075f389d84883c4105b415e415fc3"], arm64: ["ffc300d168ba89520a488852f31300f9480ca272ea01a072f303002a087c289bfd7b01a9fd43009109fd7fd308fd66930801090b097d80520981091b087d4093", "297d0a1b297d4093e82700a9e0030091e103009100000094<nanosleep>a0ffff35fd7b41a9e003132af31340f9ffc30091c0035fd6"])
+	// int32_t mx_writes_all(int32_t answer, int32_t result, int32_t *count, int64_t *numbers, int32_t *chosen, void **next, void *file, const char *name) {
+	// 	(void)name;
+	// 	*count = 99;
+	// 	*(int32_t *)numbers = 99;
+	// 	*chosen = answer;
+	// 	*next = result == 11 ? NULL : file;
+	// 	if (result == 12) *(volatile int32_t *)8 = 0;
+	// 	return result;
+	// }
+	image.adds("mx_writes_all", x64: ["89f0c70263000000c7016300000041893883fe0b7407488b4c2408eb0231c949890983f80c750bc704250800000000000000c3"], arm64: ["680c80523f2c0071480000b9680000b9e803869a3f300071800000b9a80000f961000054080180521f0100b9e003012ac0035fd6"])
+	// int32_t mx_writes_each(const Sent *from, int32_t *n, int64_t *row, int32_t *list, void **stream) {
+	// 	*n = from->n;
+	// 	for (int i = 0; i < 3; i++) row[i] = from->row[i];
+	// 	for (int i = 0; i < 3; i++) list[i] = from->list[i];
+	// 	*stream = from->stream;
+	// 	return from->result;
+	// }
+	image.adds("mx_writes_each", x64: ["8b07890631c0662e0f1f840000000000488b74c708488934c248ffc04883f80375ee31c06666662e0f1f8400000000008b54872089148148ffc04883f80375f0", "488b47304989008b4738c3"], arm64: ["e90300aae8031faa2a8540b82a0000b92a6968f84a6828f8082100911f6100f181ffff54e8031faa098000912a6968b86a6828b8081100911f3100f181ffff54", "083840b9091840f9e003082a890000f9c0035fd6"])
+	// void *mx_writes_on(void *n) {
+	// 	for (;;) {
+	// 		*(volatile int32_t *)n = 12;
+	// 		*(volatile int32_t *)n = 999999;
+	// 	}
+	// }
+	image.adds("mx_writes_on", x64: ["c7070c000000c7073f420f00ebf2"], arm64: ["e947885288018052e901a072080000b9090000b9feffff17"])
+	// int32_t mx_leaves_thread(int32_t *n, const char *name, void *unread) {
+	// 	(void)name; (void)unread;
+	// 	unsigned long thread;
+	// 	return pthread_create(&thread, NULL, mx_writes_on, n);
+	// }
+	image.adds("mx_leaves_thread", x64: ["504889f9488b1500000000<mx_writes_on>4889e731f6ff1500000000<pthread_create>59c3"], arm64: ["ff8300d1fd7b01a9e30300aae023009102000058<mx_writes_on>e1031faafd43009100000094<pthread_create>fd7b41a9ff830091c0035fd6"])
+end 'addsEndings'
+
+// What a library does with the worker itself. The layout of the section is the runtime's, so mx_answers_early and mx_answers_randomly take
+// where each word that they read or write lies, by its offset in bytes, from their caller: at has the request's number, the reply's
+// number, the status and the result, after those for mx_answers_early whether the worker sleeps, and for mx_answers_randomly the
+// request's kind, the kind of a close (no offset), the area's end, the area, the reply's error, its errno, the length of its text, and
+// whether the program sleeps and whether the worker does. After the offsets of both is what says that the worker sleeps, in two numbers that
+// are none: a value, and how much more for each request before. mx_answers_randomly has last what the word of a side holds that is awake
+// and woken. The section starts at the page of the text, which therefore is short.
+function addsAnswers(mutates image RecordedC)
+	// int32_t mx_worker_number(const char *command_line, int32_t from_end) {
+	// 	char line[8192];
+	// 	int file = open(command_line, 0);
+	// 	long length = read(file, line, sizeof line);
+	// 	close(file);
+	// 	long at = length;
+	// 	for (int32_t i = 0; i < from_end; i++) {
+	// 		at--;
+	// 		while (at > 0 && line[at - 1]) at--;
+	// 	}
+	// 	int32_t number = 0;
+	// 	while (at < length && line[at]) number = number * 10 + (line[at++] - '0');
+	// 	return number;
+	// }
+	image.adds("mx_worker_number", x64: ["5541574156534881ec0820000089f531db31f631c0ff1500000000<open>4189c74889e6ba0020000089c7ff1500000000<read>4989c64489ffff15", "00000000<close>85ed7e4831c94c89f0eb1466662e0f1f8400000000004889d0ffc139e974304885c0ba01000000480f4ed048ffca4889c60f1f4400004883", "fe027cda488d46ff807c34fe004889c675ecebcd4c89f04c39f07d1b31db0fbe0c0485c974118d149b48ffc08d1c5183c3d04939c675e789d84881c408200000", "5b415e415f5dc3"], arm64: ["fd7bbca9fc0b00f9fd030091f65702a9f44f03a9ff0b40d1f303012ae1031f2a00000094<open>e103009102008452f503002af603009100000094<read>", "f40300aae003152a00000094<close>7f0600718b020054e8031f2ac90a00d1ea0314aa05000014ea030baa080500111f01136ba00100545f0500f1ec030aaa", "4bb59f9a6b0500d19f0900f1ebfeff542d696c388a0500d1ec030aaa6dffff35f3ffff17ea0314aae0031f2a88020aeb4d010054e903009129010a8b4a018052", "2b154038ab0000340b2c0a1b080500f160c1005161ffff54ff0b4091f44f43a9fc0b40f9f65742a9fd7bc4a8c0035fd6"])
+	// int32_t mx_answers_early(const char *text, int32_t socket, const uint64_t *at) {
+	// 	volatile uint64_t *section = (volatile uint64_t *)((uintptr_t)text & -(uintptr_t)4096);
+	// 	uint64_t request = at[0] / 8, reply = at[1] / 8, status = at[2] / 8, result = at[3] / 8, sleeps = at[4] / 8;
+	// 	uint64_t asleep = at[5], per_number = at[6];
+	// 	char wake = 0;
+	// 	uint64_t number = section[request];
+	// 	section[status] = 0;
+	// 	section[result] = 77;
+	// 	// The worker's word says that it sleeps until the next request, by the caller's value, more by so much for each request before. Written
+	// 	// before the reply, so that a program that reads the reply wakes it.
+	// 	section[sleeps] = asleep + number * per_number;
+	// 	__atomic_store_n(&section[reply], number, __ATOMIC_RELEASE);
+	// 	if (write(socket, &wake, 1) != 1 || read(socket, &wake, 1) != 1) return -1;
+	// 	return 78;
+	// }
+	image.adds("mx_answers_early", x64: ["534883ec1089f34881e700f0ffff488b02488b4a08488b72104c8b42184c8b4a204c8b5228488b5230c644240f004883e0f8488b04074883e6f848c704370000", "00004983e0f84ac704074d000000480fafd04c01d24983e1f84a89140f4883e1f84889040f488d74240fba0100000089dfff1500000000<write>4889c1b8", "ffffffff4883f9017523488d74240fba0100000089dfff1500000000<read>4889c131c04883f9010f95c0f7d883c84e4883c4105bc3"], arm64: ["fd7bbea9482840a9fd030091f30b00f909cc74924f1840f9bf7300394b3041a908f17d924d3842a9286968f8f303012a4af17d926bf17d928cf17d922a010a8b", "0e390f9b3f692bf8abf17d92a1730091e003132a22008052af0980522f692cf82e692bf848fd9fc800000094<write>1f0400f121010054a1730091e003132a", "2200805200000094<read>c80980521f0400f100019f5a0200001400008012f30b40f9fd7bc2a8c0035fd6"])
+	// void mx_answers_randomly(const char *text, int32_t socket, uint64_t seed, const uint64_t *at) {
+	// 	volatile uint64_t *section = (volatile uint64_t *)((uintptr_t)text & -(uintptr_t)4096);
+	// 	uint64_t request = at[0] / 8, reply = at[1] / 8, status = at[2] / 8, result = at[3] / 8;
+	// 	uint64_t kind = at[4] / 8, closing = at[5], ends = at[6] / 8, area = at[7] / 8;
+	// 	uint64_t words[4] = {at[8] / 8, at[9] / 8, result, at[10] / 8};
+	// 	uint64_t program_sleeps = at[11] / 8, worker_sleeps = at[12] / 8, asleep = at[13], per_number = at[14];
+	// 	uint64_t awake = at[15], woken = at[16];
+	// 	char wakes[64];
+	// 	do {
+	// 		if (section[kind] == closing) exit(0);
+	// 		uint64_t asked = section[request], number = asked;
+	// 		volatile uint64_t *end = section + area + section[ends] / 8;
+	// 		for (int i = 0; i < 16; i++) {
+	// 			seed ^= seed << 13;
+	// 			seed ^= seed >> 7;
+	// 			seed ^= seed << 17;
+	// 			if (i < 8) end[i] = seed;
+	// 			else if (i == 8) section[status] = seed % 8 ? 0 : seed / 8 % 16;
+	// 			else if (i == 9) number += seed % 32 == 0;
+	// 			else if (i < 14) section[words[i - 10]] = seed % 4 ? seed / 4 % 64 : seed;
+	// 			// The program may sleep by now, and a word that said it is awake would keep it from being woken.
+	// 			else if (i == 14) section[program_sleeps] = seed % 4 == awake ? woken : seed % 4 < 3 ? seed % 4 : seed;
+	// 		}
+	// 		// This side does sleep until the next request, and says so as early.c's function does: a random word could ask for no wake.
+	// 		uint64_t next = asleep + asked * per_number;
+	// 		section[worker_sleeps] = next;
+	// 		__atomic_store_n(&section[reply], number, __ATOMIC_RELEASE);
+	// 		// The program is woken where it is owed a wake, as the worker does: not one that found the reply without a sleep, nor one that sleeps
+	// 		// for the next reply by now, whose word holds the value that this side's holds. A wake that nobody takes would end a later call, at
+	// 		// a moment that the machine's load picks.
+	// 		uint64_t seen = section[program_sleeps];
+	// 		while (seen != awake && seen != next && !__atomic_compare_exchange_n(&section[program_sleeps], &seen, woken, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+	// 		}
+	// 		if (seen != awake && seen != next && write(socket, wakes, 1) != 1) break;
+	// 	} while (read(socket, wakes, sizeof wakes) > 0);
+	// 	exit(0);
+	// }
+	image.adds("mx_answers_randomly", x64: ["554157415641554154534881ecb80000004989d7897424044989fe4981e600f0ffff488b01488b510848c1e803488944244848c1ea0348895424404c8b611049", "c1ec03488b411848c1e803488b512048c1ea034889542438488b51284889542430488b513048c1ea034889542428488b7138488b514048c1ea03488954245048", "8b514848c1ea0348895424584889442460488b415048c1e8034889442468488b6958488b416048c1ed0348c1e8034889442418488b41684889442410488b4170", "48894424084c8b6978488b99800000004883e6f84c01f64889742420eb1f6690ba400000008b7c2404488d742470ff1500000000<read>4885c00f8e750100", "00488b442438498b04c6483b442430750831ffff1500000000<exit>488b442448498b0cc6488b442428498b04c64883e0f8480344242031f64889ca4531c9eb", "17660f1f4400004c893cf048ffc64883fe100f84af0000004d89f849c1e00d4d31f84c89c748c1ef074c31c74989ff49c1e7114931ff4883fe0776cb83fe0974", "1e83fe0875264189f841c1e8034183e00f40f6c7074d0f45c14f8904e6ebac83e71f4883ff014883d200eb9f4883fe0d77204189f841c1e8024183e03f40f6c7", "034d0f44c7488b3cf44d8904fee979ffffff4883fe0e0f856fffffff83e7034883ff034989f84d0f44c74c39ef4c0f44c34d8904eee951ffffff666666662e0f", "1f840000000000480faf4c240848034c2410488b44241849890cc6488b442440498914c6498b04ee6666666666662e0f1f8400000000004c39e8740d4839c874", "08f0490fb11cee75ee4c39e80f8495feffff4839c80f848cfeffffba010000008b7c2404488d742470ff1500000000<write>4883f8010f846efeffff31ff", "ff1500000000<exit>4881c4b80000005b415c415d415e415f5dc3"], arm64: ["ff0304d1682440a9f85f0da96a2c41a9fd7b0aa9fd830291fa670ca97a4040f908fd43d3fc6f0ba957fd43d36afd43d3f6570ea9e81f00f928fd43d315cc7492", "693042a9f44f0fa96e3c45a9a80e088bf40302aaf303012ab68300d129fd43d3e80300f9fbfd43d3e9b302a96b2444a96c3443a9bc0e1b8b6bfd43d329fd43d3", "8cfd43d3ab273ea9c9fd43d3ec1300f96c2c46a9aa273fa9eb0f00f98bfd43d3eb0b00f96b6447a9eb0700f9abf17d92b8020b8b07000014e1030191e003132a", "0208805200000094<read>1f0000f10d0c0054e8a742a9a87a68f81f0109eb61000054e0031f2a00000094<exit>e81f40f9e9031faaa87a68f8ea1340f9", "aa7a6af8eb0308aa4af17d920a030a8b05000014547929f8290500913f4100f1800400548c3614ca3f1d00f18c1d4cca94450cca09ffff543f25007100010054", "3f210071210100548d1943d39f0940f2ac019f9aac7a37f8f0ffff179f1140f26b158b9aedffff173f3500f108010054cd0e098b8e1d42d39f0540f2ad015bf8", "8c028e9aac7a2df8e4ffff173f3900f141fcff548c0540929f0d00f18d028c9a9f0119eb4c038d9aac7a3bf8dbffff17ea0740f9e90f40f908250a9be90b40f9", "a87a29f8e90340f92bfd9fc88a0340f905000014eb031f2a5f3f03d5ea0309aaeb0100355f0119eb000200545f0108eb4001005489ff5fc83f010aebc1feff54", "9aff0bc88bffff352b008052ea0309aaabfeff3402000014e9030aaa3f0119eba1000054a7ffff17e9030aaa3f0119eb80f4ff543f0108eb40f4ff54e1030191", "e003132a2200805200000094<write>1f0400f180f3ff54e0031f2a00000094<exit>f44f4fa9f6574ea9f85f4da9fa674ca9fc6f4ba9fd7b4aa9ff030491", "c0035fd6"])
+end 'addsAnswers'
+
+// What a function of Windows of the same name does.
+function addsWindows(mutates image RecordedC)
+	// uint64_t _rotl64(uint64_t word, int32_t by) { return word << (by & 63) | word >> (-by & 63); }
+	image.adds("_rotl64", x64: ["89f14889f848d3c0c3"], arm64: ["e803014b002cc89ac0035fd6"])
+	// uint64_t _rotr64(uint64_t word, int32_t by) { return word >> (by & 63) | word << (-by & 63); }
+	image.adds("_rotr64", x64: ["89f14889f848d3c8c3"], arm64: ["002cc19ac0035fd6"])
+	// Floats2 _FCbuild(float real, float imaginary) { return (Floats2){real, imaginary}; }
+	image.adds("_FCbuild", x64: ["0f14c1c3"], arm64: ["c0035fd6"])
+	// char *_strdup(const char *text) { return strdup(text); }
+	image.adds("_strdup", x64: ["ff2500000000<strdup>"], arm64: ["00000014<strdup>"])
+	// void *_fsopen(const char *name, const char *mode, int32_t sharing) { (void)sharing; return fopen(name, mode); }
+	image.adds("_fsopen", x64: ["ff2500000000<fopen>"], arm64: ["00000014<fopen>"])
+	// int32_t fopen_s(void **stream, const char *name, const char *mode) {
+	// 	*stream = fopen(name, mode);
+	// 	return *stream ? 0 : *__errno_location();
+	// }
+	image.adds("fopen_s", x64: ["534889fb4889f74889d6ff1500000000<fopen>4889c148890331c04885c974025bc3ff1500000000<__errno_location>8b005bc3"], arm64: ["fd7bbea9f30b00f9f30300aae00301aae10302aafd03009100000094<fopen>600200f9600000b4e0031f2a0300001400000094<__errno_location>", "000040b9f30b40f9fd7bc2a8c0035fd6"])
+	// int32_t _putenv_s(const char *name, const char *value) { return setenv(name, value, 1); }
+	image.adds("_putenv_s", x64: ["ba01000000ff2500000000<setenv>"], arm64: ["2200805200000014<setenv>"])
+	// int32_t lstrlenA(const char *text) {
+	// 	int32_t length = 0;
+	// 	while (text && text[length]) length++;
+	// 	return length;
+	// }
+	image.adds("lstrlenA", x64: ["31c04885ff7417660f1f840000000000803c0700740848ffc04885ff75f2c3"], arm64: ["e00000b4e80300aae0031faa096960386900003400040091a8ffffb5c0035fd6"])
+	// int32_t lstrlenW(const wchar_t *text) {
+	// 	int32_t length = 0;
+	// 	while (text && text[length]) length++;
+	// 	return length;
+	// }
+	image.adds("lstrlenW", x64: ["31c04885ff7417660f1f840000000000833c8700740848ffc04885ff75f2c3"], arm64: ["e00000b4e80300aae0031faa097960b86900003400040091a8ffffb5c0035fd6"])
+	// uint32_t GetCurrentDirectoryA(uint32_t size, char *buffer) { return getcwd(buffer, size) ? lstrlenA(buffer) : 0; }
+	image.adds("GetCurrentDirectoryA", x64: ["534889f389fe4889dfff1500000000<getcwd>4889c131c04885c974154885db741031c0803c0300740848ffc04885db75f25bc3"], arm64: ["fd7bbea9f30b00f9f30301aae103002ae00313aafd03009100000094<getcwd>200100b4f30000b4e0031faa686a6038a800003400040091b3ffffb502000014", "e0031f2af30b40f9fd7bc2a8c0035fd6"])
+	// uint32_t GetCurrentProcessId(void) { return getpid(); }
+	image.adds("GetCurrentProcessId", x64: ["ff2500000000<getpid>"], arm64: ["00000014<getpid>"])
+	// void Sleep(uint32_t milliseconds) { mx_sleeps(milliseconds); }
+	image.adds("Sleep", x64: ["4156534883ec184863c74869c8d34d62104889ca48c1ea3f48c1f92601d14863c948894c240869c9e803000029c869c040420f0048984889442410488d5c2408", "4c8b3500000000<nanosleep>660f1f8400000000004889df4889de41ffd685c075f34883c4185b415ec3"], arm64: ["ff8300d168ba89520a488852fd7b01a9480ca272ea01a072fd430091087c289b09fd7fd308fd66930801090b097d80520981091b087d4093297d0a1b297d4093", "e82700a9e0030091e103009100000094<nanosleep>a0ffff35fd7b41a9ff830091c0035fd6"])
+	// bool PtInRect(const Rect *rect, Point point) {
+	// 	return point.x >= rect->left && point.x < rect->right && point.y >= rect->top && point.y < rect->bottom;
+	// }
+	image.adds("PtInRect", x64: ["4839377f0c483977107e06483957087e0331c0c3483957180f9fc0c3"], arm64: ["080040f93f0008ebeb000054080840f93f0008eb8a000054080440f95f0008eb6a000054e0031f2ac0035fd6080c40f95f0008ebe0a79f1ac0035fd6"])
+	// bool OffsetRect(Rect *rect, int32_t dx, int32_t dy) {
+	// 	rect->left += dx;
+	// 	rect->top += dy;
+	// 	rect->right += dx;
+	// 	rect->bottom += dy;
+	// 	return true;
+	// }
+	image.adds("OffsetRect", x64: ["4863c64801074863ca48014f084801471048014f18b001c3"], arm64: ["0a3040a9297c40930d3841a94b7c4093e80300aa4a01098b8c010b8ba901098b0a3000a9ca010b8b090800f9200080520a0d00f9c0035fd6"])
+	// bool FileTimeToSystemTime(const FileTime *file, SystemTime *time) {
+	// 	uint64_t ticks = (uint64_t)file->high << 32 | file->low;
+	// 	int64_t seconds = (int64_t)(ticks / 10000000) - 11644473600;
+	// 	Calendar c;
+	// 	if (!gmtime_r(&seconds, &c)) return false;
+	// 	time->year = c.year + 1900;
+	// 	time->month = c.month + 1;
+	// 	time->weekday = c.weekday;
+	// 	time->day = c.day;
+	// 	time->hour = c.hour;
+	// 	time->minute = c.minute;
+	// 	time->second = c.second;
+	// 	time->milliseconds = ticks / 10000 % 1000;
+	// 	return true;
+	// }
+	image.adds("FileTimeToSystemTime", x64: ["4156534883ec484889f34c8b3748b9bd427ae5d594bfd64c89f048f7e148c1ea1748b8006fef49fdffffff4801d04889442408488d7c2408488d742410ff1500", "000000<gmtime_r>4889c14885c07476b86c070000034424246689038b442420ffc0668943020fb7442428668943040fb744241c668943060fb7442418668943", "080fb74424146689430a0fb74424106689430c48ba4b598638d6c56d344c89f048f7e24889d648c1ee0b48baf0a7c64b378941004889f048f7e269c2e8030000", "29c66689730e4885c90f95c04883c4485b415ec3"], arm64: ["ff8301d1a85788d2f44f05a9140040f948afbcf2e91f9292fd7b04a9a89ad2f2e93da9f2fd030191e8d7faf2a9ffdff2f30301aa887ec89ba02300d1e1030091", "285d488ba8831ff800000094<gmtime_r>a00300b468298bd2e92b40790bfe94d2c810a7f2ea234079cb78a9f2c8bad8f2eb26d1f229b11d11a88de6f2", "2b08e0f269020079887ec89b49050011ea1b40b9690600796a0a0079ea27412908fd4bd3690e0079097d80520b7dcb9b6a12007968a1091be9334029681e0079", "6c160079691a0079f44f45a91f0000f1fd7b44a9e0079f1aff830191c0035fd6"])
+	// bool SystemTimeToFileTime(const SystemTime *time, FileTime *file) {
+	// 	Calendar c = {time->second, time->minute, time->hour, time->day, time->month - 1, time->year - 1900, 0, 0, 0, 0, NULL};
+	// 	int64_t seconds = timegm(&c);
+	// 	if (c.month != time->month - 1 || c.day != time->day || c.hour != time->hour || c.minute != time->minute || c.second != time->second) return false;
+	// 	uint64_t ticks = (uint64_t)(seconds + 11644473600) * 10000000 + time->milliseconds * 10000;
+	// 	file->low = (uint32_t)ticks;
+	// 	file->high = ticks >> 32;
+	// 	return true;
+	// }
+	image.adds("SystemTimeToFileTime", x64: ["4156534883ec384889f34989fe0fb7470c8904240fb7470a894424040fb74708894424080fb747068944240c0fb74702ffc8894424100fb7070594f8ffff8944", "241448c744241800000000c7442420000000000f57c00f114424284889e7ff1500000000<timegm>410fb74e02ffc9394c24107555410fb74e06394c240c754a", "410fb74e08394c2408753f410fb74e0a394c24047534410fb74e0c390c24752a4869c080969800410fb74e0e4869c91027000048ba00803ed5deb19d014801ca", "4801c2488913b001eb0231c04883c4385b415ec3"], arm64: ["ff8301d108184079091440790a1040790b044079f44f05a9f40300aae8270129f30301aa080c407909004079e0230091fd7b04a9ea23022968050051fd030191", "29b11d51ff1300f9e8270329ff2b00b9ff7f03a900000094<timegm>88064079e91b40b9080500513f01086be8031f2a01040054e81740b9890e40791f01096b", "61030054e81340b9891240791f01096be1020054e80f40b9891640791f01096b61020054e80b40b9891a40791f01096be101005408d09252891e40790ae28452", "0813a072087c089b2821aa9b090090d2c9a7baf2c93bd6f2a933e0f20801098b680200f92800805202000014e8031f2af44f45a9e003082afd7b44a9ff830191", "c0035fd6"])
+	// void GetSystemTime(SystemTime *time) {
+	// 	Span now;
+	// 	clock_gettime(0, &now);
+	// 	uint64_t ticks = (uint64_t)(now.seconds + 11644473600) * 10000000 + now.nanoseconds / 100;
+	// 	FileTime file = {(uint32_t)ticks, ticks >> 32};
+	// 	FileTimeToSystemTime(&file, time);
+	// }
+	image.adds("GetSystemTime", x64: ["4156534883ec584889fb488d74241031ffff1500000000<clock_gettime>486974241080969800488b4c241848ba0bd7a3703d0ad7a34889c848f7ea4801", "ca4889d048c1e83f48c1fa064801c249be00803ed5deb19d014901f64901d648b9bd427ae5d594bfd64c89f048f7e148c1ea1748b8006fef49fdffffff4801d0", "4889442408488d7c2408488d742420ff1500000000<gmtime_r>4885c07476b86c070000034424346689038b442430ffc0668943020fb744243866894304", "0fb744242c668943060fb7442428668943080fb74424246689430a0fb74424206689430c48b94b598638d6c56d344c89f048f7e14889d148c1e90b48baf0a7c6", "4b378941004889c848f7e269c2e803000029c166894b0e4883c4585b415ec3"], arm64: ["ffc301d1f44f06a9f30300aae1030091e0031f2afd7b05a9fd43019100000094<clock_gettime>69e19ad2e80740f90bd092526914aef20b13a072a02300d1", "a947c1f2e1430091e97af4f2097d499b2801088be90340f90afd469348fd488b28210b9b090090d2c9a7baf2c93bd6f2a933e0f21401098ba85788d2e91f9292", "48afbcf2e93da9f2a89ad2f2a9ffdff2e8d7faf2887ec89b285d488ba8831ff800000094<gmtime_r>a00300b468298bd2e94b40790bfe94d2c810a7f2", "ea434079cb78a9f2c8bad8f2eb26d1f229b11d11a88de6f22b08e0f269020079887ec89b49050011ea2b40b9690600796a0a0079ea27432908fd4bd3690e0079", "097d80520b7dcb9b6a12007968a1091be9334229681e00796c160079691a0079f44f46a9fd7b45a9ffc30191c0035fd6"])
+end 'addsWindows'
+
+// The library as a whole.
+function addsWhole(mutates image RecordedC)
+	// int32_t mx_numbered(void) { return mx_number; }
+	image.adds("mx_numbered", x64: ["488b0500000000<mx_number>8b00c3"], arm64: ["08000058<mx_number>000140b9c0035fd6"])
+	// void mx_exits_at_once(void) { exit(mx_code); }
+	image.adds("mx_exits_at_once", x64: ["488b0500000000<mx_code>8b38ff2500000000<exit>"], arm64: ["08000058<mx_code>000140b900000014<exit>"])
+	// void mx_faults_at_once(void) { *(volatile int32_t *)8 = 0; }
+	image.adds("mx_faults_at_once", x64: ["c704250800000000000000c3"], arm64: ["080180521f0100b9c0035fd6"])
+end 'addsWhole'

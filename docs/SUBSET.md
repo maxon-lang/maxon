@@ -13,9 +13,9 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   `is noncopyable` right after its name (`type Socket is noncopyable`; never an `enum`), which takes `Copyable` from it,
   and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
   destructors"). A `service` is a `type` written with `service` in place of `type`
-  (see "Services"). A `foreign type`, on x64-windows, is a C library that a worker process runs: its `foreign function`s
-  have no body, the compiler supplies its `open`, `close` and `lastError`, and every call of C waits (LANGUAGE_REFERENCE.md,
-  "Foreign Libraries"). A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
+  (see "Services"). A `foreign type`, on x64-windows, x64-linux and arm64-linux, is a C library that a worker process
+  runs: its `foreign function`s have no body, the compiler supplies its `open`, `close` and `lastError`, and every call
+  of C waits (LANGUAGE_REFERENCE.md, "Foreign Libraries"). A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
   never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`).
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.

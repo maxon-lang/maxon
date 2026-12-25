@@ -1,0 +1,639 @@
+// Shared objects of Linux that a test writes from bytes, since no test has a C compiler: the counterpart of dlls.maxon. The functions and
+// their machine code are recorded_c.maxon's. Only the container is written here: the ELF file, for x64 and for arm64, that the loaders of
+// glibc and of musl take.
+// with: recorded_c
+
+// SoProcessor is the processor that a shared object is for.
+export enum SoProcessor
+	x64
+	arm64
+
+	// own is the processor of the program itself.
+	export static function own() returns Self
+		#if arch(arm64)
+			return SoProcessor.arm64
+		#else
+			return SoProcessor.x64
+		#endif
+	end 'own'
+end 'SoProcessor'
+
+// SoStart is what a shared object does as it is loaded, before dlopen returns.
+export union SoStart
+	nothing
+	// It ends the process by exit with a code.
+	exits(code SoNumber)
+	// It ends the process by abort.
+	aborts
+	// It writes to an address that no process has.
+	faults
+end 'SoStart'
+
+export typealias SoNumber = int(0 to 255)
+
+// The brackets around the name of a relocation among the digits of a function.
+let soNameStarts = 0x3C
+
+let soNameEnds = 0x3E
+
+// The name that every library of dlls.maxon has its function by.
+let soCopyName = "which_copy"
+
+// The function of a library that soNeeding needs.
+let soNeededName = "needed_copy"
+
+// libraryOfC is a shared object that exports every function of recordedC.
+export function libraryOfC(processor SoProcessor = SoProcessor.own()) returns ByteArray
+	var image = SharedObject.ofC(processor)
+	return image.written()
+end 'libraryOfC'
+
+// soOf is libraryOfC with a which_copy and a needed_copy that return a number, and something done as it is loaded.
+export function soOf(number SoNumber, start SoStart = SoStart.nothing, processor SoProcessor = SoProcessor.own()) returns ByteArray
+	var image = SharedObject.ofC(processor)
+	image.number = number
+	image.exports("mx_numbered", named: soCopyName)
+	image.exports("mx_numbered", named: soNeededName)
+	match start 'start'
+		nothing then return image.written()
+		exits(code) then image.starts("mx_exits_at_once", code: code)
+		aborts then image.starts("mx_aborts")
+		faults then image.starts("mx_faults_at_once")
+	end 'start'
+	return image.written()
+end 'soOf'
+
+// soRunning is libraryOfC with a which_copy that is the recorded function of a name.
+export function soRunning(name String, processor SoProcessor = SoProcessor.own()) returns ByteArray
+	var image = SharedObject.ofC(processor)
+	image.exports(name, named: soCopyName)
+	return image.written()
+end 'soRunning'
+
+// soNeeding is libraryOfC with a which_copy that returns 100 more than the needed_copy of another library, which soOf's have, and which it
+// names as one it needs. The loader looks for that one in the library's own directory where the library says so, by a DT_RUNPATH of
+// $ORIGIN, and else where it looks for any; musl looks in the program's directory too.
+export function soNeeding(library String, besideItself bool, processor SoProcessor = SoProcessor.own()) returns ByteArray
+	var image = SharedObject.ofC(processor)
+	image.addsRecorded(recordedAsksNeeded())
+	image.exports("mx_asks_needed", named: soCopyName)
+	image.needed.push(library.clone())
+	image.besideItself = besideItself
+	return image.written()
+end 'soNeeding'
+
+// soFaultingAtLookup is libraryOfC with a which_copy whose address a function of the library gives as it is looked up, which glibc calls
+// then, and which writes to an address that no process has.
+export function soFaultingAtLookup(processor SoProcessor = SoProcessor.own()) returns ByteArray
+	var image = SharedObject.ofC(processor)
+	image.resolves(soCopyName, by: "mx_faults_at_once")
+	return image.written()
+end 'soFaultingAtLookup'
+
+// noLibrary is a file that no loader takes for a library. It is longer than an ELF header, so that the loader says so and not that the
+// file is too short.
+export function noLibrary() returns ByteArray
+	var text = ""
+	for _ in 0 upto 8 'lines'
+		text = "{text}this file is no library\n"
+	end 'lines'
+	return text.toByteArray()
+end 'noLibrary'
+
+typealias SoPlace = int(0 to u32.max)
+
+let elfHeaderBytes = 64
+
+let elfProgramBytes = 56
+
+let elfProgramCount = 4
+
+let elfSymbolBytes = 24
+
+let elfRelocationBytes = 24
+
+// Segments of different rights lie in different pages, whatever size the pages of a processor have.
+let elfPageBytes = 0x10000
+
+let elfSharedObject = 3
+
+let elfVersion = 1
+
+let elfMachineX64 = 62
+
+let elfMachineArm64 = 183
+
+let elfSegmentLoaded = 1
+
+let elfSegmentDynamic = 2
+
+let elfSegmentStack = 0x6474E551
+
+let elfReadable = 4
+
+let elfRunnable = 1
+
+let elfWritable = 2
+
+let elfSymbolElsewhere = 0x10
+
+let elfSymbolData = 0x11
+
+let elfSymbolFunction = 0x12
+
+// A symbol whose address is what its function returns, STT_GNU_IFUNC, which glibc calls as the symbol is looked up.
+let elfSymbolResolver = 0x1A
+
+// Any number but 0 of a section says that the object has the symbol itself.
+let elfOwnSection = 1
+
+// The relocations that write the address of a symbol in a word, and that of a place of the object.
+let elfAddressX64 = 6
+
+let elfRelativeX64 = 8
+
+let elfAddressArm64 = 1025
+
+let elfRelativeArm64 = 1027
+
+let elfTagNeeded = 1
+
+let elfTagHash = 4
+
+let elfTagStrings = 5
+
+let elfTagSymbols = 6
+
+let elfTagRelocations = 7
+
+let elfTagRelocationsBytes = 8
+
+let elfTagRelocationBytes = 9
+
+let elfTagStringsBytes = 10
+
+let elfTagSymbolBytes = 11
+
+let elfTagName = 14
+
+let elfTagStarters = 25
+
+let elfTagStartersBytes = 27
+
+let elfTagRunPath = 29
+
+// The name that every object gives itself, which is none that a case has a file of: a loader takes a library that is loaded already for one
+// that is asked for by the name it gives itself.
+let soOwnName = "libmx-recorded.so"
+
+let soWordBytes = 8
+
+let soNumberBytes = 4
+
+// The head of a table of names of one bucket: how many buckets, how many symbols, and the bucket.
+let soHashHeadBytes = 12
+
+let soFunctionAlignment = 16
+
+// An instruction of arm64 that reaches a word holds its distance in instructions: a load in 19 bits, a branch in 26.
+let soInstructionBytes = 4
+
+let soLoadOpcode = 0x58
+
+let soLoadField = 0x7FFFF
+
+let soLoadShift = 5
+
+let soBranchOpcode = 0x14
+
+let soBranchLinkOpcode = 0x94
+
+// A branch of arm64 to a function by its name goes to a veneer, as a linker has it: ldr x16, the word of its address; br x16.
+let soVeneerBytes = 8
+
+let soLoadsX16 = 0x58000010
+
+let soBranchesToX16 = 0xD61F0200
+
+enum SoSymbolKind
+	inCode
+	inData
+	elsewhere
+	// The function at the place gives the address, as the name is looked up.
+	resolver
+end 'SoSymbolKind'
+
+// SoSymbol is a name of the object's table of symbols, and where what it names starts in the code or among the numbers.
+type SoSymbol
+	export let name as String
+	export let kind as SoSymbolKind
+	export let at as SoPlace
+	export let bytes as SoPlace
+
+	static function of(name String, kind SoSymbolKind, at SoPlace, bytes SoPlace) returns Self
+		return Self{name: name.clone(), kind: kind, at: at, bytes: bytes}
+	end 'of'
+end 'SoSymbol'
+
+typealias SoSymbols = Array with SoSymbol
+
+// SoMark is four bytes of the code that are to reach the word of a name, by its place among the names that the code reaches.
+type SoMark
+	export let at as SoPlace
+	export let word as SoPlace
+
+	static function of(at SoPlace, word SoPlace) returns Self
+		return Self{at: at, word: word}
+	end 'of'
+end 'SoMark'
+
+typealias SoMarks = Array with SoMark
+
+typealias SoPlaces = Array with SoPlace
+
+type SharedObject
+	let processor as SoProcessor
+	var text as ByteArray
+	var marks as SoMarks
+	var symbols as SoSymbols
+	// The names whose addresses the loader fills in, each in a word of the data.
+	var reached as StringArray
+	export var number as SoNumber
+	export var exitCode as SoNumber
+	// Where the functions are in the code that the loader calls once the object is loaded.
+	export var starters as SoPlaces
+	export var needed as StringArray
+	export var besideItself as bool
+
+	static function ofC(processor SoProcessor) returns Self
+		var image = Self{processor: processor, text: ByteArray.create(0), marks: SoMarks.create(0), symbols: SoSymbols.create(0), reached: StringArray.create(0), number: 0, exitCode: 0, starters: SoPlaces.create(0), needed: ["libc.so.6", "libpthread.so.0"], besideItself: false}
+		image.symbols.push(SoSymbol.of("mx_number", kind: SoSymbolKind.inData, at: 0, bytes: soNumberBytes))
+		image.symbols.push(SoSymbol.of("mx_code", kind: SoSymbolKind.inData, at: soNumberBytes, bytes: soNumberBytes))
+		image.symbols.push(SoSymbol.of("mx_live", kind: SoSymbolKind.inData, at: soNumberBytes * 2, bytes: soNumberBytes))
+		image.addsRecorded(recordedC())
+		return image
+	end 'ofC'
+
+	// addsRecorded appends the code of each recorded function for the object's processor.
+	function addsRecorded(mutates self, from RecordedC)
+		for entry in from.functions 'functions'
+			adds(entry.name, x64: entry.x64, arm64: entry.arm64)
+		end 'functions'
+	end 'addsRecorded'
+
+	function adds(mutates self, name String, x64 StringArray, arm64 StringArray)
+		while text.count() mod soFunctionAlignment != 0 'padding'
+			text.push(0)
+		end 'padding'
+		let start = soPlace(text.count())
+		match processor 'processor'
+			x64 then takes(x64)
+			arm64 then takes(arm64)
+		end 'processor'
+		symbols.push(SoSymbol.of(name, kind: SoSymbolKind.inCode, at: start, bytes: soLess(soPlace(text.count()), by: start)))
+	end 'adds'
+
+	// takes appends the bytes of lines of digits, where a name in angle brackets may be divided by the end of no line. It reads the bytes
+	// one by one, since a test of the runtime, which compiles this file too, has no member of the library's that divides a text.
+	function takes(mutates self, lines StringArray)
+		for line in lines 'lines'
+			var digits = ByteArray.create(0)
+			var name = ByteArray.create(0)
+			var isName = false
+			for character in line.toByteArray() 'characters'
+				if character == soNameStarts 'starts'
+					takesDigits(digits)
+					digits.clear()
+					isName = true
+				end 'starts' else if character == soNameEnds 'ends'
+					let word = wordOf(String.from(name))
+					marks.push(SoMark.of(soLess(soPlace(text.count()), by: soInstructionBytes), word: word))
+					name.clear()
+					isName = false
+				end 'ends' else if isName 'named'
+					name.push(character)
+				end 'named' else 'digit'
+					digits.push(character)
+				end 'digit'
+			end 'characters'
+			takesDigits(digits)
+		end 'lines'
+	end 'takes'
+
+	function takesDigits(mutates self, digits ByteArray)
+		var high = 0 as SoDigit
+		for (i, character) in digits.enumerated() 'digits'
+			let digit = soDigit(character)
+			if i mod 2 == 1 then text.push((high * 16 + digit) as Byte)
+			high = digit
+		end 'digits'
+	end 'takesDigits'
+
+	// wordOf is the place of a name among those that the code reaches, which it joins the first time.
+	function wordOf(mutates self, name String) returns SoPlace
+		for (i, known) in reached.enumerated() 'reached'
+			if known == name then return soPlace(i as Count)
+		end 'reached'
+		reached.push(name.clone())
+		return soPlace(reached.count() - 1)
+	end 'wordOf'
+
+	// placeOf is the index of a name among the symbols.
+	function placeOf(name String) returns SoPlace
+		for (i, symbol) in symbols.enumerated() 'symbols'
+			if symbol.name == name then return soPlace(i as Count)
+		end 'symbols'
+		panic("the shared object has no symbol of the name {name}")
+	end 'placeOf'
+
+	function isKnown(name String) returns bool
+		for symbol in symbols 'symbols'
+			if symbol.name == name then return true
+		end 'symbols'
+		return false
+	end 'isKnown'
+
+	// recorded is the symbol of a name that the object has.
+	function recorded(name String) returns SoSymbol
+		return (try symbols.get(placeOf(name) as Count) otherwise panic("a symbol past the last")).clone()
+	end 'recorded'
+
+	// exports gives a function another name beside its own.
+	export function exports(mutates self, name String, named String)
+		let known = recorded(name)
+		symbols.push(SoSymbol.of(named, kind: known.kind, at: known.at, bytes: known.bytes))
+	end 'exports'
+
+	// resolves exports a name whose address a function of the object gives.
+	export function resolves(mutates self, name String, by String)
+		let known = recorded(by)
+		symbols.push(SoSymbol.of(name, kind: SoSymbolKind.resolver, at: known.at, bytes: known.bytes))
+	end 'resolves'
+
+	// starts has the loader call a function as it loads the object, with a code where that one reads any.
+	export function starts(mutates self, name String, code SoNumber = 0)
+		starters.push(recorded(name).at)
+		exitCode = code
+	end 'starts'
+
+	// written is the file: the headers, the tables that the loader reads, the code, and then in pages of their own the words that the loader
+	// fills in, the numbers and the dynamic section. What is before those is as far from the start in memory as in the file, and
+	// they are elfPageBytes farther.
+	export function written(mutates self) returns ByteArray
+		for name in reached 'reached'
+			if not isKnown(name) then symbols.push(SoSymbol.of(name, kind: SoSymbolKind.elsewhere, at: 0, bytes: 0))
+		end 'reached'
+		var strings = [0] as ByteArray
+		var names = SoPlaces.create(0)
+		for symbol in symbols 'symbols'
+			names.push(soText(strings, text: symbol.name))
+		end 'symbols'
+		var dynamic = ByteArray.create(0)
+		for library in needed 'needed'
+			soTag(dynamic, tag: elfTagNeeded, value: soText(strings, text: library))
+		end 'needed'
+		soTag(dynamic, tag: elfTagName, value: soText(strings, text: soOwnName))
+		if besideItself then soTag(dynamic, tag: elfTagRunPath, value: soText(strings, text: "$ORIGIN"))
+		let veneersAt = soPlace(text.count())
+		let words = soPlace(reached.count())
+		let symbolCount = soPlace(symbols.count() + 1)
+		let veneers = soStep(0, count: words, each: soVeneerBytes) if processor == SoProcessor.arm64 else 0
+		let hashAt = elfHeaderBytes + elfProgramCount * elfProgramBytes
+		let symbolsAt = soAligned(soStep(hashAt + soHashHeadBytes, count: symbolCount, each: soNumberBytes))
+		let stringsAt = soStep(symbolsAt, count: symbolCount, each: elfSymbolBytes)
+		let relocationsAt = soAligned(soPlace(stringsAt + soPlace(strings.count())))
+		let relocationsBytes = soStep(0, count: soPlace(words + soPlace(starters.count())), each: elfRelocationBytes)
+		let codeAt = soAligned(soPlace(relocationsAt + relocationsBytes))
+		let codeEnd = soPlace(codeAt + veneersAt + veneers)
+		let dataAt = soAligned(codeEnd)
+		let wordsAt = soPlace(dataAt + elfPageBytes)
+		let starterAt = soStep(wordsAt, count: words, each: soWordBytes)
+		let numbersAt = soStep(starterAt, count: soPlace(starters.count()), each: soWordBytes)
+		let dynamicAt = soAligned(soPlace(numbersAt + soNumberBytes * 3))
+		resolve(soLess(wordsAt, by: codeAt), veneersAt: veneersAt)
+		soTag(dynamic, tag: elfTagHash, value: hashAt)
+		soTag(dynamic, tag: elfTagStrings, value: stringsAt)
+		soTag(dynamic, tag: elfTagStringsBytes, value: soPlace(strings.count()))
+		soTag(dynamic, tag: elfTagSymbols, value: symbolsAt)
+		soTag(dynamic, tag: elfTagSymbolBytes, value: elfSymbolBytes)
+		soTag(dynamic, tag: elfTagRelocations, value: relocationsAt)
+		soTag(dynamic, tag: elfTagRelocationsBytes, value: relocationsBytes)
+		soTag(dynamic, tag: elfTagRelocationBytes, value: elfRelocationBytes)
+		if starters.count() > 0 'starter'
+			soTag(dynamic, tag: elfTagStarters, value: starterAt)
+			soTag(dynamic, tag: elfTagStartersBytes, value: soStep(0, count: soPlace(starters.count()), each: soWordBytes))
+		end 'starter'
+		soTag(dynamic, tag: 0, value: 0)
+		var file = ByteArray.create(0)
+		header(file)
+		let dynamicBytes = soPlace(dynamic.count())
+		soSegment(file, kind: elfSegmentLoaded, rights: elfReadable + elfRunnable, at: 0, address: 0, bytes: codeEnd)
+		soSegment(file, kind: elfSegmentLoaded, rights: elfReadable + elfWritable, at: dataAt, address: wordsAt, bytes: soLess(soPlace(dynamicAt + dynamicBytes), by: wordsAt))
+		soSegment(file, kind: elfSegmentDynamic, rights: elfReadable + elfWritable, at: soLess(dynamicAt, by: elfPageBytes), address: dynamicAt, bytes: dynamicBytes)
+		soSegment(file, kind: elfSegmentStack, rights: elfReadable + elfWritable, at: 0, address: 0, bytes: 0)
+		// One bucket holds every symbol, each the head of those before it, so that no name needs a hash.
+		soNumbers(file, values: [1, symbolCount, soPlace(symbols.count()), 0])
+		for i in 0 upto symbols.count() 'chain'
+			soNumbers(file, values: [soPlace(i)])
+		end 'chain'
+		soPad(file, to: symbolsAt)
+		soZeros(file, count: elfSymbolBytes)
+		for (i, symbol) in symbols.enumerated() 'table'
+			soNumbers(file, values: [try names.get(i) otherwise panic("a symbol with no name")])
+			symbolPlaced(file, symbol: symbol, codeAt: codeAt, numbersAt: numbersAt)
+		end 'table'
+		file.append(strings)
+		soPad(file, to: relocationsAt)
+		for (i, name) in reached.enumerated() 'relocations'
+			let word = soStep(wordsAt, count: soPlace(i as Count), each: soWordBytes)
+			let symbol = recorded(name)
+			// What the object has itself is reached there, and not in another library that has the name too, which a library that needs this one
+			// would else put before it.
+			match symbol.kind 'kind'
+				inCode then relocates(file, word: word, to: soPlace(codeAt + symbol.at))
+				inData then relocates(file, word: word, to: soPlace(numbersAt + symbol.at))
+				elsewhere then binds(file, word: word, name: name)
+				resolver then panic("the object's code reaches {name}, which has no address of its own")
+			end 'kind'
+		end 'relocations'
+		for (i, place) in starters.enumerated() 'starters'
+			relocates(file, word: soStep(starterAt, count: soPlace(i as Count), each: soWordBytes), to: soPlace(codeAt + place))
+		end 'starters'
+		soPad(file, to: codeAt)
+		file.append(text.clone())
+		soPad(file, to: soLess(numbersAt, by: elfPageBytes))
+		soNumbers(file, values: [number as SoPlace, exitCode as SoPlace, 0])
+		soPad(file, to: soLess(dynamicAt, by: elfPageBytes))
+		file.append(dynamic)
+		return file
+	end 'written'
+
+	// relocates appends the relocation by which a word gets the address of a place of the object.
+	function relocates(mutates file ByteArray, word SoPlace, to SoPlace)
+		soAppend(file, value: word, bytes: soWordBytes)
+		soAppend(file, value: elfRelativeX64 if processor == SoProcessor.x64 else elfRelativeArm64, bytes: soWordBytes)
+		soAppend(file, value: to, bytes: soWordBytes)
+	end 'relocates'
+
+	// binds appends the relocation by which a word gets the address of a name of another library.
+	function binds(mutates file ByteArray, word SoPlace, name String)
+		soAppend(file, value: word, bytes: soWordBytes)
+		soAppend(file, value: elfAddressX64 if processor == SoProcessor.x64 else elfAddressArm64, bytes: soNumberBytes)
+		soAppend(file, value: soPlace(placeOf(name) + 1), bytes: soNumberBytes)
+		soAppend(file, value: 0, bytes: soWordBytes)
+	end 'binds'
+
+	function header(mutates file ByteArray)
+		// The magic number, and that the file is of 64-bit words, their lowest byte first.
+		file.append([0x7F, 0x45, 0x4C, 0x46, 2, 1, elfVersion])
+		soPad(file, to: 16)
+		soAppend(file, value: elfSharedObject, bytes: 2)
+		soAppend(file, value: elfMachineX64 if processor == SoProcessor.x64 else elfMachineArm64, bytes: 2)
+		soAppend(file, value: elfVersion, bytes: 4)
+		// Where it is entered, which it is not, where its segments are told, and that it has no sections.
+		soAppend(file, value: 0, bytes: 8)
+		soAppend(file, value: elfHeaderBytes, bytes: 8)
+		soAppend(file, value: 0, bytes: 8)
+		soAppend(file, value: 0, bytes: 4)
+		soAppend(file, value: elfHeaderBytes, bytes: 2)
+		soAppend(file, value: elfProgramBytes, bytes: 2)
+		soAppend(file, value: elfProgramCount, bytes: 2)
+		soPad(file, to: elfHeaderBytes)
+	end 'header'
+
+	// symbolPlaced appends what follows the name in a symbol's entry.
+	function symbolPlaced(mutates file ByteArray, symbol SoSymbol, codeAt SoPlace, numbersAt SoPlace)
+		let kind = match symbol.kind 'kind'
+			inCode gives elfSymbolFunction
+			inData gives elfSymbolData
+			elsewhere gives elfSymbolElsewhere
+			resolver gives elfSymbolResolver
+		end 'kind'
+		let base = match symbol.kind 'base'
+			inCode or
+			resolver gives codeAt
+			inData gives numbersAt
+			elsewhere gives 0
+		end 'base'
+		soAppend(file, value: kind, bytes: 2)
+		soAppend(file, value: 0 if symbol.kind == SoSymbolKind.elsewhere else elfOwnSection, bytes: 2)
+		soAppend(file, value: soPlace(base + symbol.at), bytes: soWordBytes)
+		soAppend(file, value: symbol.bytes, bytes: soWordBytes)
+	end 'symbolPlaced'
+
+	// resolve appends the veneers and has each mark reach the word of its name, or its veneer. Both places are counted from the start of the
+	// code.
+	function resolve(mutates self, wordsAt SoPlace, veneersAt SoPlace)
+		if processor == SoProcessor.arm64 'veneers'
+			for i in 0 upto reached.count() 'reached'
+				let at = soPlace(text.count())
+				soAppend(text, value: soLoadsX16 or soLoadDistance(soLess(soStep(wordsAt, count: soPlace(i), each: soWordBytes), by: at)), bytes: soInstructionBytes)
+				soAppend(text, value: soBranchesToX16, bytes: soInstructionBytes)
+			end 'reached'
+		end 'veneers'
+		for mark in marks 'marks'
+			let word = soStep(wordsAt, count: mark.word, each: soWordBytes)
+			let field = match processor 'processor'
+				x64 gives soLess(word, by: soPlace(mark.at + soInstructionBytes))
+				arm64 gives soReaching(text, at: mark.at, word: word, veneer: soStep(veneersAt, count: mark.word, each: soVeneerBytes))
+			end 'processor'
+			soReplace(text, at: mark.at, value: field)
+		end 'marks'
+	end 'resolve'
+end 'SharedObject'
+
+// soReaching is an instruction of arm64 that is told where it goes: a load from the word of a name, or a branch to its veneer.
+function soReaching(text ByteArray, at SoPlace, word SoPlace, veneer SoPlace) returns SoPlace
+	var instruction = 0 as SoPlace
+	for i in 0 upto soInstructionBytes 'bytes'
+		instruction = instruction or ((try text.get(at + i) otherwise panic("a mark past the end of the code")) as SoPlace) shl (i * 8)
+	end 'bytes'
+	let opcode = instruction shr 24
+	if opcode == soLoadOpcode then return instruction or soLoadDistance(soLess(word, by: at))
+	if opcode == soBranchOpcode or opcode == soBranchLinkOpcode then return instruction or soLess(veneer, by: at) / soInstructionBytes
+	panic("an instruction at {at} reaches a name and is neither a load nor a branch")
+end 'soReaching'
+
+function soLoadDistance(bytes SoPlace) returns SoPlace
+	let distance = bytes / soInstructionBytes
+	if distance > soLoadField / 2 then panic("a word is too far for a load to reach")
+	return soPlace(distance shl soLoadShift)
+end 'soLoadDistance'
+
+typealias SoDigit = int(0 to 15)
+
+function soDigit(character Byte) returns SoDigit
+	if character >= 0x30 and character <= 0x39 then return character - 0x30
+	if character >= 0x61 and character <= 0x66 then return character - 0x61 + 10
+	panic("a character of {character} is no hexadecimal digit")
+end 'soDigit'
+
+function soPlace(count Count) returns SoPlace
+	return try count as SoPlace otherwise panic("a shared object is longer than its places reach")
+end 'soPlace'
+
+function soLess(at SoPlace, by SoPlace) returns SoPlace
+	return try at - by otherwise panic("{at} is not past {by} in a shared object")
+end 'soLess'
+
+// soStep is the place of an entry of a table that starts at a place.
+function soStep(from SoPlace, count SoPlace, each SoPlace) returns SoPlace
+	return try from + count * each otherwise panic("a table of a shared object is longer than its places reach")
+end 'soStep'
+
+function soAligned(at SoPlace) returns SoPlace
+	return soPlace((at + soFunctionAlignment - 1) / soFunctionAlignment * soFunctionAlignment)
+end 'soAligned'
+
+// soAppend appends a number of a few bytes, its lowest first.
+function soAppend(mutates to ByteArray, value SoPlace, bytes SoWidth)
+	for i in 0 upto bytes 'bytes'
+		to.push(((value shr (i * 8)) and 0xFF) as Byte)
+	end 'bytes'
+end 'soAppend'
+
+typealias SoWidth = int(0 to 8)
+
+function soReplace(mutates text ByteArray, at SoPlace, value SoPlace)
+	for i in 0 upto soInstructionBytes 'bytes'
+		try text.set(at + i, value: ((value shr (i * 8)) and 0xFF) as Byte) otherwise panic("a mark past the end of the code")
+	end 'bytes'
+end 'soReplace'
+
+function soNumbers(mutates to ByteArray, values SoPlaces)
+	for value in values 'values'
+		soAppend(to, value: value, bytes: soNumberBytes)
+	end 'values'
+end 'soNumbers'
+
+function soZeros(mutates to ByteArray, count SoPlace)
+	for _ in 0 upto count 'zeros'
+		to.push(0)
+	end 'zeros'
+end 'soZeros'
+
+// soPad appends zeros up to a place that the plan of the file has, which is none before its end.
+function soPad(mutates file ByteArray, to SoPlace)
+	soZeros(file, count: soLess(to, by: soPlace(file.count())))
+end 'soPad'
+
+// soText appends a zero-terminated text to the table of strings, and gives where it starts there.
+function soText(mutates strings ByteArray, text String) returns SoPlace
+	let at = soPlace(strings.count())
+	strings.append(text.toByteArray())
+	strings.push(0)
+	return at
+end 'soText'
+
+function soTag(mutates dynamic ByteArray, tag SoPlace, value SoPlace)
+	soAppend(dynamic, value: tag, bytes: soWordBytes)
+	soAppend(dynamic, value: value, bytes: soWordBytes)
+end 'soTag'
+
+function soSegment(mutates file ByteArray, kind SoPlace, rights SoPlace, at SoPlace, address SoPlace, bytes SoPlace)
+	soAppend(file, value: kind, bytes: 4)
+	soAppend(file, value: rights, bytes: 4)
+	for place in [at, address, address, bytes, bytes, elfPageBytes] as SoPlaces 'places'
+		soAppend(file, value: place, bytes: soWordBytes)
+	end 'places'
+end 'soSegment'

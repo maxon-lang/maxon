@@ -683,7 +683,7 @@ greaterThan equalTo greaterThan 5
 ## Foreign
 
 What a `foreign type` and its calls into C are made of. A program names no module to use them. A `foreign type` is
-declared for x64-windows alone (`E3104` elsewhere).
+declared for x64-windows, x64-linux and arm64-linux (`E3104` elsewhere).
 
 ### C types
 
@@ -706,12 +706,12 @@ A number crosses to C as one of these aliases or a typealias that implements one
 | `CSize` | `size_t` | `int(0 to u64.max)` |
 | `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses |
 | `CDouble` | `double` | `float(f64.min to f64.max)` |
-| `WideText` | `const wchar_t *` | UTF-16 with a terminator, never a result |
-| `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with |
+| `WideText` | `const wchar_t *` | with a terminator, UTF-16 on Windows and UTF-32 on Linux, never a result |
+| `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with: on Windows its exit code, on Linux the number of the signal that ended it or the code that it gave to `exit` |
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `WideText.from(text String)` | `WideText` | `text` as UTF-16. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of `text` makes the call that lends the value throw `ForeignError.textHoldsZero`. |
+| `WideText.from(text String)` | `WideText` | `text` as `wchar_t`s of the system. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of `text` makes the call that lends the value throw `ForeignError.textHoldsZero`. |
 
 ### ForeignError
 
@@ -728,8 +728,9 @@ union ForeignError implements Error
 end 'ForeignError'
 ```
 
-Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call.
-`exited`: the library ended the worker during the call. `ended`: the worker had already died, so no
+Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux of any signal, or answered it as no worker does and was ended for that; the code is
+the exception's on Windows and the signal's number on Linux, where such an answer gives 9.
+`exited`: the library ended the worker during the call; on Linux the code is 0 to 255. `ended`: the worker had already died, so no
 call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, C has already run.
@@ -759,9 +760,11 @@ union ForeignOpenError implements Error
 end 'ForeignOpenError'
 ```
 
-The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded.
+The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded; the reason is
+the loader's text on Linux and the system's error code on Windows, or says what is wrong with the name.
 `symbolNotFound`: no library of the type has a function of this name. `workerNotStarted`: no worker process could be
-started, or it died while it loaded a library or looked up a function; the reason says which.
+started, or it died while it loaded a library or looked up a function; the reason says how, and names the library that it
+was loading.
 
 ### ForeignLastError
 
@@ -770,4 +773,4 @@ What the last call of a foreign value left in its worker, which its `lastError()
 | Field | Type | Description |
 |-------|------|-------------|
 | `errno` | `CInt` | The C runtime's `errno`, cleared before the call. |
-| `windowsError` | `CUint32` | What `GetLastError` answered right after the call. |
+| `windowsError` | `CUint32` | What `GetLastError` answered right after the call. It exists on Windows alone: a program that reads it elsewhere does not compile. |

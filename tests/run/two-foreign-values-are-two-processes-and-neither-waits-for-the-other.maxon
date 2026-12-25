@@ -1,43 +1,215 @@
 // Each value of a foreign type has a process of its own, and a call holds up its green thread alone. The green threads of two
-// services are inside a call at once: each signals the other and waits for it there, which would never end if one call waited for the
-// other to return. While a call waits, main counts, and the crash of another value's worker during its call leaves the call that waits
-// as it is.
+// services are inside a call at once: neither call can return before the other is being made. While a call waits, main counts, and the
+// crash of another value's worker during its call leaves the call that waits as it is. On Windows each call signals the other and waits
+// for it; on Linux one writes into a named pipe more than a pipe holds and the other reads all of it.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: core_limit
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> two values, two processes, neither the program's: true
 //> each met the other inside its call: 0, 0
 //> main counted while a call waited: 0, 1000
-//> a call that crashed beside it: crashed(3221225477)
+//> a call that crashed beside it: a bad address
 //> the call that waited: 1, 0
 
-typealias Handle = int(0 to u64.max) implements CUint64
-
 typealias Tally = int(0 to 1000000)
-
-foreign type Kernel has library "kernel32.dll"
-	foreign function GetCurrentProcessId() returns CUint32
-	foreign function CreateEventW(security Handle, manual CInt, signalled CInt, name WideText) returns Handle
-	foreign function SetEvent(event Handle) returns CInt
-	foreign function SignalObjectAndWait(signalled Handle, waited Handle, ms CUint32, alertable CInt) returns CUint32
-	foreign function WaitForSingleObject(waited Handle, ms CUint32) returns CUint32
-	foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments Handle)
-end 'Kernel'
 
 // What a wait gives that never ends, and what ends one that a fault of the test would leave.
 let boundMs = 60000
 
-let accessViolation = 0xC0000005
-
 let countedRounds = 1000 as Tally
 
-function opened() returns Kernel
-	return try Kernel.open() otherwise panic("a worker did not start")
-end 'opened'
+#if os(Windows)
+	typealias Handle = int(0 to u64.max) implements CUint64
 
-function eventName(which String) returns WideText
-	return WideText.from("Local\\mx-foreign-{Process.id()}-{which}")
-end 'eventName'
+	foreign type Kernel has library "kernel32.dll"
+		foreign function GetCurrentProcessId() returns CUint32
+		foreign function CreateEventW(security Handle, manual CInt, signalled CInt, name WideText) returns Handle
+		foreign function SetEvent(event Handle) returns CInt
+		foreign function SignalObjectAndWait(signalled Handle, waited Handle, ms CUint32, alertable CInt) returns CUint32
+		foreign function WaitForSingleObject(waited Handle, ms CUint32) returns CUint32
+		foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments Handle)
+	end 'Kernel'
+
+	let accessViolation = 0xC0000005
+
+	// What the crash of a call ends its worker with.
+	let badAddress = "crashed(3221225477)"
+
+	// meetingPlace is where the objects that the calls meet at are named from: an event of Windows
+	// is named by this program's id, so there is nothing to make.
+	function meetingPlace() returns String
+		return "Local\\mx-foreign-{Process.id()}-"
+	end 'meetingPlace'
+
+	function eventName(path String) returns WideText
+		return WideText.from(path)
+	end 'eventName'
+
+	function ownProcess(mutates k Kernel) returns CUint32
+		return try k.GetCurrentProcessId() otherwise 0
+	end 'ownProcess'
+
+	// Meeting is what the signaller holds for the two meetings: the event that says that the waiting call is being made, and the one
+	// that ends it.
+	type Meeting
+		export var inside as Handle
+		export var gate as Handle
+
+		static function made(mutates signaller Kernel, places String) returns Self throws ForeignError
+			let inside = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("{places}inside"))
+			let gate = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("{places}gate"))
+			return Self{inside: inside, gate: gate}
+		end 'made'
+	end 'Meeting'
+
+	// met signals the event own from inside a call and waits there for the event other.
+	function met(mutates k Kernel, own String, other String) returns CUint32 throws ForeignError
+		let signalled = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(own))
+		let waited = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(other))
+		return try k.SignalObjectAndWait(signalled, waited: waited, ms: boundMs, alertable: 0)
+	end 'met'
+
+	function entered(mutates signaller Kernel, meeting Meeting) returns CUint32
+		return try signaller.WaitForSingleObject(meeting.inside, ms: boundMs) otherwise 1
+	end 'entered'
+
+	// released ends the waiting call, and is 1 where it did.
+	function released(mutates signaller Kernel, meeting Meeting) returns CInt
+		return try signaller.SetEvent(meeting.gate) otherwise 0
+	end 'released'
+
+	function crash(mutates k Kernel) throws ForeignError
+		try k.RaiseException(accessViolation, flags: 0, count: 0, arguments: 0)
+	end 'crash'
+
+	function removed(places String)
+	end 'removed'
+#else
+	typealias Letters = Array with CUint8
+
+	foreign pointer Pipe
+
+	// Watched is C's struct pollfd.
+	type Watched
+		export var file as CInt
+		export var events as CInt16
+		export var revents as CInt16
+
+		static function of(file CInt) returns Self
+			return Self{file: file, events: readable, revents: 0}
+		end 'of'
+	end 'Watched'
+
+	foreign type Kernel has library "libc.so.6"
+		foreign function getpid() returns CInt
+		foreign function mkfifo(path String, mode CUint) returns CInt
+		foreign function fopen(path String, mode String) returns Pipe
+		foreign function fileno(pipe Pipe) returns CInt
+		foreign function write(file CInt, bytes Letters, count CSize) returns CLong
+		foreign function fread(mutates bytes Letters, size CSize, count CSize, pipe Pipe) returns CSize
+		foreign function poll(mutates watched Watched, count CSize, milliseconds CInt) returns CInt
+		foreign function raise(signal CInt) returns CInt
+	end 'Kernel'
+
+	// POLLIN.
+	let readable = 1
+
+	// Far more than a pipe holds, whatever the size of the processor's pages.
+	let passedBytes = 0x400000
+
+	let ownerReadsAndWrites = 0x180
+
+	let segmentationSignal = 11
+
+	let badAddress = "crashed(11)"
+
+	// meetingPlace is where the objects that the calls meet at are named from: a directory of the named pipes.
+	function meetingPlace() returns String
+		let top = try Directory.createTemporary("mx-foreign-meetings-*") otherwise panic("no directory for the pipes")
+		return "{top.path}/"
+	end 'meetingPlace'
+
+	function removed(places String)
+		let top = try FilePath.from(places) otherwise panic("the pipes' directory is no path")
+		if Directory.removeTree(top).count() != 0 then panic("a pipe was left behind")
+	end 'removed'
+
+	function ownProcess(mutates k Kernel) returns CUint32
+		let id = try k.getpid() otherwise 0
+		return try id as CUint32 otherwise panic("an id below zero")
+	end 'ownProcess'
+
+	// opened is the named pipe at path, opened to read and write, which never waits, and left open until the worker ends.
+	function opened(mutates k Kernel, path String) returns Pipe throws ForeignError
+		return try k.fopen(path, mode: "r+")
+	end 'opened'
+
+	// filled writes into the pipe at path more than it holds, a call that cannot return before another process reads it.
+	function filled(mutates k Kernel, path String) returns CUint32 throws ForeignError
+		let pipe = try opened(k, path: path)
+		let file = try k.fileno(pipe) otherwise (e) 'failed'
+			pipe.abandon()
+			throw e
+		end 'failed'
+		pipe.abandon()
+		let written = try k.write(file, bytes: Letters.filled(passedBytes, value: 7), count: passedBytes)
+		return 0 if written == passedBytes else 1
+	end 'filled'
+
+	// drained reads all that filled writes, a call that cannot return before the writer's call has written the last of it.
+	function drained(mutates k Kernel, path String) returns CUint32 throws ForeignError
+		let pipe = try opened(k, path: path)
+		var bytes = Letters.create(passedBytes)
+		let taken = try k.fread(bytes, size: 1, count: passedBytes, pipe: pipe) otherwise (e) 'failed'
+			pipe.abandon()
+			throw e
+		end 'failed'
+		pipe.abandon()
+		return 0 if taken == passedBytes else 1
+	end 'drained'
+
+	// Meeting is the two named pipes: the one that the call that meets another goes through, and the one that the waiting call fills.
+	type Meeting
+		export var inside as String
+
+		static function made(mutates signaller Kernel, places String) returns Self throws ForeignError
+			for name in ["here", "inside"] 'pipes'
+				if (try signaller.mkfifo("{places}{name}", mode: ownerReadsAndWrites)) != 0 then panic("C made no named pipe")
+			end 'pipes'
+			return Self{inside: "{places}inside"}
+		end 'made'
+	end 'Meeting'
+
+	// met passes through the pipe of the name `here` of one of the two: its call writes and the other's reads, and neither can
+	// return before the other is being made. The waiting call, of the name `inside`, writes a pipe that the signaller reads later.
+	function met(mutates k Kernel, own String, other String) returns CUint32 throws ForeignError
+		return try drained(k, path: other) if own.endsWith("there") else try filled(k, path: own)
+	end 'met'
+
+	// entered waits for bytes in the pipe of the waiting call, which only that call writes, and leaves them there: 0 where they came.
+	function entered(mutates signaller Kernel, meeting Meeting) returns CUint32
+		let pipe = try opened(signaller, path: meeting.inside) otherwise return 1
+		let file = try signaller.fileno(pipe) otherwise -1
+		pipe.abandon()
+		var watched = Watched.of(file)
+		let ready = try signaller.poll(watched, count: 1, milliseconds: boundMs) otherwise 0
+		return 0 if ready == 1 else 1
+	end 'entered'
+
+	function released(mutates signaller Kernel, meeting Meeting) returns CInt
+		let left = try drained(signaller, path: meeting.inside) otherwise 1
+		return 1 if left == 0 else 0
+	end 'released'
+
+	function crash(mutates k Kernel) throws ForeignError
+		_ = try k.raise(segmentationSignal)
+	end 'crash'
+#endif
+
+function openedKernel() returns Kernel
+	return try Kernel.open() otherwise panic("a worker did not start")
+end 'openedKernel'
 
 service Caller has stopPolicy Drain
 	var calls as Tally
@@ -46,10 +218,10 @@ service Caller has stopPolicy Drain
 		return Self{calls: 0}
 	end 'create'
 
-	// meets signals the event own from inside a call and waits there for the event other.
+	// meets meets another call at the object own, and at other where the system has two.
 	export function meets(mutates self, own String, other String) returns String
 		calls = try calls + 1 otherwise panic("a count past its range")
-		var k = opened()
+		var k = openedKernel()
 		let ended = try met(k, own: own, other: other) otherwise (e) 'failed'
 			k.close()
 			return callText(e)
@@ -60,8 +232,8 @@ service Caller has stopPolicy Drain
 
 	export function crashes(mutates self) returns String
 		calls = try calls + 1 otherwise panic("a count past its range")
-		var k = opened()
-		try k.RaiseException(accessViolation, flags: 0, count: 0, arguments: 0) otherwise (e) 'failed'
+		var k = openedKernel()
+		try crash(k) otherwise (e) 'failed'
 			k.close()
 			return callText(e)
 		end 'failed'
@@ -70,55 +242,52 @@ service Caller has stopPolicy Drain
 	end 'crashes'
 end 'Caller'
 
-function met(mutates k Kernel, own String, other String) returns CUint32 throws ForeignError
-	let signalled = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(own))
-	let waited = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(other))
-	return try k.SignalObjectAndWait(signalled, waited: waited, ms: boundMs, alertable: 0)
-end 'met'
-
-function apart() returns bool throws ForeignError
-	var one = opened()
-	var other = opened()
-	let first = try one.GetCurrentProcessId() otherwise 0
-	let second = try other.GetCurrentProcessId() otherwise 0
+function apart() returns bool
+	var one = openedKernel()
+	var other = openedKernel()
+	let first = ownProcess(one)
+	let second = ownProcess(other)
 	one.close()
 	other.close()
 	let own = Process.id() as CUint32
 	return first != second and first != own and second != own and first != 0 and second != 0
 end 'apart'
 
-function run(mutates signaller Kernel) throws ForeignError
-	print("two values, two processes, neither the program's: {try apart()}\n")
-	let inside = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("inside"))
-	let gate = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("gate"))
+function run(mutates signaller Kernel, places String) throws ForeignError
+	print("two values, two processes, neither the program's: {apart()}\n")
+	let meeting = try Meeting.made(signaller, places: places)
 	let first = spawn Caller.create()
 	let second = spawn Caller.create()
-	let here = try first.meets("here", other: "there") otherwise panic("a service took no message")
-	let there = try second.meets("there", other: "here") otherwise panic("a service took no message")
+	let here = try first.meets("{places}here", other: "{places}there") otherwise panic("a service took no message")
+	let there = try second.meets("{places}there", other: "{places}here") otherwise panic("a service took no message")
 	let metHere = await here
 	let metThere = await there
 	print("each met the other inside its call: {metHere}, {metThere}\n")
-	let waiting = try first.meets("inside", other: "gate") otherwise panic("a service took no message")
-	let entered = try signaller.WaitForSingleObject(inside, ms: boundMs) otherwise 1
+	let waiting = try first.meets("{places}inside", other: "{places}gate") otherwise panic("a service took no message")
+	let began = entered(signaller, meeting: meeting)
 	var counted = 0 as Tally
 	for _ in 0 upto countedRounds 'rounds'
 		counted = try counted + 1 otherwise panic("a count past its range")
 		sleep(0)
 	end 'rounds'
-	print("main counted while a call waited: {entered}, {counted}\n")
-	print("a call that crashed beside it: {try await second.crashes() otherwise "no answer"}\n")
-	let released = try signaller.SetEvent(gate) otherwise 0
+	print("main counted while a call waited: {began}, {counted}\n")
+	let crashed = try await second.crashes() otherwise "no answer"
+	print("a call that crashed beside it: {asExpected(crashed, expected: badAddress, word: "a bad address")}\n")
+	let letGo = released(signaller, meeting: meeting)
 	let ended = await waiting
-	print("the call that waited: {released}, {ended}\n")
+	print("the call that waited: {letGo}, {ended}\n")
 	first.stop()
 	second.stop()
 end 'run'
 
 function main() returns ExitCode
-	var signaller = opened()
-	try run(signaller) otherwise (e) 'failed'
+	leaveNoCore()
+	let places = meetingPlace()
+	var signaller = openedKernel()
+	try run(signaller, places: places) otherwise (e) 'failed'
 		print("failed: {callText(e)}\n")
 	end 'failed'
 	signaller.close()
+	removed(places)
 	return 0
 end 'main'

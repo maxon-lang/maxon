@@ -1,6 +1,7 @@
 // What the status of a request to a foreign type's worker says, and the errors that a program meets for it.
 
-#if os(Windows)
+// The systems that have a worker (runtime/foreign.maxon); a foreign type is refused on the others.
+#if os(Windows) or os(Linux)
 	// WorkerStatus is the status of a request: the foreignOk to foreignNotStarted rows of maxon-bin/backend/abi.tsv, in the order
 	// of their values.
 	enum WorkerStatus
@@ -14,8 +15,6 @@
 		ended
 		notStarted
 	end 'WorkerStatus'
-
-	let utf16UnitBytes = 2
 
 	function statusOf(status Count) returns WorkerStatus
 		return try WorkerStatus.fromRawValue(status) otherwise panic("a request to a foreign library's worker has a status of the runtime's")
@@ -56,21 +55,32 @@
 		end 'status'
 	end 'openFailure'
 
-	function missingReason(status WorkerStatus, detail Count) returns String
-		return "the name holds a zero byte" if status == WorkerStatus.holdsZero else systemReason(detail)
+	function missingReason(status WorkerStatus, detail Count, consumes text String) returns String
+		return "the name holds a zero byte" if status == WorkerStatus.holdsZero else failureReason(detail, text: text)
 	end 'missingReason'
 
-	function systemReason(code Count) returns String
-		return "os error {code}"
-	end 'systemReason'
+	// failureReason is why a request of the open failed: the runtime's text where it gave one, as it does where it knows
+	// more than an error code says, and else the system's code.
+	function failureReason(code Count, consumes text String) returns String
+		return "os error {code}" if text.isEmpty() else text
+	end 'failureReason'
 
 	// holdsZero is whether a U+0000 stands before the terminator of a text, where C would end it.
 	function holdsZero(text WideText) returns bool
 		var at = 0 as Count
-		while at + utf16UnitBytes < text.units.count() 'units'
-			if text.units.get(at) == 0 and text.units.get(at + 1) == 0 then return true
-			at = at + utf16UnitBytes
+		while at + wideUnitBytes < text.units.count() 'units'
+			if isZeroUnit(text.units, at: at) then return true
+			at = at + wideUnitBytes
 		end 'units'
 		return false
 	end 'holdsZero'
+
+	function isZeroUnit(units ByteArray, at Count) returns bool
+		for i in 0 upto wideUnitBytes 'bytes'
+			let place = try at + i otherwise panic("a place in a wide text is past a word")
+			let byte = try units.get(place) otherwise panic("a unit of a wide text ends before its terminator")
+			if byte != 0 then return false
+		end 'bytes'
+		return true
+	end 'isZeroUnit'
 #endif

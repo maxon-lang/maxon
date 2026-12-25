@@ -1,0 +1,81 @@
+// A call of C that sleeps holds up the green thread that makes it and no other: another green thread counts while main sleeps a
+// second in C, on a program of one processor, which this one is run again with. The counter counts until main writes a file after the
+// call, so that a call that kept the processor would leave it nothing to count.
+// with: foreigners
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the call returned, and another green thread counted while it slept: true
+
+#if os(Windows)
+	foreign type Sleeper has library "kernel32.dll"
+		foreign function Sleep(milliseconds CUint32)
+
+		function sleepsASecond(mutates self) returns bool
+			try self.Sleep(1000) otherwise return false
+			return true
+		end 'sleepsASecond'
+	end 'Sleeper'
+#else
+	foreign type Sleeper has library "libc.so.6"
+		foreign function sleep(seconds CUint32) returns CUint32
+
+		function sleepsASecond(mutates self) returns bool
+			let left = try self.sleep(1) otherwise return false
+			return left == 0
+		end 'sleepsASecond'
+	end 'Sleeper'
+#endif
+
+typealias Counted = int(0 to u64.max)
+
+let onePart = "one-processor"
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+// Fewer than any machine counts in a second, and more than the counter gets before the call begins.
+let fewCounts = 10
+
+service Counter has stopPolicy Drain
+	var counted as Counted
+
+	static function create() returns Self
+		return Self{counted: 0}
+	end 'create'
+
+	export function countsUntil(mutates self, done FilePath) returns Counted
+		while not File.exists(done) 'counting'
+			counted = try counted + 1 otherwise panic("a count past its range")
+			sleep(0)
+		end 'counting'
+		return counted
+	end 'countsUntil'
+end 'Counter'
+
+function onOneProcessor() returns ExitCode
+	let top = try Directory.createTemporary("mx-foreign-sleeps-*") otherwise panic("no directory to work in")
+	let done = top.join("done")
+	var sleeper = try Sleeper.open() otherwise panic("a worker did not start")
+	let counter = spawn Counter.create()
+	let counting = try counter.countsUntil(done.clone()) otherwise panic("the counter took no message")
+	let slept = sleeper.sleepsASecond()
+	try File.writeText(done, content: "") otherwise panic("the counter was not told")
+	let counted = await counting
+	counter.stop()
+	sleeper.close()
+	_ = Directory.removeTree(top)
+	print("the call returned, and another green thread counted while it slept: {slept and counted > fewCounts}\n")
+	return 0
+end 'onOneProcessor'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return onOneProcessor()
+	try Process.setEnvironmentVariable("MAXON_MAX_PROCS", value: "1") otherwise panic("the number of processors was not set")
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let out = try MxSubprocess.run(Executable.path(own), arguments: [onePart.clone()], deadline: childDeadlineMs) otherwise (e) 'failed'
+		print("{e.displayReason()}\n")
+		return 1
+	end 'failed'
+	print("{out.stdout}{out.stderr}")
+	return 0
+end 'main'

@@ -36,8 +36,9 @@ export union LibrarySystem
 end 'LibrarySystem'
 
 // LibraryImage is what a file says of one library for one processor and system: the name the library gives itself, each name
-// it exports once, in order, and the libraries that it re-exports and the file does not hold. A file of more than one library,
-// as a universal file or an import library of two DLLs, has an image for each. In an archive an image with a name of its own is
+// it exports once, in order, and the libraries that it re-exports or needs and the file does not hold, whose names a lookup in
+// this one's handle gives too. A file of more than one library, as a universal file or an import library of two DLLs, has an
+// image for each. In an archive an image with a name of its own is
 // what an import library says of that DLL, and one without is what the archive's objects define.
 export type LibraryImage
 	export var processor as LibraryProcessor
@@ -45,9 +46,10 @@ export type LibraryImage
 	export var ownName as Option with String
 	export var names as ast.StringList
 	export var reexports as ast.StringList
+	export var needs as ast.StringList
 
-	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String, consumes names ast.StringList, consumes reexports ast.StringList) returns LibraryImage
-		return LibraryImage{processor: processor, system: system, ownName: ownName, names: names, reexports: reexports}
+	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String, consumes names ast.StringList, consumes reexports ast.StringList, consumes needs ast.StringList) returns LibraryImage
+		return LibraryImage{processor: processor, system: system, ownName: ownName, names: names, reexports: reexports, needs: needs}
 	end 'make'
 end 'LibraryImage'
 
@@ -75,15 +77,18 @@ export type LibraryFile
 end 'LibraryFile'
 
 // LibraryRefusal is why a file answers with no names: it is something else than a library that is read, said as what follows
-// "it is", or it is damaged, at an offset of a binary file or at a line of a text one.
+// "it is", or it is damaged, at an offset of a binary file or at a line of a text one. A file for words of another size is
+// apart, since a loader's search goes past it.
 export union LibraryRefusal implements Error
 	notALibrary(what String)
+	otherClass(what String)
 	damaged(fault target.FieldError)
 	damagedText(what String, line Count)
 
 	export function describe() returns String
 		return match self 'refusal'
 			notALibrary(what) gives "it is {what}"
+			otherClass(what) gives "it is {what}"
 			damaged(fault) gives "it is damaged: {fault.describe()}"
 			damagedText(what, line) gives "it is damaged: at line {line}: {what}"
 		end 'refusal'
@@ -93,6 +98,7 @@ end 'LibraryRefusal'
 union LibraryRead
 	library(file LibraryFile)
 	notALibrary(what String)
+	otherClass(what String)
 end 'LibraryRead'
 
 union ImageRead
@@ -280,7 +286,7 @@ type ImageSet
 	function finished(format LibraryFormat) returns LibraryFile
 		var images = LibraryImages.create(0)
 		for draft in drafts 'drafts'
-			images.push(LibraryImage.make(draft.processor.clone(), system: draft.system.clone(), ownName: draft.ownName.clone(), names: draft.names.sorted(), reexports: draft.reexports.sorted()))
+			images.push(LibraryImage.make(draft.processor.clone(), system: draft.system.clone(), ownName: draft.ownName.clone(), names: draft.names.sorted(), reexports: draft.reexports.sorted(), needs: ast.StringList.create(0)))
 		end 'drafts'
 		return LibraryFile.make(format, processors: processors.clone(), images: images)
 	end 'finished'
@@ -305,6 +311,7 @@ export function readLibrary(file ByteArray) returns LibraryFile throws LibraryRe
 	match consumes read 'read'
 		library(answer) then return answer
 		notALibrary(what) then throw LibraryRefusal.notALibrary(what)
+		otherClass(what) then throw LibraryRefusal.otherClass(what)
 	end 'read'
 end 'readLibrary'
 

@@ -1,0 +1,175 @@
+// SIGINT to the program's process group, which is what a terminal sends at Ctrl-C, reaches the worker of a foreign type too. The
+// program that watches it has it, and the call that the worker is in ends by itself with its result, as does the call after it.
+// The signal is sent to the group that the program leads, by another worker's kill: the program under test is a copy of this one,
+// started detached, so that it leads a group of its own, which nothing but it and what it started is in. A kill of a group that the
+// program does not lead finds none and sends nothing. The call is in C when the signal comes: it writes more to a FIFO than a FIFO
+// holds, and the other worker has read the first bytes and not yet the rest.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: manages
+//> the signal was sent to the program's group: true
+//> the program's watch has it: true
+//> every byte of the call arrived: true
+//> the call ended with its result: true, then: true
+//> the worker that sent the signal goes on: true
+//> left behind: 0
+
+foreign pointer CFile
+
+typealias Bytes = Array with CUint8
+
+foreign type Libc has library "libc.so.6"
+	foreign function getpid() returns CInt
+	foreign function kill(process CInt, signal CInt) returns CInt
+	foreign function mkfifo(path String, mode CUint32) returns CInt
+	foreign function fopen(path String, mode String) returns CFile
+	foreign function fputs(text String, stream CFile) returns CInt
+	foreign function fread(mutates buffer Bytes, size CSize, count CSize, stream CFile) returns CSize
+	foreign function fclose(consumes stream CFile) returns CInt
+end 'Libc'
+
+let leaderPart = "leader"
+
+let failed = -1
+
+let interruptNumber = 2
+
+// The permissions of the FIFO: read and written by its owner.
+let ownerOnly = 0x180 as CUint32
+
+// More than a FIFO and C's buffer of the stream hold.
+let writtenBytes = 0x100000
+
+let readBytes = 0x10000
+
+let childBoundMs = 8000 as WaitDeadlineMs
+
+let childRunDeadlineMs = 8000 as WaitDeadlineMs
+
+service Writer has stopPolicy Drain
+	var calls as Count
+
+	static function create() returns Self
+		return Self{calls: 0}
+	end 'create'
+
+	// writes holds a worker of its own in one call that writes to the FIFO, and says what that call gave and whether the next one
+	// gives the worker's id.
+	export function writes(mutates self, fifo String) returns String
+		calls = try calls + 1 otherwise panic("a count past its range")
+		var libc = try Libc.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let text = try written(libc, fifo: fifo) otherwise (e) 'failed'
+			libc.close()
+			return "{callText(e)}, then: false"
+		end 'failed'
+		libc.close()
+		return text
+	end 'writes'
+end 'Writer'
+
+function written(mutates libc Libc, fifo String) returns String throws ForeignError
+	let stream = try libc.fopen(fifo, mode: "w")
+	let given = try libc.fputs("x".repeated(writtenBytes), stream: stream) otherwise (e) 'failed'
+		_ = try libc.fclose(stream) otherwise failed
+		throw e
+	end 'failed'
+	_ = try libc.fclose(stream)
+	let next = try libc.getpid()
+	return "{given >= 0}, then: {next > 0}"
+end 'written'
+
+// drained reads the stream to its end and gives how many bytes there were past those already read.
+function drained(mutates libc Libc, stream CFile, mutates buffer Bytes) returns Count throws ForeignError
+	var total = 0 as Count
+	while true 'reading'
+		let got = try libc.fread(buffer, size: 1, count: readBytes, stream: stream)
+		if got == 0 then break 'reading'
+		total = try total + got as Count otherwise panic("more bytes than a count holds")
+	end 'reading'
+	return total
+end 'drained'
+
+// signalledDuringTheCall reads the first bytes of the writer's call, sends the group the signal, and reads the rest.
+function signalledDuringTheCall(mutates libc Libc, fifo String, mutates watch InterruptWatch, own CInt) throws ForeignError
+	let stream = try libc.fopen(fifo, mode: "r")
+	var buffer = Bytes.create(readBytes)
+	let first = try libc.fread(buffer, size: 1, count: readBytes, stream: stream) otherwise 0
+	// A negative process is the group of that number.
+	let group = try (0 - own) as CInt otherwise panic("the program's id has no negative")
+	let sent = try libc.kill(group, signal: interruptNumber) otherwise failed
+	print("the signal was sent to the program's group: {sent == 0}\n")
+	if sent == 0 'sent'
+		let got = match watch.next() 'got'
+			value(signal) gives signal == Signal.interrupt
+			unsupported or
+			denied or
+			ended gives false
+		end 'got'
+		print("the program's watch has it: {got}\n")
+	end 'sent'
+	let rest = try drained(libc, stream: stream, buffer: buffer) otherwise 0
+	_ = try libc.fclose(stream)
+	let arrived = try first + rest as CSize otherwise panic("more bytes than a CSize holds")
+	print("every byte of the call arrived: {arrived == writtenBytes}\n")
+end 'signalledDuringTheCall'
+
+function signalled(mutates libc Libc, fifo String, mutates watch InterruptWatch, own CInt)
+	let writer = spawn Writer.create()
+	let writing = try writer.writes(fifo.clone()) otherwise panic("the writer took no message")
+	try signalledDuringTheCall(libc, fifo: fifo, watch: watch, own: own) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	let ended = await writing
+	print("the call ended with its result: {ended}\n")
+	writer.stop()
+	print("the worker that sent the signal goes on: {(try libc.getpid() otherwise failed) > 0}\n")
+end 'signalled'
+
+// leader is the program under test, which leads its own group.
+function leader(top FilePath) returns ExitCode
+	let own = try Process.id() as CInt otherwise panic("an id past a CInt")
+	var watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on Linux")
+	var libc = try Libc.open() otherwise panic("a worker did not start")
+	let place = top.join("fifo")
+	let fifo = place.path.clone()
+	if (try libc.mkfifo(fifo, mode: ownerOnly) otherwise failed) != 0 then panic("the FIFO was not made")
+	signalled(libc, fifo: fifo, watch: watch, own: own)
+	libc.close()
+	_ = watch.cancel()
+	return 0
+end 'leader'
+
+// ledApart runs the program under test detached and gives what it wrote, having killed it where it did not end in time.
+function ledApart(top FilePath) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let out = top.join("out")
+	var config = Configuration.create(Executable.path(own), deadline: childRunDeadlineMs)
+	config.arguments = [leaderPart.clone(), top.path.clone()]
+	config.standardOutput = OutputDestination.file(out.clone())
+	config.standardError = OutputDestination.file(top.join("err"))
+	var child = try config.runDetached() otherwise panic("the program did not start detached")
+	_ = try child.waitExit(WaitDeadline.within(childBoundMs)) otherwise panic("the detached program cannot be waited for")
+	let ended = try child.hasEnded() otherwise false
+	if not ended 'stuck'
+		try child.kill() otherwise ignore
+		_ = try child.waitExit(WaitDeadline.within(childBoundMs)) otherwise panic("the detached program cannot be waited for")
+	end 'stuck'
+	child.close()
+	let said = try File.readText(out) otherwise ""
+	let wrong = try File.readText(top.join("err")) otherwise ""
+	return "{said}{wrong}"
+end 'ledApart'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 'leader'
+		let top = try FilePath.from(args.get(2)) otherwise panic("no path")
+		return leader(top)
+	end 'leader'
+	let top = try Directory.createTemporary("mx-foreign-interrupt-*") otherwise panic("no directory to work in")
+	print("{ledApart(top)}")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

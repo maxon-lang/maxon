@@ -1,0 +1,155 @@
+// A pointer that the test's library allocates comes back as a result and through a parameter that C sets, C's null among them, goes back
+// to it lent or consumed, and ends where the program says so; the library counts those that are open. Another value's worker never gets
+// it. A function of the library that fails leaves its errno, which `lastError` gives, and which each call starts from 0.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> returned: 1, 40 41
+//> null returned: none
+//> set: 1, 70
+//> null set: 1 none
+//> lent null: -1
+//> another worker: pointerOfAnother(mx_counter_next)
+//> closed: 42 71, 0 open
+//> null where none is declared: nullPointer(mx_counter_open)
+//> a function that fails: -1, errno 2
+//> a call that does not: errno 0
+//> another that fails: -1, errno 13
+//> a failure outside the range: outOfRange(mx_fails), errno 22
+//> left behind: 0
+
+foreign pointer Counter
+
+typealias MaybeCounter = Option with Counter
+
+typealias Small = int(0 to 1000) implements CInt
+
+foreign type Counters has library libraryOfCName
+	foreign function mx_counter_open(first CInt) returns MaybeCounter
+	foreign function mx_counter_sets(sets counter MaybeCounter, first CInt) returns CInt
+	foreign function mx_counter_next(counter MaybeCounter) returns CInt
+	foreign function mx_counter_close(consumes counter Counter) returns CInt
+	foreign function mx_counters_live() returns CInt
+	foreign function mx_fails(error CInt) returns CInt
+end 'Counters'
+
+foreign type Required has library libraryOfCName
+	foreign function mx_counter_open(first CInt) returns Counter
+end 'Required'
+
+foreign type Ranged has library libraryOfCName
+	foreign function mx_fails(error CInt) returns Small
+end 'Ranged'
+
+function opened() returns Counters
+	return try Counters.open() otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+end 'opened'
+
+function present(consumes counter MaybeCounter) returns Counter
+	return match consumes counter 'counter'
+		some(given) gives given
+		none gives panic("C gave no counter")
+	end 'counter'
+end 'present'
+
+function absent(consumes counter MaybeCounter) returns String
+	return match consumes counter 'counter'
+		some(given) gives abandoned(given)
+		none gives "none"
+	end 'counter'
+end 'absent'
+
+function abandoned(consumes counter Counter) returns String
+	counter.abandon()
+	return "a pointer"
+end 'abandoned'
+
+function next(mutates c Counters, counter MaybeCounter) returns String
+	let number = try c.mx_counter_next(counter) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{number}"
+end 'next'
+
+function close(mutates c Counters, consumes counter Counter) returns CInt
+	return try c.mx_counter_close(counter) otherwise panic("mx_counter_close")
+end 'close'
+
+function live(mutates c Counters) returns CInt
+	return try c.mx_counters_live() otherwise panic("mx_counters_live")
+end 'live'
+
+function returned(mutates c Counters) returns Counter
+	let given = present(try c.mx_counter_open(40) otherwise panic("mx_counter_open"))
+	let lent = MaybeCounter.some(given)
+	print("returned: {live(c)}, {next(c, counter: lent)} {next(c, counter: lent)}\n")
+	let negative = try c.mx_counter_open(-1) otherwise panic("mx_counter_open of a negative")
+	print("null returned: {absent(negative)}\n")
+	return present(lent)
+end 'returned'
+
+function setByC(mutates c Counters) returns Counter
+	var given as MaybeCounter
+	_ = try c.mx_counter_sets(given, first: 70) otherwise panic("mx_counter_sets")
+	print("set: {live(c) - 1}, {next(c, counter: given)}\n")
+	var nothing as MaybeCounter
+	let status = try c.mx_counter_sets(nothing, first: -1) otherwise panic("mx_counter_sets of a negative")
+	print("null set: {status} {absent(nothing)}\n")
+	print("lent null: {next(c, counter: MaybeCounter.none)}\n")
+	return present(given)
+end 'setByC'
+
+function failing(mutates c Counters)
+	let failed = try c.mx_fails(2) otherwise panic("mx_fails")
+	print("a function that fails: {failed}, errno {c.lastError().errno}\n")
+	_ = live(c)
+	print("a call that does not: errno {c.lastError().errno}\n")
+	let again = try c.mx_fails(13) otherwise panic("mx_fails")
+	print("another that fails: {again}, errno {c.lastError().errno}\n")
+end 'failing'
+
+function outside()
+	var c = try Ranged.open() otherwise panic("a worker did not start")
+	_ = try c.mx_fails(22) otherwise (e) 'failed'
+		print("a failure outside the range: {callText(e)}, errno {c.lastError().errno}\n")
+		c.close()
+		return
+	end 'failed'
+	print("a failure outside the range: no failure\n")
+	c.close()
+end 'outside'
+
+function required()
+	var c = try Required.open() otherwise panic("a worker did not start")
+	let given = try c.mx_counter_open(-1) otherwise (e) 'failed'
+		print("null where none is declared: {callText(e)}\n")
+		c.close()
+		return
+	end 'failed'
+	given.abandon()
+	print("null where none is declared: a pointer\n")
+	c.close()
+end 'required'
+
+function main() returns ExitCode
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	var c = opened()
+	let first = returned(c)
+	let second = setByC(c)
+	var other = opened()
+	let lent = MaybeCounter.some(first)
+	print("another worker: {next(other, counter: lent)}\n")
+	other.close()
+	print("closed: {close(c, counter: present(lent))} {close(c, counter: second)}, {live(c)} open\n")
+	required()
+	failing(c)
+	c.close()
+	outside()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

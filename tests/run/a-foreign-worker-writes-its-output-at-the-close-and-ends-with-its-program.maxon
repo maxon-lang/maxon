@@ -2,7 +2,7 @@
 // program goes on. A program that is killed during a call takes its worker with it. A worker is never one that somebody starts by
 // hand: the program's image with the worker's argument ends with 127 before main.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> before the open
 //> written by C
@@ -11,13 +11,28 @@
 //> its worker is gone: true
 //> started by hand: 127, main ran: false
 
-foreign type Crt has library "ucrtbase.dll"
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let processLibrary = "kernel32.dll"
+#else
+	let library = "libc.so.6"
+
+	let processLibrary = "libc.so.6"
+#endif
+
+foreign type Crt has library library
 	foreign function puts(text String) returns CInt
 end 'Crt'
 
-foreign type Kernel has library "kernel32.dll"
-	foreign function GetCurrentProcessId() returns CUint32
-	foreign function Sleep(ms CUint32)
+foreign type Kernel has library processLibrary
+	#if os(Windows)
+		foreign function GetCurrentProcessId() returns CUint32
+		foreign function Sleep(ms CUint32)
+	#else
+		foreign function getpid() returns CInt
+		foreign function pause() returns CInt
+	#endif
 end 'Kernel'
 
 let holderPart = "holder"
@@ -29,14 +44,35 @@ let mainRan = "main ran"
 
 let boundMs = 30000 as WaitDeadlineMs
 
-let foreverMs = 0xFFFFFFFF
+#if os(Windows)
+	let foreverMs = 0xFFFFFFFF
+
+	// ownId is the id of the worker of k, and heldForever a call of C in it that never returns.
+	function ownId(mutates k Kernel) returns String
+		let id = try k.GetCurrentProcessId() otherwise 0
+		return "{id}"
+	end 'ownId'
+
+	function heldForever(mutates k Kernel) throws ForeignError
+		try k.Sleep(foreverMs)
+	end 'heldForever'
+#else
+	// ownId is the id of the worker of k, and heldForever a call of C in it that never returns, as no signal is sent to it.
+	function ownId(mutates k Kernel) returns String
+		let id = try k.getpid() otherwise 0
+		return "{id}"
+	end 'ownId'
+
+	function heldForever(mutates k Kernel) throws ForeignError
+		_ = try k.pause()
+	end 'heldForever'
+#endif
 
 // holder says the id of its worker and then holds the worker in a call that never returns.
 function holder() returns ExitCode
 	var k = try Kernel.open() otherwise panic("a worker did not start")
-	let worker = try k.GetCurrentProcessId() otherwise 0
-	print("{worker}\n")
-	try k.Sleep(foreverMs) otherwise (e) 'failed'
+	print("{ownId(k)}\n")
+	try heldForever(k) otherwise (e) 'failed'
 		print("the call failed: {callText(e)}\n")
 	end 'failed'
 	k.close()

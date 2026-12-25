@@ -68,6 +68,22 @@
 		return foreignResult(worker)
 	end 'wordAfter'
 
+	// said is "as due" where a text is the one that this system is to give, and else the text.
+	export function said(given String, due String) returns String
+		return "as due" if streq(given, right: due) else given.clone()
+	end 'said'
+
+	// leaveNoCore gives this process the limit of no core, which every worker that it starts from then on has: a test whose C crashes
+	// calls it before it opens one. It does nothing on Windows.
+	export function leaveNoCore()
+		#if os(Linux)
+			let limit = __Raw.frameBuffer(2 * wordBytes)
+			__Raw.storeWord(limit, offset: 0, value: 0)
+			__Raw.storeWord(limit, offset: wordBytes, value: 0)
+			if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitCore, arg3: limit, arg4: 0)) then panic("the test's limit of a core was not set")
+		#endif
+	end 'leaveNoCore'
+
 	// endingName says how a worker ended by the status of a request.
 	export function endingName(worker Count, status Count) returns String
 		if status == foreignCrashed then return "crashed {foreignDetail(worker)}"
@@ -197,7 +213,7 @@
 			var children = 0 as Count
 			let tasks = listed("/proc/self/task")
 			for at in 0 upto collectionLength(tasks) 'threads'
-				children = __Raw.wrappingAdd(children, right: heldIn("{textAt(tasks, index: at)}/children", part: " "))
+				children = __Raw.wrappingAdd(children, right: heldIn("{listedName(tasks, index: at)}/children", part: " "))
 			end 'threads'
 			dropListing(tasks)
 			return Held{descriptors: descriptors, sections: heldIn("/proc/self/maps", part: foreignRoleName), children: children}
@@ -216,10 +232,73 @@
 		return entries
 	end 'listed'
 
-	function textAt(entries Count, index Count) returns String
+	function listedName(entries Count, index Count) returns String
 		let entry = __Raw.wrappingAdd(collectionData(entries), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
 		return stringOfBytes(__Raw.stringBytesAt(entry, offset: 0), length: __Raw.stringLengthAt(entry, offset: 0))
-	end 'textAt'
+	end 'listedName'
+
+	// workerSocket is the number of the worker's end of the socket pair, the one socket that the worker has.
+	export function workerSocket(worker Count) returns Count
+		for fd in 3 upto 64 'descriptors'
+			if says(linkText("/proc/{workerPid(worker)}/fd/{fd}"), part: "socket:") then return fd as Count
+		end 'descriptors'
+		panic("the worker has no socket")
+	end 'workerSocket'
+
+	export function linkText(path String) returns String
+		let cPath = cStringOf(path)
+		let room = allocUncounted(linuxPathBytes)
+		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: room, arg4: linuxPathBytes)
+		let text = stringOfBytes(room, length: 0 if failed(length) else length)
+		freeUncounted(room)
+		freeUncounted(cPath)
+		return text
+	end 'linkText'
+
+	// workersEnd is a copy of the worker's end of the socket pair, which the caller closes.
+	export function workersEnd(worker Count) returns Count
+		let process = pidfdOpened(workerPid(worker))
+		let socket = __Raw.syscall3(sysPidfdGetfd, arg1: process, arg2: workerSocket(worker), arg3: 0)
+		closeFd(process)
+		if failed(socket) then panic("the worker's end of the socket was not given: {errnoOf(socket)}")
+		return socket
+	end 'workersEnd'
+
+	// wokenFromItsEnd sends the program a wake from the worker's end of the socket pair, which the worker itself has not sent.
+	export function wokenFromItsEnd(worker Count)
+		let socket = workersEnd(worker)
+		if foreignWakeSent(socket) != 1 then panic("the wake was not sent")
+		closeFd(socket)
+	end 'wokenFromItsEnd'
+
+	// pidfd_getfd(pidfd, fd, flags): a copy of a descriptor of another process.
+	let sysPidfdGetfd = 438 as Count
+
+	// processThreads is how many threads the process has.
+	export function processThreads() returns Count
+		let tasks = listed("/proc/self/task")
+		let count = collectionLength(tasks)
+		dropListing(tasks)
+		return count
+	end 'processThreads'
+
+	// mappedKiB is how much address space the process has, by the VmSize that the system says of it.
+	export function mappedKiB() returns Count
+		let text = fileText("/proc/self/status")
+		let bytes = __Raw.stringBytes(text)
+		let named = "VmSize:"
+		var from = __Raw.wrappingSub(__Raw.wrappingAdd(stringFind(text, needle: named, from: 0), right: __Raw.stringLength(named)), right: 1)
+		while __Raw.loadByte(bytes, offset: from) < digitZero 'blanks'
+			from = __Raw.wrappingAdd(from, right: 1)
+		end 'blanks'
+		var until = from
+		while __Raw.loadByte(bytes, offset: until) >= digitZero and __Raw.loadByte(bytes, offset: until) <= digitNine 'digits'
+			until = __Raw.wrappingAdd(until, right: 1)
+		end 'digits'
+		var size as Count
+		if not decimalNumber(bytes, from: from, until: until, value: size) then panic("/proc/self/status says no VmSize")
+		return size
+	end 'mappedKiB'
 
 	// heldIn is how often the file at a path of /proc has a text.
 	export function heldIn(path String, part String) returns Count

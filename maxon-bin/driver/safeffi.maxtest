@@ -57,30 +57,36 @@ end
 
 test 'a Mach-O library answers for its processor, and a universal one for each of its two'
 	let arm64 = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-macho-arm64.dylib", functions: ["total", "total_weak"])
-	mustRead(arm64, wanted: "libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): 2 of 2 functions found\n")
+	let system = "  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
+	mustRead(arm64, wanted: "libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): 2 of 2 functions found\n{system}")
 	let x64 = besideSource(macosOn(ast.TargetArch.x64), library: "libtotal-macho-arm64.dylib", functions: ["total"])
 	mustRead(x64, wanted: "{declaringFile}:2:2: 'total' is not checked: libtotal-macho-arm64.dylib was not read\nlibtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): not checked: it is for arm64-macos, not x64-macos; name its file with --library=\n")
 	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
 		let universal = besideSource(macosOn(arch), library: "libtotal-macho-universal.dylib", functions: ["total"])
-		mustRead(universal, wanted: "libtotal-macho-universal.dylib ({checkedLibraries}/libtotal-macho-universal.dylib): 1 of 1 function found\n")
+		mustRead(universal, wanted: "libtotal-macho-universal.dylib ({checkedLibraries}/libtotal-macho-universal.dylib): 1 of 1 function found\n{system}")
 	end 'arches'
 end
 
 test 'a .tbd answers with what it inlines, and says which re-exported library was not read'
 	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-v4.tbd", functions: ["total", "total_inside", "total_of_nothing"])
 	let library = "libtotal-v4.tbd ({checkedLibraries}/libtotal-v4.tbd): 2 of 3 functions found\n  re-exports /usr/lib/libelsewhere.dylib, which was not read: it is not at hand\n"
-	mustRead(text, wanted: "{declaringFile}:4:2: 'total_of_nothing' is not checked: libtotal-v4.tbd re-exports a library that was not read\n{library}")
+	mustRead(text, wanted: "{declaringFile}:4:2: 'total_of_nothing' is not checked: it is not in libtotal-v4.tbd, and a needed library was not read: /usr/lib/libelsewhere.dylib\n{library}")
 end
 
 test 'a library that another re-exports is read from beside it'
 	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libforward-macho-arm64.dylib", functions: ["total_of_every_row_forward", "total_of_every_row", "total_again"])
 	let followed = "  re-exports @rpath/librow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib)\n"
-	mustRead(text, wanted: "libforward-macho-arm64.dylib ({checkedLibraries}/libforward-macho-arm64.dylib): 3 of 3 functions found\n{followed}")
+	let needed = "  needs @rpath/libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib)\n  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
+	mustRead(text, wanted: "libforward-macho-arm64.dylib ({checkedLibraries}/libforward-macho-arm64.dylib): 3 of 3 functions found\n{followed}{needed}")
 end
 
 test 'a C++ function of the name is said to be one, in either mangling'
-	let itanium = besideSource(macosOn(ast.TargetArch.arm64), library: "librow-cpp-macho-arm64.dylib", functions: ["total"])
-	mustRead(itanium, wanted: "{declaringFile}:2:2: librow-cpp-macho-arm64.dylib has no 'total'; it has a C++ function 'total'; declare it extern \"C\" in the library\nlibrow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib): 0 of 1 function found\n")
+	var made = TestDirectory.make("safeffi", of: "mangled")
+	let stub = systemStub(made.path)
+	let types = declaring(["librow-cpp-macho-arm64.dylib"], functions: ["total"], file: declaringFile)
+	let itanium = checkedFor(macosOn(ast.TargetArch.arm64), types: types, named: [stub.clone()], places: StringArray.create(0))
+	mustRead(itanium, wanted: "{declaringFile}:2:2: librow-cpp-macho-arm64.dylib has no 'total'; it has a C++ function 'total'; declare it extern \"C\" in the library\nlibrow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib): 0 of 1 function found\n  needs /usr/lib/libSystem.B.dylib ({stub})\n")
+	made.ended()
 	let microsoft = besideSource(ast.Target.windowsX64(), library: "total.dll", functions: ["scale"])
 	mustRead(microsoft, wanted: "{declaringFile}:2:2: total.dll has no 'scale'; it has a C++ function 'scale'; declare it extern \"C\" in the library\ntotal.dll ({checkedLibraries}/total.dll): 0 of 1 function found\n")
 end
@@ -304,15 +310,27 @@ test 'a --library= file answers for a Windows library whatever the case of the l
 	expectFound("TOTAL.DLL", answering: own, named: [own.clone()])
 end
 
-test 'a Linux search goes past a library of another processor to the next directory'
-	var made = TestDirectory.make("safeffi", of: "passed")
-	let foreign = made.madeBelow("arm64")
-	_ = libraryWritten(foreign, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-arm64.so"))
-	let native = made.madeBelow("x64")
-	let wanted = libraryWritten(native, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-x64.so"))
-	let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal.so"], functions: ["total"], named: StringArray.create(0), places: [foreign.clone(), native.clone()])
+// expectPassed holds that a Linux search of two directories for a library goes past the one that the first holds, to the x64 one of
+// the second.
+function expectPassed(passed ByteArray, of String)
+	var made = TestDirectory.make("safeffi", of: of)
+	let first = made.madeBelow("first")
+	_ = libraryWritten(first, name: "libtotal.so", bytes: passed.clone())
+	let second = made.madeBelow("second")
+	let wanted = libraryWritten(second, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-x64.so"))
+	let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal.so"], functions: ["total"], named: StringArray.create(0), places: [first.clone(), second.clone()])
 	mustRead(saidBy(findings), wanted: "libtotal.so ({wanted}): 1 of 1 function found\n")
 	made.ended()
+end
+
+test 'a Linux search goes past a library of another processor to the next directory'
+	expectPassed(checkedBytes("libtotal-elf-arm64.so"), of: "passed")
+end
+
+test 'a Linux search goes past a 32-bit library to the next directory'
+	var narrow = checkedBytes("libtotal-elf-x64.so")
+	try narrow.set(elfClassByte, value: elfClassOfNarrowWords) otherwise panic("safeffi test: a place past the library")
+	expectPassed(narrow, of: "narrow-passed")
 end
 
 test 'two --library= files that answer for a re-exported library are an error, and neither is followed'
@@ -320,10 +338,11 @@ test 'two --library= files that answer for a re-exported library are an error, a
 	let row = "{checkedLibraries}/librow-cpp-macho-arm64.dylib"
 	var made = TestDirectory.make("safeffi", of: "row")
 	let other = copyOf("librow-cpp-macho-arm64.dylib", directory: made.path, name: "librow-cpp-macho-arm64.dylib")
-	let findings = findingsOf(macosOn(ast.TargetArch.arm64), libraries: ["libforward-macho-arm64.dylib"], functions: ["total_again", "total_of_every_row"], named: [forward.clone(), row.clone(), other.clone()], places: StringArray.create(0))
+	let findings = findingsOf(macosOn(ast.TargetArch.arm64), libraries: ["libforward-macho-arm64.dylib"], functions: ["total_again", "_Z5totalii", "total_of_every_row"], named: [forward.clone(), row.clone(), other.clone()], places: StringArray.create(0))
 	let files = "--library={row} and --library={other} answer for"
 	let reexport = "@rpath/librow-cpp-macho-arm64.dylib"
-	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'total_of_every_row' is not checked: libforward-macho-arm64.dylib re-exports a library that was not read\nlibforward-macho-arm64.dylib ({forward}): 1 of 2 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\nsafeffi check: {files} {reexport}; name one of them")
+	let needed = "  needs @rpath/libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib)\n  needs /usr/lib/libSystem.B.dylib, which was not read: it is not at hand\n"
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: '_Z5totalii' is not checked: it is not in libforward-macho-arm64.dylib, and needed libraries were not read: {reexport}, /usr/lib/libSystem.B.dylib\nlibforward-macho-arm64.dylib ({forward}): 2 of 3 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\n{needed}safeffi check: {files} {reexport}; name one of them")
 	mustHold(not findings.complete(), what: "two files that answer for a re-exported library")
 	made.ended()
 end
@@ -334,4 +353,278 @@ test 'the letters between two names are counted up to the limit'
 	mustHold(not changesWithin("kitten", b: "sitting", limit: 2, row: row).isSome(), what: "past the limit")
 	mustHold(changesWithin("total", b: "total", limit: 0, row: row).holds(0), what: "the same name")
 	mustHold(changesWithin("total", b: "totl", limit: 1, row: row).holds(1), what: "one dropped")
+end
+
+let elfX64Total = "libtotal-elf-x64.so"
+
+let elfArm64Total = "libtotal-elf-arm64.so"
+
+// The byte of an ELF file that says whether its words are of 32 bits or of 64.
+let elfClassByte = 4 as Count
+
+let elfClassOfNarrowWords = 1 as Byte
+
+let elfOwnNameTag = 14 as Byte
+
+// withNul are the bytes of a text and the NUL that ends it.
+function withNul(text String) returns ByteArray
+	var bytes = text.toByteArray()
+	bytes.push(0)
+	return bytes
+end 'withNul'
+
+// overwrite replaces the one place where bytes hold the name, which a NUL ends, by another that is no longer.
+function overwrite(mutates bytes ByteArray, name String, with String)
+	let wanted = withNul(name)
+	let written = withNul(with)
+	mustHold(written.count() <= wanted.count(), what: "'{with}' is longer than '{name}'")
+	var found = Option.none as Option with Count
+	for at in 0 upto bytes.count() 'places'
+		var matches = true
+		for (i, b) in wanted.enumerated() 'bytes'
+			let there = try bytes.get(target.sum(at, b: i as Count)) otherwise 'past'
+				matches = false
+				break 'bytes'
+			end 'past'
+			if there != b then matches = false
+		end 'bytes'
+		if matches then found = Option.some(at)
+	end 'places'
+	mustHold(found.isSome(), what: "the library holds no '{name}'")
+	let at = found.unwrap()
+	for i in 0 upto wanted.count() 'written'
+		let b = try written.get(i) otherwise 0
+		try bytes.set(target.sum(at, b: i as Count), value: b) otherwise panic("safeffi test: a place past the library")
+	end 'written'
+end 'overwrite'
+
+// needingCopy is a checked-in ELF library as one that gives itself no name and needs a library of the name needed, which is no
+// longer than its own: the entry of its own name becomes DT_NEEDED, and needed is written over that name.
+function needingCopy(library String, needed String) returns ByteArray
+	var bytes = checkedBytes(library)
+	overwrite(bytes, name: library, with: needed)
+	let segments = try target.elfProgramHeaders(bytes) otherwise panic("safeffi test: {library} has no program headers")
+	for segment in segments 'segments'
+		if segment.kind != target.elfProgramDynamic then continue 'segments'
+		var at = segment.fileOffset
+		while (try bytes.get(at) otherwise panic("safeffi test: {library} has no name of its own")) != elfOwnNameTag 'entries'
+			at = target.sum(at, b: target.elfDynamicEntryBytes)
+		end 'entries'
+		try bytes.set(at, value: target.elfDynamicNeeded as Byte) otherwise panic("safeffi test: a place past the library")
+		return bytes
+	end 'segments'
+	panic("safeffi test: {library} has no dynamic table")
+end 'needingCopy'
+
+// renamedCopy is bytes with one of its names changed for another.
+function renamedCopy(consumes bytes ByteArray, name String, with String) returns ByteArray
+	var renamed = bytes
+	overwrite(renamed, name: name, with: with)
+	return renamed
+end 'renamedCopy'
+
+// needingIn writes a needingCopy into the directory dir as name, and gives its path.
+function needingIn(dir String, name String, library String, needed String) returns String
+	return libraryWritten(dir, name: name, bytes: needingCopy(library, needed: needed))
+end 'needingIn'
+
+// frontFor is a library for the processor of a checked-in one that needs needed and has no `total_weak` of its own.
+function frontFor(library String, needed String) returns ByteArray
+	return renamedCopy(needingCopy(library, needed: needed), name: "total_weak", with: "front_weak")
+end 'frontFor'
+
+// findingsBeside are the findings of a type whose needed libraries are looked for beside each library alone: no `--library=` names
+// one and the system has no places.
+function findingsBeside(target ast.Target, libraries StringArray, functions StringArray) returns LibraryFindings
+	return findingsOf(target, libraries: libraries, functions: functions, named: StringArray.create(0), places: StringArray.create(0))
+end 'findingsBeside'
+
+// armFindings are findingsBeside for arm64 Linux, which is no host here.
+function armFindings(libraries StringArray, functions StringArray) returns LibraryFindings
+	return findingsBeside(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), libraries: libraries, functions: functions)
+end 'armFindings'
+
+// askedForWeak is what a type of the one library front says of `total_weak`, which front has only in the library it needs.
+function askedForWeak(target ast.Target, front String, places StringArray) returns String
+	return saidBy(findingsOf(target, libraries: [front.clone()], functions: ["total_weak"], named: StringArray.create(0), places: places))
+end 'askedForWeak'
+
+function foundThrough(front String, needed String) returns String
+	return "{front} ({front}): 1 of 1 function found\n  needs libdep.so ({needed})\n"
+end 'foundThrough'
+
+// expectThrough holds that an x64 front finds `total_weak` in the file needed, searching places.
+function expectThrough(front String, places StringArray, needed String)
+	mustRead(askedForWeak(ast.Target.linuxX64(), front: front, places: places.clone()), wanted: foundThrough(front, needed: needed))
+end 'expectThrough'
+
+function notLookedIn(front String, reason String) returns String
+	return "window.maxon:2:2: 'total_weak' is not checked: it is not in {front}, and a needed library was not read: libdep.so\n{front} ({front}): 0 of 1 function found\n  needs libdep.so, which was not read: {reason}\n"
+end 'notLookedIn'
+
+test 'a needed library is looked for beside the library and where the host looks, and for another target beside it alone'
+	let arm = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	var made = TestDirectory.make("safeffi", of: "needed")
+	let own = made.madeBelow("own")
+	let system = made.madeBelow("system")
+	let front = libraryWritten(own, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
+	let inSystem = copyOf(elfX64Total, directory: system, name: "libdep.so")
+	expectThrough(front, places: [system.clone()], needed: inSystem)
+	let beside = copyOf(elfX64Total, directory: own, name: "libdep.so")
+	expectThrough(front, places: [system.clone()], needed: beside)
+	let cross = made.madeBelow("cross")
+	let armSystem = made.madeBelow("arm-system")
+	let crossFront = libraryWritten(cross, name: "libfront.so", bytes: frontFor(elfArm64Total, needed: "libdep.so"))
+	let armInSystem = copyOf(elfArm64Total, directory: armSystem, name: "libdep.so")
+	mustRead(askedForWeak(arm, front: crossFront, places: [armSystem.clone()]), wanted: notLookedIn(crossFront, reason: "it is not at hand"))
+	let armBeside = libraryWritten(cross, name: "libdep.so", bytes: checkedBytes(elfArm64Total))
+	mustRead(askedForWeak(arm, front: crossFront, places: [armSystem.clone()]), wanted: foundThrough(crossFront, needed: armBeside))
+	mustHold(armInSystem != armBeside, what: "two places")
+	made.ended()
+end
+
+test 'a needed library of another processor or class is one that was not found'
+	var made = TestDirectory.make("safeffi", of: "wrong-kind")
+	var narrow = checkedBytes(elfX64Total)
+	try narrow.set(elfClassByte, value: elfClassOfNarrowWords) otherwise panic("safeffi test: a place past the library")
+	for (name, wrong, reason) in [("processor", checkedBytes(elfArm64Total), "' holds nothing for x64-linux"), ("class", narrow, "it is a 32-bit ELF file for x64")] 'kinds'
+		let own = made.madeBelow("{name}-own")
+		let system = made.madeBelow("{name}-system")
+		let front = libraryWritten(own, name: "libfront.so", bytes: frontFor(elfX64Total, needed: "libdep.so"))
+		let beside = libraryWritten(own, name: "libdep.so", bytes: wrong.clone())
+		let alone = askedForWeak(ast.Target.linuxX64(), front: front, places: [system.clone()])
+		let said = "'{beside}{reason}" if name == "processor" else reason.clone()
+		mustRead(alone, wanted: notLookedIn(front, reason: said))
+		let right = copyOf(elfX64Total, directory: system, name: "libdep.so")
+		expectThrough(front, places: [system.clone()], needed: right)
+	end 'kinds'
+	made.ended()
+end
+
+test 'a function that no library read has is not passed, and is missing only where every needed library was read'
+	var made = TestDirectory.make("safeffi", of: "unread")
+	let first = needingIn(made.path, name: "libfirst.so", library: elfArm64Total, needed: "libgone.so")
+	let second = needingIn(made.path, name: "libsecond.so", library: elfArm64Total, needed: "libaway.so")
+	let versions = copyOf("libtotal-elf-arm64-versions.so", directory: made.path, name: "libversions.so")
+	let findings = armFindings([first.clone(), versions.clone()], functions: ["total_default", "nothing"])
+	let gone = "  needs libgone.so, which was not read: it is not at hand\n"
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'nothing' is not checked: it is not in {first} or {versions}, and a needed library was not read: libgone.so\n{first} ({first}): 0 of 2 functions found\n{gone}{versions} ({versions}): 1 of 2 functions found\n")
+	mustHold(not findings.complete(), what: "a function in no library that was read")
+	let two = armFindings([first.clone(), second.clone()], functions: ["nothing"])
+	mustHold(two.text().startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first} or {second}, and needed libraries were not read: libgone.so, libaway.so\n"), what: two.text())
+	let behindThenGone = armFindings([first.clone(), "libnowhere.so"], functions: ["nothing"])
+	mustHold(behindThenGone.text().startsWith("window.maxon:2:2: 'nothing' is not checked: it is not in {first}, and a needed library was not read: libgone.so; libnowhere.so was not read\n"), what: behindThenGone.text())
+	made.ended()
+end
+
+test 'a cycle of needed libraries is followed once'
+	var made = TestDirectory.make("safeffi", of: "cycle")
+	let front = needingIn(made.path, name: "libfront.so", library: elfX64Total, needed: "libcycle.so")
+	let cycle = needingIn(made.path, name: "libcycle.so", library: elfX64Total, needed: "libfront.so")
+	let findings = findingsBeside(ast.Target.linuxX64(), libraries: [front.clone()], functions: ["total", "nothing_like_it"])
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: {front} has no 'nothing_like_it'\n{front} ({front}): 1 of 2 functions found\n  needs libcycle.so ({cycle})\n")
+	made.ended()
+end
+
+test 'a name of a needed library that is under a hidden version alone is not found, as dlsym does not find it'
+	var made = TestDirectory.make("safeffi", of: "versions")
+	let front = needingIn(made.path, name: "libfront.so", library: elfArm64Total, needed: "libver.so")
+	let versions = copyOf("libtotal-elf-arm64-versions.so", directory: made.path, name: "libver.so")
+	let findings = armFindings([front.clone()], functions: ["total_default", "total_both", "total_old_only"])
+	let said = saidBy(findings)
+	mustHold(said.startsWith("window.maxon:4:2: {front} has no 'total_old_only'"), what: said)
+	mustHold(said.endsWith("{front} ({front}): 2 of 3 functions found\n  needs libver.so ({versions})\n"), what: said)
+	made.ended()
+end
+
+let machoForwardLibrary = "libforward-macho-arm64.dylib"
+
+let machoNeededByForward = "libtotal-macho-arm64.dylib"
+
+let machoSystemLibrary = "/usr/lib/libSystem.B.dylib"
+
+// systemStub writes a text stub that answers for the library of the system that every checked-in dylib needs, and gives its path.
+function systemStub(dir String) returns String
+	let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\ninstall-name:    '{machoSystemLibrary}'\nexports:\n  - targets:         [ arm64-macos ]\n    symbols:         [ _abort ]\n...\n"
+	return libraryWritten(dir, name: "libSystem.tbd", bytes: stub.toByteArray())
+end 'systemStub'
+
+test 'a Mach-O library gives what it needs too, as dlsym of its handle does'
+	let text = besideSource(macosOn(ast.TargetArch.arm64), library: machoForwardLibrary, functions: ["total", "total_of_nothing"])
+	let forward = "{checkedLibraries}/{machoForwardLibrary}"
+	let row = "  re-exports @rpath/librow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib)\n"
+	let needed = "  needs @rpath/{machoNeededByForward} ({checkedLibraries}/{machoNeededByForward})\n"
+	let system = "  needs {machoSystemLibrary}, which was not read: it is not at hand\n"
+	mustRead(text, wanted: "{declaringFile}:3:2: 'total_of_nothing' is not checked: it is not in {machoForwardLibrary}, and a needed library was not read: {machoSystemLibrary}\n{machoForwardLibrary} ({forward}): 1 of 2 functions found\n{row}{needed}{system}")
+end
+
+// The load commands that need a library, and what a dylib_use_command says of the need in a form of its own.
+let lcLoadDylib = 0xC as Count
+
+let lcLoadUpwardDylib = 0x80000023 as Count
+
+let commandNameOffsetAt = 8 as Count
+
+let useCommandMarkerAt = 12 as Count
+
+let useCommandMarker = 0x1A741800 as Count
+
+let useCommandFlagsAt = 24 as Count
+
+let useCommandNameAt = 28 as Count
+
+let useCommandDelayedInit = 8 as Count
+
+function writeWord(mutates bytes ByteArray, at Count, value Count)
+	for i in 0 upto 4 'bytes'
+		try bytes.set(target.sum(at, b: i as Count), value: ((value shr (i * 8)) and 0xFF) as Byte) otherwise panic("safeffi test: a place past the library")
+	end 'bytes'
+end 'writeWord'
+
+// loadCommandOf is where the command starts by which a checked-in dylib needs the library of the install name.
+function loadCommandOf(bytes ByteArray, installName String) returns target.MachOCommand
+	let commands = try target.machoLoadCommands(bytes, image: target.wholeFile(bytes)) otherwise panic("safeffi test: a dylib has no load commands")
+	let wanted = withNul(installName)
+	for command in commands 'commands'
+		if command.kind != lcLoadDylib then continue 'commands'
+		let nameAt = try target.readWithin(bytes, span: target.wholeFile(bytes), at: target.sum(command.start, b: commandNameOffsetAt), width: target.u32FieldBytes, order: target.ByteOrder.little, what: "a name's place") otherwise panic("safeffi test: a load command without a name")
+		var matches = true
+		for (i, b) in wanted.enumerated() 'bytes'
+			if (try bytes.get(target.sum(command.start, b: target.sum(nameAt, b: i as Count))) otherwise panic("safeffi test: a name past the library")) != b then matches = false
+		end 'bytes'
+		if matches then return command.clone()
+	end 'commands'
+	panic("safeffi test: no command loads {installName}")
+end 'loadCommandOf'
+
+// expectNotSearched holds that a lookup in the forward library does not search the one that the changed bytes need.
+function expectNotSearched(mutates made TestDirectory, name String, bytes ByteArray)
+	let own = made.madeBelow(name)
+	let forward = libraryWritten(own, name: machoForwardLibrary, bytes: bytes.clone())
+	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	_ = copyOf("librow-cpp-macho-arm64.dylib", directory: own, name: "librow-cpp-macho-arm64.dylib")
+	let said = saidBy(findingsOf(macosOn(ast.TargetArch.arm64), libraries: [forward.clone()], functions: ["total"], named: StringArray.create(0), places: StringArray.create(0)))
+	mustHold(said.startsWith("window.maxon:2:2: 'total' is not checked: it is not in {forward}, and a needed library was not read: {machoSystemLibrary}\n"), what: said)
+	mustHold(not said.contains(machoNeededByForward), what: said)
+end 'expectNotSearched'
+
+test 'dlsym of a Mach-O handle does not search an upward or a delayed-init dependency'
+	var made = TestDirectory.make("safeffi", of: "unsearched")
+	let needed = "@rpath/{machoNeededByForward}"
+	var upward = checkedBytes(machoForwardLibrary)
+	writeWord(upward, at: loadCommandOf(upward, installName: needed).start, value: lcLoadUpwardDylib)
+	expectNotSearched(made, name: "upward", bytes: upward)
+	var delayed = checkedBytes(machoForwardLibrary)
+	let command = loadCommandOf(delayed, installName: needed)
+	// The name moves past the flags, into the padding that the command ends with.
+	let name = withNul(needed)
+	for (i, b) in name.enumerated() 'name'
+		try delayed.set(target.sum(command.start, b: target.sum(useCommandNameAt, b: i as Count)), value: b) otherwise panic("safeffi test: a place past the library")
+	end 'name'
+	mustHold(target.sum(useCommandNameAt, b: name.count()) <= command.size, what: "no room for the name")
+	writeWord(delayed, at: target.sum(command.start, b: commandNameOffsetAt), value: useCommandNameAt)
+	writeWord(delayed, at: target.sum(command.start, b: useCommandMarkerAt), value: useCommandMarker)
+	writeWord(delayed, at: target.sum(command.start, b: useCommandFlagsAt), value: useCommandDelayedInit)
+	expectNotSearched(made, name: "delayed", bytes: delayed)
+	made.ended()
 end

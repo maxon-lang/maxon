@@ -1,0 +1,78 @@
+// A program whose own file is replaced by another version, or removed, while it runs opens no worker after that: the open fails with
+// workerNotStarted, whose reason says so and names the file, so that no worker of another version is ever used. A value that was open
+// before goes on. The program under test is a copy of this one in a directory of its own, which changes its own file.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: executable
+//> replaced: workerNotStarted, the reason says so: true, it names the file: true, the value opened before: true
+//> removed: workerNotStarted, the reason says so: true, it names the file: true, the value opened before: true
+//> left behind: 0
+
+foreign type Libc has library "libc.so.6"
+	foreign function getpid() returns CInt
+end 'Libc'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let replacePart = "replaced"
+
+let removePart = "removed"
+
+function answers(mutates libc Libc) returns bool
+	return (try libc.getpid() otherwise 0) > 0
+end 'answers'
+
+function openedAfter(own String) returns String
+	var later = try Libc.open() otherwise (e) 'failed'
+		return match e 'error'
+			workerNotStarted(reason) gives "workerNotStarted, the reason says so: {reason.contains("was replaced or removed while it ran")}, it names the file: {reason.contains(own)}"
+			libraryNotFound(name, reason) gives "libraryNotFound({name}, {reason})"
+			symbolNotFound(name) gives "symbolNotFound({name})"
+		end 'error'
+	end 'failed'
+	later.close()
+	return "a worker started"
+end 'openedAfter'
+
+// changed is what the program under test does: it changes its own file as its part says, and then opens.
+function changed(part String) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var before = try Libc.open() otherwise panic("a worker did not start")
+	if part == replacePart 'replace'
+		// Another version: the same program with a byte more, moved over its own name.
+		var image = try File.readBinary(own) otherwise panic("this program was not read")
+		image.push(0)
+		let other = try FilePath.from("{own.path}-other") otherwise panic("no path")
+		try File.writeBinary(other, content: image, mode: FilePermission.executable) otherwise panic("the other version was not written")
+		try File.rename(other, to: own) otherwise panic("the other version did not take the program's place")
+	end 'replace' else 'remove'
+		try File.delete(own) otherwise panic("the program's file was not removed")
+	end 'remove'
+	let after = openedAfter(own.path)
+	let said = "{after}, the value opened before: {answers(before)}"
+	before.close()
+	return said
+end 'changed'
+
+function ran(top FilePath, part String) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let program = top.join("program-{part}")
+	try File.writeBinary(program, content: try File.readBinary(own) otherwise panic("this program was not read"), mode: FilePermission.executable) otherwise panic("the copy was not written")
+	let out = try MxSubprocess.run(Executable.path(program), arguments: [part.clone()], deadline: childDeadlineMs) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}"
+end 'ran'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		print("{changed(args.get(1))}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-foreign-replaced-*") otherwise panic("no directory to work in")
+	print("replaced: {ran(top, part: replacePart)}\n")
+	print("removed: {ran(top, part: removePart)}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

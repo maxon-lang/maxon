@@ -1,0 +1,433 @@
+// The library of a foreign type is looked for as the system's loader looks for one, as the program that opens the type has it: in the
+// program's directory and where the variable that the loader searches points, PATH on Windows and LD_LIBRARY_PATH on Linux, one that the
+// program changed itself among them. Windows looks in the current directory too, after the program's; Linux does not. A path names a file
+// from the current directory, or by itself where it is absolute. The name of a system's library with a file of that name beside the
+// program is the system's ucrtbase.dll on Windows, which every worker has loaded, and the file beside the program on Linux. A library that
+// is nowhere, or that the loader refuses or cannot complete, is not found, and one that ends the worker as it is loaded, or as a function
+// is looked up, leaves no worker. Each copy of a library returns a number of its own, and the program under test is a copy of this one in
+// a directory of its own.
+//
+// On Linux the two absolute paths name the standard input of the program under test, a file of the library, since no library of every
+// system has a path that a program can have as a constant. A function is looked up by code of the library's only where the library resolves
+// the name itself, which glibc calls then.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: executable
+//> only in the current directory: as due
+//> in the program's directory too: 2
+//> only where the program pointed the search: 3
+//> nowhere: as due
+//> a relative path: 4
+//> a relative path with '/': 4
+//> an absolute path: 65
+//> an absolute path with '/': 65
+//> the name of a system's library, with a file of that name beside the program: as due
+//> the path of a copy of a system's library: 8
+//> a library that refuses to be loaded: as due
+//> a library whose load cannot be completed: as due
+//> a library that crashes as it is loaded: as due
+//> a library that exits as it is loaded: as due
+//> a function whose own library crashes: as due
+//> left behind: 0
+
+#if os(Windows)
+	let whichName = "mx-which.dll"
+
+	let nestedName = "lib\\mx-nested.dll"
+
+	let slashedName = "lib/mx-nested.dll"
+
+	let wholeName = "C:\\Windows\\System32\\ucrtbase.dll"
+
+	let wholeSlashedName = "C:/Windows/System32/ucrtbase.dll"
+
+	let refusesName = "mx-refuses.dll"
+
+	let faultsName = "mx-faults.dll"
+
+	let forwardsName = "mx-forwards.dll"
+
+	let systemName = "ucrtbase.dll"
+
+	let ownSystemName = "lib\\ucrtbase.dll"
+
+	let failsName = "mx-fails.dll"
+
+	let exitsName = "mx-exits.dll"
+
+	let nestedFile = "mx-nested.dll"
+
+	let currentOnlyDue = "1"
+
+	let nowhereDue = "libraryNotFound(mx-which.dll, os error 126)"
+
+	let systemNameDue = "symbolNotFound(which_copy)"
+
+	let refusesDue = "libraryNotFound(mx-refuses.dll, os error 1114)"
+
+	let faultsDue = "libraryNotFound(mx-faults.dll, os error 1114)"
+
+	let failsDue = "workerNotStarted(the worker process crashed with code 3221226505 while it loaded the library 'mx-fails.dll')"
+
+	let exitsDue = "workerNotStarted(the worker process exited with code 9 while it loaded the library 'mx-exits.dll')"
+
+	let lookupDue = "workerNotStarted(the worker process crashed with code 3221226505 while it looked up a function)"
+
+	let faultsNamed = faultsName
+#else
+	let whichName = "mx-which.so"
+
+	let nestedName = "./lib/mx-nested.so"
+
+	let slashedName = "lib/mx-nested.so"
+
+	let wholeName = "/proc/self/fd/0"
+
+	let wholeSlashedName = "/dev/stdin"
+
+	let refusesName = "mx-refuses.so"
+
+	let faultsName = "mx-faults.so"
+
+	let forwardsName = "mx-forwards.so"
+
+	let systemName = "libm.so.6"
+
+	let ownSystemName = "lib/libm.so.6"
+
+	let failsName = "mx-fails.so"
+
+	let exitsName = "mx-exits.so"
+
+	let nestedFile = "mx-nested.so"
+
+	// The file that the absolute paths name, which is given to the program under test as its standard input.
+	let wholeFile = "mx-whole.so"
+
+	// What the loader is missing for the library that it cannot complete, which needs it.
+	let faultsNamed = "libmx-nowhere.so"
+
+	let currentOnlyDue = "libraryNotFound(mx-which.so, mx-which.so is missing)"
+
+	let nowhereDue = "libraryNotFound(mx-which.so, mx-which.so is missing)"
+
+	let systemNameDue = "8"
+
+	let refusesDue = "libraryNotFound(mx-refuses.so, mx-refuses.so is refused)"
+
+	let faultsDue = "libraryNotFound(mx-faults.so, libmx-nowhere.so is missing)"
+
+	let failsDue = "workerNotStarted(the worker process crashed with code 6 while it loaded the library 'mx-fails.so')"
+
+	let exitsDue = "workerNotStarted(the worker process exited with code 9 while it loaded the library 'mx-exits.so')"
+
+	let lookupDue = "workerNotStarted(the worker process crashed with code 11 while it looked up a function)"
+#endif
+
+foreign type Bare has library whichName
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type Nested has library nestedName
+	foreign function which_copy() returns CInt
+end 'Nested'
+
+foreign type Slashed has library slashedName
+	foreign function which_copy() returns CInt
+end 'Slashed'
+
+foreign type Whole has library wholeName
+	#if os(Windows)
+		foreign function toupper(c CInt) returns CInt
+	#else
+		foreign function which_copy() returns CInt
+	#endif
+end 'Whole'
+
+foreign type WholeSlashed has library wholeSlashedName
+	#if os(Windows)
+		foreign function toupper(c CInt) returns CInt
+	#else
+		foreign function which_copy() returns CInt
+	#endif
+end 'WholeSlashed'
+
+foreign type Refuses has library refusesName
+	foreign function which_copy() returns CInt
+end 'Refuses'
+
+foreign type Faults has library faultsName
+	foreign function which_copy() returns CInt
+end 'Faults'
+
+foreign type Forwards has library forwardsName
+	foreign function which_copy() returns CInt
+end 'Forwards'
+
+foreign type BareRuntime has library systemName
+	foreign function which_copy() returns CInt
+end 'BareRuntime'
+
+foreign type OwnRuntime has library ownSystemName
+	foreign function which_copy() returns CInt
+end 'OwnRuntime'
+
+foreign type Fails has library failsName
+	foreign function which_copy() returns CInt
+end 'Fails'
+
+foreign type Exits has library exitsName
+	foreign function which_copy() returns CInt
+end 'Exits'
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+let programName = "program.exe"
+
+let failed = -1
+
+#if os(Windows)
+	let lowerA = 97
+
+	// openSays is what an open that failed says.
+	function openSays(e ForeignOpenError, named String) returns String
+		return openText(e)
+	end 'openSays'
+#else
+	// openSays is what an open that failed says, with the loader's text, which differs between C libraries, as what it says of one
+	// library: whether that one is missing, or else refused.
+	function openSays(e ForeignOpenError, named String) returns String
+		return match e 'error'
+			libraryNotFound(name, reason) gives "libraryNotFound({name}, {saidOf(reason, named: named)})"
+			symbolNotFound(_) gives openText(e)
+			workerNotStarted(_) gives openText(e)
+		end 'error'
+	end 'openSays'
+
+	function saidOf(reason String, named String) returns String
+		if not reason.contains("{named}: ") then return reason.clone()
+		return "{named} is {"missing" if reason.contains("No such file or directory") else "refused"}"
+	end 'saidOf'
+#endif
+
+function bare() returns String
+	var c = try Bare.open() otherwise (e) 'failed'
+		return openSays(e, named: whichName)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'bare'
+
+function nested() returns String
+	var c = try Nested.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'nested'
+
+function slashed() returns String
+	var c = try Slashed.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'slashed'
+
+function whole() returns String
+	var c = try Whole.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	#if os(Windows)
+		let n = try c.toupper(lowerA) otherwise failed
+	#else
+		let n = try c.which_copy() otherwise failed
+	#endif
+	c.close()
+	return "{n}"
+end 'whole'
+
+function wholeSlashed() returns String
+	var c = try WholeSlashed.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	#if os(Windows)
+		let n = try c.toupper(lowerA) otherwise failed
+	#else
+		let n = try c.which_copy() otherwise failed
+	#endif
+	c.close()
+	return "{n}"
+end 'wholeSlashed'
+
+function refuses() returns String
+	var c = try Refuses.open() otherwise (e) 'failed'
+		return openSays(e, named: refusesName)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'refuses'
+
+function faults() returns String
+	var c = try Faults.open() otherwise (e) 'failed'
+		return openSays(e, named: faultsNamed)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'faults'
+
+function forwards() returns String
+	var c = try Forwards.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'forwards'
+
+function bareRuntime() returns String
+	var c = try BareRuntime.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'bareRuntime'
+
+function ownRuntime() returns String
+	var c = try OwnRuntime.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'ownRuntime'
+
+function fails() returns String
+	var c = try Fails.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'fails'
+
+function exits() returns String
+	var c = try Exits.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'exits'
+
+// asPart is what the program under test does: the part of the test that its argument names.
+function asPart(part String) returns String
+	if part == "nested" then return nested()
+	if part == "slashed" then return slashed()
+	if part == "whole" then return whole()
+	if part == "wholeSlashed" then return wholeSlashed()
+	if part == "refuses" then return refuses()
+	if part == "faults" then return faults()
+	if part == "forwards" then return forwards()
+	if part == "bareRuntime" then return bareRuntime()
+	if part == "ownRuntime" then return ownRuntime()
+	if part == "fails" then return fails()
+	if part == "exits" then return exits()
+	if part != "bare" then try Process.setEnvironmentVariable(searchVariable, value: part) otherwise panic("{searchVariable} was not set")
+	return bare()
+end 'asPart'
+
+#if os(Windows)
+	// copyImage is a library whose which_copy returns a number.
+	function copyImage(number DllNumber) returns ByteArray
+		return dllOf(number)
+	end 'copyImage'
+
+	// placeOwn puts the libraries that are each system's own where the program under test finds them.
+	function placeOwn(home FilePath, here FilePath)
+		writtenLibrary(here, name: refusesName, image: dllOf(5, start: DllStart.refuses))
+		writtenLibrary(here, name: faultsName, image: dllOf(9, start: DllStart.faults))
+		writtenLibrary(here, name: forwardsName, image: forwardingDllOf("mx-fails.which_copy"))
+		writtenLibrary(here, name: failsName, image: dllOf(6, start: DllStart.fails))
+		writtenLibrary(here, name: exitsName, image: dllOf(7, start: DllStart.exits(9)))
+		writtenLibrary(home, name: systemName, image: dllOf(8))
+	end 'placeOwn'
+#else
+	function copyImage(number SoNumber) returns ByteArray
+		return soOf(number)
+	end 'copyImage'
+
+	function placeOwn(home FilePath, here FilePath)
+		writtenLibrary(home, name: refusesName, image: noLibrary())
+		writtenLibrary(home, name: faultsName, image: soNeeding(faultsNamed, besideItself: true))
+		writtenLibrary(home, name: forwardsName, image: soFaultingAtLookup())
+		writtenLibrary(home, name: failsName, image: soOf(6, start: SoStart.aborts))
+		writtenLibrary(home, name: exitsName, image: soOf(7, start: SoStart.exits(9)))
+		writtenLibrary(home, name: systemName, image: soOf(8))
+		writtenLibrary(home, name: wholeFile, image: soOf(65))
+	end 'placeOwn'
+#endif
+
+function ran(home FilePath, inside FilePath, part String) returns String
+	var run = Configuration.create(Executable.path(home.join(programName)), deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(inside.clone()))
+	run.arguments = [part.clone()]
+	#if os(Linux)
+		run.standardInput = InputSource.file(home.join(wholeFile))
+	#endif
+	let out = try run.run() otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}"
+end 'ran'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		print("{asPart(args.get(1))}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-foreign-search-*") otherwise panic("no directory to work in")
+	let home = top.join("home")
+	let here = top.join("here")
+	let away = top.join("away")
+	let searched = top.join("searched")
+	programCopied(home, name: programName)
+	writtenLibrary(here, name: whichName, image: copyImage(1))
+	writtenLibrary(searched, name: whichName, image: copyImage(3))
+	writtenLibrary(here.join("lib"), name: nestedFile, image: copyImage(4))
+	writtenLibrary(here.join("lib"), name: systemName, image: copyImage(8))
+	placeOwn(home, here: here)
+	try Directory.createAll(away) otherwise panic("no directory to be away in")
+	print("only in the current directory: {asDue(ran(home, inside: here, part: "bare"), due: currentOnlyDue)}\n")
+	writtenLibrary(home, name: whichName, image: copyImage(2))
+	print("in the program's directory too: {ran(home, inside: here, part: "bare")}\n")
+	try File.delete(home.join(whichName)) otherwise panic("the program's copy was not deleted")
+	print("only where the program pointed the search: {ran(home, inside: away, part: searched.path)}\n")
+	print("nowhere: {asDue(ran(home, inside: away, part: "bare"), due: nowhereDue)}\n")
+	print("a relative path: {ran(home, inside: here, part: "nested")}\n")
+	print("a relative path with '/': {ran(home, inside: here, part: "slashed")}\n")
+	print("an absolute path: {ran(home, inside: away, part: "whole")}\n")
+	print("an absolute path with '/': {ran(home, inside: away, part: "wholeSlashed")}\n")
+	print("the name of a system's library, with a file of that name beside the program: {asDue(ran(home, inside: here, part: "bareRuntime"), due: systemNameDue)}\n")
+	print("the path of a copy of a system's library: {ran(home, inside: here, part: "ownRuntime")}\n")
+	print("a library that refuses to be loaded: {asDue(ran(home, inside: here, part: "refuses"), due: refusesDue)}\n")
+	print("a library whose load cannot be completed: {asDue(ran(home, inside: here, part: "faults"), due: faultsDue)}\n")
+	// The programs under test from here on crash their workers, and have the limit of this program.
+	leaveNoCore()
+	print("a library that crashes as it is loaded: {asDue(ran(home, inside: here, part: "fails"), due: failsDue)}\n")
+	print("a library that exits as it is loaded: {asDue(ran(home, inside: here, part: "exits"), due: exitsDue)}\n")
+	print("a function whose own library crashes: {asDue(ran(home, inside: here, part: "forwards"), due: lookupDue)}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

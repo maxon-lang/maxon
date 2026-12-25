@@ -1,11 +1,17 @@
 // What C wrote for an array that it was lent to change goes back to as many elements as the array was lent with. Where the array has another
 // length by then, the program stops and copies nothing: a copy by the new length would read past the array's block of the request. The
-// check of ownership refuses each program that changes the length, so a green thread of the test's does it by hand, while it answers the
-// call as a worker does.
-// Windows alone has the worker.
+// check of ownership refuses each program that changes the length, so a green thread of the test's does it by hand, once the program has
+// asked, and then answers the call as a worker does. No worker does: on Windows the record of one is made by hand, and on Linux the
+// worker is inside a call of C that reads a FIFO which nothing writes, and the green thread has a copy of its end of the socket pair.
 // with: runtime/foreigners
+// with: runtime/members
 // with: runtime/drains
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: runtime/sharedwriting
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_c
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
 // expect-exit: 2
 // expect-stderr: an array that a C function was lent changed its length during the call
 // An array is copied at once where any bits are an element, and else element by element.
@@ -15,7 +21,7 @@
 // expect-ir: Lender.ranged calls rt.foreign.lengthKept
 //> an array of the length that it was lent with: 107 108
 
-#if os(Windows)
+#if os(Windows) or os(Linux)
 	export typealias Score = int(-1 to 1000) implements CInt
 
 	export typealias Scores = Array with Score
@@ -51,13 +57,75 @@
 		return 0
 	end 'asks'
 
-	// answers does what C does with the next request of a worker's record, and answers it.
-	function answers(g Count) returns Count
-		let record = greenArgument(g, index: 0)
-		enterBlocking()
-		let wait = __Raw.callImport2("WaitForSingleObject", arg1: wordAt(record, offset: foreignRequestEvent), arg2: waitForever)
-		exitBlocking()
-		if dword(wait) != waitObjectSignalled then panic("the test's worker was not woken")
+	#if os(Windows)
+		// recordOfNone is the record of a worker that is none, for which an event that is never set stands: it never ends.
+		function recordOfNone() returns Count
+			let record = sectionMade()
+			__Raw.storeWord(record, offset: foreignProcess, value: __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 0, arg4: 0))
+			return record
+		end 'recordOfNone'
+
+		function requestAwaitedBy(record Count)
+			enterBlocking()
+			let wait = __Raw.callImport2("WaitForSingleObject", arg1: wordAt(record, offset: foreignRequestEvent), arg2: waitForever)
+			exitBlocking()
+			if dword(wait) != waitObjectSignalled then panic("the test's worker was not woken")
+		end 'requestAwaitedBy'
+
+		function wakesProgram(record Count)
+			_ = __Raw.callImport1("SetEvent", arg1: wordAt(record, offset: foreignReplyEvent))
+		end 'wakesProgram'
+	#else
+		let lentName = "maxon-foreign-lent"
+
+		let fifoName = "held"
+
+		// The index of the function that holds the worker, past those of the calls.
+		let heldIndex = 200 as Count
+
+		// recordOfNone is the record of a worker that takes no request any more: it reads a FIFO in C until the program ends.
+		function recordOfNone() returns Count
+			let directory = libraryWritten(lentName)
+			let path = "{directory}/{fifoName}"
+			let fifo = cStringOf(path)
+			if failed(dsFifoMade(fifo)) then panic("the FIFO of the test was not made")
+			let record = clibrary()
+			done(record, status: foreignLoad(record, library: "{directory}/{writtenLibraryName}"), step: "the load of the test's library")
+			known(record, index: heldIndex, name: "mx_worker_number", words: 2)
+			done(record, status: foreignBegin(record, arguments: 2, places: 1), step: "the begin of mx_worker_number")
+			done(record, status: foreignText(record, at: argumentAt(0), text: path), step: "the path of the FIFO")
+			foreignWord(record, at: argumentAt(1), value: 1)
+			foreignPosted(record, kind: foreignKindCallWord, index: heldIndex)
+			// The open for writing returns once the worker has the FIFO open for reading, in the call, which ends only once the writer is
+			// closed: the test never closes it.
+			enterBlocking()
+			let writer = dsFifoOpened(fifo, flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
+			exitBlocking()
+			if failed(writer) then panic("the worker did not come to the FIFO: {errnoOf(writer)}")
+			freeUncounted(fifo)
+			libraryRemoved(directory, extra: fifoName)
+			// The worker said that it is awake as it took the request, and is to be woken for the next one as one that waits for it is.
+			let next = __Raw.wrappingAdd(foreignRequestWord(record, offset: foreignRequestNumberOffset), right: 1)
+			__Raw.storeRelease(wordAt(record, offset: foreignView), offset: foreignWorkerSleepOffset, value: foreignAsleepFor(next))
+			return record
+		end 'recordOfNone'
+
+		function requestAwaitedBy(record Count)
+			let socket = workersEnd(record)
+			enterBlocking()
+			let got = foreignWakesTaken(socket, flags: noFlags)
+			exitBlocking()
+			if got != 1 then panic("the test's worker was not woken")
+			closeFd(socket)
+		end 'requestAwaitedBy'
+
+		function wakesProgram(record Count)
+			wokenFromItsEnd(record)
+		end 'wakesProgram'
+	#endif
+
+	// repliedTo does what C does with the request of a worker's record, and answers it.
+	function repliedTo(record Count) returns Count
 		let view = wordAt(record, offset: foreignView)
 		let block = fieldAt(foreignArea(view), offset: wordAt(foreignArea(view), offset: argumentAt(0)))
 		for i in 0 upto lentLength 'numbers'
@@ -68,19 +136,26 @@
 		__Raw.storeWord(view, offset: foreignResultOffset, value: 0)
 		let number = __Raw.loadAcquire(view, offset: foreignNumberOffset)
 		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
-		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset, number: number) then _ = __Raw.callImport1("SetEvent", arg1: wordAt(record, offset: foreignReplyEvent))
+		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset, number: number) then wakesProgram(record)
 		return 0
+	end 'repliedTo'
+
+	function answers(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		requestAwaitedBy(record)
+		return repliedTo(record)
 	end 'answers'
 
+	// grows changes the length once the program has asked, by which it has made the block of the array.
 	function grows(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		requestAwaitedBy(record)
 		__Raw.storeWord(greenArgument(g, index: 1), offset: arrayLengthOffset, value: grownLength)
-		return answers(g)
+		return repliedTo(record)
 	end 'grows'
 
 	function harness() returns ExitCode
-		let record = sectionMade()
-		// An event that is never set stands for the process, which never ends.
-		__Raw.storeWord(record, offset: foreignProcess, value: __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 0, arg4: 0))
+		let record = recordOfNone()
 		let box = allocUncounted(wordBytes)
 		__Raw.storeWord(box, offset: 0, value: record)
 		let list = arrayRoom(grownLength, elementBytes: wordBytes)
@@ -106,7 +181,7 @@
 	end 'rangedOf'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's alone")
+		panic("a foreign library's worker is Windows's and Linux's alone")
 	end 'harness'
 #endif
 

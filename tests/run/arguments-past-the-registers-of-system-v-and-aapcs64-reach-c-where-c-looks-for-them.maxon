@@ -1,0 +1,162 @@
+// System V and AAPCS64 count whole numbers and floats each by themselves, have six or eight registers of the first and eight of the second,
+// and put on the stack what no longer fits: a whole record where any part of it finds no register, after which a System V argument that
+// fits takes the register left and an AAPCS64 one does not. A result too large for registers goes to a place whose address the caller
+// gives, in a register of the arguments on System V and in one of its own on AAPCS64. A narrow number is extended by its sign. Each C
+// function weighs every argument or field by its position, so one in the wrong register or slot gives a wrong number, and the case works
+// out what is due from that.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> narrow numbers: as due
+//> twenty numbers of whole numbers and floats: as due
+//> two longs after five: as due
+//> two longs after seven: as due
+//> a long and a double after six: as due
+//> two doubles after seven: as due
+//> three floats after six: as due
+//> three longs after eight: as due
+//> three longs of six numbers: as due
+//> four doubles of mixed arguments: as due
+//> a long and a double, given the double first: as due
+//> left behind: 0
+
+typealias Long = int(-1000000000000000 to 1000000000000000) implements CInt64
+
+type Longs2
+	export var a as Long
+	export var b as Long
+
+	static function of(a Long, b Long) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+end 'Longs2'
+
+type Longs3
+	export var a as Long
+	export var b as Long
+	export var c as Long
+
+	static function of(a Long, b Long, c Long) returns Self
+		return Self{a: a, b: b, c: c}
+	end 'of'
+
+	function shown() returns String
+		return "{a} {b} {c}"
+	end 'shown'
+end 'Longs3'
+
+type LongDouble
+	export var a as Long
+	export var b as CDouble
+
+	static function of(a Long, b CDouble) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+
+	function shown() returns String
+		return "{a} {b}"
+	end 'shown'
+end 'LongDouble'
+
+type Doubles2
+	export var a as CDouble
+	export var b as CDouble
+
+	static function of(a CDouble, b CDouble) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+end 'Doubles2'
+
+type Floats3
+	export var a as CFloat
+	export var b as CFloat
+	export var c as CFloat
+
+	static function of(a CFloat, b CFloat, c CFloat) returns Self
+		return Self{a: a, b: b, c: c}
+	end 'of'
+end 'Floats3'
+
+type Doubles4
+	export var a as CDouble
+	export var b as CDouble
+	export var c as CDouble
+	export var d as CDouble
+
+	static function none() returns Self
+		return Self{a: 0.0, b: 0.0, c: 0.0, d: 0.0}
+	end 'none'
+
+	function shown() returns String
+		return "{a} {b} {c} {d}"
+	end 'shown'
+end 'Doubles4'
+
+foreign type Late has library libraryOfCName
+	foreign function mx_weighs_narrow(a CInt8, b CUint8, c CInt16, d CUint16, e CInt32, f CUint32, g bool, h CInt8, i CUint16) returns Long
+	foreign function mx_weighs_twenty(a CInt32, b CFloat, c Long, d CDouble, e CInt32, f CFloat, g Long, h CDouble, i CInt32, j CFloat, k Long, l CDouble, m CInt32, n CFloat, o Long, p CDouble, q CInt32, r CFloat, s Long, t CDouble) returns Long
+	foreign function mx_longs2_after_five(a Long, b Long, c Long, d Long, e Long, consumes v Longs2, f Long) returns Long
+	foreign function mx_longs2_after_seven(a Long, b Long, c Long, d Long, e Long, f Long, g Long, consumes v Longs2, h Long) returns Long
+	foreign function mx_long_double_after_six(a Long, b Long, c Long, d Long, e Long, f Long, consumes v LongDouble, g CDouble) returns Long
+	foreign function mx_doubles2_after_seven(a CDouble, b CDouble, c CDouble, d CDouble, e CDouble, f CDouble, g CDouble, consumes v Doubles2, h CDouble) returns Long
+	foreign function mx_floats3_after_six(a CFloat, b CFloat, c CFloat, d CFloat, e CFloat, f CFloat, consumes v Floats3, g CFloat) returns Long
+	foreign function mx_longs3_after_eight(a Long, b Long, c Long, d Long, e Long, f Long, g Long, h Long, consumes v Longs3, i Long) returns Long
+	foreign function mx_longs3_of(a Long, b Long, c Long, d Long, e Long, f Long) returns Longs3
+	foreign function mx_doubles4_of(a Long, b CDouble, c Long, d CDouble) returns Doubles4
+	foreign function mx_long_double_of(b CDouble, a Long) returns LongDouble
+end 'Late'
+
+function weighs(mutates c Late)
+	let narrow = try c.mx_weighs_narrow(-1, b: 200, c: -30000, d: 60000, e: -2000000000, f: 4000000000, g: true, h: -128, i: 65535) otherwise panic("mx_weighs_narrow")
+	let narrowDue = -1 + 2 * 200 + 3 * -30000 + 4 * 60000 + 5 * -2000000000 + 6 * 4000000000 + 7 * 1 + 8 * -128 + 9 * 65535
+	print("narrow numbers: {asDue("{narrow}", due: "{narrowDue}")}\n")
+	// A float of a half more than a whole number is cut to the whole number, toward zero.
+	let twenty = try c.mx_weighs_twenty(101, b: 2.5, c: 103, d: -4.5, e: 105, f: 6.5, g: -107, h: 8.5, i: 109, j: -10.5, k: 111, l: 12.5, m: -113, n: 14.5, o: 115, p: -16.5, q: 117, r: 18.5, s: -119, t: 20.5) otherwise panic("mx_weighs_twenty")
+	let wholes = 1 * 101 + 3 * 103 + 5 * 105 + 7 * -107 + 9 * 109 + 11 * 111 + 13 * -113 + 15 * 115 + 17 * 117 + 19 * -119
+	let floats = 2 * 2 + 4 * -4 + 6 * 6 + 8 * 8 + 10 * -10 + 12 * 12 + 14 * 14 + 16 * -16 + 18 * 18 + 20 * 20
+	print("twenty numbers of whole numbers and floats: {asDue("{twenty}", due: "{wholes + floats}")}\n")
+end 'weighs'
+
+function afterRegisters(mutates c Late)
+	let five = try c.mx_longs2_after_five(11, b: 12, c: 13, d: 14, e: 15, v: Longs2.of(16, b: 17), f: 18) otherwise panic("mx_longs2_after_five")
+	let fiveDue = 1 * 11 + 2 * 12 + 3 * 13 + 4 * 14 + 5 * 15 + 6 * 16 + 7 * 17 + 8 * 18
+	print("two longs after five: {asDue("{five}", due: "{fiveDue}")}\n")
+	let seven = try c.mx_longs2_after_seven(21, b: 22, c: 23, d: 24, e: 25, f: 26, g: 27, v: Longs2.of(28, b: 29), h: 30) otherwise panic("mx_longs2_after_seven")
+	let sevenDue = 1 * 21 + 2 * 22 + 3 * 23 + 4 * 24 + 5 * 25 + 6 * 26 + 7 * 27 + 8 * 28 + 9 * 29 + 10 * 30
+	print("two longs after seven: {asDue("{seven}", due: "{sevenDue}")}\n")
+	let six = try c.mx_long_double_after_six(31, b: 32, c: 33, d: 34, e: 35, f: 36, v: LongDouble.of(37, b: 38.5), g: 39.5) otherwise panic("mx_long_double_after_six")
+	let sixDue = 1 * 31 + 2 * 32 + 3 * 33 + 4 * 34 + 5 * 35 + 6 * 36 + 7 * 37 + 8 * 38 + 9 * 39
+	print("a long and a double after six: {asDue("{six}", due: "{sixDue}")}\n")
+	let doubles = try c.mx_doubles2_after_seven(41.5, b: 42.5, c: 43.5, d: 44.5, e: 45.5, f: 46.5, g: 47.5, v: Doubles2.of(48.5, b: 49.5), h: 50.5) otherwise panic("mx_doubles2_after_seven")
+	let doublesDue = 1 * 41 + 2 * 42 + 3 * 43 + 4 * 44 + 5 * 45 + 6 * 46 + 7 * 47 + 8 * 48 + 9 * 49 + 10 * 50
+	print("two doubles after seven: {asDue("{doubles}", due: "{doublesDue}")}\n")
+	let floats = try c.mx_floats3_after_six(51.5, b: 52.5, c: 53.5, d: 54.5, e: 55.5, f: 56.5, v: Floats3.of(57.5, b: 58.5, c: 59.5), g: 60.5) otherwise panic("mx_floats3_after_six")
+	let floatsDue = 1 * 51 + 2 * 52 + 3 * 53 + 4 * 54 + 5 * 55 + 6 * 56 + 7 * 57 + 8 * 58 + 9 * 59 + 10 * 60
+	print("three floats after six: {asDue("{floats}", due: "{floatsDue}")}\n")
+	let eight = try c.mx_longs3_after_eight(61, b: 62, c: 63, d: 64, e: 65, f: 66, g: 67, h: 68, v: Longs3.of(69, b: 70, c: 71), i: 72) otherwise panic("mx_longs3_after_eight")
+	let eightDue = 1 * 61 + 2 * 62 + 3 * 63 + 4 * 64 + 5 * 65 + 6 * 66 + 7 * 67 + 8 * 68 + 9 * 69 + 10 * 70 + 11 * 71 + 12 * 72
+	print("three longs after eight: {asDue("{eight}", due: "{eightDue}")}\n")
+end 'afterRegisters'
+
+function results(mutates c Late)
+	let longs = try c.mx_longs3_of(81, b: 82, c: 83, d: 84, e: 85, f: 86) otherwise panic("mx_longs3_of")
+	print("three longs of six numbers: {asDue(longs.shown(), due: "{81 + 2 * 84} {82 + 3 * 85} {83 + 4 * 86}")}\n")
+	let doubles = try c.mx_doubles4_of(91, b: 92.5, c: 93, d: 94.5) otherwise panic("mx_doubles4_of")
+	print("four doubles of mixed arguments: {asDue(doubles.shown(), due: "91.0 92.5 93.0 94.5")}\n")
+	let pair = try c.mx_long_double_of(95.5, a: 96) otherwise panic("mx_long_double_of")
+	print("a long and a double, given the double first: {asDue(pair.shown(), due: "96 95.5")}\n")
+end 'results'
+
+function main() returns ExitCode
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	var c = try Late.open() otherwise panic("a worker did not start")
+	weighs(c)
+	afterRegisters(c)
+	results(c)
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

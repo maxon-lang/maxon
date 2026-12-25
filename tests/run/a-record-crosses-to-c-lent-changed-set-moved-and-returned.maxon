@@ -1,7 +1,12 @@
-// A record crosses to the functions of Windows as they declare it: its address where it is lent, changed or set, and itself where it is moved or
-// returned, of the sizes that Win64 passes in a register and of those that it passes by an address, with whole numbers and with floats.
+// A record crosses to the functions of the system as they declare it: its address where it is lent, changed or set, and itself where it is
+// moved or returned, of the sizes that the system passes in registers and of those that it passes in memory or by an address, with whole
+// numbers and with floats. On Linux the functions of the clock and of the rectangles, which are Windows', are those of the library that
+// the test writes.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> now is a time: true
 //> 2000-01-01 00:00:00.000 is 29316075 627916800: true
@@ -16,6 +21,20 @@
 //> (4, 6) in (0, 5) to (5, 10): true
 //> (5, 6) in (0, 5) to (5, 10): false
 //> (0, 5) to (5, 10) moved by (-3, 100): (-3, 105) to (2, 110), true
+
+#if os(Windows)
+	let clockLibrary = "kernel32.dll"
+
+	let shapesLibrary = "user32.dll"
+
+	let mathsLibraries = ["ucrtbase.dll"]
+#else
+	let clockLibrary = recordedLibraryName
+
+	let shapesLibrary = recordedLibraryName
+
+	let mathsLibraries = ["libm.so.6", "libc.so.6"]
+#endif
 
 typealias Year = int(1601 to 30827) implements CUint16
 
@@ -67,13 +86,13 @@ type FileTime
 	end 'of'
 end 'FileTime'
 
-foreign type Clock has library "kernel32.dll"
+foreign type Clock has library clockLibrary
 	foreign function GetSystemTime(sets time SystemTime)
 	foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns bool
 	foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns bool
 end 'Clock'
 
-foreign type AnyClock has library "kernel32.dll"
+foreign type AnyClock has library clockLibrary
 	foreign function SystemTimeToFileTime(time AnyTime, mutates file FileTime) returns bool
 end 'AnyClock'
 
@@ -105,7 +124,7 @@ type SmallComplex
 	end 'of'
 end 'SmallComplex'
 
-foreign type Maths has library "ucrtbase.dll"
+foreign type Maths has library mathsLibraries
 	foreign function div(n CInt, by CInt) returns Division
 	foreign function lldiv(n CInt64, by CInt64) returns LongDivision
 	foreign function csqrt(consumes of Complex) returns Complex
@@ -133,7 +152,7 @@ type Rect
 	end 'of'
 end 'Rect'
 
-foreign type Shapes has library "user32.dll"
+foreign type Shapes has library shapesLibrary
 	foreign function PtInRect(rect Rect, consumes point Point) returns bool
 	foreign function OffsetRect(mutates rect Rect, dx CInt, dy CInt) returns bool
 end 'Shapes'
@@ -184,25 +203,31 @@ function said(failure ForeignError)
 end 'said'
 
 function main() returns ExitCode
-	var clock = try Clock.open() otherwise panic("no kernel32")
+	#if os(Linux)
+		let recorded = recordedLibraryPlaced()
+	#endif
+	var clock = try Clock.open() otherwise panic("no clock")
 	try times(clock) otherwise (e) 'failed'
 		said(e)
 	end 'failed'
 	clock.close()
-	var anyClock = try AnyClock.open() otherwise panic("no kernel32")
+	var anyClock = try AnyClock.open() otherwise panic("no clock")
 	try noTime(anyClock) otherwise (e) 'failed'
 		said(e)
 	end 'failed'
 	anyClock.close()
-	var numbers = try Maths.open() otherwise panic("no ucrtbase")
+	var numbers = try Maths.open() otherwise panic("no maths")
 	try maths(numbers) otherwise (e) 'failed'
 		said(e)
 	end 'failed'
 	numbers.close()
-	var windows = try Shapes.open() otherwise panic("no user32")
+	var windows = try Shapes.open() otherwise panic("no shapes")
 	try shapes(windows) otherwise (e) 'failed'
 		said(e)
 	end 'failed'
 	windows.close()
+	#if os(Linux)
+		recordedLibraryRemoved(recorded)
+	#endif
 	return 0
 end 'main'

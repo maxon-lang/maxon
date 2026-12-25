@@ -1,125 +1,283 @@
-// Ctrl-C and Ctrl-Break at the console go to every process on it. A program that watches them goes on, and so does a call that its
-// foreign library's worker is in and the call after it: the worker takes both events and does nothing. A handler that the library sets is
-// asked before the worker's: C's exit, as the action of C's signal, ends the worker with the number of the signal.
-// The events are sent on a console that this program is run again with, which no other program is on: before each it lists the
-// processes of its console and sends nothing unless they are itself and its worker.
-// Windows alone has the worker.
+// Ctrl-C and the other key that ends programs, Ctrl-Break at a Windows console and Ctrl-\ at a Linux terminal, go to every process of the
+// program. A program that watches them goes on, and so does a call that its foreign library's worker is in and the call after it: the
+// worker takes both and does nothing. A handler that the library sets is asked before the worker's: C's exit, as the action of C's
+// signal, ends the worker with the number of the signal.
+// On Windows the events are sent on a console that this program is run again with, which no other program is on: before each it lists the
+// processes of its console and sends nothing unless they are itself and its worker. On Linux the program leads a process group of its
+// own, and sends the signals to the whole group while the worker is inside a call of C that reads a FIFO, which the program writes once
+// its watch has the signal: the call ends by itself, with the number that was written.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: runtime/sharedwriting
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_c
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: processes
 // deadline-ms: 60000
 //> Ctrl-C during a call: the call returned, then the next one returned
-//> Ctrl-Break during a call: the call returned, then the next one returned
+//> the other key during a call: the call returned, then the next one returned
 //> Ctrl-C with a handler of the library's: exited 2, then ended
-//> Ctrl-Break with a handler of the library's: exited 21, then ended
+//> the other key with a handler of the library's: exited with its signal's number, then ended
 
-let consoleMode = "console"
-
-#if os(Windows)
-	let functionIndex = 0 as Count
-
-	let processIdIndex = 1 as Count
-
-	let signalIndex = 2 as Count
-
-	let ctrlC = 0 as Count
-
-	// The numbers that C's signal has for the two events.
-	let sigint = 2 as Count
-
-	let sigbreak = 21 as Count
-
-	// How long a call lasts as the event comes.
-	let napMs = 500 as Count
-
+#if os(Windows) or os(Linux)
 	let watchedMs = 10000 as Count
 
-	let runBoundMs = 45000 as Count
+	#if os(Windows)
+		let interruptKey = 0 as Count
 
-	// Room for more processes than the test's console may have.
-	let consoleRoom = 8 as Count
+		let otherKey = windowsCtrlBreakEvent
 
-	let processIdBytes = 4 as Count
+		// The numbers that C's signal has for the two events.
+		let interruptNumber = 2 as Count
 
-	// aloneWith fails the test unless this process and a worker of its own are all the processes of its console.
-	function aloneWith(worker Count)
-		done(worker, status: callOfWords(worker, index: processIdIndex, words: 0), step: "GetCurrentProcessId")
-		let workerPid = dword(foreignResult(worker))
-		let ids = allocUncounted(consoleRoom * processIdBytes)
-		let listed = dword(__Raw.callImport2("GetConsoleProcessList", arg1: ids, arg2: consoleRoom))
-		if listed != 2 then panic("the console of the test has {listed} processes and not its own two: no event is sent")
-		for i in 0 upto listed 'processes'
-			let pid = __Raw.loadWord32(ids, offset: i * processIdBytes)
-			if pid != osProcessId() and pid != workerPid then panic("the process {pid} is on the console of the test: no event is sent")
-		end 'processes'
-		freeUncounted(ids)
-	end 'aloneWith'
+		let otherNumber = 21 as Count
 
-	// sent sends an event to the test's own console and waits until this program has it.
-	function sent(event Count, worker Count, watch Count)
-		aloneWith(worker)
-		if dword(__Raw.callImport2("GenerateConsoleCtrlEvent", arg1: event, arg2: 0)) == 0 then panic("the event {event} was not sent")
-		let got = osInterruptNext(watch, ms: watchedMs)
-		if got != interruptConsoleSignal then panic("the program's watch gave {got} for the event {event}")
-	end 'sent'
+		let consoleMode = "console"
 
-	function napEnding(worker Count) returns String
-		let status = callOfWords(worker, index: functionIndex, words: 1, first: napMs)
-		return "returned" if status == foreignOk else endingName(worker, status: status)
-	end 'napEnding'
+		let functionIndex = 0 as Count
 
-	// napper is a worker of kernel32.dll whose functions are Sleep and GetCurrentProcessId.
-	function napper() returns Count
-		let worker = workerOf("kernel32.dll")
-		known(worker, index: functionIndex, name: "Sleep", words: 1)
-		known(worker, index: processIdIndex, name: "GetCurrentProcessId", words: 0)
-		return worker
-	end 'napper'
+		let processIdIndex = 1 as Count
 
-	function goesOn(event Count, watch Count) returns String
-		let worker = napper()
-		sent(event, worker: worker, watch: watch)
-		let first = napEnding(worker)
-		let next = napEnding(worker)
-		foreignClose(worker)
-		return "the call {first}, then the next one {next}"
-	end 'goesOn'
+		let signalIndex = 2 as Count
 
-	// takenByLibrary has C's signal call C's exit for the event.
-	function takenByLibrary(event Count, number Count, watch Count) returns String
-		let worker = napper()
-		done(worker, status: foreignLoad(worker, library: "ucrtbase.dll"), step: "the load of ucrtbase.dll")
-		known(worker, index: signalIndex, name: "signal", words: 2)
-		done(worker, status: callOfWords(worker, index: signalIndex, words: 2, first: number, second: addressInC(worker, name: "exit")), step: "signal")
-		sent(event, worker: worker, watch: watch)
-		let first = napEnding(worker)
-		let next = napEnding(worker)
-		foreignClose(worker)
-		return "{first}, then {next}"
-	end 'takenByLibrary'
+		// How long a call lasts as the event comes.
+		let napMs = 500 as Count
 
-	function onItsConsole() returns ExitCode
-		// A program started as this one is may have been told to ignore Ctrl-C, which a program at a console is not.
-		if dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: 0, arg2: 0)) == 0 then panic("the test does not take Ctrl-C")
-		let watch = osInterruptWatch(signalBit(interruptConsoleSignal), record: 0)
-		if watch == interruptRefused then panic("the console was not watched")
-		print("Ctrl-C during a call: {goesOn(ctrlC, watch: watch)}\n")
-		print("Ctrl-Break during a call: {goesOn(windowsCtrlBreakEvent, watch: watch)}\n")
-		print("Ctrl-C with a handler of the library's: {takenByLibrary(ctrlC, number: sigint, watch: watch)}\n")
-		print("Ctrl-Break with a handler of the library's: {takenByLibrary(windowsCtrlBreakEvent, number: sigbreak, watch: watch)}\n")
-		_ = osInterruptCancel(watch)
-		return 0
-	end 'onItsConsole'
+		let runBoundMs = 45000 as Count
 
-	function harness() returns ExitCode
-		if streq(ownArgument(1), right: consoleMode) then return onItsConsole()
-		print(middleOutput(consoleMode, ms: runBoundMs))
-		return 0
-	end 'harness'
+		// Room for more processes than the test's console may have.
+		let consoleRoom = 8 as Count
+
+		let processIdBytes = 4 as Count
+
+		// aloneWith fails the test unless this process and a worker of its own are all the processes of its console.
+		function aloneWith(worker Count)
+			done(worker, status: callOfWords(worker, index: processIdIndex, words: 0), step: "GetCurrentProcessId")
+			let workerPid = dword(foreignResult(worker))
+			let ids = allocUncounted(consoleRoom * processIdBytes)
+			let listed = dword(__Raw.callImport2("GetConsoleProcessList", arg1: ids, arg2: consoleRoom))
+			if listed != 2 then panic("the console of the test has {listed} processes and not its own two: no event is sent")
+			for i in 0 upto listed 'processes'
+				let pid = __Raw.loadWord32(ids, offset: i * processIdBytes)
+				if pid != osProcessId() and pid != workerPid then panic("the process {pid} is on the console of the test: no event is sent")
+			end 'processes'
+			freeUncounted(ids)
+		end 'aloneWith'
+
+		// sent sends an event to the test's own console and waits until this program has it.
+		function sent(event Count, worker Count, watch Count)
+			aloneWith(worker)
+			if dword(__Raw.callImport2("GenerateConsoleCtrlEvent", arg1: event, arg2: 0)) == 0 then panic("the event {event} was not sent")
+			let got = osInterruptNext(watch, ms: watchedMs)
+			if got != interruptConsoleSignal then panic("the program's watch gave {got} for the event {event}")
+		end 'sent'
+
+		function napEnding(worker Count) returns String
+			let status = callOfWords(worker, index: functionIndex, words: 1, first: napMs)
+			return "returned" if status == foreignOk else endingName(worker, status: status)
+		end 'napEnding'
+
+		// napper is a worker of kernel32.dll whose functions are Sleep and GetCurrentProcessId.
+		function napper() returns Count
+			let worker = workerOf("kernel32.dll")
+			known(worker, index: functionIndex, name: "Sleep", words: 1)
+			known(worker, index: processIdIndex, name: "GetCurrentProcessId", words: 0)
+			return worker
+		end 'napper'
+
+		function goesOn(event Count, watch Count) returns String
+			let worker = napper()
+			sent(event, worker: worker, watch: watch)
+			let first = napEnding(worker)
+			let next = napEnding(worker)
+			foreignClose(worker)
+			return "the call {first}, then the next one {next}"
+		end 'goesOn'
+
+		// takenByLibrary has C's signal call C's exit for the event.
+		function takenByLibrary(event Count, number Count, watch Count) returns String
+			let worker = napper()
+			done(worker, status: foreignLoad(worker, library: "ucrtbase.dll"), step: "the load of ucrtbase.dll")
+			known(worker, index: signalIndex, name: "signal", words: 2)
+			done(worker, status: callOfWords(worker, index: signalIndex, words: 2, first: number, second: addressInC(worker, name: "exit")), step: "signal")
+			sent(event, worker: worker, watch: watch)
+			let first = napEnding(worker)
+			let next = napEnding(worker)
+			foreignClose(worker)
+			return "{first}, then {next}"
+		end 'takenByLibrary'
+
+		function onItsConsole() returns ExitCode
+			// A program started as this one is may have been told to ignore Ctrl-C, which a program at a console is not.
+			if dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: 0, arg2: 0)) == 0 then panic("the test does not take Ctrl-C")
+			let watch = osInterruptWatch(signalBit(interruptConsoleSignal), record: 0)
+			if watch == interruptRefused then panic("the console was not watched")
+			keysPressed(watch)
+			_ = osInterruptCancel(watch)
+			return 0
+		end 'onItsConsole'
+
+		function harness() returns ExitCode
+			if streq(ownArgument(1), right: consoleMode) then return onItsConsole()
+			print(middleOutput(consoleMode, ms: runBoundMs))
+			return 0
+		end 'harness'
+	#else
+		let interruptKey = linuxSigint
+
+		let otherKey = linuxSigquit
+
+		let interruptNumber = linuxSigint
+
+		let otherNumber = linuxSigquit
+
+		// The directory of the test's library and of its FIFO.
+		let keyName = "maxon-foreign-key"
+
+		let fifoName = "keys"
+
+		let numberIndex = 0 as Count
+
+		let symbolIndex = 1 as Count
+
+		let pidIndex = 2 as Count
+
+		// What the program writes in the FIFO, and the number that the call then gives.
+		let writtenText = "4711\0"
+
+		let writtenNumber = 4711 as Count
+
+		// The words of what the thread that presses the key is given.
+		let keyFifoOffset = 0 as Count
+
+		let keySignalOffset = 8 as Count
+
+		let keyWatchOffset = 16 as Count
+
+		let keyWritesOffset = 24 as Count
+
+		let keyBytes = 32 as Count
+
+		function keyFifo() returns String
+			return "{writtenDirectory(keyName)}/{fifoName}"
+		end 'keyFifo'
+
+		// keyedWorker is a worker of the C library and of the test's own, whose mx_worker_number reads the number at the end of a file.
+		function keyedWorker() returns Count
+			let worker = clibrary()
+			done(worker, status: foreignLoad(worker, library: "{writtenDirectory(keyName)}/{writtenLibraryName}"), step: "the load of the test's library")
+			known(worker, index: numberIndex, name: "mx_worker_number", words: 2)
+			if (resultOf(worker, name: "getpgrp", words: 0) and lowHalfMask) != osProcessId() then panic("the worker is not in the program's group")
+			return worker
+		end 'keyedWorker'
+
+		// pressedInCall calls mx_worker_number of the FIFO, which another green thread answers: once the worker reads it, inside the call,
+		// it sends the signal to the group and waits for the watch to have it, and then writes the number, or closes the FIFO empty.
+		function pressedInCall(worker Count, signal Count, watch Count, writes bool) returns Count
+			done(worker, status: foreignBegin(worker, arguments: 2, places: 1), step: "the begin of mx_worker_number")
+			done(worker, status: foreignText(worker, at: argumentAt(0), text: keyFifo()), step: "the path of the FIFO")
+			foreignWord(worker, at: argumentAt(1), value: 1)
+			let fifo = cStringOf(keyFifo())
+			let given = allocUncounted(keyBytes)
+			__Raw.storeWord(given, offset: keyFifoOffset, value: fifo)
+			__Raw.storeWord(given, offset: keySignalOffset, value: signal)
+			__Raw.storeWord(given, offset: keyWatchOffset, value: watch)
+			__Raw.storeWord(given, offset: keyWritesOffset, value: 1 if writes else 0)
+			let presser = greenSpawn(__Raw.codeAddress("presses"))
+			greenSetArgument(presser, index: 0, value: given)
+			greenReady(presser)
+			let status = foreignCall(worker, index: numberIndex, givesText: 0)
+			_ = greenAwait(presser)
+			freeUncounted(given)
+			freeUncounted(fifo)
+			return status
+		end 'pressedInCall'
+
+		function presses(g Count) returns Count
+			let given = greenArgument(g, index: 0)
+			enterBlocking()
+			let writer = dsFifoOpened(__Raw.loadWord(given, offset: keyFifoOffset), flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
+			exitBlocking()
+			if failed(writer) then panic("the worker did not come to the FIFO: {errnoOf(writer)}")
+			let signal = __Raw.loadWord(given, offset: keySignalOffset)
+			if signalGroup(osProcessId(), signal: signal) != 0 then panic("the signal {signal} was not sent to the group")
+			let got = osInterruptNext(__Raw.loadWord(given, offset: keyWatchOffset), ms: watchedMs)
+			if got != signal then panic("the program's watch gave {got} for the signal {signal}")
+			if __Raw.loadWord(given, offset: keyWritesOffset) != 0 'written'
+				// A worker that the signal ended reads nothing, and its call says so.
+				_ = sysWrite(writer, data: __Raw.stringBytes(writtenText), length: __Raw.stringLength(writtenText))
+			end 'written'
+			closeFd(writer)
+			return 0
+		end 'presses'
+
+		// nextCall says how a call after the signalled one ends.
+		function nextCall(worker Count) returns String
+			var status = lookUpNamed(worker, index: pidIndex, name: "getpid", stub: stubOf(0))
+			if status == foreignOk then status = callOfWords(worker, index: pidIndex, words: 0)
+			if status != foreignOk then return endingName(worker, status: status)
+			return "returned" if (foreignResult(worker) and lowHalfMask) == workerPid(worker) else "gave another number"
+		end 'nextCall'
+
+		function goesOn(signal Count, watch Count) returns String
+			let worker = keyedWorker()
+			let status = pressedInCall(worker, signal: signal, watch: watch, writes: true)
+			var first = "returned"
+			if status != foreignOk 'died'
+				first = endingName(worker, status: status)
+			end 'died' else if (foreignResult(worker) and lowHalfMask) != writtenNumber 'other'
+				first = "gave {foreignResult(worker) and lowHalfMask}"
+			end 'other'
+			let next = nextCall(worker)
+			foreignClose(worker)
+			return "the call {first}, then the next one {next}"
+		end 'goesOn'
+
+		// takenByLibrary has C's signal call C's exit for the signal.
+		function takenByLibrary(signal Count, number Count, watch Count) returns String
+			let worker = keyedWorker()
+			// glibc before 2.34 has dlsym in this library alone, a name that musl takes for itself.
+			done(worker, status: foreignLoad(worker, library: "libdl.so.2"), step: "the load of libdl.so.2")
+			known(worker, index: symbolIndex, name: "dlsym", words: 2)
+			// From a handle of 0 on, RTLD_DEFAULT.
+			let exit = wordAfter(worker, index: symbolIndex, leads: true, word: 0, text: "exit")
+			_ = resultOf(worker, name: "signal", words: 2, first: number, second: exit)
+			let status = pressedInCall(worker, signal: signal, watch: watch, writes: false)
+			let first = "returned" if status == foreignOk else endingName(worker, status: status)
+			let next = nextCall(worker)
+			foreignClose(worker)
+			return "{first}, then {next}"
+		end 'takenByLibrary'
+
+		function harness() returns ExitCode
+			if failed(__Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)) then panic("the test cannot lead a group of its own, which it is to send a signal")
+			let directory = libraryWritten(keyName)
+			let fifo = cStringOf(keyFifo())
+			if failed(dsFifoMade(fifo)) then panic("the FIFO of the test was not made")
+			freeUncounted(fifo)
+			let watch = osInterruptWatch(signalBit(linuxSigint) or signalBit(linuxSigquit), record: 0)
+			if watch == interruptRefused then panic("the signals were not watched")
+			keysPressed(watch)
+			_ = osInterruptCancel(watch)
+			libraryRemoved(directory, extra: fifoName)
+			return 0
+		end 'harness'
+	#endif
+
+	// keysPressed presses both keys, on a worker that goes on and on one whose library takes the key.
+	function keysPressed(watch Count)
+		print("Ctrl-C during a call: {goesOn(interruptKey, watch: watch)}\n")
+		print("the other key during a call: {goesOn(otherKey, watch: watch)}\n")
+		print("Ctrl-C with a handler of the library's: {takenByLibrary(interruptKey, number: interruptNumber, watch: watch)}\n")
+		let taken = takenByLibrary(otherKey, number: otherNumber, watch: watch)
+		let said = "exited with its signal's number, then ended" if streq(taken, right: "exited {otherNumber}, then ended") else taken
+		print("the other key with a handler of the library's: {said}\n")
+	end 'keysPressed'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's alone")
+		panic("a foreign library's worker is Windows's and Linux's alone")
 	end 'harness'
 #endif
 

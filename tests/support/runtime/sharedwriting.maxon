@@ -1,0 +1,73 @@
+// A test of the runtime writes a shared object (sharedobjects.maxon) to a directory of its own. It is compiled without the library, of
+// which the writer takes two members: they stand here. A test that names this file names the one below too.
+// with: sharedobjects
+// with: recorded_c
+
+export enum NameSearchError implements Error
+	notFound
+end 'NameSearchError'
+
+export extension String
+	// split is the parts between each two of a separator of one byte.
+	export function split(separator String) returns StringArray
+		var parts = StringArray.create(0)
+		var from = 0 as Count
+		for at in 0 upto self.byteLength() 'bytes'
+			if self.byteAtOrPanic(at) != separator.byteAtOrPanic(0) then continue 'bytes'
+			parts.push(self.sliceBytes(from, endPos: at).clone())
+			from = at + 1
+		end 'bytes'
+		parts.push(self.sliceBytes(from, endPos: self.byteLength()).clone())
+		return parts
+	end 'split'
+end 'String'
+
+export extension Array where Element implements Equatable
+	export function findFirst(element Element) returns ElementIndex throws NameSearchError
+		for i in 0 upto self.count() 'each'
+			if self.get(i) == element then return i
+		end 'each'
+		throw NameSearchError.notFound
+	end 'findFirst'
+end 'Array'
+
+#if os(Windows) or os(Linux)
+	// writtenDirectory is the path of the directory of temporary files that this process has by a name.
+	export function writtenDirectory(name String) returns String
+		var refused = 0 as Count
+		return "{osTemporaryPath(__Raw.addressOf(refused))}/{name}-{osProcessId()}"
+	end 'writtenDirectory'
+
+	// imageWritten writes an image as the file at a path.
+	export function imageWritten(path String, image ByteArray)
+		let room = allocUncounted(image.count())
+		for (i, b) in image.enumerated() 'bytes'
+			__Raw.storeByte(room, offset: i as Count, value: b)
+		end 'bytes'
+		let refused = writeFile(path, data: room, length: image.count(), executable: false)
+		freeUncounted(room)
+		if refused != 0 then panic("{path} was not written: {refused}")
+	end 'imageWritten'
+#endif
+
+#if os(Linux)
+	// The name that a shared object of the writer's gives itself, by which a foreign type names it.
+	export let writtenLibraryName = "libmx-recorded.so"
+
+	// libraryWritten makes the directory of a name with libraryOfC in it, and gives its path, which libraryRemoved takes back with the
+	// one file that the test made in it beside, by the name of extra.
+	export function libraryWritten(name String) returns String
+		let directory = writtenDirectory(name)
+		if not osCreateDirectory(directory) then panic("no directory to work in")
+		imageWritten("{directory}/{writtenLibraryName}", image: libraryOfC())
+		return directory
+	end 'libraryWritten'
+
+	export function libraryRemoved(directory String, extra String = "")
+		var refused = 0 as Count
+		osDelete("{directory}/{writtenLibraryName}", errorAddress: __Raw.addressOf(refused))
+		if stringLength(extra) != 0 then osDelete("{directory}/{extra}", errorAddress: __Raw.addressOf(refused))
+		osDeleteDirectory(directory, errorAddress: __Raw.addressOf(refused))
+		if osIsDirectory(directory) then panic("{directory} was left behind")
+	end 'libraryRemoved'
+#endif

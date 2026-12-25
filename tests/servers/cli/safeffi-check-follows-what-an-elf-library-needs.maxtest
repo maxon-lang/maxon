@@ -1,0 +1,62 @@
+let NeededCaseDirName = "cli-safeffi-check-follows-what-an-elf-library-needs"
+
+let LinuxTargetFlag = "--target=x64-linux"
+
+let NeedingLibraryName = "libfront.so"
+
+let NeededLibraryName = "libtotal-elf-x64.so"
+
+// The dynamic entry of the name that the checked-in x64 library gives itself.
+let SonameEntryAt = 0xEE8 as Count
+
+let SonameTag = 14 as Byte
+
+let NeededTag = 1 as Byte
+
+// needingLibrary is the checked-in library as one that gives itself no name, needs a library of the name it gave, and exports no
+// `total` of its own.
+function needingLibrary() returns ByteArray
+	var library = withExportRenamed(checkedLibraryBytes(NeededLibraryName), name: "total")
+	let tag = try library.get(SonameEntryAt) otherwise panic("the gate could not run — the library is shorter than its dynamic section")
+	if tag != SonameTag then panic("the gate could not run — the library's own name is not where it was")
+	try library.set(SonameEntryAt, value: NeededTag) otherwise panic("the gate could not run — an entry past the end of the library")
+	return library
+end 'needingLibrary'
+
+function totalOfTheFront() returns String
+	return safeffiProgram(foreignTypeLines("Totals", libraries: "\"{NeedingLibraryName}\"", functions: ["total"]))
+end 'totalOfTheFront'
+
+test 'safeffi check finds a function in a library that the declared one needs'
+	let checking = SafeffiCase.staged("{NeededCaseDirName}-found", program: totalOfTheFront(), libraries: StringArray.create(0))
+	checking.stageWithin(NeedingLibraryName, content: needingLibrary())
+	checking.stageWithin(NeededLibraryName, content: checkedLibraryBytes(NeededLibraryName))
+	let ran = checking.run(StringArray.create(0), target: LinuxTargetFlag)
+	checking.removeWithin(NeedingLibraryName)
+	checking.removeWithin(NeededLibraryName)
+	checking.expect(ran, exitCode: 0, stdout: "{NeedingLibraryName} ({NeedingLibraryName}): 1 of 1 function found\n  needs {NeededLibraryName} ({NeededLibraryName})\n", stderr: "", what: "`maxon safeffi check` of a function of a needed library")
+	checking.discard()
+end 'safeffi check finds a function in a library that the declared one needs'
+
+test 'safeffi check does not call missing a function that a needed library it did not find may have'
+	let checking = SafeffiCase.staged("{NeededCaseDirName}-absent", program: totalOfTheFront(), libraries: StringArray.create(0))
+	checking.stageWithin(NeedingLibraryName, content: needingLibrary())
+	let ran = checking.run(StringArray.create(0), target: LinuxTargetFlag)
+	let document = checking.run([JsonOutputFlag], target: LinuxTargetFlag)
+	checking.removeWithin(NeedingLibraryName)
+	checking.expect(ran, exitCode: 1, stdout: "window.maxon:2:2: 'total' is not checked: it is not in {NeedingLibraryName}, and a needed library was not read: {NeededLibraryName}\n{NeedingLibraryName} ({NeedingLibraryName}): 0 of 1 function found\n  needs {NeededLibraryName}, which was not read: it is not at hand\n", stderr: "", what: "`maxon safeffi check` with a needed library not at hand")
+	checking.expect(document, exitCode: 1, stdout: "\{\"target\":\"x64-linux\",\"types\":[\{\"name\":\"Totals\",\"file\":\"window.maxon\",\"line\":1,\"col\":1,\"libraries\":[\{\"name\":\"{NeedingLibraryName}\",\"file\":\"{NeedingLibraryName}\",\"needs\":[\{\"name\":\"{NeededLibraryName}\",\"reason\":\"it is not at hand\"\}]\}],\"functions\":[\{\"name\":\"total\",\"file\":\"window.maxon\",\"line\":2,\"col\":2,\"status\":\"notChecked\",\"library\":\"{NeedingLibraryName}\"\}]\}]\}\n", stderr: "", what: "`maxon safeffi check --json` with a needed library not at hand")
+	checking.discard()
+end 'safeffi check does not call missing a function that a needed library it did not find may have'
+
+#if os(Linux)
+	test 'safeffi check finds atoi through libm, which needs the C library'
+		let program = safeffiProgram(foreignTypeLines("Libm", libraries: "\"libm.so.6\"", functions: ["atoi"]))
+		let checking = SafeffiCase.staged("{NeededCaseDirName}-libm", program: program, libraries: StringArray.create(0))
+		let ran = checking.run(StringArray.create(0), target: "--target={harness.hostTarget()}")
+		try Expect.isTrue(ran.status.exitCode().holds(0), message: "`maxon safeffi check` of atoi through libm {ran.status.description()}: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "): 1 of 1 function found\n", message: "`maxon safeffi check` did not find atoi through libm: {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: "\n  needs libc.so.6 (/", message: "`maxon safeffi check` did not read the C library that libm needs: {ran.stdout}")
+		checking.discard()
+	end 'safeffi check finds atoi through libm, which needs the C library'
+#endif

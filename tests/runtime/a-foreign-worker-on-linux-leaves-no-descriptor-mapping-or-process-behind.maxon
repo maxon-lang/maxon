@@ -1,7 +1,7 @@
 // An open worker on Linux costs its program three descriptors of its own beside those of its run, one mapping and one child, the run's
 // reaper, whose child the worker is. The close gives all of them back before it returns, however the worker ended: by itself, by a crash,
 // by an exit of the library's, or with a process that the library started and left running, which the close ends. So does the close of
-// an open that failed at any step.
+// an open that failed at any step. Calls between an open and a close leave nothing either, their copies of what C wrote among it.
 // with: runtime/denials
 // with: runtime/foreigners
 // with: runtime/members
@@ -11,6 +11,7 @@
 //> one open worker: 4 descriptors, 1 sections, 1 children
 //> closed: 0 descriptors, 0 sections, 0 children
 //> 200 workers opened and closed: 0 descriptors, 0 sections, 0 children
+//> the address space grew by less than 4096 KiB over them: true
 //> crashed: 0 descriptors, 0 sections, 0 children
 //> ended by its library: 0 descriptors, 0 sections, 0 children
 //> a process that the library left running: gone, 0 descriptors, 0 sections, 0 children
@@ -20,7 +21,14 @@
 
 let rounds = 200 as Count
 
+// What a round that left its room for the copy of a reply (foreignTaken) behind would grow by is one step of the section, so as many
+// rounds would grow by some 12 MiB.
+let grownMostKiB = 4096 as Count
+
+let strstrIndex = 0 as Count
+
 function main() returns ExitCode
+	leaveNoCore()
 	// What the first run of a process makes for good, the event queue among it, is there from here on.
 	foreignClose(clibrary())
 	let before = Held.now()
@@ -28,12 +36,18 @@ function main() returns ExitCode
 	print("one open worker: {Held.now().since(before)}\n")
 	foreignClose(worker)
 	print("closed: {Held.now().since(before)}\n")
+	// One round is made before the address space is taken, since the first of its kind may map what stays.
+	called()
+	let mapped = mappedKiB()
+	let threads = processThreads()
 	for _ in 0 upto rounds 'rounds'
-		let one = foreignOpen()
-		done(one, status: foreignBegin(one, arguments: 0, places: 0), step: "an open of many")
-		foreignClose(one)
+		called()
 	end 'rounds'
 	print("{rounds} workers opened and closed: {Held.now().since(before)}\n")
+	let grown = mappedKiB()
+	// A thread that the runtime starts meanwhile, as it may where a call waits long, reserves a stack, which is none of a worker's.
+	let stacks = entriesBytes(__Raw.wrappingSub(processThreads(), right: threads), each: stackReserveBytes / 1024)
+	print("the address space grew by less than {grownMostKiB} KiB over them: {grown < __Raw.wrappingAdd(mapped, right: __Raw.wrappingAdd(grownMostKiB, right: stacks))}\n")
 	ended("abort", first: 0)
 	print("crashed: {Held.now().since(before)}\n")
 	ended("exit", first: 7)
@@ -52,6 +66,19 @@ function main() returns ExitCode
 	print("no descriptor to be had: {Held.now().since(before)}\n")
 	return 0
 end 'main'
+
+// called is one worker from its open to its close, with a call that lends two texts and gives one back, and a copy of what C left of it,
+// made in a record of its request as the code of a C function makes it.
+function called()
+	let worker = clibrary()
+	known(worker, index: strstrIndex, name: "strstr", words: 2)
+	foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+	done(worker, status: callOfTexts(worker, index: strstrIndex, first: "the quick fox", second: "quick"), step: "strstr")
+	if not streq(foreignResultText(worker), right: "quick fox") then panic("strstr gave another text")
+	_ = foreignTaken(worker, start: 0, until: argumentAt(2))
+	foreignLeave(worker)
+	foreignClose(worker)
+end 'called'
 
 function ended(name String, first Count)
 	let worker = clibrary()

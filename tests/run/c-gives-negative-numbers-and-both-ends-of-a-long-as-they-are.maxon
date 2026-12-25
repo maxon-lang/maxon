@@ -1,0 +1,77 @@
+// Negative results of C come back as they are, and strtol gives both ends of a long exactly, leaving errno as it was; one past an end
+// gives that end and sets errno to ERANGE. C's long has 32 bits on Windows and 64 on Linux.
+// with: foreigners
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> abs of -7 and of the least int but one: true true
+//> labs of the least long but one, llabs of the least int64 but one: true true
+//> toupper of 'a' and of EOF: true true
+//> atoi of the least int: true
+//> strtol of the least long: true, errno 0
+//> strtol of the most long: true, errno 0
+//> strtol of one below the least long: true, errno 34
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let leastLong = i32.min
+
+	let mostLong = i32.max
+
+	let leastLongText = "-2147483648"
+
+	let mostLongText = "2147483647"
+
+	let belowLeastText = "-2147483649"
+#else
+	let library = "libc.so.6"
+
+	let leastLong = i64.min
+
+	let mostLong = i64.max
+
+	let leastLongText = "-9223372036854775808"
+
+	let mostLongText = "9223372036854775807"
+
+	let belowLeastText = "-9223372036854775809"
+#endif
+
+let lowerA = 97
+
+let upperA = 65
+
+let endOfFile = -1
+
+foreign type Numbers has library library
+	foreign function abs(n CInt) returns CInt
+	foreign function labs(n CLong) returns CLong
+	foreign function llabs(n CInt64) returns CInt64
+	foreign function toupper(c CInt) returns CInt
+	foreign function atoi(text String) returns CInt
+	foreign function strtol(text String, rest ForeignPointer, base CInt) returns CLong
+end 'Numbers'
+
+function parsed(mutates numbers Numbers, text String, wanted CLong) returns String throws ForeignError
+	let given = try numbers.strtol(text, rest: ForeignPointer.none, base: 10)
+	return "{given == wanted}, errno {numbers.lastError().errno}"
+end 'parsed'
+
+function asks(mutates numbers Numbers) throws ForeignError
+	print("abs of -7 and of the least int but one: {(try numbers.abs(-7)) == 7} {(try numbers.abs(-2147483647)) == i32.max}\n")
+	print("labs of the least long but one, llabs of the least int64 but one: {(try numbers.labs(0 - mostLong)) == mostLong} {(try numbers.llabs(0 - i64.max)) == i64.max}\n")
+	print("toupper of 'a' and of EOF: {(try numbers.toupper(lowerA)) == upperA} {(try numbers.toupper(endOfFile)) == endOfFile}\n")
+	print("atoi of the least int: {(try numbers.atoi("-2147483648")) == i32.min}\n")
+	print("strtol of the least long: {try parsed(numbers, text: leastLongText, wanted: leastLong)}\n")
+	print("strtol of the most long: {try parsed(numbers, text: mostLongText, wanted: mostLong)}\n")
+	print("strtol of one below the least long: {try parsed(numbers, text: belowLeastText, wanted: leastLong)}\n")
+end 'asks'
+
+function main() returns ExitCode
+	var numbers = try Numbers.open() otherwise panic("the library is there")
+	try asks(numbers) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	numbers.close()
+	return 0
+end 'main'

@@ -1,0 +1,50 @@
+// A C function that calls abort fails the call with crashed and the code that the worker ended with: the number of SIGABRT on Linux, and
+// the status of a fast fail on Windows. The value has ended then, and another one goes on.
+// with: foreigners
+// with: core_limit
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> abort(): the system's end of an abort
+//> the call after it: ended
+//> the other value: 3
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let abortEnding = "crashed(3221226505)"
+#else
+	let library = "libc.so.6"
+
+	let abortEnding = "crashed(6)"
+#endif
+
+foreign type C has library library
+	foreign function abort()
+	foreign function abs(n CInt) returns CInt
+end 'C'
+
+function aborted(mutates c C) returns String
+	try c.abort() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "it returned"
+end 'aborted'
+
+function asked(mutates c C) returns String
+	let given = try c.abs(-3) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'asked'
+
+function main() returns ExitCode
+	leaveNoCore()
+	var other = try C.open() otherwise panic("a worker did not start")
+	var aborting = try C.open() otherwise panic("a worker did not start")
+	print("abort(): {asExpected(aborted(aborting), expected: abortEnding, word: "the system's end of an abort")}\n")
+	print("the call after it: {asked(aborting)}\n")
+	aborting.close()
+	print("the other value: {asked(other)}\n")
+	other.close()
+	return 0
+end 'main'

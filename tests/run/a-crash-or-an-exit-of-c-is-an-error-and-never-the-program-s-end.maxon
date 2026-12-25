@@ -2,21 +2,47 @@
 // call after it says that the value has ended, a close ends it as any other, and another value's worker goes on: the program
 // goes on to its own end.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: core_limit
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
-//> strlen of the address 8: crashed(3221225477)
+//> strlen of the address 8: a bad address
 //> the call after it: ended
-//> the last error of the value that has ended: 0 0
+//> the last error of the value that has ended: none
 //> exit(7): exited(7)
 //> the call after it: ended
 //> the other value: 3
 //> the program ends itself
 
-foreign type C has library "ucrtbase.dll"
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	// What a read of an address that no process has ends a worker with.
+	let badAddress = "crashed(3221225477)"
+
+	let noLastError = "0 0"
+#else
+	let library = "libc.so.6"
+
+	let badAddress = "crashed(11)"
+
+	let noLastError = "0"
+#endif
+
+foreign type C has library library
 	foreign function strlen(address CSize) returns CSize
 	foreign function exit(code CInt)
 	foreign function abs(n CInt) returns CInt
+	#if os(Linux)
+	#endif
 end 'C'
+
+function lastText(last ForeignLastError) returns String
+	#if os(Windows)
+		return "{last.errno} {last.windowsError}"
+	#else
+		return "{last.errno}"
+	#endif
+end 'lastText'
 
 function asked(mutates c C) returns String
 	let given = try c.abs(-3) otherwise (e) 'failed'
@@ -34,12 +60,13 @@ function measured(mutates c C) returns String
 end 'measured'
 
 function main() returns ExitCode
+	leaveNoCore()
 	var other = try C.open() otherwise panic("a worker did not start")
 	var crashing = try C.open() otherwise panic("a worker did not start")
-	print("strlen of the address 8: {measured(crashing)}\n")
+	print("strlen of the address 8: {asExpected(measured(crashing), expected: badAddress, word: "a bad address")}\n")
 	print("the call after it: {asked(crashing)}\n")
-	let last = crashing.lastError()
-	print("the last error of the value that has ended: {last.errno} {last.windowsError}\n")
+	let last = lastText(crashing.lastError())
+	print("the last error of the value that has ended: {asExpected(last, expected: noLastError, word: "none")}\n")
 	crashing.close()
 	var exiting = try C.open() otherwise panic("a worker did not start")
 	try exiting.exit(7) otherwise (e) 'failed'

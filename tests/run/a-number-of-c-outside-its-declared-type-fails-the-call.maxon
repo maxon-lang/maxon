@@ -2,7 +2,7 @@
 // subtype, and, for a float whose type says its bounds, the NaN and the infinity that a whole CDouble or CFloat takes. The value goes on
 // after such a call. What a call left in the C library, GetLastError and errno, is read after it, and each call clears errno.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> atoi of 10: 10
 //> atoi of 11: outOfRange(atoi)
@@ -14,7 +14,7 @@
 //> an infinity: outOfRange(exp)
 //> a 32-bit infinity: inf
 //> a 32-bit number under a bound: outOfRange(expf)
-//> errno and GetLastError of a call that failed so: 33, 5
+//> the last error of a call that failed so: as C left it
 //> after a call that sets neither: 0
 
 typealias Digit = int(-3 to 10) implements CInt
@@ -23,14 +23,27 @@ typealias Share = float(0.0 to 1.0) implements CDouble
 
 typealias Few = float(0.0 to 8.0) implements CFloat
 
-foreign type C has library ["ucrtbase.dll", "kernel32.dll"]
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	// errno is EDOM, and GetLastError what SetLastError put there.
+	let leftByC = "33, 5"
+#else
+	let libraries = ["libm.so.6", "libc.so.6"]
+
+	let leftByC = "33"
+#endif
+
+foreign type C has library libraries
 	foreign function atoi(text String) returns Digit
 	foreign function cos(x CDouble) returns Share
 	foreign function sqrt(x CDouble) returns Share
 	foreign function exp(x CDouble) returns Share
 	foreign function expf(x CFloat) returns Few
 	foreign function powf(x CFloat, y CFloat) returns CFloat
-	foreign function SetLastError(code CUint32)
+	#if os(Windows)
+		foreign function SetLastError(code CUint32)
+	#endif
 	foreign function abs(n CInt) returns CInt
 end 'C'
 
@@ -69,6 +82,14 @@ function shortPower(mutates c C, x CFloat) returns String
 	return "{given}"
 end 'shortPower'
 
+function lastText(last ForeignLastError) returns String
+	#if os(Windows)
+		return "{last.errno}, {last.windowsError}"
+	#else
+		return "{last.errno}"
+	#endif
+end 'lastText'
+
 function run(mutates c C) throws ForeignError
 	print("atoi of 10: {digit(c, text: "10")}\n")
 	print("atoi of 11: {digit(c, text: "11")}\n")
@@ -80,10 +101,12 @@ function run(mutates c C) throws ForeignError
 	print("an infinity: {power(c, x: 1000.0)}\n")
 	print("a 32-bit infinity: {try c.powf(10.0, y: 100.0)}\n")
 	print("a 32-bit number under a bound: {shortPower(c, x: 3.0)}\n")
-	try c.SetLastError(5)
+	#if os(Windows)
+		try c.SetLastError(5)
+	#endif
 	_ = root(c, x: -1.0)
-	let failed = c.lastError()
-	print("errno and GetLastError of a call that failed so: {failed.errno}, {failed.windowsError}\n")
+	let failed = lastText(c.lastError())
+	print("the last error of a call that failed so: {asExpected(failed, expected: leftByC, word: "as C left it")}\n")
 	_ = try c.abs(1)
 	print("after a call that sets neither: {c.lastError().errno}\n")
 end 'run'

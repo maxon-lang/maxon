@@ -1,65 +1,26 @@
 // A record with records and fixed arrays inside it crosses field by field at the offsets that a C compiler gives it, read as bytes by the
-// memory functions of ucrtbase.dll: a narrow field between two wide ones, bools of one byte, floats of four, and zeros in the padding. The
-// same bytes give the record back. A text of a record is the address of the text ending with a zero byte, and the none of an Option is null,
-// which printf reads.
+// memory functions of C: a narrow field between two wide ones, bools of one byte, floats of four, and zeros in the padding. The same bytes
+// give the record back. A text of a record is the address of the text ending with a zero byte, and the none of an Option is null, which
+// printf reads on Windows; on Linux writev reads the texts, and memcpy the words that hold their addresses.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: c_rows
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> as C reads it: 5 0 0 0 0 0 0 0 254 255 255 255 255 255 255 255 1 0 0 0 0 0 128 63 0 1 0 0 0 0 32 192 1 0 2 0 3 0 0 0 0 0 0 0 0 0 248 63 200 0 0 0 0 0 0 0
 //> as C wrote it: 9 -2 true 1.0 false true -2.5 [1 2 3] 1.5 200
 //> with one bool set: 9 -2 true 1.0 true true -2.5 [1 2 3] 1.5 200
-//> with a text and none: 21 characters, 7 <Ada> <(null)> 2.50
-//> with two texts: 23 characters, 7 <Ada> <Lovelace> 2.50
-//> the text of an empty one: 18 characters, 7 <> <(null)> 2.50
-
-typealias Shorts = FixedArray with 3 CInt16
+//> with a text and none: as C reads it
+//> with two texts: as C reads it
+//> the text of an empty one: as C reads it
 
 typealias Marks = FixedArray with 2 Mark
 
 typealias Letters = Array with CUint8
 
-// Mark is of 8 bytes: a bool of one, three of padding and a float.
-type Mark
-	export var on as bool
-	export var weight as CFloat
-
-	static function of(on bool, weight CFloat) returns Self
-		return Self{on: on, weight: weight}
-	end 'of'
-end 'Mark'
-
-// Row is of 56 bytes with the alignment of its widest field.
-type Row
-	export var narrow as CUint8
-	export var wide as CInt64
-	export var first as Mark
-	export var flags as Flags
-	export var weight as CFloat
-	export var shorts as Shorts
-	export var half as CDouble
-	export var last as CUint8
-
-	static function sample() returns Self
-		return Self{narrow: 5, wide: -2, first: Mark.of(true, weight: 1.0), flags: Flags.of(false, second: true), weight: -2.5, shorts: Shorts from [1, 2, 3], half: 1.5, last: 200}
-	end 'sample'
-
-	function shown() returns String
-		return "{narrow} {wide} {first.on} {first.weight} {flags.first} {flags.second} {weight} [{shorts.listed()}] {half} {last}"
-	end 'shown'
-end 'Row'
-
-type Flags
-	export var first as bool
-	export var second as bool
-
-	static function of(first bool, second bool) returns Self
-		return Self{first: first, second: second}
-	end 'of'
-end 'Flags'
-
 let rowBytes = 56
 
-// Printed is what printf reads for the format of the case: on Win64 its list of arguments is an array of words.
+// Printed is what printf reads for the format of the case: on Win64 its list of arguments is an array of words. On Linux it is a record
+// of two texts between two numbers.
 type Printed
 	export var number as CInt64
 	export var name as String
@@ -71,27 +32,108 @@ type Printed
 	end 'of'
 end 'Printed'
 
-foreign type Reads has library "ucrtbase.dll"
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Reads has library library
 	foreign function memcpy(mutates to Letters, from Row, bytes CSize)
 end 'Reads'
 
-foreign type Prints has library "msvcrt.dll"
-	foreign function _vsnprintf(mutates to Letters, size CSize, format String, arguments Printed) returns CInt
-end 'Prints'
-
-foreign type Writes has library "ucrtbase.dll"
+foreign type Writes has library library
 	foreign function memcpy(sets to Row, from Letters, bytes CSize)
 end 'Writes'
 
-function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
-	var buffer = Letters.create(64)
-	let length = try c._vsnprintf(buffer, size: 64, format: "%I64d <%s> <%s> %.2f", arguments: Printed.of(name, other: other))
-	var bytes = ByteArray.create(0)
-	for i in 0 upto length 'characters'
-		bytes.push((try buffer.get(i as Count) otherwise 0) as Byte)
-	end 'characters'
-	return "{length} characters, {String.from(bytes)}"
-end 'printed'
+#if os(Windows)
+	foreign type Prints has library "msvcrt.dll"
+		foreign function _vsnprintf(mutates to Letters, size CSize, format String, arguments Printed) returns CInt
+	end 'Prints'
+
+	function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
+		var buffer = Letters.create(64)
+		let length = try c._vsnprintf(buffer, size: 64, format: "%I64d <%s> <%s> %.2f", arguments: Printed.of(name, other: other))
+		var bytes = ByteArray.create(0)
+		for i in 0 upto length 'characters'
+			bytes.push((try buffer.get(i as Count) otherwise 0) as Byte)
+		end 'characters'
+		return "{length} characters, {String.from(bytes)}"
+	end 'printed'
+
+	let textAndNone = "21 characters, 7 <Ada> <(null)> 2.50"
+
+	let twoTexts = "23 characters, 7 <Ada> <Lovelace> 2.50"
+
+	let emptyText = "18 characters, 7 <> <(null)> 2.50"
+#else
+	// Texts is two of C's struct iovec: the address of a text and how many of its bytes writev takes.
+	type Texts
+		export var name as String
+		export var nameBytes as CSize
+		export var other as Option with String
+		export var otherBytes as CSize
+
+		static function of(name String, other Option with String) returns Self
+			// Each text is written with the zero byte that ends it.
+			let otherBytes = match other 'other'
+				some(text) gives text.byteLength() + 1
+				none gives 0
+			end 'other'
+			let nameBytes = name.byteLength() + 1
+			return Self{name: name.clone(), nameBytes: nameBytes as CSize, other: other.clone(), otherBytes: otherBytes as CSize}
+		end 'of'
+	end 'Texts'
+
+	// Ends are the two descriptors of a pipe.
+	type Ends
+		export var reading as CInt
+		export var writing as CInt
+	end 'Ends'
+
+	foreign type Prints has library "libc.so.6"
+		foreign function pipe(sets ends Ends) returns CInt
+		foreign function writev(file CInt, texts Texts, count CInt) returns CLong
+		foreign function read(file CInt, mutates to Letters, size CSize) returns CLong
+		foreign function memcpy(mutates to Letters, from Printed, bytes CSize)
+	end 'Prints'
+
+	let printedBytes = 32
+
+	// otherAt is where the word of Printed's second text lies, and wordBytes its length.
+	let otherAt = 16
+
+	let wordBytes = 8
+
+	// printed is the bytes that writev reads at the addresses of the texts, each zero byte shown as a point, and whether the word of
+	// the second text of Printed is null.
+	function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
+		var ends as Ends
+		if (try c.pipe(ends)) != 0 then panic("C made no pipe")
+		let written = try c.writev(ends.writing, texts: Texts.of(name, other: other), count: 2)
+		var buffer = Letters.create(64)
+		let length = try c.read(ends.reading, to: buffer, size: 64)
+		if length != written then panic("{written} bytes were written and {length} read")
+		var bytes = ByteArray.create(0)
+		for i in 0 upto length 'characters'
+			let letter = try buffer.get(i as Count) otherwise 0
+			bytes.push((0x2E if letter == 0 else letter) as Byte)
+		end 'characters'
+		var words = Letters.create(printedBytes)
+		try c.memcpy(words, from: Printed.of(name, other: other), bytes: printedBytes)
+		var isNull = true
+		for i in otherAt upto otherAt + wordBytes 'word'
+			if (try words.get(i) otherwise panic("a byte of the word")) != 0 then isNull = false
+		end 'word'
+		return "{String.from(bytes)} {isNull}"
+	end 'printed'
+
+	let textAndNone = "Ada. true"
+
+	let twoTexts = "Ada.Lovelace. false"
+
+	let emptyText = ". true"
+#endif
 
 function reads(mutates c Reads, mutates bytes Letters) throws ForeignError
 	try c.memcpy(bytes, from: Row.sample(), bytes: rowBytes)
@@ -110,9 +152,12 @@ function writes(mutates c Writes, mutates bytes Letters) throws ForeignError
 end 'writes'
 
 function prints(mutates c Prints) throws ForeignError
-	print("with a text and none: {try printed(c, name: "Ada", other: Option.none)}\n")
-	print("with two texts: {try printed(c, name: "Ada", other: Option.some("Lovelace"))}\n")
-	print("the text of an empty one: {try printed(c, name: "", other: Option.none)}\n")
+	let one = try printed(c, name: "Ada", other: Option.none)
+	print("with a text and none: {asExpected(one, expected: textAndNone, word: "as C reads it")}\n")
+	let two = try printed(c, name: "Ada", other: Option.some("Lovelace"))
+	print("with two texts: {asExpected(two, expected: twoTexts, word: "as C reads it")}\n")
+	let empty = try printed(c, name: "", other: Option.none)
+	print("the text of an empty one: {asExpected(empty, expected: emptyText, word: "as C reads it")}\n")
 end 'prints'
 
 function main() returns ExitCode

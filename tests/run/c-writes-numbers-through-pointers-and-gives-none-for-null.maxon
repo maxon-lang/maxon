@@ -1,7 +1,11 @@
 // The parameters of C that point at one number, set or changed, of whole numbers, floats and bools, and the values that may be null: a text
 // and a record that a call lends, and a text that C returns.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: c_rows
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> frexp of 8.0: 0.5 and 4
 //> modf of -3.25: -0.25 and -3.0
@@ -16,20 +20,20 @@
 //> a text that C returns, and none: value, none
 //> a record lent, and none: true true
 
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let mathsLibraries = ["ucrtbase.dll"]
+#else
+	let library = "libc.so.6"
+
+	// The library that the test writes has _putenv_s.
+	let mathsLibraries = [recordedLibraryName, "libm.so.6"]
+#endif
+
 typealias MaybeText = Option with String
 
-type Attributes
-	export var length as CUint32
-	export var descriptor as ForeignPointer
-	export var inherited as CInt
-
-	// plain is a SECURITY_ATTRIBUTES that asks for nothing.
-	static function plain() returns Self
-		return Self{length: 24, descriptor: ForeignPointer.none.clone(), inherited: 0}
-	end 'plain'
-end 'Attributes'
-
-foreign type Maths has library "ucrtbase.dll"
+foreign type Maths has library mathsLibraries
 	foreign function frexp(x CDouble, sets exponent CInt) returns CDouble
 	foreign function modf(x CDouble, sets whole CDouble) returns CDouble
 	foreign function modff(x CFloat, sets whole CFloat) returns CFloat
@@ -37,31 +41,69 @@ foreign type Maths has library "ucrtbase.dll"
 	foreign function _putenv_s(name String, value String) returns CInt
 end 'Maths'
 
-foreign type OfInt64 has library "ucrtbase.dll"
+foreign type OfInt64 has library library
 	foreign function memset(mutates at CInt64, byte CInt, bytes CSize)
 end 'OfInt64'
 
-foreign type OfUint16 has library "ucrtbase.dll"
+foreign type OfUint16 has library library
 	foreign function memset(mutates at CUint16, byte CInt, bytes CSize)
 end 'OfUint16'
 
-foreign type OfDouble has library "ucrtbase.dll"
+foreign type OfDouble has library library
 	foreign function memset(mutates at CDouble, byte CInt, bytes CSize)
 end 'OfDouble'
 
-foreign type OfFloat has library "ucrtbase.dll"
+foreign type OfFloat has library library
 	foreign function memset(mutates at CFloat, byte CInt, bytes CSize)
 end 'OfFloat'
 
-foreign type OfBool has library "ucrtbase.dll"
+foreign type OfBool has library library
 	foreign function memset(mutates at bool, byte CInt, bytes CSize)
 end 'OfBool'
 
-foreign type Kernel has library "kernel32.dll"
-	foreign function lstrlenA(text Option with String) returns CInt
-	foreign function lstrlenW(text Option with WideText) returns CInt
-	foreign function CreateEventA(attributes Option with Attributes, manual CInt, initial CInt, name Option with String) returns ForeignPointer
-end 'Kernel'
+#if os(Windows)
+	type Attributes
+		export var length as CUint32
+		export var descriptor as ForeignPointer
+		export var inherited as CInt
+
+		// plain is a SECURITY_ATTRIBUTES that asks for nothing.
+		static function plain() returns Self
+			return Self{length: 24, descriptor: ForeignPointer.none.clone(), inherited: 0}
+		end 'plain'
+	end 'Attributes'
+
+	foreign type Kernel has library "kernel32.dll"
+		foreign function lstrlenA(text Option with String) returns CInt
+		foreign function lstrlenW(text Option with WideText) returns CInt
+		foreign function CreateEventA(attributes Option with Attributes, manual CInt, initial CInt, name Option with String) returns ForeignPointer
+	end 'Kernel'
+
+	// records lends CreateEventA a record and none, which makes an event both times.
+	function records(mutates c Kernel) throws ForeignError
+		let given = try c.CreateEventA(Option.some(Attributes.plain()), manual: 0, initial: 0, name: Option.none)
+		let none = try c.CreateEventA(Option.none, manual: 0, initial: 0, name: Option.none)
+		print("a record lent, and none: {given != ForeignPointer.none} {none != ForeignPointer.none}\n")
+	end 'records'
+#else
+	// The fields of Row.sample, each by the place that mx_weighs_row weighs it by, a float cut to a whole number.
+	let sampleSum = 1 * 5 + 2 * -2 + 3 * 1 + 4 * 1 + 5 * 0 + 6 * 1 + 7 * -2 + 8 * 1 + 9 * 2 + 10 * 3 + 11 * 1 + 12 * 200
+
+	let noRowSum = -1
+
+	foreign type Kernel has library recordedLibraryName
+		foreign function lstrlenA(text Option with String) returns CInt
+		foreign function lstrlenW(text Option with WideText) returns CInt
+		foreign function mx_weighs_row(row Option with Row) returns CInt64
+	end 'Kernel'
+
+	// records lends C a record, which it reads, and none, which it sees as null.
+	function records(mutates c Kernel) throws ForeignError
+		let given = try c.mx_weighs_row(Option.some(Row.sample()))
+		let none = try c.mx_weighs_row(Option.none)
+		print("a record lent, and none: {given == sampleSum} {none == noRowSum}\n")
+	end 'records'
+#endif
 
 function ofMaths(mutates c Maths) throws ForeignError
 	var exponent as CInt
@@ -127,17 +169,14 @@ function returned(mutates c Maths) throws ForeignError
 	print("a text that C returns, and none: {shown(try c.getenv("MX_GIVEN"))}, {shown(try c.getenv("MX_NOT_GIVEN"))}\n")
 end 'returned'
 
-function records(mutates c Kernel) throws ForeignError
-	let given = try c.CreateEventA(Option.some(Attributes.plain()), manual: 0, initial: 0, name: Option.none)
-	let none = try c.CreateEventA(Option.none, manual: 0, initial: 0, name: Option.none)
-	print("a record lent, and none: {given != ForeignPointer.none} {none != ForeignPointer.none}\n")
-end 'records'
-
 function said(failure ForeignError)
 	print("failed: {callText(failure)}\n")
 end 'said'
 
 function main() returns ExitCode
+	#if os(Linux)
+		let recorded = recordedLibraryPlaced()
+	#endif
 	var maths = try Maths.open() otherwise panic("a worker did not start")
 	try ofMaths(maths) otherwise (e) 'failed'
 		said(e)
@@ -156,5 +195,8 @@ function main() returns ExitCode
 	end 'failed'
 	maths.close()
 	kernel.close()
+	#if os(Linux)
+		recordedLibraryRemoved(recorded)
+	#endif
 	return 0
 end 'main'

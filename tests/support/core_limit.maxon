@@ -1,0 +1,38 @@
+// A case whose C crashes on purpose calls leaveNoCore before it opens that C: every worker that the program opens from then on has the
+// program's limit of no core, so that none leaves a core file, whether it crashes during a call, a load or a look up. A program calls C
+// through a worker alone, so a worker of the C library sets the limit of its program, by the program's id: the worker's parent is not
+// the program. The runner of the corpus has no way to give a program it starts a limit.
+
+#if os(Linux)
+	// Linux's RLIMIT_CORE.
+	let coreResource = 4
+
+	// CoreLimit is C's struct rlimit on Linux.
+	type CoreLimit
+		export var current as CUint64
+		export var most as CUint64
+
+		static function none() returns Self
+			return Self{current: 0, most: 0}
+		end 'none'
+	end 'CoreLimit'
+
+	foreign type CoreLimiter has library "libc.so.6"
+		foreign function prlimit(pid CInt, resource CInt, limit CoreLimit, sets old CoreLimit) returns CInt
+	end 'CoreLimiter'
+#endif
+
+export function leaveNoCore()
+	#if os(Linux)
+		// The open comes first: it is where the interpreter's run of a case ends, which a file of /proc would end with another reason.
+		var limiter = try CoreLimiter.open() otherwise panic("the worker that sets the limit of a core did not start")
+		let path = try FilePath.from("/proc/self/stat") otherwise panic("no path of the program's status")
+		let status = try File.readText(path) otherwise panic("the program's status was not read")
+		let fields = status.split(" ")
+		let first = try fields.first() otherwise panic("the program's status is empty")
+		let program = try CInt.fromString(first) otherwise panic("the program's status does not start with its id")
+		var old as CoreLimit
+		if (try limiter.prlimit(program, resource: coreResource, limit: CoreLimit.none(), old: old) otherwise -1) != 0 then panic("the program's limit of a core was not set")
+		limiter.close()
+	#endif
+end 'leaveNoCore'

@@ -2143,8 +2143,8 @@
   the end of its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in
   SUBSET.md); a method that meets a requirement has exactly the requirement's preconditions. Maxon has no such clause.
   Its codes, `E3975` to `E3978`, are this compiler's own.
-- **A program calls a C library** through a `foreign type`, on x64-windows, which runs it in a worker process
-  (LANGUAGE_REFERENCE.md, "Foreign Libraries"). Maxon has no way to call C. `foreign` is a word only before `type`,
+- **A program calls a C library** through a `foreign type`, on x64-windows, x64-linux and arm64-linux, which runs it
+  in a worker process (LANGUAGE_REFERENCE.md, "Foreign Libraries"). Maxon has no way to call C. `foreign` is a word only before `type`,
   `function` and `pointer`, and `pointer` only after `foreign`, so a Maxon name `foreign` or `pointer` stays a name.
 - **What a declaration has is a clause of it**, `has stopPolicy T` on a service, `has backlogPolicy T` on a message and
   `has workers n` on a parallel loop, after `where` and before any `requires` clause, and `has library c` on a foreign

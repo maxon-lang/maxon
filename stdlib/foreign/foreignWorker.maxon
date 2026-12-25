@@ -2,7 +2,8 @@
 // type's worker and gives a status, and this file makes of it the error that a program meets. A worker is the word that
 // __Builtins.foreignOpen gave, which the foreign value holds. The type is the library tiers' (E3185).
 
-#if os(Windows)
+// The systems that have a worker (runtime/foreign.maxon); a foreign type is refused on the others.
+#if os(Windows) or os(Linux)
 	/// The worker process of a foreign value, which the code of its members asks to do what C does.
 	public type __ForeignWorker
 		/// A started worker with no library yet.
@@ -10,18 +11,18 @@
 			let worker = __Builtins.foreignOpen()
 			// A request of no argument only tells whether the worker runs.
 			if statusOf(__Builtins.foreignBegin(worker, 0, 0)) == WorkerStatus.done then return worker
-			// The runtime gives a text where it knows more than the system's error says.
-			let refused = __Builtins.foreignDetail(worker)
-			let reason = __Builtins.foreignResultText(worker)
+			let reason = failureReason(__Builtins.foreignDetail(worker), text: __Builtins.foreignResultText(worker))
 			__Builtins.foreignClose(worker)
-			throw ForeignOpenError.workerNotStarted(systemReason(refused) if reason.isEmpty() else reason)
+			throw ForeignOpenError.workerNotStarted(reason)
 		end 'opened'
 
 		/// Load the library `name` after those loaded before it. A failure ends the worker.
 		public static function loaded(worker Count, name String) throws ForeignOpenError
 			let status = statusOf(__Builtins.foreignLoad(worker, name))
 			if status == WorkerStatus.done then return
-			let failure = openFailure(status, detail: __Builtins.foreignDetail(worker), missing: ForeignOpenError.libraryNotFound(name.clone(), reason: missingReason(status, detail: __Builtins.foreignDetail(worker))), during: "while it loaded the library '{name}'")
+			let detail = __Builtins.foreignDetail(worker)
+			let reason = missingReason(status, detail: detail, text: __Builtins.foreignResultText(worker))
+			let failure = openFailure(status, detail: detail, missing: ForeignOpenError.libraryNotFound(name.clone(), reason: reason), during: "while it loaded the library '{name}'")
 			__Builtins.foreignClose(worker)
 			throw failure
 		end 'loaded'
@@ -100,7 +101,12 @@
 
 		/// What the last call left.
 		public static function lastCall(worker Count) returns ForeignLastError
-			return ForeignLastError.of(doubleWord(__Builtins.foreignErrno(worker)), windowsError: doubleWord(__Builtins.foreignLastError(worker)))
+			let errno = doubleWord(__Builtins.foreignErrno(worker))
+			#if os(Windows)
+				return ForeignLastError.of(errno, windowsError: doubleWord(__Builtins.foreignLastError(worker)))
+			#else
+				return ForeignLastError.of(errno)
+			#endif
 		end 'lastCall'
 	end '__ForeignWorker'
 #endif

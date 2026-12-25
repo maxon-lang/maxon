@@ -1,37 +1,34 @@
-// Whatever becomes of a foreign type's `open` and of the calls of its value, the process is left with the handles, the views of a worker's
-// section and the child processes that it had: a value that is closed, one whose worker crashed, an open that finds no library or no
-// function, a call that fails while its arguments are written, a result out of its type, calls with a record, an array and a pointer that
+// Whatever becomes of a foreign type's `open` and of the calls of its value, the process is left with the handles or descriptors, the views of
+// a worker's section and the child processes that it had: a value that is closed, one whose worker crashed, an open that finds no library or
+// no function, a call that fails while its arguments are written, a result out of its type, calls with a record, an array and a pointer that
 // the last of them crashes with, a coroutine that is cancelled while it holds a value, whose calls go on, or before it begins, a service
-// that is stopped, and an open that the system refuses a process. The system lists a process for a moment after its end, which the test has
-// waited for, so a child counts while it has not ended, and in the job that the test joins, which holds the workers of this process and no
-// other's.
-// Windows alone has the worker.
+// that is stopped, and an open that the system refuses a process. "as due" is what this system gives: the code of the crash by a bad
+// address, the reason of a library that is not found, and the error of a start that is refused, which each system's part spells. Windows
+// lists a process for a moment after its end, which the test has waited for, so a child counts while it has not ended, and in the job that
+// the test joins, which holds the workers of this process and no other's.
+// with: runtime/denials
 // with: runtime/foreigners
+// with: runtime/members
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
 //> closed: Four
-//> crashed: crashed(3221225477)
-//> no library: libraryNotFound(no-such-library.dll, os error 126)
+//> crashed: as due
+//> no library: as due
 //> no function: symbolNotFound(no_such_function)
 //> a text with a zero byte: textHoldsZero
 //> out of its type: outOfRange(strlen)
-//> with a record, an array and a pointer: 3 2, 1 2, crashed(3221225477)
+//> with a record, an array and a pointer: 3 2, 1 2, as due
 //> cancelled with a value open: 4
 //> cancelled before it began: 0
 //> held by a service: 4
 //> handles, views and children left behind by 180 workers: none, 0, 0
-//> a process that the system refuses: workerNotStarted(os error 1816), 0 views, 0 children
+//> a process that the system refuses: as due, 0 views, 0 children
 
-#if os(Windows)
+#if os(Windows) or os(Linux)
 	typealias ShortLength = int(0 to 4) implements CUint64
 
 	typealias Address = int(0 to u64.max) implements CUint64
-
-	foreign type Crt has library ["ucrtbase.dll", "kernel32.dll"]
-		foreign function strlen(text String) returns ShortLength
-		foreign function strnlen(address Address, most CUint64) returns CUint64
-		foreign function Sleep(ms CUint32)
-	end 'Crt'
 
 	typealias Numbers = Array with CInt
 
@@ -42,20 +39,88 @@
 		export var remainder as CInt
 	end 'Division'
 
-	foreign type Places has library "ucrtbase.dll"
-		foreign function div(n CInt, by CInt) returns Division
-		foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
-		foreign function _strdup(text String) returns Memory
-		foreign function memset(consumes at Memory, byte CInt, bytes CSize)
-	end 'Places'
+	#if os(Windows)
+		foreign type Crt has library ["ucrtbase.dll", "kernel32.dll"]
+			foreign function strlen(text String) returns ShortLength
+			foreign function strnlen(address Address, most CUint64) returns CUint64
+			foreign function Sleep(ms CUint32)
+		end 'Crt'
 
-	foreign type Missing has library ["ucrtbase.dll", "no-such-library.dll"]
-		foreign function strlen(text String) returns CUint64
-	end 'Missing'
+		foreign type Places has library "ucrtbase.dll"
+			foreign function div(n CInt, by CInt) returns Division
+			foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
+			foreign function _strdup(text String) returns Memory
+			foreign function memset(consumes at Memory, byte CInt, bytes CSize)
+		end 'Places'
 
-	foreign type Lacking has library "ucrtbase.dll"
-		foreign function no_such_function() returns CInt
-	end 'Lacking'
+		foreign type Missing has library ["ucrtbase.dll", "no-such-library.dll"]
+			foreign function strlen(text String) returns CUint64
+		end 'Missing'
+
+		foreign type Lacking has library "ucrtbase.dll"
+			foreign function no_such_function() returns CInt
+		end 'Lacking'
+
+		// A read of the address 8 as the system says it: the exception of an access violation.
+		let badAddressDue = "crashed(3221225477)"
+
+		let refusedDue = "workerNotStarted(os error 1816)"
+
+		function noLibraryDue(told String) returns bool
+			return streq(told, right: "libraryNotFound(no-such-library.dll, os error 126)")
+		end 'noLibraryDue'
+
+		function duplicated(mutates c Places) returns Memory throws ForeignError
+			return try c._strdup("a text")
+		end 'duplicated'
+
+		// What the runtime may open of its own meanwhile, as another thread's: a worker that kept one handle a round would keep more.
+		let handlesOfTheRuntime = 12 as Count
+
+		// What a region of a file's view is by a MEMORY_BASIC_INFORMATION's Type, and where that says it.
+		let regionTypeOffset = 40 as Count
+
+		let regionBytesOffset = 24 as Count
+
+		let regionMapped = 0x40000 as Count
+
+		let queriedAndWaitedFor = processQueryLimited or processSynchronize
+	#else
+		foreign type Crt has library "libc.so.6"
+			foreign function strlen(text String) returns ShortLength
+			foreign function strnlen(address Address, most CUint64) returns CUint64
+		end 'Crt'
+
+		foreign type Places has library "libc.so.6"
+			foreign function div(n CInt, by CInt) returns Division
+			foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
+			foreign function strdup(text String) returns Memory
+			foreign function memset(consumes at Memory, byte CInt, bytes CSize)
+		end 'Places'
+
+		foreign type Missing has library ["libc.so.6", "libmx-no-such-library.so"]
+			foreign function strlen(text String) returns CUint64
+		end 'Missing'
+
+		foreign type Lacking has library "libc.so.6"
+			foreign function no_such_function() returns CInt
+		end 'Lacking'
+
+		// SIGSEGV.
+		let badAddressDue = "crashed(11)"
+
+		let refusedDue = "workerNotStarted(the worker process did not start: too many files are open)"
+
+		// The reason is the loader's own text, which glibc and musl word each in its way, and which names the library.
+		function noLibraryDue(told String) returns bool
+			let named = "libraryNotFound(libmx-no-such-library.so, "
+			return says(told, part: named) and stringFind(told, needle: "libmx-no-such-library.so", from: __Raw.stringLength(named)) != 0
+		end 'noLibraryDue'
+
+		function duplicated(mutates c Places) returns Memory throws ForeignError
+			return try c.strdup("a text")
+		end 'duplicated'
+	#endif
 
 	let napMs = 600000
 
@@ -66,18 +131,6 @@
 
 	// The workers of one round: each way but the two opens that have no worker by their end counts one, and those had one too.
 	let workersOfARound = 9 as Count
-
-	// What the runtime may open of its own meanwhile, as another thread's: a worker that kept one handle a round would keep more.
-	let handlesOfTheRuntime = 12 as Count
-
-	// What a region of a file's view is by a MEMORY_BASIC_INFORMATION's Type, and where that says it.
-	let regionTypeOffset = 40 as Count
-
-	let regionBytesOffset = 24 as Count
-
-	let regionMapped = 0x40000 as Count
-
-	let queriedAndWaitedFor = processQueryLimited or processSynchronize
 
 	function closed() returns String
 		var c = try Crt.open() otherwise (e) 'failed'
@@ -147,13 +200,13 @@
 		var list = [0, 0] as Numbers
 		let other = try c.div(5, by: 3)
 		try c.memcpy(list, from: other, bytes: 8)
-		let memory = try c._strdup("a text")
+		let memory = try duplicated(c)
 		return "{division.quotient} {division.remainder}, {try list.get(0) otherwise 0} {try list.get(1) otherwise 0}, {overwritten(c, memory: memory)}"
 	end 'placed'
 
 	function overwritten(mutates c Places, consumes memory Memory) returns String
 		try c.memset(memory, byte: 0, bytes: everything) otherwise (e) 'failed'
-			return callText(e)
+			return said(callText(e), due: badAddressDue)
 		end 'failed'
 		return "returned"
 	end 'overwritten'
@@ -197,76 +250,12 @@
 		return length
 	end 'served'
 
-	function handlesOpen() returns Count
-		var count = 0 as Count
-		if dword(__Raw.callImport2("GetProcessHandleCount", arg1: currentProcess, arg2: __Raw.addressOf(count))) == 0 then panic("the handles of the test were not counted")
-		return count
-	end 'handlesOpen'
-
-	// viewsMapped is how many views the process has of sections as long as a worker's, by a walk over its whole address space.
-	function viewsMapped() returns Count
-		let region = __Raw.frameBuffer(windowsRegionBytes)
-		var address = 0 as Count
-		var views = 0 as Count
-		var viewBase = 0 as Count
-		var viewBytes = 0 as Count
-		while __Raw.callImport3("VirtualQuery", arg1: address, arg2: region, arg3: windowsRegionBytes) != 0 'regions'
-			let bytes = __Raw.loadWord(region, offset: regionBytesOffset)
-			if dword(__Raw.loadWord32(region, offset: regionTypeOffset)) == regionMapped 'mapped'
-				let base = __Raw.loadWord(region, offset: wordBytes)
-				if base != viewBase then viewBytes = 0
-				viewBase = base
-				viewBytes = __Raw.wrappingAdd(viewBytes, right: bytes)
-				if viewBytes == foreignSectionBytes then views = __Raw.wrappingAdd(views, right: 1)
-			end 'mapped'
-			address = __Raw.wrappingAdd(address, right: bytes)
-		end 'regions'
-		return views
-	end 'viewsMapped'
-
-	// joinJob is a new job that the test has joined, whose processes are then the test and what it starts.
-	function joinJob() returns Count
-		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
-		if job == 0 or not ntSuccess(jobJoinStatus(job, process: currentProcess)) then panic("the test did not join a job of its own")
-		return job
-	end 'joinJob'
-
-	// workersLeft is how many children of the test in its job have not ended.
-	function workersLeft(job Count) returns Count
-		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: windowsTh32csSnapProcess, arg2: 0)
-		if snapshot == invalidHandle then panic("the processes were not listed")
-		let entry = allocUncounted(windowsProcessEntry32Bytes)
-		__Raw.storeWord32(entry, offset: 0, value: windowsProcessEntry32Bytes)
-		var found = 0 as Count
-		var present = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
-		while present 'entries'
-			let ours = dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset)) == osProcessId()
-			if ours and runsInJob(dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32PidOffset)), job: job) then found = __Raw.wrappingAdd(found, right: 1)
-			present = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
-		end 'entries'
-		closeHandle(snapshot)
-		freeUncounted(entry)
-		return found
-	end 'workersLeft'
-
-	// runsInJob is whether a listed process is in the job and has not ended. An id that names no process is of one that has gone.
-	function runsInJob(pid Count, job Count) returns bool
-		let process = __Raw.callImport3("OpenProcess", arg1: queriedAndWaitedFor, arg2: 0, arg3: pid)
-		if process == 0 'unopened'
-			let refused = win32Error()
-			if refused != errorInvalidParameter then panic("a child of the test did not open: os error {refused}")
-			return false
-		end 'unopened'
-		let runs = processInJob(process, job: job) and not endedAlready(process)
-		closeHandle(process)
-		return runs
-	end 'runsInJob'
-
-	function harness() returns ExitCode
-		let job = joinJob()
+	// waysShown takes each way once and says how it went, and manyRounds takes again those that have a worker.
+	function waysShown()
 		print("closed: {closed()}\n")
-		print("crashed: {crashed()}\n")
-		print("no library: {noLibrary()}\n")
+		print("crashed: {said(crashed(), due: badAddressDue)}\n")
+		let missing = noLibrary()
+		print("no library: {"as due" if noLibraryDue(missing) else missing.clone()}\n")
 		print("no function: {noFunction()}\n")
 		print("a text with a zero byte: {lengthOf("a\0b")}\n")
 		print("out of its type: {lengthOf("fifth")}\n")
@@ -274,8 +263,9 @@
 		print("cancelled with a value open: {cancelled(true)}\n")
 		print("cancelled before it began: {cancelled(false)}\n")
 		print("held by a service: {served()}\n")
-		let handles = handlesOpen()
-		let views = viewsMapped()
+	end 'waysShown'
+
+	function manyRounds()
 		for _ in 0 upto rounds 'rounds'
 			_ = closed()
 			_ = crashed()
@@ -287,20 +277,116 @@
 			_ = cancelled(true)
 			_ = served()
 		end 'rounds'
-		let after = handlesOpen()
-		let shown = "none" if after < __Raw.wrappingAdd(handles, right: handlesOfTheRuntime) else "{after} from {handles}"
-		print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {workersLeft(job)}\n")
-		joinJobOfOne()
+	end 'manyRounds'
+
+	function refusedOpen() returns String
 		var c = try Crt.open() otherwise (e) 'refused'
-			print("a process that the system refuses: {openText(e)}, {viewsMapped()} views, {workersLeft(job)} children\n")
-			return 0
+			return said(openText(e), due: refusedDue)
 		end 'refused'
 		c.close()
-		return 1
-	end 'harness'
+		return "opened"
+	end 'refusedOpen'
+
+	#if os(Windows)
+		function handlesOpen() returns Count
+			var count = 0 as Count
+			if dword(__Raw.callImport2("GetProcessHandleCount", arg1: currentProcess, arg2: __Raw.addressOf(count))) == 0 then panic("the handles of the test were not counted")
+			return count
+		end 'handlesOpen'
+
+		// viewsMapped is how many views the process has of sections as long as a worker's, by a walk over its whole address space.
+		function viewsMapped() returns Count
+			let region = __Raw.frameBuffer(windowsRegionBytes)
+			var address = 0 as Count
+			var views = 0 as Count
+			var viewBase = 0 as Count
+			var viewBytes = 0 as Count
+			while __Raw.callImport3("VirtualQuery", arg1: address, arg2: region, arg3: windowsRegionBytes) != 0 'regions'
+				let bytes = __Raw.loadWord(region, offset: regionBytesOffset)
+				if dword(__Raw.loadWord32(region, offset: regionTypeOffset)) == regionMapped 'mapped'
+					let base = __Raw.loadWord(region, offset: wordBytes)
+					if base != viewBase then viewBytes = 0
+					viewBase = base
+					viewBytes = __Raw.wrappingAdd(viewBytes, right: bytes)
+					if viewBytes == foreignSectionBytes then views = __Raw.wrappingAdd(views, right: 1)
+				end 'mapped'
+				address = __Raw.wrappingAdd(address, right: bytes)
+			end 'regions'
+			return views
+		end 'viewsMapped'
+
+		// joinJob is a new job that the test has joined, whose processes are then the test and what it starts.
+		function joinJob() returns Count
+			let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+			if job == 0 or not ntSuccess(jobJoinStatus(job, process: currentProcess)) then panic("the test did not join a job of its own")
+			return job
+		end 'joinJob'
+
+		// workersLeft is how many children of the test in its job have not ended.
+		function workersLeft(job Count) returns Count
+			let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: windowsTh32csSnapProcess, arg2: 0)
+			if snapshot == invalidHandle then panic("the processes were not listed")
+			let entry = allocUncounted(windowsProcessEntry32Bytes)
+			__Raw.storeWord32(entry, offset: 0, value: windowsProcessEntry32Bytes)
+			var found = 0 as Count
+			var present = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
+			while present 'entries'
+				let ours = dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset)) == osProcessId()
+				if ours and runsInJob(dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32PidOffset)), job: job) then found = __Raw.wrappingAdd(found, right: 1)
+				present = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+			end 'entries'
+			closeHandle(snapshot)
+			freeUncounted(entry)
+			return found
+		end 'workersLeft'
+
+		// runsInJob is whether a listed process is in the job and has not ended. An id that names no process is of one that has gone.
+		function runsInJob(pid Count, job Count) returns bool
+			let process = __Raw.callImport3("OpenProcess", arg1: queriedAndWaitedFor, arg2: 0, arg3: pid)
+			if process == 0 'unopened'
+				let refused = win32Error()
+				if refused != errorInvalidParameter then panic("a child of the test did not open: os error {refused}")
+				return false
+			end 'unopened'
+			let runs = processInJob(process, job: job) and not endedAlready(process)
+			closeHandle(process)
+			return runs
+		end 'runsInJob'
+
+		function harness() returns ExitCode
+			let job = joinJob()
+			waysShown()
+			let handles = handlesOpen()
+			let views = viewsMapped()
+			manyRounds()
+			let after = handlesOpen()
+			let shown = "none" if after < __Raw.wrappingAdd(handles, right: handlesOfTheRuntime) else "{after} from {handles}"
+			print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {workersLeft(job)}\n")
+			joinJobOfOne()
+			print("a process that the system refuses: {refusedOpen()}, {viewsMapped()} views, {workersLeft(job)} children\n")
+			return 0
+		end 'harness'
+	#else
+		function harness() returns ExitCode
+			leaveNoCore()
+			waysShown()
+			let before = Held.now()
+			manyRounds()
+			let after = Held.now()
+			let shown = "none" if after.descriptors == before.descriptors else "{after.descriptors} from {before.descriptors}"
+			print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(after.sections, right: before.sections)}, {__Raw.wrappingSub(after.children, right: before.children)}\n")
+			let pin = schedPinToken()
+			callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
+			let refused = refusedOpen()
+			let left = Held.now()
+			print("a process that the system refuses: {refused}, {__Raw.wrappingSub(left.sections, right: before.sections)} views, {__Raw.wrappingSub(left.children, right: before.children)} children\n")
+			schedUnpinToken(pin)
+			return 0
+		end 'harness'
+	#endif
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's alone")
+		panic("a foreign library's worker is Windows's and Linux's alone")
 	end 'harness'
 #endif
 

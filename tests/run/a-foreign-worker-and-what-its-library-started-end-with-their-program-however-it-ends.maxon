@@ -1,0 +1,169 @@
+// A foreign type's worker ends with its program, however the program ends, and every process that the library started ends with it: at
+// the close, before the program goes on; at a panic; and where the program is killed during a call. Each time the library has started a
+// process with C's system, which would run for 100 seconds by itself.
+// The program that ends is a copy of this one, which says the two ids and waits for a line. The call of the one that is killed writes
+// more to a FIFO than a FIFO holds, so that it is in C from its first byte to the kill. Whatever happens, the three processes are killed
+// before the next way is tried.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> closed: the worker has ended: true, what its library started has ended: true
+//> panicked: the worker has ended: true, what its library started has ended: true
+//> killed during a call: the worker has ended: true, what its library started has ended: true
+//> left behind: 0
+
+foreign pointer CFile
+
+typealias Bytes = Array with CUint8
+
+foreign type Libc has library "libc.so.6"
+	foreign function getpid() returns CInt
+	foreign function system(command String) returns CInt
+	foreign function mkfifo(path String, mode CUint32) returns CInt
+	foreign function fopen(path String, mode String) returns CFile
+	foreign function fputs(text String, stream CFile) returns CInt
+	foreign function fread(mutates buffer Bytes, size CSize, count CSize, stream CFile) returns CSize
+	foreign function fclose(consumes stream CFile) returns CInt
+end 'Libc'
+
+let closeMode = "close"
+
+let panicMode = "panic"
+
+let killMode = "kill"
+
+let goLine = "go"
+
+let closedLine = "closed"
+
+let failed = -1
+
+// The permissions of the FIFO: read and written by its owner.
+let ownerOnly = 0x180 as CUint32
+
+// More than a FIFO and C's buffer of the stream hold, and what the test reads of it to know that the call has begun.
+let writtenBytes = 0x100000
+
+let readBytes = 16
+
+let boundMs = 3000 as WaitDeadlineMs
+
+// writes holds the worker in a call that writes more to the FIFO than it holds.
+function writes(mutates libc Libc, fifo FilePath) throws ForeignError
+	let stream = try libc.fopen(fifo.path, mode: "w")
+	_ = try libc.fputs("x".repeated(writtenBytes), stream: stream) otherwise failed
+	_ = try libc.fclose(stream)
+end 'writes'
+
+// holder has its library start a process, says the ids of its worker and of that process, and then ends as its mode says.
+function holder(mode String, started FilePath, fifo FilePath) returns ExitCode
+	var libc = try Libc.open() otherwise return 3
+	let worker = try libc.getpid() otherwise failed
+	_ = try libc.system("sleep 100 </dev/null >/dev/null 2>&1 & echo $! >'{started.path}'") otherwise failed
+	let said = try File.readText(started) otherwise ""
+	print("{worker} {said.trim()}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the holder was told nothing")
+	if mode == panicMode then panic("the holder panics with its worker open")
+	if mode == killMode 'kill'
+		try writes(libc, fifo: fifo) otherwise (e) 'failed'
+			print("the call failed: {callText(e)}\n")
+		end 'failed'
+	end 'kill'
+	libc.close()
+	print("{closedLine}\n")
+	_ = try input.readLine() otherwise panic("the holder was told nothing more")
+	return 0
+end 'holder'
+
+function lineOf(mutates reader ChildOutputReader) returns String
+	let said = try reader.readLine() otherwise return ""
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+function opened(text String) returns ProcessHandle
+	let pid = try Pid.fromString(text) otherwise panic("the holder said no id: {text}")
+	return try Process.open(pid) otherwise panic("the process {text} does not run")
+end 'opened'
+
+function endsInTime(handle ProcessHandle) returns bool
+	_ = try handle.waitExit(WaitDeadline.within(boundMs)) otherwise return false
+	return try handle.hasEnded() otherwise false
+end 'endsInTime'
+
+function killed(handle ProcessHandle)
+	try handle.kill() otherwise ignore
+end 'killed'
+
+// killedDuringItsCall reads the first bytes that the holder's C writes, so that the call is in C, and kills the holder alone. The
+// FIFO stays open for reading until the worker has ended, so that no signal of a broken pipe ends it.
+function killedDuringItsCall(mutates libc Libc, fifo FilePath, mutates child StreamingSubprocess, worker ProcessHandle, started ProcessHandle) returns String
+	let stream = try libc.fopen(fifo.path, mode: "r") otherwise panic("the FIFO was not opened")
+	var buffer = Bytes.create(readBytes)
+	let got = try libc.fread(buffer, size: 1, count: readBytes, stream: stream) otherwise 0
+	if got == 0 then panic("the holder's call wrote nothing")
+	try child.kill() otherwise panic("the holder was not killed")
+	let workerEnded = endsInTime(worker)
+	let startedEnded = endsInTime(started)
+	_ = try libc.fclose(stream) otherwise panic("the FIFO was not closed")
+	return "the worker has ended: {workerEnded}, what its library started has ended: {startedEnded}"
+end 'killedDuringItsCall'
+
+function endOf(mode String, top FilePath, mutates libc Libc) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let fifo = top.join("fifo-{mode}")
+	if (try libc.mkfifo(fifo.path, mode: ownerOnly) otherwise failed) != 0 then panic("the FIFO was not made")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [mode.clone(), top.join("started-{mode}").path.clone(), fifo.path.clone()]) otherwise panic("the holder did not start")
+	var reader = try child.takeStdout() otherwise panic("the holder has no output")
+	let ids = lineOf(reader).split(" ")
+	if ids.count() != 2 'unsaid'
+		try child.kill() otherwise ignore
+		return "the holder said no ids"
+	end 'unsaid'
+	let worker = opened(ids.get(0))
+	let started = opened(ids.get(1))
+	var said = "the processes did not run"
+	if not (try worker.hasEnded() otherwise true) and not (try started.hasEnded() otherwise true) 'running'
+		try child.writeStdinLine(goLine) otherwise panic("the holder was not told to go on")
+		if mode == killMode 'kill'
+			said = killedDuringItsCall(libc, fifo: fifo, child: child, worker: worker, started: started)
+		end 'kill' else if mode == panicMode 'panic'
+			said = "the worker has ended: {endsInTime(worker)}, what its library started has ended: {endsInTime(started)}"
+		end 'panic' else 'close'
+			if lineOf(reader) != closedLine then panic("the holder did not close")
+			let workerEnded = try worker.hasEnded() otherwise false
+			let startedEnded = try started.hasEnded() otherwise false
+			said = "the worker has ended: {workerEnded}, what its library started has ended: {startedEnded}"
+			try child.writeStdinLine(goLine) otherwise panic("the holder was not told to end")
+		end 'close'
+	end 'running'
+	killed(started)
+	killed(worker)
+	try child.kill() otherwise ignore
+	_ = try child.wait(WaitDeadline.within(boundMs)) otherwise panic("the holder did not end")
+	child.release()
+	worker.close()
+	started.close()
+	return said
+end 'endOf'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 'holder'
+		let mode = args.get(1)
+		let started = try FilePath.from(args.get(2)) otherwise panic("no path")
+		let fifo = try FilePath.from(args.get(3)) otherwise panic("no path")
+		return holder(mode, started: started, fifo: fifo)
+	end 'holder'
+	let top = try Directory.createTemporary("mx-foreign-ends-*") otherwise panic("no directory to work in")
+	var libc = try Libc.open() otherwise panic("a worker did not start")
+	print("closed: {endOf(closeMode, top: top, libc: libc)}\n")
+	print("panicked: {endOf(panicMode, top: top, libc: libc)}\n")
+	print("killed during a call: {endOf(killMode, top: top, libc: libc)}\n")
+	libc.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

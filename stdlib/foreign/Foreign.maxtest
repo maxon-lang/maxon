@@ -1,0 +1,95 @@
+let lastScalarValue = 0x10FFFF
+
+let firstSurrogate = 0xD800
+
+let lastSurrogate = 0xDFFF
+
+typealias Units = Array with Count
+
+// unitsOf are the units of a wide text, its terminator among them, each read from the system's bytes of one.
+function unitsOf(text WideText) returns Units
+	#if os(Windows)
+		let width = 2
+	#else
+		let width = 4
+	#endif
+	if text.units.count() mod width != 0 then panic("a wide text of {text.units.count()} bytes holds no whole number of units")
+	var units = Units.create(0)
+	var at = 0 as Count
+	while at < text.units.count() 'units'
+		var unit = 0 as Count
+		for i in 0 upto width 'bytes'
+			unit = unit + ((try text.units.get(at + i) otherwise panic("a byte of a unit")) as Count shl (i * 8))
+		end 'bytes'
+		units.push(unit)
+		at = at + width
+	end 'units'
+	return units
+end 'unitsOf'
+
+function expectUnits(text String, units Units)
+	let found = unitsOf(WideText.from(text))
+	if found != units then panic("the wide text of {text} has {found.count()} units, its terminator among them, other than the {units.count()} expected")
+end 'expectUnits'
+
+test 'a wide text has the units of the wchar_t of the system, and then a terminator'
+	#if os(Windows)
+		expectUnits("aé😀", units: [0x61, 0xE9, 0xD83D, 0xDE00, 0])
+	#else
+		expectUnits("aé😀", units: [0x61, 0xE9, 0x1F600, 0])
+	#endif
+	expectUnits("", units: [0])
+	expectUnits("a\0b", units: [0x61, 0, 0x62, 0])
+end 'a wide text has the units of the wchar_t of the system, and then a terminator'
+
+test 'a byte that starts no UTF-8 sequence is U+FFFD in a wide text'
+	// A lone continuation, an encoded surrogate and a sequence cut short.
+	var bytes = ByteArray.create(0)
+	for byte in [0x80, 0xED, 0xA0, 0x80, 0xF0, 0x9F] 'bytes'
+		bytes.push(byte as Byte)
+	end 'bytes'
+	expectUnits(String.from(bytes), units: [0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD, 0])
+end 'a byte that starts no UTF-8 sequence is U+FFFD in a wide text'
+
+test 'every scalar value is in a wide text what it is in the text'
+	var all = ByteArray.create(0)
+	for value in 0 to lastScalarValue 'values'
+		if value >= firstSurrogate and value <= lastSurrogate then continue 'values'
+		for byte in "{Character.fromCodepoint(value as Codepoint)}".bytes() 'bytes'
+			all.push(byte)
+		end 'bytes'
+	end 'values'
+	let units = unitsOf(WideText.from(String.from(all)))
+	var at = 0 as Count
+	for value in 0 to lastScalarValue 'values'
+		if value >= firstSurrogate and value <= lastSurrogate then continue 'values'
+		var scalar = try units.get(at) otherwise panic("the units end before U+{value}")
+		at = at + 1
+		#if os(Windows)
+			if scalar >= firstSurrogate and scalar <= lastSurrogate 'pair'
+				let low = try units.get(at) otherwise panic("half a pair")
+				at = at + 1
+				scalar = try 0x10000 + (scalar - firstSurrogate) * 0x400 + (low - 0xDC00) otherwise panic("no pair")
+			end 'pair'
+		#endif
+		if scalar != value then panic("the scalar value {value} comes back as {scalar}")
+	end 'values'
+	if at + 1 != units.count() then panic("{units.count()} units for {at} and a terminator")
+end 'every scalar value is in a wide text what it is in the text'
+
+test 'the errno of the last error is signed, as C has it'
+	expectErrno(9, errno: 9)
+	expectErrno(2147483647, errno: 2147483647)
+	expectErrno(4294967295, errno: -1)
+	expectErrno(2147483648, errno: -2147483648)
+end 'the errno of the last error is signed, as C has it'
+
+function expectErrno(word CUint32, errno CInt)
+	#if os(Windows)
+		let last = ForeignLastError.of(word, windowsError: 5)
+		if last.windowsError != 5 then panic("the Windows error is {last.windowsError}")
+	#else
+		let last = ForeignLastError.of(word)
+	#endif
+	if last.errno != errno then panic("the double word {word} is the errno {last.errno} for {errno}")
+end 'expectErrno'

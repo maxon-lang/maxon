@@ -14,20 +14,26 @@ A program that needs many small calls writes a small C library of its own that m
 
 C never runs in the program's own process: the library runs in a **worker**, a second process of the program's own
 executable. This is a rule of the language, and nothing turns it off. Foreign types are for
-[x64-windows](#targets-of-a-foreign-type) alone.
+[x64-windows, x64-linux and arm64-linux](#targets-of-a-foreign-type).
 
 ## Declaring a Foreign Type
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Maths has library "ucrtbase.dll"
+#if os(Windows)
+	let mathsLibrary = "ucrtbase.dll"
+#else
+	let mathsLibrary = "libm.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Maths has library mathsLibrary
 		foreign function cos(x CDouble) returns CDouble
 		foreign function pow(x CDouble, y CDouble) returns CDouble
 	end 'Maths'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var maths = try Maths.open() otherwise return 1
 		let one = try maths.cos(0.0) otherwise 0.0
 		let kilo = try maths.pow(2.0, y: 10.0) otherwise 0.0
@@ -45,7 +51,8 @@ A foreign type takes no `uses`, `implements`, `where` or `is noncopyable`.
 
 The constant after `library` is a `String` literal, a constant that is one, or an array of them, with at least one name
 and none empty (**E3933**). The libraries of an array are loaded in order into the one worker, and a function is taken
-from the first of them that has it.
+from the first of them that has it. On Linux a library also has the functions of the libraries that it needs. A library's
+file has another name on each system, so a program for more than one chooses the name under `#if`, as above.
 
 The compiler cannot check a declaration against the C code. A `foreign function` that differs from the C function it
 names gives wrong values or crashes the worker.
@@ -95,21 +102,21 @@ be a result (see [Texts](#texts)). Functions do not cross.
 A number crosses as the C type that its typealias names. The C types are typealiases of the library's `foreign` module,
 used with no import:
 
-| Maxon | C | Bytes on Windows |
-|-------|---|------------------|
+| Maxon | C | Bytes |
+|-------|---|-------|
 | `CInt8`, `CUint8` | `int8_t`, `uint8_t` | 1 |
 | `CInt16`, `CUint16` | `int16_t`, `uint16_t` | 2 |
 | `CInt32`, `CUint32` | `int32_t`, `uint32_t` | 4 |
 | `CInt64`, `CUint64` | `int64_t`, `uint64_t` | 8 |
 | `CInt`, `CUint` | `int`, `unsigned int` | 4 |
-| `CLong`, `CUlong` | `long`, `unsigned long` | 4 |
+| `CLong`, `CUlong` | `long`, `unsigned long` | 4 on Windows, 8 on Linux |
 | `CSize` | `size_t` | 8 |
 | `CFloat` | `float` | 4 |
 | `CDouble` | `double` | 8 |
 | `bool` | `bool` | 1 |
 | `ForeignPointer` | `void *` | 8 |
 | `String` | `const char *`, UTF-8 | 8 |
-| `WideText`, never a result | `const wchar_t *`, UTF-16 | 8 |
+| `WideText`, never a result | `const wchar_t *`: UTF-16 on Windows, UTF-32 on Linux | 8 |
 
 A typealias of your own crosses when it [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements) one of the C types, and it crosses as
 that type:
@@ -151,92 +158,48 @@ declaration (see [Composite Types](/docs/language/composite-types/#composite-typ
 or make a value whose own module lets no code there do so.
 
 ```maxon
-typealias Year = int(1601 to 30827) implements CUint16
+#if os(Windows)
+	let cLibraries = ["ucrtbase.dll"]
+#else
+	let cLibraries = ["libc.so.6", "libm.so.6"]
+#endif
 
-typealias Month = int(1 to 12) implements CUint16
+// C's `div_t`.
+type Division
+	export var quotient as CInt
+	export var remainder as CInt
+end 'Division'
 
-typealias Weekday = int(0 to 6) implements CUint16
+// C's `double _Complex`, which the calling conventions pass as a record of two doubles.
+type Complex
+	export var real as CDouble
+	export var imaginary as CDouble
 
-typealias Day = int(1 to 31) implements CUint16
-
-typealias Hour = int(0 to 23) implements CUint16
-
-typealias Sixtieth = int(0 to 59) implements CUint16
-
-typealias Milliseconds = int(0 to 999) implements CUint16
-
-typealias Coordinate = int(-32768 to 32767) implements CLong
-
-type SystemTime
-	export var year as Year
-	export var month as Month
-	export var weekday as Weekday
-	export var day as Day
-	export var hour as Hour
-	export var minute as Sixtieth
-	export var second as Sixtieth
-	export var milliseconds as Milliseconds
-end 'SystemTime'
-
-type FileTime
-	export var low as CUint32
-	export var high as CUint32
-
-	static function of(low CUint32, high CUint32) returns Self
-		return Self{low: low, high: high}
+	static function of(real CDouble, imaginary CDouble) returns Self
+		return Self{real: real, imaginary: imaginary}
 	end 'of'
-end 'FileTime'
+end 'Complex'
 
-type Point
-	export var x as Coordinate
-	export var y as Coordinate
-
-	static function of(x Coordinate, y Coordinate) returns Self
-		return Self{x: x, y: y}
-	end 'of'
-end 'Point'
-
-type Rect
-	export var left as Coordinate
-	export var top as Coordinate
-	export var right as Coordinate
-	export var bottom as Coordinate
-
-	static function square(side Coordinate) returns Self
-		return Self{left: 0, top: 0, right: side, bottom: side}
-	end 'square'
-end 'Rect'
-
-#if os(Windows) and arch(x64)
-	foreign type Clock has library "kernel32.dll"
-		foreign function GetSystemTime(sets time SystemTime)
-		foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns CInt
-		foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns CInt
-	end 'Clock'
-
-	foreign type Screen has library "user32.dll"
-		foreign function PtInRect(rect Rect, consumes point Point) returns CInt
-	end 'Screen'
+#if os(Windows) or os(Linux)
+	foreign type Numbers has library cLibraries
+		foreign function div(dividend CInt, divisor CInt) returns Division
+		foreign function cabs(consumes z Complex) returns CDouble
+		foreign function memcpy(sets to Complex, from Complex, bytes CSize) returns ForeignPointer
+	end 'Numbers'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
-		var clock = try Clock.open() otherwise return 1
-		var now as SystemTime
-		try clock.GetSystemTime(now) otherwise panic("no time")
-		// Midnight of 2000-01-01, counted from 1601 in hundreds of nanoseconds, in two halves.
-		var start as SystemTime
-		_ = try clock.FileTimeToSystemTime(FileTime.of(627916800, high: 29316075), time: start) otherwise panic("no date")
-		print("{start.year}-{start.month}-{start.day}, weekday {start.weekday}\n") // 2000-1-1, weekday 6
-		var file as FileTime
-		_ = try clock.SystemTimeToFileTime(start, file: file) otherwise panic("no file time")
-		print("{file.low} {file.high}, {now.year > start.year}\n") // 627916800 29316075, true
-		clock.close()
-		var screen = try Screen.open() otherwise return 1
-		let inside = try screen.PtInRect(Rect.square(10), point: Point.of(5, y: 5)) otherwise 0
-		let corner = try screen.PtInRect(Rect.square(10), point: Point.of(10, y: 10)) otherwise 0
-		print("{inside} {corner}\n") // 1 0
-		screen.close()
+	#if os(Windows) or os(Linux)
+		var numbers = try Numbers.open() otherwise return 1
+		var divided = try numbers.div(17, divisor: 5) otherwise panic("no quotient")
+		print("{divided.quotient} {divided.remainder}\n") // 3 2
+		let length = try numbers.cabs(Complex.of(3.0, imaginary: 4.0)) otherwise 0.0
+		print("{length}\n") // 5.0
+		let source = Complex.of(3.0, imaginary: 4.0)
+		var copy as Complex
+		_ = try numbers.memcpy(copy, from: source, bytes: 16) otherwise panic("not copied")
+		print("{copy.real} {copy.imaginary}\n") // 3.0 4.0
+		numbers.close()
 	#endif
 	return 0
 end 'main'
@@ -250,6 +213,12 @@ changes the count. A buffer that C fills is therefore an array of the size that 
 program then cuts to the length that C returns. An empty array is a valid address that may not be read.
 
 ```maxon
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
 typealias Reading = int(0 to 5000) implements CInt
 
 typealias Readings = Array with Reading
@@ -258,36 +227,33 @@ typealias Letter = int(0 to u8.max) implements CUint8
 
 typealias Letters = Array with Letter
 
-typealias Length = int(0 to 32767) implements CUint32
+typealias Length = int(0 to 32767) implements CSize
 
-#if os(Windows) and arch(x64)
-	foreign type Memory has library "ucrtbase.dll"
+#if os(Windows) or os(Linux)
+	foreign type Memory has library cLibrary
 		foreign function memcpy(mutates to Readings, from Readings, bytes CSize) returns ForeignPointer
+		foreign function strncpy(mutates buffer Letters, text String, size CSize) returns ForeignPointer
+		foreign function strlen(text Letters) returns Length
 	end 'Memory'
-
-	foreign type Environment has library "kernel32.dll"
-		foreign function GetEnvironmentVariableA(name String, mutates buffer Letters, size CUint32) returns Length
-	end 'Environment'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var memory = try Memory.open() otherwise return 1
 		var from = [10, 20, 30] as Readings
 		var to = Readings.create(4)
 		_ = try memory.memcpy(to, from: from, bytes: 12) otherwise ForeignPointer.none
 		print("{to.count()}: {to.joined(separator: " ")}\n") // 4: 10 20 30 0
-		memory.close()
-		var environment = try Environment.open() otherwise return 1
-		var buffer = Letters.create(260)
-		let length = try environment.GetEnvironmentVariableA("OS", buffer: buffer, size: 260) otherwise 0
+		var buffer = Letters.create(16)
+		_ = try memory.strncpy(buffer, text: "Maxon", size: 16) otherwise ForeignPointer.none
+		let length = try memory.strlen(buffer) otherwise 0
 		buffer.truncate(length as ElementIndex)
 		var bytes = ByteArray.create(0)
 		for letter in buffer 'each'
 			bytes.push(letter as Byte)
 		end 'each'
-		print("{String.from(bytes)}\n") // Windows_NT
-		environment.close()
+		print("{String.from(bytes)}\n") // Maxon
+		memory.close()
 	#endif
 	return 0
 end 'main'
@@ -312,8 +278,9 @@ One that is outside fails the call with `outOfRange`.
 ## Texts
 
 A `String` argument, or a `String` in a record that goes to C, arrives as a `const char *`, UTF-8 with a terminating zero. A function that takes a
-`const wchar_t *`, as Windows' `W` functions do, takes a `WideText`, which `WideText.from(text)` makes: UTF-16 with a
-terminator. A text that holds a zero fails the call with `textHoldsZero`, and C is not called.
+`const wchar_t *`, as Windows' `W` functions and C's `wcs` functions do, takes a `WideText`, which `WideText.from(text)`
+makes with a terminator, as wide as the system's `wchar_t`: UTF-16 on Windows and UTF-32 on Linux. A text that holds a
+zero fails the call with `textHoldsZero`, and C is not called.
 
 C gets a copy. The pointer is good until the function returns, so the library must not keep it, and what C writes there
 never reaches the program's `String`.
@@ -324,32 +291,30 @@ return null is declared `returns Option with String`, and null is `Option.none`.
 Nothing frees C's text: wrap a function whose caller must free the result in a C function of your own.
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Environment has library "ucrtbase.dll"
-		foreign function getenv(name String) returns Option with String
-	end 'Environment'
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#else
+	let cLibrary = "libc.so.6"
+#endif
 
-	foreign type Kernel has library "kernel32.dll"
-		foreign function CompareStringOrdinal(a WideText, aLength CInt, b WideText, bLength CInt, ignoreCase CInt) returns CInt
-	end 'Kernel'
+#if os(Windows) or os(Linux)
+	foreign type Texts has library cLibrary
+		foreign function getenv(name String) returns Option with String
+		foreign function wcslen(text WideText) returns CSize
+	end 'Texts'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
-		var environment = try Environment.open() otherwise return 1
-		let path = try environment.getenv("PATH") otherwise Option.none
+	#if os(Windows) or os(Linux)
+		var texts = try Texts.open() otherwise return 1
+		let path = try texts.getenv("PATH") otherwise Option.none
 		match path 'path'
-			some(text) then print("PATH has {text.byteLength()} bytes\n")
+			some(value) then print("PATH has {value.byteLength()} bytes\n")
 			none then print("no PATH\n")
 		end 'path'
-		environment.close()
-		var kernel = try Kernel.open() otherwise return 1
-		let low = WideText.from("maxon")
-		let high = WideText.from("MAXON")
-		// -1: each text ends at its terminator. 2 says equal.
-		let order = try kernel.CompareStringOrdinal(low, aLength: -1, b: high, bLength: -1, ignoreCase: 1) otherwise 0
-		print("{order}\n") // 2
-		kernel.close()
+		let units = try texts.wcslen(WideText.from("aé😀")) otherwise 0
+		print("{units}\n") // 4 on Windows, 3 on Linux
+		texts.close()
 	#endif
 	return 0
 end 'main'
@@ -380,8 +345,14 @@ typealias SqliteStatus = int(0 to 10000) implements CInt
 
 typealias RowCount = int(0 to i32.max) implements CInt
 
-#if os(Windows) and arch(x64)
-	foreign type Sqlite has library "sqlite3.dll"
+#if os(Windows)
+	let sqliteLibrary = "sqlite3.dll"
+#else
+	let sqliteLibrary = "libsqlite3.so.0"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Sqlite has library sqliteLibrary
 		foreign function sqlite3_open(path String, sets db Database) returns SqliteStatus
 		foreign function sqlite3_changes(db Database) returns RowCount
 		foreign function sqlite3_close(consumes db Database) returns SqliteStatus
@@ -389,7 +360,7 @@ typealias RowCount = int(0 to i32.max) implements CInt
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var sqlite = try Sqlite.open() otherwise return 1
 		var db as Database
 		let opened = try sqlite.sqlite3_open(":memory:", db: db) otherwise panic("no database")
@@ -430,17 +401,26 @@ foreign pointer, in a record or an array too. `ForeignPointer.none` belongs to e
 nothing: the foreign pointer it came from still has to be ended.
 
 ```maxon
-foreign pointer Module
+foreign pointer File
 
-typealias MaybeModule = Option with Module
+typealias MaybeFile = Option with File
 
-#if os(Windows) and arch(x64)
-	foreign type Loader has library "kernel32.dll"
-		foreign function GetModuleHandleW(name WideText) returns Module
-		foreign function LoadLibraryW(name WideText) returns Option with Module
-		foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
-		foreign function FreeLibrary(consumes module Module) returns CInt
-	end 'Loader'
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+
+	let nullDevice = "NUL"
+#else
+	let cLibrary = "libc.so.6"
+
+	let nullDevice = "/dev/null"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Files has library cLibrary
+		foreign function fopen(path String, mode String) returns Option with File
+		foreign function fflush(stream ForeignPointer) returns CInt
+		foreign function fclose(consumes stream File) returns CInt
+	end 'Files'
 
 	function report(failure ForeignError)
 		match failure 'failure'
@@ -449,34 +429,35 @@ typealias MaybeModule = Option with Module
 		end 'failure'
 	end 'report'
 
-	function askElsewhere(mutates other Loader, address ForeignPointer) throws ForeignError
-		_ = try other.GetProcAddress(address, name: "Sleep")
-	end 'askElsewhere'
+	function flushElsewhere(mutates other Files, address ForeignPointer) throws ForeignError
+		_ = try other.fflush(address)
+	end 'flushElsewhere'
 
-	function unload(mutates loader Loader, consumes library MaybeModule)
-		match consumes library 'library'
-			some(loaded) then _ = try loader.FreeLibrary(loaded) otherwise panic("not freed")
-			none then print("no such library\n")
-		end 'library'
-	end 'unload'
+	function shut(mutates files Files, consumes stream MaybeFile)
+		match consumes stream 'stream'
+			some(opened) then _ = try files.fclose(opened) otherwise panic("not closed")
+			none then print("no such file\n")
+		end 'stream'
+	end 'shut'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
-		var loader = try Loader.open() otherwise return 1
-		let kernel = try loader.GetModuleHandleW(WideText.from("kernel32.dll")) otherwise panic("kernel32 is loaded")
-		let address = kernel.pointer()
-		let sleep = try loader.GetProcAddress(address, name: "Sleep") otherwise ForeignPointer.none
-		print("{sleep != ForeignPointer.none}\n") // true
-		var second = try Loader.open() otherwise panic("no second worker")
-		try askElsewhere(second, address: address) otherwise (failure) 'refused'
-			report(failure) // GetProcAddress was given another worker's pointer
+	#if os(Windows) or os(Linux)
+		var files = try Files.open() otherwise return 1
+		let opened = try files.fopen(nullDevice, mode: "w") otherwise panic("the call failed")
+		let sink = opened.unwrap()
+		let address = sink.pointer()
+		let flushed = try files.fflush(address) otherwise -1
+		print("{flushed} {address != ForeignPointer.none}\n") // 0 true
+		var second = try Files.open() otherwise panic("no second worker")
+		try flushElsewhere(second, address: address) otherwise (failure) 'refused'
+			report(failure) // fflush was given another worker's pointer
 		end 'refused'
 		second.close()
-		kernel.abandon() // Windows keeps kernel32 loaded: nothing frees this handle
-		let missing = try loader.LoadLibraryW(WideText.from("no-such-library.dll")) otherwise panic("the call failed")
-		unload(loader, library: missing) // no such library
-		loader.close()
+		sink.abandon() // the stream ends with the worker
+		let missing = try files.fopen("no-such-directory/file", mode: "r") otherwise panic("the call failed")
+		shut(files, stream: missing) // no such file
+		files.close()
 	#endif
 	return 0
 end 'main'
@@ -489,18 +470,24 @@ Every foreign function can fail with `ForeignError`, so a call without `try` is 
 
 | `ForeignError` | When |
 |----------------|------|
-| `crashed(code)` | the worker died of a fault during the call, such as an access violation, a stack overflow or a corrupt heap |
+| `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux any signal did |
 | `exited(code)` | the library ended the worker during the call, by `exit` or by ending the process itself |
 | `ended` | the worker had already died, so no call was made |
 | `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or Windows refused the memory for them; where it is the returned text, C has already run |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them; where it is the returned text, C has already run |
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range |
 | `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called |
 
-`code` is the code the worker's process ended with. It is `crashed` for `0xC0000000` to `0xCFFFFFFF`, `0x80000001` to
-`0x80000004` and `0xE06D7363`, a C++ exception, and `exited` for any other. The program also checks every reply of the
-worker, and ends a worker that writes a malformed one: the call fails with `crashed` and the code `0xC000003E`.
+`code` says how the worker's process ended:
+
+| | On Windows | On Linux |
+|---|---|---|
+| `crashed(code)` | the exit code of the process, from `0xC0000000` to `0xCFFFFFFF`, `0x80000001` to `0x80000004`, or `0xE06D7363`, a C++ exception | the number of the signal that ended it: 11 for a bad address, 6 for `abort` |
+| `exited(code)` | any other exit code | the code that was given to `exit`, 0 to 255 |
+
+The program also checks every reply of the worker, and ends a worker that writes a malformed one: the call fails with
+`crashed`, and the code is `0xC000003E` on Windows and 9 on Linux.
 
 A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
 with `outOfRange` leaves C's object in the worker, where `close` ends it.
@@ -511,15 +498,21 @@ never started again: the value still has to be closed, and `open` makes another.
 
 | `ForeignOpenError` | When |
 |--------------------|------|
-| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it |
+| `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` is the loader's own text on Linux and the system's error code on Windows |
 | `symbolNotFound(name)` | no library of the type has a function of this name |
-| `workerNotStarted(reason)` | Windows would not start the worker, or the worker died while it loaded a library or looked up a function |
+| `workerNotStarted(reason)` | the worker could not be started, or it died while it loaded a library or looked up a function |
 
 A failed `open` gives no value, so there is nothing to close.
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Runtime has library "ucrtbase.dll"
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Runtime has library cLibrary
 		foreign function exit(code CInt)
 		foreign function abs(n CInt) returns CInt
 	end 'Runtime'
@@ -539,7 +532,7 @@ A failed `open` gives no value, so there is nothing to close.
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var runtime = try Runtime.open() otherwise (failure) 'unopened'
 			match failure 'why'
 				libraryNotFound(name, reason) then print("{name}: {reason}\n")
@@ -565,23 +558,43 @@ end 'main'
 
 ## The Last Error of C
 
-`value.lastError()` gives a `ForeignLastError`: `errno`, a `CInt`, and `windowsError`, a `CUint32`, as C's `errno` and
-Windows' `GetLastError` were right after the last call that C returned from. It calls nothing, needs no `try` and does not
-wait. `errno` is cleared before each call. `GetLastError` is not, so read `windowsError` only where the function's result
-says that it failed.
+`value.lastError()` gives a `ForeignLastError`: what C's `errno` was right after the last call that C returned from, as
+its field `errno`, a `CInt`. It calls nothing, needs no `try` and does not wait. `errno` is cleared before each call.
 
-`errno` is that of `ucrtbase.dll`. A library that has a C runtime of its own, linked into it or `msvcrt.dll`, sets that
-runtime's `errno`, which `lastError` does not see: it gives such a library's `GetLastError`, and no `errno`.
+On Windows it also has `windowsError`, a `CUint32`, as `GetLastError` was then. `windowsError` exists on Windows alone: a
+program that reads it elsewhere does not compile. `GetLastError` is not cleared before a call, so read `windowsError`
+only where the function's result says that it failed.
+
+On Windows `errno` is that of `ucrtbase.dll`. A library that has a C runtime of its own, linked into it or `msvcrt.dll`,
+sets that runtime's `errno`, which `lastError` does not see: it gives such a library's `GetLastError`, and no `errno`.
 
 ```maxon
-#if os(Windows) and arch(x64)
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Numbers has library cLibrary
+		foreign function strtol(text String, rest ForeignPointer, base CInt) returns CLong
+	end 'Numbers'
+#endif
+
+#if os(Windows)
 	foreign type Errors has library "kernel32.dll"
 		foreign function SetLastError(code CUint32)
 	end 'Errors'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
+		var numbers = try Numbers.open() otherwise return 1
+		let big = try numbers.strtol("99999999999999999999", rest: ForeignPointer.none, base: 10) otherwise 0
+		print("{big} {numbers.lastError().errno}\n") // the largest long, and 34: out of range
+		numbers.close()
+	#endif
+	#if os(Windows)
 		var errors = try Errors.open() otherwise return 1
 		try errors.SetLastError(5) otherwise ignore
 		print("{errors.lastError().windowsError}\n") // 5
@@ -593,25 +606,47 @@ end 'main'
 
 ## How a Library Is Found
 
-The worker hands each name, as the program wrote it, to Windows' `LoadLibraryExW` with no flags, so a library is found as
-`LoadLibraryW` finds it. Windows looks in the program's directory, the system directories, the Windows directory, the
-current directory and the directories of `PATH`, in that order. Its redirections and known libraries apply, and it adds
-`.dll` to a name that has no ending. A path is taken as Windows takes it.
+The worker hands each name, as the program wrote it, to the system's loader, so a library is found as any program of the
+system finds one. The current directory and the environment are those that the program has at `open`, a `PATH` or an
+`LD_LIBRARY_PATH` that the program has changed among them. A later change does not reach the worker.
+
+**On Windows** the loader is `LoadLibraryExW`, with no flags, so a library is found as `LoadLibraryW` finds it. Windows
+looks in the program's directory, the system directories, the Windows directory, the current directory and the
+directories of `PATH`, in that order. Its redirections and known libraries apply, and it adds `.dll` to a name that has
+no ending. A path is taken as Windows takes it.
 
 So **the current directory and `PATH` are searched**. A program that must have one certain library names it by its
 absolute path. The libraries that this one needs are still found by the order above, which does not include its
 directory.
 
-The bare name `ucrtbase.dll` is always the system's: the worker has loaded it for itself, and Windows answers a bare name with
-the library of that name that is loaded. A copy of your own is named by its path.
+The bare name `ucrtbase.dll` is always the system's: the worker has loaded it for itself, and Windows answers a bare name
+with the library of that name that is loaded. A copy of your own is named by its path.
 
-The current directory and the environment are those that the program has at `open`, a `PATH` that the program has changed
-among them. A later change does not reach the worker.
+**On Linux** the loader is `dlopen`, with `RTLD_NOW` and `RTLD_LOCAL`: every symbol that a library needs is bound as it
+is loaded, so a library that takes a symbol from another one must name that one among those it needs.
+
+- A name with no `/` is looked for in the directories of `LD_LIBRARY_PATH`, then in **the program's own directory**, then
+  in the loader's cache and the system directories. The current directory is not searched, and neither is `PATH`.
+- A name with a `/` is a path, from the current directory where it is relative.
+- Nothing is added to a name. It is the file's whole name, with its version, as `libm.so.6`.
+- The program's directory is that of the executable's file: a program started through a symbolic link finds what lies
+  beside the file.
+- **A shipped library that needs another** that is shipped beside it carries a search path of its own: link it with
+  `-Wl,-rpath,'$ORIGIN'`. musl's loader searches the program's directory for it too, glibc's does not. Without either,
+  `open` fails with `libraryNotFound`, whose reason names the library that is missing.
+- **The C library** of the worker is found by the same order, so do not ship a file beside the program under one of the
+  names `libc.so.6`, `libdl.so.2` and `libpthread.so.0`: glibc would take it for the system's.
+
+A library must be built for the system's C library, glibc or musl, and for the program's processor.
 
 ```maxon
-#if os(Windows) and arch(x64)
+#if os(Windows)
 	let sqlite = "C:\\tools\\sqlite\\sqlite3.dll"
+#else
+	let sqlite = "/opt/sqlite/libsqlite3.so.0"
+#endif
 
+#if os(Windows) or os(Linux)
 	foreign type Sqlite has library sqlite
 		foreign function sqlite3_libversion() returns String
 	end 'Sqlite'
@@ -625,13 +660,22 @@ The worker keeps these apart from the program:
 - **Memory.** C reads and writes the worker's memory, and is given no address of the program's. The two share a section
   of memory for arguments and results, and the program reads what the worker writes there as data from outside, once,
   into its own memory, and checks it. A [foreign pointer](#foreign-pointers) is an address of the worker's, which the
-  program passes back to it and reads nothing through.
+  program passes back to it and reads nothing through. On Linux a library cannot shorten the shared section, and where
+  the system writes core files, a worker that crashes leaves one with all of its memory but that section.
 - **The life of the process.** A crash, an `exit` or a missing function is the error of a call or of `open`, never the end
   of the program. The worker ends when the program ends, however it ends.
-- **Ctrl-C and Ctrl-Break.** They are the program's to act on, by an `InterruptWatch`: the worker takes no notice of
-  them, but a library that sets a handler of its own gets them.
+- **The keys of the terminal.** Ctrl-C and Ctrl-Break on Windows, and Ctrl-C and Ctrl-\ on Linux, are the program's to
+  act on, by an `InterruptWatch`: the worker takes no notice of them, but a library that sets a handler of its own gets
+  them. On Linux the signal still breaks off a wait of C's, such as `sleep` or `poll`, which returns early with `EINTR`.
+- **The other ends of a process.** The close of the console, a logoff and a shutdown on Windows, and on Linux another
+  signal that is sent to the program's process group, such as `SIGTERM` or `SIGHUP`, end the worker as they would any
+  process, even where the program watches them.
+- **The program's version.** The worker is the program's own executable, started again. Another version of the program is
+  never its worker: where the file has been replaced by one while the program runs, `open` fails with `workerNotStarted`.
+  The worker compares the build ID of its own code with the program's. That tells another version, and is no protection
+  against a file that someone has changed.
 
-It does not keep C from what the user may do. **The library has the user's rights**: it can read, write and delete files,
+The worker does not keep C from what the user may do. **The library has the user's rights**: it can read, write and delete files,
 open connections and start programs. Call only a library that you would run yourself. Nor can the program know that a
 value in range is the right one.
 
@@ -639,8 +683,8 @@ A process that the library starts belongs to the worker: one that still runs is 
 program. So a library cannot leave a server or a viewer running.
 
 The worker has the program's standard input, output and error. A text that C prints goes to the program's standard output
-when C writes out its own buffer, which for a library that uses `ucrtbase.dll` is at `close` at the latest. A worker that
-crashes loses what the buffer holds.
+when C writes out its own buffer, which for C's streams, those of `ucrtbase.dll` on Windows, is at `close` at the latest.
+A worker that crashes loses what the buffer holds.
 
 ## Calls, Threads and Processes
 
@@ -661,8 +705,13 @@ A C function of such a name is called through a C function of your own with anot
 ```c
 /* wrap.c */
 #include "device.h"
-__declspec(dllexport) int device_open(int port) { return open(port); }
-__declspec(dllexport) int device_close(void) { return close(); }
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+EXPORT int device_open(int port) { return open(port); }
+EXPORT int device_close(void) { return close(); }
 ```
 
 A foreign type declares a name once, as any type does. Of two libraries of one type that have a function of the same name,
@@ -705,10 +754,20 @@ C function of your own.
 
 ## Targets of a Foreign Type
 
-A foreign type is for x64-windows. Declaring one in a program for any other target is **E3104**, so a program that is
-built for more targets declares it, and uses it, inside `#if os(Windows) and arch(x64)`. A
+A foreign type is for x64-windows, x64-linux and arm64-linux. Declaring one in a program for any other target is
+**E3104**, so a program that is built for more targets declares it, and uses it, inside `#if os(Windows) or os(Linux)`. A
 [`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named on every target. `maxon interp` runs no C: a
 program it runs stops at `open`.
+
+On Linux a program is one executable with no C library in it, which the kernel starts as a static one. Only its worker has
+a C library: the worker is the same file, started by the loader of the system's C library. `open` fails with
+`workerNotStarted`, which says why, and the rest of the program runs, where:
+
+- there is no loader: neither glibc's (`/lib64/ld-linux-x86-64.so.2`, on arm64 `/lib/ld-linux-aarch64.so.1`) nor musl's
+  (`/lib/ld-musl-x86_64.so.1`, on arm64 `/lib/ld-musl-aarch64.so.1`);
+- `/proc` is not mounted, so that the program cannot read the path of its own file;
+- an emulator runs the program, as `qemu-user` does: an emulated program cannot open a foreign type;
+- the program's file was replaced or removed while it ran.
 
 ## Many Small Calls Made One
 
@@ -718,7 +777,12 @@ The program's author writes a C library that loops and returns the sum:
 ```c
 /* prices_all.c: the user's own library, which makes the small calls */
 #include "legacy_prices.h"
-__declspec(dllexport) double total_of_file(const char *path) {
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+EXPORT double total_of_file(const char *path) {
 	double sum = 0;
 	legacy_list *list = legacy_open(path);
 	for (int i = 0; i < legacy_count(list); i++) sum += legacy_price(list, i);
@@ -730,14 +794,20 @@ __declspec(dllexport) double total_of_file(const char *path) {
 The program declares that one function, and calls it once:
 
 ```maxon
-#if os(Windows) and arch(x64)
-	foreign type Prices has library "prices_all.dll"
+#if os(Windows)
+	let pricesLibrary = "prices_all.dll"
+#else
+	let pricesLibrary = "libprices_all.so"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Prices has library pricesLibrary
 		foreign function total_of_file(path String) returns CDouble
 	end 'Prices'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var prices = try Prices.open() otherwise return 1
 		let total = try prices.total_of_file("prices.dat") otherwise 0.0
 		print("{total}\n")
@@ -768,8 +838,14 @@ interface Powers
 	function split(mutates self, x Real, sets exponent Exponent) returns Real throws ForeignError
 end 'Powers'
 
-#if os(Windows) and arch(x64)
-	foreign type Maths has library "ucrtbase.dll"
+#if os(Windows)
+	let mathsLibrary = "ucrtbase.dll"
+#else
+	let mathsLibrary = "libm.so.6"
+#endif
+
+#if os(Windows) or os(Linux)
+	foreign type Maths has library mathsLibrary
 		foreign function pow(x Real, y Real) returns Real
 		foreign function frexp(x Real, sets exponent Exponent) returns Real
 	end 'Maths'
@@ -809,7 +885,7 @@ function describe(mutates powers T) uses T returns String where T implements Pow
 end 'describe'
 
 function main() returns ExitCode
-	#if os(Windows) and arch(x64)
+	#if os(Windows) or os(Linux)
 		var maths = try Maths.open() otherwise return 1
 		print("{describe(maths)}\n") // 0.5 times 2 to the 4, and 256.0
 		maths.close()

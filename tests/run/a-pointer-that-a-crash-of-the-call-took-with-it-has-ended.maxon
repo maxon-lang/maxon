@@ -1,20 +1,44 @@
 // The call that consumes a pointer crashes in C: the pointer has ended, the value is closed and the program goes on to its end, with nothing
 // left to end for either. The call after the crash, which consumes a second pointer of the same worker, ends that one too.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: core_limit
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
-//> the call that consumes: crashed(3221225477)
+//> the call that consumes: a bad address
 //> the call after it: ended
 //> a new value: 6
 
 foreign pointer Memory
 
-foreign type Crt has library "ucrtbase.dll"
-	foreign function _strdup(text String) returns Memory
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	// What a write to an address that no process has ends a worker with.
+	let badAddress = "crashed(3221225477)"
+#else
+	let library = "libc.so.6"
+
+	let badAddress = "crashed(11)"
+#endif
+
+foreign type Crt has library library
+	#if os(Windows)
+		foreign function _strdup(text String) returns Memory
+	#else
+		foreign function strdup(text String) returns Memory
+	#endif
 	// It is told to write more bytes than the pointer has room for.
 	foreign function memset(consumes memory Memory, byte CInt, bytes CSize)
 	foreign function strlen(memory Memory) returns CSize
 end 'Crt'
+
+function copiedByC(mutates c Crt, text String) returns Memory
+	#if os(Windows)
+		return try c._strdup(text) otherwise panic("no memory in C")
+	#else
+		return try c.strdup(text) otherwise panic("no memory in C")
+	#endif
+end 'copiedByC'
 
 let everything = 0x7FFFFFFFFFFF
 
@@ -32,14 +56,15 @@ function overwritten(mutates c Crt, consumes memory Memory) returns String
 end 'overwritten'
 
 function main() returns ExitCode
+	leaveNoCore()
 	var c = opened()
-	let first = try c._strdup("first") otherwise panic("no memory in C")
-	let second = try c._strdup("second") otherwise panic("no memory in C")
-	print("the call that consumes: {overwritten(c, memory: first)}\n")
+	let first = copiedByC(c, text: "first")
+	let second = copiedByC(c, text: "second")
+	print("the call that consumes: {asExpected(overwritten(c, memory: first), expected: badAddress, word: "a bad address")}\n")
 	print("the call after it: {overwritten(c, memory: second)}\n")
 	c.close()
 	var later = opened()
-	let third = try later._strdup("thirds") otherwise panic("no memory in C")
+	let third = copiedByC(later, text: "thirds")
 	print("a new value: {try later.strlen(third) otherwise 0}\n")
 	third.abandon()
 	later.close()

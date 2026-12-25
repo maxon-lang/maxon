@@ -3,7 +3,9 @@
 // wrote in it, which refuses the program itself; one that ends before it answers; the program's own file replaced or removed while it
 // runs, or a /proc that is not there; and a call of the start that the system refuses. Every later request gets the same status, and the
 // program opens another worker after it. A step that the system refuses is refused on this program's one thread, so this program is
-// run again for each.
+// run again for each. Every way of failing is taken many times and leaves no descriptor, mapping, process or file: the line of a step
+// ends with what one left, where it left anything, and the directory that the workers were started in stays empty, the core of one that
+// crashed included.
 // with: runtime/denials
 // with: runtime/foreigners
 // with: runtime/members
@@ -16,15 +18,17 @@
 //> another version of the program: 0, the worker process runs another version of the program: its file was replaced while the program ran
 //> a program that ends at once: 0, the worker process exited with code 0 before it answered its start
 //> a program that crashes at once: 4, the worker process crashed with code 4 before it answered its start
+//> the failed opens of the ways above: 0 descriptors, 0 sections, 0 children
 //> after all of them: started
-//> removed: 2, the program's file was replaced or removed while it ran: COPY (deleted)
-//> replaced: 2, the program's file was replaced or removed while it ran: COPY (deleted)
+//> removed: 2, the program's file was replaced or removed while it ran, or an emulator runs the program: COPY (deleted)
+//> replaced: 2, the program's file was replaced or removed while it ran, or an emulator runs the program: COPY (deleted)
 //> no /proc: 2, the program's own path cannot be read from /proc/self/exe: os error 2; mount /proc
 //> memfd_create: 38, the system refused memfd_create as the worker process was started: os error 38
 //> seals: 22, the system refused the seals of a memfd as the worker process was started: os error 22
 //> memory: 12, the system has no memory for what the worker process shares with the program
 //> socketpair: 24, the system refused socketpair as the worker process was started: os error 24
 //> pipe: 24, the worker process did not start: too many files are open
+//> files left in the directory that the workers were started in: 0
 
 // The paths of the loaders under the root of the test, as a reason has to name them on each processor, and an instruction that the
 // processor does not have: arm64's udf, x64's ud2.
@@ -46,12 +50,25 @@ let stepVerb = "step"
 
 let runBoundMs = 20000 as Count
 
+// How often more each way of failing is taken after the first.
+let again = 16 as Count
+
+let nothingHeld = "0 descriptors, 0 sections, 0 children"
+
 function main() returns ExitCode
+	leaveNoCore()
 	if streq(ownArgument(1), right: stepVerb) then return step(ownArgument(2))
 	var refused = 0 as Count
 	let root = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-foreign-root-{osProcessId()}"
 	if not osCreateDirectory(root) or not osCreateDirectory("{root}/lib") then panic("the root of the test was not made")
 	let own = ownPath()
+	let directory = "{root}/cwd"
+	let cDirectory = cStringOf(directory)
+	if not osCreateDirectory(directory) or failed(__Raw.syscall1(linuxSysChdir, arg1: cDirectory)) then panic("the test did not move to a directory of its own")
+	freeUncounted(cDirectory)
+	// What the first run of a process makes for good is there from here on.
+	foreignClose(clibrary())
+	let before = Held.now()
 	print("no loader: {loadersNamed(reasonOf("{root}/", image: own), root: root)}\n")
 	let broken = "{root}/{foreignMuslLoader}"
 	written(broken, text: "no program\n")
@@ -60,6 +77,7 @@ function main() returns ExitCode
 	print("another version of the program: {otherVersion(own, path: other)}\n")
 	print("a program that ends at once: {reasonOf("/", image: "/bin/true")}\n")
 	print("a program that crashes at once: {crashing(own, path: other)}\n")
+	print("the failed opens of the ways above: {Held.now().since(before)}\n")
 	let worker = foreignOpen()
 	print("after all of them: {"started" if foreignBegin(worker, arguments: 0, places: 0) == foreignOk else endingName(worker, status: foreignNotStarted)}\n")
 	foreignClose(worker)
@@ -72,9 +90,13 @@ function main() returns ExitCode
 		token(argv, text: name)
 		print("{name}: {textReplaced(runOutput(runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0), ms: runBoundMs), part: copy, by: "COPY")}\n")
 	end 'steps'
+	let left = osList(directory, suffix: "", errorAddress: __Raw.addressOf(refused))
+	print("files left in the directory that the workers were started in: {collectionLength(left)}\n")
+	dropListing(left)
 	for path in [broken, other, copy] 'files'
 		osDelete(path, errorAddress: __Raw.addressOf(refused))
 	end 'files'
+	osDeleteDirectory(directory, errorAddress: __Raw.addressOf(refused))
 	osDeleteDirectory("{root}/lib", errorAddress: __Raw.addressOf(refused))
 	osDeleteDirectory(root, errorAddress: __Raw.addressOf(refused))
 	return 0
@@ -94,8 +116,17 @@ function step(name String) returns ExitCode
 	if streq(name, right: "socketpair") then callRefused(linuxSysSocketpair, errno: errnoTooManyFiles)
 	if streq(name, right: "pipe") then callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
 	let worker = foreignOpen()
-	print(reasonTold(worker))
+	let reason = reasonTold(worker)
 	foreignClose(worker)
+	let before = Held.now()
+	for _ in 0 upto again 'again'
+		let next = foreignOpen()
+		if not streq(reasonTold(next), right: reason) then panic("{name} gave another reason the next time")
+		foreignClose(next)
+	end 'again'
+	let held = Held.now().since(before)
+	print(reason)
+	if not streq(held, right: nothingHeld) then print(", and left {held}")
 	schedUnpinToken(pin)
 	return 0
 end 'step'
@@ -108,8 +139,16 @@ function reasonTold(worker Count) returns String
 	return "{detail}, {foreignResultText(worker)}"
 end 'reasonTold'
 
-// reasonOf opens a worker of an image, by the loader under a root, that does not start, and gives the reason.
+// reasonOf opens a worker of an image, by the loader under a root, that does not start, again and again, and gives the reason.
 function reasonOf(root String, image String) returns String
+	let reason = reasonOnce(root, image: image)
+	for _ in 0 upto again 'again'
+		if not streq(reasonOnce(root, image: image), right: reason) then panic("{image} under {root} gave another reason the next time")
+	end 'again'
+	return reason
+end 'reasonOf'
+
+function reasonOnce(root String, image String) returns String
 	let worker = foreignRecord()
 	let path = cStringOf(image)
 	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path, root: root))
@@ -117,7 +156,7 @@ function reasonOf(root String, image String) returns String
 	let told = reasonTold(worker)
 	foreignClose(worker)
 	return told
-end 'reasonOf'
+end 'reasonOnce'
 
 // otherVersion opens a worker of a copy of this program whose build ID is another one, wherever the image has it.
 function otherVersion(own String, path String) returns String

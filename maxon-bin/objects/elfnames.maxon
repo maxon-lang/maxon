@@ -9,28 +9,12 @@ let elfTypeShared = 3 as Count
 
 let elfTypeCore = 4 as Count
 
-let elfProgramDynamic = 2 as Count
-
 let elfProgramHeaderBytes = 56 as Count
 
 // A file with this many program headers keeps their count in a section header, which the loader does not read.
 let elfExtendedProgramCount = 0xFFFF as Count
 
-let elfProgramCountAt = 56 as Count
-
-let elfProgramHeaderSizeAt = 54 as Count
-
-// The tags of the dynamic table that are read.
-let elfTagHash = 4 as Count
-
-let elfTagStringTable = 5 as Count
-
-let elfTagSymbolTable = 6 as Count
-
-let elfTagStringBytes = 10 as Count
-
-let elfTagSymbolBytes = 11 as Count
-
+// The tags of the dynamic table that are read beside target's.
 let elfTagOwnName = 14 as Count
 
 let elfTagGnuHash = 0x6FFFFEF5 as Count
@@ -53,8 +37,6 @@ let elfFirstNamedVersion = 2 as Count
 let elfFlagPositionIndependentExecutable = 0x08000000 as Count
 
 // A symbol of an ELF64 table.
-let elfSymbolBytes = 24 as Count
-
 let elfSymbolInfoAt = 4 as Count
 
 let elfSymbolOtherAt = 5 as Count
@@ -128,7 +110,7 @@ end 'elfSystemOf'
 
 function elfLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
 	let identity = try elfIdentityOf(file, image: target.wholeFile(file))
-	if identity.class == ElfClass.bits32 then return LibraryRead.notALibrary("a 32-bit ELF file for {elfProcessorOf(identity.machine).name()}")
+	if identity.class == ElfClass.bits32 then return LibraryRead.otherClass("a 32-bit ELF file for {elfProcessorOf(identity.machine).name()}")
 	if identity.order == target.ByteOrder.big then return LibraryRead.notALibrary("a big-endian ELF file for {elfProcessorOf(identity.machine).name()}")
 	if identity.kind == elfTypeObject then return LibraryRead.notALibrary("an ELF object file")
 	if identity.kind == elfTypeExecutable then return LibraryRead.notALibrary("an ELF executable")
@@ -145,21 +127,26 @@ end 'elfLibrary'
 function elfDynamicSegment(segments target.ElfSegments) returns Option with target.ElfSegment
 	var found = Option.none as Option with target.ElfSegment
 	for segment in segments 'segments'
-		if segment.kind == elfProgramDynamic then found = Option.some(segment.clone())
+		if segment.kind == target.elfProgramDynamic then found = Option.some(segment.clone())
 	end 'segments'
 	return found
 end 'elfDynamicSegment'
 
 // elfSharedLibrary is what a shared object says of itself by its dynamic table.
 function elfSharedLibrary(file ByteArray, identity ElfIdentity, segments target.ElfSegments, dynamic target.ElfSegment, mutates budget NameBudget) returns LibraryRead throws target.FieldError
-	let entries = try elfDynamicOf(file, segment: dynamic)
+	var needed = ElfDynamicList.create(0)
+	let entries = try elfDynamicOf(file, segment: dynamic, needed: needed)
 	if isPositionIndependentExecutable(entries) then return LibraryRead.notALibrary("a position-independent ELF executable")
 	let strings = try elfStringsOf(file, segments: segments, entries: entries, dynamic: dynamic)
 	var names = NameList.new()
 	try elfSymbolNames(file, segments: segments, entries: entries, dynamic: dynamic, strings: strings, budget: budget, names: names)
 	var ownName = Option.none as Option with String
 	if entries.has(elfTagOwnName) then ownName = Option.some(try stringTableName(file, strings: strings, at: entries.expect(elfTagOwnName, what: "the library's own name").value, budget: budget))
-	let image = LibraryImage.make(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0))
+	var needs = NameList.new()
+	for entry in needed 'needed'
+		needs.add(try stringTableName(file, strings: strings, at: entry.value, budget: budget))
+	end 'needed'
+	let image = LibraryImage.make(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0), needs: needs.names.clone())
 	return LibraryRead.library(LibraryFile.thin(LibraryFormat.elf, image: image))
 end 'elfSharedLibrary'
 
@@ -170,12 +157,17 @@ end 'isPositionIndependentExecutable'
 
 // elfSegmentsOf are the program headers, held to the size and count that a loader takes.
 function elfSegmentsOf(file ByteArray) returns target.ElfSegments throws target.FieldError
-	let size = try littleWithin(file, span: target.wholeFile(file), at: elfProgramHeaderSizeAt, width: target.u16FieldBytes, what: "the size of a program header")
-	if size != elfProgramHeaderBytes then throw target.FieldError.impossible("the size of a program header", at: elfProgramHeaderSizeAt)
-	let count = try littleWithin(file, span: target.wholeFile(file), at: elfProgramCountAt, width: target.u16FieldBytes, what: "the count of the program headers")
-	if count == elfExtendedProgramCount then throw target.FieldError.impossible("the count of the program headers", at: elfProgramCountAt)
+	let size = try elfHeaderHalf(file, at: target.elfProgramHeaderSizeAt, what: "the size of a program header")
+	if size != elfProgramHeaderBytes then throw target.FieldError.impossible("the size of a program header", at: target.elfProgramHeaderSizeAt)
+	let count = try elfHeaderHalf(file, at: target.elfProgramHeaderCountAt, what: "the count of the program headers")
+	if count == elfExtendedProgramCount then throw target.FieldError.impossible("the count of the program headers", at: target.elfProgramHeaderCountAt)
 	return try target.elfProgramHeaders(file)
 end 'elfSegmentsOf'
+
+// elfHeaderHalf is a field of two bytes of the file's header.
+function elfHeaderHalf(file ByteArray, at Count, what String) returns Count throws target.FieldError
+	return try littleWithin(file, span: target.wholeFile(file), at: at, width: target.u16FieldBytes, what: what)
+end 'elfHeaderHalf'
 
 // elfFileOffsetOf is where the file holds the bytes that are loaded at an address, which an entry of the dynamic table gives.
 function elfFileOffsetOf(segments target.ElfSegments, entry ElfDynamicEntry, what String) returns Count throws target.FieldError
@@ -187,16 +179,16 @@ function elfFileOffsetOf(segments target.ElfSegments, entry ElfDynamicEntry, wha
 	throw target.FieldError.impossible(what.clone(), at: entry.at)
 end 'elfFileOffsetOf'
 
-// elfNeededEntry is the entry of a tag that a dynamic table that is read must hold.
-function elfNeededEntry(entries ElfDynamicEntries, tag Count, dynamic target.ElfSegment, what String) returns ElfDynamicEntry throws target.FieldError
+// elfRequiredEntry is the entry of a tag that a dynamic table that is read must hold.
+function elfRequiredEntry(entries ElfDynamicEntries, tag Count, dynamic target.ElfSegment, what String) returns ElfDynamicEntry throws target.FieldError
 	if not entries.has(tag) then throw target.FieldError.impossible(what.clone(), at: dynamic.fileOffset)
 	return entries.expect(tag, what: "an entry the dynamic table has").clone()
-end 'elfNeededEntry'
+end 'elfRequiredEntry'
 
 function elfStringsOf(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, dynamic target.ElfSegment) returns target.FileSpan throws target.FieldError
 	let what = "the string table"
-	let start = try elfNeededEntry(entries, tag: elfTagStringTable, dynamic: dynamic, what: "a dynamic table without a string table")
-	let bytes = try elfNeededEntry(entries, tag: elfTagStringBytes, dynamic: dynamic, what: "a dynamic table without the size of its string table")
+	let start = try elfRequiredEntry(entries, tag: target.elfDynamicStringTable, dynamic: dynamic, what: "a dynamic table without a string table")
+	let bytes = try elfRequiredEntry(entries, tag: target.elfDynamicStringBytes, dynamic: dynamic, what: "a dynamic table without the size of its string table")
 	let offset = try elfFileOffsetOf(segments, entry: start, what: what)
 	return try target.spanWithin(target.wholeFile(file), at: offset, length: bytes.value, what: what)
 end 'elfStringsOf'
@@ -204,15 +196,15 @@ end 'elfStringsOf'
 // elfSymbolNames adds the names of the dynamic symbols that the file defines for others.
 function elfSymbolNames(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, dynamic target.ElfSegment, strings target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
 	let what = "the symbol table"
-	if entries.has(elfTagSymbolBytes) then try holdElfSymbolSize(entries.expect(elfTagSymbolBytes, what: "the size of a symbol"))
-	let start = try elfNeededEntry(entries, tag: elfTagSymbolTable, dynamic: dynamic, what: "a dynamic table without a symbol table")
+	if entries.has(target.elfDynamicSymbolBytes) then try holdElfSymbolSize(entries.expect(target.elfDynamicSymbolBytes, what: "the size of a symbol"))
+	let start = try elfRequiredEntry(entries, tag: target.elfDynamicSymbolTable, dynamic: dynamic, what: "a dynamic table without a symbol table")
 	let count = try elfSymbolCount(file, segments: segments, entries: entries, dynamic: dynamic)
-	let table = try target.tableWithin(target.wholeFile(file), at: try elfFileOffsetOf(segments, entry: start, what: what), count: count, entryBytes: elfSymbolBytes, what: what)
+	let table = try target.tableWithin(target.wholeFile(file), at: try elfFileOffsetOf(segments, entry: start, what: what), count: count, entryBytes: target.elfSymbolBytes, what: what)
 	let versions = try elfSymbolVersions(file, segments: segments, entries: entries, count: count)
 	for i in 0 upto count 'symbols'
 		let hidden = try isHiddenVersion(file, versions: versions, index: i)
 		if hidden then continue 'symbols'
-		let symbol = try target.entryWithin(table, index: i, entryBytes: elfSymbolBytes, what: "a symbol")
+		let symbol = try target.entryWithin(table, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol")
 		if not try isExportedElfSymbol(file, symbol: symbol) then continue 'symbols'
 		let name = try elfNameOf(file, symbol: symbol, strings: strings, budget: budget)
 		if name != "" then names.add(name)
@@ -248,7 +240,7 @@ function isHiddenVersionEntry(file ByteArray, table target.FileSpan, index Count
 end 'isHiddenVersionEntry'
 
 function holdElfSymbolSize(size ElfDynamicEntry) throws target.FieldError
-	if size.value != elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: size.at)
+	if size.value != target.elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: size.at)
 end 'holdElfSymbolSize'
 
 // isDefinedElfFunction is whether the symbol is a function that the file defines, global or weak.
@@ -290,11 +282,11 @@ function elfMember(file ByteArray, image target.FileSpan, mutates budget NameBud
 end 'elfMember'
 
 function elfObjectNames(file ByteArray, image target.FileSpan, table ElfSectionTable, section ElfSection, mutates budget NameBudget, mutates set ImageSet, at Count) throws target.FieldError
-	if section.entryBytes != elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: image.start)
+	if section.entryBytes != target.elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: image.start)
 	let strings = try elfSectionBytes(file, image: image, table: table, index: section.link, what: "the symbol names")
 	let symbols = try target.spanWithin(image, at: section.offset, length: section.size, what: "the symbol table")
-	for i in 0 upto symbols.length / elfSymbolBytes 'symbols'
-		let symbol = try target.entryWithin(symbols, index: i, entryBytes: elfSymbolBytes, what: "a symbol")
+	for i in 0 upto symbols.length / target.elfSymbolBytes 'symbols'
+		let symbol = try target.entryWithin(symbols, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol")
 		if not try isDefinedElfFunction(file, symbol: symbol) then continue 'symbols'
 		let name = try elfNameOf(file, symbol: symbol, strings: strings, budget: budget)
 		if name != "" then set.addName(at, name: name)
@@ -303,8 +295,8 @@ end 'elfObjectNames'
 
 // elfSymbolCount is how many symbols the dynamic table has, which only its hash tables say.
 function elfSymbolCount(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, dynamic target.ElfSegment) returns Count throws target.FieldError
-	if entries.has(elfTagHash) then return try elfHashCount(file, at: try elfFileOffsetOf(segments, entry: entries.expect(elfTagHash, what: "the hash table"), what: "the hash table"))
-	let gnu = try elfNeededEntry(entries, tag: elfTagGnuHash, dynamic: dynamic, what: "a dynamic table without a symbol hash table")
+	if entries.has(target.elfDynamicHash) then return try elfHashCount(file, at: try elfFileOffsetOf(segments, entry: entries.expect(target.elfDynamicHash, what: "the hash table"), what: "the hash table"))
+	let gnu = try elfRequiredEntry(entries, tag: elfTagGnuHash, dynamic: dynamic, what: "a dynamic table without a symbol hash table")
 	return try elfGnuHashCount(file, at: try elfFileOffsetOf(segments, entry: gnu, what: "the GNU hash table"))
 end 'elfSymbolCount'
 

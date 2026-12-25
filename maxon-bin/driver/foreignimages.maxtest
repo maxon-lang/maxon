@@ -1,5 +1,5 @@
-// What a program's image holds of the foreign runtime: for x64-windows, the one target that calls C, all of it where the program
-// declares a foreign type and nothing where it declares none, and for Linux nothing, in a static image, where it declares none.
+// What a program's image holds of the foreign runtime on the targets that call C: all of it where the program declares a foreign type and
+// nothing where it declares none, which on Linux leaves a static image.
 // The images are linked and read, on every host, and never run.
 
 // plainImageSource declares no foreign type. It names a foreign pointer and a ForeignPointer, which every target may, and starts
@@ -8,9 +8,11 @@ let plainImageSource = "foreign pointer Database\n\ntypealias Addresses = Array 
 
 let callingImageSource = "typealias Real = float(f64.min to f64.max) implements CDouble\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function cos(x Real) returns Real\nend 'Maths'\n\nfunction main() returns ExitCode\n\tvar maths = try Maths.open() otherwise return 1\n\tlet one = try maths.cos(0.0) otherwise 0.0\n\tprint(\"\{one\}\\n\")\n\tmaths.close()\n\treturn 0\nend 'main'\n"
 
-// Symbols of the runtime that only a program with a foreign type links: the worker's entry, its console handler and what
-// starts it.
-let workerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " runtime::foreignSectionMade", " runtime::foreignCallbackMet", " foreign worker's console handler"]
+// Symbols of the runtime that only a program with a foreign type links: the worker's entry and what starts it, and on Windows its
+// console handler.
+let workerSymbols = [" runtime::serveForeign", " runtime::foreignStarted", " runtime::foreignSectionMade", " runtime::foreignCallbackMet"]
+
+let consoleHandlerSymbol = " foreign worker's console handler"
 
 // The functions of Windows that the foreign runtime calls and a program as plain as plainImageSource calls nowhere else.
 let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMappingW", "CreateJobObjectW"]
@@ -39,20 +41,20 @@ function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Targ
 end 'linkedImage'
 
 // sharedFor is the runtime a program for platform links with.
-function sharedFor(made TestDirectory, platform ast.Target) returns SharedRuntime
-	return prepareCachedRuntime(platform, cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome(), cache: TestCache.cold))
+function sharedFor(made TestDirectory, platform ast.Target, switches ast.RuntimeSwitches = ast.RuntimeSwitches.none()) returns SharedRuntime
+	return prepareCachedRuntime(platform, cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: switches, given: made.process.options(project.findHome(), cache: TestCache.cold))
 end 'sharedFor'
 
-// requireWorkerParts holds each of the parts to being there, or each to being absent.
-function requireWorkerParts(linked LinkedImage, present bool, of String)
+// requireWorkerParts holds each symbol of the map and each name of the image to being there, or each to being absent.
+function requireWorkerParts(linked LinkedImage, symbols StringArray, names StringArray, present bool, of String)
 	let found = "lacks" if present else "has"
-	for symbol in workerSymbols 'symbols'
+	for symbol in symbols 'symbols'
 		if linked.map.contains(symbol) != present then panic("foreign images: the map of {of} {found}{symbol}")
 	end 'symbols'
 	let text = String.from(linked.bytes.clone())
-	for imported in workerImports 'imports'
-		if text.contains(imported) != present then panic("foreign images: the image of {of} {found} {imported}")
-	end 'imports'
+	for name in names 'names'
+		if text.contains(name) != present then panic("foreign images: the image of {of} {found} {name}")
+	end 'names'
 end 'requireWorkerParts'
 
 test 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
@@ -62,8 +64,10 @@ test 'a program without a foreign type links nothing of the foreign runtime and 
 	let calling = linkedImage(made, shared: shared, platform: windows, name: "calling", source: callingImageSource)
 	let plain = linkedImage(made, shared: shared, platform: windows, name: "plain", source: plainImageSource)
 	made.ended()
-	requireWorkerParts(calling, present: true, of: "a program with a foreign type")
-	requireWorkerParts(plain, present: false, of: "a program without one")
+	var symbols = workerSymbols.clone()
+	symbols.push(consoleHandlerSymbol.clone())
+	requireWorkerParts(calling, symbols: symbols, names: workerImports, present: true, of: "a program with a foreign type")
+	requireWorkerParts(plain, symbols: symbols, names: workerImports, present: false, of: "a program without one")
 end 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
 
 // What an image that the system's loader binds names: the loader's libraries and two of the functions a worker calls.
@@ -80,13 +84,22 @@ test 'a Linux program without a foreign type is a static image of three segments
 		let loads = try target.elfLoads(plain.bytes) otherwise panic("foreign images: the headers of the image for {platform.name()} run past its end")
 		// Three headers, all of them PT_LOAD: no PT_DYNAMIC and no PT_GNU_STACK.
 		if start.headerCount != staticImageHeaders or loads.count() != staticImageHeaders then panic("foreign images: the image for {platform.name()} has {start.headerCount} program headers, {loads.count()} of them segments")
-		let text = String.from(plain.bytes.clone())
-		for name in loaderNames 'names'
-			if text.contains(name) then panic("foreign images: the image for {platform.name()} names {name}")
-		end 'names'
-		for symbol in workerSymbols 'symbols'
-			if plain.map.contains(symbol) then panic("foreign images: the map of the image for {platform.name()} has{symbol}")
-		end 'symbols'
+		requireWorkerParts(plain, symbols: workerSymbols, names: loaderNames, present: false, of: "a program without a foreign type for {platform.name()}")
 	end 'platforms'
 	made.ended()
 end 'a Linux program without a foreign type is a static image of three segments that imports nothing and holds nothing of a worker'
+
+// The link refuses an image whose worker could reach the context of a thread (backend, requireRoleReach). The runtime of a build given
+// --sanitize asks for it in more places.
+test 'a Linux program with a foreign type links its worker and what the loader binds, built with --sanitize too'
+	var made = TestDirectory.make("images", of: "foreign")
+	var sanitizing = ast.RuntimeSwitches.none()
+	sanitizing.sanitizes = true
+	for platform in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'platforms'
+		for switches in [ast.RuntimeSwitches.none(), sanitizing.clone()] 'builds'
+			let calling = linkedImage(made, shared: sharedFor(made, platform: platform, switches: switches), platform: platform, name: "calling", source: callingImageSource)
+			requireWorkerParts(calling, symbols: workerSymbols, names: loaderNames, present: true, of: "a program with a foreign type for {platform.name()}")
+		end 'builds'
+	end 'platforms'
+	made.ended()
+end 'a Linux program with a foreign type links its worker and what the loader binds, built with --sanitize too'

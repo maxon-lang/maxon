@@ -3,7 +3,10 @@
 // another value with it fails with pointerOfAnother before C runs, by itself, in a record and as the second element of an array: an
 // address of another worker would crash this one, whose next call works. That holds for a value opened after the pointer's own was closed.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> the letter of a text: found, and one that is not there: null
 //> a file: written 0, closed 0
@@ -21,9 +24,16 @@
 //> with a value opened after its own was closed: pointerOfAnother(strlen)
 //> left behind: 0
 
-foreign pointer File
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	// The library that the test writes has the functions that Windows names and Linux does not, and reaches the C library's own.
+	let library = recordedLibraryName
+#endif
 
-typealias MaybeFile = Option with File
+foreign pointer Stream
+
+typealias MaybeStream = Option with Stream
 
 typealias Pointers = Array with ForeignPointer
 
@@ -38,7 +48,7 @@ end 'Held'
 
 typealias Letters = Array with CUint8
 
-foreign type Crt has library "ucrtbase.dll"
+foreign type Crt has library library
 	foreign function strchr(text String, letter CInt) returns ForeignPointer
 	foreign function _strdup(text String) returns ForeignPointer
 	foreign function strlen(text ForeignPointer) returns CSize
@@ -46,17 +56,17 @@ foreign type Crt has library "ucrtbase.dll"
 	foreign function memcpy(mutates to Held, from Held, bytes CSize)
 	foreign function memmove(mutates to Pointers, from Pointers, bytes CSize)
 	foreign function abs(n CInt) returns CInt
-	foreign function fopen(name String, mode String) returns File
-	foreign function _fsopen(name String, mode String, sharing CInt) returns Option with File
-	foreign function fopen_s(sets stream File, name String, mode String) returns CInt
-	foreign function fputs(text String, stream File) returns CInt
-	foreign function fgets(mutates line Letters, size CInt, stream File) returns ForeignPointer
-	foreign function fflush(stream Option with File) returns CInt
-	foreign function fclose(consumes stream File) returns CInt
+	foreign function fopen(name String, mode String) returns Stream
+	foreign function _fsopen(name String, mode String, sharing CInt) returns Option with Stream
+	foreign function fopen_s(sets stream Stream, name String, mode String) returns CInt
+	foreign function fputs(text String, stream Stream) returns CInt
+	foreign function fgets(mutates line Letters, size CInt, stream Stream) returns ForeignPointer
+	foreign function fflush(stream Option with Stream) returns CInt
+	foreign function fclose(consumes stream Stream) returns CInt
 end 'Crt'
 
-foreign type OptionalCrt has library "ucrtbase.dll"
-	foreign function fopen_s(sets stream Option with File, name String, mode String) returns CInt
+foreign type OptionalCrt has library library
+	foreign function fopen_s(sets stream Option with Stream, name String, mode String) returns CInt
 end 'OptionalCrt'
 
 let letterB = 0x62
@@ -86,7 +96,7 @@ function letterIn(mutates c Crt, letter CInt) returns String
 end 'letterIn'
 
 // closed ends a file that need not be there, and tells how.
-function closed(mutates c Crt, consumes stream MaybeFile) returns String
+function closed(mutates c Crt, consumes stream MaybeStream) returns String
 	return match consumes stream 'stream'
 		some(open) gives "{try c.fclose(open) otherwise -1}"
 		none gives "none"
@@ -101,16 +111,25 @@ function openedPlainly(mutates c Crt, name String) returns String
 	return "opened"
 end 'openedPlainly'
 
+function writtenText(written CInt) returns String
+	#if os(Windows)
+		return "{written}"
+	#else
+		// C says that it wrote by any number that is not negative: glibc gives 1 and musl 0.
+		return "{0 if written >= 0 else written}"
+	#endif
+end 'writtenText'
+
 function files(mutates c Crt, name String, missing String) throws ForeignError
 	let stream = try c.fopen(name, mode: "w")
 	let written = try c.fputs("a line", stream: stream) otherwise -1
-	print("a file: written {written}, closed {try c.fclose(stream)}\n")
+	print("a file: written {writtenText(written)}, closed {try c.fclose(stream)}\n")
 	let none = try c._fsopen(missing, mode: "r", sharing: shareNothing)
 	print("a file that is not there: {openedPlainly(c, name: missing)}, and where null is none: {closed(c, stream: none)}\n")
 end 'files'
 
 function readBack(mutates c Crt, name String) returns String
-	var stream as File
+	var stream as Stream
 	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
 		return callText(e)
 	end 'failed'
@@ -122,7 +141,7 @@ end 'readBack'
 
 function setOrNone(name String) returns String
 	var c = try OptionalCrt.open() otherwise panic("a worker did not start")
-	var stream as MaybeFile
+	var stream as MaybeStream
 	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
 		c.close()
 		return callText(e)
@@ -134,7 +153,7 @@ function setOrNone(name String) returns String
 	end 'stream'
 end 'setOrNone'
 
-function abandoned(consumes stream File) returns String
+function abandoned(consumes stream Stream) returns String
 	stream.abandon()
 	return "a file"
 end 'abandoned'
@@ -184,7 +203,7 @@ function elsewhere(mutates other Crt, text ForeignPointer) throws ForeignError
 	print("what those were to change: {held.length} {held.text == ForeignPointer.none}, {first == ForeignPointer.none} {second == ForeignPointer.none}\n")
 	print("C's null pointer with another value: {try other.strnlen(ForeignPointer.none, most: 0)}\n")
 	print("the call after them: {try other.abs(-3)}\n")
-	let every = MaybeFile.none
+	let every = MaybeStream.none
 	print("none as a file that C takes: {try other.fflush(every) otherwise -1}, {closed(other, stream: every)}\n")
 end 'elsewhere'
 
@@ -206,6 +225,9 @@ function main() returns ExitCode
 	let top = try Directory.createTemporary("mx-foreign-files-*") otherwise panic("no directory to work in")
 	let name = top.join("a.txt").path.clone()
 	let missing = top.join("b.txt").path.clone()
+	#if os(Linux)
+		let recorded = recordedLibraryPlaced()
+	#endif
 	var c = opened()
 	print("the letter of a text: {letterIn(c, letter: letterB)}, and one that is not there: {letterIn(c, letter: letterZ)}\n")
 	try files(c, name: name, missing: missing) otherwise (e) 'failed'
@@ -225,6 +247,9 @@ function main() returns ExitCode
 	var later = opened()
 	print("with a value opened after its own was closed: {lengthOf(later, text: text)}\n")
 	later.close()
+	#if os(Linux)
+		recordedLibraryRemoved(recorded)
+	#endif
 	print("left behind: {Directory.removeTree(top).count()}\n")
 	return 0
 end 'main'

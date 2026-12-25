@@ -1,17 +1,41 @@
 // A foreign value's worker that dies while no call runs is found by the next call, which fails with the code that the worker ended with. The
 // calls after it say that the value has ended, a close ends it as any other, and a value opened after it works.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> before: 3
-//> the next call: exited(1)
+//> the next call: the end that a kill gives
 //> the one after it: ended
 //> a new value: 3
 
-foreign type C has library ["ucrtbase.dll", "kernel32.dll"]
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	// What a worker that another process killed ended with: on Windows the code that the kill gave it, on Linux the signal.
+	let killedEnd = "exited(1)"
+#else
+	let libraries = ["libc.so.6"]
+
+	let killedEnd = "crashed(9)"
+#endif
+
+foreign type C has library libraries
 	foreign function abs(n CInt) returns CInt
-	foreign function GetCurrentProcessId() returns CUint32
+	#if os(Windows)
+		foreign function GetCurrentProcessId() returns CUint32
+	#else
+		foreign function getpid() returns CInt
+	#endif
 end 'C'
+
+function workerId(mutates c C) returns String
+	#if os(Windows)
+		let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
+	#else
+		let id = try c.getpid() otherwise panic("the worker has no id")
+	#endif
+	return "{id}"
+end 'workerId'
 
 let boundMs = 30000 as WaitDeadlineMs
 
@@ -24,8 +48,8 @@ end 'asked'
 
 // killed ends the worker of a value from outside and waits until it has ended.
 function killed(mutates c C)
-	let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
-	let pid = try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+	let id = workerId(c)
+	let pid = try Pid.fromString(id) otherwise panic("the worker's id is none: {id}")
 	var worker = try Process.open(pid) otherwise panic("the worker does not run")
 	try worker.kill() otherwise panic("the worker was not killed")
 	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker cannot be waited for")
@@ -37,7 +61,7 @@ function main() returns ExitCode
 	var c = try C.open() otherwise panic("a worker did not start")
 	print("before: {asked(c)}\n")
 	killed(c)
-	print("the next call: {asked(c)}\n")
+	print("the next call: {asExpected(asked(c), expected: killedEnd, word: "the end that a kill gives")}\n")
 	print("the one after it: {asked(c)}\n")
 	c.close()
 	var other = try C.open() otherwise panic("a worker did not start")

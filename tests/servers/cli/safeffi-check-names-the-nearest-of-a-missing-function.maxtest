@@ -17,3 +17,25 @@ end 'safeffi check names the nearest of each function that the library does not 
 		checking.discard()
 	end 'safeffi check of user32 names MessageBoxA and MessageBoxW for MessageBox'
 #endif
+
+#if os(Linux)
+	test 'safeffi check of the system libm finds cos and names it for cosz'
+		let program = safeffiProgram(foreignTypeLines("Libm", libraries: "\"libm.so.6\"", functions: ["cos", "cosz"]))
+		let checking = SafeffiCase.staged("{NearestCaseDirName}-libm", program: program, libraries: StringArray.create(0))
+		let ran = checking.run(StringArray.create(0), target: "--target={harness.hostTarget()}")
+		// The directory of the library is the distribution's.
+		let parts = ran.stdout.split("libm.so.6 (")
+		if parts.count() != 2 then panic("no line names the file of libm: {ran.stdout}{ran.stderr}")
+		let found = parts.get(1).split(")").get(0).clone()
+		if not found.startsWith("/") or not found.endsWith("/libm.so.6") then panic("libm was read from {found}")
+		// Which libraries libm needs, and where they are, are the distribution's too.
+		let report = "window.maxon:3:2: libm.so.6 has no 'cosz'; it has 'cos', 'cosf', 'cosh'\nlibm.so.6 ({found}): 1 of 2 functions found\n"
+		var needed = StringArray.create(0)
+		for line in ran.stdout.split("\n") 'lines'
+			if line.startsWith("  needs ") and line.contains(" (/") then needed.push("{line}\n")
+		end 'lines'
+		if needed.isEmpty() then panic("no library that libm needs is read: {ran.stdout}{ran.stderr}")
+		checking.expect(ran, exitCode: 1, stdout: "{report}{needed.joined(separator: "")}", stderr: "", what: "`maxon safeffi check` of libm")
+		checking.discard()
+	end 'safeffi check of the system libm finds cos and names it for cosz'
+#endif

@@ -1,0 +1,217 @@
+// A library that tells the program by itself that the worker has answered, and goes on: the function's own return then comes during the
+// next call. That call fails with crashed, since the answer has the number of the first request, and gives neither the first call's
+// result nor its own; the call after it says that the worker has ended, and a value opened later works. A next call that has records,
+// arrays and a pointer to give fails alike, and none of its places gets what the first answer left. The function of the test's library
+// writes a reply with the number that it finds in the request, says that the worker sleeps, wakes the program, and returns only once the
+// next request is there: on Windows it sets the event of a reply and takes that of a request, and on Linux it writes to the worker's
+// socket and reads from it. The program ends the worker of a malformed answer by TerminateProcess or SIGKILL, whose code the failure has.
+// The library gets the words of the section from the runtime's own layout.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/sharedwriting
+// with: dlls
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_c
+// with: foreigners
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+//> what the library answered by itself: 77
+//> the next call: as due
+//> the one after it: ended
+//> a new value: 3
+//> a next call with places for C to write: as due
+//> left behind: no
+
+#if os(Windows) or os(Linux)
+	#if os(Windows)
+		let earlyName = "mx-early.dll"
+
+		let earlyLibraries = [earlyName, "kernel32.dll", "ucrtbase.dll"]
+
+		let searchVariable = "PATH"
+
+		let malformedAnswer = "crashed(3221225534)"
+	#else
+		let earlyName = "mx-early.so"
+
+		let earlyLibraries = [earlyName, "libc.so.6"]
+
+		let searchVariable = "LD_LIBRARY_PATH"
+
+		let malformedAnswer = "crashed(9)"
+	#endif
+
+	typealias Address = int(0 to u64.max) implements CUint64
+
+	typealias Numbers = Array with CInt
+
+	typealias Places = Array with CUint64
+
+	foreign pointer Memory
+
+	type Pair
+		export var first as CInt
+		export var second as CInt
+
+		static function of(first CInt, second CInt) returns Self
+			return Self{first: first, second: second}
+		end 'of'
+	end 'Pair'
+
+	foreign type Early has library earlyLibraries
+		#if os(Windows)
+			// The export of a DLL that the test makes. It gets a text, which lies in the shared section, the worker's two events, and the
+			// addresses of SetEvent and WaitForSingleObject.
+			foreign function which_copy(text String, request Address, reply Address, setEvent Address, waitFor Address) returns CInt
+			foreign function GetCommandLineA() returns String
+			foreign function GetModuleHandleA(name String) returns Address
+			foreign function GetProcAddress(library Address, name String) returns Address
+		#else
+			// The function of the test's library. It gets a text, which lies in the shared section, the worker's socket, and the offsets of
+			// the words of the section that it reads and writes.
+			foreign function which_copy(text String, socket CInt, at Places) returns CInt
+			foreign function mx_worker_number(commandLine String, fromEnd CInt) returns CInt
+		#endif
+		foreign function abs(n CInt) returns CInt
+		foreign function _strdup(text String) returns Memory
+		// The C of this one never runs in the case, which declares what a call can give to be written.
+		foreign function memmove(consumes memory Memory, mutates n CInt, mutates pair Pair, mutates list Numbers, sets other CInt) returns Pair
+	end 'Early'
+
+	#if os(Windows)
+		// What the displacement of one byte of an instruction of x64 holds, which is signed.
+		typealias ShortDisplacement = int(0 to 127)
+
+		// atSection appends an instruction on the word at an offset from rcx, the start of the section: REX.W, the opcode and the ModRM of
+		// rcx with a displacement of 32 bits, which say its register, rax where they say none, and then the offset.
+		function atSection(mutates code ByteArray, opcode Byte, offset Count, rex Byte = 0x48, registers Byte = 0x81)
+			code.append([rex, opcode, registers])
+			for byte in 0 upto 4 'displacement'
+				code.push(((offset as RandomBits) shr (byte * 8) and 0xFF) as Byte)
+			end 'displacement'
+		end 'atSection'
+
+		// answersEarly is the code of the DLL's function: it answers 77, waits for the next request and returns 78.
+		function answersEarly() returns ByteArray
+			// push rbx; push rsi; sub rsp, 0x28; mov rbx, rdx; mov rsi, [rsp + 0x60]
+			var code = [0x53, 0x56, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xD3, 0x48, 0x8B, 0x74, 0x24, 0x60] as ByteArray
+			// and rcx, -0x10000, the start of the section, whose view starts at a multiple of 64 KiB
+			code.append([0x48, 0x81, 0xE1, 0, 0, 0xFF, 0xFF])
+			// mov rax, [rcx + the request's number]
+			atSection(code, opcode: 0x8B, offset: foreignNumberOffset)
+			// mov qword [rcx + the status], 0; mov qword [rcx + the result], 77
+			atSection(code, opcode: 0xC7, offset: foreignStatusOffset)
+			code.append([0, 0, 0, 0])
+			atSection(code, opcode: 0xC7, offset: foreignResultOffset)
+			code.append([77, 0, 0, 0])
+			// lea r10, [rax + the word that sleeps for the request after number 0]; mov [rcx + the worker's sleep], r10: the worker sleeps for
+			// the next request, which is said before the reply is there
+			let asleep = try foreignAsleepFor(1) as ShortDisplacement otherwise panic("the word of a sleeping side does not fit the instruction")
+			code.append([0x4C, 0x8D, 0x50, asleep as Byte])
+			atSection(code, opcode: 0x89, offset: foreignWorkerSleepOffset, rex: 0x4C, registers: 0x91)
+			// mov [rcx + the reply's number], rax
+			atSection(code, opcode: 0x89, offset: foreignReplyNumberOffset)
+			// mov rcx, r8; call r9; mov rcx, rbx; mov edx, -1; call rsi
+			code.append([0x4C, 0x89, 0xC1, 0x41, 0xFF, 0xD1, 0x48, 0x89, 0xD9, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xD6])
+			// mov eax, 78; add rsp, 0x28; pop rsi; pop rbx; ret
+			code.append([0xB8, 78, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0x5E, 0x5B, 0xC3])
+			return code
+		end 'answersEarly'
+
+		function lastNumber(mutates words StringArray) returns Address
+			let word = try words.pop() otherwise panic("the worker has no command line")
+			return decimalOf(word) as Address
+		end 'lastNumber'
+
+		// earlyAnswer calls the DLL's function. The worker's command line ends with the numbers of its section and of its two events.
+		function earlyAnswer(mutates c Early) returns CInt throws ForeignError
+			var words = (try c.GetCommandLineA()).split(" ")
+			let reply = lastNumber(words)
+			let request = lastNumber(words)
+			let kernel = try c.GetModuleHandleA("kernel32.dll")
+			let setEvent = try c.GetProcAddress(kernel, name: "SetEvent")
+			let waitFor = try c.GetProcAddress(kernel, name: "WaitForSingleObject")
+			return try c.which_copy("here", request: request, reply: reply, setEvent: setEvent, waitFor: waitFor)
+		end 'earlyAnswer'
+
+		function libraryImage() returns ByteArray
+			return dllRunning(answersEarly())
+		end 'libraryImage'
+	#else
+		// earlyAnswer calls the library's function with the worker's socket and the words of the section, in its order, and what says that the
+		// worker sleeps: the word for the request after number 0, more by one for each number after it.
+		function earlyAnswer(mutates c Early) returns CInt throws ForeignError
+			let socket = try c.mx_worker_number("/proc/self/cmdline", fromEnd: (foreignTokenCount - 1 - foreignSocketIndex) as CInt)
+			let at = [foreignNumberOffset as CUint64, foreignReplyNumberOffset as CUint64, foreignStatusOffset as CUint64, foreignResultOffset as CUint64, foreignWorkerSleepOffset as CUint64, foreignAsleepFor(1) as CUint64, 1] as Places
+			return try c.which_copy("here", socket: socket, at: at)
+		end 'earlyAnswer'
+
+		function libraryImage() returns ByteArray
+			return soRunning("mx_answers_early")
+		end 'libraryImage'
+	#endif
+
+	function asked(mutates c Early) returns String
+		let given = try c.abs(-3) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "{given}"
+	end 'asked'
+
+	// placed makes a call with a place of each kind while the first call's function goes on, and tells what the places have after it.
+	function placed(mutates c Early) returns String
+		let memory = try c._strdup("a text") otherwise panic("no memory in C")
+		_ = try earlyAnswer(c) otherwise panic("the early answer failed")
+		var n = 1 as CInt
+		var pair = Pair.of(2, second: 3)
+		var list = [4] as Numbers
+		var other as CInt
+		_ = try c.memmove(memory, n: n, pair: pair, list: list, other: other) otherwise (e) 'failed'
+			var listed = ""
+			for element in list 'elements'
+				listed = "{listed} {element}"
+			end 'elements'
+			return "{callText(e)}, {n} [{pair.first} {pair.second}]{listed} as before"
+		end 'failed'
+		return "a value, {other}"
+	end 'placed'
+
+	function opened() returns Early
+		return try Early.open() otherwise (e) 'failed'
+			panic("the open: {openText(e)}")
+		end 'failed'
+	end 'opened'
+
+	function harness() returns ExitCode
+		let directory = writtenDirectory("maxon-foreign-early")
+		if not osCreateDirectory(directory) then panic("no directory to work in")
+		imageWritten("{directory}/{earlyName}", image: libraryImage())
+		if not osSetEnvironmentVariable(searchVariable, value: directory) then panic("the directory of the library was not said")
+		var c = opened()
+		let early = try earlyAnswer(c) otherwise (e) 'failed'
+			panic("the early answer: {callText(e)}")
+		end 'failed'
+		print("what the library answered by itself: {early}\n")
+		print("the next call: {said(asked(c), due: malformedAnswer)}\n")
+		print("the one after it: {asked(c)}\n")
+		c.close()
+		var other = opened()
+		print("a new value: {asked(other)}\n")
+		print("a next call with places for C to write: {said(placed(other), due: "{malformedAnswer}, 1 [2 3] 4 as before")}\n")
+		other.close()
+		var unset = 0 as Count
+		osDelete("{directory}/{earlyName}", errorAddress: __Raw.addressOf(unset))
+		osDeleteDirectory(directory, errorAddress: __Raw.addressOf(unset))
+		print("left behind: {"yes" if osIsDirectory(directory) else "no"}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
