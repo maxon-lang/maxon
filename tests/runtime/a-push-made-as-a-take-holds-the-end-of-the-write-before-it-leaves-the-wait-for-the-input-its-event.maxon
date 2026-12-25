@@ -1,0 +1,139 @@
+// A push of a queued payload that is made while a take has the completion of the write in flight in hand, and has not told the entry of
+// it, takes nothing: the write's OVERLAPPED says already that it ended, but its event is still to come, and the wait for the input that is
+// parked beside the push is ended by it. The test is the take: no other finds anything (testHoldTake), so it holds the packet of a write
+// that the child's end failed across a push, and tells the entry then.
+// model-gap: files
+// with: runtime/members
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the write had ended as the push was made: true
+//> the push left the write in flight and the wait parked: true
+//> the wait for the input answered 0
+//> the pushes after it ended the payload: 0 left, and refused no write: error 0
+
+let payloadBytes = 1048576 as Count
+
+let endedByTest = 1 as Count
+
+// The packets that the test takes out of the port before the write's, its own the last of them.
+let packetsMost = 16 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testHoldsChange(scheduler, clear: 0, add: testHoldTake)
+	let child = deafChild()
+	let record = childHold(child)
+	let input = inputOf(record)
+	queuedFull(child, input: input)
+	let entry = entryOfWord(input, offset: endKeyOffset)
+	let overlapped = overlappedOf(entry, mode: eventWrite)
+	let waiter = greenSpawn(__Raw.codeAddress("inputWaiter"))
+	greenSetArgument(waiter, index: 0, value: child)
+	greenReady(waiter)
+	awaitParked(waiter)
+	if dword(__Raw.callImport2("TerminateProcess", arg1: wordAt(childWait(record), offset: waitChildOffset), arg2: endedByTest)) == 0 then panic("the child was not ended")
+	let packets = allocUncounted(packetsMost * windowsEntryBytes)
+	let taken = packetsUntil(scheduler, packets: packets, overlapped: overlapped)
+	testWrite("the write had ended as the push was made: {dword(__Raw.loadWord(overlapped, offset: 0)) != statusPending}\n")
+	pushedOn(child, input: input)
+	watchUntil(__Raw.codeAddress("waitsOnItsEntry"), argument: waiter)
+	testWrite("the push left the write in flight and the wait parked: {wordAt(input, offset: inputInflightOffset) != 0}\n")
+	packetsTold(scheduler, packets: packets, count: taken)
+	testWrite("the wait for the input answered {greenAwait(waiter)}\n")
+	pushedOn(child, input: input)
+	testWrite("the pushes after it ended the payload: {subprocessPushStdin(child)} left, and refused no write: error {subprocessPipeError(child, stream: 0)}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	freeUncounted(packets)
+	childDrop(record)
+	subprocessReleaseHandle(child)
+	return 0
+end 'testCoordinator'
+
+// pushedOn pushes for as long as a push makes progress, as the library's feed of a child does (StdinFeed).
+function pushedOn(child Count, input Count)
+	var left = pendingOf(input)
+	var next = subprocessPushStdin(child)
+	while next < left and next != 0 'progresses'
+		left = next
+		next = subprocessPushStdin(child)
+	end 'progresses'
+end 'pushedOn'
+
+function inputWaiter(g Count) returns Count
+	return subprocessAwaitStdinWritable(greenArgument(g, index: 0), passes: 0)
+end 'inputWaiter'
+
+// waitsOnItsEntry is whether a green thread still waits in the state word of an entry: one that a claim of its wake took out of it does
+// not come back.
+function waitsOnItsEntry(waiter Count) returns Count
+	let slot = __Raw.loadAcquire(waiter, offset: greenEventOffset)
+	return set if slot != 0 and __Raw.loadAcquire(slot, offset: 0) == waiter else unset
+end 'waitsOnItsEntry'
+
+// deafChild starts a program of the system that waits and reads nothing, as a streaming child, and gives its handle.
+function deafChild() returns Count
+	let blob = bytesWithOwnBox()
+	token(blob, text: "ping")
+	token(blob, text: "-n")
+	token(blob, text: "20")
+	token(blob, text: "127.0.0.1")
+	let handle = subprocessSpawnStreaming(programOf(blob), argv: blob, argc: 4, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(blob)
+	if handle == noHandle then panic("the child did not start")
+	return handle
+end 'deafChild'
+
+// queuedFull queues a payload for the child and pushes it until a write of it is in flight.
+function queuedFull(child Count, input Count)
+	let room = __Raw.stringRoom(payloadBytes)
+	zeroRange(room, from: 0, count: zeroedSpan(0, to: payloadBytes))
+	if subprocessQueueStdin(child, data: stringOfRoom(room, length: payloadBytes), length: payloadBytes) != stdinAccepted then panic("the payload was not queued")
+	while wordAt(input, offset: inputInflightOffset) == 0 'fills'
+		if subprocessPushStdin(child) == 0 then panic("a child that reads nothing took the payload")
+	end 'fills'
+end 'queuedFull'
+
+// packetsUntil takes packets out of the port, one at a time, until that of an operation, and gives their count.
+function packetsUntil(scheduler Count, packets Count, overlapped Count) returns Count
+	for i in 0 upto packetsMost 'takes'
+		let packet = packetAt(packets, index: i)
+		var got = 0 as Count
+		enterBlocking()
+		let taken = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: packet, arg3: 1, arg4: __Raw.addressOf(got), arg5: waitForever, arg6: notAlertable))
+		exitBlocking()
+		if taken == 0 then panic("the test's take failed")
+		if __Raw.loadWord(packet, offset: windowsEntryOverlappedOffset) == overlapped then return __Raw.wrappingAdd(i, right: 1)
+	end 'takes'
+	panic("the port gave {packetsMost} packets and none of them the write's")
+end 'packetsUntil'
+
+// packetsTold does what a take does with the packets that the test holds, and readies the green threads that they wake.
+function packetsTold(scheduler Count, packets Count, count Count)
+	var list = noGreen
+	for i in 0 upto count 'packets'
+		let packet = packetAt(packets, index: i)
+		let key = __Raw.loadWord(packet, offset: windowsEntryKeyOffset)
+		if key == eventBreakKey 'break'
+			tookBreak(scheduler, delay: takeEventsForever)
+		end 'break' else if key != eventTimerKey 'operation'
+			list = eventQueuedForCompletion(scheduler, entry: packet, key: key, list: list)
+		end 'operation'
+	end 'packets'
+	injectGreenList(scheduler, proc: __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset), list: list)
+end 'packetsTold'
+
+function packetAt(packets Count, index Count) returns Count
+	return __Raw.wrappingAdd(packets, right: try index * windowsEntryBytes otherwise panic("a packet past memory"))
+end 'packetAt'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

@@ -52,9 +52,10 @@
 // event is the completion of an operation, so that the operation's result is the caller's; on Linux and macOS, where the event
 // is an edge that says a call may succeed, a cancelled wait that took one puts it back for the next wait. On Windows a wait
 // that ends otherwise than by the completion cancels its operation and waits on for the completion, which is still owed it
-// (the marks of entryPendingOffset: a wait that has taken a completion never waits for it again), so no operation of an entry is
-// pending once its wait has returned; one that completed before the
-// cancel took hold makes the wait's status eventReady. A close waits until no wait is in progress, then takes the handle
+// (the marks of entryPendingOffset), so no operation of an entry is pending once the wait of its owner has returned; one that
+// completed before the cancel took hold makes the wait's status eventReady. The owner of an operation is the party that started it,
+// and it alone takes the completion and cancels it: another party that waits for the operation's event (eventWaitBeside) leaves both
+// to it. A close waits until no wait is in progress, then takes the handle
 // off the event queue and gives the entry back: an entry is never given back to the system, so an event the event queue
 // took for one before it was given back finds an entry still, whose sequence has moved past the event's key (entryKey), and is
 // dropped. The caller starts no operation, and no wait, of an entry it is closing.
@@ -518,7 +519,7 @@ end 'eventProcessOrphan'
 // eventWait parks the running green thread until an event of a mode of the entry, its deadline (eventNoDeadline for
 // none), its eviction or its coroutine's cancel, and gives which.
 function eventWait(entry Count, mode Count, deadline Count) returns Count
-	return eventWaited(entry, mode: mode, deadline: deadline, cancels: true)
+	return eventWaited(entry, mode: mode, deadline: deadline, cancels: true, owns: true)
 end 'eventWait'
 
 // eventWaitUncancelled is eventWait that no cancel ends, as greenPause is a greenSleep that a cancelled coroutine makes all the
@@ -527,19 +528,27 @@ end 'eventWait'
 // netpollblock (netpoll.go) waits for an event, a deadline or a close and knows of no context, and a context's cancel does not end
 // os.Process.Wait.
 function eventWaitUncancelled(entry Count, mode Count, deadline Count) returns Count
-	return eventWaited(entry, mode: mode, deadline: deadline, cancels: false)
+	return eventWaited(entry, mode: mode, deadline: deadline, cancels: false, owns: true)
 end 'eventWaitUncancelled'
 
-// eventWaited is eventWait, ended by a cancel where cancels.
-function eventWaited(entry Count, mode Count, deadline Count, cancels bool) returns Count
+// eventWaitBeside is eventWait of a party that waits beside the owner of an operation, as the wait for a queued payload's input does
+// (subprocessAwaitStdinWritable). On Windows it leaves the completion of a handle's operation kept for the owner, whose operation
+// goes on however the wait ends. Where the event is an edge it is eventWait. Go has no such wait: the goroutine that starts an
+// operation is the one that waits for it (fd_windows.go execIO).
+function eventWaitBeside(entry Count, mode Count, deadline Count) returns Count
+	return eventWaited(entry, mode: mode, deadline: deadline, cancels: true, owns: false)
+end 'eventWaitBeside'
+
+// eventWaited is eventWait, ended by a cancel where cancels, and the wait of the owner of a handle's operation on Windows where owns.
+function eventWaited(entry Count, mode Count, deadline Count, cancels bool, owns bool) returns Count
 	let context = __Raw.threadContext()
 	let g = greenCurrent()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if not usersEntered(entry, users: entryWaitingOffset) then return eventClosed
 	_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
-	var status = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: true, cancels: cancels)
+	var status = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: true, cancels: cancels, owns: owns)
 	#if os(Windows)
-		if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'pending'
+		if status != eventReady and owns and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'pending'
 			status = cancelPending(scheduler, g: g, entry: entry, mode: mode, status: status)
 		end 'pending'
 		if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'unwanted'
@@ -556,13 +565,16 @@ end 'eventWaited'
 // it or a claim of its wake does. A wait that closes is refusable: the wait for a cancelled operation's completion is not, has
 // no deadline and no cancel ends it. A completion that is kept, or that comes, past the wait's deadline is not thrown away: the
 // cancel of its operation says that it completed (cancelPending), as Go's execIO reads an operation's result
-// after its cancel.
-function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool) returns Count
+// after its cancel. A wait beside the owner of an operation (not owns) takes no completion of it (completionLeft).
+function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool, owns bool) returns Count
 	var context = __Raw.threadContext()
 	if closes 'refusable'
 		let refused = eventPrepare(entry, mode: mode, deadline: deadline, cancels: cancels)
 		if refused != eventReady then return refused
 	end 'refusable'
+	#if os(Windows)
+		if completionLeft(entry, owns: owns) and __Raw.loadAcquire(entry, offset: mode) == eventQueued then return eventReady
+	#endif
 	if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) == eventQueued 'kept'
 		#if os(Windows)
 			completionTaken(entry, mode: mode)
@@ -614,7 +626,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	// An event that came is in the word whatever claimed the wake before or after it (it replaces the claim), and a wait that took
 	// it reports it, cancelled or not: a cancel that came after the event must not turn its completion into a cancel, which
 	// no completion would follow.
-	if state == eventQueued then return eventTaken(entry, mode: mode, g: g, cancels: cancels)
+	if state == eventQueued then return eventTaken(entry, mode: mode, g: g, cancels: cancels, owns: owns)
 	if cancels and isCancelled(g) then return eventCancelled
 	if state == eventClaimedByDeadline then return eventExpired
 	if state == eventClaimedByClose then return eventClosed
@@ -622,7 +634,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 		if cancels then return eventCancelled
 		// A cancel that read the word of an earlier wait of this green thread's in the same state word claimed this one's wake: no
 		// event came, and the wait goes on.
-		return eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: closes, cancels: false)
+		return eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: closes, cancels: false, owns: owns)
 	end 'claimed'
 	return eventReady
 end 'eventWaitOnce'
@@ -652,9 +664,14 @@ end 'heldUntilDelivered'
 // Windows) it is the wait's own to report whatever else ended the wait: the operation's result is in its OVERLAPPED and no other
 // completion is owed. Where it is an edge (Linux, macOS, and a socket, user event or process on Windows) a cancelled wait does not
 // make the call the edge says may succeed, so the edge it took is put back for the next wait, as the call it would have made
-// has not been made: a wait takes it at once and its caller makes the call.
-function eventTaken(entry Count, mode Count, g Count, cancels bool) returns Count
+// has not been made: a wait takes it at once and its caller makes the call. A wait beside the owner of an operation puts the
+// completion back, which is the owner's to take.
+function eventTaken(entry Count, mode Count, g Count, cancels bool, owns bool) returns Count
 	#if os(Windows)
+		if completionLeft(entry, owns: owns) 'beside'
+			_ = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: eventQueued)
+			return eventReady
+		end 'beside'
 		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'completion'
 			completionTaken(entry, mode: mode)
 			return eventReady
@@ -1520,9 +1537,14 @@ end 'tookBreak'
 	end 'entryRegister'
 
 	// entryUnregister unties the wait packet of a waitable object's entry (waitPacketUntie), before the entry is given back. A
-	// handle's has nothing to do: a handle leaves the port when it is closed, and no operation of it is pending.
+	// handle leaves the port when it is closed, and no operation of it may be in flight, whose OVERLAPPED the kernel would write into
+	// the entry of the next owner.
 	function entryUnregister(scheduler Count, entry Count)
-		if isPacketKind(__Raw.loadWord(entry, offset: entryKindOffset)) then waitPacketUntie(scheduler, entry: entry)
+		let kind = __Raw.loadWord(entry, offset: entryKindOffset)
+		if isPacketKind(kind) then waitPacketUntie(scheduler, entry: entry)
+		if kind == entryKindHandle and __Raw.loadAcquire(entry, offset: entryPendingOffset) != 0 'inFlight'
+			panic("runtime: an event entry is given back while an operation of its handle is in flight")
+		end 'inFlight'
 	end 'entryUnregister'
 
 	// eventOverlapped is the OVERLAPPED of a mode of a handle's entry, cleared, for its next operation, which the
@@ -1546,10 +1568,11 @@ end 'tookBreak'
 
 	// A handle's entry keeps in the word that a process's keeps its child's pid in (the kinds of an entry use it for what they
 	// hold, as a socket's holds its base handle) a mark for each mode, set while an operation of the mode is in flight: started
-	// pending, its completion not yet taken by a wait. The word is the entry's alone: the poller that takes completions only
-	// signals the state words and reads the OVERLAPPED, never this word, and the marks are changed by the green threads that start
-	// an operation or take its completion, which of the two modes may do at once, so each change is one compare-exchange that
-	// keeps the other mark. entryTake clears the word, as it does for every kind.
+	// pending, its completion not yet taken by its owner. The mark alone says that a completion is owed: one packet comes for each
+	// operation in flight, and the next is started only once it was taken, so no event is ever an earlier operation's. The status of
+	// the OVERLAPPED does not say it, since the system stores it before a take tells the entry of the packet. The poller only signals
+	// the state words and never reads this word. The owners of the two modes' operations may change their marks at once, so each change
+	// is one compare-exchange that keeps the other mark. entryTake clears the word, as it does for every kind.
 	let entryPendingOffset = entryOrphanOffset
 
 	let readPendingMark = 1 as Count
@@ -1572,37 +1595,53 @@ end 'tookBreak'
 		end 'change'
 	end 'pendingMarked'
 
-	// operationStarted records that an operation of a mode of a handle's entry was started and is pending, whose completion a wait
-	// will take: the caller starts it with the OVERLAPPED that eventOverlapped gave, and says so before it waits or leaves it to
-	// another turn.
+	// operationInFlight is whether an operation of a mode of a handle's entry is in flight, so that a completion is owed.
+	function operationInFlight(entry Count, mode Count) returns bool
+		return (__Raw.loadAcquire(entry, offset: entryPendingOffset) and pendingMarkOf(mode)) != 0
+	end 'operationInFlight'
+
+	// operationStarted records that an operation of a mode of a handle's entry was started and is pending. The caller, its owner,
+	// starts it with the OVERLAPPED that eventOverlapped gave, and says so before it waits or leaves it to another turn.
 	function operationStarted(entry Count, mode Count)
 		pendingMarked(entry, mode: mode, marked: true)
 	end 'operationStarted'
 
-	// completionTaken records that a wait took the completion of an operation of a handle's entry, which is no more in flight. An
-	// operation that its OVERLAPPED still says is pending was not the one that completed: the event was one that an earlier
-	// operation of the entry left (a wake whose call finds nothing), and the operation is in flight yet.
+	// completionTaken records that the owner of an operation of a handle's entry took its completion, so that it is no more in flight.
 	function completionTaken(entry Count, mode Count)
 		if __Raw.loadWord(entry, offset: entryKindOffset) != entryKindHandle then return
-		if dword(__Raw.loadWord(overlappedOf(entry, mode: mode), offset: 0)) == overlappedPending then return
+		if not operationInFlight(entry, mode: mode) then panic("runtime: an event entry gave a completion of no operation in flight")
 		pendingMarked(entry, mode: mode, marked: false)
 	end 'completionTaken'
 
+	// completionLeft is whether the event of an entry that a wait finds is a completion, which a wait that does not own the operation
+	// leaves to the owner.
+	function completionLeft(entry Count, owns bool) returns bool
+		return not owns and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle
+	end 'completionLeft'
+
+	// operationEnded takes the completion of an operation of a handle's entry for its owner, which does not wait, and says whether it
+	// had come: the operation is over then, and its OVERLAPPED is the owner's to read and to use again. mio's named pipes hold a write
+	// as pending so, until its packet is delivered (sys/windows/named_pipe.rs write_done).
+	function operationEnded(entry Count, mode Count) returns bool
+		if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) != eventQueued then return false
+		completionTaken(entry, mode: mode)
+		return true
+	end 'operationEnded'
+
 	// cancelPending is what a wait on a handle's operation that ended otherwise than by its completion does: it cancels
 	// the operation and waits for its completion, which comes whether the cancel took hold or the operation had completed,
-	// and gives the wait's status, eventReady when the operation completed all the same. The completion is owed: a wait that took
-	// it ended eventReady (eventTaken) and no wait of the operation follows it, so one that finds the operation's completion
-	// taken already would wait for no completion that can come.
+	// and gives the wait's status, eventReady when the operation completed all the same. The completion is owed: the owner that has
+	// taken it waits for the operation no more, so a wait that finds it taken already would wait for none that can come.
 	function cancelPending(scheduler Count, g Count, entry Count, mode Count, status Count) returns Count
-		if (__Raw.loadAcquire(entry, offset: entryPendingOffset) and pendingMarkOf(mode)) == 0 'taken'
+		if not operationInFlight(entry, mode: mode) 'taken'
 			panic("runtime: a wait on an event entry cancels an operation whose completion was taken already, and would wait for a completion that is not owed")
 		end 'taken'
 		let overlapped = overlappedOf(entry, mode: mode)
 		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: 1)
 		_ = __Raw.callImport2("CancelIoEx", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: overlapped)
-		var completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false)
+		var completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false, owns: true)
 		while completed != eventReady 'completion'
-			completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false)
+			completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false, owns: true)
 		end 'completion'
 		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: stepDown)
 		if dword(__Raw.loadWord(overlapped, offset: 0)) == statusCancelled then return status

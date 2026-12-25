@@ -1,0 +1,150 @@
+// A coroutine that waits for the input of a streaming child (subprocessAwaitStdinWritable) waits beside the pushes, which write the
+// payload queued for it (subprocessPushStdin): a cancel of the coroutine ends its wait and nothing of the payload, whose write that is in
+// flight goes on, so the child gets every byte; and a close of the input under a parked wait ends the payload, which is no write that
+// the system refused. The child is this program run again: one writes a megabyte before it reads, which holds the payload's write in
+// flight until the program reads its output, and one reads nothing and ends by itself.
+// with: library/programs
+// deadline-ms: 60000
+// native-only: streams
+//> after a cancel of the wait the pushes ended the payload: true, and the child counted: [done:2097152]
+//> a close under a parked wait answers it 0, and refused no write: error 0
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+let streamInput = 0 as FullRangeInt
+
+let streamOutput = 0 as FullRangeInt
+
+let streamError = 1 as FullRangeInt
+
+let megabyte = 1048576
+
+let readMost = 65536
+
+let deafLifeMs = 1000
+
+function child(mode String) returns ExitCode
+	if mode == "deaf" 'deaf'
+		sleep(deafLifeMs)
+		return 0
+	end 'deaf'
+	let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var written = 0 as Count
+	while written < megabyte 'writes'
+		print(line)
+		written = written + line.byteLength()
+	end 'writes'
+	var total = 0 as Count
+	var got = __Builtins.readStdin(readMost)
+	while got.length() != 0 'reads'
+		total = try total + got.length() otherwise panic("a count of bytes past a word")
+		got = __Builtins.readStdin(readMost)
+	end 'reads'
+	printError("done:{total}")
+	return 0
+end 'child'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+function spawnSelf(mode String) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: mode)
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	let handle = __Builtins.subprocessSpawnStreaming(programOf(argv).cstr(), argv.managed, 2, empty.cstr(), 0, env.managed, parentEnvironment)
+	if handle == -1 then panic("the child did not start")
+	return handle
+end 'spawnSelf'
+
+function readToEnd(handle FullRangeInt, stream FullRangeInt) returns String
+	var text = ""
+	var chunk = String.init(__Builtins.subprocessReadAvailable(handle, stream, readMost))
+	while chunk.byteLength() != 0 'reads'
+		text = "{text}{chunk}"
+		chunk = String.init(__Builtins.subprocessReadAvailable(handle, stream, readMost))
+	end 'reads'
+	return text
+end 'readToEnd'
+
+function payload() returns String
+	var text = "0123456789abcdef"
+	for _ in 0 upto 17 'doubling'
+		text = "{text}{text}"
+	end 'doubling'
+	return text
+end 'payload'
+
+// inputAwaited waits for the input, a second time where the first took without a park an event that the pipe kept from when it had room.
+function inputAwaited(handle FullRangeInt) returns FullRangeInt
+	_ = __Builtins.subprocessAwaitStdinWritable(handle, 0)
+	_ = __Builtins.subprocessPushStdin(handle)
+	return __Builtins.subprocessAwaitStdinWritable(handle, 0)
+end 'inputAwaited'
+
+// pushedToFull queues the payload and pushes it until the pipe takes no more.
+function pushedToFull(handle FullRangeInt, text String)
+	if __Builtins.subprocessQueueStdin(handle, text.cstr(), text.byteLength()) != 0 then panic("the payload was not queued")
+	var left = text.byteLength() as FullRangeInt
+	var next = __Builtins.subprocessPushStdin(handle)
+	while next < left 'pushing'
+		left = next
+		next = __Builtins.subprocessPushStdin(handle)
+	end 'pushing'
+	if next == 0 then panic("a child that does not read took the payload")
+end 'pushedToFull'
+
+// parkedTurn gives the turn to the coroutine just started, which gives it up only where it waits, and holds that it parked on the event
+// queue.
+function parkedTurn(before SchedulerEventCount)
+	Scheduler.yield()
+	if Scheduler.counters().netpollBlocks == before then panic("the wait for the input did not park")
+end 'parkedTurn'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		let mode = args.get(1)
+		return child(mode)
+	end 'child'
+	let text = payload()
+	let counter = spawnSelf("fill")
+	pushedToFull(counter, text: text)
+	var parks = Scheduler.counters().netpollBlocks
+	let cancelled = async inputAwaited(counter)
+	parkedTurn(parks)
+	cancelled.cancel()
+	Scheduler.yield()
+	let draining = async readToEnd(counter, stream: streamOutput)
+	while __Builtins.subprocessPushStdin(counter) > 0 'pushing'
+		_ = __Builtins.subprocessAwaitStdinWritable(counter, 0)
+	end 'pushing'
+	let written = await draining
+	print("after a cancel of the wait the pushes ended the payload: {written.byteLength() == megabyte}, and the child counted: [{readToEnd(counter, stream: streamError)}]\n")
+	_ = __Builtins.subprocessWaitExit(counter, 0)
+	__Builtins.subprocessReleaseHandle(counter)
+	let deaf = spawnSelf("deaf")
+	pushedToFull(deaf, text: text)
+	parks = Scheduler.counters().netpollBlocks
+	let waiting = async inputAwaited(deaf)
+	parkedTurn(parks)
+	__Builtins.subprocessCloseStdin(deaf)
+	let answer = await waiting
+	print("a close under a parked wait answers it {answer}, and refused no write: error {__Builtins.subprocessPipeError(deaf, streamInput)}\n")
+	_ = __Builtins.subprocessWaitExit(deaf, 0)
+	__Builtins.subprocessReleaseHandle(deaf)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
