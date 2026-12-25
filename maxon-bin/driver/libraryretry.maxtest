@@ -1,0 +1,34 @@
+// A library of three modules beside its core, whose module beta calls a method that an extension of alpha adds to a
+// built-in type and one that alpha adds to an interface, and names alpha in neither.
+let unnamedExtensionSource = "export type Tag\n\texport var n as Count\nend 'Tag'\n\nexport extension String\n\texport function shout() returns Count\n\t\treturn byteLength()\n\tend 'shout'\nend 'String'\n\nexport extension face.Named\n\texport function described() returns Count\n\t\treturn label()\n\tend 'described'\nend 'Named'\n"
+
+let unnamedFaceSource = "export interface Named\n\tfunction label() returns Count\nend 'Named'\n"
+
+let unnamedCallerSource = "public function loud(s String) returns Count\n\treturn s.shout()\nend 'loud'\n\nexport function describe(x face.Named) returns Count\n\treturn x.described()\nend 'describe'\n"
+
+// requireAnchorsNamed holds errs to the refusals that name alpha for both members.
+function requireAnchorsNamed(errs diag.ErrorList, of String)
+	for named in ["function alphaAnchor(anchored alpha.Tag)", "`Named` member 'described' is an extension's of module 'alpha'"] 'refusals'
+		if not formattedErrors(errs).contains(named) then panic("{of} of a library module that does not name an extension's module does not say {named}:\n{formattedErrors(errs)}")
+	end 'refusals'
+end 'requireAnchorsNamed'
+
+test 'a program that reaches a library module which does not name an extension\'s module is told to name it'
+	var made = TestDirectory.make("library-retry", of: "unnamed-extension")
+	let library = madeLibrary(made.path)
+	_ = writtenBelow(madeIn(library, name: "alpha"), name: "Alpha.maxon", text: unnamedExtensionSource)
+	_ = writtenBelow(madeIn(library, name: "face"), name: "Face.maxon", text: unnamedFaceSource)
+	_ = writtenBelow(madeIn(library, name: "beta"), name: "Beta.maxon", text: unnamedCallerSource)
+	let path = writtenBelow(madeIn(made.path, name: "program"), name: "caller.maxon", text: "function main() returns ExitCode\n\t_ = loud(\"a\")\n\treturn 0\nend 'main'\n")
+	let home = homeOfLibrary(library)
+	let options = made.process.options(home.clone())
+	for found in checkedOnEachLane(path, options: options) 'lanes'
+		requireAnchorsNamed(found, of: "a check of the program")
+	end 'lanes'
+	// The interpreter's compile, which is none of the check's.
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new(path.clone(), home: home.clone(), target: ast.Target.host())
+	_ = lowerOfProject(p, rootPath: path, testsRoot: Option.none, options: options, errs: errs)
+	requireAnchorsNamed(errs, of: "the interpreter's compile of the program")
+	made.ended()
+end 'a program that reaches a library module which does not name an extension\'s module is told to name it'

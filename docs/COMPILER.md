@@ -1842,11 +1842,13 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   error of an undeclared name makes, on the way to its diagnostics, and which never decides the reach of a compile that
   succeeds; a name marked `export` reaches the module only from a program compiled in the library tier, `tests/library` or
   a spec case staged there, since only such a program can name it, and to a program of its own tier it is unknown. A
-  compile that fails with an undeclared name, of a module staged in the library tier, that a module it did not reach
-  hides, in an error of any stage, is done once more with every such module added to its reach, `Options.reachesAlso`,
-  from the project as it was before the first, and the retry's errors, which are maxon's, are the compile's,
-  `driver.hiddenModules`; the modules the retry reaches change no key of the build cache, and the failed compile writes no
-  entry), and the exported members of its extensions of a type that the module does not declare (a
+  compile that fails is done once more with more of the library added to its reach, `Options.reachesAlso`, from the
+  project as it was before the first, and the retry's errors are the compile's, `driver.retryReach`: an error of a module
+  of the library, in any stage, adds every module of the library, so that what the module is refused, the function to
+  declare for an extension's member it does not name among it, is what a check of the library refuses it with, whatever
+  the program reaches; and an undeclared name, of a module staged in the library tier, that a module it did not reach
+  hides, adds every such module. The modules the retry reaches change no key of the build cache, and the failed compile
+  writes no entry), and the exported members of its extensions of a type that the module does not declare (a
   built-in type, or a type of another module), which a program calls without naming the module: a method by its name, and a
   static function, a static let or a typealias by the name of the type it extends, which a program writes to name it
   (`FilePath.create`, where `create` would reach the module from every call of a create), but for a primitive's, which a

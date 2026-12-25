@@ -51,17 +51,11 @@ end 'requireLanesFind'
 // A library module that no word of the program reaches is not parsed, so its syntax error is not the program's.
 test 'a syntax error in a library module that no word of the program reaches is not found'
 	var made = TestDirectory.make("fix-targets", of: "unreached")
-	let library = madeIn(made.path, name: "stdlib")
-	writeTestFile(FilePath.joinedSpelling(madeIn(library, name: "core"), name: "Core.maxon"), text: "public function one() returns Count\n\treturn 1\nend 'one'\n")
-	writeTestFile(FilePath.joinedSpelling(madeIn(library, name: "zbroken"), name: "Broken.maxon"), text: "public function broken() returns Count\n\treturn (\nend 'broken'\n")
-	let path = FilePath.joinedSpelling(madeIn(made.path, name: "program"), name: "plain.maxon")
-	writeTestFile(path, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
-	var home = checkoutHome()
-	home.library = Option.some(library.clone())
-	let options = made.process.options(home.clone())
-	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
-		let found = checkedPath(path, options: options, shared: false, checks: Checks.cheap, lanes: lanes)
-		if found.errs.count() > 0 then panic("the check of a program whose words reach no module of the library but its core found {formattedErrors(found.errs)}")
+	let library = madeLibrary(made.path)
+	_ = writtenBelow(madeIn(library, name: "zbroken"), name: "Broken.maxon", text: "public function broken() returns Count\n\treturn (\nend 'broken'\n")
+	let path = writtenBelow(madeIn(made.path, name: "program"), name: "plain.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	for errs in checkedOnEachLane(path, options: made.process.options(homeOfLibrary(library))) 'lanes'
+		if errs.count() > 0 then panic("the check of a program whose words reach no module of the library but its core found {formattedErrors(errs)}")
 	end 'lanes'
 	made.ended()
 end 'a syntax error in a library module that no word of the program reaches is not found'
@@ -484,6 +478,30 @@ function madeIn(dir String, name String) returns String
 	makeTestDirectory(below)
 	return below
 end 'madeIn'
+
+// madeLibrary makes below dir a library whose one module is a core that declares one function, and gives its directory.
+function madeLibrary(dir String) returns String
+	let library = madeIn(dir, name: "stdlib")
+	_ = writtenBelow(madeIn(library, name: "core"), name: "Core.maxon", text: "public function one() returns Count\n\treturn 1\nend 'one'\n")
+	return library
+end 'madeLibrary'
+
+// homeOfLibrary is the checkout's home with the library at directory.
+function homeOfLibrary(directory String) returns ast.Home
+	var home = checkoutHome()
+	home.library = Option.some(directory.clone())
+	return home
+end 'homeOfLibrary'
+
+// checkedOnEachLane is the errors of the checks of the program at path on every core and on its own lane.
+function checkedOnEachLane(path String, options Options) returns ErrorLists
+	var found = ErrorLists.create(0)
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		let checked = checkedPath(path, options: options, shared: false, checks: Checks.cheap, lanes: lanes)
+		found.push(checked.errs.clone())
+	end 'lanes'
+	return found
+end 'checkedOnEachLane'
 
 function requireSourceForced(path String, text String, kind ast.TargetRead, targets Count)
 	let tier = diag.CodeTier.build
