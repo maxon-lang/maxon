@@ -1,0 +1,96 @@
+// A program that is killed while its foreign library's worker is in a call takes the worker with it, and the process that the library
+// started, which the anchor of the worker's run ends. Started with the worker's marker by hand, this program exits 127 with a message
+// and never runs main: with no descriptors, with words in their place, with ones that are open and are no section, and with one that is
+// not open. An argument that only begins with the control byte reaches main.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> after a kill of the program: the worker has ended: true, what its library started has ended: true
+//> the marker alone: 127, main ran: false, it says why: true
+//> the marker with one number: 127, main ran: false, it says why: true
+//> the marker with words: 127, main ran: false, it says why: true
+//> the marker with descriptors of the standard streams: 127, main ran: false, it says why: true
+//> the marker with a descriptor that is not open: 127, main ran: false, it says why: true
+//> an argument that begins with the control byte alone: 0, main ran: true, it says why: false
+
+let holderMode = "holder"
+
+let otherMode = "other"
+
+let mainRan = "main ran"
+
+let markerArgument = "\u0001maxon-foreign"
+
+let runBoundMs = 15000 as Count
+
+let goneBoundMs = 10000 as Count
+
+function main() returns ExitCode
+	let mode = ownArgument(1)
+	if streq(mode, right: holderMode) then return holder(ownArgument(2))
+	if stringLength(mode) != 0 'other'
+		print(mainRan)
+		return 0
+	end 'other'
+	outlived()
+	byHand("the marker alone", first: markerArgument)
+	byHand("the marker with one number", first: markerArgument, second: "4")
+	byHand("the marker with words", first: markerArgument, second: "one", third: "two")
+	byHand("the marker with descriptors of the standard streams", first: markerArgument, second: "1", third: "2")
+	byHand("the marker with a descriptor that is not open", first: markerArgument, second: "900", third: "901")
+	byHand("an argument that begins with the control byte alone", first: "\u0001{otherMode}")
+	return 0
+end 'main'
+
+// holder says the ids of its worker and of a process that the library started, and then holds the worker in a call that never returns.
+function holder(port String) returns ExitCode
+	let worker = clibrary()
+	tellTest(port, line: "{workerPid(worker)}")
+	tellTest(port, line: "{leftByLibrary(worker)}")
+	_ = calledOf(worker, name: "pause", words: 0)
+	return 1
+end 'holder'
+
+function outlived()
+	let rendezvous = rendezvousOpen()
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: holderMode)
+	token(argv, text: portOfRendezvous(rendezvous))
+	let run = runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0)
+	let first = memberMet(rendezvous, step: "the holder of a worker")
+	let second = memberMet(rendezvous, step: "what the library started")
+	let worker = osProcessOpen(decimalOf(memberSaid(first)), start: 0, check: 0)
+	let started = osProcessOpen(decimalOf(memberSaid(second)), start: 0, check: 0)
+	if failed(worker) or failed(started) then panic("the worker or what its library started was not opened")
+	if signalProcess(memberPid(first), signal: killSignal) != 0 then panic("the holder was not killed")
+	let workerEnded = osProcessWait(worker, ms: goneBoundMs) == processWaitEnded
+	let startedEnded = osProcessWait(started, ms: goneBoundMs) == processWaitEnded
+	print("after a kill of the program: the worker has ended: {workerEnded}, what its library started has ended: {startedEnded}\n")
+	osProcessClose(worker)
+	osProcessClose(started)
+	memberLetGo(first)
+	memberLetGo(second)
+	subprocessResultRelease(runCollected(run, ms: runBoundMs))
+	rendezvousClose(rendezvous)
+end 'outlived'
+
+// byHand runs this program with up to three arguments and says how it ended.
+function byHand(name String, first String, second String = "", third String = "")
+	let argv = bytesWithOwnBox()
+	var argc = 0 as Count
+	for text in [ownPath(), first.clone(), second.clone(), third.clone()] 'arguments'
+		if stringLength(text) == 0 then break 'arguments'
+		token(argv, text: text)
+		argc = __Raw.wrappingAdd(argc, right: 1)
+	end 'arguments'
+	let result = runCollected(runStarted(argv, argc: argc, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+	let code = subprocessResultStatusCode(result)
+	let ran = streq(takenText(subprocessResultStdout(result)), right: mainRan)
+	let told = takenText(subprocessResultStderr(result))
+	subprocessResultRelease(result)
+	print("{name}: {code}, main ran: {ran}, it says why: {says(told, part: "maxon: a foreign library's worker was started without")}\n")
+end 'byHand'

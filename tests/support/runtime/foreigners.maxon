@@ -1,10 +1,10 @@
 // What a test of a foreign library's worker (runtime/foreign.maxon) calls C functions with: a stub of a number of words, as the compiler
-// writes one for each signature of a foreign function, and the steps of a call. On Windows the stubs are written by hand; in the
-// worker on Linux C is called through a stub of the image's alone, so a test there calls its functions through those that the image
-// has for the worker itself, and names the file below too.
+// writes one for each signature of a foreign function, and the steps of a call. On Windows and macOS the stubs are written by hand; in
+// the worker on Linux C is called through a stub of the image's alone, so a test there calls its functions through those that the image
+// has for the worker itself. A test names the file below too.
 // with: runtime/members
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	// RandomBits are what a test draws from a fixed seed (drawn).
 	export typealias RandomBits = bits(64)
 
@@ -140,11 +140,7 @@
 		return __Raw.wrappingSub(stubs, right: __Raw.loadWord(stubs, offset: entriesBytes(kind, each: wordBytes)))
 	end 'roleStubOf'
 
-	// workerPid is the id of a worker's process, and workerReaper that of its run's reaper.
-	export function workerPid(worker Count) returns Count
-		return wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitPidOffset)
-	end 'workerPid'
-
+	// workerReaper is the id of the reaper of a worker's run.
 	export function workerReaper(worker Count) returns Count
 		return wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitReaperOffset)
 	end 'workerReaper'
@@ -153,52 +149,6 @@
 	export function clibrary() returns Count
 		return workerOf("libc.so.6")
 	end 'clibrary'
-
-	// calledOf looks up the C function of a name as the function of an index that calledOf alone uses, calls it with a number of words, and
-	// gives the status.
-	export function calledOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
-		known(worker, index: calledIndex, name: name, words: words)
-		return callOfWords(worker, index: calledIndex, words: words, first: first, second: second)
-	end 'calledOf'
-
-	// resultOf is what calledOf leaves as the result, of a call that is done.
-	export function resultOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
-		done(worker, status: calledOf(worker, name: name, words: words, first: first, second: second), step: name)
-		return foreignResult(worker)
-	end 'resultOf'
-
-	// pauseKilled is the status of a call of C's pause, which never returns, whose worker another green thread kills.
-	export function pauseKilled(worker Count) returns Count
-		known(worker, index: calledIndex, name: "pause", words: 0)
-		let killer = greenSpawn(__Raw.codeAddress("killsProcess"))
-		greenSetArgument(killer, index: 0, value: workerPid(worker))
-		greenReady(killer)
-		let status = callOfWords(worker, index: calledIndex, words: 0)
-		_ = greenAwait(killer)
-		return status
-	end 'pauseKilled'
-
-	function killsProcess(g Count) returns Count
-		return signalProcess(greenArgument(g, index: 0), signal: killSignal)
-	end 'killsProcess'
-
-	// shellOf runs a command by C's system and gives its wait status.
-	export function shellOf(worker Count, command String) returns Count
-		known(worker, index: calledIndex, name: "system", words: 1)
-		return wordOfText(worker, index: calledIndex, word: 0, text: command) and lowHalfMask
-	end 'shellOf'
-
-	// leftByLibrary is the id of a process that the library of a worker starts and leaves running, for much longer than a test runs.
-	export function leftByLibrary(worker Count) returns Count
-		var refused = 0 as Count
-		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-left-{osProcessId()}"
-		if shellOf(worker, command: "sleep 600 & echo $! > {path}") != 0 then panic("the shell of the test failed")
-		let said = fileText(path)
-		osDelete(path, errorAddress: __Raw.addressOf(refused))
-		return decimalOf(stringOfBytes(__Raw.stringBytes(said), length: __Raw.wrappingSub(__Raw.stringLength(said), right: 1)))
-	end 'leftByLibrary'
-
-	let calledIndex = 200 as Count
 
 	// What a process holds of its workers, for a test to compare with what it held before.
 	export type Held
@@ -322,20 +272,61 @@
 	end 'fileText'
 #endif
 
-#if os(Windows)
-	// JOBOBJECT_BASIC_LIMIT_INFORMATION's ActiveProcessLimit, in the record that jobLimitsSet writes, and the flag that says it is given.
-	let jobActiveProcess = 8 as Count
+#if os(Linux) or os(macOS)
+	// workerPid is the id of a worker's process.
+	export function workerPid(worker Count) returns Count
+		return wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitPidOffset)
+	end 'workerPid'
 
-	let jobActiveProcessOffset = 40 as Count
+	// calledOf looks up the C function of a name as the function of an index that calledOf alone uses, calls it with a number of words, and
+	// gives the status.
+	export function calledOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
+		known(worker, index: calledIndex, name: name, words: words)
+		return callOfWords(worker, index: calledIndex, words: words, first: first, second: second)
+	end 'calledOf'
 
-	// The indexes that addressInC looks its two functions up as, past those of a test.
-	let moduleIndex = 100 as Count
+	// resultOf is what calledOf leaves as the result, of a call that is done.
+	export function resultOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
+		done(worker, status: calledOf(worker, name: name, words: words, first: first, second: second), step: name)
+		return foreignResult(worker)
+	end 'resultOf'
 
-	let addressIndex = 101 as Count
+	// pauseKilled is the status of a call of C's pause, which never returns, whose worker another green thread kills.
+	export function pauseKilled(worker Count) returns Count
+		known(worker, index: calledIndex, name: "pause", words: 0)
+		let killer = greenSpawn(__Raw.codeAddress("killsProcess"))
+		greenSetArgument(killer, index: 0, value: workerPid(worker))
+		greenReady(killer)
+		let status = callOfWords(worker, index: calledIndex, words: 0)
+		_ = greenAwait(killer)
+		return status
+	end 'pauseKilled'
 
-	// What Windows maps a view at a multiple of.
-	let viewGranularity = 0x10000 as Count
+	function killsProcess(g Count) returns Count
+		return signalProcess(greenArgument(g, index: 0), signal: killSignal)
+	end 'killsProcess'
 
+	// shellOf runs a command by C's system and gives its wait status.
+	export function shellOf(worker Count, command String) returns Count
+		known(worker, index: calledIndex, name: "system", words: 1)
+		return wordOfText(worker, index: calledIndex, word: 0, text: command) and lowHalfMask
+	end 'shellOf'
+
+	// leftByLibrary is the id of a process that the library of a worker starts and leaves running, for much longer than a test runs.
+	export function leftByLibrary(worker Count) returns Count
+		var refused = 0 as Count
+		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-left-{osProcessId()}"
+		if shellOf(worker, command: "sleep 600 & echo $! > {path}") != 0 then panic("the shell of the test failed")
+		let said = osReadText(path, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{path} was not read: {refused}")
+		osDelete(path, errorAddress: __Raw.addressOf(refused))
+		return decimalOf(stringOfBytes(__Raw.stringBytes(said), length: __Raw.wrappingSub(__Raw.stringLength(said), right: 1)))
+	end 'leftByLibrary'
+
+	let calledIndex = 200 as Count
+#endif
+
+#if os(Windows) or os(macOS)
 	// stubArgument is an argument word of the record that a stub is called with.
 	export function stubArgument(record Count, index Count) returns Count
 		return __Raw.loadWord(record, offset: headedBytes(foreignCallArgumentsOffset, count: index, each: wordBytes))
@@ -349,7 +340,9 @@
 
 	// answered leaves the errors of a call that gave result in the record, and gives the result.
 	export function answered(record Count, result Count) returns Count
-		__Raw.storeWord(record, offset: foreignCallLastErrorOffset, value: win32Error())
+		#if os(Windows)
+			__Raw.storeWord(record, offset: foreignCallLastErrorOffset, value: win32Error())
+		#endif
 		__Raw.storeWord(record, offset: foreignCallErrnoOffset, value: __Raw.loadWord32(__Raw.loadWord(record, offset: foreignCallErrnoPlaceOffset), offset: 0))
 		return result
 	end 'answered'
@@ -383,6 +376,91 @@
 		if words == 4 then return __Raw.codeAddress("stubOfFour")
 		panic("the test has no stub of {words} words")
 	end 'stubOf'
+#endif
+
+#if os(macOS)
+	// proc_pidinfo's PROC_PIDLISTFDS, a struct proc_fdinfo of each descriptor, and where the record of a region has its place and size.
+	let descriptorsFlavor = 1 as Count
+
+	let descriptorEntryBytes = 8 as Count
+
+	let descriptorsMost = 4096 as Count
+
+	let regionAddressOffset = 80 as Count
+
+	let regionSizeOffset = 88 as Count
+
+	// clibrary is a worker with the C library loaded.
+	export function clibrary() returns Count
+		return workerOf("/usr/lib/libSystem.B.dylib")
+	end 'clibrary'
+
+	// What a process holds of its workers, for a test to compare with what it held before.
+	export type Held
+		export var descriptors as Count
+		export var sections as Count
+		export var children as Count
+
+		export static function now() returns Held
+			return Held{descriptors: descriptorsOpen(), sections: sectionsMapped(), children: childrenThere()}
+		end 'now'
+
+		// since says how much more there is than before.
+		export function since(before Held) returns String
+			return "{__Raw.wrappingSub(descriptors, right: before.descriptors)} descriptors, {__Raw.wrappingSub(sections, right: before.sections)} sections, {__Raw.wrappingSub(children, right: before.children)} children"
+		end 'since'
+	end 'Held'
+
+	function descriptorsOpen() returns Count
+		let room = entriesBytes(descriptorsMost, each: descriptorEntryBytes)
+		let entries = allocUncounted(room)
+		let filled = intResult(__Raw.callImport5("proc_pidinfo", arg1: osProcessId(), arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
+		freeUncounted(entries)
+		if filled == 0 or failed(filled) or filled == room then panic("the descriptors of the test were not listed")
+		return filled / descriptorEntryBytes
+	end 'descriptorsOpen'
+
+	// sectionsMapped is how many regions of this process are as long as a worker's section.
+	function sectionsMapped() returns Count
+		let info = allocUncounted(macosProcRegionPathInfoBytes)
+		var count = 0 as Count
+		var from = 0 as Count
+		while intResult(__Raw.callImport5("proc_pidinfo", arg1: osProcessId(), arg2: macosProcPidRegionPathInfo, arg3: from, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes 'regions'
+			let size = __Raw.loadWord(info, offset: regionSizeOffset)
+			if size == foreignSectionBytes then count = __Raw.wrappingAdd(count, right: 1)
+			from = __Raw.wrappingAdd(__Raw.loadWord(info, offset: regionAddressOffset), right: size)
+		end 'regions'
+		freeUncounted(info)
+		if from == 0 then panic("the regions of the test were not listed")
+		return count
+	end 'sectionsMapped'
+
+	function childrenThere() returns Count
+		var listed = 0 as Count
+		let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(listed))
+		if block == 0 then panic("the processes were not listed")
+		var count = 0 as Count
+		for at in 0 upto listed 'processes'
+			if kinfoParent(kinfoAt(block, index: at)) == osProcessId() then count = __Raw.wrappingAdd(count, right: 1)
+		end 'processes'
+		freeUncounted(block)
+		return count
+	end 'childrenThere'
+#endif
+
+#if os(Windows)
+	// JOBOBJECT_BASIC_LIMIT_INFORMATION's ActiveProcessLimit, in the record that jobLimitsSet writes, and the flag that says it is given.
+	let jobActiveProcess = 8 as Count
+
+	let jobActiveProcessOffset = 40 as Count
+
+	// The indexes that addressInC looks its two functions up as, past those of a test.
+	let moduleIndex = 100 as Count
+
+	let addressIndex = 101 as Count
+
+	// What Windows maps a view at a multiple of.
+	let viewGranularity = 0x10000 as Count
 
 	// sectionOf is the worker's view of the section, which starts at a multiple of 64 KiB, by the address of what a call lent in its first
 	// 64 KiB.

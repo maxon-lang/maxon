@@ -1,95 +1,392 @@
-// The part of a foreign library's worker (foreign.maxon) that is macOS's. The worker is the program's own image, started
-// again with the marker. Its entry calls serveForeign once the main thread has its context, on the stack that the process
-// started with (backend/entry_macos.maxon).
+// The part of a foreign library's worker (foreign.maxon) that is macOS's: a shared object that has lost its name, a wait by a kqueue of
+// the worker's own, and a run (macos_subprocess.maxon), whose anchor ends the worker and its group with the program. What is no more
+// than POSIX's is in posix_foreign.maxon.
+//
+// The worker is the program's own image, started again: `<program> <marker> <section> <socket>`. It is started by the path that the
+// program's file has, held at its entry until the kernel's record of its image is the program's, and only then let run. Its entry calls
+// serveForeign once the main thread has its context, on the stack that the process started with (backend/entry_macos.maxon).
 
 #if os(macOS)
-	// What a worker whose reply is none that a worker writes is said to have crashed with: SIGKILL, by which the program ends it.
-	let foreignReplyMalformed = 9 as Count
+	// The program's kqueue for the worker, plus one, or 0 for none, and whether it has told of the worker's end, which it tells once.
+	let foreignQueue = 24 as Count
 
-	// The place of the section's descriptor among the arguments of a worker, the program's own name first, and of the socket's.
-	let foreignSectionIndex = 2 as Count
+	let foreignEndHeard = 32 as Count
 
-	let foreignSocketIndex = 3 as Count
+	// foreignImageReplaced says that the program's file is not the one that it runs, by the path that the file had, and gives the errno.
+	function foreignImageReplaced(worker Count, path Count, length Count) returns Count
+		foreignSaid(worker, text: "the program's file was replaced or removed while it ran: ")
+		foreignSaidBytes(worker, bytes: path, length: length)
+		return macosEnoent
+	end 'foreignImageReplaced'
 
-	// serveForeign returns in a process started as no worker. startData is the words the process started with (processStart),
-	// and handler none. A marked start without the two descriptors was made by hand, and is refused.
-	function serveForeign(startData Count, handler Count)
-		let count = wordAt(startData, offset: 0)
-		if count <= startMarkerIndex then return
-		if not isMarker(wordAt(startData, offset: wordsBytes(1 + startMarkerIndex)), name: foreignRoleName) then return
-		if count <= foreignSocketIndex then servedRefused(foreignRoleRefused)
-		panic("serveForeign: the service of a macOS worker's section and socket is not written")
-	end 'serveForeign'
+	// foreignImageLost says why the program's file has no path (presentImagePath, whose room this is), and gives the errno.
+	function foreignImageLost(worker Count, room Count) returns Count
+		let unread = imageRecord(osProcessId(), info: room)
+		if unread != 0 then return foreignImageUntold(worker, unread: unread)
+		let path = fieldAt(room, offset: macosRegionPathOffset)
+		return foreignImageReplaced(worker, path: path, length: terminatedLength(path))
+	end 'foreignImageLost'
 
-	function servedRefused(message String)
-		refuse(message)
-	end 'servedRefused'
+	// foreignImageUntold says that the system did not tell whose image a process runs, by the errno of that, and gives the errno.
+	function foreignImageUntold(worker Count, unread Count) returns Count
+		return foreignStepRefused(worker, call: "proc_pidinfo", result: __Raw.wrappingSub(0, right: unread))
+	end 'foreignImageUntold'
 
-	function foreignStarted(worker Count) returns Count
-		panic("foreignStarted: the start of a macOS worker is not written")
-	end 'foreignStarted'
+	// foreignStartedAs is foreignStarted of the program's file at a zero-terminated path. What the steps before a refused one made is the
+	// record's, which foreignClose gives back.
+	function foreignStartedAs(worker Count, image Count) returns Count
+		let identity = __Raw.frameBuffer(fileIdentityBytes)
+		let unread = imageIdentity(osProcessId(), identity: identity)
+		if unread != 0 then return foreignImageUntold(worker, unread: unread)
+		let refused = foreignHeld(worker, image: image)
+		return refused if refused != 0 else foreignLetRun(worker, image: image, identity: identity)
+	end 'foreignStartedAs'
 
-	function foreignWoken(worker Count)
-		panic("foreignWoken: the wake of a macOS worker is not written")
-	end 'foreignWoken'
+	// foreignHeld makes what a worker shares with the program and starts it from the image at a path, held at its entry, with the kqueue
+	// that hears of it filled: a process that is held can have ended by a signal alone, so the kqueue misses no end. A test does what may
+	// happen before foreignLetRun between the two.
+	function foreignHeld(worker Count, image Count) returns Count
+		var refused = foreignSectionMade(worker)
+		if refused == 0 then refused = foreignProcessMade(worker, image: image)
+		return refused if refused != 0 else foreignListened(worker)
+	end 'foreignHeld'
 
-	function foreignWakeAwaited(worker Count) returns ForeignWait
-		panic("foreignWakeAwaited: the wait for a macOS worker is not written")
-	end 'foreignWakeAwaited'
+	// foreignLetRun lets a held worker run that is of the file of an identity, the program's: a program that took the path meanwhile runs
+	// no instruction. How one ended that has ended by then, the wait for its answer says.
+	function foreignLetRun(worker Count, image Count, identity Count) returns Count
+		let pid = wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset)
+		var unread as Count
+		return match heldImage(pid, identity: identity, unread: unread) 'image'
+			programs gives foreignResumed(worker, pid: pid)
+			another gives foreignImageReplaced(worker, path: image, length: terminatedLength(image))
+			ended gives 0
+			untold gives foreignImageUntold(worker, unread: unread)
+		end 'image'
+	end 'foreignLetRun'
 
-	function foreignEndAwaited(worker Count, millis Count) returns bool
-		panic("foreignEndAwaited: the wait for the end of a macOS worker is not written")
-	end 'foreignEndAwaited'
+	function foreignResumed(worker Count, pid Count) returns Count
+		let resumed = signalProcess(pid, signal: macosSigcont)
+		return foreignStepRefused(worker, call: "kill", result: resumed) if failed(resumed) and not noSuchProcess(resumed) else 0
+	end 'foreignResumed'
 
-	function foreignEndedByForce(worker Count)
-		panic("foreignEndedByForce: the kill of a macOS worker is not written")
-	end 'foreignEndedByForce'
+	// foreignSectionMade makes the shared object, as long as it will ever be, since macOS gives one its length once, and maps it with its
+	// version written.
+	function foreignSectionMade(worker Count) returns Count
+		let section = foreignNameless(wordAt(worker, offset: foreignWorkerNumber))
+		if failed(section) then return foreignStepRefused(worker, call: "shm_open", result: section)
+		__Raw.storeWord(worker, offset: foreignSection, value: section)
+		let unsized = foreignLengthGiven(worker, section: section)
+		return unsized if unsized != 0 else foreignSectionViewed(worker)
+	end 'foreignSectionMade'
 
-	function foreignEndCode(worker Count) returns Count
-		panic("foreignEndCode: how a macOS worker ended is not written")
-	end 'foreignEndCode'
+	// foreignNameless is a descriptor of a new shared object that has no name, or -errno. macOS makes none without one, so it has a name of
+	// the program's id and a worker's number for as long as it takes to withdraw it. The name of a program that was killed between
+	// the two calls stays until the system starts again, so a name that is taken is passed over for the next.
+	function foreignNameless(number Count) returns Count
+		let name = __Raw.frameBuffer(foreignNameBytes)
+		var section = 0 as Count
+		for attempt in 0 upto foreignNameAttempts 'names'
+			var at = storeNextText(name, offset: 0, text: foreignNamePrefix)
+			at = storeNextDecimal(name, offset: at, n: osProcessId())
+			at = storeNextByte(name, offset: at, value: foreignNameSeparator)
+			_ = storedDecimal(fieldAt(name, offset: at), value: __Raw.wrappingAdd(number, right: attempt) mod foreignNameNumbers)
+			section = shmOpenPath(name, flags: shmCreateFlags, mode: shmCreateMode)
+			if not failed(section) 'made'
+				shmUnlinkPath(name)
+				break 'names'
+			end 'made'
+			if errnoOf(section) != shmNameTakenErrno and not interrupted(section) then break 'names'
+		end 'names'
+		return aboveStreams(section)
+	end 'foreignNameless'
 
-	function foreignEndingOf(status Count) returns Count
-		panic("foreignEndingOf: the ending of a macOS worker is not written")
-	end 'foreignEndingOf'
+	let foreignNamePrefix = "/maxon-"
 
-	function foreignGivenBack(worker Count)
-		panic("foreignGivenBack: the release of a macOS worker is not written")
-	end 'foreignGivenBack'
+	let foreignNameSeparator = 0x2E as Byte
 
-	function requestAwaited(served Count)
-		panic("requestAwaited: the macOS worker's wait for a request is not written")
-	end 'requestAwaited'
+	// The most bytes of a shared object's name are 31 (PSHMNAMLEN), in which the prefix, an id's ten digits and the separator leave these
+	// numbers room.
+	let foreignNameNumbers = 1000000000 as Count
 
-	function programWoken(served Count)
-		panic("programWoken: the macOS worker's wake of its program is not written")
-	end 'programWoken'
+	let foreignNameBytes = 32 as Count
 
-	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
-		panic("foreignLibraryIn: the load of a library in a macOS worker is not written")
-	end 'foreignLibraryIn'
+	let foreignNameAttempts = 1000 as Count
 
-	function servedUnlessForked(served Count)
-		panic("servedUnlessForked: what tells a macOS worker from a process that C forked of it is not written")
-	end 'servedUnlessForked'
+	// foreignSized gives the section its length, and gives 0 or -errno. No other process can lower the program's limit of a file's size
+	// after it was read, by which the call would end the program (SIGXFSZ).
+	function foreignSized(section Count) returns Count
+		return shmSize(section, bytes: foreignSectionBytes)
+	end 'foreignSized'
 
-	function foreignFunctionIn(served Count, library Count, name Count) returns Count
-		panic("foreignFunctionIn: the look up of a function in a macOS worker is not written")
-	end 'foreignFunctionIn'
+	// foreignSectionMapped maps the section in the program or in the worker, and leaves it out of what a fork copies, so that a process which
+	// a library forks of the worker cannot write there.
+	function foreignSectionMapped(section Count) returns Count
+		let view = shmMapFd(section, bytes: foreignSectionBytes)
+		if failed(view) then return view
+		let kept = checkedInt(__Raw.callImport3("minherit", arg1: view, arg2: foreignSectionBytes, arg3: macosVmInheritNone))
+		if not failed(kept) then return view
+		_ = unmapBlock(view, bytes: foreignSectionBytes)
+		return kept
+	end 'foreignSectionMapped'
 
-	function notFoundTold(served Count, serving Count)
-		panic("notFoundTold: the reason of what a macOS worker did not find is not written")
-	end 'notFoundTold'
+	// foreignProcessMade makes the socket pair and the kqueue and starts the worker, held at its entry (spawnFlagTraced), as an attached run
+	// in the program's current directory, with its environment and its standard streams. It never gets the program's terminal as its input:
+	// a run that has that lends the terminal, and the program would be behind it for as long as the library is open; and a read of it
+	// from behind would stop the worker. Go gives the null device to a child whose Cmd.Stdin is nil.
+	function foreignProcessMade(worker Count, image Count) returns Count
+		let pair = __Raw.frameBuffer(pipeFdsBytes)
+		let made = socketPairMade(pair, kind: sockStream)
+		if failed(made) then return foreignStepRefused(worker, call: "socketpair", result: made)
+		let ours = pipeFd(pair, writeEnd: false)
+		let theirs = pipeFd(pair, writeEnd: true)
+		__Raw.storeWord(worker, offset: foreignSocket, value: ours)
+		nonblockingCloseOnExec(ours)
+		var quiet = intOption(ours, level: solSocket, option: macosSoNoSigpipe, value: 1)
+		if not failed(quiet) then quiet = intOption(theirs, level: solSocket, option: macosSoNoSigpipe, value: 1)
+		let queue = checkedInt(__Raw.callImport0("kqueue"))
+		if not failed(queue) then __Raw.storeWord(worker, offset: foreignQueue, value: __Raw.wrappingAdd(queue, right: 1))
+		if failed(quiet) or failed(queue) 'unmade'
+			closeFd(theirs)
+			return foreignStepRefused(worker, call: "setsockopt" if failed(quiet) else "kqueue", result: quiet if failed(quiet) else queue)
+		end 'unmade'
+		let input = spawnStdinInherit if failed(groupInFront(inputStream as Count)) else spawnStdinNone
+		let blob = allocUncounted(__Raw.wrappingAdd(terminatedLength(image), right: foreignTokensRestBytes))
+		_ = foreignTokensStored(blob, worker: worker, image: image, socket: theirs)
+		let request = newRunRequest(image, programLength: terminatedLength(image), blob: blob, argc: foreignTokenCount, inputKind: input, outputKind: spawnOutputInherit, flags: spawnFlagTraced)
+		let failure = foreignRunStarted(worker, run: allocUncounted(runRecordBytes), request: request, socket: theirs)
+		freeUncounted(blob)
+		if failure == 0 then return 0
+		if failureStepOf(failure) == failureStepImage then return foreignImageReplaced(worker, path: image, length: terminatedLength(image))
+		return foreignRunRefused(worker, failure: failure, program: image)
+	end 'foreignProcessMade'
 
+	// What limits the processes of a user besides the system.
+	let foreignProcessLimits = " (ulimit -u)"
+
+	// The tokens of the worker's command line: the program's path, the marker, the section and the socket.
+	let foreignTokenCount = 4 as Count
+
+	// foreignListened has the worker's kqueue tell of what comes by the program's socket and of the worker's end. The system refuses to watch
+	// a process that has ended with ESRCH, and the worker is this process's child, not yet waited for, whose id is no other's.
+	function foreignListened(worker Count) returns Count
+		let queue = foreignQueueFd(worker)
+		let heard = foreignSocketListened(queue, socket: wordAt(worker, offset: foreignSocket), flags: macosEvAdd)
+		if failed(heard) then return foreignStepRefused(worker, call: "kevent", result: heard)
+		let watched = changeExit(queue, pid: wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset), flags: macosEvAdd, key: 0)
+		if noSuchProcess(watched) 'ended'
+			__Raw.storeWord(worker, offset: foreignEndHeard, value: set)
+			return 0
+		end 'ended'
+		return foreignStepRefused(worker, call: "kevent", result: watched) if failed(watched) else 0
+	end 'foreignListened'
+
+	function foreignSocketListened(queue Count, socket Count, flags Count) returns Count
+		return submitChanges(queue, ident: socket, flags: flags, fflags: noFilterFlags, key: 0, filter: macosEvfiltRead, changes: oneChange, data: noFilterData)
+	end 'foreignSocketListened'
+
+	function foreignQueueFd(worker Count) returns Count
+		return __Raw.wrappingSub(wordAt(worker, offset: foreignQueue), right: 1)
+	end 'foreignQueueFd'
+
+	// foreignQueueClosed gives back the kqueue that a record holds.
+	function foreignQueueClosed(worker Count)
+		if wordAt(worker, offset: foreignQueue) != 0 then closeFd(foreignQueueFd(worker))
+	end 'foreignQueueClosed'
+
+	// foreignBacked has nothing to give: macOS gives a page of a shared object its storage as it is touched, and refuses none early.
 	function foreignBacked(section Count, view Count, from Count, bytes Count) returns bool
-		panic("foreignBacked: the storage of the section on macOS is not written")
+		return true
 	end 'foreignBacked'
 
+	// servedPages is new zeroed memory of the system's own, or 0, which servedPagesFreed gives back whole.
 	function servedPages(bytes Count) returns Count
-		panic("servedPages: the pages of a macOS worker are not written")
+		let pages = mappedPages(nullPointer, bytes: bytes, protection: macosProtReadWrite, flags: macosMapAnonPrivate)
+		return 0 if failed(pages) else pages
 	end 'servedPages'
 
-	function servedPagesFreed(address Count, bytes Count)
-		panic("servedPagesFreed: the pages of a macOS worker are not written")
-	end 'servedPagesFreed'
+	// foreignByteSent sends a byte. The program's end of the socket does not wait (O_NONBLOCK), since a library may keep the worker's thread and
+	// answer by itself, and then nobody reads the program's wakes; the flag of the call would not do, which macOS heeds in a receive
+	// alone. The worker's end waits, as its receives do, but never finds the socket full by its own wakes: it sends one for a request at
+	// the most, and the program takes all that are there before it sleeps again.
+	function foreignByteSent(socket Count, byte Count) returns Count
+		return checked(__Raw.callImport6("sendto", arg1: socket, arg2: byte, arg3: 1, arg4: noFlags, arg5: 0, arg6: 0))
+	end 'foreignByteSent'
+
+	function foreignBytesReceived(socket Count, bytes Count, waits bool) returns Count
+		return checked(__Raw.callImport6("recvfrom", arg1: socket, arg2: bytes, arg3: foreignWakesBytes, arg4: noFlags if waits else macosMsgDontwait, arg5: 0, arg6: 0))
+	end 'foreignBytesReceived'
+
+	// foreignPolled waits until the worker has woken the program by the socket, unless that is noFd, or has ended, or the deadline has
+	// passed, which it calls failed as it does a refused wait. What says that the worker has ended is its exit alone: a library may close the
+	// worker's end of the socket and go on, and a process that C forked may hold that end after the worker. The kqueue is asked before the
+	// socket, so that a byte that the worker sent before it ended is found.
+	function foreignPolled(worker Count, socket Count, deadline Count) returns ForeignWait
+		let queue = foreignQueueFd(worker)
+		let events = __Raw.frameBuffer(foreignEventsBytes)
+		let time = __Raw.frameBuffer(timespecBytes)
+		if socket == noFd then foreignSocketUnheard(queue, socket: wordAt(worker, offset: foreignSocket))
+		var replies = socket
+		while true 'wait'
+			let seen = wordAt(worker, offset: foreignEndHeard) != unset
+			let bounded = seen or deadline != eventNoDeadline
+			if bounded then foreignTimeLeft(time, deadline: 0 if seen else deadline)
+			enterBlocking()
+			let got = keventTake(queue, events: events, slots: foreignEventSlots, timeout: time if bounded else noTimeout)
+			exitBlocking()
+			if failed(got) and not waitEndedEarly(got) then return ForeignWait.failed
+			if not failed(got) then foreignEventsHeard(worker, events: events, count: got)
+			if replies != noFd 'woken'
+				let taken = foreignWakesTaken(replies, waits: false)
+				if not failed(taken) and taken != 0 then return ForeignWait.replied
+				if taken == 0 or errnoOf(taken) != eagain 'closed'
+					foreignSocketUnheard(queue, socket: replies)
+					replies = noFd
+				end 'closed'
+			end 'woken'
+			if wordAt(worker, offset: foreignEndHeard) != unset then return ForeignWait.ended
+			if deadline != eventNoDeadline and monotonicNanos() >= deadline then return ForeignWait.failed
+		end 'wait'
+	end 'foreignPolled'
+
+	// The events that a wait takes at once: a socket's and an end's.
+	let foreignEventSlots = 2 as Count
+
+	let foreignEventsBytes = foreignEventSlots * macosKeventBytes
+
+	// foreignEventsHeard keeps that the worker has ended where one of the events says so.
+	function foreignEventsHeard(worker Count, events Count, count Count)
+		for at in 0 upto count 'events'
+			let event = fieldAt(events, offset: entriesBytes(at, each: macosKeventBytes))
+			if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltProc then __Raw.storeWord(worker, offset: foreignEndHeard, value: set)
+		end 'events'
+	end 'foreignEventsHeard'
+
+	// foreignSocketUnheard has the kqueue tell no more of a socket, which would else be readable for good once its other end is closed. The
+	// kqueue may have been told so before.
+	function foreignSocketUnheard(queue Count, socket Count)
+		let result = foreignSocketListened(queue, socket: socket, flags: macosEvDelete)
+		if failed(result) and errnoOf(result) != macosEnoent then panic("the kqueue of a foreign library's worker did not let its socket go")
+	end 'foreignSocketUnheard'
+
+	// foreignKilled kills the worker. Its id is its own while no wait has reaped it.
+	function foreignKilled(wait Count)
+		if not isReaped(wait) then _ = signalProcess(wordAt(wait, offset: waitChildOffset), signal: killSignal)
+	end 'foreignKilled'
+
+	// foreignEndCode is the wait status that a worker which has ended did so with, by its run's one wait for it. The system tells of an exit
+	// a moment before a wait can take it, so the wait may last that moment.
+	function foreignEndCode(worker Count) returns Count
+		let wait = waitOf(wordAt(worker, offset: foreignRun))
+		_ = childWaited(wait, child: wordAt(wait, offset: waitChildOffset), options: noWaitOptions)
+		return wordAt(wait, offset: waitStatusOffset)
+	end 'foreignEndCode'
+
+	// The worker's directory of the program's file, with its last separator and a terminator, after the record that every system has.
+	let servedDirectory = servedBytes
+
+	let foreignSettingsRefused = "maxon: the system refused the settings of a foreign library's worker\n"
+
+	let foreignExitName = "exit"
+
+	// serveForeign is the life of a worker, in the entry of a program that has foreign types; it returns in a process started as none.
+	// startData is the words that the process started with, the count of its arguments first, and handler none.
+	//
+	// What it sets for itself comes before any library can start a process or a thread: it writes no core, which would hold up the end of a
+	// worker that crashed; and it ignores the two signals by which the system stops a process behind the terminal, so that a library
+	// which opens the terminal itself is refused where it would else stop for good. Its anchor's group is never in front, so no key reaches it.
+	function serveForeign(startData Count, handler Count)
+		if wordAt(startData, offset: 0) <= startMarkerIndex then return
+		let arguments = fieldAt(startData, offset: wordBytes)
+		if not isMarker(wordAt(arguments, offset: wordsBytes(startMarkerIndex)), name: foreignRoleName) then return
+		let image = wordAt(arguments, offset: 0)
+		let length = directoryLengthOf(image)
+		let served = servedRecord(arguments, bytes: __Raw.wrappingAdd(servedDirectory, right: __Raw.wrappingAdd(length, right: 1)))
+		if length != 0 then servedCopied(image, target: fieldAt(served, offset: servedDirectory), count: length)
+		__Raw.storeWord(served, offset: servedProcess, value: osProcessId())
+		let none = __Raw.frameBuffer(fileLimitBytes)
+		__Raw.storeWord(none, offset: 0, value: 0)
+		__Raw.storeWord(none, offset: fileLimitHardOffset, value: 0)
+		let coreless = not failed(writeFileLimit(none, resource: coreFileResource))
+		let unstopped = setAction(readBehindSignal, handler: signalIgnore, flags: noFlags) and setAction(writeBehindSignal, handler: signalIgnore, flags: noFlags)
+		if not coreless or not unstopped then servedRefused(foreignSettingsRefused)
+		servedChecked(served, view: servedMapped(wordAt(served, offset: foreignSection)))
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callImport0("__error"))
+		let name = __Raw.frameBuffer(wordBytes)
+		__Raw.storeByte(name, offset: storeNextText(name, offset: 0, text: foreignExitName), value: terminatorByte)
+		let exitFunction = foreignFunctionIn(served, library: macosRtldDefault, name: name)
+		if exitFunction == 0 then servedRefused(foreignSettingsRefused)
+		__Raw.storeWord(served, offset: servedExit, value: exitFunction)
+		serveRequests(served)
+	end 'serveForeign'
+
+	// directoryLengthOf is the length of the directory of a zero-terminated path, its last separator the end, 0 for a path that has none.
+	function directoryLengthOf(path Count) returns Count
+		var length = terminatedLength(path)
+		while length != 0 and not isPathSeparator(__Raw.loadByte(path, offset: __Raw.wrappingSub(length, right: 1)) as Count) 'name'
+			length = __Raw.wrappingSub(length, right: 1)
+		end 'name'
+		return length
+	end 'directoryLengthOf'
+
+	// servedUnlessForked ends a process that is not the worker but one that a library forked of it, which came back from C as the worker
+	// did: it writes nothing in the section, which it does not have, wakes nobody, and runs nothing of C's, which is the worker's to run. It
+	// comes first wherever C comes back to the worker's code or calls it. A child of vfork shares its parent's memory, and may not come back.
+	function servedUnlessForked(served Count)
+		if osProcessId() != wordAt(served, offset: servedProcess) then __Raw.exitProcess(0)
+	end 'servedUnlessForked'
+
+	// foreignLibraryIn loads the library of a zero-terminated name and gives its handle, or 0, having told why. A name is looked for in the
+	// directory of the program's file first, and only where no file is there, where the loader looks, which knows nothing of that directory;
+	// a name that is a path is the loader's alone. The loader's errno tells nothing of a file that is not there, so an open of it decides.
+	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
+		var library = 0 as Count
+		var absent = true
+		if directoryLengthOf(name) == 0 'plain'
+			let directory = fieldAt(served, offset: servedDirectory)
+			let directoryBytes = terminatedLength(directory)
+			let nameBytes = terminatedLength(name)
+			let bytes = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryBytes, right: nameBytes), right: 1)
+			let path = servedPages(bytes)
+			if path == 0 then servedRefused(foreignNoMemoryRefused)
+			if directoryBytes != 0 then servedCopied(directory, target: path, count: directoryBytes)
+			if nameBytes != 0 then servedCopied(name, target: fieldAt(path, offset: directoryBytes), count: nameBytes)
+			library = libraryOpened(served, path: path)
+			absent = library == 0 and isAbsent(path)
+			servedPagesFreed(path, bytes: bytes)
+		end 'plain'
+		if absent then library = libraryOpened(served, path: name)
+		if library == 0 then notFoundTold(served, serving: serving)
+		return library
+	end 'foreignLibraryIn'
+
+	function libraryOpened(served Count, path Count) returns Count
+		let library = __Raw.callImport2("dlopen", arg1: path, arg2: macosRtldNow or macosRtldLocal)
+		servedUnlessForked(served)
+		return library
+	end 'libraryOpened'
+
+	// isAbsent is whether no file is at a zero-terminated path. The open waits for nobody, should a FIFO be there.
+	function isAbsent(path Count) returns bool
+		while true 'open'
+			let fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: macosOpenReadOnly or macosOpenNonblock, arg3: 0))
+			if interrupted(fd) then continue 'open'
+			if failed(fd) then return errnoOf(fd) == macosEnoent
+			closeFd(fd)
+			return false
+		end 'open'
+	end 'isAbsent'
+
+	// foreignFunctionIn is the address of the function of a zero-terminated name in a library, or 0 where it has none.
+	function foreignFunctionIn(served Count, library Count, name Count) returns Count
+		let address = __Raw.callImport2("dlsym", arg1: library, arg2: name)
+		servedUnlessForked(served)
+		return address
+	end 'foreignFunctionIn'
+
+	// loaderReason is the loader's zero-terminated text for the last call of it that failed, or 0.
+	function loaderReason(served Count) returns Count
+		let reason = __Raw.callImport0("dlerror")
+		servedUnlessForked(served)
+		return reason
+	end 'loaderReason'
 #endif

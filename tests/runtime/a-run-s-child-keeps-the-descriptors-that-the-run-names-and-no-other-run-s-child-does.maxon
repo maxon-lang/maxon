@@ -1,12 +1,12 @@
-// A Linux run that names descriptors (keepInChild) hands them to its child at their numbers, through the reaper's exec and the
-// child's, and no other descriptor that is closed on exec; a detached start hands them over its one exec. A child exits with the set
+// A run on Linux or macOS that names descriptors (keepInChild) hands them to its child at their numbers, on Linux through the reaper's
+// exec and the child's, and no other descriptor that is closed on exec; a detached start hands them over too. A child exits with the set
 // of the probed descriptors it holds, a bit each from the first, and writes a byte down each: the first two are pipes that runs
-// name, the third one that no run names. Once the program closes its write ends, each pipe ends though every run's reaper is
-// still there, so no reaper holds one.
+// name, the third one that no run names. Once the program closes its write ends, each pipe ends though every run's reaper or
+// anchor is still there, so none of those holds one.
 // with: runtime/members
 // with: runtime/wakes
 // with: runtime/watches
-// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
 //> a detached child of a run that names two descriptors:
 //>   the first named pipe: 1 bytes, then its end
@@ -20,7 +20,7 @@
 //>   naming two: 3
 //>   naming none: 0
 //> the program's descriptors are still closed on exec: true
-//> with every reaper still there:
+//> with every holder of a run's tree still there:
 //>   the first named pipe: 3 bytes, then its end
 //>   the second named pipe: 3 bytes, then its end
 //>   the pipe no run names: 0 bytes, then its end
@@ -76,11 +76,11 @@ function main() returns ExitCode
 	end 'codes'
 	var closedOnExec = true
 	for at in 0 upto pipes 'own'
-		if __Raw.syscall2(linuxSysFcntl, arg1: __Raw.wrappingAdd(firstProbed, right: at), arg2: linuxFcntlGetDescriptorFlags) != linuxFdCloseOnExec then closedOnExec = false
+		if fdExecFlags(__Raw.wrappingAdd(firstProbed, right: at)) != fdCloseOnExec then closedOnExec = false
 	end 'own'
 	line("the program's descriptors are still closed on exec: {closedOnExec}")
 	closeWriteEnds()
-	line("with every reaper still there:")
+	line("with every holder of a run's tree still there:")
 	drainedAll(readEnds, waits: false)
 	for at in 0 upto attachedRuns 'releases'
 		let run = wordAt(runs, offset: at * wordBytes)
@@ -100,7 +100,7 @@ function heldDescriptors() returns Count
 	var byte = 0 as Count
 	for at in 0 upto probed 'probed'
 		let fd = __Raw.wrappingAdd(firstProbed, right: at)
-		if fdOpen(fd) 'open'
+		if not failed(fdExecFlags(fd)) 'open'
 			held = held or ((1 as Count) shl at)
 			_ = writeAll(fd, data: __Raw.addressOf(byte), length: 1)
 		end 'open'
@@ -111,13 +111,13 @@ end 'heldDescriptors'
 // probePipes makes the pipes, their write ends closed on exec at the probed numbers, and gives their read ends, a word each.
 function probePipes() returns Count
 	let readEnds = allocUncounted(pipes * wordBytes)
-	let ends = allocUncounted(pipeFdsBytes)
+	let ends = allocUncounted(2 * wordBytes)
 	for at in 0 upto pipes 'pipes'
-		if failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec)) then panic("the test cannot make a pipe")
-		let writeEnd = __Raw.syscall3(linuxSysFcntl, arg1: pipeFd(ends, writeEnd: true), arg2: linuxFcntlDupCloseOnExec, arg3: firstProbed)
+		if eventChildPipe(ends, childWrites: true) != 0 then panic("the test cannot make a pipe")
+		let writeEnd = fdCopiedFrom(wordAt(ends, offset: wordBytes), lowest: firstProbed)
 		if writeEnd != __Raw.wrappingAdd(firstProbed, right: at) then panic("a probed descriptor is taken")
-		closeFd(pipeFd(ends, writeEnd: true))
-		__Raw.storeWord(readEnds, offset: at * wordBytes, value: pipeFd(ends, writeEnd: false))
+		closeFd(wordAt(ends, offset: wordBytes))
+		__Raw.storeWord(readEnds, offset: at * wordBytes, value: wordAt(ends, offset: 0))
 	end 'pipes'
 	freeUncounted(ends)
 	return readEnds
@@ -153,7 +153,7 @@ function startedRun(list Count, flags Count) returns Count
 	return run
 end 'startedRun'
 
-// ranToExit is a party's run to its child's exit, which leaves the run held, its reaper there.
+// ranToExit is a party's run to its child's exit, which leaves the run held, its reaper or anchor there.
 function ranToExit(list Count) returns Count
 	let run = startedRun(list, flags: 0)
 	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
@@ -170,7 +170,7 @@ function drainedAll(readEnds Count, waits bool)
 end 'drainedAll'
 
 function drained(label String, readEnd Count, waits bool)
-	if not waits then setFdStatusFlags(readEnd, flags: fdStatusFlags(readEnd) or linuxOpenNonblock)
+	if waits then setFdStatusFlags(readEnd, flags: fdStatusFlags(readEnd) xor openNonblock)
 	let buffer = allocUncounted(drainBytes)
 	var bytes = 0 as Count
 	enterBlocking()

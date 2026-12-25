@@ -156,6 +156,7 @@
 	end 'addPlaced'
 
 	// spawnWith fills the file actions and the attributes of the run's child, whose standard streams are the fds that the run names,
+	// which keeps the fds of the run's list (keepInChild) at their numbers,
 	// which joins the group of the run's anchor (leads a session of its own, where it is detached), moves to the zero-terminated directory
 	// unless that is noDirectory and executes the program with the environment that the vector of its entries is, and spawns it. It
 	// gives its pid, or -errno of the first step that failed: a file action or an attribute that is refused fails the spawn, as
@@ -167,6 +168,13 @@
 			let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: stream * wordBytes))
 			failure = firstFailure(failure, result: addStream(actions, stream: stream as StandardStream, fd: fd))
 		end 'streams'
+		let kept = wordAt(run, offset: runKeptFdsOffset)
+		if kept != noKeptFds 'kept'
+			for at in 1 upto __Raw.wrappingAdd(wordAt(kept, offset: 0), right: 1) 'listed'
+				let fd = wordAt(kept, offset: wordsBytes(at))
+				failure = firstFailure(failure, result: addPlaced(actions, fd: fd, at: fd))
+			end 'listed'
+		end 'kept'
 		if directory != noDirectory 'directory'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawn_file_actions_addchdir_np", arg1: actions, arg2: directory))
 		end 'directory'
@@ -178,7 +186,8 @@
 			var flags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
 			if (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0 'traced'
 				flags = flags or macosSpawnStartSuspended
-				// A traced child stays stopped until its debugger resumes it. When this process ends first, the kernel sends the
+				// A traced child stays stopped until its debugger resumes it, and a foreign library's worker, which is started so
+				// too, until it is seen to be of the program's image. When this process ends first, the kernel sends the
 				// child's group, orphaned, SIGHUP and then SIGCONT: SIGHUP's default action makes that the child's end, where an
 				// inherited ignored SIGHUP would let the SIGCONT resume it, untraced.
 				defaults = defaults or signalSetBit(macosSighup)

@@ -1,0 +1,48 @@
+// A program that is started with standard input closed, with input and error closed, and with all three closed opens a foreign library
+// and calls C as any other does: none of the section, the socket and the kqueue takes the place of a standard stream. The program is
+// started again by /bin/sh, which closes the streams; where there is no stream to write to, the exit code alone tells the answer.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+//> input closed: 0
+//> input and error closed: 0
+//> all three closed: 0
+
+let strlenIndex = 0 as Count
+
+let askMode = "ask"
+
+let runBoundMs = 15000 as Count
+
+let wrongAnswer = 3 as ExitCode
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: askMode) then return asked()
+	print("input closed: {startedWith("<&-")}\n")
+	print("input and error closed: {startedWith("<&- 2>&-")}\n")
+	print("all three closed: {startedWith("<&- >&- 2>&-")}\n")
+	return 0
+end 'main'
+
+function asked() returns ExitCode
+	let worker = clibrary()
+	known(worker, index: strlenIndex, name: "strlen", words: 1)
+	let length = wordOfText(worker, index: strlenIndex, word: 0, text: "maxon")
+	foreignClose(worker)
+	return 0 if length == 5 else wrongAnswer
+end 'asked'
+
+// startedWith has the shell close what the redirections name and start this program, and gives the exit code of it.
+function startedWith(redirections String) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: "/bin/sh")
+	token(argv, text: "-c")
+	token(argv, text: "exec \"$0\" {askMode} {redirections}")
+	token(argv, text: ownPath())
+	let result = runCollected(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+	let code = subprocessResultStatusCode(result)
+	subprocessResultRelease(result)
+	return code
+end 'startedWith'
