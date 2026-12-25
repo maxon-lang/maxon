@@ -1615,6 +1615,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 05:36:48 | 9cbcfc0b | A Linux run can name descriptors that its child keeps | 446539 | 8352 | 7432 | 7019 | 21165668 | 1669.1 | 1756.0 | eric-pc x64-windows | Lint +58.8% since f6d02133 | 4321 | 101611 | 9.4 | 1.3 | 2.2 | 30326 | — | 209289039245 (index 92.465278, 59de85c6) |
 | 2026-12-25 05:42:07 | c15d432c | The compiler reads which functions a library's file has: PE, ELF, Mach-O, archives, import libraries and text stubs | 449104 | 8430 | 7186 | 7241 | 21166756 | 1656.1 | 1745.0 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4303 | 101611 | 0.6 | 1.1 | 1.3 | 30491 | — | 210432605711 (index 92.459722, 9cbcfc0b) |
 | 2026-12-25 05:55:41 | 0599470d | The waits ledger names the two loops of the test of a last timer fired under a claim | 449104 | 8410 | 7369 | 7017 | 21166756 | 1660.8 | 1748.2 | eric-pc x64-windows | Lint +57.8% since f6d02133 | 4337 | 101611 | 0.7 | 0.8 | 1.7 | 30286 | — | 210487842974 (index 92.470020, c15d432c) |
+| 2026-12-25 06:14:32 | c888595e | The test of a sleep not due past the drain's end gives eventsPending the timers that it read | 449104 | 8399 | 7216 | 7005 | 21166756 | 1659.1 | 1748.0 | eric-pc x64-windows | Lint +57.8% since f6d02133 | 4314 | 101611 | 1.5 | 2.1 | 0.5 | 30276 | — | 210453161812 (index 92.620888, 0599470d) |
 
 ## Accepted rises
 
@@ -2389,6 +2390,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 05:36:48 | 9cbcfc0b | eric-pc x64-windows | 6 | 49193080 | 10681.9 | 14046 | 1107.1 | 1.998 | 2.33 | 1.89 | — | 32674870 | 2.000 |
 | 2026-12-25 05:42:07 | c15d432c | eric-pc x64-windows | 6 | 49193080 | 10681.9 | 14312 | 1106.9 | 1.998 | 2.22 | 1.87 | — | 32674870 | 2.000 |
 | 2026-12-25 05:55:41 | 0599470d | eric-pc x64-windows | 6 | 49193080 | 10681.9 | 13953 | 1110.1 | 1.998 | 2.18 | 1.84 | — | 32674870 | 2.000 |
+| 2026-12-25 06:14:32 | c888595e | eric-pc x64-windows | 6 | 49193080 | 10681.9 | 15078 | 1102.8 | 1.998 | 1.85 | 1.82 | — | 32674870 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
