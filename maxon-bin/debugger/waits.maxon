@@ -11,6 +11,8 @@ enum WakeSource
 	ring
 	client
 	deadline
+	// The output that a front end is held back from is due (HostWait.outputDueNanos).
+	held
 end 'WakeSource'
 
 typealias WakeSources = Array with WakeSource
@@ -28,25 +30,27 @@ typealias Arrivals = Array with Promise with Arrival
 typealias AskedReads = Array with Promise with jsonrpc.ClientRead
 
 // HostWait is what one wait on the program is for: its next event, and, for a front end that serves its client meanwhile, the
-// client's message (onLine) or the program's output (onOutput).
+// client's message (onLine) or the program's output (outputDueNanos).
 type HostWait
 	// boundMs is none for a wait with no bound, and 0 for a look at what has come.
 	var boundMs as Option with Count
 	var onLine as bool
-	var onOutput as bool
+	// outputDueNanos is the instant from which the program's queued output ends the wait, 0 for at once, and none for a wait that no
+	// output ends.
+	var outputDueNanos as Option with Count
 
 	static function within(boundMs Count) returns HostWait
-		return HostWait{boundMs: Option.some(boundMs), onLine: false, onOutput: false}
+		return HostWait{boundMs: Option.some(boundMs), onLine: false, outputDueNanos: Option.none}
 	end 'within'
 
-	static function serving(consumes boundMs Option with Count, onLine bool, onOutput bool) returns HostWait
-		return HostWait{boundMs: boundMs, onLine: onLine, onOutput: onOutput}
+	static function serving(consumes boundMs Option with Count, onLine bool, consumes outputDueNanos Option with Count) returns HostWait
+		return HostWait{boundMs: boundMs, onLine: onLine, outputDueNanos: outputDueNanos}
 	end 'serving'
 
 	// left is the wait with what an instant's time since has left of its bound.
 	function left(started InstantMs) returns HostWait
 		return match boundMs 'bound'
-			some(ms) gives HostWait.serving(Option.some(Clock.remainingMs(started, deadlineMs: ms as DurationMs) as Count), onLine: onLine, onOutput: onOutput)
+			some(ms) gives HostWait.serving(Option.some(Clock.remainingMs(started, deadlineMs: ms as DurationMs) as Count), onLine: onLine, outputDueNanos: outputDueNanos.clone())
 			none gives self.clone()
 		end 'bound'
 	end 'left'
@@ -170,6 +174,12 @@ type SessionWaits
 		end 'sources'
 	end 'giveUpProgram'
 
+	// giveUpBounds ends the waits for a time, which are one wait's own: a session at rest wakes for none.
+	function giveUpBounds(mutates self)
+		self.giveUp(WakeSource.deadline)
+		self.giveUp(WakeSource.held)
+	end 'giveUpBounds'
+
 	function unparked(mutates self, i Count) returns Promise with Arrival
 		_ = try sources.remove(i) otherwise panic("{sourcePastList}")
 		return try arrivals.remove(i) otherwise panic("{sourcePastList}")
@@ -229,10 +239,11 @@ function clientSpoke(consumes asked Promise with jsonrpc.ClientRead) returns Arr
 	return Arrival.line(await asked)
 end 'clientSpoke'
 
-function boundPassed(boundMs Count) returns Arrival
-	sleep(boundMs as Milliseconds)
-	return Arrival.woke(WakeSource.deadline)
-end 'boundPassed'
+// timePassed is the arrival of a source that is a time.
+function timePassed(source WakeSource, afterMs Count) returns Arrival
+	sleep(afterMs as Milliseconds)
+	return Arrival.woke(source)
+end 'timePassed'
 
 function programEnded(consumes program ProcessIdentity) returns Arrival
 	_ = try program.waitExit() otherwise (e) 'unwatched'

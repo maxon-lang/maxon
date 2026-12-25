@@ -10,13 +10,19 @@ function toldProgram(mutates client DapClient, consumes meeting harness.Rendezvo
 		panic("{what}: the launch failed: {e.message()}. {client.adapterErrorsReport()}")
 	end 'unlaunched'
 	var met = meeting
-	let told = try met.heard(IdentityWaitMs) otherwise (e) 'untold'
+	let program = toldProcess(met, what: what)
+	met.close()
+	return program
+end 'toldProgram'
+
+// toldProcess is the open process whose identity is the next one told at meeting.
+function toldProcess(mutates meeting harness.Rendezvous, what String) returns ProcessHandle
+	let told = try meeting.heard(IdentityWaitMs) otherwise (e) 'untold'
 		panic("{what}: the program told no identity: {e.explained()}")
 	end 'untold'
-	met.close()
 	let identity = try ProcessIdentity.fromString(told) otherwise panic("{what}: '{told}' is no process identity")
-	return try identity.open() otherwise panic("{what}: its program {identity} could not be opened")
-end 'toldProgram'
+	return try identity.open() otherwise panic("{what}: its process {identity} could not be opened")
+end 'toldProcess'
 
 // launchedToRun has client launch executable and start it, with a breakpoint where stopping is true.
 function launchedToRun(mutates client DapClient, executable FilePath, source FilePath, stopping bool) throws DapClientError
@@ -71,39 +77,67 @@ test 'Ctrl-C ends the adapter of a stopped program and leaves none of its files'
 	#endif
 end 'Ctrl-C ends the adapter of a stopped program and leaves none of its files'
 
-// The code of a process that the close of a job's last handle ended (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), where the end of a
-// debugger alone ends its debuggee with STATUS_DEBUGGER_INACTIVE and the end of this test's own tree gives 1.
-let ClosedJobExitCode = 0 as ExitInt
+#if os(Windows)
+	// The code of a process that the close of a job's last handle ended (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+	let ClosedJobExitCode = 0 as ExitInt
 
-function endingSaid(status Reading with TerminationStatus) returns String
-	return match status 'status'
-		value(ending) gives ending.description()
-		unsupported or
-		denied or
-		ended gives "ended with a status that cannot be read"
-	end 'status'
-end 'endingSaid'
+	// The code of a debuggee whose debug object closed: 0xC0000354, STATUS_DEBUGGER_INACTIVE.
+	let ClosedDebugObjectExitCode = 3221226324 as ExitInt
 
-let KilledAdapterCaseDirName = "dap-killed"
+	let KilledAdapterCaseDirName = "dap-killed"
 
-test 'the program of a killed adapter ends with it, by the adapter s own job'
+	// endingOf is how process ended within AdapterExitDeadlineMs, in words. One that did not is ended, so that none outlives the case.
+	function endingOf(process ProcessHandle, what String) returns String
+		let waited = try process.waitExit(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise panic("{what}: a process of its program cannot be waited for")
+		return match waited 'process'
+			ended(status) gives endingSaid(status)
+			stillRunning gives outlivingSaid(process, what: what)
+		end 'process'
+	end 'endingOf'
+
+	function outlivingSaid(process ProcessHandle, what String) returns String
+		_ = harness.endedIfAlive(process, identity: process.identity(), what: what)
+		return "still running"
+	end 'outlivingSaid'
+
+	function endingSaid(status Reading with TerminationStatus) returns String
+		return match status 'status'
+			value(ending) gives ending.description()
+			unsupported or
+			denied or
+			ended gives "ended with a status that cannot be read"
+		end 'status'
+	end 'endingSaid'
+#endif
+
+// The death of the adapter closes its handles in no order that the case knows, and the close of the debug object ends the debuggee as the
+// close of the job does, so either code is right for the program. A sleeper that the program detached is no debuggee and is in none of the
+// jobs that the program itself holds, so the adapter's job alone ends it.
+test 'the program of a killed adapter ends with it, and so does what the program detached, by the adapter s own job'
 	#if os(Windows)
 		if not (try harness.sessionsRun()) then return
 		let what = "the killed debug adapter"
-		let (meeting, staged, executable) = harness.stagedDebuggee(KilledAdapterCaseDirName, what: what)
+		let (meeting, staged, executable) = harness.stagedDebuggee(KilledAdapterCaseDirName, what: what, startsSleeper: true)
 		let source = staged.tree.join(harness.StagedProgramFileName)
 		var client = DapClient.start(environment: staged.environment())
-		let program = toldProgram(client, meeting: meeting, executable: executable, source: source, stopping: false, what: what)
+		try launchedToRun(client, executable: executable, source: source, stopping: false) otherwise (e) 'unlaunched'
+			panic("{what}: the launch failed: {e.message()}. {client.adapterErrorsReport()}")
+		end 'unlaunched'
+		var met = meeting
+		let sleeper = toldProcess(met, what: what)
+		let program = toldProcess(met, what: what)
+		met.close()
 		client.sent(Signal.kill)
-		// The program's end comes first: the release of the adapter ends what is left of its tree.
-		let waited = try program.waitExit(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise panic("{what}: its program cannot be waited for")
+		// The two ends come first: the release of the adapter ends what is left of its tree.
+		let programSaid = endingOf(program, what: what)
+		let sleeperSaid = endingOf(sleeper, what: what)
 		_ = client.endOf(Signal.kill)
 		program.close()
+		sleeper.close()
 		staged.discard()
-		let said = match waited 'program'
-			ended(status) gives endingSaid(status)
-			stillRunning gives "still running"
-		end 'program'
-		try Expect.equal(said, expected: TerminationStatus.exited(ClosedJobExitCode).description(), message: "its job's close ends the program of {what}")
+		let byJob = TerminationStatus.exited(ClosedJobExitCode).description()
+		let byDebugObject = TerminationStatus.exited(ClosedDebugObjectExitCode).description()
+		try Expect.isTrue(programSaid == byJob or programSaid == byDebugObject, message: "the program of {what} ends by the close of its job ({byJob}) or of its debug object ({byDebugObject}), and it is {programSaid}")
+		try Expect.equal(sleeperSaid, expected: byJob, message: "the close of the adapter's job ends the sleeper that the program of {what} detached")
 	#endif
-end 'the program of a killed adapter ends with it, by the adapter s own job'
+end 'the program of a killed adapter ends with it, and so does what the program detached, by the adapter s own job'

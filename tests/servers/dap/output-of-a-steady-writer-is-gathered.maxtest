@@ -1,0 +1,121 @@
+let SteadyCaseDirName = "dap-a-steady-writer"
+
+let UnreadCaseDirName = "dap-an-unread-writer"
+
+typealias WriterLine = int(1 to i64.max)
+
+typealias WorkNanos = int(0 to 1000000)
+
+let SteadyLines = 4000 as WriterLine
+
+// The work before each line: far longer than the write of one, so that a debugger that reads as fast as it can finds one line at a time.
+let SteadyWorkNanos = 20000 as WorkNanos
+
+// Lines of 100 bytes and more, about 8 MB: past all that the pipes and the queue of an adapter hold.
+let UnreadLines = 80000 as WriterLine
+
+let UnreadPadding = "................................................................................................"
+
+// One line in so many goes to standard error.
+let ErrorLineEvery = 100
+
+let RanPrefix = "ran "
+
+// How long an output event is held after one, and how much is held no longer: `maxon dap`'s own.
+let OutputSpacingMs = 10
+
+let OutputPieceBytes = 65536
+
+// The event of the first line, that of what is held at the end, and one for each rounding of the two divisions.
+let EventsBeside = 4
+
+// How long the client leaves the output unread. The case is right however little of it the program needs to be blocked.
+let UnreadMs = 1000 as SocketDeadlineMs
+
+let WriterEndMs = 10000 as SocketDeadlineMs
+
+// writerSource is a program that works before each of its lines and says last how many milliseconds it ran, then runs the statements
+// after it.
+function writerSource(lines WriterLine, workNanos WorkNanos, padding String, after StringArray) returns String
+	var statements = ["let started = Clock.nowNanos()", "for i in 1 to {lines} 'lines'", "\tlet from = Clock.nowNanos()", "\twhile Clock.elapsedNanos(from) < {workNanos} 'works'", "\t\tcontinue", "\tend 'works'", "\tif i mod {ErrorLineEvery} == 0 'toError'", "\t\tprintError(\"line \{i\}{padding}\\n\")", "\tend 'toError' else 'toOutput'", "\t\tprint(\"line \{i\}{padding}\\n\")", "\tend 'toOutput'", "end 'lines'", "print(\"{RanPrefix}\{Clock.elapsedNanos(started) / 1000000\}\\n\")"]
+	statements.append(after.clone())
+	statements.push("return 0")
+	return "{harness.sourceText([harness.functionSource("main", statements: statements), "", harness.cameToSource()])}\n"
+end 'writerSource'
+
+// expectGathered holds the output to every line of a writer in order and its last word, and its events to what the time the program ran
+// and the bytes it wrote allow.
+function expectGathered(pieces DapOutputPieceArray, lines WriterLine, padding String) throws TestFailure
+	let text = dapOutputOf(pieces, category: StdoutCategory)
+	let arrived = text.split(harness.LineFeed)
+	try Expect.equal(arrived.count(), expected: (lines as ElementIndex) + 2, message: "every line comes before the program's end is told, the program's last word after them")
+	for i in 0 upto lines as ElementIndex 'eachLine'
+		let line = try arrived.get(i) otherwise panic("a line vanished")
+		if line != "line {i + 1}{padding}" then try Expect.fail("line {i + 1} of the program arrived as `{line}`")
+	end 'eachLine'
+	let last = try arrived.get(lines as ElementIndex) otherwise panic("the last word vanished")
+	let ran = try int.fromString(last.replace(RanPrefix, with: "")) otherwise panic("the program's last word is no time: {last}")
+	let ranMs = try ran as ElementIndex otherwise panic("the program ran for less than no time: {last}")
+	let most = ranMs / OutputSpacingMs + text.byteLength() / OutputPieceBytes + EventsBeside
+	try Expect.isTrue(pieces.count() <= most, message: "a program that ran {ranMs} ms and wrote {text.byteLength()} bytes makes at most {most} `{OutputEvent}` events, and it made {pieces.count()}")
+end 'expectGathered'
+
+test 'every line of a program that works a little before each comes in order, in no more events than one for each 10 ms'
+	if not (try harness.sessionsRun()) then return
+	var session = BacklogSession.create(harness.debuggeeIn(SteadyCaseDirName, source: writerSource(SteadyLines, workNanos: SteadyWorkNanos, padding: "", after: StringArray.create(0))))
+	try dapRunSession(session, completing: "run the steady writer to its exit")
+	harness.discardStagedDir(harness.testScratchDir().join(SteadyCaseDirName))
+	try expectGathered(session.pieces, lines: SteadyLines, padding: "")
+end 'every line of a program that works a little before each comes in order, in no more events than one for each 10 ms'
+
+// UnreadSession reads nothing while its program writes, until the wait for the program to say that it wrote all has run out.
+type UnreadSession implements DapSession
+	let executable as FilePath
+	var meeting as harness.Rendezvous
+	export var wroteAllUnread as bool
+	export var pieces as DapOutputPieceArray
+
+	static function create(consumes executable FilePath, consumes meeting harness.Rendezvous) returns UnreadSession
+		return Self{executable: executable, meeting: meeting, wroteAllUnread: true, pieces: DapOutputPieceArray.create(0)}
+	end 'create'
+
+	function close(destructs self)
+		self.meeting.close()
+	end 'close'
+
+	function saysItWroteAll(mutates self) returns bool
+		_ = try self.meeting.heard(UnreadMs) otherwise return false
+		return true
+	end 'saysItWroteAll'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		self.wroteAllUnread = self.saysItWroteAll()
+		self.pieces = try client.collectOutputUntil(ExitedEvent)
+		if not self.wroteAllUnread 'saysSo'
+			_ = try self.meeting.heard(WriterEndMs) otherwise (failure) 'unsaid'
+				throw DapClientError.failed(failure.explained())
+			end 'unsaid'
+		end 'saysSo'
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'UnreadSession'
+
+test 'a program whose client does not read is blocked, and all that it wrote comes in order once the client reads'
+	if not (try harness.sessionsRun()) then return
+	let meeting = harness.Rendezvous.open()
+	let said = ["if not cameTo(\"{meeting.port()}\", said: \"wrote all\", held: false) then return 1"]
+	let executable = harness.debuggeeIn(UnreadCaseDirName, source: writerSource(UnreadLines, workNanos: 0, padding: UnreadPadding, after: said))
+	var session = UnreadSession.create(executable, meeting: meeting)
+	let ran = CountedRun.of(session)
+	let wroteAllUnread = session.wroteAllUnread
+	let pieces = session.pieces.clone()
+	session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(UnreadCaseDirName))
+	try Expect.equal(ran.problem, expected: "", message: "the session completes: {ran.errors}")
+	try Expect.isFalse(wroteAllUnread, message: "a program is blocked while its client reads nothing, so the adapter queues no more than the pipes hold")
+	try expectGathered(pieces, lines: UnreadLines, padding: UnreadPadding)
+end 'a program whose client does not read is blocked, and all that it wrote comes in order once the client reads'

@@ -217,7 +217,7 @@ export type FrontEnd
 	function settledWithin(mutates self, mutates session DebugSession with H, input jsonrpc.ClientInput.handle) uses H returns DebugReplies where H implements DebugHost
 		let started = Clock.nowMs()
 		let ordered = atEnd == AtEndOfInput.ordered
-		let ask = HostWait.serving(Option.some(session.engine.budgetMs), onLine: ordered, onOutput: true)
+		let ask = HostWait.serving(Option.some(session.engine.budgetMs), onLine: ordered, outputDueNanos: Option.some(0))
 		while not (ordered and self.feed.inputEnded()) 'moving'
 			if ordered then self.feed.ask(input)
 			match consumes session.advance(self.feed.clientLine, ask: ask.left(started)) 'progress'
@@ -371,7 +371,7 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 				line(text) gives s.run(text)
 				terminate gives terminated(s)
 			end 'ask'
-			c.relayed(s.takeOutput())
+			relayOutput(s, client: c)
 			c.answered(replies, state: s.engine.state, sources: s.engine.sources)
 		end 'asks'
 	end 'messages'
@@ -386,15 +386,27 @@ function awaitedRead(mutates session DebugSession with H, mutates client Session
 	while true 'arrivals'
 		match consumes session.awaitClient(line, relaysOutput: true) 'awaited'
 			message(read) then return read
-			output(lines) then client.relayed(lines)
+			output(lines) then relayLines(session, client: client, lines: lines)
 			settled(replies) then relaySettlement(session, client: client, replies: replies)
 		end 'awaited'
 	end 'arrivals'
 	panic("debugger: the wait for a client's message ended without one")
 end 'awaitedRead'
 
+// relayOutput sends the client all that the program has written, what was held among it: before a settlement and before an answer.
+function relayOutput(mutates session DebugSession with H, mutates client SessionClient) uses H where H implements DebugHost
+	let lines = session.takeOutput()
+	relayLines(session, client: client, lines: lines)
+end 'relayOutput'
+
+function relayLines(mutates session DebugSession with H, mutates client SessionClient, consumes lines StringArray) uses H where H implements DebugHost
+	if lines.count() == 0 then return
+	client.relayed(lines)
+	session.outputSent()
+end 'relayLines'
+
 function relaySettlement(mutates session DebugSession with H, mutates client SessionClient, consumes replies DebugReplies) uses H where H implements DebugHost
-	client.relayed(session.takeOutput())
+	relayOutput(session, client: client)
 	client.settled(replies, state: session.engine.state, sources: session.engine.sources)
 end 'relaySettlement'
 

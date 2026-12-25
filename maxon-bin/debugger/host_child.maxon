@@ -3,6 +3,59 @@
 
 let outputLineCap = 65536 as LineCap
 
+// gatheredOutputBytes is about how much of the program's output is one piece to a front end, which a turn of the pump gathers no more
+// than and which is held back no longer: what a pipe holds, on the systems a program is debugged on.
+let gatheredOutputBytes = 65536 as Count
+
+// OutputPump is what the program's output is read through: a look takes what the pipe holds, with no wait, and handOut gives the sink
+// the next line of what the looks took, and false once none is left.
+interface OutputPump
+	function look(mutates self)
+	function handOut(mutates self, mutates into OutputSink) returns bool
+end 'OutputPump'
+
+type ChildPump implements OutputPump
+	var pump as __ReadyPump
+
+	static function over(consumes pump __ReadyPump) returns ChildPump
+		return ChildPump{pump: pump}
+	end 'over'
+
+	function look(mutates self)
+		pump.look()
+	end 'look'
+
+	function handOut(mutates self, mutates into OutputSink) returns bool
+		return pump.handOut(into)
+	end 'handOut'
+end 'ChildPump'
+
+// gathered queues the program's output for one turn, up to the deadline where one is given: the lines an earlier turn left, then those
+// of a look at the pipe, and of another while a look brings lines and the turn has gathered less than gatheredOutputBytes, as lldb-dap
+// reads its program's output until a read gives none. So the lines of a program that writes faster than they are read are one piece to a
+// front end and not one for each read, the lines of a slow one wait for nothing, and a flood does not hold the debugger.
+function gathered(mutates pump P, mutates output OutputSink, deadlineNanos Option with Count) uses P where P implements OutputPump
+	if not handedOut(pump, output: output, deadlineNanos: deadlineNanos) then return
+	let before = output.queuedBytes
+	while minus(output.queuedBytes, by: before) < gatheredOutputBytes 'looks'
+		let had = output.queuedBytes
+		pump.look()
+		if not handedOut(pump, output: output, deadlineNanos: deadlineNanos) or output.queuedBytes == had then return
+	end 'looks'
+end 'gathered'
+
+// handedOut queues the lines that the pump's looks took, and says whether it came to their end before the deadline.
+function handedOut(mutates pump P, mutates output OutputSink, deadlineNanos Option with Count) uses P returns bool where P implements OutputPump
+	while pump.handOut(output) 'lines'
+		let passed = match deadlineNanos 'deadline'
+			some(nanos) gives (Clock.nowNanos() as Count) >= nanos
+			none gives false
+		end 'deadline'
+		if passed then return false
+	end 'lines'
+	return true
+end 'handedOut'
+
 typealias TraceCell = Cell with TraceRing
 
 // ChildStart is the program started as the debugger's traced child, or why it was not.
@@ -18,7 +71,7 @@ end 'notAPath'
 
 type ProgramChild
 	var child as StreamingSubprocess
-	var pump as __ReadyPump
+	var pump as ChildPump
 	var output as OutputSink
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
@@ -64,7 +117,7 @@ type ProgramChild
 		end 'unwatched'
 		let identity = watched.identity()
 		watched.close()
-		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none})
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
@@ -106,29 +159,14 @@ type ProgramChild
 	end 'outputFailure'
 
 	// pumpOutput queues what the program has written, without a wait for more: nothing where capped and the queue is at its cap, and up
-	// to the deadline where one is given, which leaves the lines past it to the next turn. A turn looks at the pipe once, after the lines
-	// an earlier one left, so a program that floods its output neither holds the debugger nor grows what is left. It keeps what a traced
-	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
-	// newest events of a full one.
+	// to the deadline where one is given, which leaves the lines past it to the next turn (gathered). It keeps what a traced one wrote to
+	// its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the newest events of a
+	// full one.
 	function pumpOutput(mutates self, capped bool, deadlineNanos Option with Count)
 		self.drainStream()
 		if child.released or (capped and output.isFull()) then return
-		if not self.handedOut(deadlineNanos) then return
-		pump.look()
-		_ = self.handedOut(deadlineNanos)
+		gathered(pump, output: output, deadlineNanos: deadlineNanos)
 	end 'pumpOutput'
-
-	// handedOut queues the lines of the pump's last look, and says whether it came to their end before the deadline.
-	function handedOut(mutates self, deadlineNanos Option with Count) returns bool
-		while pump.handOut(output) 'lines'
-			let passed = match deadlineNanos 'deadline'
-				some(nanos) gives (Clock.nowNanos() as Count) >= nanos
-				none gives false
-			end 'deadline'
-			if passed then return false
-		end 'lines'
-		return true
-	end 'handedOut'
 
 	function drainStream(mutates self)
 		if trace.isEmpty() then return
@@ -164,16 +202,26 @@ type ProgramChild
 		self.parkOutput(capped)
 		self.parkRing()
 		let left = ask.left(started)
-		if left.boundMs.isSome() and not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async boundPassed(left.boundMs.clone().unwrap()))
+		if left.boundMs.isSome() and not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async timePassed(WakeSource.deadline, afterMs: left.boundMs.clone().unwrap()))
+		self.parkHeld(ask)
 		return waits.next(line)
 	end 'next'
+
+	// parkHeld parks the instant that the queued output is due at, where output is held.
+	function parkHeld(mutates self, ask HostWait)
+		if output.lines.count() == 0 or not ask.outputDueNanos.isSome() or waits.isParked(WakeSource.held) then return
+		let now = Clock.nowNanos() as Count
+		let due = ask.outputDueNanos.clone().unwrap()
+		let left = minus(due, by: now) if due > now else 0
+		waits.park(WakeSource.held, arrival: async timePassed(WakeSource.held, afterMs: plus(left, by: nanosPerMilli - 1) / nanosPerMilli))
+	end 'parkHeld'
 
 	function parkOutput(mutates self, capped bool)
 		if child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
 		#if bootstrap(true)
 			waits.park(WakeSource.output, arrival: async lookedAgain(WakeSource.output))
 		#else
-			match consumes pump.readable() 'open'
+			match consumes pump.pump.readable() 'open'
 				some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
 				none then return
 			end 'open'
@@ -192,7 +240,7 @@ type ProgramChild
 
 	// isWoken is whether what a front end waits for beside the program's events is there to take.
 	function isWoken(line ClientLine, ask HostWait) returns bool
-		return (ask.onLine and line.hasCome()) or (ask.onOutput and output.lines.count() > 0)
+		return (ask.onLine and line.hasCome()) or output.isDue(ask, nowNanos: Clock.nowNanos() as Count)
 	end 'isWoken'
 
 	// settled is what the sources that came make of a wait that has no event of the program's to report, none where it goes on.

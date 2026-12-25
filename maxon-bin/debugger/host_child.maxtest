@@ -52,3 +52,103 @@ test 'a take of the output of a program that writes blank lines without pause en
 	end 'untilItWrites'
 	child.finish()
 end 'a take of the output of a program that writes blank lines without pause ends'
+
+// WrittenLines is a pump of a program that has lines yet to write, and has written some more of them by each look.
+type WrittenLines implements OutputPump
+	var toWrite as Count
+	let perLook as Count
+	var taken as Count
+	var looks as Count
+
+	static function make(lines Count, perLook Count) returns WrittenLines
+		return WrittenLines{toWrite: lines, perLook: perLook, taken: 0, looks: 0}
+	end 'make'
+
+	function look(mutates self)
+		let written = perLook if perLook < toWrite else toWrite
+		toWrite = minus(toWrite, by: written)
+		taken = plus(taken, by: written)
+		looks = table.successor(looks)
+	end 'look'
+
+	function handOut(mutates self, mutates into OutputSink) returns bool
+		if taken == 0 then return false
+		taken = minus(taken, by: 1)
+		into.heard(StdioStream.stdout, text: writtenLine)
+		return true
+	end 'handOut'
+end 'WrittenLines'
+
+// A line of 16 bytes with its line feed, so gatheredOutputBytes are 4096 of them.
+let writtenLine = "fifteen letters"
+
+let gatheredLines = 4096 as Count
+
+// pieces are the counts of lines that each turn gives a front end, each before a blank, to the first turn that gives none.
+function pieces(mutates pump WrittenLines) returns String
+	var output = OutputSink.new()
+	var counts = ""
+	while true 'turns'
+		gathered(pump, output: output, deadlineNanos: Option.none as Option with Count)
+		let lines = exchange(output.lines, value: StringArray.create(0))
+		output.queuedBytes = 0
+		if lines.count() == 0 then return counts
+		counts = "{counts}{lines.count()} "
+	end 'turns'
+	panic("host child test: the turns ended")
+end 'pieces'
+
+test 'the lines of a program that writes while its output is read are one piece up to the size of a piece'
+	var fast = WrittenLines.make(4000, perLook: 10)
+	try Expect.equal(pieces(fast), expected: "4000 ", message: "what a piece holds is one")
+	var flood = WrittenLines.make(3 * gatheredLines, perLook: 64)
+	try Expect.equal(pieces(flood), expected: "4096 4096 4096 ", message: "a flood is given by the piece")
+end 'the lines of a program that writes while its output is read are one piece up to the size of a piece'
+
+test 'a line that no other follows waits for one look more'
+	var slow = WrittenLines.make(1, perLook: 1)
+	var output = OutputSink.new()
+	gathered(slow, output: output, deadlineNanos: Option.none as Option with Count)
+	try Expect.equal(output.lines.count(), expected: 1, message: "the line is given")
+	try Expect.equal(slow.looks, expected: 2, message: "the looks for it")
+end 'a line that no other follows waits for one look more'
+
+// The instant that output is held until in the tests of its due.
+let heldUntilNanos = 5000000 as Count
+
+test 'held output is due at its instant or once it is a piece, and at once where none was sent lately'
+	let held = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(heldUntilNanos))
+	let atOnce = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(0))
+	var output = OutputSink.new()
+	try Expect.isFalse(output.isDue(atOnce, nowNanos: heldUntilNanos), message: "no output is never due")
+	output.heard(StdioStream.stdout, text: writtenLine)
+	try Expect.isTrue(output.isDue(atOnce, nowNanos: 1), message: "the first line goes at once")
+	try Expect.isFalse(output.isDue(held, nowNanos: heldUntilNanos - 1), message: "a line is held before its instant")
+	try Expect.isTrue(output.isDue(held, nowNanos: heldUntilNanos), message: "a line goes at its instant")
+	try Expect.isFalse(output.isDue(HostWait.within(1), nowNanos: heldUntilNanos), message: "output ends no wait that is not for it")
+	for lines in 2 to gatheredLines 'toAPiece'
+		output.heard(StdioStream.stdout, text: writtenLine)
+		try Expect.equal(output.isDue(held, nowNanos: 1), expected: lines == gatheredLines, message: "{lines} lines go before their instant only where they are a piece")
+	end 'toAPiece'
+end 'held output is due at its instant or once it is a piece, and at once where none was sent lately'
+
+test 'the instant of held output is waited for only while output is held'
+	var launch = ProgramLaunch.make("/bin/echo", arguments: ["one line"])
+	if table.onWindows() then launch = ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
+	var child = startedChild(launch)
+	let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(u64.max))
+	child.parkHeld(ask)
+	let idle = child.waits.isParked(WakeSource.held)
+	child.output.heard(StdioStream.stdout, text: writtenLine)
+	child.parkHeld(HostWait.within(1))
+	let unasked = child.waits.isParked(WakeSource.held)
+	child.parkHeld(HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(plus(Clock.nowNanos() as Count, by: outputHoldNanos))))
+	let holding = child.waits.isParked(WakeSource.held)
+	child.waits.giveUpBounds()
+	let over = child.waits.isParked(WakeSource.held)
+	child.finish()
+	try Expect.isFalse(idle, message: "a session with no output held waits for no instant")
+	try Expect.isFalse(unasked, message: "a wait that is not for output waits for no instant")
+	try Expect.isTrue(holding, message: "held output waits for its instant")
+	try Expect.isFalse(over, message: "the instant is given up with the wait")
+end 'the instant of held output is waited for only while output is held'

@@ -11,18 +11,20 @@ type CodeHost implements DebugHost
 	var events as ScriptedEvents
 	var shown as ShownThreads
 	var stepsBegun as Count
+	// written are the lines that each take of the output gives, in order, and none once they are given.
+	var written as StringArray
 
 	static function new() returns CodeHost
 		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)))
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0)}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0)}
 	end 'stepping'
 
 	function readSystem(address Count, count Count) returns Option with ByteArray
@@ -51,6 +53,10 @@ type CodeHost implements DebugHost
 			some(s) then self.show(s)
 			none then break
 		end 'shows'
+		if speaks(next.event) 'spoken'
+			let read = line.awaited()
+			line.read = Option.some(read)
+		end 'spoken'
 		return next.event.clone()
 	end 'wait'
 
@@ -143,7 +149,10 @@ type CodeHost implements DebugHost
 	end 'ended'
 
 	function takeOutput(mutates self) returns StringArray
-		return StringArray.create(0)
+		if written.count() == 0 then return StringArray.create(0)
+		let line = written.remove(0)
+		if line == "" then return StringArray.create(0)
+		return [line]
 	end 'takeOutput'
 
 	function outputFailure() returns Option with String
@@ -154,6 +163,20 @@ type CodeHost implements DebugHost
 		panic("the debug stream was read")
 	end 'traceAnswer'
 end 'CodeHost'
+
+// speaks is whether a script's event is the client's message, which woken stands for.
+function speaks(event HostEvent) returns bool
+	return match event 'event'
+		woken gives true
+		timedOut or
+		exited or
+		loader or
+		singleStep or
+		fault or
+		breakpoint or
+		paused gives false
+	end 'event'
+end 'speaks'
 
 typealias ThreadBases = table.IntMap with Count
 

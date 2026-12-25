@@ -199,6 +199,9 @@ public type DapClient
 		return false
 	end 'holdsEvent'
 
+	// awaitMessageMatching is the first message that matches, kept or new. Output counts toward no budget, here or in
+	// collectOutputUntil: how many events carry it is the program's and the adapter's affair. What ends a wait for a message that
+	// never comes is the reader's bound on a silence, the budget of the other messages, and the deadline of the test's file.
 	function awaitMessageMatching(mutates self, matches DapMessageTest, wanted String) returns JsonDoc throws DapClientError
 		for at in 0 upto self.stashed.count() 'stashed'
 			let kept = try self.stashed.get(at) otherwise panic("DapClient: a kept message vanished")
@@ -214,9 +217,9 @@ public type DapClient
 			let doc = try Json.parse(body) otherwise throw DapClientError.failed("a message of the adapter is not JSON: {body}")
 			if matches(doc) then return doc
 			self.stashed.push(body)
-			read = read + 1
+			if not dapIsEvent(doc, kind: OutputEvent) then read = read + 1
 		end 'await'
-		throw DapClientError.failed("{wanted} did not arrive among {harness.UnaddressedMessageBudget} messages")
+		throw DapClientError.failed("{wanted} did not arrive among {harness.UnaddressedMessageBudget} messages that are not output")
 	end 'awaitMessageMatching'
 
 	// collectOutputUntil is the output that arrives before the first event of the kind until, kept or new; every other
@@ -253,10 +256,10 @@ public type DapClient
 				collected.push(try dapOutputPieceOf(doc))
 			end 'anOutput' else 'somethingElse'
 				self.stashed.push(body)
+				read = read + 1
 			end 'somethingElse'
-			read = read + 1
 		end 'await'
-		throw DapClientError.failed("a `{until}` event did not arrive among {harness.UnaddressedMessageBudget} messages")
+		throw DapClientError.failed("a `{until}` event did not arrive among {harness.UnaddressedMessageBudget} messages that are not output")
 	end 'collectOutputUntil'
 
 	function readBody(mutates self, wanted String) returns String throws DapClientError

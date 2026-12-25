@@ -512,6 +512,10 @@ let colonByte = 58 as Byte
 // finishRounds is how many stops a program that is let finish may still make, maxon's DetachRoundCap.
 let finishRounds = 64 as Count
 
+// outputHoldNanos is how long the program's output is held for a client once it was sent some: 10 ms, so that a program that writes
+// steadily makes no more than about 100 events a second.
+let outputHoldNanos = 10000000 as Count
+
 // DebugSession is a session's engine, whether the reader has quit, the green thread `gt` selected and the logical frame `frame`
 // selected, none for none.
 type DebugSession uses H where H implements DebugHost
@@ -522,15 +526,22 @@ type DebugSession uses H where H implements DebugHost
 	// motionAsked is whether the last command began a motion or asked the pending one to pause: what a front end that answers
 	// a command once the program stops waits on.
 	var motionAsked as bool
+	// outputDueNanos is the instant that output is held until, for a front end that relays it.
+	var outputDueNanos as Count
 
 	static function make(consumes engine DebugEngine with H) returns Self
-		return Self{engine: engine, over: false, selected: Option.none, frameAt: Option.none, motionAsked: false}
+		return Self{engine: engine, over: false, selected: Option.none, frameAt: Option.none, motionAsked: false, outputDueNanos: 0}
 	end 'make'
 
 	// takeOutput is the lines the program wrote since the last take, the one way out of the host's output queue.
 	function takeOutput(mutates self) returns StringArray
 		return engine.host.takeOutput()
 	end 'takeOutput'
+
+	// outputSent holds what the program writes from now for outputHoldNanos, for a client that was just sent some of its output.
+	function outputSent(mutates self)
+		outputDueNanos = plus(Clock.nowNanos() as Count, by: outputHoldNanos)
+	end 'outputSent'
 
 	// outputFailure is why a read of the program's output failed, which ends the session, or none.
 	function outputFailure() returns Option with String
@@ -623,11 +634,15 @@ type DebugSession uses H where H implements DebugHost
 	end 'begun'
 
 	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, and its settlement
-	// is given where it comes first, with the message still asked. A front end that relays the program's output is given it as it comes
-	// the same way; one that does not finds it in the queue at its next answer.
+	// is given where it comes first, with the message still asked. A front end that relays the program's output is given it the same way:
+	// at once where it was sent none lately, and otherwise what gathers until outputDueNanos or is a piece before (OutputSink.isDue). What
+	// is held is given before a message, and a settlement leaves it to the take before it. A front end that relays none finds it in the
+	// queue at its next answer.
 	function awaitClient(mutates self, mutates line ClientLine, relaysOutput bool) returns Awaited
+		var due = Option.none as Option with Count
+		if relaysOutput then due = Option.some(outputDueNanos)
 		while engine.isMoving() and not line.hasCome() 'advancing'
-			match consumes self.advance(line, ask: HostWait.serving(Option.none, onLine: true, onOutput: relaysOutput)) 'progress'
+			match consumes self.advance(line, ask: HostWait.serving(Option.none, onLine: true, outputDueNanos: due.clone())) 'progress'
 				settled(reply) then return Awaited.settled([reply])
 				running then break
 			end 'progress'

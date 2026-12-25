@@ -131,19 +131,25 @@ public let DebuggedStopLine = 2
 public let DebuggedStopFunction = "stopHere"
 
 // debuggedProgram is a program for a debugger: it tells its identity at the rendezvous on port, works on for a
-// while, in which a session waits on it, calls the function a session stops it in and sleeps.
-public function debuggedProgram(port NetworkPort) returns String
-	var statements = OwnIdentityStatements.clone()
+// while, in which a session waits on it, calls the function a session stops it in and sleeps. Where startsSleeper is true it first
+// starts a detached sleeper and tells the sleeper's identity there.
+public function debuggedProgram(port NetworkPort, startsSleeper bool = false) returns String
+	var statements = StringArray.create(0)
+	if startsSleeper 'sleeper'
+		statements.append(startedSleeperStatements(SleeperLife.lasting))
+		statements.append(["let sleeperIdentity = \"\{sleeper.identity()\}\"", "sleeper.close()", "if not cameTo(\"{port}\", said: sleeperIdentity, held: false) then panic(\"nobody came for the sleeper's process id\")"])
+	end 'sleeper'
+	statements.append(OwnIdentityStatements.clone())
 	statements.append(["if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")", "sleep(100)", "{DebuggedStopFunction}()", "sleep(600000)", "return 0"])
 	let stop = "function {DebuggedStopFunction}()\n\tprint(\"stopped\\n\")\nend '{DebuggedStopFunction}'"
 	return "{sourceText([stop, "", functionSource("main", statements: statements), "", cameToSource()])}\n"
 end 'debuggedProgram'
 
 // stagedDebuggee is a case in a directory of caseDirName whose debuggedProgram is built, with the listener its program tells
-// its identity and the program's executable.
-public function stagedDebuggee(caseDirName String, what String) returns (Rendezvous, CommandCase, FilePath)
+// its identity, and its sleeper's where startsSleeper is true, and the program's executable.
+public function stagedDebuggee(caseDirName String, what String, startsSleeper bool = false) returns (Rendezvous, CommandCase, FilePath)
 	let meeting = Rendezvous.open()
-	let staged = CommandCase.stagedProgram(caseDirName, program: debuggedProgram(meeting.port()))
+	let staged = CommandCase.stagedProgram(caseDirName, program: debuggedProgram(meeting.port(), startsSleeper: startsSleeper))
 	let executable = buildStagedSource(staged.tree.join(StagedProgramFileName), staged: staged.root, what: what)
 	return (meeting, staged, executable)
 end 'stagedDebuggee'
@@ -254,14 +260,12 @@ end 'toldIdentity'
 
 // awaitEnd waits for the program of an open handle to end, and ends it where it does not.
 function awaitEnd(program ProcessHandle, identity ProcessIdentity, what String)
-	_ = try program.waitExit(WaitDeadline.within(OrderBoundMs)) otherwise 'stillRuns'
-		_ = endedIfAlive(program, identity: identity, what: what)
-		return
-	end 'stillRuns'
+	_ = try program.waitExit(WaitDeadline.within(OrderBoundMs)) otherwise ProcessWait.stillRunning
+	_ = endedIfAlive(program, identity: identity, what: what)
 end 'awaitEnd'
 
 // endedIfAlive ends the program of an open handle where it still runs, and says whether it did.
-function endedIfAlive(program ProcessHandle, identity ProcessIdentity, what String) returns bool
+public function endedIfAlive(program ProcessHandle, identity ProcessIdentity, what String) returns bool
 	let ended = try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended")
 	if ended then return false
 	try program.kill() otherwise panic("{what}: the program {identity} outlived it and cannot be ended")

@@ -8,3 +8,103 @@ test 'a stop timeout is decimal seconds from a millisecond to an hour'
 		if stopTimeoutMs(spelled).isSome() then panic("'{spelled}' is a number of seconds")
 	end 'refused'
 end 'a stop timeout is decimal seconds from a millisecond to an hour'
+
+// The message of a ToldClient that asks for the end of the program and ends the conversation; every other one is a console line.
+let lastMessage = "terminate"
+
+// ToldClient sends its messages in turn, and holds the session to what it is to be told, in order.
+type ToldClient implements SessionClient
+	var messages as StringArray
+	var expected as StringArray
+	var asks as Array with SessionAsk
+	var isOver as bool
+
+	static function make(consumes messages StringArray, consumes expected StringArray) returns ToldClient
+		return ToldClient{messages: messages, expected: expected, asks: Array.create(0), isOver: false}
+	end 'make'
+
+	function told(mutates self, text String)
+		if expected.count() == 0 then panic("the client was told '{text}' after all that it was to be told")
+		let next = expected.remove(0)
+		if next != text then panic("the client was told '{text}' where '{next}' was due")
+	end 'told'
+
+	function asked(mutates self) returns Promise with jsonrpc.ClientRead
+		if messages.count() == 0 then panic("the client was asked for a message past its last")
+		return async sentMessage(messages.remove(0))
+	end 'asked'
+
+	function started(mutates self, state ProgramState)
+		if state != ProgramState.running then panic("the scripted program does not run")
+	end 'started'
+
+	function refused(mutates self, reason String)
+		panic("the scripted session was refused: {reason}")
+	end 'refused'
+
+	function heard(mutates self, consumes read jsonrpc.ClientRead, state ProgramState)
+		match consumes read 'read'
+			message(text) then self.keepAsk(text)
+			ended or
+			broken then panic("a scripted client's message is neither its end nor broken")
+		end 'read'
+	end 'heard'
+
+	function keepAsk(mutates self, text String)
+		self.told("heard {text}")
+		isOver = text == lastMessage
+		asks.push(SessionAsk.terminate if isOver else SessionAsk.line(text.clone()))
+	end 'keepAsk'
+
+	function nextAsk(mutates self) returns Option with SessionAsk
+		if asks.count() == 0 then return Option.none
+		return Option.some(asks.remove(0))
+	end 'nextAsk'
+
+	function answered(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
+		self.told("answered")
+	end 'answered'
+
+	function settled(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
+		self.told("settled {state.name}")
+	end 'settled'
+
+	function relayed(mutates self, consumes output StringArray)
+		for line in output 'lines'
+			self.told(line)
+		end 'lines'
+	end 'relayed'
+
+	function over() returns bool
+		return isOver
+	end 'over'
+
+	function exitCode() returns ExitCode
+		if expected.count() != 0 then panic("the client was never told '{expected.get(0)}'")
+		return 0
+	end 'exitCode'
+end 'ToldClient'
+
+function sentMessage(text String) returns jsonrpc.ClientRead
+	return jsonrpc.ClientRead.message(text.clone())
+end 'sentMessage'
+
+// expectTold serves a client a program that runs through a script, whose output is written, a line to each take of it.
+function expectTold(consumes engine DebugEngine with CodeHost, written StringArray, messages StringArray, expected StringArray)
+	var running = engine
+	running.host.written = written.clone()
+	_ = serveClient(DebugSession.make(running), client: ToldClient.make(messages.clone(), expected: expected.clone()), countsWaits: false)
+end 'expectTold'
+
+test 'what is held of the output goes before the client s message, before its answer and before the program s exit'
+	var after = ScriptedEvents.create(0)
+	after.push(ScriptedEvent.make(HostEvent.woken, shows: Option.none))
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	expectTold(divertedRun(after), written: ["held", "written before the answer", "written before the exit"], messages: ["threads", lastMessage], expected: ["held", "heard threads", "written before the answer", "answered", "written before the exit", "settled ended", "heard terminate", "answered"])
+end 'what is held of the output goes before the client s message, before its answer and before the program s exit'
+
+test 'what is held of the output goes before a stop'
+	var after = ScriptedEvents.create(0)
+	after.push(showing(HostEvent.breakpoint(otherThread, address: spinPc), thread: otherThread, pc: spinPc, sp: otherSp))
+	expectTold(divertedRun(after), written: ["held"], messages: [lastMessage], expected: ["held", "settled stopped", "heard terminate", "answered"])
+end 'what is held of the output goes before a stop'

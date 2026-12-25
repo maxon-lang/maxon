@@ -4344,8 +4344,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   error a duplicate of that pipe (`StreamingErrorOutput.ontoOutput`: one handle, so the order written is the order read); a
   conversation starts it with all three the debugger's own. `ProgramChild` holds the `__ReadyPump` of the pipe (lines capped at
   64 KiB, a longer one handed out in pieces) and is its one turner: it turns it where the wait for the program ends for its output,
-  and in each take of the output. A turn takes what the pipe holds as it looks, with no wait, so a program that floods
-  its output cannot hold the debugger out of the wait, and a take at a stop gives every line the program had written before it, which every front end writes ahead of the stop. The host prints nothing: its `OutputSink` (`host.maxon`) appends each
+  and in each take of the output. A turn takes what the pipe holds as it looks, with no wait, and looks again while a look
+  brings lines and the turn has gathered less than 64 KiB, so what a program writes faster than it is read is one piece, a line that no other
+  follows waits for nothing, and a program that floods its output cannot hold the debugger out of the wait; and a take at a stop gives every line the program had written before it, which every front end writes ahead of the stop. The host prints nothing: its `OutputSink` (`host.maxon`) appends each
   line to a queue on the host face, and `DebugSession.takeOutput` is the only way out of it. A batch takes the queue each time the wait of a command's motion ends for output, after each command and at the
   session's end and writes each line as an `output` event (`{"event":"output","text":"..."}`, a byte that starts no
   well-formed UTF-8 sequence as U+FFFD) ahead of that answer's events, so nothing is written between a `ready` and the next
@@ -4377,6 +4378,13 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     the thread's debug object with until a look finds none, so `DebugPort.nextEvent` looks first and only then ties the object to the
     completion port. An event stops the whole program before anything else is done, and the front end takes the
     output before it says the stop. `MAXON_DEBUG_WAIT_COUNT` counts the waits (docs/CLI_REFERENCE.md, "Environment").
+  - **The output of `maxon dap`**: the first output after a quiet time is an `output` event at once. What the program writes within
+    10 ms of an event that was sent (`outputHoldNanos`) is held in the queue, and goes as one event at the end of those 10 ms or once it is
+    64 KiB, whichever is first (`OutputSink.isDue`), so a program that writes steadily makes about 100 events a second. The end of the 10 ms is one more
+    source of the session's wait (`WakeSource.held`), there only while output is held, so an idle session wakes for nothing. What is held
+    is sent before a stop, before the program's exit, and before a message of the client is answered, so it keeps its place among them. A client that does not read
+    holds the adapter in its write, and the program once its pipe is full; the adapter takes the client's next message once the client reads
+    on, and ends where the client closes its end.
   - **Commands**, maxon's names and aliases: `break` (`b`) and `clear` of `file.maxon:LINE` (`SourceFiles.filesNamed`: the
     file by its full path, compared as the host compares paths, or by its path from the program's root or an end of that after
     a separator; files that several such ends name are `ambiguous`), a bare `LINE` in the file of
