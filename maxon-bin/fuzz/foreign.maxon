@@ -1,6 +1,6 @@
 // The foreign generator writes programs over the rule that a C function may be lent a part of the library value that it is called on, since C
 // reads a copy made before it starts (ast.isReadBeforeCall). A program is the declarations of foreign.txt and cases, each with a foreign
-// type of its own: the case lends the type's `_lfind`, which calls the program back for each element, a part of the fields of the type's
+// type of its own: the case lends the type's linear search, `_lfind` or `lfind`, which calls the program back for each element, a part of the fields of the type's
 // value, and at a drawn call the function of the program replaces some of those fields, which frees what C was lent a copy of. The
 // generator knows what C hands the function at each call, and so what the case prints.
 //
@@ -159,7 +159,7 @@ enum ForeignKind
 	function shows() returns String
 		return match self 'kind'
 			text gives "key.clone()"
-			wide gives "{kwTry} lib._wtoi(key) {kwOtherwise} 0"
+			wide gives "{kwTry} $UNITS {kwOtherwise} 0"
 			maybeText gives "shownMaybe(key)"
 			note gives "shownNote(key)"
 			maybeNote gives "shownMaybeNote(key)"
@@ -207,7 +207,7 @@ function frameWritten(value Count) returns String
 	return "Frame.of({value})"
 end 'frameWritten'
 
-// isNone is whether the Option of a number is none. One that is lent never is: `_lfind` takes no null.
+// isNone is whether the Option of a number is none. One that is lent never is: the search takes no null.
 function isNone(value Count) returns bool
 	return value >= newValuesFrom and value mod 2 == 1
 end 'isNone'
@@ -411,7 +411,7 @@ export type ForeignCase implements TruthUnit
 	// madeBy is the value of the number, which for a pointer is one that the library gives, by a statement that out takes.
 	function madeBy(lib String, name String, value Count, mutates out StringList) returns String
 		if kind != ForeignKind.pointer then return kind.written(value)
-		out.push("{kwLet} {name} = {kwTry} {lib}._strdup(\"{value}\") {kwOtherwise} ForeignPointer.none")
+		out.push("{kwLet} {name} = {kwTry} {lib}.$DUPLICATE(\"{value}\") {kwOtherwise} ForeignPointer.none")
 		return "{name}.clone()"
 	end 'madeBy'
 
@@ -456,7 +456,7 @@ export type ForeignCase implements TruthUnit
 		end 'beside'
 		if callee == ForeignCallee.held then out.push("{kwLet} through = untold{caseMark} {kwAs} Through{caseMark}")
 		return match callee 'callee'
-			named gives "c._lfind({part}, base: c.app.base, num: num, width: {width}, compare: {by})"
+			named gives "c.$LFIND({part}, base: c.app.base, num: num, width: {width}, compare: {by})"
 			method gives "c.finds({part}, base: base, num: num, compare: {by})"
 			free gives "through{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
 			required gives "required{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
@@ -540,9 +540,34 @@ export type ForeignProgram
 	end 'make'
 end 'ForeignProgram'
 
-// generateForeign writes the program of the seed over the library, the text of foreign.txt.
-export function generateForeign(seed Count, library String) returns ForeignProgram
+// ForeignNames are the words that stand in foreign.txt and in a case for the names of a system's C library: the library, its linear search, what
+// makes a pointer of a text, the type that the search counts in, and what reads a number of a wide text, as it is declared and as it is called.
+type ForeignNames
+	var library as String
+	var search as String
+	var duplicate as String
+	var extent as String
+	var readsUnits as String
+	var units as String
+
+	static function of(system ast.TargetSystem) returns ForeignNames
+		return match system 'system'
+			windows gives ForeignNames{library: "ucrtbase.dll", search: "_lfind", duplicate: "_strdup", extent: "CUint", readsUnits: "_wtoi(text WideText) returns CInt", units: "lib._wtoi(key)"}
+			linux gives ForeignNames{library: "libc.so.6", search: "lfind", duplicate: "strdup", extent: "CSize", readsUnits: "wcstol(text WideText, end ForeignPointer, radix CInt) returns CLong", units: "lib.wcstol(key, end: ForeignPointer.none, radix: 10)"}
+			macos or
+			wasi gives panic("fuzz: C calls no function of a program for {system.name}")
+		end 'system'
+	end 'of'
+
+	function written(text String) returns String
+		return text.replace("$CLIBRARY", with: library).replace("$LFIND", with: search).replace("$DUPLICATE", with: duplicate).replace("$EXTENT", with: extent).replace("$READSUNITS", with: readsUnits).replace("$UNITS", with: units)
+	end 'written'
+end 'ForeignNames'
+
+// generateForeign writes the program of the seed over the library, the text of foreign.txt, with the C library of a system.
+export function generateForeign(seed Count, library String, system ast.TargetSystem) returns ForeignProgram
 	var rng = Rand.new(seed)
+	let names = ForeignNames.of(system)
 	let parts = library.split(caseMarker)
 	let shared = try parts.get(0) otherwise panic("fuzz: a library of foreign cases of no text")
 	let each = try parts.get(1) otherwise panic("fuzz: a library of foreign cases with no case")
@@ -563,5 +588,5 @@ export function generateForeign(seed Count, library String) returns ForeignProgr
 		cases.push(drawn)
 	end 'cases'
 	let main = "{kwFunction} main() {kwReturns} ExitCode\n{calls}\t{kwReturn} 0\n{kwEnd} 'main'\n"
-	return ForeignProgram.make("{source}{main}", cases: cases, calmed: "{calmed}{main}", stdout: stdout)
+	return ForeignProgram.make(names.written("{source}{main}"), cases: cases, calmed: names.written("{calmed}{main}"), stdout: stdout)
 end 'generateForeign'

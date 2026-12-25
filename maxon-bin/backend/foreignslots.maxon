@@ -1,0 +1,35 @@
+// What the entry of the slots, by which C calls the functions of the program, does to its frame, as its writer tells it to the table of the frames
+// (frametable.maxon). Each processor's entries are in a file of their own.
+
+// SlotFrameChange is what an instruction of the entry of the slots does to its frame, which an unwinder is told (frametable.maxon).
+union SlotFrameChange
+	// The frame record is on the stack, and the stack pointer at it.
+	recordPushed
+	// The frame pointer is at the record.
+	recordPointed
+	// What C has in a register lies in the frame, so many bytes below the frame record, and may go from the register. The number is DWARF's.
+	registerStored(number Count, below Count)
+	// The register holds what C has in it again.
+	registerHeld(number Count)
+	// The record is off the stack, and the frame pointer is C's again.
+	recordPopped
+	// The return address that the stub pushed is off the stack (x64).
+	stubReturnPopped
+end 'SlotFrameChange'
+
+// SlotFrameStep is a change of the entry's frame, made once the instruction that ends at so many bytes from the entry's start has run.
+type SlotFrameStep
+	var change as SlotFrameChange
+	var past as Count
+
+	static function make(consumes change SlotFrameChange, past Count) returns SlotFrameStep
+		return SlotFrameStep{change: change, past: past}
+	end 'make'
+end 'SlotFrameStep'
+
+typealias SlotFrameSteps = Array with SlotFrameStep
+
+// noteFrameChange adds the change that the code just written, of the entry that starts at start, has made to its frame.
+function noteFrameChange(mutates steps SlotFrameSteps, at Count, start Count, consumes change SlotFrameChange)
+	steps.push(SlotFrameStep.make(change, past: try at - start otherwise panic("backend: a change of a frame before its entry")))
+end 'noteFrameChange'

@@ -55,12 +55,22 @@
 			if pointer != 0 or action == foreignStepCopied then servedCopied(pointer, target: target, count: length)
 			return until
 		end 'record'
-		if action != foreignStepText and action != foreignStepWideText then servedRefused("maxon: a foreign library's worker does not know a step of a callback\n")
+		if action != foreignStepText then servedRefused("maxon: a foreign library's worker does not know a step of a callback\n")
 		if pointer == 0 then return until
-		let bytes = terminatedLength(pointer) if action == foreignStepText else servedEntries(wideLength(pointer), each: wideUnitBytes)
+		let bytes = terminatedLength(pointer) if length == byteBytes else foreignWideBytes(pointer, unit: length)
 		__Raw.storeWord(area, offset: source, value: __Raw.wrappingSub(until, right: area))
 		return foreignTextCopied(pointer, bytes: bytes, target: until)
 	end 'foreignStepDone'
+
+	// foreignWideBytes is how many bytes a text of C's in units of 16 or 32 bits has before its unit of 0.
+	function foreignWideBytes(text Count, unit Count) returns Count
+		if unit == wideUnitBytes then return servedEntries(wideLength(text), each: unit)
+		var bytes = 0 as Count
+		while __Raw.loadWord32(text, offset: bytes) != 0 'units'
+			bytes = __Raw.wrappingAdd(bytes, right: unit)
+		end 'units'
+		return bytes
+	end 'foreignWideBytes'
 
 	// foreignTextCopied writes the length of a text and its bytes at the end of the area, and gives the new end.
 	function foreignTextCopied(text Count, bytes Count, target Count) returns Count
@@ -102,14 +112,14 @@
 
 	// foreignGivenTextFits is 1 where a text lies whole in the copy, or none does since its word is 0, and 0 where the worker says one that does not. A copy
 	// has room for a word at least.
-	function foreignGivenTextFits(given Count, word Count, wide Count) returns Count
+	function foreignGivenTextFits(given Count, word Count, unit Count) returns Count
 		let at = wordAt(given, offset: word)
 		if at == 0 then return 1
 		let last = __Raw.wrappingSub(wordAt(given, offset: 0), right: wordBytes)
 		if at > last then return 0
 		let bytes = wordAt(given, offset: at)
 		if bytes > __Raw.wrappingSub(last, right: at) then return 0
-		return 0 if wide != 0 and bytes mod wideUnitBytes != 0 else 1
+		return 1 if unit != 0 and bytes mod unit == 0 else 0
 	end 'foreignGivenTextFits'
 
 	// foreignGivenText is the text of a word of the copy that is not 0. A String holds any bytes, and reads one that is of no UTF-8 sequence as U+FFFD.
@@ -118,15 +128,15 @@
 		return stringOfBytes(fieldAt(text, offset: wordBytes), length: wordAt(text, offset: 0))
 	end 'foreignGivenText'
 
-	// foreignGivenUnits is a new byte array of the UTF-16 text of a word of the copy that is not 0, with the unit of 0 that a WideText keeps at its end.
-	function foreignGivenUnits(given Count, word Count) returns Count
+	// foreignGivenUnits is a new byte array of the wide text of a word of the copy that is not 0, with the unit of 0 that a WideText keeps at its end.
+	function foreignGivenUnits(given Count, word Count, unit Count) returns Count
 		let text = fieldAt(given, offset: wordAt(given, offset: word))
 		let bytes = wordAt(text, offset: 0)
-		let total = __Raw.wrappingAdd(bytes, right: wideUnitBytes)
+		let total = __Raw.wrappingAdd(bytes, right: unit)
 		let units = bytesWithOwnBox()
 		let room = collectionExtend(units, count: total, elementBytes: byteBytes)
 		if bytes != 0 then copyBytes(fieldAt(text, offset: wordBytes), target: room, count: bytes)
-		__Raw.storeWord16(room, offset: bytes, value: 0)
+		fillBytes(fieldAt(room, offset: bytes), count: unit, value: 0)
 		return units
 	end 'foreignGivenUnits'
 #endif

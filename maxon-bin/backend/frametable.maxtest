@@ -1,0 +1,305 @@
+// The tables were read with llvm-dwarfdump, which gives each range the frame that its kind says, and the instructions of the frames are those that clang
+// writes for the same .cfi directives.
+
+// The code of the frames lies here, and their table here.
+let codeAt = 0x401000 as Count
+
+let tableAt = 0x500000 as Count
+
+// The code has 256 bytes, then the slots and then 512 bytes, and the code that starts the worker, of 16 bytes, at 32.
+function expectFrames(arch ast.TargetArch, consumes steps SlotFrameSteps, golden ByteArray)
+	let slots = 256 as Count
+	let frames = FrameTable.of(arch, codeBytes: target.sum(slots, b: slotPersonalityOffset + 512), slots: slots, start: 32, startBytes: 16, entrySteps: steps)
+	table.assertEqStr(Hex.encode(frames.bytes(tableAt, codeAddress: codeAt)), expected: Hex.encode(golden), label: "the frames of {arch}")
+end 'expectFrames'
+
+test 'the table of the frames for x64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "01 1b 03 3b 34 00 00 00 05 00 00 00") // 1, and how its numbers are written; .eh_frame; how many rows
+	emitHex(golden, hex: "00 10 f0 ff 50 00 00 00") // row 0
+	emitHex(golden, hex: "30 10 f0 ff 68 00 00 00") // row 1
+	emitHex(golden, hex: "00 11 f0 ff b0 00 00 00") // row 2
+	emitHex(golden, hex: "00 31 f0 ff e8 00 00 00") // row 3
+	emitHex(golden, hex: "00 33 f0 ff 80 00 00 00") // row 4
+	emitHex(golden, hex: "00 00 00 00") // up to a word
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 10 01 1b 0c 06 10 90 01 86 02") // what recorded frames share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 a8 0f f0 ff 20 00 00 00 00 00 00 00 00 00 00 00") // the code before the start of the worker
+	emitHex(golden, hex: "14 00 00 00 34 00 00 00 c0 0f f0 ff d0 00 00 00 00 00 00 00 00 00 00 00") // the code from there to the slots
+	emitHex(golden, hex: "14 00 00 00 4c 00 00 00 78 32 f0 ff 00 02 00 00 00 00 00 00 00 00 00 00") // the code past the slots
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 10 01 1b 0c 07 08 90 01 00 00") // what the stubs share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 48 10 f0 ff 00 20 00 00 00 00 00 00 00 00 00 00") // the stubs
+	emitHex(golden, hex: "1c 00 00 00 00 00 00 00 01 7a 50 52 00 01 78 10 06 1b 26 32 f0 ff 1b 0c 07 10 90 01 00 00 00 00") // what the entry has: its personality
+	emitHex(golden, hex: "24 00 00 00 24 00 00 00 10 30 f0 ff 00 02 00 00 00") // the entry, and its changes
+	emitHex(golden, hex: "41 0e 18 86 03 43 0d 06 44 83 06 02 58 c3 44 0c 07 10 c6 41 0e 08 00")
+	emitHex(golden, hex: "00 00 00 00") // the end
+	// Changes near enough for each form of an advance: one byte, three, and past what the instruction's own bits hold.
+	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 1), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 4), SlotFrameStep.make(SlotFrameChange.registerStored(3, below: 24), past: 8), SlotFrameStep.make(SlotFrameChange.registerHeld(3), past: 96), SlotFrameStep.make(SlotFrameChange.recordPopped, past: 100), SlotFrameStep.make(SlotFrameChange.stubReturnPopped, past: 101)] as SlotFrameSteps
+	expectFrames(ast.TargetArch.x64, steps: steps, golden: golden)
+end 'the table of the frames for x64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+
+test 'the table of the frames for arm64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "01 1b 03 3b 34 00 00 00 05 00 00 00") // 1, and how its numbers are written; .eh_frame; how many rows
+	emitHex(golden, hex: "00 10 f0 ff 50 00 00 00") // row 0
+	emitHex(golden, hex: "30 10 f0 ff 68 00 00 00") // row 1
+	emitHex(golden, hex: "00 11 f0 ff b0 00 00 00") // row 2
+	emitHex(golden, hex: "00 31 f0 ff e8 00 00 00") // row 3
+	emitHex(golden, hex: "00 33 f0 ff 80 00 00 00") // row 4
+	emitHex(golden, hex: "00 00 00 00") // up to a word
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 1e 01 1b 0c 1d 10 9d 02 9e 01") // what recorded frames share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 a8 0f f0 ff 20 00 00 00 00 00 00 00 00 00 00 00") // the code before the start of the worker
+	emitHex(golden, hex: "14 00 00 00 34 00 00 00 c0 0f f0 ff d0 00 00 00 00 00 00 00 00 00 00 00") // the code from there to the slots
+	emitHex(golden, hex: "14 00 00 00 4c 00 00 00 78 32 f0 ff 00 02 00 00 00 00 00 00 00 00 00 00") // the code past the slots
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 1e 01 1b 0c 1f 00 00 00 00 00") // what the stubs share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 48 10 f0 ff 00 20 00 00 00 00 00 00 00 00 00 00") // the stubs
+	emitHex(golden, hex: "1c 00 00 00 00 00 00 00 01 7a 50 52 00 01 78 1e 06 1b 26 32 f0 ff 1b 0c 1f 00 00 00 00 00 00 00") // what the entry has: its personality
+	emitHex(golden, hex: "2c 00 00 00 24 00 00 00 10 30 f0 ff 00 02 00 00 00") // the entry, and its changes
+	emitHex(golden, hex: "44 0e 10 9d 02 9e 01 44 0d 1d 44 93 07 05 48 08 03 1c 01 06 48 d3 44 0c 1f 00 dd de 00 00 00")
+	emitHex(golden, hex: "00 00 00 00") // the end
+	// x19 and d8 are stored by one instruction. The first of the last changes is further than a byte tells.
+	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 4), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 8), SlotFrameStep.make(SlotFrameChange.registerStored(19, below: 40), past: 12), SlotFrameStep.make(SlotFrameChange.registerStored(72, below: 48), past: 12), SlotFrameStep.make(SlotFrameChange.registerHeld(72), past: 296), SlotFrameStep.make(SlotFrameChange.registerHeld(19), past: 296), SlotFrameStep.make(SlotFrameChange.recordPopped, past: 300)] as SlotFrameSteps
+	expectFrames(ast.TargetArch.arm64, steps: steps, golden: golden)
+end 'the table of the frames for arm64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+
+// What the frame pointer holds that is C's, and the stack pointer at the first instruction.
+let callersPointer = 77 as Count
+
+let entrySp = 100000 as Count
+
+// In the entry's body the stack pointer is one that the test does not follow, so a frame that is told from it there is wrong.
+let unfollowedSp = 0 as Count
+
+// FrameRow is the frame that a table has for an instruction: the register that it is told from and how far above it the frame starts, and where
+// the caller's frame pointer, the return address and each other register, by its number, lie below that start, where they are not in their registers.
+type FrameRow
+	var register as Count
+	var offset as Count
+	var pointerBelow as Option with Count
+	var returnBelow as Option with Count
+	var othersBelow as table.IntMap with Count
+
+	static function none() returns FrameRow
+		return FrameRow{register: 0, offset: 0, pointerBelow: Option.none, returnBelow: Option.none, othersBelow: table.IntMap.new()}
+	end 'none'
+
+	// takes runs the instructions of a range of the table up to the one at place, of code whose frame pointer and return address are of these numbers.
+	function takes(mutates self, eh ByteArray, from Count, until Count, place Count, pointerNumber Count, returnNumber Count)
+		var at = from
+		var here = 0 as Count
+		while at < until 'instructions'
+			let op = target.readLittle(eh, at: at, width: 1)
+			at = target.sum(at, b: 1)
+			if op == 0 then continue 'instructions'
+			if op >= 0xC0 'restores'
+				if op - 0xC0 == pointerNumber then self.pointerBelow = Option.none
+				if op - 0xC0 == returnNumber then self.returnBelow = Option.none
+				_ = self.othersBelow.remove(op - 0xC0)
+				continue 'instructions'
+			end 'restores'
+			if op >= 0x80 'saves'
+				let below = target.product(target.readLittle(eh, at: at, width: 1), b: wordBytes)
+				at = target.sum(at, b: 1)
+				if op - 0x80 == pointerNumber then self.pointerBelow = Option.some(below)
+				if op - 0x80 == returnNumber then self.returnBelow = Option.some(below)
+				self.othersBelow.insert(op - 0x80, value: below)
+				continue 'instructions'
+			end 'saves'
+			if op >= 0x40 or op == 0x02 or op == 0x03 'advances'
+				if op >= 0x40 'packed'
+					here = target.sum(here, b: op - 0x40)
+				end 'packed' else 'after'
+					let width = op - 1
+					here = target.sum(here, b: target.readLittle(eh, at: at, width: width))
+					at = target.sum(at, b: width)
+				end 'after'
+				if here > place then return
+				continue 'instructions'
+			end 'advances'
+			if op == 0x0C 'both'
+				self.register = target.readLittle(eh, at: at, width: 1)
+				self.offset = target.readLittle(eh, at: target.sum(at, b: 1), width: 1)
+				at = target.sum(at, b: 2)
+			end 'both' else if op == 0x0D 'register'
+				self.register = target.readLittle(eh, at: at, width: 1)
+				at = target.sum(at, b: 1)
+			end 'register' else if op == 0x0E 'offset'
+				self.offset = target.readLittle(eh, at: at, width: 1)
+				at = target.sum(at, b: 1)
+			end 'offset' else 'other'
+				panic("the frames have an instruction {op} that the test does not read")
+			end 'other'
+		end 'instructions'
+	end 'takes'
+end 'FrameRow'
+
+// rowAt is the frame that a table has for the instruction at a place of the code. The word after the first of its header says how far past itself the
+// entries begin.
+function rowAt(eh ByteArray, arch ast.TargetArch, place Count) returns FrameRow
+	let pointerNumber = match arch 'arch'
+		x64 gives 6 as Count
+		arm64 gives 29 as Count
+		wasm32 gives panic("wasm32 has no frames")
+	end 'arch'
+	let returnNumber = frameReturnRegister(arch)
+	var at = target.sum(4, b: target.readLittle(eh, at: 4, width: 4))
+	while true 'entries'
+		let length = target.readLittle(eh, at: at, width: 4)
+		if length == 0 then panic("the frames have nothing of the place {place}")
+		let next = target.sum(at, b: target.sum(4, b: length))
+		let shared = target.readLittle(eh, at: target.sum(at, b: 4), width: 4)
+		if shared != 0 'range'
+			let field = target.sum(tableAt, b: target.sum(at, b: 8))
+			let start = target.sum(field, b: target.readLittle(eh, at: target.sum(at, b: 8), width: 4)) mod 0x100000000
+			let first = try start - codeAt otherwise panic("a range before the code")
+			let bytes = target.readLittle(eh, at: target.sum(at, b: 12), width: 4)
+			if place >= first and place < target.sum(first, b: bytes) 'found'
+				let cie = try target.sum(at, b: 4) - shared otherwise panic("a range that shares nothing before it")
+				var augmentation = target.sum(cie, b: 9)
+				var letters = 0 as Count
+				while target.readLittle(eh, at: augmentation, width: 1) != 0 'letters'
+					augmentation = target.sum(augmentation, b: 1)
+					letters = target.sum(letters, b: 1)
+				end 'letters'
+				// Past the NUL lie the two factors, the return register, the length of the augmentation's data and the data.
+				let data = target.sum(augmentation, b: 4)
+				let shares = target.sum(data, b: target.sum(1, b: target.readLittle(eh, at: data, width: 1)))
+				var row = FrameRow.none()
+				row.takes(eh, from: shares, until: target.sum(cie, b: target.sum(4, b: target.readLittle(eh, at: cie, width: 4))), place: 0, pointerNumber: pointerNumber, returnNumber: returnNumber)
+				row.takes(eh, from: target.sum(at, b: 17), until: next, place: place - first, pointerNumber: pointerNumber, returnNumber: returnNumber)
+				return row
+			end 'found'
+		end 'range'
+		at = next
+	end 'entries'
+end 'rowAt'
+
+// Machine is what the test follows of the entry's instructions: the stack pointer and the frame pointer, where C's frame pointer and its return
+// address were stored, and whether the register of the return address still holds C's (arm64).
+type Machine
+	var sp as Count
+	var pointer as Count
+	var pointerAt as Option with Count
+	var returnAt as Option with Count
+	var returnHeld as bool
+
+	static function atEntry() returns Machine
+		return Machine{sp: entrySp, pointer: callersPointer, pointerAt: Option.none, returnAt: Option.none, returnHeld: true}
+	end 'atEntry'
+end 'Machine'
+
+// expectFrame reads the frame of the table at a place, and holds that it gives the caller's stack pointer, frame pointer and return address from what
+// the machine holds there.
+function expectFrame(eh ByteArray, arch ast.TargetArch, place Count, machine Machine, callersSp Count)
+	let row = rowAt(eh, arch: arch, place: place)
+	let spNumber = match arch 'arch'
+		x64 gives 7 as Count
+		arm64 gives 31 as Count
+		wasm32 gives panic("wasm32 has no frames")
+	end 'arch'
+	let base = machine.sp if row.register == spNumber else machine.pointer
+	let start = target.sum(base, b: row.offset)
+	if start != callersSp then panic("the frame at {place} of {arch} starts at {start}, not at the caller's {callersSp}")
+	expectRegister(row.pointerBelow, stored: machine.pointerAt, held: machine.pointer == callersPointer, start: start, what: "the frame pointer", place: place)
+	expectRegister(row.returnBelow, stored: machine.returnAt, held: machine.returnHeld, start: start, what: "the return address", place: place)
+end 'expectFrame'
+
+// expectRegister holds that what C had in a register of a number is where the row says: stored so far below the frame's start, or still there.
+function expectRegister(below Option with Count, stored Option with Count, held bool, start Count, what String, place Count)
+	match below 'rule'
+		some(distance) then expectStored(stored, told: try start - distance otherwise panic("a place below memory"), what: what, place: place)
+		none then expectHeld(held, what: what, place: place)
+	end 'rule'
+end 'expectRegister'
+
+function expectStored(stored Option with Count, told Count, what String, place Count)
+	match stored 'stored'
+		some(at) then expectAtPlace(at, told: told, what: what, place: place)
+		none then panic("the frame at {place} says that {what} is stored, and it is not")
+	end 'stored'
+end 'expectStored'
+
+function expectHeld(held bool, what String, place Count)
+	if not held then panic("the frame at {place} leaves {what} in its register, which no longer holds C's")
+end 'expectHeld'
+
+function expectAtPlace(at Count, told Count, what String, place Count)
+	if at != told then panic("the frame at {place} says that {what} lies at {told}, not at {at}")
+end 'expectAtPlace'
+
+// expectX64 reads the frame at a place of x64's slots, where the stack pointer, the frame pointer and where C's was pushed are as given. C's return
+// address lies just below C's stack pointer, where its call left it.
+function expectX64(eh ByteArray, place Count, sp Count, pointer Count, pointerAt Option with Count, callersSp Count)
+	var machine = Machine.atEntry()
+	machine.sp = sp
+	machine.pointer = pointer
+	machine.pointerAt = pointerAt.clone()
+	machine.returnAt = Option.some(try callersSp - 8 otherwise panic("a stack below memory"))
+	expectFrame(eh, arch: ast.TargetArch.x64, place: place, machine: machine, callersSp: callersSp)
+end 'expectX64'
+
+// The entry of the slots and the table that the linker makes of it, of the section for a target.
+type Entry
+	var code as ByteArray
+	var eh as ByteArray
+
+	static function of(platform ast.Target) returns Entry
+		var u = CodeUnit.new()
+		let steps = emitForeignSlots(u, platform: platform)
+		let size = u.asm.code.count()
+		let start = 0 as Count
+		let frames = FrameTable.of(platform.arch, codeBytes: target.sum(size, b: 16), slots: start, start: size, startBytes: 16, entrySteps: steps)
+		return Entry{code: u.asm.code.clone(), eh: frames.bytes(tableAt, codeAddress: codeAt)}
+	end 'of'
+end 'Entry'
+
+test 'the frame of x64 finds the caller of the slots from each instruction of the stubs and of the entry'
+	let found = Entry.of(ast.Target.linuxX64())
+	let at = foreignSlotEntryOffset
+	for stub in [0 as Count, foreignSlotStubBytes, at - foreignSlotStubBytes] 'stubs'
+		expectX64(found.eh, place: stub, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: target.sum(entrySp, b: 8))
+	end 'stubs'
+	// The stub's call has pushed its own return address over C's, which lies a word above.
+	let callersSp = target.sum(entrySp, b: 16)
+	let pushed = entrySp - 8
+	// push rbp; mov rbp, rsp
+	expectCodeAt(found.code, at: at, hex: "554889e5")
+	expectX64(found.eh, place: at, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
+	expectX64(found.eh, place: at + 1, sp: pushed, pointer: callersPointer, pointerAt: Option.some(pushed), callersSp: callersSp)
+	// mov rsp, rbp; pop rbp; pop rcx; ret, and the traps after them
+	let leaves = placeOf(found.code, from: at, hex: "4889ec5d59c3cc")
+	for place in at + 4 upto leaves + 1 'body'
+		expectX64(found.eh, place: place, sp: unfollowedSp, pointer: pushed, pointerAt: Option.some(pushed), callersSp: callersSp)
+	end 'body'
+	expectX64(found.eh, place: leaves + 3, sp: pushed, pointer: pushed, pointerAt: Option.some(pushed), callersSp: callersSp)
+	expectX64(found.eh, place: leaves + 4, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
+	expectX64(found.eh, place: leaves + 5, sp: target.sum(entrySp, b: 8), pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
+	// mov [rbp-24], rbx; mov [rbp-32], r12; mov [rbp-40], r13; mov [rbp-48], r14; mov [rbp-56], r15: stored from the end of each up to where the frame goes
+	for (index, store) in ["48895de8", "4c8965e0", "4c896dd8", "4c8975d0", "4c897dc8"].enumerated() 'stores'
+		let number = 3 if index == 0 else target.sum(index as Count, b: 11)
+		let stored = target.sum(placeOf(found.code, from: at, hex: store), b: 4)
+		let below = target.sum(callersSp - pushed, b: target.sum(24, b: target.product(index as Count, b: 8)))
+		for place in at upto leaves + 6 'places'
+			let told = rowAt(found.eh, arch: ast.TargetArch.x64, place: place).othersBelow.getOr(number, fallback: 0)
+			let wanted = below if place >= stored and place < leaves else 0
+			if told != wanted then panic("the frame at {place} has register {number} {told} below its start, not {wanted}")
+		end 'places'
+	end 'stores'
+end 'the frame of x64 finds the caller of the slots from each instruction of the stubs and of the entry'
+
+function expectCodeAt(code ByteArray, at Count, hex String)
+	if placeOf(code, from: at, hex: hex) != at then panic("the code at {at} is not {hex}")
+end 'expectCodeAt'
+
+// placeOf is where bytes of code first lie from a place on.
+function placeOf(code ByteArray, from Count, hex String) returns Count
+	let wanted = try Hex.decode(hex) otherwise panic("not hex digit pairs: {hex}")
+	var at = from
+	while true 'places'
+		var same = 0 as Count
+		while same < wanted.count() and target.readLittle(code, at: target.sum(at, b: same), width: 1) == target.readLittle(wanted, at: same, width: 1) 'same'
+			same = target.sum(same, b: 1)
+		end 'same'
+		if same == wanted.count() then return at
+		at = target.sum(at, b: 1)
+	end 'places'
+end 'placeOf'

@@ -363,8 +363,10 @@
 		return killSignal if runStatusLost(wait) else wordAt(wait, offset: waitStatusOffset)
 	end 'foreignEndCode'
 
-	// What servedProcess holds where the kernel zeroes the record in a forked process. It is no process's id.
-	let servedWiped = 0xFFFFFFFFFFFFFFFF as Count
+	// The word of the worker's record that says that the kernel zeroes it in a forked process.
+	let servedWiped = servedPosixBytes
+
+	let servedLinuxBytes = servedWiped + wordBytes
 
 	// What the C library's signal gives for a signal it refuses, SIG_ERR.
 	let signalError = 0xFFFFFFFFFFFFFFFF as Count
@@ -379,10 +381,11 @@
 	// processes that a library starts, where a handler goes back to the default. One that came before waited (blockInChild), and is let
 	// through to the handlers, so that a library finds the mask that every child of the program has.
 	function serveForeign(startData Count, handler Count)
-		let served = servedRecord(startData, bytes: servedPosixBytes)
+		let served = servedRecord(startData, bytes: servedLinuxBytes)
 		let held = roleNumber(startData, index: foreignHeldIndex)
-		let wiped = not failed(__Raw.syscall3(linuxSysMadvise, arg1: served, arg2: servedPosixBytes, arg3: linuxMadvWipeOnFork))
-		__Raw.storeWord(served, offset: servedProcess, value: servedWiped if wiped else __Raw.syscall0(linuxSysGetpid))
+		let wiped = not failed(__Raw.syscall3(linuxSysMadvise, arg1: served, arg2: servedLinuxBytes, arg3: linuxMadvWipeOnFork))
+		__Raw.storeWord(served, offset: servedProcess, value: osProcessId())
+		__Raw.storeWord(served, offset: servedWiped, value: 1 if wiped else 0)
 		let section = wordAt(served, offset: foreignSection)
 		servedChecked(served, view: servedMapped(section) if isSealed(section) else 0)
 		// A stub writes errno, whose place this first call of C is to give.
@@ -407,9 +410,8 @@
 	// comes back to the worker's code or calls it. The kernel zeroes the worker's record in every forked process, so that the question
 	// costs a load; where it does not, the process's id decides. A child of vfork shares its parent's memory, and may not come back.
 	function servedUnlessForked(served Count)
-		let process = wordAt(served, offset: servedProcess)
-		if process == servedWiped then return
-		if process == 0 or process != __Raw.syscall0(linuxSysGetpid) then __Raw.exitProcess(0)
+		if wordAt(served, offset: servedWiped) != 0 then return
+		if osProcessId() != wordAt(served, offset: servedProcess) then __Raw.exitProcess(0)
 	end 'servedUnlessForked'
 
 	// roleImport is the address of the C function that a workerImport row is, which the loader has written in the image.

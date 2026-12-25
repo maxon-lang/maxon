@@ -24,27 +24,25 @@ export typealias CodeWidth = int(0 to 8)
 
 export typealias CodeAlignment = int(1 to 65536)
 
-// The data of a recorded library that its functions reach by name, a number each, in this order.
-export let libraryNumberNames = ["mx_number", "mx_code", "mx_live"] as StringArray
+// The data of a recorded library that its functions reach by name: numbers, in this order, and past them addresses.
+let numberNames = ["mx_number", "mx_code", "mx_live"] as StringArray
+
+let addressNames = ["mx_kept", "mx_current"] as StringArray
 
 export let libraryNumberBytes = 4
 
 export let libraryWordBytes = 8
+
+let addressesAt = 16
+
+export let libraryDataBytes = 32
 
 // The bytes of a veneer of arm64, which resolve appends for each name that the code reaches.
 export let libraryVeneerBytes = 8
 
 export let libraryFunctionAlignment = 16
 
-// libraryNumberAt is where a number of the library lies among them.
-export function libraryNumberAt(name String) returns CodePlace
-	for (i, known) in libraryNumberNames.enumerated() 'numbers'
-		if known == name then return codeStep(0, count: codePlace(i as Count), each: libraryNumberBytes)
-	end 'numbers'
-	panic("a library has no number of the name {name}")
-end 'libraryNumberAt'
-
-// CodeFunction is a function of the code: its name, where it starts and how long it is.
+// CodeFunction is a function of the code, or one of the library's data: its name, where it starts among those and how long it is.
 export type CodeFunction
 	export let name as String
 	export let at as CodePlace
@@ -56,6 +54,26 @@ export type CodeFunction
 end 'CodeFunction'
 
 export typealias CodeFunctions = Array with CodeFunction
+
+// libraryData are the data, which take libraryDataBytes.
+export function libraryData() returns CodeFunctions
+	var data = CodeFunctions.create(0)
+	for (i, name) in numberNames.enumerated() 'numbers'
+		data.push(CodeFunction.of(name, at: codeStep(0, count: codePlace(i as Count), each: libraryNumberBytes), bytes: libraryNumberBytes))
+	end 'numbers'
+	for (i, name) in addressNames.enumerated() 'addresses'
+		data.push(CodeFunction.of(name, at: codeStep(addressesAt, count: codePlace(i as Count), each: libraryWordBytes), bytes: libraryWordBytes))
+	end 'addresses'
+	return data
+end 'libraryData'
+
+// libraryDatum is the one of the data that has a name, or none.
+export function libraryDatum(name String) returns Option with CodeFunction
+	for datum in libraryData() 'data'
+		if datum.name == name then return Option.some(datum.clone())
+	end 'data'
+	return Option.none
+end 'libraryDatum'
 
 // CodeMark is an instruction, or the last four bytes of one, that is to reach the word of a name, by the name's place among those that
 // the code reaches.
@@ -172,6 +190,7 @@ export type LibraryCode
 	end 'closes'
 
 	function takesDigits(mutates self, digits ByteArray)
+		if digits.count() mod 2 != 0 then panic("a line of digits ends within a byte")
 		var high = 0 as CodeDigit
 		for (i, character) in digits.enumerated() 'digits'
 			let digit = codeDigit(character)

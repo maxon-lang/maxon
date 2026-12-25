@@ -1,0 +1,116 @@
+// The handler of a signal walks the stack from each instruction of the code that C calls the program by which moves the frame, and finds the C that
+// called: a profiler does so, and an unwinder that a handler starts. C puts a trap in the place of each of them, whose handler puts the instruction
+// back, walks, and has it run. A walk from below the function of the program that C calls comes through the frames that lie between, which use the
+// registers. Each finds in every register that System V has a callee keep what C had there.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the call of the stub: true, with its registers: true
+//> push rbp: true, with its registers: true
+//> mov rbp, rsp: true, with its registers: true
+//> the first after them: true, with its registers: true
+//> mov rsp, rbp: true, with its registers: true
+//> pop rbp: true, with its registers: true
+//> pop rcx: true, with its registers: true
+//> ret: true, with its registers: true
+//> the function of the program: true, with its registers: true
+
+// RTLD_NOW and RTLD_NOLOAD.
+let alreadyLoaded = 6 as CInt
+
+let unwinder = "libgcc_s.so.1"
+
+let walkedFrom = ["the call of the stub", "push rbp", "mov rbp, rsp", "the first after them", "mov rsp, rbp", "pop rbp", "pop rcx", "ret", "the function of the program"]
+
+typealias Places = FixedArray with 8 CUint64
+
+typealias Frames = FixedArray with 12 CUint32
+
+typealias Words = FixedArray with 88 CUint64
+
+// handlerFrames is what an image says of a function whose frame pointer has the frame, for the handler, since the library says nothing of its code
+// and a walk goes over no frame that nothing is said of: a CIE by which the frame starts at rbp + 16, with rbp at -16 and the return address at -8, an
+// FDE of 512 bytes from the address that C writes into words 7 and 8, and the end.
+function handlerFrames() returns Frames
+	return Frames from [16, 0, 0x78010001, 0x10060C10, 0x01900286, 20, 24, 0, 0, 512, 0, 0]
+end 'handlerFrames'
+
+// callOfC is what mx_callers makes its call by, of a function that gets 5: rbx and r12 to r15 hold what no other code has there, the flags and the
+// float modes are those that a thread starts with, and nothing is passed on the stack.
+function callOfC() returns Words
+	var record = Words.create()
+	record.set(14, value: 0x202)
+	record.set(16, value: 0x37F00001F80)
+	for index in 18 to 22 'kept'
+		record.set(index, value: 0x1111000000000000 + index as CUint64)
+	end 'kept'
+	record.set(72, value: 5)
+	return record
+end 'callOfC'
+
+// Traps is what mx_calls_with_traps is told, the functions of the unwinder, and what it keeps: where each trap is, the bytes that were there, the
+// handler's frame, which walk runs, and a bit for each walk that found C, and that found its registers too; and the call.
+type Traps
+	let walks as ForeignPointer
+	let ip as ForeignPointer
+	let word as ForeignPointer
+	let knows as ForeignPointer
+	let at as Places
+	let was as CUint64
+	let frame as CUint64
+	let frames as Frames
+	let walk as CInt64
+	let found as CInt64
+	export let kept as CInt64
+	let record as Words
+
+	static function by(consumes walks ForeignPointer, consumes ip ForeignPointer, consumes word ForeignPointer, consumes knows ForeignPointer) returns Self
+		return Self{walks: walks, ip: ip, word: word, knows: knows, at: Places.create(), was: 0, frame: 0, frames: handlerFrames(), walk: 0, found: 0, kept: 0, record: callOfC()}
+	end 'by'
+end 'Traps'
+
+typealias Called = function(mutates Walked, CInt64) returns CInt64
+
+foreign type Walked has library [recordedLibraryName, unwinder, "libc.so.6", "libdl.so.2"]
+	// It calls the function with 5 and gives a bit for each walk that found C. The walk of mx_walks_within, which the function calls, is the last.
+	foreign function mx_calls_with_traps(f Called, mutates traps Traps) returns CInt64
+	foreign function mx_walks_within() returns CInt
+	foreign function dlopen(name String, mode CInt) returns ForeignPointer
+	foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+end 'Walked'
+
+function walksWithin(mutates c Walked, number CInt64) returns CInt64
+	_ = try c.mx_walks_within() otherwise panic("no walk from the function of the program")
+	return number
+end 'walksWithin'
+
+function said(mutates c Walked) throws ForeignError
+	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded)
+	let walks = try c.dlsym(loaded, name: "_Unwind_Backtrace")
+	let ip = try c.dlsym(loaded, name: "_Unwind_GetIP")
+	let word = try c.dlsym(loaded, name: "_Unwind_GetGR")
+	var traps = Traps.by(walks, ip: ip, word: word, knows: try c.dlsym(loaded, name: "__register_frame"))
+	let found = try c.mx_calls_with_traps(walksWithin, traps: traps)
+	if found < 0 then print("no walks: {found}\n")
+	for (index, name) in walkedFrom.enumerated() 'walks'
+		print("{name}: {(found shr index) mod 2 == 1}, with its registers: {(traps.kept shr index) mod 2 == 1}\n")
+	end 'walks'
+end 'said'
+
+function main() returns ExitCode
+	let placed = recordedLibraryPlaced()
+	var c = try Walked.open() otherwise panic("a worker did not start")
+	try said(c) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	c.close()
+	recordedLibraryRemoved(placed)
+	return 0
+end 'main'
