@@ -1,0 +1,38 @@
+// An end of the descendants before the exit has sent a debuggee its kill and waits for it with the claim of the tree's members held, while
+// the debuggee stands at an event that nobody answers. The exit's end does not wait for that end's bound: it has the debuggee gone, which
+// ends the wait, and both ends are complete. The earlier end is held at its wait's first look (testHoldLooked), which comes after its kills
+// and after its question whether it is at the exit, until the exit's end begins.
+// with: debuggees
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the exit's end is complete: true
+//> within half the earlier end's bound: true
+//> the earlier end is complete: true
+//> the debuggee has ended: true, with the exit code 1
+
+let halfBoundNanos = treeEndBoundMs * nanosPerMilli / 2
+
+function main() returns ExitCode
+	if servedAsDebuggee() then return 0
+	if not Scheduler.pinToMachine() then panic("no machine to debug from")
+	let (pid, _) = launchedDebuggee()
+	let debuggee = openedDebuggee(pid)
+	let report = reportNew()
+	let earlier = endBegun(testHoldLooked)
+	if not awaitHeld(testHoldLooked) then panic("the end before the exit did not wait for the debuggee")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	let began = monotonicNanos()
+	let answer = osEndDescendantsForExit(report, capacity: reportRoom)
+	let took = __Raw.wrappingSub(monotonicNanos(), right: began)
+	print("the exit's end is complete: {descendantsEndComplete(answer)}\n")
+	print("within half the earlier end's bound: {took < halfBoundNanos}\n")
+	endReturned(earlier)
+	print("the earlier end is complete: {completeOrSaid(earlier)}\n")
+	print("the debuggee has ended: {endedSaid(debuggee)}\n")
+	endDropped(earlier)
+	dropBytes(report)
+	debuggee.close()
+	Scheduler.unpinFromMachine()
+	return 0
+end 'main'

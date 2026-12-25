@@ -3290,15 +3290,16 @@ end 'endHold'
 
 		// endedUncollected is whether the process of an id has ended and waits for its tracer: every thread of it is a zombie or dead. A
 		// traced thread stays one until its tracer waits for it, and until only the leader is left the pidfd does not turn readable. The
-		// tracer may be this process with nothing waiting, as a debugger's is at a stop, and an end takes none of its reports, which are
-		// for the tracer's own waits. A listing can stop short where a thread leaves as it is read, and a listed thread can start another
-		// and then end before its stat is read. So the count of the threads is read between two reads of the listed ones: those that are
-		// zombies before it and after it are zombies at it, and where they are as many as it counts, no thread is left to run. Go has no
-		// counterpart: it ends no process tree. A thread that this process traces may stand at its stop on the way out instead
-		// (traceStandsAtExit), so the reports of its tracees are taken from the kernel first, which loses its tracer none. A look that ends at
-		// the child which ends the taker is not made again: this may run where nothing can wait, and the child's end wakes the runs' waits.
+		// tracer may be this process with nothing waiting, as a debugger's is at a stop, and an end before the exit takes none of its
+		// reports, which are for the tracer's own waits. A listing can stop short where a thread leaves as it is read, and a listed thread can
+		// start another and then end before its stat is read. So the count of the threads is read between two reads of the listed ones: those
+		// that are zombies before it and after it are zombies at it, and where they are as many as it counts, no thread is left to run. Go has
+		// no counterpart: it ends no process tree. A thread that this process traces may stand at its stop on the way out instead
+		// (traceStandsAtExit), so the reports of its tracees are taken from the kernel first, which loses its tracer none before the exit. A
+		// look that ends at the child which ends the taker is not made again: this may run where nothing can wait, and the child's end wakes
+		// the runs' waits.
 		// Once this program ends its descendants to exit, such a stop is no end, and each look has the tracer let those threads go
-		// (traceExitsAsked), whose ends a later look takes.
+		// (traceExitsAsked), whose ends a later look takes: a stop that no trace has read by then is reported to none.
 		function endedUncollected(pid Count) returns bool
 			let hub = traceHub()
 			if hub != noTraceHub 'traces'
@@ -5871,7 +5872,8 @@ end 'endHold'
 
 		// A member of a job's tree (treeMade): its id, first so that a look for an id reads the entries' first words (entriesHave), the
 		// handle that holds it, noMemberHandle while its open is refused for a reason other than that its id names no process (withheld),
-		// whether an end has sent it its kill (treeMembersTerminated), and the Win32 error of the refusal of the access to end it, or 0.
+		// whether an end has sent it its kill (treeMembersTerminated), and the Win32 error of the refusal of the access to end it, or of the
+		// look that says whether it is a debuggee (debuggeeKilled), or 0.
 		let heldPidOffset = 0 as Count
 
 		let heldHandleOffset = 8 as Count
@@ -6255,17 +6257,20 @@ end 'endHold'
 			return fresh
 		end 'treeMembersTerminated'
 
-		// A program that this process debugs: its id, first so that entriesRemove finds it, and its creation time, since the id may be
-		// another process's once the program has ended.
+		// A program that this process debugs: its id, first so that entriesHave and entriesRemove find it, its creation time, since the id
+		// may be another process's once the program has ended, and whether an end before the exit has sent it its kill and nobody the second
+		// one since (debuggeeKilled, debuggeeTaken).
 		let debuggeePidOffset = 0 as Count
 
 		let debuggeeCreatedOffset = 8 as Count
 
-		let debuggeeBytes = 16 as Count
+		let debuggeeKilledOffset = 16 as Count
+
+		let debuggeeBytes = 24 as Count
 
 		// debuggeeNoted notes a program that this process has just started as its debuggee, in place of one that had its id. It reads the
 		// tracking's word itself: the reach of descendantTracking links the tracking into a program (linkOptions), and createChild, the one
-		// caller, starts a foreign library's worker too. Each door to a debuggee's start reaches it (descendantsBeforeStart).
+		// caller, starts a foreign library's worker too. Every door to a debuggee's start goes through createChild.
 		function debuggeeNoted(process Count, pid Count)
 			let tracking = __Raw.loadAcquire(schedulerOfThread(), offset: schedDescendantsOffset)
 			if tracking == trackOff then return
@@ -6276,6 +6281,7 @@ end 'endHold'
 			let slot = trackedSlot(tracking, listOffset: trackDebuggeesOffset, countOffset: trackDebuggeesCountOffset, capacityOffset: trackDebuggeesCapacityOffset, each: debuggeeBytes)
 			__Raw.storeWord(slot, offset: debuggeePidOffset, value: pid)
 			__Raw.storeWord(slot, offset: debuggeeCreatedOffset, value: created)
+			__Raw.storeWord(slot, offset: debuggeeKilledOffset, value: unset)
 			unlock(tracking, offset: trackHostLockOffset)
 		end 'debuggeeNoted'
 
@@ -6293,33 +6299,86 @@ end 'endHold'
 			entriesRemove(__Raw.loadWord(tracking, offset: trackDebuggeesOffset), counted: tracking, countOffset: trackDebuggeesCountOffset, each: debuggeeBytes, value: pid)
 		end 'debuggeeDropped'
 
-		// isDebuggee is whether the open process of an id is a program that this process debugs.
-		function isDebuggee(tracking Count, process Count, pid Count) returns bool
-			var created = 0 as Count
-			if not creationTimeOf(process, createdAddress: __Raw.addressOf(created)) then return false
-			var noted = false
+		// debuggeeKilled notes that an end has sent a member of its tree its kill, where that is a program that this process debugs, and is
+		// whether the member is one and the end is at the program's exit, where the second kill follows. The latch is read under the lock
+		// of the note: an exit that closed it before the note is seen here, and one that closes it after finds the note (debuggeesFreed).
+		// Where the system refuses the creation time, its error is the member's refusal.
+		function debuggeeKilled(tracking Count, member Count) returns bool
+			let pid = __Raw.loadWord(member, offset: heldPidOffset)
 			lock(tracking, offset: trackHostLockOffset)
-			let debuggees = __Raw.loadWord(tracking, offset: trackDebuggeesOffset)
+			let noted = entriesHave(__Raw.loadWord(tracking, offset: trackDebuggeesOffset), count: __Raw.loadWord(tracking, offset: trackDebuggeesCountOffset), each: debuggeeBytes, value: pid)
+			unlock(tracking, offset: trackHostLockOffset)
+			if not noted then return false
+			var created = 0 as Count
+			if not creationTimeOf(__Raw.loadWord(member, offset: heldHandleOffset), createdAddress: __Raw.addressOf(created)) 'refused'
+				__Raw.storeWord(member, offset: heldRefusedOffset, value: win32Error())
+				return false
+			end 'refused'
+			var atExit = false
+			lock(tracking, offset: trackHostLockOffset)
 			for i in 0 upto __Raw.loadWord(tracking, offset: trackDebuggeesCountOffset) 'debuggees'
-				let debuggee = __Raw.wrappingAdd(debuggees, right: entriesBytes(i, each: debuggeeBytes))
-				if __Raw.loadWord(debuggee, offset: debuggeePidOffset) == pid and __Raw.loadWord(debuggee, offset: debuggeeCreatedOffset) == created then noted = true
+				let debuggee = debuggeeAt(tracking, index: i)
+				if __Raw.loadWord(debuggee, offset: debuggeePidOffset) == pid and __Raw.loadWord(debuggee, offset: debuggeeCreatedOffset) == created 'same'
+					atExit = endsAtExit(tracking)
+					if not atExit then __Raw.storeWord(debuggee, offset: debuggeeKilledOffset, value: set)
+				end 'same'
 			end 'debuggees'
 			unlock(tracking, offset: trackHostLockOffset)
-			return noted
-		end 'isDebuggee'
+			return atExit
+		end 'debuggeeKilled'
 
-		// treeDebuggeesFreed sends each member of a tree that was sent its kill and that this process debugs (isDebuggee) a second one, of
-		// debuggerTerminateExitCode. The system ends no debuggee before its debugger has answered its events, and at the program's exit the
-		// thread that alone may answer them may be doing anything; with this kill the kernel answers them itself, whichever thread sends it,
-		// and the member keeps the exit code of its first kill. The system refuses it to a process whose exit is under way and does so all
-		// the same, so only the wait that follows says whether the member ended. No other process is sent it: a program that another
-		// debugger holds owes that one its events. Go has no counterpart: it starts no debuggee.
+		// debuggeeAt is the address of the debuggee at an index, under the tracking's lock.
+		function debuggeeAt(tracking Count, index Count) returns Count
+			return __Raw.wrappingAdd(__Raw.loadWord(tracking, offset: trackDebuggeesOffset), right: entriesBytes(index, each: debuggeeBytes))
+		end 'debuggeeAt'
+
+		// debuggeeTaken takes the note of a kill off a debuggee that has one and copies the debuggee to an address, or is false where none has.
+		function debuggeeTaken(tracking Count, target Count) returns bool
+			var taken = false
+			lock(tracking, offset: trackHostLockOffset)
+			for i in 0 upto __Raw.loadWord(tracking, offset: trackDebuggeesCountOffset) 'debuggees'
+				let debuggee = debuggeeAt(tracking, index: i)
+				if __Raw.loadWord(debuggee, offset: debuggeeKilledOffset) != unset 'killed'
+					__Raw.storeWord(debuggee, offset: debuggeeKilledOffset, value: unset)
+					copyBytes(debuggee, target: target, count: debuggeeBytes)
+					taken = true
+					break 'debuggees'
+				end 'killed'
+			end 'debuggees'
+			unlock(tracking, offset: trackHostLockOffset)
+			return taken
+		end 'debuggeeTaken'
+
+		// debuggeesFreed sends the second kill (treeDebuggeesFreed) to each debuggee that an end before the exit sent its kill. That end may
+		// be waiting for the debuggee with the claim of the tree's members held (treeClaimed), up to its own bound, and the kill ends the
+		// wait, so an end at the exit sends it before it waits for the claim. A debuggee that this cannot open is left to that end's rounds.
+		function debuggeesFreed(tracking Count)
+			let debuggee = __Raw.frameBuffer(debuggeeBytes)
+			while debuggeeTaken(tracking, target: debuggee) 'killed'
+				let process = processOpened(__Raw.loadWord(debuggee, offset: debuggeePidOffset), ends: true)
+				if process == 0 then continue 'killed'
+				var created = 0 as Count
+				if creationTimeOf(process, createdAddress: __Raw.addressOf(created)) and created == __Raw.loadWord(debuggee, offset: debuggeeCreatedOffset) then debuggeeFreed(process)
+				closeHandle(process)
+			end 'killed'
+		end 'debuggeesFreed'
+
+		// debuggeeFreed sends the open process of a debuggee its second kill.
+		function debuggeeFreed(process Count)
+			_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: debuggerTerminateExitCode)
+		end 'debuggeeFreed'
+
+		// treeDebuggeesFreed notes the kill of each member of a tree that was sent it and that this process debugs (debuggeeKilled), and at
+		// the program's exit sends it a second one, of debuggerTerminateExitCode. The system ends no debuggee before its debugger has
+		// answered its events, and at the program's exit the thread that alone may answer them may be doing anything; with this kill the
+		// kernel answers them itself, whichever thread sends it, and the member keeps the exit code of its first kill. The system refuses it
+		// to a process whose exit is under way and does so all the same, so only the wait that follows says whether the member ended. No
+		// other process is sent it: a program that another debugger holds owes that one its events. Go has no counterpart: it starts no
+		// debuggee.
 		function treeDebuggeesFreed(tree Count, tracking Count)
 			for i in 0 upto treeMemberCount(tree) 'members'
 				let member = treeMember(tree, index: i)
-				let process = __Raw.loadWord(member, offset: heldHandleOffset)
-				if __Raw.loadWord(member, offset: heldTerminatedOffset) == unset or not isDebuggee(tracking, process: process, pid: __Raw.loadWord(member, offset: heldPidOffset)) then continue 'members'
-				_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: debuggerTerminateExitCode)
+				if __Raw.loadWord(member, offset: heldTerminatedOffset) != unset and debuggeeKilled(tracking, member: member) then debuggeeFreed(__Raw.loadWord(member, offset: heldHandleOffset))
 			end 'members'
 		end 'treeDebuggeesFreed'
 
@@ -6510,8 +6569,8 @@ end 'endHold'
 		// jobRoundKilled sends the members their kill (treeMembersTerminated), the first time after the end of the job as a whole
 		// (TerminateJobObject), where it is asked for, which reaches what no message or list named yet. That end comes only once the members
 		// are held: a process that it reaches leaves the job's list before its handle is signalled. After a listing that failed none follows.
-		// An end at the program's exit then frees the members that this process debugs (treeDebuggeesFreed), those that an earlier end or
-		// the debugger itself killed among them, which may stand at an event that nobody answers.
+		// An end of the descendants at the program's exit then frees the members that this process debugs (treeDebuggeesFreed), those that an
+		// earlier end or the debugger itself killed among them, which may stand at an event that nobody answers.
 		function jobRoundKilled(rounds Count) returns Count
 			let tree = __Raw.loadWord(rounds, offset: jobRoundsTreeOffset)
 			let refusedAddress = __Raw.loadWord(rounds, offset: jobRoundsRefusedOffset)
@@ -6524,7 +6583,7 @@ end 'endHold'
 			if __Raw.loadWord(rounds, offset: jobRoundsTerminatesOffset) == unset then return unset
 			let killed = treeMembersTerminated(tree)
 			let tracking = __Raw.loadWord(rounds, offset: jobRoundsTrackingOffset)
-			if endsAtExit(tracking) then treeDebuggeesFreed(tree, tracking: tracking)
+			if tracking != trackOff then treeDebuggeesFreed(tree, tracking: tracking)
 			return set if killed and __Raw.loadWord(rounds, offset: jobRoundsSurvivedOffset) == 0 else unset
 		end 'jobRoundKilled'
 
@@ -6561,9 +6620,11 @@ end 'endHold'
 		// within one bound. Its last end is one that began with no start on its way and saw none begin (startsAwaited, startsQuiet): a start
 		// on its way makes a member of the job that the end's last round may not have held. A start still on its way at the deadline, or one
 		// that began during an end that itself began past it, leaves the end unfinished. It stores the end's verdict at an address (endVerdict).
+		// One at the program's exit first ends the wait of an earlier end for a debuggee (debuggeesFreed).
 		function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, verdictAddress Count, unendedAddress Count) returns Count
 			let deadline = descendantsEndDeadline(tracking)
 			let tree = __Raw.loadWord(tracking, offset: trackHostOffset)
+			if endsAtExit(tracking) then debuggeesFreed(tracking)
 			var found = foundNew(osProcessId(), record: noMember)
 			var cause = leftEnded
 			var killedBy = 0 as Count

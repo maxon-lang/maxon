@@ -1453,9 +1453,10 @@
   it of an exit. So an exit that is stuck, such as one whose terminal holds output that nothing reads, is waited for. On Linux a wait
   for a process that a tracer holds parks for slices too, from 10 ms, since the pidfd tells of no end before the tracer has collected
   it. A process has ended for these questions once every thread of it is a zombie or, where this program traces it, stands at its stop on
-  the way out, which is the tracer's to resume; `Process.endDescendantsForExit` leaves no tracer behind to do so, so from its start on such a stop
-  is no end, and it has the tracing thread let each go before it answers. The first wait to see an end marks the record (and the other open records of the same process,
-  those opened after too) and wakes the waits that are parked on it, and every reader of a marked record, the details and so
+  the way out that no trace has read, or whose reader has closed its trace since (`traceUnresumed`): a stop that an open trace has read is
+  the tracer's to resume, and no end until it has. `Process.endDescendantsForExit` leaves no tracer behind to do so, so from its start on
+  no such stop is an end, and it has the tracing thread let each go, read or not, before it answers. The first wait to see an end marks
+  the record (and the other open records of the same process, those opened after too) and wakes the waits that are parked on it, and every reader of a marked record, the details and so
   `hasEnded` as the waits, answers ended. A `StreamingSubprocess`'s `pollExit` reads the reaping wait of the
   subprocess rows, which can take a child from the moment it is a zombie; only a child that a tracer holds can have ended for a wait
   and still be `running` for them, until its tracer has collected it. The details of a process whose exit is under way on macOS say so
