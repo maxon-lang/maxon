@@ -1,0 +1,354 @@
+// The variable of a `for mutates` or of a parallel loop reads what its element holds after a payload lent from it grows. An
+// empty array is the one box that all empty arrays share, so its first growth puts another box in its place, which is the
+// element itself where the union is held as that payload, tagged or not.
+// unsupported-targets: wasm32-wasi
+//> tagged 1 1
+//> looped 1 2 3 1 2 3
+//> stored 99 1 99 1
+//> entries 1 3 2
+//> table true 1
+//> closure 1 1, 1 1
+//> option 1 1
+//> bare 1 1
+//> nested 1 1
+//> parallel 99 99 99
+//> parameter 1
+//> passed 1 1, 1 1, 1 2 1 2
+//> field 1 1
+typealias Counts = Array with Count
+
+typealias Key = int(0 to i64.max) implements TableKey
+
+typealias Keyed = Table with (Key, Count)
+
+typealias Size = function() returns Count
+
+union Held
+	k0(p Counts)
+	k1(p Counts)
+	k2
+end 'Held'
+
+union Bare
+	has(p Counts)
+	none
+end 'Bare'
+
+union Entry
+	only(p Counts)
+	other(p Counts)
+	more(p Counts)
+	empty
+end 'Entry'
+
+union Listed
+	list(p Counts)
+	keyed(t Keyed)
+	nothing
+end 'Listed'
+
+type Row
+	export var held as Held
+
+	static function make() returns Self
+		return Self{held: fresh()}
+	end 'make'
+end 'Row'
+
+typealias Helds = Array with Held
+
+typealias Grid = Array with Helds
+
+typealias Bares = Array with Bare
+
+typealias MaybeCounts = Option with Counts
+
+typealias Maybes = Array with MaybeCounts
+
+typealias Entries = Array with Entry
+
+typealias Listeds = Array with Listed
+
+typealias Rows = Array with Row
+
+function fresh() returns Held
+	return Held.k0(Counts.create(0))
+end 'fresh'
+
+function two() returns Helds
+	return [fresh(), fresh()] as Helds
+end 'two'
+
+function sizeOf(h Held) returns Count
+	return match h 'h'
+		k0(p) gives p.count()
+		k1(p) gives p.count()
+		k2 gives 99
+	end 'h'
+end 'sizeOf'
+
+function grow(mutates h Held)
+	match h 'h'
+		k0(mutates p) then p.push(9)
+		k1(_) then break 'h'
+		k2 then break 'h'
+	end 'h'
+end 'grow'
+
+function growLater(mutates h Held)
+	Scheduler.yield()
+	grow(h)
+end 'growLater'
+
+function pushNine(mutates p Counts)
+	p.push(9)
+end 'pushNine'
+
+function ask(f Size) returns Count
+	return f()
+end 'ask'
+
+function tagged(mutates hs Helds) returns String
+	var out = ""
+	for mutates h in hs 'hs'
+		match h 'a'
+			k0(mutates p) then p.push(9)
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		out = "{out} {sizeOf(h)}"
+	end 'hs'
+	return out
+end 'tagged'
+
+function looped(mutates hs Helds) returns String
+	var out = ""
+	for mutates h in hs 'hs'
+		for i in 0 upto 3 'i'
+			match h 'a'
+				k0(mutates p) then p.push(i)
+				k1(_) then break 'a'
+				k2 then break 'a'
+			end 'a'
+			out = "{out} {sizeOf(h)}"
+		end 'i'
+	end 'hs'
+	return out
+end 'looped'
+
+function stored(mutates hs Helds) returns String
+	var out = ""
+	for mutates h in hs 'hs'
+		grow(h)
+		h = Held.k2
+		out = "{out} {sizeOf(h)}"
+		h = fresh()
+		match h 'a'
+			k0(mutates p) then p.push(9)
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		out = "{out} {sizeOf(h)}"
+	end 'hs'
+	return out
+end 'stored'
+
+function entries() returns String
+	var es = [Entry.only(Counts.create(0)), Entry.other(Counts.create(0)), Entry.more(Counts.create(0))] as Entries
+	var out = ""
+	for mutates e in es 'es'
+		match e 'a'
+			only(mutates p) then p.insert(0, value: 9)
+			other(mutates p) then p.refill(3, value: 9)
+			more(mutates p) then p.append([1, 2])
+			empty then break 'a'
+		end 'a'
+		match e 'b'
+			only(p) then out = "{out} {p.count()}"
+			other(p) then out = "{out} {p.count()}"
+			more(p) then out = "{out} {p.count()}"
+			empty then break 'b'
+		end 'b'
+	end 'es'
+	return out
+end 'entries'
+
+function table() returns String
+	var ls = [Listed.list(Counts.create(0)), Listed.keyed(Keyed.create())] as Listeds
+	var out = ""
+	for mutates e in ls 'ls'
+		match e 'a'
+			list(mutates p) then p.reserve(3)
+			keyed(mutates t) then _ = t.push(1)
+			nothing then break 'a'
+		end 'a'
+		match e 'b'
+			list(p) then out = "{out} {p.capacity() > 2}"
+			keyed(t) then out = "{out} {t.count()}"
+			nothing then break 'b'
+		end 'b'
+	end 'ls'
+	return out
+end 'table'
+
+function closure(mutates hs Helds) returns String
+	var out = ""
+	var comma = ""
+	for mutates h in hs 'hs'
+		grow(h)
+		match h 'a'
+			k0(mutates p) then p.clear()
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		h = fresh()
+		match h 'b'
+			k0(mutates p) then p.push(9)
+			k1(_) then break 'b'
+			k2 then break 'b'
+		end 'b'
+		let size = function() returns Count gives sizeOf(h)
+		out = "{out}{comma} {size()} {ask(function() returns Count gives sizeOf(h))}"
+		comma = ","
+	end 'hs'
+	return out
+end 'closure'
+
+function option() returns String
+	var ms = [MaybeCounts.some(Counts.create(0)), MaybeCounts.some(Counts.create(0))] as Maybes
+	var out = ""
+	for mutates m in ms 'ms'
+		match m 'a'
+			some(mutates p) then p.growFilled(1, value: 3)
+			none then break 'a'
+		end 'a'
+		match m 'b'
+			some(p) then out = "{out} {p.count()}"
+			none then break 'b'
+		end 'b'
+	end 'ms'
+	return out
+end 'option'
+
+function bare() returns String
+	var bs = [Bare.has(Counts.create(0)), Bare.has(Counts.create(0))] as Bares
+	var out = ""
+	for mutates b in bs 'bs'
+		match b 'a'
+			has(mutates p) then p.push(9)
+			none then break 'a'
+		end 'a'
+		match b 'b'
+			has(p) then out = "{out} {p.count()}"
+			none then break 'b'
+		end 'b'
+	end 'bs'
+	return out
+end 'bare'
+
+function nested() returns String
+	var grid = [two()] as Grid
+	var out = ""
+	for mutates row in grid 'grid'
+		for mutates h in row 'row'
+			match h 'a'
+				k0(mutates p) then p.push(9)
+				k1(_) then break 'a'
+				k2 then break 'a'
+			end 'a'
+			out = "{out} {sizeOf(h)}"
+		end 'row'
+	end 'grid'
+	return out
+end 'nested'
+
+function inParallel() returns String
+	var hs = [fresh(), fresh(), fresh()] as Helds
+	parallel h in hs 'hs'
+		match h 'a'
+			k0(mutates p) then p.push(9)
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		if sizeOf(h) == 1 then h = Held.k2
+	end 'hs'
+	var out = ""
+	for h in hs 'show'
+		out = "{out} {sizeOf(h)}"
+	end 'show'
+	return out
+end 'inParallel'
+
+function parameter(mutates h Held) returns Count
+	match h 'a'
+		k0(mutates p) then p.push(9)
+		k1(_) then break 'a'
+		k2 then break 'a'
+	end 'a'
+	return sizeOf(h)
+end 'parameter'
+
+function passed() returns String
+	var out = ""
+	var called = two()
+	for mutates h in called 'called'
+		grow(h)
+		out = "{out} {sizeOf(h)}"
+	end 'called'
+	out = "{out},"
+	var payload = two()
+	for mutates h in payload 'payload'
+		match h 'a'
+			k0(mutates p) then pushNine(p)
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		out = "{out} {sizeOf(h)}"
+	end 'payload'
+	out = "{out},"
+	var spawned = two()
+	for mutates h in spawned 'spawned'
+		let first = async growLater(h)
+		await first
+		out = "{out} {sizeOf(h)}"
+		await async growLater(h)
+		out = "{out} {sizeOf(h)}"
+	end 'spawned'
+	return out
+end 'passed'
+
+function field() returns String
+	var rows = [Row.make(), Row.make()] as Rows
+	var out = ""
+	for mutates r in rows 'rows'
+		match r.held 'a'
+			k0(mutates p) then p.push(9)
+			k1(_) then break 'a'
+			k2 then break 'a'
+		end 'a'
+		out = "{out} {sizeOf(r.held)}"
+	end 'rows'
+	return out
+end 'field'
+
+function main() returns ExitCode
+	var a = two()
+	print("tagged{tagged(a)}\n")
+	var b = two()
+	print("looped{looped(b)}\n")
+	var c = two()
+	print("stored{stored(c)}\n")
+	print("entries{entries()}\n")
+	print("table{table()}\n")
+	var d = two()
+	print("closure{closure(d)}\n")
+	print("option{option()}\n")
+	print("bare{bare()}\n")
+	print("nested{nested()}\n")
+	print("parallel{inParallel()}\n")
+	var h = fresh()
+	print("parameter {parameter(h)}\n")
+	print("passed{passed()}\n")
+	print("field{field()}\n")
+	return 0
+end 'main'

@@ -5944,6 +5944,8 @@ may be the shared one.
   of a variable that is lent a place (a `for mutates`, a payload that a `match` binds with `mutates`) borrows what the place
   holds, so the new box goes into the place and the slot is given it (`ownLent`): into the element, the field of the union's box,
   the place of a union held as its payload, or the tagged word, with the case's key, so that the word is never taken apart. A
+  growth that replaces the word at the place of a match's subject gives it to every variable that is lent that place too, so
+  that a `for mutates` whose element is such a union reads the new word after a push to its payload. A
   `mutates self` method of an array that may grow reads `self` from its caller's place (`ir.takesSelfByAddress`; once, at its
   start, where the method cannot grow it, see "A receiver's place read once"), and the body of an async call
   of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
@@ -7343,7 +7345,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   One seed in eight also has a program of its own beside the main one (`maxon-bin/fuzz/empties.maxon`), drawn from a stream of
   its own, so that the main program is what its seed makes without it. Its arrays and byte arrays start empty in each place that
   can hold one (a local, a field, a record inside a record, a tuple, an element, also as a `for mutates` or a parallel loop lends
-  it, a map's value, each form of union payload, a closure that changes or owns it, a `mutates` parameter, a `mutates self`
+  it, a map's value, each form of union payload, also in a union that an array holds, which a `for mutates` reads after the arm
+  that lends the payload, a closure that changes or owns it, a `mutates` parameter, a `mutates self`
   method, an interface value, a lent place, an async call, a coroutine, a table, a service's state and messages), are grown by
   the built-ins that grow an array and by methods that call them, are emptied and given new empty ones, and after each step the
   program prints the arrays of the scene (of the closures that own theirs, the ones lent on to be printed). The scene of the

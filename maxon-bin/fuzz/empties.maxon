@@ -118,6 +118,7 @@ enum EmptiesHolder
 	tabled = "table"
 	served = "service"
 	watched = "watched"
+	walkedUnion = "walkedUnion"
 end 'EmptiesHolder'
 
 // EmptiesDialect is how a statement on an array of a scene is written.
@@ -743,6 +744,7 @@ type EmptiesWriter
 			boxed or
 			optional or
 			tagged or
+			walkedUnion or
 			lent or
 			coroutine or
 			served gives EmptiesDialect.direct
@@ -795,6 +797,7 @@ type EmptiesWriter
 			boxed then self.boxedHolders(scene)
 			optional then self.optionHolders(scene)
 			tagged then self.taggedHolders(scene)
+			walkedUnion then self.walkedUnionHolders(scene)
 			interfaceValue then self.interfaceHolders(scene)
 			lent then self.lentHolders(scene)
 			tabled then self.tableHolders(scene)
@@ -1226,6 +1229,51 @@ type EmptiesWriter
 		end 'element'
 		return tallied("p.count()")
 	end 'payloadRead'
+
+	// walkedUnionHolders are unions that arrays hold, tagged ones and options, walked by a 'for mutates' whose body lends a
+	// payload to a statement and then reads the union.
+	function walkedUnionHolders(mutates self, mutates scene EmptiesScene)
+		let k = scene.element.rawValue
+		self.unionDeclarations(scene.element)
+		if self.once("read") then declarations.append(["{kwTypealias} ZRead = {kwFunction}() {kwReturns} String", "", "{kwFunction} zRead(f ZRead) {kwReturns} String", "{tabs(1)}{kwReturn} f()", "{kwEnd} 'zRead'", ""])
+		if self.once("walked{k}") then declarations.append(["{kwTypealias} ZUnions{k} = Array {kwWith} ZTagged{k}", "{kwTypealias} ZOption{k} = Option {kwWith} {scene.element.arrayName()}", "{kwTypealias} ZOptions{k} = Array {kwWith} ZOption{k}", ""])
+		scene.setup.append(["{tabs(1)}{kwVar} us = ZUnions{k}.create(0)", "{tabs(1)}{kwVar} os = ZOptions{k}.create(0)"])
+		// The index is one that no analysis knows to lie inside the array.
+		for (index, side, other) in [("s {kwXor} s", "first", "second"), ("(s {kwXor} s) {kwOr} 1", "second", "first")] 'two'
+			scene.setup.push("{tabs(1)}us.push(ZTagged{k}.{side}({self.held(scene)}))")
+			scene.setup.push("{tabs(1)}os.push(Option.some({self.held(scene)}))")
+			let tagged = "(try us.get({index}) {kwOtherwise} panic({quoted("row")}))"
+			scene.shown.push("zSeeTagged{k}{tagged}")
+			scene.places.push(self.walkedPlace("us", see: "zSeeTagged{k}", pattern: "{side}({kwMutates} p)", others: ["{other}(_)", "none"], renewal: "{kwTry} us.set({index}, value: ZTagged{k}.{side}("))
+			let option = "(try os.get({index}) {kwOtherwise} panic({quoted("row")}))"
+			scene.shown.push("zSeeOption{k}{option}")
+			scene.places.push(self.walkedPlace("os", see: "zSeeOption{k}", pattern: "some({kwMutates} p)", others: ["none"], renewal: "{kwTry} os.set({index}, value: Option.some("))
+		end 'two'
+	end 'walkedUnionHolders'
+
+	// walkedPlace is the payload that an arm lends out of the variable of a 'for mutates' over the array, which the loop reads
+	// after the arm, itself or through a closure. Half the matches stand in a loop of their own within the pass, which may
+	// keep the payload in a register.
+	function walkedPlace(mutates self, array String, see String, pattern String, others StringList, renewal String) returns EmptiesPlace
+		let n = self.next()
+		var read = "{see}(line)"
+		if rng.chance(50) then read = "zRead({kwFunction}() {kwReturns} String {kwGives} {read})"
+		var before = ["{kwFor} {kwMutates} line {kwIn} {array} 'r{n}'"]
+		var depth = 1 as Count
+		if rng.chance(50) 'repeated'
+			before.push("{tabs(depth)}{kwFor} _ {kwIn} 0 {kwUpto} s {kwAnd} 3 'i{n}'")
+			depth = 2
+		end 'repeated'
+		before.push("{tabs(depth)}{kwMatch} line 'm{n}'")
+		var after = StringList.create(0)
+		for other in others 'others'
+			after.push("{tabs(depth)}{tabs(1)}{other} {kwThen} {kwBreak} 'm{n}'")
+		end 'others'
+		after.push("{tabs(depth)}{kwEnd} 'm{n}'")
+		if depth == 2 then after.push("{tabs(1)}{kwEnd} 'i{n}'")
+		after.append(["{tabs(1)}{printed(read)}", "{kwEnd} 'r{n}'"])
+		return EmptiesPlace.framed("p", before: before, lead: "{tabs(depth)}{pattern} {kwThen} ", after: after, renewalHead: renewal.clone(), renewalTail: ")) {kwOtherwise} panic({quoted("row")})")
+	end 'walkedPlace'
 
 	function interfaceHolders(mutates self, mutates scene EmptiesScene)
 		let k = scene.element.rawValue

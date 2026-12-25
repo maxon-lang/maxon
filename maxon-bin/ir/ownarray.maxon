@@ -69,7 +69,7 @@ function ownLent(mutates l Lowerer, at Count, arr Reg, packed bool) returns Reg
 		element(held, index, _) gives ownElement(l, held: held, index: index, arr: arr, packed: packed)
 		payload(subject, _, _, form) gives ownPayload(l, subject: subject, form: form, arr: arr, packed: packed)
 	end 'source'
-	emit(l, i: newStoreSlot(place.slot, src: owned, borrow: true))
+	giveLent(l, at: at, v: owned)
 	return owned
 end 'ownLent'
 
@@ -89,11 +89,19 @@ function ownPayload(mutates l Lowerer, subject SubjectPlace, form PayloadForm, a
 	let outer = load(l, slot: subject.at)
 	return match form 'form'
 		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, key: noKey, arr: arr, packed: packed)
-		whole gives ownArrayAt(l, base: outer, offset: 0, key: noKey, arr: arr, packed: packed)
-		inWord(caseIndex) gives ownArrayAt(l, base: outer, offset: 0, key: ast.taggedKeyOf(caseIndex), arr: arr, packed: packed)
+		whole gives ownSubject(l, subject: subject, addr: outer, key: noKey, arr: arr, packed: packed)
+		inWord(caseIndex) gives ownSubject(l, subject: subject, addr: outer, key: ast.taggedKeyOf(caseIndex), arr: arr, packed: packed)
 		scalar panic("ir: an array grows that is the payload of a union held as a scalar")
 	end 'form'
 end 'ownPayload'
+
+// ownSubject is ownPayload where the word at the subject's place, at addr, holds the array, so a new array changes what
+// every variable that is lent that place holds.
+function ownSubject(mutates l Lowerer, subject SubjectPlace, addr Reg, key Count, arr Reg, packed bool) returns Reg
+	let owned = ownArrayAt(l, base: addr, offset: 0, key: key, arr: arr, packed: packed)
+	subjectGrown(l, subject: subject, owned: owned, key: key)
+	return owned
+end 'ownSubject'
 
 // makesRoom is whether x makes an array with room for what lowering then puts in it, which never grows it: of no elements it
 // may be the shared box, and nothing is put in it.

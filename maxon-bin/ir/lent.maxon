@@ -1,7 +1,8 @@
 // A variable that is lent a place to change (ast.lentToChange): the variable of a loop that lends it each element of an
-// array, or a payload that a match arm binds with 'mutates'. Its slot holds what lies in the place. An assignment to it
-// stores there, a call that takes it by address is given the place, and after either the slot is given what the place then
-// holds, so that a read of the variable is a read of its slot.
+// array, or a payload that a match arm binds with 'mutates'. Its slot holds what lies in the place, and a read of the
+// variable is a read of its slot, so everything that writes the place gives the slot what the place then holds: an
+// assignment to the variable, a call that takes it by address, and a growth of it or of a payload lent from it, which puts
+// a new box in place of the one that all empty arrays share.
 
 // lentPlace is the place among the lent places that the local is lent, or none for a variable that is lent nothing.
 function lentPlace(l Lowerer, local ast.LocalID) returns Option with Count
@@ -23,10 +24,35 @@ end 'lendElementTo'
 // lend gives the variable of the lent place at at what that place holds.
 function lend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count)
 	let v = lentContents(l, p: p, ms: ms, at: at)
+	giveLent(l, at: at, v: v)
+end 'lend'
+
+// giveLent gives the slot of the variable of the lent place at at the borrow v of what that place holds.
+function giveLent(mutates l Lowerer, at Count, v Reg)
 	// A payload held in place may be the managed word of its box, which the variable borrows as any managed value.
 	settleLent(l, v: v)
 	emit(l, i: newStoreSlot(l.lentPlaceAt(at).slot, src: v, borrow: owning(regKind(l, v: v))))
-end 'lend'
+end 'giveLent'
+
+// subjectGrown gives every variable that is lent the subject's place its new value, after a growth of the subject's payload
+// has stored the array owned there, with key where the word is tagged. Only a box holds a union as a payload, so no such
+// subject lies in a slot or a byte.
+function subjectGrown(mutates l Lowerer, subject SubjectPlace, owned Reg, key Count)
+	for w in subject.writeBacks 'owed'
+		match w 'one'
+			relend(at) then giveGrown(l, at: at, owned: owned, key: key)
+			element(_, _, _, _) panic("ir: an array grows in a payload of a union that lies in a byte of an array")
+			byteAt(_, _) panic("ir: an array grows in a payload of a union that lies in a byte")
+			word(_, _) panic("ir: an array grows in a payload of a union that is the niche payload of another")
+			retag(_, _, _, _) panic("ir: an array grows in a payload of a union that is the tagged payload of another")
+		end 'one'
+	end 'owed'
+end 'subjectGrown'
+
+function giveGrown(mutates l Lowerer, at Count, owned Reg, key Count)
+	let word = owned if key == noKey else taggedWord(l, payload: owned, key: key)
+	giveLent(l, at: at, v: word)
+end 'giveGrown'
 
 // lentContents is a borrow of what the place at at of the lent places holds.
 function lentContents(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count) returns Reg
