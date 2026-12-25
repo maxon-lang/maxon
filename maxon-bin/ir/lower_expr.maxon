@@ -1101,9 +1101,8 @@ function lowerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		return lowerIntrinsic(l, p: p, ms: ms, c: c)
 	end 'intrinsic'
 	let places = l.writeBacks.count()
-	var recv = noReg
-	if c.receiver != 0 then recv = receiverOf(l, p: p, ms: ms, c: c)
-	return callOn(l, p: p, ms: ms, c: c, recv: recv, mark: mark, places: places)
+	let receiver = holdReceiver(l, p: p, ms: ms, c: c)
+	return callOn(l, p: p, ms: ms, c: c, receiver: receiver, mark: mark, places: places)
 end 'lowerCall'
 
 // receiverOf is what the method call c passes as its receiver: the value, or the receiver's place where the method takes
@@ -1154,13 +1153,13 @@ function operatorCallResult(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		let mark = l.pending.count()
 		var args = RegList.create(0)
 		args.push(lowerRead(l, p: p, ms: ms, e: c.info(p).orderedAt(0)))
-		let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: left, args: args)
+		let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, receiver: HeldReceiver.read(left), args: args)
 		popPending(l, n: mark)
 		return result
 	end 'builtIn'
 	let mark = l.pending.count()
 	let places = l.writeBacks.count()
-	let result = callOn(l, p: p, ms: ms, c: c, recv: left, mark: mark, places: places)
+	let result = callOn(l, p: p, ms: ms, c: c, receiver: HeldReceiver.read(left), mark: mark, places: places)
 	return lentRead(l, p: p, ms: ms, c: c, result: result, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).signature()).retTy)
 end 'operatorCallResult'
 
@@ -1174,24 +1173,15 @@ function lentRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'lentRead'
 
 // lowerBuiltinWitness lowers a call through a bound that a built-in method meets (instances.witnessFor), as a call of that
-// method lowers: in place, on the receiver and the arguments already lowered from base on.
-function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID, recv Reg, base Count, mark Count) returns Reg
+// method lowers: in place, on the receiver held (builtinCall).
+function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID, receiver HeldReceiver, mark Count, places Count) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
 	if firstOperand(op) != OperandForm.value then panic("lower: the built-in {op.name} meets a requirement but takes its first argument otherwise than by value")
 	var info = c.info(p).clone()
 	info.fn = target
 	info.kind = ast.CallKind.callMethod
 	let site = CallSite.holding(c.node, info: info, receiver: c.receiver)
-	var args = RegList.create(0)
-	var first = base
-	if recv != noReg then first = table.successor(base)
-	for i in first upto l.args.count() 'args'
-		args.push(l.args.get(i))
-	end 'args'
-	popPending(l, n: mark)
-	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: site, recv: recv, args: args)
-	popArgs(l, n: base)
-	return result
+	return builtinCall(l, p: p, ms: ms, op: op, c: site, receiver: receiver, mark: mark, places: places)
 end 'lowerBuiltinWitness'
 
 // givenReceiver is the receiver recv, the value of e (0 for none), as a method that takes it as conv gets it: a method that consumes it
@@ -1202,23 +1192,24 @@ function givenReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return boxed(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: e))
 end 'givenReceiver'
 
-// callOn lowers the call c on the receiver recv, already lowered (noReg for a call that has none). mark and places are
-// the pending drops and the write-backs from before the receiver was lowered.
-function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, mark Count, places Count) returns Reg
+// callOn lowers the call c on the receiver held (holdReceiver). mark and places are the pending drops and the write-backs
+// from before the receiver was held.
+function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, receiver HeldReceiver, mark Count, places Count) returns Reg
+	let recv = receiver.computed()
 	let node = c.node
 	let kind = c.info(p).kind
 	let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs)
 	var target = ast.noFunc
 	if iface == ast.noType then target = callee(l, p: p, ms: ms, node: node, info: c.info(p), receiver: c.receiver)
+	if target != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic != ast.Intrinsic.intrNone 'builtin'
+		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, receiver: receiver, mark: mark, places: places)
+	end 'builtin'
 	let base = l.args.count()
 	if recv != noReg 'receiver'
 		let given = givenReceiver(l, p: p, ms: ms, recv: recv, e: c.receiver, conv: c.info(p).selfConv, iface: iface)
 		pushArg(l, v: given)
 	end 'receiver'
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
-	if target != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic != ast.Intrinsic.intrNone 'builtin'
-		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, recv: recv, base: base, mark: mark)
-	end 'builtin'
 	// The method a bound call runs may give the address of the place it lends where the requirement, and so the call, gives
 	// the value there.
 	var loads = false
@@ -1647,7 +1638,7 @@ function builtinArgument(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if form == OperandForm.text then return noReg
 	if form == OperandForm.place then return address(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
 	if c.info(p).orderedAt(index) == 0 then return konst(l, value: try c.info(p).paramSpecAt(index).defaultCase as Word otherwise panic("ir: a case index is out of range"))
-	if ownsWords then return lowerConverted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), target: c.info(p).paramSpecAt(index).ty)
+	if ownsWords and c.info(p).paramSpecAt(index).conv == ast.Convention.convConsumes then return lowerConverted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), target: c.info(p).paramSpecAt(index).ty)
 	return argValue(l, p: p, ms: ms, c: c, index: index)
 end 'builtinArgument'
 

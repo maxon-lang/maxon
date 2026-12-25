@@ -5929,8 +5929,11 @@ may be the shared one.
   `mutates self` method of an array that may grow reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
   of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
   (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place. A built-in
-  that changes `self` reads it from its place after the call's arguments, since one of them may grow it
-  (`ir.holdReceiver`).
+  that changes `self` reads it from its place after the call's arguments, since one of them may grow it, whether the call
+  names the built-in or a requirement that the built-in meets through a bound: `ir.holdReceiver` decides what a call holds
+  of its receiver, and `ir.recordedIntrinsic`, which lowers the call of every built-in but a fused append, reads it there.
+  A call of a requirement that a built-in meets is lowered as a call of the built-in is, its arguments given as the built-in
+  takes them (`ir.builtinCall`).
 - *Checks.* The verifier refuses, in code as lowering leaves it (`ir.grownFaults`), an entry that may grow an array no own
   gave, a read of what an own read past it, a later turn of its loop included, and an `ownslot` of a slot that borrows. The
   driver holds the runtime's own code to the `grows` column ("What an entry grows").

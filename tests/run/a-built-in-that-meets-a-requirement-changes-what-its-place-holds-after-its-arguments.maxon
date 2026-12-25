@@ -1,0 +1,177 @@
+// A built-in that changes 'self' and meets a requirement, reached through an interface's own method or through a bound,
+// changes what the array holds once its arguments are computed, also where one of them grew an empty array. Each method is
+// called on an empty array of its own, and the recursive ones are inlined nowhere.
+//> pushes 2 2..
+//> pushes bare 2 2..
+//> pushes through a bound 2 2
+//> pushes recursing 2 2
+//> pushes async 2 2
+//> sets set 1
+//> removes removed 0
+//> swap removes removed 0
+//> truncates 0
+//> inserts 3
+//> reserves 2
+//> appends a slice 1
+//> appends its copy 2
+//> texts 2 2
+//> records 2 2
+type Pair
+	let a as Count
+	let b as bool
+
+	static function make(a Count, b bool) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+interface Store uses E
+	function push(mutates self, consumes element E)
+	function set(mutates self, index ElementIndex, consumes value E) throws ArrayError
+	function remove(mutates self, at ElementIndex) returns E throws ArrayError
+	function swapRemove(mutates self, at ElementIndex) returns E throws ArrayError
+	function truncate(mutates self, newLength ElementIndex)
+	function insert(mutates self, at ElementIndex, consumes value E)
+	function reserve(mutates self, minCapacity ElementIndex)
+	function append(mutates self, consumes other Self)
+	function grown(mutates self, x E) returns E
+	function at(mutates self, x E) returns ElementIndex
+	function count() returns Count
+end 'Store'
+
+extension Store where E implements Copyable
+	function pushes(mutates self, x E) returns String
+		self.push(self.grown(x))
+		return "{self.count()}"
+	end 'pushes'
+
+	function pushesBare(mutates self, x E) returns String
+		push(grown(x))
+		return "{self.count()}"
+	end 'pushesBare'
+
+	function pushesRecursing(mutates self, x E, depth Count) returns String
+		if depth > 0 then return self.pushesRecursing(x, depth: depth - 1)
+		self.push(self.grown(x))
+		return "{self.count()}"
+	end 'pushesRecursing'
+
+	function pushesAsync(mutates self, x E) returns String
+		await async self.push(self.grown(x))
+		return "{self.count()}"
+	end 'pushesAsync'
+
+	function sets(mutates self, x E) returns String
+		try self.set(self.at(x), value: x.clone()) otherwise return "missing {self.count()}"
+		return "set {self.count()}"
+	end 'sets'
+
+	function removes(mutates self, x E) returns String
+		let e = try self.remove(self.at(x)) otherwise return "missing {self.count()}"
+		let c = e.clone()
+		return "removed {self.count()}"
+	end 'removes'
+
+	function swapRemoves(mutates self, x E) returns String
+		let e = try self.swapRemove(self.at(x)) otherwise return "missing {self.count()}"
+		let c = e.clone()
+		return "removed {self.count()}"
+	end 'swapRemoves'
+
+	function truncates(mutates self, x E) returns String
+		self.truncate(self.at(x))
+		return "{self.count()}"
+	end 'truncates'
+
+	function inserts(mutates self, x E) returns String
+		self.insert(self.at(x), value: self.grown(x))
+		return "{self.count()}"
+	end 'inserts'
+
+	function reserves(mutates self, x E) returns String
+		self.push(x.clone())
+		self.reserve(self.at(x))
+		return "{self.count()}"
+	end 'reserves'
+end 'Store'
+
+extension Array implements Store with Element where Element implements Copyable and Droppable
+	function grown(mutates self, x Element) returns Element
+		self.push(x.clone())
+		return x.clone()
+	end 'grown'
+
+	function at(mutates self, x Element) returns ElementIndex
+		self.push(x.clone())
+		return 0
+	end 'at'
+
+	static function shown(a Self) returns String
+		var out = "{a.count()}"
+		for _ in a 'each'
+			out = "{out}."
+		end 'each'
+		return out
+	end 'shown'
+
+	function appendsASlice(mutates self, o Self, x Element) returns String
+		self.append(try o.slice(self.at(x), endIndex: 0).toArray() otherwise return "outside {self.count()}")
+		return "{self.count()}"
+	end 'appendsASlice'
+
+	function appendsItsCopy(mutates self, x Element) returns String
+		self.append(self.grownCopy(x))
+		return "{self.count()}"
+	end 'appendsItsCopy'
+
+	function grownCopy(mutates self, x Element) returns Self
+		self.push(x.clone())
+		return self.clone()
+	end 'grownCopy'
+end 'Array'
+
+function pushedThrough(mutates t T) uses T returns String where T implements Store with Count
+	return t.pushes(1)
+end 'pushedThrough'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("pushes {a.pushes(1)} {Counts.shown(a)}\n")
+	var b = Counts.create(0)
+	print("pushes bare {b.pushesBare(1)} {Counts.shown(b)}\n")
+	var d = Counts.create(0)
+	print("pushes through a bound {pushedThrough(d)} {d.count()}\n")
+	var e = Counts.create(0)
+	print("pushes recursing {e.pushesRecursing(1, depth: 3)} {e.count()}\n")
+	var f = Counts.create(0)
+	print("pushes async {f.pushesAsync(1)} {f.count()}\n")
+	var g = Counts.create(0)
+	print("sets {g.sets(1)}\n")
+	var h = Counts.create(0)
+	print("removes {h.removes(1)}\n")
+	var i = Counts.create(0)
+	print("swap removes {i.swapRemoves(1)}\n")
+	var j = Counts.create(0)
+	print("truncates {j.truncates(1)}\n")
+	var k = Counts.create(0)
+	print("inserts {k.inserts(1)}\n")
+	var m = Counts.create(0)
+	print("reserves {m.reserves(1)}\n")
+	var n = Counts.create(0)
+	print("appends a slice {n.appendsASlice(Counts.create(0), x: 1)}\n")
+	var o = Counts.create(0)
+	print("appends its copy {o.appendsItsCopy(1)}\n")
+	var s = Texts.create(0)
+	print("texts {s.pushes("a string past the bytes of a word, so on the heap")} {s.count()}\n")
+	var t = Pairs.create(0)
+	print("records {t.pushesBare(Pair.make(1, b: true))} {t.count()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

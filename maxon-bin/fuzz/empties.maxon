@@ -149,6 +149,8 @@ enum EmptiesGrowth
 	pushedTwice = "push-twice"
 	pushedMany = "push-many"
 	bound = "bound-push"
+	grown = "grown-argument"
+	boundGrown = "bound-grown-argument"
 end 'EmptiesGrowth'
 
 typealias EmptiesGrowthList = Array with EmptiesGrowth
@@ -386,7 +388,8 @@ type EmptiesWriter
 	end 'boxDeclarations'
 
 	// growerDeclarations are the interface and the extension of Array whose methods grow 'self', which the method and the
-	// interface scenes call, and the element's alias of the interface with a function that grows through a bound.
+	// interface scenes call, the methods of the interface that call a built-in meeting a requirement with an argument that
+	// grows 'self', and the element's alias of the interface with the functions that grow through a bound.
 	function growerDeclarations(mutates self, element EmptiesElement)
 		if self.once("growers") 'shared'
 			declarations.append(["{kwInterface} ZGrows {kwUses} Item", "{tabs(1)}{kwFunction} zPush({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zInsert({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zAppend({kwMutates} {kwSelf}, {kwConsumes} other Array {kwWith} Item)", "{tabs(1)}{kwFunction} zAppendSlice({kwMutates} {kwSelf}, source Array {kwWith} Item)"])
@@ -404,13 +407,33 @@ type EmptiesWriter
 			declarations.append(extensionMethod("zCleared({kwMutates} {kwSelf})", body: ["{kwSelf}.clear()"], name: "zCleared"))
 			declarations.append(extensionMethod("zCopy() {kwReturns} Array {kwWith} Element", body: ["{kwReturn} {kwSelf}.clone()"], name: "zCopy"))
 			declarations.append(["{kwEnd} 'Array'", ""])
+			self.takerDeclarations()
 		end 'shared'
 		let k = element.rawValue
 		if not self.once("grower{k}") then return
 		let item = element.elementName()
 		declarations.append(["{kwTypealias} ZGrows{k} = ZGrows {kwWith} {item}", "", "{kwFunction} zBound{k}({kwMutates} g T, x {item}) {kwUses} T {kwWhere} T {kwImplements} ZGrows {kwWith} {item}", "{tabs(1)}g.zMany(x, times: 1)", "{kwEnd} 'zBound{k}'", ""])
+		declarations.append(["{kwFunction} zBoundGrown{k}({kwMutates} g T, x {item}) {kwUses} T {kwWhere} T {kwImplements} ZTakes {kwWith} {item}", "{tabs(1)}g.zPushGrown(x)", "{tabs(1)}g.zInsertGrown(x)", "{kwEnd} 'zBoundGrown{k}'", ""])
 		declarations.append(["{kwType} ZGrower{k}", "{tabs(1)}{kwVar} g {kwAs} ZGrows{k}", "", "{tabs(1)}{kwStatic} {kwFunction} make({kwConsumes} g ZGrows{k}) {kwReturns} ZGrower{k}", "{tabs(2)}{kwReturn} ZGrower{k}{openBrace}g: g{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZGrower{k}'", ""])
 	end 'growerDeclarations'
+
+	// takerDeclarations are an interface whose requirements built-ins of Array meet, with methods of its own that call each
+	// with an argument that grows 'self'. No interface value is made of it, since a built-in has no code to call through a table.
+	function takerDeclarations(mutates self)
+		declarations.append(["{kwInterface} ZTakes {kwUses} Item", "{tabs(1)}{kwFunction} push({kwMutates} {kwSelf}, {kwConsumes} element Item)", "{tabs(1)}{kwFunction} insert({kwMutates} {kwSelf}, at ElementIndex, {kwConsumes} value Item)", "{tabs(1)}{kwFunction} set({kwMutates} {kwSelf}, index ElementIndex, {kwConsumes} value Item) {kwThrows} ArrayError"])
+		declarations.append(["{tabs(1)}{kwFunction} truncate({kwMutates} {kwSelf}, newLength ElementIndex)", "{tabs(1)}{kwFunction} zGrown({kwMutates} {kwSelf}, x Item) {kwReturns} Item", "{tabs(1)}{kwFunction} zAt({kwMutates} {kwSelf}, x Item) {kwReturns} ElementIndex", "{kwEnd} 'ZTakes'", ""])
+		declarations.push("{kwExtension} ZTakes {kwWhere} Item {kwImplements} Copyable")
+		declarations.append(extensionMethod("zPushGrown({kwMutates} {kwSelf}, x Item)", body: ["{kwSelf}.push({kwSelf}.zGrown(x))"], name: "zPushGrown"))
+		declarations.append(extensionMethod("zPushBare({kwMutates} {kwSelf}, x Item)", body: ["push(zGrown(x))"], name: "zPushBare"))
+		declarations.append(extensionMethod("zInsertGrown({kwMutates} {kwSelf}, x Item)", body: ["{kwSelf}.insert({kwSelf}.zAt(x), value: {kwSelf}.zGrown(x))"], name: "zInsertGrown"))
+		declarations.append(extensionMethod("zSetGrown({kwMutates} {kwSelf}, x Item)", body: ["{kwTry} {kwSelf}.set({kwSelf}.zAt(x), value: x.clone()) {kwOtherwise} {kwIgnore}"], name: "zSetGrown"))
+		declarations.append(extensionMethod("zTruncateGrown({kwMutates} {kwSelf}, x Item)", body: ["{kwSelf}.truncate({kwSelf}.zAt(x))"], name: "zTruncateGrown"))
+		declarations.append(["{kwEnd} 'ZTakes'", ""])
+		declarations.push("{kwExtension} Array {kwImplements} ZTakes {kwWith} Element {kwWhere} Element {kwImplements} Copyable {kwAnd} Droppable")
+		declarations.append(extensionMethod("zGrown({kwMutates} {kwSelf}, x Element) {kwReturns} Element", body: ["{kwSelf}.push(x.clone())", "{kwReturn} x.clone()"], name: "zGrown"))
+		declarations.append(extensionMethod("zAt({kwMutates} {kwSelf}, x Element) {kwReturns} ElementIndex", body: ["{kwSelf}.push(x.clone())", "{kwReturn} 0"], name: "zAt"))
+		declarations.append(["{kwEnd} 'Array'", ""])
+	end 'takerDeclarations'
 
 	function putDeclaration(mutates self)
 		if not self.once("put") then return
@@ -475,6 +498,8 @@ type EmptiesWriter
 		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required 'viaMethods'
 			all.append([EmptiesGrowth.pushedTwice, EmptiesGrowth.pushedMany])
 			if dialect == EmptiesDialect.required then all.push(EmptiesGrowth.bound)
+			// An interface value has no table entry for a built-in.
+			if dialect == EmptiesDialect.method then all.append([EmptiesGrowth.grown, EmptiesGrowth.boundGrown])
 			return all
 		end 'viaMethods'
 		if element.hasZero() then all.push(EmptiesGrowth.resized)
@@ -512,7 +537,9 @@ type EmptiesWriter
 			appendedOrdered gives "__Builtins.append{chosen(rng, from: ["Big", "Little"])}Endian({x}, {self.next()}, {chosen(rng, from: ["2", "4", "8"])})"
 			pushedTwice or
 			pushedMany or
-			bound panic("fuzz: a growth of a method named as a built-in")
+			bound or
+			grown or
+			boundGrown panic("fuzz: a growth of a method named as a built-in")
 		end 'named'
 	end 'growth'
 
@@ -531,6 +558,8 @@ type EmptiesWriter
 			pushedTwice gives "{x}.zTwice({value})"
 			pushedMany gives "{x}.zMany({value}, times: s {kwAnd} {rng.pick(4)})"
 			bound gives "zBound{k}({x}, x: {value})"
+			grown gives "{x}.{chosen(rng, from: ["zPushGrown", "zPushBare", "zInsertGrown", "zSetGrown", "zTruncateGrown"])}({value})"
+			boundGrown gives "zBoundGrown{k}({x}, x: {value})"
 			resized or
 			put or
 			appendedText or

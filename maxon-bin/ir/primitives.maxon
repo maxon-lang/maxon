@@ -404,24 +404,44 @@ function visitFromExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return lowerCall(l, p: p, ms: ms, c: c)
 end 'visitFromExpr'
 
-// BuiltinReceiver is the receiver of a call of a built-in while its arguments are computed: its value, read already, or
-// the node of a 'self' that the built-in changes, read after them.
-union BuiltinReceiver
+// HeldReceiver is the receiver of a call while its arguments are computed: what the call passes, computed already, or the
+// node of a 'self' that a built-in changes, read after them.
+union HeldReceiver
 	read(v Reg)
 	later(node ast.NodeID)
-end 'BuiltinReceiver'
 
-// holdReceiver holds the receiver of the built-in call c. A 'self' that the built-in changes is held by its place and its
-// box read last, since an argument may grow the array, which puts another box in the place of an empty one. No argument
-// changes the place of any other receiver that is changed (E3186).
-function holdReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns BuiltinReceiver
-	if c.receiver == 0 then return BuiltinReceiver.read(noReg)
-	if c.info(p).selfConv == ast.Convention.convMutates and not l.given.isOf(c.node) and namesSelfByAddress(l, p: p, e: c.receiver) then return BuiltinReceiver.later(c.receiver)
-	return BuiltinReceiver.read(readSubject(l, p: p, ms: ms, c: c, e: c.receiver))
+	// computed is what was computed before the arguments, noReg where the receiver is read after them.
+	function computed() returns Reg
+		return match self 'held'
+			read(v) gives v
+			later(_) gives noReg
+		end 'held'
+	end 'computed'
+end 'HeldReceiver'
+
+// holdReceiver holds the receiver of the call c, and is the one place that decides when it is read. A built-in takes the
+// array's box, so a 'self' that it changes is read after the last argument, since an argument may grow the array, which puts
+// another box in the place of an empty one. No argument changes the place of any other receiver that is changed (E3186), and
+// a function of the program takes the place itself.
+function holdReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns HeldReceiver
+	if c.receiver == 0 then return HeldReceiver.read(noReg)
+	if c.info(p).selfConv == ast.Convention.convMutates and not l.given.isOf(c.node) and runsBuiltin(l, p: p, ms: ms, c: c) and namesSelfByAddress(l, p: p, e: c.receiver) then return HeldReceiver.later(c.receiver)
+	return HeldReceiver.read(receiverOf(l, p: p, ms: ms, c: c))
 end 'holdReceiver'
 
-// receiverValue is the value of the receiver held, once the call's arguments are computed.
-function receiverValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held BuiltinReceiver) returns Reg
+// runsBuiltin is whether the call c runs a built-in on its receiver's value: one the call names, or one that meets a
+// requirement of a bound. A call through a table gives the place of the value its box holds.
+function runsBuiltin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns bool
+	var target = c.info(p).fn
+	if c.info(p).kind == ast.CallKind.callBound 'bound'
+		if witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs) != ast.noType then return false
+		target = callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver)
+	end 'bound'
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic != ast.Intrinsic.intrNone
+end 'runsBuiltin'
+
+// receiverValue is what the call passes of the receiver held, once its arguments are computed.
+function receiverValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held HeldReceiver) returns Reg
 	return match held 'held'
 		read(v) gives v
 		later(node) gives lowerRead(l, p: p, ms: ms, e: node)
@@ -454,17 +474,22 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'append'
 	let mark = l.pending.count()
 	let places = l.writeBacks.count()
-	let held = holdReceiver(l, p: p, ms: ms, c: c)
+	let receiver = holdReceiver(l, p: p, ms: ms, c: c)
+	return builtinCall(l, p: p, ms: ms, op: op, c: c, receiver: receiver, mark: mark, places: places)
+end 'lowerIntrinsic'
+
+// builtinCall gives the call c of the built-in op its arguments, as the built-in takes them, and lowers it on the receiver
+// held. mark and places are the pending drops and the write-backs from before the receiver was held.
+function builtinCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, c CallSite, receiver HeldReceiver, mark Count, places Count) returns Reg
 	let taker = takerOf(l, p: p, ms: ms, c: c)
 	let args = orderedArgs(l, p: p, ms: ms, c: c, taker: taker)
 	// The primitive has the arguments now, and drops what it was given itself when it fails, as a callee does.
 	popPending(l, n: mark)
 	fillPlaces(l, mark: places)
-	let recv = receiverValue(l, p: p, ms: ms, held: held)
-	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
+	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, receiver: receiver, args: args)
 	writeBack(l, p: p, ms: ms, mark: places)
 	return result
-end 'lowerIntrinsic'
+end 'builtinCall'
 
 // array is the runtime of the array a call makes or is made on.
 function arrayOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ArrayBox
