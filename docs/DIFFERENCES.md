@@ -3374,7 +3374,8 @@
   after `EINTR`. A try is `LOCKFILE_FAIL_IMMEDIATELY` or `LOCK_NB`, whose `ERROR_LOCK_VIOLATION` or `EWOULDBLOCK` is
   `heldByAnother`. A wait for a lock that the program itself holds parks its green thread, so that its coroutines run
   meanwhile and the program's deadlock check sees it; a wait for another process's lock is in the blocking bracket, so the
-  processor's other green threads run meanwhile. A wait that is in the system behind another process's lock stays there when
+  processor's other green threads run meanwhile. The two are told apart only on file systems that are known to give each file an
+  identity of its own; on any other each wait is in the bracket ("A wait for a file's lock" in COMPILER.md). A wait that is in the system behind another process's lock stays there when
   the program then gets the lock by another wait or try, and a deadlock from then on is not reported. A second
   lock of the same file in one process is kept out as another process's is, and the system gives a lock up when its handle is closed,
   however the process ends, so a killed holder leaves no stale lock, which is why it is a lock of a file and not a named mutex.

@@ -24,7 +24,7 @@ E3221; the reference names each such operation. A service
 that makes a file, socket, subprocess or `HttpClient` call, or reads `stdin`, is held for as long as the peer
 takes, and messages queue behind it. So is one that waits for a file's lock (`FileLock.acquire`), which is no E3221
 though another service may hold the lock: no check knows which file a path names, so services that wait for each
-other's locks are found as the program runs, by the report of a deadlock ([FileLock](/docs/stdlib/io/#filelock)).
+other's locks are found as the program runs, by the report of a deadlock, on the file systems that [FileLock](/docs/stdlib/io/#filelock) lists.
 
 Generic types are used through a type alias that names the element type:
 

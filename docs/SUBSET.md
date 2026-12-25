@@ -4917,7 +4917,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait
   for each other's replies in a cycle. A wait for a file's lock is not refused, since no check knows which file a path names:
   services that wait for each other's locks park (`runtime/filelocks.maxon`), and the running program reports the deadlock
-  once nothing in it can run. The error says
+  once nothing in it can run. On a file system that the runtime does not know to give each file an identity of its own, the waits are in the system
+  and nothing is reported ("A wait for a file's lock" in COMPILER.md). The error says
   what waits and names the function that does where the holder only calls it. Where
   what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a

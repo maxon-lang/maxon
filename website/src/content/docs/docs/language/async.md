@@ -1293,7 +1293,9 @@ service for as long as they take. `main`, a test body and the coroutines they st
 A wait for a file's lock (`FileLock.acquire`) is no E3221, though another service may hold the lock: no check knows
 which file a path names, so a report as the program runs covers it. Two services that take the locks of two files in
 turn can each come to wait for the other's; once nothing in the program can run, it ends with the
-[report of a deadlock](#exit-codes), which names the files.
+[report of a deadlock](#exit-codes), which names the files. The report needs a file system that gives each file an
+identity of its own, as the usual ones of a local disk do; on a network share, for one, the program hangs instead
+(the standard library reference's `FileLock` lists them).
 
 Code that is stored runs where it is read: the default of a parameter or of a field that is left out, the value of a
 constant, and the raw value of a case that is a record or a function. A message or a factory that runs one whose code waits

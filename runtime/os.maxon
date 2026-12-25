@@ -1568,6 +1568,66 @@ let nanosPerFileTimeStep = 100 as Count
 		return win32
 	end 'unlockFileHandle'
 
+	// The two classes of NtQueryVolumeInformationFile that fileIdentitiesUnique asks for: FileFsDeviceInformation, which fills a
+	// FILE_FS_DEVICE_INFORMATION, the kind of the volume's device and its characteristics, a DWORD each, and FileFsAttributeInformation,
+	// which fills a FILE_FS_ATTRIBUTE_INFORMATION, whose third DWORD is the length in bytes of the file system's name that follows it.
+	let volumeDeviceInformation = 4 as Count
+
+	let volumeAttributeInformation = 5 as Count
+
+	let volumeCharacteristicsOffset = 4 as Count
+
+	let volumeNameLengthOffset = 8 as Count
+
+	let volumeNameOffset = 12 as Count
+
+	// volumeInformationBytes is room for either, with a name of MAX_PATH.
+	let volumeInformationBytes = 536 as Count
+
+	// ioStatusBytes is the size of an IO_STATUS_BLOCK.
+	let ioStatusBytes = 16 as Count
+
+	// fileDeviceDisk is FILE_DEVICE_DISK, and fileRemoteDevice the characteristic FILE_REMOTE_DEVICE.
+	let fileDeviceDisk = 7 as Count
+
+	let fileRemoteDevice = 0x10 as Count
+
+	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
+	// NTFS on a disk of the machine. A share names its server's file system, so the device is asked for too. ReFS has 128-bit ids, of
+	// which the file index is a part.
+	function fileIdentitiesUnique(file Count) returns bool
+		let information = allocUncounted(volumeInformationBytes)
+		var unique = false
+		if volumeInformed(file, information: information, asks: volumeDeviceInformation) 'device'
+			let remote = (__Raw.loadWord32(information, offset: volumeCharacteristicsOffset) and fileRemoteDevice) != 0
+			unique = __Raw.loadWord32(information, offset: 0) == fileDeviceDisk and not remote
+		end 'device'
+		if unique then unique = volumeInformed(file, information: information, asks: volumeAttributeInformation) and wideIsText(__Raw.wrappingAdd(information, right: volumeNameOffset), bytes: __Raw.loadWord32(information, offset: volumeNameLengthOffset), text: "NTFS")
+		freeUncounted(information)
+		return unique
+	end 'fileIdentitiesUnique'
+
+	// volumeInformed is ntdll's NtQueryVolumeInformationFile of an open file, in the blocking bracket, and whether it succeeded.
+	function volumeInformed(file Count, information Count, asks Count) returns bool
+		let query = ntdllFunction("NtQueryVolumeInformationFile")
+		let ioStatus = allocUncounted(ioStatusBytes)
+		enterBlocking()
+		let status = dword(__Raw.callHost5(query, arg1: file, arg2: ioStatus, arg3: information, arg4: volumeInformationBytes, arg5: asks))
+		exitBlocking()
+		freeUncounted(ioStatus)
+		return status == 0
+	end 'volumeInformed'
+
+	// wideIsText is whether a number of bytes of UTF-16 are an ASCII text.
+	function wideIsText(wide Count, bytes Count, text String) returns bool
+		let length = __Raw.stringLength(text)
+		if bytes != __Raw.wrappingAdd(length, right: length) then return false
+		for at in 0 upto length 'units'
+			if __Raw.loadWord16(wide, offset: __Raw.wrappingAdd(at, right: at)) != __Raw.loadByte(__Raw.stringBytes(text), offset: at) as Count then return false
+		end 'units'
+		return true
+	end 'wideIsText'
+
 	// openWide is openFile of a zero-terminated UTF-16 path, which it frees.
 	function openWide(widePath Count, access Count, disposition Count, flags Count, win32Address Count) returns Count
 		enterBlocking()

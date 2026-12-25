@@ -1,0 +1,56 @@
+// A hundred green threads wait for the lock of one file that main holds, and each has it over a yield, in which every other that was woken
+// would look and wait again. A release wakes the next in line alone, so the slices that the scheduler starts until all are served grow with
+// the waits, and not with their square, as they would after a release that woke every wait.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 100 waits are served in few slices each: true
+
+let waitsCount = 100 as Count
+
+let mostSlicesEach = 8 as Count
+
+function main() returns ExitCode
+	let path = pathOfLocked("many-waits.lock")
+	let own = lockableFile(path)
+	let files = allocUncounted(waitsCount * wordBytes)
+	let waits = allocUncounted(waitsCount * wordBytes)
+	asksFor(own, exclusive: true)
+	for at in 0 upto waitsCount 'each'
+		let file = lockableFile(path)
+		__Raw.storeWord(files, offset: at * wordBytes, value: file)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let party = startParty(__Raw.codeAddress("takesAndGives"), argument: file)
+		awaitLockParked(party)
+		__Raw.storeWord(waits, offset: at * wordBytes, value: party)
+	end 'each'
+	testHoldsChange(schedulerOfThread(), clear: testWatch, add: 0)
+	let before = schedCounter(schedCounterSlices)
+	givesUp(own)
+	for at in 0 upto waitsCount 'served'
+		_ = greenAwait(__Raw.loadWord(waits, offset: at * wordBytes))
+	end 'served'
+	let slices = __Raw.wrappingSub(schedCounter(schedCounterSlices), right: before)
+	let few = slices <= mostSlicesEach * waitsCount
+	print("{waitsCount} waits are served in few slices each: {few}\n")
+	if not few then print("they took {slices} slices\n")
+	for at in 0 upto waitsCount 'closed'
+		closes(__Raw.loadWord(files, offset: at * wordBytes))
+	end 'closed'
+	closes(own)
+	freeUncounted(files)
+	freeUncounted(waits)
+	deletesLocked("many-waits.lock", path: path)
+	return 0
+end 'main'
+
+function takesAndGives(g Count) returns Count
+	let file = greenArgument(g, index: 0)
+	asksFor(file, exclusive: true)
+	greenYield()
+	givesUp(file)
+	return set
+end 'takesAndGives'

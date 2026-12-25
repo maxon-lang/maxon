@@ -1,0 +1,34 @@
+// An error of the try that is no refusal decides nothing of a wait: the wait asks the system for the lock all the same, whose answer is the
+// caller's, here the lock. A try with no wait after it gives that error. The test has the try fail (testFailFileLockTry).
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> the wait has the lock: true
+//> the try with no wait fails: true
+//> the lock is free after it: true
+
+function main() returns ExitCode
+	let path = pathOfLocked("failed-try.lock")
+	let file = lockableFile(path)
+	print("the wait has the lock: {asksFailing(file, wait: true) == 0}\n")
+	givesUp(file)
+	print("the try with no wait fails: {asksFailing(file, wait: false) == fileLockTryError}\n")
+	let other = lockableFile(path)
+	print("the lock is free after it: {asks(other, wait: false) == 0}\n")
+	closes(file)
+	closes(other)
+	deletesLocked("failed-try.lock", path: path)
+	return 0
+end 'main'
+
+function asksFailing(file Count, wait bool) returns Count
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testFailFileLockTry)
+	return asks(file, wait: wait)
+end 'asksFailing'
+
+function asks(file Count, wait bool) returns Count
+	return fileLockAcquire(__Raw.loadWord(file, offset: fileLockOffset), handle: __Raw.loadWord(file, offset: fileHandleOffset), exclusive: true, wait: wait)
+end 'asks'

@@ -544,6 +544,21 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
+	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
+	// APFS or HFS+ on a disk of the machine. A network's file system, or a FUSE one, need not.
+	function fileIdentitiesUnique(fd Count) returns bool
+		let statfs = allocUncounted(macosStatfsBytes)
+		enterBlocking()
+		let result = checkedInt(__Raw.callImport2("fstatfs", arg1: fd, arg2: statfs))
+		exitBlocking()
+		let local = (__Raw.loadWord32(statfs, offset: macosStatfsFlagsOffset) and macosMountLocal) != 0
+		let name = __Raw.wrappingAdd(statfs, right: macosStatfsTypeNameOffset)
+		let length = terminatedLength(name)
+		let unique = not failed(result) and local and (bytesAreText(name, length: length, text: "apfs") or bytesAreText(name, length: length, text: "hfs"))
+		freeUncounted(statfs)
+		return unique
+	end 'fileIdentitiesUnique'
+
 	// The page heap's part of the system (pages.maxon), Go's mem_darwin.go, each call answering 0 or the errno: reservePages is
 	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
 	// read-write at its own address; usedPages is sysUsedOS's MADV_FREE_REUSE, which has nothing to undo here; unusedPages maps

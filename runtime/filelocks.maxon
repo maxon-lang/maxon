@@ -5,220 +5,372 @@
 // locks are the process's, which would let every open file of it in. Here the system keeps the open files apart (flock, LockFileEx) and
 // decides who has the lock: the table says only which wait is on this program. It differs from Go's so:
 //
-// - A lock that another process keeps out is waited for in the system, by at most one thread for a file and kind. The others of that kind
-//   park behind it. An exclusive wait there keeps no shared one of this program out, since the system may grant that first: the exclusive
-//   one then waits in the system for a lock of this program, and a deadlock from there on is not reported.
+// - An open file asks the system first (its try), and parks only once refused, where the identity of its file is one that no other file
+//   has (fileIdentitiesUnique). On any other file system the table would take two files for one, and a wait there is in the system.
+// - A lock that another process keeps out is waited for in the system, by at most one thread for a file and kind.
 // - A shared lock is shared within the program too, where Go's inode has one holder.
-// - The kernel's grant and the table's record of it are two steps, so a try is in the table before it is made: another green thread that
-//   the system refuses in between finds that try and parks behind it. In the system it would wait where nothing sees whose lock it is.
-// - A wake is for all that wait for the file, which look again, where Go hands the lock to the first of its queue: the system has let the
-//   lock go by then, and may have given it to another process.
+// - The kernel's grant and the table's record of it are two steps, so a try is in the table before it is made: one that the system
+//   refuses in between finds that try and parks behind it. In the system it would wait where nothing sees whose lock it is.
+// - Go hands the lock itself to the first of its queue. Here the system has let it go by then, so the first is picked to make its try:
+//   until that has ended no other wait of this program that it would keep out asks the system.
 //
-// The table is a list of the records that are in some state but idle, of every file, and a data word of the program: the scheduler's
-// record would link the scheduler into each program that locks a file. Its lock is held over no call into the system, park or wake.
+// What keeps a wait out (fileLockKeptOut) is a hold of this program's that conflicts with its kind, a picked wait or a try in hand that
+// does, or a wait of its own kind in the system. The invariant: at each unlock of a root, each wait queued for a file there is kept out.
+// A wait queues in the same hold of the lock as the look that found it kept out, and whatever takes such a reason away, the end of a hold,
+// of a try or of a wait in the system, picks (fileLockPick) in the same hold: so no wake is lost, whatever order they come in. No reason but
+// a hold makes a deadlock of the queue: who makes it is ready to run, or in the system, where its thread counts as one that runs. No two
+// waits wake each other by turns, since one that is refused with nothing to keep it out goes into the system.
 //
-// A record belongs to an open file and is changed by its owner alone, but for a parked one, which whoever wakes it moves to
-// fileLockLooks: it is in no try and holds nothing until it has looked. A file whose identity the system does not give is in no table: its
-// lock is waited for in the system.
+// One wait can be behind this program's lock unseen, in the system: a wait there behind another process's lock stays when a shared lock, a
+// try with no wait or a wait there of the other kind gets the lock, and so does a wait made there between that last grant and its record, or
+// after a try that failed with an error. A deadlock from there on is not reported.
+//
+// The table is Go's semtable (runtime/sema.maxon): roots found by the file's identity, each with a lock and a list of files. A root's lock is
+// held over no call into the system, allocation, park or wake. Each open file is made with an entry (the lockFile words): the first
+// to ask for the lock of a file puts its own in the root, each other lends its own to that one, and whoever leaves takes one along.
 
-let fileLockNextOffset = 0 as Count
+// fileLockRoots is how many roots the table has, a prime, as semTableRoots is.
+let fileLockRoots = 251 as Count
 
-let fileLockStateOffset = 8 as Count
+let fileLockTableBytes = fileLockRoots * sharingBytes
+
+let fileRootLockOffset = 0 as Count
+
+let fileRootFirstOffset = 8 as Count
+
+// A file's entry. Its counts and the ends of its queues have a word for each kind, the shared one's first (fileLockWord).
+let lockFileNextOffset = 0 as Count
+
+let lockFilePrevOffset = 8 as Count
+
+let lockFileIdentityOffset = 16 as Count
+
+// lockFileSparesOffset lists the entries of the others that ask for this file's lock or hold it, by lockFileNextOffset.
+let lockFileSparesOffset = (lockFileIdentityOffset + fileIdentityBytes) as Count
+
+// lockFileChangesOffset counts the locks of the file that this program took and gave up: a try over which it stands still was refused by
+// another process, or by a lock that is still held here.
+let lockFileChangesOffset = lockFileSparesOffset + wordBytes
+
+let lockFileTicketsOffset = lockFileChangesOffset + wordBytes
+
+let lockFileHoldsOffset = lockFileTicketsOffset + wordBytes
+
+let lockFileTriesOffset = lockFileHoldsOffset + 2 * wordBytes
+
+// lockFilePickedOffset counts the waits that were picked and have not ended their try.
+let lockFilePickedOffset = lockFileTriesOffset + 2 * wordBytes
+
+let lockFileInSystemOffset = lockFilePickedOffset + 2 * wordBytes
+
+let lockFileQueuedOffset = lockFileInSystemOffset + 2 * wordBytes
+
+let lockFileHeadsOffset = lockFileQueuedOffset + 2 * wordBytes
+
+let lockFileTailsOffset = lockFileHeadsOffset + 2 * wordBytes
+
+let lockFileBytes = lockFileTailsOffset + 2 * wordBytes
+
+// The record of an open file, which its owner alone changes, but for the link of one that is queued or picked. Its entry is its own while
+// it neither asks for the lock nor holds it, and the file's meanwhile.
+let fileLockEntryOffset = 0 as Count
+
+let fileLockHeldOffset = 8 as Count
 
 let fileLockExclusiveOffset = 16 as Count
 
-let fileLockIdentifiedOffset = 24 as Count
+let fileLockTrustOffset = 24 as Count
 
 let fileLockIdentityOffset = 32 as Count
 
 // fileLockUnitOffset is the semaphore that the record's owner parks on.
 let fileLockUnitOffset = (fileLockIdentityOffset + fileIdentityBytes) as Count
 
-// fileLockWokenOffset links the records that one wake is for, once the table's lock is let go.
-let fileLockWokenOffset = fileLockUnitOffset + wordBytes
+let fileLockNextOffset = fileLockUnitOffset + wordBytes
 
-// fileLockAgainOffset is set where this program took or gave up the file's lock while the record's owner made its try: that lock may be
-// what refused the try, so the refusal does not say that another process holds one.
-let fileLockAgainOffset = fileLockWokenOffset + wordBytes
+// fileLockTicketOffset is the place of a wait among those of both kinds, which it keeps when it queues again.
+let fileLockTicketOffset = fileLockNextOffset + wordBytes
 
 // The path as the program wrote it, which the report of a deadlock names.
-let fileLockPathLengthOffset = fileLockAgainOffset + wordBytes
+let fileLockPathLengthOffset = fileLockTicketOffset + wordBytes
 
 let fileLockPathOffset = fileLockPathLengthOffset + wordBytes
 
 let noFileLock = 0 as Count
 
-let fileLockIdle = 0 as Count
+// Whether the identity of a record's file is known to be its own alone. The file system is asked only once a try has failed.
+let fileLockTrustUnasked = 0 as Count
 
-let fileLockTries = 1 as Count
+let fileLockTrusted = 1 as Count
 
-let fileLockInSystem = 2 as Count
+let fileLockUntrusted = 2 as Count
 
-let fileLockHeld = 3 as Count
+// noFileIndex is the inode or the file index that a file system gives where it has none.
+let noFileIndex = 0 as Count
 
-// A parked record waits for the end of a hold or of a wait in the system, or behind a try. Only the second is woken by a try that is
-// refused: were the first too, two that wait for one lock would wake each other by turns.
-let fileLockWaits = 4 as Count
-
-let fileLockWaitsForTry = 5 as Count
-
-let fileLockLooks = 6 as Count
+// fileLockTryError is the error that a test has a try fail with (testFailFileLockTry), no refusal on any system.
+let fileLockTryError = 1 as Count
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// fileLockRecord is the record of a file opened to be locked, from its handle and the bytes of its path.
 	function fileLockRecord(handle Count, path Count, length Count) returns Count
 		let record = allocUncounted(__Raw.wrappingAdd(fileLockPathOffset, right: length))
-		__Raw.storeWord(record, offset: fileLockStateOffset, value: fileLockIdle)
-		__Raw.storeWord(record, offset: fileLockUnitOffset, value: 0)
-		let osError = logFileIdentity(handle, identity: __Raw.wrappingAdd(record, right: fileLockIdentityOffset))
-		__Raw.storeWord(record, offset: fileLockIdentifiedOffset, value: set if osError == 0 else unset)
+		let identity = __Raw.wrappingAdd(record, right: fileLockIdentityOffset)
+		let osError = logFileIdentity(handle, identity: identity)
+		let known = osError == 0 and __Raw.loadWord(identity, offset: identityInodeOffset) != noFileIndex
+		__Raw.storeWord(record, offset: fileLockTrustOffset, value: fileLockTrustUnasked if known else fileLockUntrusted)
+		__Raw.storeWord(record, offset: fileLockEntryOffset, value: allocUncounted(lockFileBytes))
 		__Raw.storeWord(record, offset: fileLockPathLengthOffset, value: length)
 		copyBytes(path, target: __Raw.wrappingAdd(record, right: fileLockPathOffset), count: length)
 		return record
 	end 'fileLockRecord'
 
+	// fileLockEnded gives up the lock of a file that the system has closed, where its record holds one, and frees the record.
+	function fileLockEnded(record Count)
+		fileLockGiven(record)
+		freeUncounted(__Raw.loadWord(record, offset: fileLockEntryOffset))
+		freeUncounted(record)
+	end 'fileLockEnded'
+
 	// fileLockAcquire takes the lock of a record's file, waiting for it where wait is set, and gives the system's error or 0: Go's lock of
-	// filelock_fcntl.go. Without wait it never parks, and the refusal of a lock that another holds is its error.
+	// filelock_fcntl.go. Without wait it never parks, and the refusal of a lock that another holds is its error. A try that fails otherwise
+	// decides nothing of a wait, whose error is that of the call that waits.
 	function fileLockAcquire(record Count, handle Count, exclusive bool, wait bool) returns Count
-		if __Raw.loadWord(record, offset: fileLockIdentifiedOffset) == unset then return lockFileHandle(handle, exclusive: exclusive, wait: wait)
-		if __Raw.loadWord(record, offset: fileLockStateOffset) != fileLockIdle then panic("a file's handle that has a lock asks for another")
-		let locks = __Raw.fileLocksAddress()
-		__Raw.storeWord(record, offset: fileLockExclusiveOffset, value: set if exclusive else unset)
-		lock(locks, offset: fileLocksLockOffset)
-		listPush(locks, head: fileLocksFirstOffset, item: record, link: fileLockNextOffset)
+		if __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockUntrusted 'untrusted'
+			if wait then return fileLockFromSystem(handle, exclusive: exclusive)
+			return lockFileHandle(handle, exclusive: exclusive, wait: false)
+		end 'untrusted'
+		if __Raw.loadWord(record, offset: fileLockHeldOffset) == set then panic("a file's handle that has a lock asks for another")
+		let kind = set if exclusive else unset
+		__Raw.storeWord(record, offset: fileLockExclusiveOffset, value: kind)
+		let root = fileLockRoot(record)
+		lock(root, offset: fileRootLockOffset)
+		let file = fileLockEnters(root, record: record)
+		var picked = false
 		while true 'look'
-			if wait and fileLockBehind(locks, record: record) 'ours'
-				fileLockPark(locks, record: record, state: fileLockWaits, woken: noFileLock)
-				continue 'look'
-			end 'ours'
-			__Raw.storeWord(record, offset: fileLockStateOffset, value: fileLockTries)
-			__Raw.storeWord(record, offset: fileLockAgainOffset, value: unset)
-			unlock(locks, offset: fileLocksLockOffset)
-			let tried = lockFileHandle(handle, exclusive: exclusive, wait: false)
+			if wait and not picked and fileLockPassed(file, kind: kind) 'behind'
+				fileLockPark(root, file: file, record: record, again: false)
+				picked = true
+			end 'behind'
+			fileLockCount(file, counts: lockFileTriesOffset, kind: kind, change: 1)
+			let changes = __Raw.loadWord(file, offset: lockFileChangesOffset)
+			unlock(root, offset: fileRootLockOffset)
+			let tried = fileLockTryError if holdTaken(testFailFileLockTry) else lockFileHandle(handle, exclusive: exclusive, wait: false)
 			endHold(true, hold: testHoldFileLockRefused if lockHeldByAnother(tried) else testHoldFileLockTaken)
-			lock(locks, offset: fileLocksLockOffset)
-			if not wait or not lockHeldByAnother(tried) then return fileLockSettled(locks, record: record, osError: tried)
-			let refused = fileLockRefused(locks, record: record)
-			if refused == fileLockInSystem and __Raw.loadWord(record, offset: fileLockAgainOffset) == set then continue 'look'
-			__Raw.storeWord(record, offset: fileLockStateOffset, value: refused)
-			let woken = fileLocksWoken(locks, record: record, all: false)
-			if refused != fileLockInSystem 'parks'
-				fileLockPark(locks, record: record, state: refused, woken: woken)
+			if wait and tried != 0 then fileLockAskTrust(record, handle: handle)
+			lock(root, offset: fileRootLockOffset)
+			fileLockCount(file, counts: lockFileTriesOffset, kind: kind, change: __Raw.wrappingSub(0, right: 1))
+			let trusted = __Raw.loadWord(record, offset: fileLockTrustOffset) == fileLockTrusted
+			let refused = wait and trusted and lockHeldByAnother(tried)
+			if picked then fileLockCount(file, counts: lockFilePickedOffset, kind: kind, change: __Raw.wrappingSub(0, right: 1))
+			let keptOut = fileLockKeptOut(file, kind: kind, tries: true)
+			if refused and not keptOut and __Raw.loadWord(file, offset: lockFileChangesOffset) != changes 'changed'
+				if picked then fileLockCount(file, counts: lockFilePickedOffset, kind: kind, change: 1)
+				continue 'look'
+			end 'changed'
+			if refused and keptOut 'parks'
+				fileLockPark(root, file: file, record: record, again: picked)
+				picked = true
 				continue 'look'
 			end 'parks'
-			unlock(locks, offset: fileLocksLockOffset)
-			fileLocksWake(woken)
-			endHold(true, hold: testHoldFileLockRefused)
-			let waited = lockFileHandle(handle, exclusive: exclusive, wait: true)
-			endHold(true, hold: testHoldFileLockTaken)
-			lock(locks, offset: fileLocksLockOffset)
-			return fileLockSettled(locks, record: record, osError: waited)
+			if tried == 0 or not wait or not trusted 'settled'
+				fileLockSettled(root, file: file, record: record, osError: tried)
+				if tried == 0 or not wait then return tried
+				return fileLockFromSystem(handle, exclusive: exclusive)
+			end 'settled'
+			return fileLockWait(root, file: file, record: record, handle: handle)
 		end 'look'
 		panic("fileLockAcquire's loop left without a return")
 	end 'fileLockAcquire'
 
-	// fileLockRefused is the state of a record whose try the system refused, under the table's lock: it waits in the system only where
-	// this program neither keeps the lock out nor may be about to, and where none of its kind waits there already.
-	function fileLockRefused(locks Count, record Count) returns Count
-		if fileLockBehind(locks, record: record) then return fileLockWaits
-		if fileLockSeen(locks, record: record, state: fileLockTries) then return fileLockWaitsForTry
-		return fileLockInSystem
-	end 'fileLockRefused'
+	// fileLockWait waits in the system for the lock of a record's file, from under the root's lock, and gives the system's error or 0.
+	function fileLockWait(root Count, file Count, record Count, handle Count) returns Count
+		let kind = __Raw.loadWord(record, offset: fileLockExclusiveOffset)
+		fileLockCount(file, counts: lockFileInSystemOffset, kind: kind, change: 1)
+		fileLockUnlocked(root, file: file, tries: true)
+		let waited = fileLockFromSystem(handle, exclusive: kind == set)
+		lock(root, offset: fileRootLockOffset)
+		fileLockCount(file, counts: lockFileInSystemOffset, kind: kind, change: __Raw.wrappingSub(0, right: 1))
+		fileLockSettled(root, file: file, record: record, osError: waited)
+		return waited
+	end 'fileLockWait'
 
-	// fileLockBehind is whether a record waits with no try: for a hold of this program's, or for the one of its kind that waits in the system,
-	// which would stay there behind a hold that a try got before it.
-	function fileLockBehind(locks Count, record Count) returns bool
-		return fileLockSeen(locks, record: record, state: fileLockHeld) or fileLockSeen(locks, record: record, state: fileLockInSystem)
-	end 'fileLockBehind'
+	// fileLockFromSystem waits in the system for the lock of a file, and gives the system's error or 0. A test is told of the wait here, which
+	// is no park.
+	function fileLockFromSystem(handle Count, exclusive bool) returns Count
+		testStateChanged(schedulerOfThread())
+		endHold(true, hold: testHoldFileLockRefused)
+		let waited = lockFileHandle(handle, exclusive: exclusive, wait: true)
+		endHold(true, hold: testHoldFileLockTaken)
+		return waited
+	end 'fileLockFromSystem'
 
-	// fileLockSeen is whether another record of the file is in a state that a record waits for, under the table's lock: a hold that keeps
-	// it out, a wait in the system of its own kind, or any try.
-	function fileLockSeen(locks Count, record Count, state Count) returns bool
-		let exclusive = __Raw.loadWord(record, offset: fileLockExclusiveOffset)
-		var other = __Raw.loadWord(locks, offset: fileLocksFirstOffset)
-		while other != noFileLock 'records'
-			if other != record and __Raw.loadWord(other, offset: fileLockStateOffset) == state and fileLockSameFile(other, second: record) 'found'
-				let kind = __Raw.loadWord(other, offset: fileLockExclusiveOffset)
-				if state == fileLockTries then return true
-				if state == fileLockInSystem and kind == exclusive then return true
-				if state == fileLockHeld and (kind == set or exclusive == set) then return true
-			end 'found'
-			other = __Raw.loadWord(other, offset: fileLockNextOffset)
-		end 'records'
-		return false
-	end 'fileLockSeen'
-
-	function fileLockSameFile(first Count, second Count) returns bool
-		return __Raw.loadWord(first, offset: fileLockIdentityOffset + identityInodeOffset) == __Raw.loadWord(second, offset: fileLockIdentityOffset + identityInodeOffset) and __Raw.loadWord(first, offset: fileLockIdentityOffset + identityDeviceOffset) == __Raw.loadWord(second, offset: fileLockIdentityOffset + identityDeviceOffset)
-	end 'fileLockSameFile'
-
-	// fileLockPark parks the owner of a record until a wake of its file, and takes the table's lock again. The state is stored in the hold
-	// of the lock that looked, so no wake falls between the look and the park: one that comes before it leaves its unit. The records in
-	// woken are woken first.
-	function fileLockPark(locks Count, record Count, state Count, woken Count)
-		__Raw.storeWord(record, offset: fileLockStateOffset, value: state)
-		unlock(locks, offset: fileLocksLockOffset)
-		fileLocksWake(woken)
-		greenSemAcquire(__Raw.wrappingAdd(record, right: fileLockUnitOffset), lifo: false, greenThread: true, reason: fileLockWaitReason, subject: record)
-		lock(locks, offset: fileLocksLockOffset)
-	end 'fileLockPark'
-
-	// fileLockSettled ends a try or a wait in the system by its error, or 0 for the lock, wakes those that waited on it, and lets go of the
-	// table's lock.
-	function fileLockSettled(locks Count, record Count, osError Count) returns Count
+	// fileLockSettled ends the asking of a record by the system's error, or 0 for the lock, and lets go of the root's lock.
+	function fileLockSettled(root Count, file Count, record Count, osError Count)
 		if osError == 0 'taken'
-			__Raw.storeWord(record, offset: fileLockStateOffset, value: fileLockHeld)
+			__Raw.storeWord(record, offset: fileLockHeldOffset, value: set)
+			fileLockHoldsStep(file, record: record, change: 1)
 		end 'taken' else 'ended'
-			fileLockLeaves(locks, record: record)
+			fileLockLeaves(root, record: record)
 		end 'ended'
-		let woken = fileLocksWoken(locks, record: record, all: not lockHeldByAnother(osError))
-		unlock(locks, offset: fileLocksLockOffset)
-		fileLocksWake(woken)
-		return osError
+		fileLockUnlocked(root, file: file, tries: true)
 	end 'fileLockSettled'
 
 	// fileLockGiven takes the lock that a record's owner has given up off the table, Go's unlock of filelock_fcntl.go. It comes after the
-	// system has let the lock go, or a waiter that it wakes would be refused with nothing left to wake it.
+	// system has let the lock go, or a wait that it picks would be refused with nothing left to wake it. It picks past a try in hand: a
+	// program that asks with no wait again and again would else keep every wait of its own queued.
 	function fileLockGiven(record Count)
-		if __Raw.loadWord(record, offset: fileLockStateOffset) != fileLockHeld then return
-		let locks = __Raw.fileLocksAddress()
-		lock(locks, offset: fileLocksLockOffset)
-		fileLockLeaves(locks, record: record)
-		let woken = fileLocksWoken(locks, record: record, all: true)
-		unlock(locks, offset: fileLocksLockOffset)
-		fileLocksWake(woken)
+		if __Raw.loadWord(record, offset: fileLockHeldOffset) == unset then return
+		let root = fileLockRoot(record)
+		__Raw.storeWord(record, offset: fileLockHeldOffset, value: unset)
+		lock(root, offset: fileRootLockOffset)
+		let file = __Raw.loadWord(record, offset: fileLockEntryOffset)
+		fileLockHoldsStep(file, record: record, change: __Raw.wrappingSub(0, right: 1))
+		fileLockLeaves(root, record: record)
+		fileLockUnlocked(root, file: file, tries: false)
 	end 'fileLockGiven'
 
-	function fileLockLeaves(locks Count, record Count)
-		if not listRemove(locks, head: fileLocksFirstOffset, item: record, link: fileLockNextOffset) then panic("a file's lock is not in the table of locks")
-		__Raw.storeWord(record, offset: fileLockStateOffset, value: fileLockIdle)
+	// fileLockAskTrust asks the file system of a record's file whether the file's identity is its own alone, once.
+	function fileLockAskTrust(record Count, handle Count)
+		if __Raw.loadWord(record, offset: fileLockTrustOffset) != fileLockTrustUnasked then return
+		__Raw.storeWord(record, offset: fileLockTrustOffset, value: fileLockTrusted if fileIdentitiesUnique(handle) else fileLockUntrusted)
+	end 'fileLockAskTrust'
+
+	// fileLockTable is the table of file locks, made by the first lock (keptOnce).
+	function fileLockTable() returns Count
+		let table = __Raw.loadAcquire(onceRecord(), offset: schedFileLocksOffset)
+		if table != 0 then return table
+		return keptOnce(schedFileLocksOffset, made: keep(fileLockTableBytes), bytes: fileLockTableBytes)
+	end 'fileLockTable'
+
+	// fileLockRoot is the root of a record's file, Go's rootFor.
+	function fileLockRoot(record Count) returns Count
+		let identity = __Raw.wrappingAdd(record, right: fileLockIdentityOffset)
+		let word = __Raw.wrappingAdd(__Raw.loadWord(identity, offset: identityInodeOffset), right: __Raw.loadWord(identity, offset: identityDeviceOffset))
+		return __Raw.wrappingAdd(fileLockTable(), right: word mod fileLockRoots * sharingBytes)
+	end 'fileLockRoot'
+
+	// The functions below run under the root's lock.
+
+	// fileLockEnters puts a record in the entry of its file, which it lends its own to, or makes its own the entry, and gives it.
+	function fileLockEnters(root Count, record Count) returns Count
+		let own = __Raw.loadWord(record, offset: fileLockEntryOffset)
+		let identity = __Raw.wrappingAdd(record, right: fileLockIdentityOffset)
+		var file = __Raw.loadWord(root, offset: fileRootFirstOffset)
+		while file != listEnd and not sameIdentity(__Raw.wrappingAdd(file, right: lockFileIdentityOffset), second: identity) 'find'
+			file = __Raw.loadWord(file, offset: lockFileNextOffset)
+		end 'find'
+		if file == listEnd 'first'
+			copyBytes(identity, target: __Raw.wrappingAdd(own, right: lockFileIdentityOffset), count: fileIdentityBytes)
+			dlistPush(root, head: fileRootFirstOffset, item: own, prev: lockFilePrevOffset, next: lockFileNextOffset)
+			return own
+		end 'first'
+		listPush(file, head: lockFileSparesOffset, item: own, link: lockFileNextOffset)
+		__Raw.storeWord(record, offset: fileLockEntryOffset, value: file)
+		return file
+	end 'fileLockEnters'
+
+	// fileLockLeaves takes a record out of the entry of its file with an entry of its own again: a lent one, or as the last the file's, which
+	// leaves the root.
+	function fileLockLeaves(root Count, record Count)
+		let file = __Raw.loadWord(record, offset: fileLockEntryOffset)
+		let spare = listPop(file, head: lockFileSparesOffset, link: lockFileNextOffset)
+		if spare == listEnd 'last'
+			dlistRemove(root, head: fileRootFirstOffset, item: file, prev: lockFilePrevOffset, next: lockFileNextOffset)
+			return
+		end 'last'
+		__Raw.storeWord(record, offset: fileLockEntryOffset, value: spare)
 	end 'fileLockLeaves'
 
-	// fileLocksWoken takes those that wait for a record's file, or behind a try alone, out of their waits, under the table's lock, and
-	// gives them for fileLocksWake, the one that came first at the head. A try under way is to be made again.
-	function fileLocksWoken(locks Count, record Count, all bool) returns Count
-		var woken = noFileLock
-		var at = __Raw.loadWord(locks, offset: fileLocksFirstOffset)
-		while at != noFileLock 'records'
-			let state = __Raw.loadWord(at, offset: fileLockStateOffset)
-			if state == fileLockTries and fileLockSameFile(at, second: record) then __Raw.storeWord(at, offset: fileLockAgainOffset, value: set)
-			if (state == fileLockWaitsForTry or (all and state == fileLockWaits)) and at != record and fileLockSameFile(at, second: record) 'waits'
-				__Raw.storeWord(at, offset: fileLockStateOffset, value: fileLockLooks)
-				__Raw.storeWord(at, offset: fileLockWokenOffset, value: woken)
-				woken = at
-			end 'waits'
-			at = __Raw.loadWord(at, offset: fileLockNextOffset)
-		end 'records'
-		return woken
-	end 'fileLocksWoken'
+	// fileLockWord is the place of a kind's word of a file's two, where kind is set for the exclusive one.
+	function fileLockWord(words Count, kind Count) returns Count
+		return __Raw.wrappingAdd(words, right: shiftedUp(kind, bits: wordBytesShift))
+	end 'fileLockWord'
 
-	// fileLocksWake wakes the owners of the records that fileLocksWoken gave. A record may be freed once its owner is woken.
-	function fileLocksWake(woken Count)
-		var at = woken
-		while at != noFileLock 'wake'
-			let next = __Raw.loadWord(at, offset: fileLockWokenOffset)
+	function fileLockCount(file Count, counts Count, kind Count, change Count)
+		_ = addWord(file, offset: fileLockWord(counts, kind: kind), change: change)
+	end 'fileLockCount'
+
+	function fileLockHoldsStep(file Count, record Count, change Count)
+		fileLockCount(file, counts: lockFileHoldsOffset, kind: __Raw.loadWord(record, offset: fileLockExclusiveOffset), change: change)
+		_ = addWord(file, offset: lockFileChangesOffset, change: 1)
+	end 'fileLockHoldsStep'
+
+	// fileLockConflicts is whether some of a file's records that counts counts keep a lock of the kind out.
+	function fileLockConflicts(file Count, counts Count, kind Count) returns bool
+		if __Raw.loadWord(file, offset: fileLockWord(counts, kind: set)) != 0 then return true
+		return kind == set and __Raw.loadWord(file, offset: fileLockWord(counts, kind: unset)) != 0
+	end 'fileLockConflicts'
+
+	// fileLockPassed is whether a wait that comes asks nothing of the system, since its try could take the lock from one that is before it: a
+	// picked wait, or the one of its kind in the system, which would stay there behind that lock. Those that are only queued it passes,
+	// as flock has it: a shared lock that waited behind an exclusive wait would make a deadlock of a program that has none.
+	function fileLockPassed(file Count, kind Count) returns bool
+		return fileLockConflicts(file, counts: lockFilePickedOffset, kind: kind) or __Raw.loadWord(file, offset: fileLockWord(lockFileInSystemOffset, kind: kind)) != 0
+	end 'fileLockPassed'
+
+	// fileLockKeptOut is whether a wait of the kind is kept out, by tries in hand too where tries is set.
+	function fileLockKeptOut(file Count, kind Count, tries bool) returns bool
+		if tries and fileLockConflicts(file, counts: lockFileTriesOffset, kind: kind) then return true
+		return fileLockConflicts(file, counts: lockFileHoldsOffset, kind: kind) or fileLockPassed(file, kind: kind)
+	end 'fileLockKeptOut'
+
+	// fileLockPark queues a record that is kept out and parks its owner until it is picked, and takes the root's lock again. One picked
+	// before that was refused goes first, as Go's semacquire1 has it for a mutex's (lifo). A pick that comes before the park leaves its unit.
+	function fileLockPark(root Count, file Count, record Count, again bool)
+		let kind = __Raw.loadWord(record, offset: fileLockExclusiveOffset)
+		let head = fileLockWord(lockFileHeadsOffset, kind: kind)
+		let tail = fileLockWord(lockFileTailsOffset, kind: kind)
+		if again and __Raw.loadWord(file, offset: head) != listEnd 'first'
+			listPush(file, head: head, item: record, link: fileLockNextOffset)
+		end 'first' else 'last'
+			__Raw.storeWord(record, offset: fileLockNextOffset, value: listEnd)
+			fifoAppend(file, head: head, tail: tail, first: record, last: record, link: fileLockNextOffset)
+		end 'last'
+		if not again then __Raw.storeWord(record, offset: fileLockTicketOffset, value: addWord(file, offset: lockFileTicketsOffset, change: 1))
+		fileLockCount(file, counts: lockFileQueuedOffset, kind: kind, change: 1)
+		fileLockUnlocked(root, file: file, tries: true)
+		greenSemAcquire(__Raw.wrappingAdd(record, right: fileLockUnitOffset), lifo: false, greenThread: true, reason: fileLockWaitReason, subject: record)
+		lock(root, offset: fileRootLockOffset)
+	end 'fileLockPark'
+
+	// fileLockUnlocked picks the waits that nothing keeps out any longer, lets go of the root's lock and wakes them. A record may be freed
+	// once its owner is woken.
+	function fileLockUnlocked(root Count, file Count, tries bool)
+		var at = fileLockPick(file, tries: tries)
+		unlock(root, offset: fileRootLockOffset)
+		while at != listEnd 'wake'
+			let next = __Raw.loadWord(at, offset: fileLockNextOffset)
 			greenSemRelease(__Raw.wrappingAdd(at, right: fileLockUnitOffset), handoff: false)
 			at = next
 		end 'wake'
-	end 'fileLocksWake'
+	end 'fileLockUnlocked'
+
+	// fileLockPick takes the wait that came first of those that nothing keeps out off its file's queue, and with a shared one every other
+	// shared one, and gives them linked.
+	function fileLockPick(file Count, tries bool) returns Count
+		let exclusive = fileLockCandidate(file, kind: set, tries: tries)
+		let shared = fileLockCandidate(file, kind: unset, tries: tries)
+		if exclusive != listEnd and (shared == listEnd or __Raw.loadWord(exclusive, offset: fileLockTicketOffset) < __Raw.loadWord(shared, offset: fileLockTicketOffset)) 'one'
+			_ = fifoTake(file, head: fileLockWord(lockFileHeadsOffset, kind: set), tail: fileLockWord(lockFileTailsOffset, kind: set), link: fileLockNextOffset)
+			__Raw.storeWord(exclusive, offset: fileLockNextOffset, value: listEnd)
+			fileLockCount(file, counts: lockFileQueuedOffset, kind: set, change: __Raw.wrappingSub(0, right: 1))
+			fileLockCount(file, counts: lockFilePickedOffset, kind: set, change: 1)
+			return exclusive
+		end 'one'
+		if shared == listEnd then return listEnd
+		let count = __Raw.loadWord(file, offset: fileLockWord(lockFileQueuedOffset, kind: unset))
+		__Raw.storeWord(file, offset: fileLockWord(lockFileHeadsOffset, kind: unset), value: listEnd)
+		__Raw.storeWord(file, offset: fileLockWord(lockFileTailsOffset, kind: unset), value: listEnd)
+		__Raw.storeWord(file, offset: fileLockWord(lockFileQueuedOffset, kind: unset), value: 0)
+		fileLockCount(file, counts: lockFilePickedOffset, kind: unset, change: count)
+		return shared
+	end 'fileLockPick'
+
+	// fileLockCandidate is the first of the waits of a kind, or listEnd where the kind has none or is kept out.
+	function fileLockCandidate(file Count, kind Count, tries bool) returns Count
+		let first = __Raw.loadWord(file, offset: fileLockWord(lockFileHeadsOffset, kind: kind))
+		if first == listEnd or fileLockKeptOut(file, kind: kind, tries: tries) then return listEnd
+		return first
+	end 'fileLockCandidate'
 #endif

@@ -1,0 +1,46 @@
+// Another process holds the lock of a file while six green threads ask for it, three of them for a shared one. One of a kind waits in the
+// system and the others are queued behind it, so nothing here can run and yet the program goes on: once the process has ended, which it does
+// when all six wait, each has the lock in its turn.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> two wait in the system and four behind them
+//> three shared and three exclusive locks were taken in turn
+
+let waitsCount = 6 as Count
+
+function main() returns ExitCode
+	if servedAsLockHolder() then return 0
+	let elsewhere = lockedElsewhere("elsewhere.lock", exclusive: true)
+	let path = pathOfLocked("elsewhere.lock")
+	let files = allocUncounted(waitsCount * wordBytes)
+	let waits = allocUncounted(waitsCount * wordBytes)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	for at in 0 upto waitsCount 'each'
+		let file = lockableFile(path)
+		__Raw.storeWord(files, offset: at * wordBytes, value: file)
+		__Raw.storeWord(waits, offset: at * wordBytes, value: startParty(__Raw.codeAddress("takesInTurn"), argument: file, second: at mod 2))
+	end 'each'
+	awaitLockWaits("elsewhere.lock", inSystem: 2, queued: waitsCount - 2)
+	write(standardOutputStream, text: "two wait in the system and four behind them\n")
+	memberLetEnd(elsewhere)
+	for at in 0 upto waitsCount 'served'
+		requireTaken(__Raw.loadWord(waits, offset: at * wordBytes))
+		closes(__Raw.loadWord(files, offset: at * wordBytes))
+	end 'served'
+	write(standardOutputStream, text: "three shared and three exclusive locks were taken in turn\n")
+	freeUncounted(files)
+	freeUncounted(waits)
+	deletesLocked("elsewhere.lock", path: path)
+	return 0
+end 'main'
+
+function takesInTurn(g Count) returns Count
+	let file = greenArgument(g, index: 0)
+	asksFor(file, exclusive: greenArgument(g, index: 1) == set)
+	givesUp(file)
+	return set
+end 'takesInTurn'
