@@ -43,6 +43,29 @@ export union ChildEnd
 	notEnded(reason String)
 end 'ChildEnd'
 
+// leftRunning is why an end of a tree left part of it running, none where all of it ended.
+export function leftRunning(ending TreeEnd) returns Option with String
+	return match ending 'ending'
+		ended gives Option.none
+		survived or
+		#if not bootstrap(true)
+			refused or
+		#endif
+		unconfirmed gives Option.some(ending.displayReason())
+	end 'ending'
+end 'leftRunning'
+
+// endedCode is a command's exit code over what became of a program it ran: code, unless the program could not be ended.
+export function endedCode(unended Option with String, code ExitCode) returns ExitCode
+	return commandline.treeNotEndedExitCode if unended.isSome() else code
+end 'endedCode'
+
+// saidEndedCode is endedCode, which says after lead why the program could not be ended, where it could not.
+export function saidEndedCode(lead String, unended Option with String, code ExitCode) returns ExitCode
+	if unended.isSome() then printError("{lead}: {unended.clone().unwrap()}\n")
+	return endedCode(unended, code: code)
+end 'saidEndedCode'
+
 // endOf is how a child's end went, from what the wait for its exit gave and what the end of its tree answered after it.
 function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 	match wait 'wait'
@@ -51,14 +74,10 @@ function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 		ended or
 		lost then break
 	end 'wait'
-	match tree 'tree'
-		ended then break
-		survived or
-		#if not bootstrap(true)
-			refused or
-		#endif
-		unconfirmed then return ChildEnd.notEnded(tree.displayReason())
-	end 'tree'
+	match consumes leftRunning(tree) 'left'
+		some(reason) then return ChildEnd.notEnded(reason)
+		none then break
+	end 'left'
 	return match wait 'answered'
 		ended(status) gives endedOrNotEnded(status)
 		lost(reason) gives ChildEnd.lost(reason.clone())

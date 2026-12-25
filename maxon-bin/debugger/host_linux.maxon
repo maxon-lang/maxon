@@ -185,14 +185,22 @@ type PtraceHost implements DebugHost
 			started(c) then child = c
 			refused(why) then return PtraceLaunch.refused(why)
 		end 'start'
-		let id = child.processId() as Count
-		var host = PtraceHost{trace: trace, processId: id, arch: ast.Target.host().arch, threads: TracedThreads.create(0), child: child, guards: guards, loadedAt: 0, entry: 0, sawLoader: false, queued: HostEvents.create(0), reported: Option.none, breakInsOwed: 0, sentAgain: false, leaderGone: false, holding: false, closed: false}
-		let refusal = host.execStop(program.executable)
-		if refusal.isSome() 'refused'
-			return abandonedLaunch(host, reason: refusal.unwrap())
-		end 'refused'
-		return PtraceLaunch.launched(host)
+		return PtraceHost.atItsStart(PtraceHost.over(trace, child: child, guards: guards), executable: program.executable)
 	end 'launch'
+
+	// over is the host of a traced child whose stop at its execve is still to be taken.
+	static function over(consumes trace ProcessTrace, consumes child ProgramChild, consumes guards StackGuards) returns PtraceHost
+		let id = child.processId() as Count
+		return PtraceHost{trace: trace, processId: id, arch: ast.Target.host().arch, threads: TracedThreads.create(0), child: child, guards: guards, loadedAt: 0, entry: 0, sawLoader: false, queued: HostEvents.create(0), reported: Option.none, breakInsOwed: 0, sentAgain: false, leaderGone: false, holding: false, closed: false}
+	end 'over'
+
+	// atItsStart takes the started program's stop at its execve, and refuses the launch where it cannot go on from there.
+	static function atItsStart(consumes started PtraceHost, executable String) returns PtraceLaunch
+		var host = started
+		let refusal = host.execStop(executable)
+		if refusal.isSome() then return abandonedLaunch(host, reason: refusal.unwrap())
+		return PtraceLaunch.launched(host)
+	end 'atItsStart'
 
 	// execStop takes the program's stop at its execve, which its start left for its tracer, sets the trace's options (a thread the
 	// program makes is traced from its birth, and the program is killed with its tracer), and reads where it stands and where its
@@ -921,6 +929,8 @@ type PtraceHost implements DebugHost
 	// its synthesized form would lose its address), and takes the signals it stepped past. A first thread that has left alone cannot be
 	// released, and the event queue collects its end with the program's (traceLetGo). A drain that does not end within its
 	// bound refuses the detach, naming the thread, and leaves the program held; the child, its output and its tree stay the session's.
+	// Where a thread cannot be released, the trace stays open and keeps the first thread too, so that the session's end kills the
+	// program and takes its end.
 	function detach(mutates self) returns bool
 		if queued.count() > 0 then panic("debugger: a detach with a stop the engine has not seen")
 		let refusal = self.collectedOwedStops()
@@ -930,18 +940,14 @@ type PtraceHost implements DebugHost
 		end 'refused'
 		let started = Clock.nowMs()
 		var released = true
-		for i in 0 upto threads.count() 'threads'
-			let t = self.threadAt(i)
-			if t.id != processId and not t.leaving then released = self.releasedThread(i, started: started) and released
-		end 'threads'
-		let leader = self.indexOf(processId)
-		if leader.isSome() 'leader'
-			let i = leader.unwrap()
-			if not self.threadAt(i).leaving then released = self.releasedThread(i, started: started) and released
-		end 'leader'
+		for id in self.threadList() 'others'
+			if id != processId then released = self.releasedThread(id, started: started) and released
+		end 'others'
+		if released and self.threadList().contains(processId) then released = self.releasedThread(processId, started: started)
+		if not released then return false
 		threads.clear()
 		self.close()
-		return released
+		return true
 	end 'detach'
 
 	// collectedOwedStops runs on each thread that owes a stop until it makes it, within groupStopBudgetMs, its other stops answered as
@@ -1014,19 +1020,30 @@ type PtraceHost implements DebugHost
 		return "the detach is refused: thread {t.id} did not stop within {seconds} seconds, and a thread that runs cannot be let go, so the program stays held"
 	end 'owedRefusal'
 
-	// releasedThread detaches a thread, made again within groupStopBudgetMs, and sends it the signals it stepped past; a thread that
-	// has ended meanwhile is released.
-	function releasedThread(mutates self, i Count, started InstantMs) returns bool
-		let t = self.threadAt(i)
+	// releasedThread detaches a thread, made again within groupStopBudgetMs, sends it the signals it stepped past and forgets it; a
+	// thread that has ended meanwhile is released. One that cannot be detached stands at no stop, and stays the host's.
+	function releasedThread(mutates self, id Count, started InstantMs) returns bool
+		let at = self.indexOf(id)
+		if not at.isSome() then panic("debugger: a release of thread {id}, which the host does not trace")
+		let i = at.unwrap()
+		var t = self.threadAt(i)
 		let signal = 0 if t.raised and t.delivers == t.fault else t.delivers
-		while not trace.detach(t.id as DebuggeeThreadId, signal: signalWord(signal)) 'detach'
-			if trace.threadState(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId).hasLeft() then return true
-			if Clock.remainingMs(started, deadlineMs: groupStopBudgetMs as DurationMs) == 0 then return false
+		var detached = trace.detach(t.id as DebuggeeThreadId, signal: signalWord(signal))
+		while not detached and not trace.threadState(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId).hasLeft() 'refused'
+			if Clock.remainingMs(started, deadlineMs: groupStopBudgetMs as DurationMs) == 0 'kept'
+				t.stopped = false
+				self.setThread(i, thread: t)
+				return false
+			end 'kept'
 			sleep(1 as Milliseconds)
-		end 'detach'
-		for deferred in t.deferred 'deferred'
-			_ = trace.signalThread(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId, signal: signalWord(deferred))
-		end 'deferred'
+			detached = trace.detach(t.id as DebuggeeThreadId, signal: signalWord(signal))
+		end 'refused'
+		if detached 'sent'
+			for deferred in t.deferred 'deferred'
+				_ = trace.signalThread(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId, signal: signalWord(deferred))
+			end 'deferred'
+		end 'sent'
+		_ = try threads.remove(i) otherwise panic("{threadPastList}")
 		return true
 	end 'releasedThread'
 

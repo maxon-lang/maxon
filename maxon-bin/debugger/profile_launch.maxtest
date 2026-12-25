@@ -55,13 +55,21 @@ function untracedLaunch() returns Option with ProgramLaunch
 	end 'system'
 end 'untracedLaunch'
 
+// startedUntraced is the system's program as a profile starts it, on a system whose untracedLaunch gives one.
+function startedUntraced(process LaunchRegistry) returns ProfiledProgram
+	return match consumes ProfiledProgram.launch(untracedLaunch().unwrap(), builtFor: ast.Target.host().name(), scratches: process.handle(), loaderHold: false) 'launch'
+		launched(started) gives started
+		refused(why) gives panic("profile launch test: the program is refused: {why.words()}")
+	end 'launch'
+end 'startedUntraced'
+
 test 'a program built for another target is refused before anything starts'
 	let own = ast.Target.host().name()
 	let process = LaunchRegistry.start()
 	let launch = ProgramLaunch.make("prog", arguments: StringArray.create(0))
 	let reason = match consumes ProfiledProgram.launch(launch, builtFor: foreignTarget, scratches: process.handle(), loaderHold: false) 'launch'
 		launched gives panic("profile launch test: a program built for {foreignTarget} is started")
-		refused(why) gives why
+		refused(why) gives why.words()
 	end 'launch'
 	let expected = "prog: the program is built for {foreignTarget}, and this debugger runs on {own}: build it for {own}"
 	if reason != expected then panic("profile launch test: the program is refused with\n{reason}\nwhen it should be with\n{expected}")
@@ -69,14 +77,9 @@ test 'a program built for another target is refused before anything starts'
 end 'a program built for another target is refused before anything starts'
 
 test 'a profile starts a program untraced and takes its output and its exit'
-	let chosen = untracedLaunch()
-	if not chosen.isSome() then return
+	if not untracedLaunch().isSome() then return
 	let process = LaunchRegistry.start()
-	var profiled as ProfiledProgram
-	match consumes ProfiledProgram.launch(chosen.unwrap(), builtFor: ast.Target.host().name(), scratches: process.handle(), loaderHold: false) 'launch'
-		launched(started) then profiled = started
-		refused(why) then panic("profile launch test: the program is refused: {why}")
-	end 'launch'
+	var profiled = startedUntraced(process)
 	let ended = endedWithin(profiled.child, label: "profile launch test")
 	if ended.code != 0 then panic("profile launch test: the program ended with {ended.code}")
 	if ended.lines == 0 then panic("profile launch test: the program's line of output was not taken")
