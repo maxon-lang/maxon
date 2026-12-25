@@ -1585,6 +1585,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 00:46:41 | 93962e48 | The runtime and the stubs of foreign types are split by system and processor, over one table of C's conventions | 440555 | 8398 | 7842 | 7903 | 20818788 | 1716.9 | 1805.1 | eric-pc x64-windows | Cached +22.6% since cf5def37, Lint +71.3% since f6d02133 | 5462 | 100941 | 1.4 | 2.0 | 0.6 | 32320 | — | 209831417221 (index 93.996738, 9e7d848a) |
 | 2026-12-25 00:55:03 | 6d9c8951 | A message passes its hold on its service to the next one, and its record is not zeroed before it is written | 440570 | 8352 | 7663 | 7697 | 20822884 | 1714.3 | 1805.2 | eric-pc x64-windows | Cached +22.8% since cf5def37, Lint +72.2% since f6d02133 | 5470 | 100977 | 1.8 | 0.3 | 0.3 | 32497 | — | 209765801952 (index 93.958495, per 1000 lines) |
 | 2026-12-25 01:03:06 | d318c166 | While others wait, a task sends for 20 microseconds of its receiver's time and then waits its turn | 440617 | 8356 | 7674 | 7697 | 20826212 | 1717.0 | 1809.0 | eric-pc x64-windows | Cached +22.5% since cf5def37, Lint +71.0% since f6d02133 | 5457 | 101101 | 2.0 | 1.0 | 1.0 | 32282 | — | 209909587887 (index 94.041456, 6d9c8951) |
+| 2026-12-25 01:05:24 | b6d9b622 | The check that a secret is wiped gives a test of the runtime one verdict, with the build cache and without | 440857 | 8463 | 7800 | 7829 | 20841316 | 1717.3 | 1807.0 | eric-pc x64-windows | Cached +23.4% since cf5def37, Lint +70.3% since f6d02133 | 5500 | 101101 | 4.8 | 1.3 | 0.1 | 32154 | — | 210089562137 (index 94.026025, d318c166) |
 
 ## Accepted rises
 
@@ -2329,6 +2330,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 00:46:41 | 93962e48 | eric-pc x64-windows | 6 | 73238445 | 11253.8 | 14515 | 1168.7 | 1.999 | 2.08 | 1.85 | — | 50980433 | 2.000 |
 | 2026-12-25 00:55:03 | 6d9c8951 | eric-pc x64-windows | 6 | 73242135 | 11254.0 | 14781 | 1163.6 | 1.999 | 1.86 | 1.79 | — | 50980433 | 2.000 |
 | 2026-12-25 01:03:06 | d318c166 | eric-pc x64-windows | 6 | 73263148 | 11255.7 | 14500 | 1168.6 | 1.999 | 2.16 | 1.83 | — | 50980433 | 2.000 |
+| 2026-12-25 01:05:24 | b6d9b622 | eric-pc x64-windows | 6 | 73271770 | 11256.5 | 14500 | 1166.5 | 1.999 | 2.22 | 1.87 | — | 50980762 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
