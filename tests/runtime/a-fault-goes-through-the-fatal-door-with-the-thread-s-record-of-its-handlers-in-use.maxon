@@ -1,26 +1,17 @@
 // The handler of a fault runs the runtime's fatal door with the thread's record of its handlers in use, on the signal's stack on Linux and
-// macOS and on the green stack that failed on Windows, and a call of it into the system leaves that record in use.
+// macOS and on the thread's own on Windows, whose handler leaves the green stack that failed, and a blocking call of it leaves the door
+// there, with that record in use.
+// with: runtime/fatalrecords
+// with: runtime/lots
 // unsupported-targets: wasm32-wasi
 // expect-exit: 2
 // expect-stderr: panic: nil pointer or invalid memory access
-//> in the door: yes
-//> after a call into the system: yes
+//> in the door: the handlers' record yes, off the green thread's stack yes
+//> after a blocking call: the handlers' record yes, off the green thread's stack yes
 
 function main() returns ExitCode
 	sleepMs(0)
-	// The wait for the exit claim, the door's first act, is called through its address.
-	__Raw.storeWord(schedulerOfThread(), offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("testClaimed"))
+	watchFatalRecord()
 	if __Raw.loadWord(0, offset: 0) == 0 then return 1
 	return 0
 end 'main'
-
-function testClaimed(scheduler Count) returns Count
-	report("in the door")
-	report("after a call into the system")
-	return exitClaimWait(scheduler)
-end 'testClaimed'
-
-function report(name String)
-	let used = __Raw.runningStackRecord() == __Raw.wrappingAdd(__Raw.threadContext(), right: contextHandlerRecordOffset)
-	write(standardOutputStream, text: "{name}: {"yes" if used else "no"}\n")
-end 'report'

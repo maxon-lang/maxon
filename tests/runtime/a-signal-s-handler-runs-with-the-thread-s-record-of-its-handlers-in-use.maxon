@@ -10,15 +10,15 @@
 //> the dump's handler over the preemption signal's: its own record yes, given back yes
 
 // What the test's signals find, at the word of the running thread's context that a test has: the signal, how many handlers found the
-// thread's record of its handlers in use, how many ran, how many of the calls that the signals stopped found theirs again, and the signal
-// to send from inside the handler of the preemption signal, or 0.
+// thread's record of its handlers in use, how many ran, how many of the calls that the signals stopped did not find theirs again, and the
+// signal to send from inside the handler of the preemption signal, or 0. A handler may run once more, for a signal of the monitor's.
 let testSignalOffset = 0 as Count
 
 let testRightOffset = 8 as Count
 
 let testRanOffset = 16 as Count
 
-let testKeptOffset = 24 as Count
+let testLostOffset = 24 as Count
 
 let testInnerOffset = 32 as Count
 
@@ -55,14 +55,15 @@ end 'main'
 		__Raw.storeWord(room, offset: testSignalOffset, value: signal)
 		__Raw.storeWord(room, offset: testRightOffset, value: 0)
 		__Raw.storeWord(room, offset: testRanOffset, value: 0)
-		__Raw.storeWord(room, offset: testKeptOffset, value: 0)
+		__Raw.storeWord(room, offset: testLostOffset, value: 0)
 		if left 'left'
 			_ = __Raw.onWorkerStack(__Raw.codeAddress("testSent"), arg1: room)
 		end 'left' else 'green'
 			_ = testSent(room)
 		end 'green'
-		let right = __Raw.loadWord(room, offset: testRanOffset) == handlers and __Raw.loadWord(room, offset: testRightOffset) == handlers
-		let kept = __Raw.loadWord(room, offset: testKeptOffset) == handlers
+		let ran = __Raw.loadWord(room, offset: testRanOffset)
+		let right = ran >= handlers and __Raw.loadWord(room, offset: testRightOffset) == ran
+		let kept = __Raw.loadWord(room, offset: testLostOffset) == 0
 		print("{name}: its own record {testYesNo(right)}, given back {testYesNo(kept)}\n")
 	end 'testStopped'
 
@@ -70,11 +71,11 @@ end 'main'
 		return "yes" if yes else "no"
 	end 'testYesNo'
 
-	// testSent sends the thread the signal, whose handler has run as the call returns, and counts where the word is as it was.
+	// testSent sends the thread the signal, whose handler has run as the call returns, and counts where the word is not as it was.
 	function testSent(room Count) returns Count
 		let found = __Raw.runningStackRecord()
 		signalOwnThread(__Raw.loadWord(room, offset: testSignalOffset))
-		if __Raw.runningStackRecord() == found then testCount(room, offset: testKeptOffset)
+		if __Raw.runningStackRecord() != found then testCount(room, offset: testLostOffset)
 		return 0
 	end 'testSent'
 
@@ -98,7 +99,7 @@ end 'main'
 			__Raw.storeWord(mask, offset: 0, value: signalSetBit(inner))
 			testUnblock(mask)
 			signalOwnThread(inner)
-			if __Raw.runningStackRecord() == found then testCount(room, offset: testKeptOffset)
+			if __Raw.runningStackRecord() != found then testCount(room, offset: testLostOffset)
 		end 'nested'
 		return 0
 	end 'testPreempted'

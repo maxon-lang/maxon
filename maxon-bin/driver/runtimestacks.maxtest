@@ -1,0 +1,156 @@
+// What of the runtime's stacks a program's run does not show. A green thread's stack is read by an address only where the reader
+// knows that it is the stack's now, so the functions of the runtime that take a stack pointer, a frame pointer or a bound out of a
+// record are those listed here and no other, and none takes the address of its own frame record to hand it on. And the walks that
+// take much stack run on the worker's, not on the green thread's that they list.
+
+// recordWords are the words of the runtime's records that hold a stack pointer, a frame pointer or a bound of a stack, and the
+// functions that give such a word to their callers.
+let recordWords = ["switchSpOffset", "switchRbpOffset", "switchStackBaseOffset", "switchStackLimitOffset", "switchStackLowOffset", "systemRecordSpOffset", "systemRecordFpOffset", "greenReturnSlotOffset", "contextStackRootOffset", "contextStackGuardOffset", "contextSignalStackOffset", "stackRecordLimitOffset", "stackRecordSpanOffset", "pooledStackHighOffset", "pooledStackLowOffset", "pooledStackLimitOffset", "switchedStackTop", "switchedStackFloor", "pooledStackLow", "pooledStackFloor", "stackFloor", "workerFrame", "stackReadLow", "threadStack", "stackHolds", "greenStackHolds", "runningStack"]
+
+// recordReaders are the functions of the runtime that name one of recordWords, but for their own name. A stack that moves leaves an
+// address read before the move pointing at what it held, so a function joins the list only where the stack whose word it reads
+// cannot move while it has the address: its own thread's, one that is stopped or switched and that no other thread may run, or a
+// bound that it hands to code that runs on the stack at once.
+let recordReaders = ["aesCtrXor", "aesDecryptBlock", "aesEncryptBlock", "aesExpandKey", "aesGcmInitSpans", "aesGcmOpenRangeSpans", "aesGcmOpenSpans", "aesGcmSealRangeSpans", "aesGcmSealSpans", "capturedStack", "chacha20XorRangeSpans", "chacha20XorSpans", "dumpGreenStack", "dumpThreads", "failingStart", "finished", "giveStack", "greenStackHolds", "leftGreenStack", "listAlone", "nextFrameRecord", "offGreenStack", "onGreenStack", "onStackOf", "pooledStackFloor", "releaseStack", "releaseStackPages", "runningFrames", "runningStack", "sha256KeyedBlocks", "sha512KeyedBlocks", "stackFloor", "stackGrew", "stackReadLow", "stackRecord", "startThread", "stopAtReturn", "stopFinding", "stopHasRoom", "switchedOnto", "switchedStackFloor", "switchedStackTop", "threadStack", "unmapSignalStack", "workerFrame"]
+
+// layoutFile is the runtime's generated file of the offsets, which names each and reads none.
+let layoutFile = "layout_gen"
+
+// RuntimeLine is a line of the runtime's source without its comment, and the function it is in, "" outside one.
+type RuntimeLine
+	export var file as String
+	export var within as String
+	export var code as String
+
+	static function make(file String, within String, code String) returns Self
+		return Self{file: file.clone(), within: within.clone(), code: code.clone()}
+	end 'make'
+end 'RuntimeLine'
+
+typealias RuntimeLines = Array with RuntimeLine
+
+// runtimeLines are the lines of every file of the runtime but layoutFile. fmt lays a function out from a line that starts with its
+// keyword to the line that ends its name's block.
+function runtimeLines() returns RuntimeLines
+	var lines = RuntimeLines.create(0)
+	let dir = match checkoutHome().runtime 'runtime'
+		some(path) gives path.clone()
+		none gives panic("the checkout has no runtime directory")
+	end 'runtime'
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		if not entry.path.endsWith(project.sourceExtension) or entry.path.contains(layoutFile) then continue 'entries'
+		var within = ""
+		for line in (try File.readText(try FilePath.from(entry.path) otherwise panic("{entry.path} is not a path")) otherwise panic("{entry.path} cannot be read")).split("\n") 'lines'
+			let code = (try line.split("//").first() otherwise panic("a split has a part")).clone()
+			let text = code.trim()
+			let declared = text.replace("export ", with: "")
+			if declared.startsWith(functionKeyword) then within = (try declared.replace(functionKeyword, with: "").split("(").first() otherwise panic("a split has a part")).clone()
+			lines.push(RuntimeLine.make(ast.lastComponent(entry.path), within: within, code: code))
+			if text == "end '{within}'" then within = ""
+		end 'lines'
+	end 'entries'
+	return lines
+end 'runtimeLines'
+
+let functionKeyword = "function "
+
+// namesWord is whether code holds name as a whole word.
+function namesWord(code String, name String) returns bool
+	let parts = code.split(name)
+	for at in 1 upto parts.count() 'occurrences'
+		if not endsInName(parts.get(at - 1)) and not startsInName(parts.get(at)) then return true
+	end 'occurrences'
+	return false
+end 'namesWord'
+
+function startsInName(text String) returns bool
+	return not text.isEmpty() and ast.isIdentByte(text.byteAt(0))
+end 'startsInName'
+
+function endsInName(text String) returns bool
+	if text.isEmpty() then return false
+	let last = try text.byteLength() - 1 otherwise panic("a text that is not empty has a last byte")
+	return ast.isIdentByte(text.byteAt(last))
+end 'endsInName'
+
+test 'no function of the runtime takes the address of its own frame record'
+	for line in runtimeLines() 'lines'
+		if line.code.contains("__Raw.framePointer") then panic("runtime stacks: {line.file}, {line.within}: a walk starts from the frame pointer that rt.onWorkerStack gives the function it runs, its caller's: {line.code.trim()}")
+	end 'lines'
+end 'no function of the runtime takes the address of its own frame record'
+
+test 'the words of a stack in the records are read by the functions listed and no other'
+	var found = StringArray.create(0)
+	for line in runtimeLines() 'lines'
+		if line.within == "" then continue 'lines'
+		for word in recordWords 'words'
+			if word == line.within or not namesWord(line.code, name: word) then continue 'words'
+			if not recordReaders.contains(line.within) then panic("runtime stacks: {line.file}, {line.within} names {word} and is not in recordReaders: a stack that moves leaves an address read before the move behind")
+			if not found.contains(line.within) then found.push(line.within.clone())
+		end 'words'
+	end 'lines'
+	for name in recordReaders 'gone'
+		if not found.contains(name) then panic("runtime stacks: {name} is in recordReaders and names no word of a stack")
+	end 'gone'
+end 'the words of a stack in the records are read by the functions listed and no other'
+
+// filledBytes is how much of its stack below itself a probe of stackProbe fills, from fillStart below its frame record, and
+// doorReach how far below that record the code of a diagnostic may write on the green thread's stack: what the call to it, the
+// hooks and the door to the worker's stack take, on either architecture. doorCallers is the most frame records from the one the
+// door was called from up to main's: the sampler, the function that calls it and the alloc door.
+let fillStart = 256 as Count
+
+let filledBytes = 8192 as Count
+
+let doorReach = 640 as Count
+
+let doorCallers = 3 as Count
+
+let doorNotEntered = 4 as ExitCode
+
+// stackProbe is a test of the runtime in which main, on a green thread, runs warm, fills its stack below it, clears the frame
+// pointer of its thread's system record, which a door writes and never clears, and runs measured. It ends with doorNotEntered
+// where the record then names no frame that a call of main's made, and else prints how far below main's frame record anything
+// was written.
+function stackProbe(warm String, measured String) returns String
+	return "let fillStart = {fillStart} as Count\n\nlet filledBytes = {filledBytes} as Count\n\nlet fillWord = 0x5A5A5A5A5A5A5A as Count\n\nfunction main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n{warm}\tlet own = __Raw.framePointer()\n\tlet record = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)\n\tlet start = __Raw.wrappingSub(own, right: fillStart)\n\tvar filled = 0 as Count\n\twhile filled < filledBytes 'fill'\n\t\tfilled = __Raw.wrappingAdd(filled, right: wordBytes)\n\t\t__Raw.storeWord(__Raw.wrappingSub(start, right: filled), offset: 0, value: fillWord)\n\tend 'fill'\n\t__Raw.storeWord(record, offset: systemRecordFpOffset, value: 0)\n{measured}\tvar frame = __Raw.loadWord(record, offset: systemRecordFpOffset)\n\tfor _ in 0 upto {doorCallers} 'callers'\n\t\tif frame != 0 and frame != own then frame = __Raw.loadWord(frame, offset: 0)\n\tend 'callers'\n\tif frame != own then exitProcess({doorNotEntered})\n\tvar deepest = filledBytes\n\twhile deepest > 0 and __Raw.loadWord(__Raw.wrappingSub(start, right: deepest), offset: 0) == fillWord 'look'\n\t\tdeepest = __Raw.wrappingSub(deepest, right: wordBytes)\n\tend 'look'\n\twriteNumber(__Raw.stdoutAddress(), n: __Raw.wrappingAdd(fillStart, right: deepest), unsigned: true)\n\texitProcess(0)\n\treturn 0\nend 'main'\n"
+end 'stackProbe'
+
+// expectOffStack holds the run of a stackProbe to a call of the door below main and to writes no deeper than doorReach.
+function expectOffStack(out ProgramOutput, what String)
+	if target.shellExitCodeOf(out.status) == doorNotEntered then panic("runtime stacks: {what} runs on the green thread's stack: no call below main went to the worker's")
+	if target.shellExitCodeOf(out.status) != 0 then panic("runtime stacks: {what} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let reached = match consumes parseCount(out.stdout) 'depth'
+		some(bytes) gives bytes
+		none gives panic("runtime stacks: {what} prints no depth: {out.stdout}{out.stderr}")
+	end 'depth'
+	if reached > doorReach then panic("runtime stacks: {what} writes {reached} bytes below its caller's frame on the green thread's stack, past the {doorReach} of a call on the worker's")
+end 'expectOffStack'
+
+// warmBox takes a box once, so that the measured one comes from a filled free list.
+let warmBox = "\tfree(alloc(64))\n"
+
+let takenBox = "\tlet box = alloc(64)\n"
+
+// sampledBox is warmBox in a program that ends where the box joined no profile, since nothing is sampled then.
+let sampledBox = "\tfree(alloc(64))\n\tif __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset), offset: heapProfileOffset) == noHeapProfile then exitProcess(3)\n"
+
+test 'a heap profile samples a box from the worker stack'
+	var made = TestDirectory.make("runtime-stacks", of: "heap-sample")
+	var switches = ast.RuntimeSwitches.none()
+	switches.profilesHeap = true
+	_ = switchedProbe(made, name: "heap-sample", source: stackProbe(sampledBox, measured: takenBox), switches: switches, what: "runtime stacks")
+	var environment = StringArray.create(0)
+	environment.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{everyBoxRate}")
+	let out = ranProgram(stagedExecutable(made.path, name: "heap-sample", target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "runtime stacks: the heap's sample")
+	made.ended()
+	expectOffStack(out, what: "a sample of the heap profile")
+end 'a heap profile samples a box from the worker stack'
+
+test 'the sanitizer takes the stack of a box from the worker stack'
+	expectOffStack(probeRun("sanitized-stack", source: stackProbe(warmBox, measured: takenBox), sanitizes: true, options: ""), what: "the stack of a sanitized box")
+end 'the sanitizer takes the stack of a box from the worker stack'
+
+test 'the fatal trace is listed from the worker stack'
+	expectOffStack(probeRun("listed-stack", source: stackProbe("", measured: "\t_ = fatalTraceback(noRegisters)\n"), sanitizes: false, options: ""), what: "the listing of the calls")
+end 'the fatal trace is listed from the worker stack'

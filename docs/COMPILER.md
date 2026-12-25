@@ -4736,8 +4736,8 @@ option of that kind is one row of the roster.
 
 - **A program is known to be built with `--heap-profile` by its sidecar**: only such a build links the runtime's function that
   takes a sampled box's stack, `heapProfileSample`, which the allocation hook's profiled form `rt.heapProfileSampleAlloc` calls
-  past its countdown. The form is copied into the heap's door, but the function it calls holds the frame pointer
-  (`__Raw.framePointer`), so it is never inlined and is listed among the sidecar's functions, and every program reaches the door.
+  past its countdown. The form is copied into the heap's door, but the function it calls calls `__Raw.onWorkerStack`, which
+  means its own frame, so it is never inlined and is listed among the sidecar's functions, and every program reaches the door.
   `heap` refuses an executable whose sidecar lists no such function, before it runs anything, naming `maxon build --heap-profile`.
 - **A stack is trimmed offline.** The profile holds the return addresses above the sampled allocation's own frame record, the
   allocator's and the array growth's frames among them. The report drops the runtime's frames at the leaf, so the first frame
@@ -8571,7 +8571,7 @@ are a `Count`:
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may have taken below its stack pointer once they have come back: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
 | `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
-| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The walk of the chain of records starts there |
+| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The runtime's tests read a chain of records from it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
@@ -8625,10 +8625,11 @@ from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize
 
 **The worker's stack.** An import's call and a `callhost` go through `rt.hostCall`, and a function that the runtime gives to
 `__Raw.onWorkerStack` runs through `rt.onWorkerStack` (`maxon-bin/backend/workerstack.maxon`; Go's `asmcgocall` and
-`systemstack`). Both are one door: where the caller is on the running green thread's stack, the code is called on the stack that
-the thread had when it switched to the green thread (`contextSwitchOffset`'s record), so a library's code never runs on a green
-thread's stack, whatever depth it needs. On any other stack the door calls where it stands: the thread's own stack, that of a call
-that left a green thread's already (a callback of the system, or a function on the worker's stack that calls the system), a
+`systemstack`), which passes it, after its word, the frame pointer of the code that called the door. Both are one door: where the
+caller is on the running green thread's stack, the code is called on the stack that the thread had when it switched to the green
+thread (`contextSwitchOffset`'s record), so a library's code never runs on a green thread's stack, whatever depth it needs. On any
+other stack the door calls where it stands: the thread's own stack, that of a call that left a green thread's already (a callback
+of the system, or a function on the worker's stack that calls the system), a
 signal's, a thread with no context, and every call of a program without the scheduler. The door decides by its frame's address
 against the bounds of the green thread's stack, and by nothing that it writes itself, so the answer holds wherever a handler lands,
 and not by whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and the
@@ -8641,8 +8642,21 @@ whichever stack runs by them, a DLL's function probes its frame from the limit, 
 outside them. The door's frame on the worker's stack is a frame record over the return of the switch that left that stack, so the
 chain of `rbp` leads up that stack to the thread's start. The word for the running stack goes with the stack pointer both ways too
 ("The record of the running stack", below).
-Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does on g0, an ask waits
-for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). On Linux the runtime makes
+The runtime's walks of the running thread's stack run there, each from the frame pointer that the door gave it, so that a
+green thread's stack holds no more of one than the call of the door: the fatal door's listing (`fatalTraceback` and
+`fatalTracebackAlone`), the heap profile's sample (`heapProfileSample`) and the sanitizer's stack of a box
+(`capturedStack`), as Go takes a sample and prints a panic on g0. No function of the runtime takes the address of its own frame
+record (`runtimestacks.maxtest`, which also lists the functions that read a stack pointer, a frame pointer or a bound from a
+record). On Windows a fault's vectored handler runs on the stack that failed, below what the system's dispatch took of it, so
+`rt.fault` and `rt.lastFault` leave for the worker's stack too before they claim the exit (`rt.faultExit` and
+`rt.lastFaultExit`, run by `rt.onWorkerStack`), and use little of the failing stack; the door's record, whose frame pointer is the
+faulting code's, leaves the listing on the green thread's stack to go on from the fault's registers.
+Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does
+on g0, an ask waits for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). The
+same holds of the fatal door that a fault goes through, which stands on the thread's signal stack on Linux and macOS: a switch
+from there would leave it on a stack that the thread's next signal writes over. A fault that waits there for the exit claim of
+another failure leaves its processor for good to that one, which may need it to come back from a call (`exitClaimWait`). On Linux
+the runtime makes
 its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
 clock of the vDSO (`clockGettime`), a `callhost`, and the clone that starts a process (`cloneChild`), since the child runs on its
 parent's stack until it executes. On every system but wasm32-wasi, the slow paths of the allocator that take the page heap's
@@ -8790,8 +8804,10 @@ context (`maxon-bin/backend/stackrecord.maxon`). Nothing reads the word or a rec
 - **The records.** A switch record starts with the stack record of its stack, so the two have one address: a green thread's is in its
   own record, and the one of a thread's own stack in the thread's context, from the thread's start on, with a scheduler or without
   one. A context has a second stack record, which is in use while a handler that the system called on the thread runs the
-  runtime's code: a signal's on the thread's signal stack, and on Windows a vectored handler's on the stack that failed. It is a record of
-  its own there too, since the handler's CONTEXT lies on that stack, which nothing may move meanwhile. `g.contextlessRecord` serves the
+  runtime's code: a signal's on the thread's signal stack, and on Windows a fault's on the thread's own stack. A vectored handler there
+  has left a green thread's stack before it calls any compiled code, so that nothing moves the stack under the CONTEXT that it was
+  given, and it does not take the record of the thread's own stack, whose limit a fault that spent that stack has passed.
+  `g.contextlessRecord` serves the
   dump's handler on a thread that has no context.
 - **The word** is on x64 Linux the one past the context at `fs`, read and written by one instruction; on x64 Windows a second
   thread-local slot of the TEB, by its offset in `g.tlsStackOffset`; and on arm64 the register x28, which the allocator gives no value,
@@ -9299,7 +9315,8 @@ had not touched, rounded up to pages: two on a host without AMX. Before `main` t
 `WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
 `enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
 registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
-Go's `lastcontinuehandler`). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
+Go's `lastcontinuehandler`). Both go on through the fatal door on the worker's stack where the failing one is a green thread's
+("The worker's stack"). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
 wherever it is, and an access violation, an in-page error, an integer divide fault, an integer overflow, a floating-point
 exception, a breakpoint or an illegal instruction only where the faulting instruction lies in the program's own code
 (`rt.codeStart` up to `rt.codeEnd`; the codes are `target.windowsFaults`), so a DLL's handler of its own fault (`IsBadReadPtr`'s) still
@@ -9437,8 +9454,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
-  address read is the lister's own frame record; for a fault it is the higher of the faulting stack pointer and the stack's
-  floor (on Windows the handler's own frame record), since the stack pointer of a stack overflow is in the guard.
+  address read is the frame record that the list starts from; for a fault it is the higher of the faulting stack pointer and the
+  stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows the floor is the lowest address
+  committed: the listing's own frame record on the thread's own stack, where the handler stays, and on a green thread's, which
+  the handler leaves, the `StackLimit` that the door kept in its switch record.
 - **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame
   pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at

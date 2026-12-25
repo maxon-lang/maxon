@@ -545,7 +545,7 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 		var ops = 1 as Count
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			let x = f.instrAt(k)
-			if meansOwnFrame(x.op) then return false
+			if meansOwnFrame(x) then return false
 			if not inCold and callsOut(x) then calls = true
 			ops = sum(ops, b: instrOps(x, inCold: inCold))
 		end 'instrs'
@@ -559,10 +559,12 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 	return true
 end 'measure'
 
-// meansOwnFrame is whether an operation's meaning is the frame of the function it is in: the depth of the stack its calls
-// take, or its frame record, which a copy would make its caller's.
-function meansOwnFrame(op ir.Opcode) returns bool
-	return op == ir.Opcode.opCalleeStackDepth or op == ir.Opcode.opFramePointer
+// meansOwnFrame is whether an instruction's meaning is the frame of the function it is in: the depth of the stack its calls
+// take, or its frame record, read by the function itself or handed by rt.onWorkerStack to the function that it runs, which a
+// copy would make its caller's.
+function meansOwnFrame(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opCallRuntime then return ir.callRuntimeSymbol(x) == ir.Rt.rtOnWorkerStack
+	return x.op == ir.Opcode.opCalleeStackDepth or x.op == ir.Opcode.opFramePointer
 end 'meansOwnFrame'
 
 // instrOps is what an instruction adds to the size of its block, cold where inCold says so: nothing for a parameter's read,

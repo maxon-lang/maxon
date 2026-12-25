@@ -1,0 +1,35 @@
+// Green threads that fault while another holds the fatal door wait on the exit claim for good, off their stacks, and leave their processors
+// for the one that ends the process: there are as many of them as processors. The door's hold (testHoldDoorClaimed) keeps the panic in a
+// blocking call, whose processor the monitor takes, until each has come to its fault, so the panic needs one of theirs to come back to.
+// with: runtime/lots
+// with: runtime/members
+// with: runtime/watches
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: : the panic wins
+// unsupported-targets: wasm32-wasi
+//> faults wait on the door of a panic
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "faults wait on the door of a panic\n")
+	let scheduler = schedulerOfThread()
+	let failed = startHeld(__Raw.codeAddress("failing"), argument: 0, holds: testHoldDoorClaimed, step: "the panic")
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	let faulting = keep(wordBytes)
+	let procs = procCount(scheduler)
+	_ = lotStarted(__Raw.codeAddress("faults"), argument: faulting, count: procs)
+	awaitCount(faulting, offset: 0, count: procs)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(failed)
+	return 0
+end 'main'
+
+// failing panics, on a green thread of its own.
+function failing(g Count) returns Count
+	panic("the panic wins")
+end 'failing'
+
+function faults(g Count) returns Count
+	countTold(greenArgument(g, index: 0), offset: 0)
+	return __Raw.loadWord(0, offset: 0)
+end 'faults'
