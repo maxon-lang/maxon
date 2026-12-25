@@ -1,0 +1,261 @@
+// A request may be made of a foreign library's worker while C runs in an earlier one, and each side then goes on with the earlier one as
+// it was: 1,500 calls of a function that calls the program back, which calls it again, up to six deep, from a fixed seed, with up to 90
+// arguments each, words and texts, and a word or a text as the result. C finds its arguments as they were once the inner calls are done,
+// in the record of its call and in the area; the program's own record has the number, the area and the answer of its own call; and the
+// areas are a stack, each past the one around it. What the program copied of a request's area while C runs, as it does with what C gives
+// to a function of the program, is there after the inner calls, each of which copies its own. A call whose worker ends in it leaves the
+// record of the call around it too.
+//
+// One thread is both sides: the program posts a request, the worker's code serves it by a stub of the test's, and the program then reads the
+// reply. So a message is always there before its reader looks, and neither side is ever to sleep or to be woken.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+//> 1500 calls and the calls in them each kept their own: true
+//> calls six deep: true, calls with more arguments than a frame holds: true
+//> a call in which the worker ended left the call around it: true
+//> no side slept: true
+
+#if os(Windows) or os(Linux)
+	// How many choices a draw is among.
+	typealias Choices = int(1 to 100000)
+
+	let rounds = 1500 as Count
+
+	let seed = 0xD1342543DE82EF95 as RandomBits
+
+	let mostDepth = 6 as Count
+
+	let mostArguments = 90 as Count
+
+	// The first argument words of each call: the bench, how deep the call is, how many arguments it has, and what the others are made of.
+	let benchArgument = 0 as Count
+
+	let depthArgument = 1 as Count
+
+	let countArgument = 2 as Count
+
+	let keyArgument = 3 as Count
+
+	let firstFree = 4 as Count
+
+	let mostText = 700 as Count
+
+	let functionIndex = 0 as Count
+
+	// The words of what every call of the test shares: the program's record, the worker's, the state of the drawn numbers, whether every
+	// call kept its own, the deepest one, and the most arguments.
+	let benchWorker = 0 as Count
+
+	let benchServed = 8 as Count
+
+	let benchState = 16 as Count
+
+	let benchHeld = 24 as Count
+
+	let benchDeepest = 32 as Count
+
+	let benchWidest = 40 as Count
+
+	let benchBytes = 48 as Count
+
+	function drawnBelow(bench Count, limit Choices) returns Count
+		let state = drawn(wordAt(bench, offset: benchState) as RandomBits) as Count
+		__Raw.storeWord(bench, offset: benchState, value: state)
+		return state / 256 mod (limit as Count)
+	end 'drawnBelow'
+
+	// holds fails the test's run at the first thing that is not as it was, and names it.
+	function holds(bench Count, kept bool, what String)
+		if kept or wordAt(bench, offset: benchHeld) == 0 then return
+		__Raw.storeWord(bench, offset: benchHeld, value: 0)
+		print("strayed: {what}\n")
+	end 'holds'
+
+	function sum(n Count, with Count) returns Count
+		return __Raw.wrappingAdd(n, right: with)
+	end 'sum'
+
+	// isText is whether the argument at an index is a text, and lettersAt how many letters it has.
+	function isText(key Count, index Count) returns bool
+		return sum(key, with: index) mod 3 == 0
+	end 'isText'
+
+	function lettersAt(key Count, index Count) returns Count
+		return sum(key, with: entriesBytes(index, each: 37)) mod mostText
+	end 'lettersAt'
+
+	function letterAt(key Count, index Count) returns Byte
+		return (0x61 + sum(key, with: index) mod 26) as Byte
+	end 'letterAt'
+
+	function textOf(key Count, index Count) returns String
+		let letters = lettersAt(key, index: index)
+		let room = allocUncounted(mostText)
+		if letters != 0 then fillBytes(room, count: letters, value: letterAt(key, index: index))
+		let text = stringOfBytes(room, length: letters)
+		freeUncounted(room)
+		return text
+	end 'textOf'
+
+	// isTextAt is whether a zero-terminated text of C's is that of an argument.
+	function isTextAt(address Count, key Count, index Count) returns bool
+		let letters = lettersAt(key, index: index)
+		if terminatedLength(address) != letters then return false
+		for i in 0 upto letters 'letters'
+			if __Raw.loadByte(address, offset: i) != letterAt(key, index: index) then return false
+		end 'letters'
+		return true
+	end 'isTextAt'
+
+	// The argument that a call for a text gives back: the first that is one.
+	function givenBack(key Count) returns Count
+		var index = firstFree
+		while not isText(key, index: index) 'words'
+			index = sum(index, with: 1)
+		end 'words'
+		return index
+	end 'givenBack'
+
+	function argumentOf(record Count, index Count) returns Count
+		return wordAt(record, offset: headedBytes(foreignCallArgumentsOffset, count: index, each: wordBytes))
+	end 'argumentOf'
+
+	// callsBack is the stub of the function: it calls the program back up to twice, and then finds its arguments as they were.
+	function callsBack(record Count) returns Count
+		let bench = argumentOf(record, index: benchArgument)
+		let depth = argumentOf(record, index: depthArgument)
+		let count = argumentOf(record, index: countArgument)
+		let key = argumentOf(record, index: keyArgument)
+		let worker = wordAt(bench, offset: benchWorker)
+		let area = foreignAreaOf(worker)
+		let taken = foreignTaken(worker, start: 0, until: foreignRequested(worker))
+		if depth < mostDepth 'deeper'
+			for _ in 0 upto drawnBelow(bench, limit: 3) 'inner'
+				_ = called(bench, depth: sum(depth, with: 1))
+			end 'inner'
+		end 'deeper'
+		holds(bench, kept: argumentOf(record, index: depthArgument) == depth and argumentOf(record, index: countArgument) == count, what: "the first arguments of a call {depth} deep")
+		for i in firstFree upto count 'arguments'
+			let argument = argumentOf(record, index: i)
+			holds(bench, kept: isTextAt(argument, key: key, index: i) if isText(key, index: i) else argument == sum(key, with: i), what: "the argument {i} of {count} of a call {depth} deep")
+			let copied = wordAt(taken, offset: argumentAt(i))
+			// The worker has made the address in the area of each offset of a text.
+			holds(bench, kept: isTextAt(fieldAt(taken, offset: __Raw.wrappingSub(copied, right: area)), key: key, index: i) if isText(key, index: i) else copied == sum(key, with: i), what: "the program's copy of the argument {i} of a call {depth} deep")
+		end 'arguments'
+		__Raw.storeWord(record, offset: foreignCallLastErrorOffset, value: key)
+		__Raw.storeWord(record, offset: foreignCallErrnoOffset, value: count)
+		return argumentOf(record, index: givenBack(key))
+	end 'callsBack'
+
+	// called makes a call that is a number deep, has the worker serve it, and gives its status.
+	function called(bench Count, depth Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let around = wordAt(worker, offset: foreignRunning)
+		let past = 0 if depth == 1 else sum(foreignRequestWord(worker, offset: foreignRequestStartOffset), with: foreignRequested(worker))
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let start = foreignRequestWord(worker, offset: foreignRequestStartOffset)
+		holds(bench, kept: start >= past and start < sum(past, with: foreignBlockAlignment) and start mod foreignBlockAlignment == 0, what: "the area of a call {depth} deep starts at {start}, and the one around it ends at {past}")
+		let status = answeredCall(bench, worker: worker, depth: depth)
+		foreignLeave(worker)
+		holds(bench, kept: wordAt(worker, offset: foreignRunning) == around, what: "the call around one {depth} deep")
+		return status
+	end 'called'
+
+	function answeredCall(bench Count, worker Count, depth Count) returns Count
+		let count = sum(firstFree + 3, with: drawnBelow(bench, limit: mostArguments - firstFree - 2))
+		let key = drawnBelow(bench, limit: 100000)
+		let givesText = drawnBelow(bench, limit: 2) == 0
+		if depth > wordAt(bench, offset: benchDeepest) then __Raw.storeWord(bench, offset: benchDeepest, value: depth)
+		if count > wordAt(bench, offset: benchWidest) then __Raw.storeWord(bench, offset: benchWidest, value: count)
+		let begun = foreignBegin(worker, arguments: count, places: count)
+		if begun != foreignOk then return begun
+		foreignWord(worker, at: argumentAt(benchArgument), value: bench)
+		foreignWord(worker, at: argumentAt(depthArgument), value: depth)
+		foreignWord(worker, at: argumentAt(countArgument), value: count)
+		foreignWord(worker, at: argumentAt(keyArgument), value: key)
+		for i in firstFree upto count 'arguments'
+			if isText(key, index: i) 'text'
+				done(worker, status: foreignText(worker, at: argumentAt(i), text: textOf(key, index: i)), step: "a text of a call")
+			end 'text' else 'word'
+				foreignWord(worker, at: argumentAt(i), value: sum(key, with: i))
+			end 'word'
+		end 'arguments'
+		let areaEnd = foreignRequested(worker)
+		let kind = foreignKindCallText if givesText else foreignKindCallWord
+		foreignPosted(worker, kind: kind, index: functionIndex)
+		let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+		requestServed(wordAt(bench, offset: benchServed))
+		if wordAt(worker, offset: foreignState) != foreignOk then return wordAt(worker, offset: foreignState)
+		holds(bench, kept: foreignRequestWord(worker, offset: foreignRequestNumberOffset) == number and foreignRequested(worker) == areaEnd, what: "the request of a call {depth} deep")
+		if foreignAwaited(worker) != ForeignWait.replied then panic("a reply that is there was not found")
+		let status = foreignReplied(worker, kind: kind)
+		holds(bench, kept: status == foreignOk, what: "the status {status} of a call {depth} deep")
+		if givesText then holds(bench, kept: streq(foreignResultText(worker), right: textOf(key, index: givenBack(key))), what: "the text that a call {depth} deep gives")
+		holds(bench, kept: foreignLastError(worker) == key and foreignErrno(worker) == count, what: "the errors that a call {depth} deep left")
+		return status
+	end 'answeredCall'
+
+	// endsInside is the stub of a function during which the program finds that the worker has ended, in a call that it makes then.
+	function endsInside(record Count) returns Count
+		let bench = argumentOf(record, index: benchArgument)
+		__Raw.storeWord(wordAt(bench, offset: benchWorker), offset: foreignState, value: foreignEnded)
+		let status = called(bench, depth: 2)
+		holds(bench, kept: status == foreignEnded, what: "the status {status} of a call of a worker that has ended")
+		return 0
+	end 'endsInside'
+
+	// servedBeside is the worker's record of itself of the section of the program's record, in this process, whose one function is a stub's.
+	function servedBeside(worker Count, errnoPlace Count) returns Count
+		let served = servedPages(servedBytes)
+		__Raw.storeWord(served, offset: foreignSection, value: wordAt(worker, offset: foreignSection))
+		__Raw.storeWord(served, offset: servedView, value: wordAt(worker, offset: foreignView))
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: errnoPlace)
+		stubServed(served, stub: __Raw.codeAddress("callsBack"))
+		return served
+	end 'servedBeside'
+
+	// stubServed has the worker's one function be a stub's, which calls nothing, so that the address of the function is only not 0.
+	function stubServed(served Count, stub Count)
+		let functions = servedRoomOf(fieldAt(served, offset: servedFunctions), bytes: servedFunctionBytes)
+		__Raw.storeWord(functions, offset: 0, value: stub)
+		__Raw.storeWord(functions, offset: servedStubOffset, value: stub)
+	end 'stubServed'
+
+	function harness() returns ExitCode
+		let worker = sectionMade()
+		let view = wordAt(worker, offset: foreignView)
+		var errno = 0 as Count
+		let served = servedBeside(worker, errnoPlace: __Raw.addressOf(errno))
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchServed, value: served)
+		__Raw.storeWord(bench, offset: benchState, value: seed as Count)
+		__Raw.storeWord(bench, offset: benchHeld, value: 1)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: foreignSideAwake)
+		__Raw.storeWord(view, offset: foreignWorkerSleepOffset, value: foreignSideAwake)
+		for _ in 0 upto rounds 'calls'
+			_ = called(bench, depth: 1)
+		end 'calls'
+		print("{rounds} calls and the calls in them each kept their own: {wordAt(bench, offset: benchHeld) != 0}\n")
+		print("calls six deep: {wordAt(bench, offset: benchDeepest) == mostDepth}, calls with more arguments than a frame holds: {entriesBytes(wordAt(bench, offset: benchWidest), each: wordBytes) > servingCallRoom}\n")
+		stubServed(served, stub: __Raw.codeAddress("endsInside"))
+		let status = called(bench, depth: 1)
+		print("a call in which the worker ended left the call around it: {status == foreignEnded and wordAt(bench, offset: benchHeld) != 0}\n")
+		print("no side slept: {wordAt(view, offset: foreignProgramSleepOffset) == foreignSideAwake and wordAt(view, offset: foreignWorkerSleepOffset) == foreignSideAwake}\n")
+		servedPagesFreed(wordAt(served, offset: servedFunctions), bytes: wordAt(served, offset: servedFunctions + wordBytes))
+		servedPagesFreed(served, bytes: servedBytes)
+		freeUncounted(bench)
+		sectionReleased(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

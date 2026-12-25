@@ -4,13 +4,16 @@
 // event of a reply is always set. The section is a reserve of which only what a call needs is committed, so that a read past it faults and
 // ends the test. A reply with the number of another request, or with a status that no call has, fails as a crash, a number outside its declared
 // range as outOfRange, null for a pointer as nullPointer or none, and a text is as long as the reply says or none. What a call lends to be
-// changed is there again after a reply that says nothing else, and a result word means nothing where the result is a record.
+// changed is there again after a reply that says nothing else, and a result word means nothing where the result is a record. The words by
+// which the two sides say that they sleep are random too, and none keeps a reply from being read. A call that fails ends as one that
+// gives a value does: the record of its request is the worker's no more.
 // Windows alone has the worker.
 // with: runtime/foreigners
 // with: foreigners
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> 2000 calls gave what the replies said: true
 //> each way that a reply can end a call was met: true
+//> each call left the worker with no request of its own: true
 
 #if os(Windows)
 	typealias Score = int(-1 to 1000) implements CInt
@@ -183,11 +186,12 @@
 		return addressShown(false)
 	end 'abandoned'
 
-	// textShown says whether a text is the bytes that lie where the area of the request ends.
+	// textShown says whether a text is the bytes that lie where the area of the request ends, as its head in the section says.
 	function textShown(record Count, given String) returns String
 		let length = __Raw.stringLength(given)
 		let bytes = __Raw.stringBytes(given)
-		let source = fieldAt(foreignArea(__Raw.loadWord(record, offset: foreignView)), offset: __Raw.loadWord(record, offset: foreignRequestEnd))
+		let view = __Raw.loadWord(record, offset: foreignView)
+		let source = fieldAt(foreignArea(view), offset: __Raw.loadWord(view, offset: foreignAreaEndOffset))
 		for i in 0 upto length 'bytes'
 			if __Raw.loadByte(bytes, offset: i) != __Raw.loadByte(source, offset: i) then return "other bytes at {i}"
 		end 'bytes'
@@ -255,6 +259,12 @@
 		return choice / 4 mod shortText
 	end 'drawnLength'
 
+	// drawnSleep is a word of a side: one of those that a side writes, or a random one.
+	function drawnSleep(choice Count) returns Count
+		let side = choice mod 4
+		return side if side <= foreignSideWoken else choice
+	end 'drawnSleep'
+
 	// drawnReply writes a reply to the next request of a worker's record and says in the box of an Answers what it is.
 	function drawnReply(box Count, record Count, first RandomBits) returns RandomBits
 		let view = __Raw.loadWord(record, offset: foreignView)
@@ -262,16 +272,18 @@
 		let statuses = drawn(numbers)
 		let words = drawn(statuses)
 		let lengths = drawn(words)
-		let next = __Raw.wrappingAdd(__Raw.loadWord(record, offset: foreignRequestNumber), right: 1)
+		let next = __Raw.wrappingAdd(__Raw.loadWord(record, offset: foreignLastNumber), right: 1)
 		let numbered = numbers mod 16 > 1
 		let other = numbers as Count if numbers mod 16 == 0 else __Raw.wrappingSub(next, right: 1)
 		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: next if numbered else other)
-		let status = (statuses / 8 mod 9) as Count if statuses mod 8 == 0 else foreignOk
+		let status = (statuses / 8 mod 10) as Count if statuses mod 8 == 0 else foreignOk
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
 		__Raw.storeWord(view, offset: foreignResultOffset, value: drawnWord(words))
 		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: drawnLength(lengths))
 		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: words as Count)
 		__Raw.storeWord(view, offset: foreignReplyErrnoOffset, value: lengths as Count)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: drawnSleep((statuses / 256) as Count))
+		__Raw.storeWord(view, offset: foreignWorkerSleepOffset, value: drawnSleep((statuses / 4096) as Count))
 		// The fields of an Answers from numbered on.
 		__Raw.storeWord(box, offset: wordBytes * 2, value: 1 if numbered else 0)
 		__Raw.storeWord(box, offset: wordBytes * 3, value: status)
@@ -307,6 +319,7 @@
 		end 'fill'
 		var right = true
 		var met = 0 as Count
+		var left = true
 		for call in 0 upto calls 'calls'
 			__Raw.storeWord(box, offset: 0, value: call mod functions)
 			state = drawnReply(box, record: record, first: state)
@@ -316,11 +329,13 @@
 				print("that was the call {call} of the seed {seed}\n")
 			end 'strayed'
 			met = met or ((1 as RandomBits) shl way) as Count
+			if __Raw.loadWord(record, offset: foreignRunning) != fieldAt(record, offset: foreignOwnRequest) then left = false
 			// A malformed reply ended the worker, which is none: the next call goes to it all the same.
 			__Raw.storeWord(record, offset: foreignState, value: foreignOk)
 		end 'calls'
 		print("{calls} calls gave what the replies said: {right}\n")
 		print("each way that a reply can end a call was met: {met == everyWayOut}\n")
+		print("each call left the worker with no request of its own: {left}\n")
 		// The one event is closed once, and nothing is there to be asked for its end.
 		__Raw.storeWord(record, offset: foreignProcess, value: 0)
 		__Raw.storeWord(record, offset: foreignState, value: foreignEnded)

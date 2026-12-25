@@ -1,7 +1,8 @@
-// A foreign library's worker holds what a request says of itself to the request's area before it writes there: a place that is no aligned
-// word of the area, one whose word is no offset of the area, and a list of places or a count of arguments that the area is too short for
-// end the worker with the code of a start that was refused, and C is not called. So does a wake with no new request, which would have it call C a
-// second time. What a library did may have changed a request after the program wrote it, as each case here does by hand.
+// A foreign library's worker holds what a request says of itself to the request's area before it writes there: a place that is no
+// aligned word of the area, one whose word is no offset of the area, a list of places or a count of arguments that the area is too short
+// for, and an area that is not whole in the section end the worker with the code of a start that was refused, and C is not called. So
+// does a wake with no new request, which would have it call C a second time. What a library did may have changed a request after the
+// program wrote it, as each case here does by hand.
 // Windows alone has the worker.
 // with: runtime/foreigners
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
@@ -17,6 +18,9 @@
 //> places that wrap the count round: exited 127
 //> more arguments than the area has words: exited 127
 //> an area that is longer than the section: exited 127
+//> an area that starts at no multiple of 16: exited 127
+//> an area that starts past the section: exited 127
+//> an area that ends past the section from its start: exited 127
 //> a wake after the call that it asked for: exited 127
 
 #if os(Windows)
@@ -50,12 +54,12 @@
 		known(worker, index: strlenIndex, name: "strlen", words: 1)
 		done(worker, status: foreignBegin(worker, arguments: 1, places: 2), step: "the begin of strlen")
 		done(worker, status: foreignText(worker, at: argumentAt(0), text: "maxon"), step: "the text of strlen")
-		if foreignBlock(worker) != textAt or __Raw.loadWord(worker, offset: foreignRequestEnd) != endAt then panic("the area is laid out as the test does not know it")
+		if foreignBlock(worker) != textAt or foreignRequested(worker) != endAt then panic("the area is laid out as the test does not know it")
 		match change 'change'
 			nothing then break 'change'
 			twice then foreignPlace(worker, at: argumentAt(0))
 			word(at, value) then __Raw.storeWord(foreignArea(__Raw.loadWord(worker, offset: foreignView)), offset: at, value: value)
-			head(at, value) then __Raw.storeWord(worker, offset: at, value: value)
+			head(at, value) then foreignRequestSet(worker, offset: at, value: value)
 		end 'change'
 		let status = foreignCall(worker, index: strlenIndex, givesText: 0)
 		let given = "{foreignResult(worker)}" if status == foreignOk else endingName(worker, status: status)
@@ -84,10 +88,13 @@
 		print("a place that is named twice: {lengthAfter(Change.twice)}\n")
 		print("a word that points past the end: {lengthAfter(Change.word(0, value: endAt + 1))}\n")
 		print("a word that points at the end: {lengthAfter(Change.word(0, value: endAt))}\n")
-		print("more places than the area has words: {lengthAfter(Change.head(foreignRequestPlaces, value: 5))}\n")
-		print("places that wrap the count round: {lengthAfter(Change.head(foreignRequestPlaces, value: most))}\n")
-		print("more arguments than the area has words: {lengthAfter(Change.head(foreignRequestArguments, value: 6))}\n")
-		print("an area that is longer than the section: {lengthAfter(Change.head(foreignRequestEnd, value: most - 7))}\n")
+		print("more places than the area has words: {lengthAfter(Change.head(foreignRequestPlacesOffset, value: 5))}\n")
+		print("places that wrap the count round: {lengthAfter(Change.head(foreignRequestPlacesOffset, value: most))}\n")
+		print("more arguments than the area has words: {lengthAfter(Change.head(foreignRequestArgumentsOffset, value: 6))}\n")
+		print("an area that is longer than the section: {lengthAfter(Change.head(foreignRequestEndOffset, value: most - 7))}\n")
+		print("an area that starts at no multiple of {foreignBlockAlignment}: {lengthAfter(Change.head(foreignRequestStartOffset, value: wordBytes))}\n")
+		print("an area that starts past the section: {lengthAfter(Change.head(foreignRequestStartOffset, value: most - 15))}\n")
+		print("an area that ends past the section from its start: {lengthAfter(Change.head(foreignRequestStartOffset, value: foreignAreaBytes - endAt + wordBytes))}\n")
 		print("a wake after the call that it asked for: {wokenAgain()}\n")
 		return 0
 	end 'harness'

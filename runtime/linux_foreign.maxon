@@ -282,15 +282,15 @@
 
 	let foreignWakesBytes = 64
 
-	// foreignWoken gives the worker the request that lies in the section. A worker that has ended is found by the wait that follows.
+	// foreignWoken wakes the worker for the request that lies in the section. A worker that has ended is found by the wait that follows.
 	function foreignWoken(worker Count)
 		_ = foreignWakeSent(wordAt(worker, offset: foreignSocket))
 	end 'foreignWoken'
 
-	// foreignAwaited waits for the reply to a request or the end of the worker, the reply first where both have come.
-	function foreignAwaited(worker Count) returns ForeignWait
+	// foreignWakeAwaited waits for a wake of the worker's or its end, the wake first where both have come.
+	function foreignWakeAwaited(worker Count) returns ForeignWait
 		return foreignPolled(worker, socket: wordAt(worker, offset: foreignSocket), deadline: eventNoDeadline)
-	end 'foreignAwaited'
+	end 'foreignWakeAwaited'
 
 	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
 	function foreignEndAwaited(worker Count, millis Count) returns bool
@@ -470,15 +470,15 @@
 		if roleImportCalled(served, kind: workerImportSignal, first: signal, second: handler) == signalError then servedRefused(foreignSignalsRefused)
 	end 'signalTaken'
 
-	// requestAwaited waits for a request, and ends the worker where the program is gone, which the worker's reaper ends for as well.
+	// requestAwaited waits for a wake of the program's, and ends the worker where the program is gone, which the worker's reaper ends for as well.
 	function requestAwaited(served Count)
 		servedUnlessGone(foreignWakesTaken(wordAt(served, offset: servedSocket), flags: noFlags))
 	end 'requestAwaited'
 
-	// replyPosted gives the program the reply that lies in the section.
-	function replyPosted(served Count)
+	// programWoken wakes the program for the reply that lies in the section.
+	function programWoken(served Count)
 		servedUnlessGone(foreignWakeSent(wordAt(served, offset: servedSocket)))
-	end 'replyPosted'
+	end 'programWoken'
 
 	// servedUnlessGone goes on after a call of the socket that moved a byte, ends the worker in silence where the program's end is closed,
 	// and with a message where the call failed otherwise, as after a library that closed the worker's.
@@ -495,9 +495,9 @@
 	end 'servedRefused'
 
 	// foreignLibraryIn loads the library of a zero-terminated name and gives its handle, or 0, having told why.
-	function foreignLibraryIn(served Count, name Count) returns Count
+	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
 		let library = roleImportCalled(served, kind: workerImportDlopen, first: name, second: linuxRtldNow or linuxRtldLocal)
-		if library == 0 then notFoundTold(served)
+		if library == 0 then notFoundTold(served, serving: serving)
 		return library
 	end 'foreignLibraryIn'
 
@@ -509,9 +509,9 @@
 
 	// notFoundTold writes in the reply the loader's text for the call that did not find a library or a function, and no error code, which
 	// the loader has none of.
-	function notFoundTold(served Count)
+	function notFoundTold(served Count, serving Count)
 		let reason = roleImportCalled(served, kind: workerImportDlerror, first: 0, second: 0)
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: 0)
-		servedReason(served, reason: reason, length: 0 if reason == 0 else terminatedLength(reason))
+		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: reason, length: 0 if reason == 0 else terminatedLength(reason))
 	end 'notFoundTold'
 #endif

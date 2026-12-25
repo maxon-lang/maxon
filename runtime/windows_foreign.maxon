@@ -168,13 +168,13 @@
 		_ = __Raw.callImport3("VirtualFree", arg1: address, arg2: 0, arg3: memRelease)
 	end 'servedPagesFreed'
 
-	// foreignWoken gives the worker the request that lies in the section.
+	// foreignWoken wakes the worker for the request that lies in the section.
 	function foreignWoken(worker Count)
 		_ = __Raw.callImport1("SetEvent", arg1: wordAt(worker, offset: foreignRequestEvent))
 	end 'foreignWoken'
 
-	// foreignAwaited waits for the reply to a request or the end of the worker, the reply first where both have come.
-	function foreignAwaited(worker Count) returns ForeignWait
+	// foreignWakeAwaited waits for a wake of the worker's or its end, the wake first where both have come.
+	function foreignWakeAwaited(worker Count) returns ForeignWait
 		let handles = __Raw.frameBuffer(foreignWaitBytes)
 		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
 		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
@@ -184,7 +184,7 @@
 		if ended == waitObjectSignalled then return ForeignWait.replied
 		if ended == waitObjectSignalled + 1 then return ForeignWait.ended
 		return ForeignWait.failed
-	end 'foreignAwaited'
+	end 'foreignWakeAwaited'
 
 	let foreignWaitHandles = 2 as Count
 
@@ -294,15 +294,15 @@
 		return next
 	end 'servedHandle'
 
-	// requestAwaited waits for a request.
+	// requestAwaited waits for a wake of the program's.
 	function requestAwaited(served Count)
 		if dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(served, offset: servedRequest), arg2: waitForever)) != waitObjectSignalled then refuse(foreignRoleRefused)
 	end 'requestAwaited'
 
-	// replyPosted gives the program the reply that lies in the section.
-	function replyPosted(served Count)
+	// programWoken wakes the program for the reply that lies in the section.
+	function programWoken(served Count)
 		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(served, offset: servedReply))) == 0 then refuse(foreignRoleRefused)
-	end 'replyPosted'
+	end 'programWoken'
 
 	// servedRefused ends a worker that cannot go on. The worker has a thread context here (emitForeignRole), so it ends as every role's
 	// process does that is refused.
@@ -331,10 +331,10 @@
 	end 'consoleKeysTaken'
 
 	// foreignLibraryIn loads the library of a zero-terminated name and gives its module, or 0, having told why.
-	function foreignLibraryIn(served Count, name Count) returns Count
+	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
 		let wide = wideOfBytes(name, length: terminatedLength(name))
 		let library = libraryFrom(wide, places: loadAsWindowsFinds)
-		if library == 0 then notFoundTold(served)
+		if library == 0 then notFoundTold(served, serving: serving)
 		freeUncounted(wide)
 		return library
 	end 'foreignLibraryIn'
@@ -351,8 +351,8 @@
 
 	// notFoundTold writes in the reply the Win32 error of the call that did not find a library or a function, which the thread holds until
 	// its next call of the system. Windows gives no text of its own for the name.
-	function notFoundTold(served Count)
+	function notFoundTold(served Count, serving Count)
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: dword(win32Error()))
-		servedReason(served, reason: 0, length: 0)
+		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: 0, length: 0)
 	end 'notFoundTold'
 #endif

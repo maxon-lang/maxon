@@ -8,14 +8,18 @@
 // between the argument words and the blocks, says which words those are, an argument or a word within a block alike. The worker makes an address of
 // each, and knows no more of what crosses.
 //
+// A side writes a message whole, its number last, and wakes the other only where that sleeps (foreignSleeps, foreignWakeOwed). A request may
+// be made while C runs in an earlier one: each has a record of its own on the frame that made it (foreignEnter) and on the frame that
+// serves it (requestServed), and an area past the earlier one's.
+//
 // The open of a worker is a handshake: a new section reads as the request numbered 0, which the worker answers once it has found the
 // section to be of its own layout and of its own image's build. One that refuses its program writes why where a reply has its text.
 //
 // This file is the same on every system that calls C. What differs is in the file of the system (windows_foreign.maxon and
 // linux_foreign.maxon), which defines, besides what the whole runtime asks of a system:
-//   - in the program: foreignStarted, foreignWoken, foreignAwaited, foreignEndAwaited, foreignEndedByForce, foreignEndCode,
+//   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignEndAwaited, foreignEndedByForce, foreignEndCode,
 //     foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
-//   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, replyPosted,
+//   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
 //     foreignLibraryIn, foreignFunctionIn, notFoundTold and servedRefused;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
 //   - the words of the two records that come before the shared ones, the section first.
@@ -28,7 +32,7 @@
 	let foreignSection = 0 as Count
 
 	// The program's record of a worker, which the library holds as a word: the words of the system, the view of the
-	// section and how many of its bytes the program has committed, the request that is being written, and the answer of the last one.
+	// section and how many of its bytes the program has committed.
 	let foreignView = 40 as Count
 
 	let foreignCommitted = 48 as Count
@@ -36,42 +40,26 @@
 	// The status that every request gets without being made: foreignOk where it is made.
 	let foreignState = 56 as Count
 
-	// The number of the last request that was made, the counts of the argument words and of the places of the one being written, the places
-	// that it has room for, where its area ends, and its last block, the last two as offsets in the area.
-	let foreignRequestNumber = 64 as Count
+	// The record of the request that is written, waited for or read (foreignEnter), the number of the last request that was made, and what
+	// the last call that was done left in GetLastError and in errno.
+	let foreignRunning = 64 as Count
 
-	let foreignRequestArguments = 72 as Count
+	let foreignLastNumber = 72 as Count
 
-	let foreignRequestPlaces = 80 as Count
+	let foreignCallError = 80 as Count
 
-	let foreignRequestPlaceRoom = 88 as Count
+	let foreignCallErrno = 88 as Count
 
-	let foreignRequestEnd = 96 as Count
+	// The number of the worker, which a pointer of C's keeps to say whose it is, and the room (foreignRoomOf) that the last call which took
+	// a copy of what C wrote left for the next one (foreignTaken).
+	let foreignWorkerNumber = 96 as Count
 
-	let foreignRequestBlock = 104 as Count
+	let foreignSpareRoom = 104 as Count
 
-	let foreignAnswer = 112 as Count
+	// The record of every request that is no call of a C function: none of them is made while another runs.
+	let foreignOwnRequest = 120 as Count
 
-	// The number of the worker, which a pointer of C's keeps to say whose it is, and a room (foreignRoomOf) for the program's own
-	// copy of what C wrote (foreignTaken).
-	let foreignWorkerNumber = 160 as Count
-
-	let foreignTakenRoom = 168 as Count
-
-	let foreignWorkerBytes = 184 as Count
-
-	// The answer of a request, from foreignAnswer on: the text is a box of the runtime's own, or noBox.
-	let foreignAnswerResult = 0 as Count
-
-	let foreignAnswerDetail = 8 as Count
-
-	let foreignAnswerLastError = 16 as Count
-
-	let foreignAnswerErrno = 24 as Count
-
-	let foreignAnswerText = 32 as Count
-
-	let foreignAnswerTextBytes = 40 as Count
+	let foreignWorkerBytes = foreignOwnRequest + foreignRequestBytes
 
 	// The least that is committed at once, so that a call with more to pass than the one before seldom asks the system.
 	let foreignCommitStep = 0x10000 as Count
@@ -99,19 +87,22 @@
 	// foreignRecord is a new record of a worker that is not started, with its number.
 	function foreignRecord() returns Count
 		let worker = allocUncounted(foreignWorkerBytes)
+		__Raw.storeWord(worker, offset: foreignRunning, value: fieldAt(worker, offset: foreignOwnRequest))
 		__Raw.storeWord(worker, offset: foreignWorkerNumber, value: __Raw.wrappingAdd(__Raw.atomicAdd(__Raw.foreignWorkersAddress(), offset: 0, value: 1), right: 1))
 		return worker
 	end 'foreignRecord'
 
 	// foreignGreeted waits for the answer of a worker to its start, which the system refused unless refused is 0, and keeps in the record
 	// why a worker is none that requests can go to. One that ended may have written why in the section first, which says more than what it
-	// ended with. A new section reads as an answer that all is well, so that is believed of a worker that woke the program alone.
+	// ended with. A new section reads as an answer that all is well, so that is believed of a worker that woke the program alone, which
+	// foreignAwaited does not ask for; and as one whose program sleeps, so the worker does wake it.
 	function foreignGreeted(worker Count, refused Count)
 		if refused != 0 'unstarted'
 			foreignEndedAs(worker, state: foreignNotStarted, detail: refused)
 			return
 		end 'unstarted'
-		let wait = foreignAwaited(worker)
+		let wait = foreignWakeAwaited(worker)
+		foreignWakeTaken(wordAt(worker, offset: foreignView), sleeper: foreignProgramSleepOffset)
 		if wait == ForeignWait.failed then panic("the wait for the start of a foreign library's worker failed")
 		let status = foreignReplyOf(worker, kind: foreignKindStarted)
 		let ended = wait == ForeignWait.ended
@@ -145,16 +136,16 @@
 	end 'foreignSaid'
 
 	function foreignSaidBytes(worker Count, bytes Count, length Count)
-		var text = foreignAnswered(worker, offset: foreignAnswerText)
+		var text = foreignAnswered(worker, offset: foreignAnswerTextOffset)
 		if text == noBox 'first'
 			text = allocUncounted(foreignReasonBytes)
-			__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerText, value: text)
+			foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: text)
 		end 'first'
-		let held = foreignAnswered(worker, offset: foreignAnswerTextBytes)
+		let held = foreignAnswered(worker, offset: foreignAnswerTextBytesOffset)
 		let left = __Raw.wrappingSub(foreignReasonBytes, right: held)
 		let added = length if length < left else left
 		if added != 0 then copyBytes(bytes, target: fieldAt(text, offset: held), count: added)
-		__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerTextBytes, value: __Raw.wrappingAdd(held, right: added))
+		foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: __Raw.wrappingAdd(held, right: added))
 	end 'foreignSaidBytes'
 
 	function foreignSaidNumber(worker Count, n Count)
@@ -183,7 +174,7 @@
 	// foreignEndedAs has every later request get a status, and says why in the answer's detail.
 	function foreignEndedAs(worker Count, state Count, detail Count)
 		__Raw.storeWord(worker, offset: foreignState, value: state)
-		__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerDetail, value: detail)
+		foreignAnswerSet(worker, offset: foreignAnswerDetailOffset, value: detail)
 	end 'foreignEndedAs'
 
 	// foreignRoom commits a view of the section up to an end, of which the word at committed says how much is committed already by this
@@ -210,8 +201,43 @@
 
 	// foreignAreaRoom commits the area of the request that is being written up to an end, as foreignRoom does.
 	function foreignAreaRoom(worker Count, until Count) returns bool
-		return foreignRoomIn(worker, until: __Raw.wrappingAdd(foreignAreaOffset, right: until))
+		return foreignRoomIn(worker, until: __Raw.wrappingAdd(foreignAreaOffset, right: __Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: until)))
 	end 'foreignAreaRoom'
+
+	// foreignEnter makes the record at request, foreignRequestBytes of its caller's frame, that of the request which every function here is of
+	// until foreignLeave: a call of a C function has one, so that a call which is made while C runs changes nothing of it. The areas are
+	// a stack: that of a request which is made during another starts past the other's, whose blocks C still has.
+	function foreignEnter(worker Count, request Count)
+		let parent = wordAt(worker, offset: foreignRunning)
+		let past = __Raw.wrappingAdd(wordAt(parent, offset: foreignRequestStartOffset), right: wordAt(parent, offset: foreignRequestEndOffset))
+		// C runs in no request of the worker's own record.
+		let start = 0 if parent == fieldAt(worker, offset: foreignOwnRequest) else foreignRounded(past, step: foreignBlockAlignment)
+		fillBytes(request, count: foreignRequestBytes, value: 0)
+		__Raw.storeWord(request, offset: foreignRequestParentOffset, value: parent)
+		__Raw.storeWord(request, offset: foreignRequestStartOffset, value: start)
+		__Raw.storeWord(worker, offset: foreignRunning, value: request)
+	end 'foreignEnter'
+
+	// foreignLeave ends what the last foreignEnter began, before the frame that has the record goes.
+	function foreignLeave(worker Count)
+		foreignTextLetGo(worker)
+		let request = wordAt(worker, offset: foreignRunning)
+		if wordAt(request, offset: foreignRequestTakenOffset) != 0 'took'
+			let spare = fieldAt(worker, offset: foreignSpareRoom)
+			foreignRoomLetGo(spare)
+			foreignRoomMoved(fieldAt(request, offset: foreignRequestTakenOffset), target: spare)
+		end 'took'
+		__Raw.storeWord(worker, offset: foreignRunning, value: wordAt(request, offset: foreignRequestParentOffset))
+	end 'foreignLeave'
+
+	// foreignRequestWord is a word of the record of the running request, and foreignRequestSet writes one.
+	function foreignRequestWord(worker Count, offset Count) returns Count
+		return wordAt(wordAt(worker, offset: foreignRunning), offset: offset)
+	end 'foreignRequestWord'
+
+	function foreignRequestSet(worker Count, offset Count, value Count)
+		__Raw.storeWord(wordAt(worker, offset: foreignRunning), offset: offset, value: value)
+	end 'foreignRequestSet'
 
 	// foreignBegin begins a request with a number of argument words and room for as many places in its list as the call may need.
 	function foreignBegin(worker Count, arguments Count, places Count) returns Count
@@ -220,17 +246,17 @@
 		if arguments > foreignMostWords or places > foreignMostWords then return foreignTooLarge
 		let until = entriesBytes(__Raw.wrappingAdd(arguments, right: places), each: wordBytes)
 		if not foreignAreaRoom(worker, until: until) then return foreignTooLarge
-		__Raw.storeWord(worker, offset: foreignRequestArguments, value: arguments)
-		__Raw.storeWord(worker, offset: foreignRequestPlaces, value: 0)
-		__Raw.storeWord(worker, offset: foreignRequestPlaceRoom, value: places)
-		__Raw.storeWord(worker, offset: foreignRequestEnd, value: until)
+		foreignRequestSet(worker, offset: foreignRequestArgumentsOffset, value: arguments)
+		foreignRequestSet(worker, offset: foreignRequestPlacesOffset, value: 0)
+		foreignRequestSet(worker, offset: foreignRequestPlaceRoomOffset, value: places)
+		foreignRequestSet(worker, offset: foreignRequestEndOffset, value: until)
 		return foreignOk
 	end 'foreignBegin'
 
 	// foreignWord writes a word of the area at an offset: the argument word i is at i words, a block where foreignBlock says.
 	function foreignWord(worker Count, at Count, value Count)
 		if wordAt(worker, offset: foreignState) != foreignOk then return
-		if not isAreaWord(at, areaEnd: wordAt(worker, offset: foreignRequestEnd)) then panic("a word that is none of the foreign call's request")
+		if not isAreaWord(at, areaEnd: foreignRequested(worker)) then panic("a word that is none of the foreign call's request")
 		__Raw.storeWord(foreignAreaOf(worker), offset: at, value: value)
 	end 'foreignWord'
 
@@ -245,11 +271,11 @@
 
 	// foreignPlace says of the word at an offset of the area that it holds the offset of a block, which C gets as the block's address.
 	function foreignPlace(worker Count, at Count)
-		let places = wordAt(worker, offset: foreignRequestPlaces)
-		if places >= wordAt(worker, offset: foreignRequestPlaceRoom) then panic("more places than the request of the foreign call has room for")
-		let entry = entriesBytes(__Raw.wrappingAdd(wordAt(worker, offset: foreignRequestArguments), right: places), each: wordBytes)
+		let places = foreignRequestWord(worker, offset: foreignRequestPlacesOffset)
+		if places >= foreignRequestWord(worker, offset: foreignRequestPlaceRoomOffset) then panic("more places than the request of the foreign call has room for")
+		let entry = entriesBytes(__Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestArgumentsOffset), right: places), each: wordBytes)
 		foreignWord(worker, at: entry, value: at)
-		__Raw.storeWord(worker, offset: foreignRequestPlaces, value: __Raw.wrappingAdd(places, right: 1))
+		foreignRequestSet(worker, offset: foreignRequestPlacesOffset, value: __Raw.wrappingAdd(places, right: 1))
 	end 'foreignPlace'
 
 	// foreignBlockMade puts a block of a number of bytes at the end of the area, aligned as what malloc gives is, and foreignBlock is then its
@@ -258,16 +284,16 @@
 		let state = wordAt(worker, offset: foreignState)
 		if state != foreignOk then return state
 		if bytes > foreignAreaBytes then return foreignTooLarge
-		let at = foreignRounded(wordAt(worker, offset: foreignRequestEnd), step: foreignBlockAlignment)
+		let at = foreignRounded(foreignRequested(worker), step: foreignBlockAlignment)
 		let until = foreignRounded(__Raw.wrappingAdd(at, right: bytes), step: wordBytes)
 		if not foreignAreaRoom(worker, until: until) then return foreignTooLarge
-		__Raw.storeWord(worker, offset: foreignRequestBlock, value: at)
-		__Raw.storeWord(worker, offset: foreignRequestEnd, value: until)
+		foreignRequestSet(worker, offset: foreignRequestBlockOffset, value: at)
+		foreignRequestSet(worker, offset: foreignRequestEndOffset, value: until)
 		return foreignOk
 	end 'foreignBlockMade'
 
 	function foreignBlock(worker Count) returns Count
-		return wordAt(worker, offset: foreignRequestBlock)
+		return foreignRequestWord(worker, offset: foreignRequestBlockOffset)
 	end 'foreignBlock'
 
 	// foreignBlockLent makes a block of count entries of each bytes, and has the word at an offset of the area point at it.
@@ -291,19 +317,21 @@
 
 	// foreignRequested is where the area of the request that is being written ends so far.
 	function foreignRequested(worker Count) returns Count
-		return wordAt(worker, offset: foreignRequestEnd)
+		return foreignRequestWord(worker, offset: foreignRequestEndOffset)
 	end 'foreignRequested'
 
 	function foreignAreaOf(worker Count) returns Count
-		return foreignArea(wordAt(worker, offset: foreignView))
+		return fieldAt(foreignArea(wordAt(worker, offset: foreignView)), offset: foreignRequestWord(worker, offset: foreignRequestStartOffset))
 	end 'foreignAreaOf'
 
 	// foreignTaken copies what C left in the area from an offset up to an end to the program's own memory, and gives the address at which
 	// the area would start there: the worker can change the area at any time, so what is checked and then kept is read from it once.
-	// The copy stays until the next one.
+	// The copy is the request's own until its next one or its end, so a call that is made while C runs leaves it as it is.
 	function foreignTaken(worker Count, start Count, until Count) returns Count
 		let bytes = __Raw.wrappingSub(until, right: start)
-		let taken = foreignRoomOf(fieldAt(worker, offset: foreignTakenRoom), bytes: bytes)
+		let room = fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestTakenOffset)
+		if wordAt(room, offset: 0) == 0 then foreignRoomMoved(fieldAt(worker, offset: foreignSpareRoom), target: room)
+		let taken = foreignRoomOf(room, bytes: bytes)
 		if bytes != 0 'some'
 			if taken == 0 then panic("the system has no memory for what C left of a call")
 			copyBytes(fieldAt(foreignAreaOf(worker), offset: start), target: taken, count: bytes)
@@ -322,6 +350,12 @@
 		let bytes = entriesBytes(collectionLength(array), each: each)
 		if bytes != 0 then copyBytes(source, target: collectionData(array), count: bytes)
 	end 'foreignToArray'
+
+	// foreignLengthKept stops the program where an array that C was lent to change has not the length that it was lent with, by which its
+	// block was made: a copy of as many elements as it has now would read what is no part of the block.
+	function foreignLengthKept(array Count, lent Count)
+		if collectionLength(array) != lent then panic("an array that a C function was lent changed its length during the call")
+	end 'foreignLengthKept'
 
 	function foreignNumberOf(worker Count) returns Count
 		return wordAt(worker, offset: foreignWorkerNumber)
@@ -382,8 +416,8 @@
 		let status = foreignLookUp(worker, index: wordAt(entry, offset: foreignRowIndexOffset), name: name, length: length, stub: __Raw.wrappingSub(table, right: wordAt(entry, offset: foreignRowStubOffset)))
 		if status == foreignNotFound 'missing'
 			foreignTextLetGo(worker)
-			__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerText, value: cStringOfBytes(name, length: length))
-			__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerTextBytes, value: length)
+			foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: cStringOfBytes(name, length: length))
+			foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: length)
 		end 'missing'
 		return status
 	end 'foreignLookUpRow'
@@ -398,19 +432,53 @@
 		return foreignAsked(worker, kind: foreignKindCallWord if givesText == 0 else foreignKindCallText, index: index)
 	end 'foreignCall'
 
-	// foreignPosted writes the head of the request that was begun, with the next number, and gives it to the worker.
+	// foreignPosted writes the head of the request that was begun, the next number last, so that a worker that reads the number reads the rest
+	// of the same request, and wakes the worker where it sleeps.
 	function foreignPosted(worker Count, kind Count, index Count)
 		let view = wordAt(worker, offset: foreignView)
-		let number = __Raw.wrappingAdd(wordAt(worker, offset: foreignRequestNumber), right: 1)
-		__Raw.storeWord(worker, offset: foreignRequestNumber, value: number)
-		__Raw.storeWord(view, offset: foreignNumberOffset, value: number)
+		let number = __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1)
+		__Raw.storeWord(worker, offset: foreignLastNumber, value: number)
+		foreignRequestSet(worker, offset: foreignRequestNumberOffset, value: number)
 		__Raw.storeWord(view, offset: foreignKindOffset, value: kind)
 		__Raw.storeWord(view, offset: foreignIndexOffset, value: index)
-		__Raw.storeWord(view, offset: foreignArgumentCountOffset, value: wordAt(worker, offset: foreignRequestArguments))
-		__Raw.storeWord(view, offset: foreignPlaceCountOffset, value: wordAt(worker, offset: foreignRequestPlaces))
-		__Raw.storeWord(view, offset: foreignAreaEndOffset, value: wordAt(worker, offset: foreignRequestEnd))
-		foreignWoken(worker)
+		__Raw.storeWord(view, offset: foreignArgumentCountOffset, value: foreignRequestWord(worker, offset: foreignRequestArgumentsOffset))
+		__Raw.storeWord(view, offset: foreignPlaceCountOffset, value: foreignRequestWord(worker, offset: foreignRequestPlacesOffset))
+		__Raw.storeWord(view, offset: foreignAreaStartOffset, value: foreignRequestWord(worker, offset: foreignRequestStartOffset))
+		__Raw.storeWord(view, offset: foreignAreaEndOffset, value: foreignRequested(worker))
+		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
+		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset) then foreignWoken(worker)
 	end 'foreignPosted'
+
+	// foreignSleeps has the side whose word is at sleeper say that it sleeps, and is whether it has to wait for a wake: it need not where the
+	// message of a number, in the word at message, is there already and no wake was sent for it. This side writes the word and then
+	// reads the number, and the other writes the number and then reads the word (foreignWakeOwed). No processor swaps either pair,
+	// since the words change by exchanges and the numbers are released and acquired, so one of the two sees what the other wrote. A
+	// side whose word says that a wake was sent has to take it, or its next wait would take it for one of a later message.
+	//
+	// It is Go's notesleep, and foreignWakeOwed its notewakeup (runtime/lock_sema.go), but the event is the number and not the word, since
+	// the words serve every message and a library may write over them: none is believed but to skip a wake.
+	function foreignSleeps(view Count, sleeper Count, message Count, number Count) returns bool
+		let before = __Raw.atomicExchange(view, offset: sleeper, value: foreignSideAsleep)
+		if before == foreignSideWoken or __Raw.loadAcquire(view, offset: message) != number then return true
+		return __Raw.atomicExchange(view, offset: sleeper, value: foreignSideAwake) == foreignSideWoken
+	end 'foreignSleeps'
+
+	// foreignWakeTaken says that the wake that was sent to the side of a word is taken. One that the word does not speak of was sent by a
+	// library, and the word stays, so that the other side still wakes this one for the message that it is then found not to have.
+	function foreignWakeTaken(view Count, sleeper Count)
+		_ = __Raw.compareExchange(view, offset: sleeper, expected: foreignSideWoken, desired: foreignSideAwake)
+	end 'foreignWakeTaken'
+
+	// foreignWakeOwed is whether the side of a word is to be woken for the message whose number was just written, and has the word say so.
+	function foreignWakeOwed(view Count, sleeper Count) returns bool
+		var seen = foreignSideAsleep
+		while seen != foreignSideAwake 'asleep'
+			let found = __Raw.compareExchange(view, offset: sleeper, expected: seen, desired: foreignSideWoken)
+			if found == seen then return true
+			seen = found
+		end 'asleep'
+		return false
+	end 'foreignWakeOwed'
 
 	// ForeignWait is how the wait for a reply ended.
 	enum ForeignWait
@@ -419,21 +487,47 @@
 		failed
 	end 'ForeignWait'
 
+	// foreignAwaited waits for the reply to the running request or the end of the worker, the reply first where both have come.
+	function foreignAwaited(worker Count) returns ForeignWait
+		let view = wordAt(worker, offset: foreignView)
+		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: foreignRequestWord(worker, offset: foreignRequestNumberOffset)) then return ForeignWait.replied
+		let wait = foreignWakeAwaited(worker)
+		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
+		return wait
+	end 'foreignAwaited'
+
 	// foreignAsked makes a request and waits for its reply or the end of the worker, the reply first, so that a call which returned is
 	// answered though the library ended the process after it. The wait is Go's cgocall under entersyscall (runtime/cgocall.go): each
-	// system's foreignAwaited waits in the system between enterBlocking and exitBlocking, so that the thread's processor is handed on,
+	// system's foreignWakeAwaited waits in the system between enterBlocking and exitBlocking, so that the thread's processor is handed on,
 	// since the time C takes is a call's and not a wait that a park ends.
 	function foreignAsked(worker Count, kind Count, index Count) returns Count
 		let state = wordAt(worker, offset: foreignState)
 		if state != foreignOk then return state
 		foreignTextLetGo(worker)
 		foreignPosted(worker, kind: kind, index: index)
-		match foreignAwaited(worker) 'wait'
-			replied then return foreignReplied(worker, kind: kind)
-			ended then return foreignDied(worker)
-			failed panic("the wait for a foreign library's worker failed")
-		end 'wait'
+		// A callback that is answered may have ended the worker by a call of its own.
+		while wordAt(worker, offset: foreignState) == foreignOk 'messages'
+			match foreignAwaited(worker) 'wait'
+				replied then break 'wait'
+				ended then return foreignDied(worker)
+				failed panic("the wait for a foreign library's worker failed")
+			end 'wait'
+			if not foreignCalledBack(worker) then return foreignReplied(worker, kind: kind)
+		end 'messages'
+		return wordAt(worker, offset: foreignState)
 	end 'foreignAsked'
+
+	// foreignCalledBack is whether the worker's message is no reply but a callback, which is then answered.
+	function foreignCalledBack(worker Count) returns bool
+		let view = wordAt(worker, offset: foreignView)
+		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) != foreignRequestWord(worker, offset: foreignRequestNumberOffset) then return false
+		return wordAt(view, offset: foreignStatusOffset) == foreignCallbackAsked and foreignCallbackMet(worker) != 0
+	end 'foreignCalledBack'
+
+	// foreignCallbackMet gives 0: nothing here answers a callback, whose message is then read as the reply that it is not.
+	function foreignCallbackMet(worker Count) returns Count
+		return 0
+	end 'foreignCallbackMet'
 
 	// foreignReplied is the status that the worker's reply to a request of a kind gives, and ends the worker by force where the reply is none.
 	function foreignReplied(worker Count, kind Count) returns Count
@@ -441,13 +535,21 @@
 		if status == foreignCrashed 'malformed'
 			foreignEndedByForce(worker)
 			__Raw.storeWord(worker, offset: foreignState, value: foreignEnded)
-		end 'malformed'
+		end 'malformed' else if isForeignCall(kind) 'done'
+			__Raw.storeWord(worker, offset: foreignCallError, value: foreignAnswered(worker, offset: foreignAnswerLastErrorOffset))
+			__Raw.storeWord(worker, offset: foreignCallErrno, value: foreignAnswered(worker, offset: foreignAnswerErrnoOffset))
+		end 'done'
 		return status
 	end 'foreignReplied'
 
-	// foreignReplyOf reads the reply to the last request of a record, of a kind.
+	function isForeignCall(kind Count) returns bool
+		return kind == foreignKindCallWord or kind == foreignKindCallText
+	end 'isForeignCall'
+
+	// foreignReplyOf reads the reply to the running request, of a kind.
 	function foreignReplyOf(worker Count, kind Count) returns Count
-		return foreignReplyRead(wordAt(worker, offset: foreignSection), view: wordAt(worker, offset: foreignView), committed: fieldAt(worker, offset: foreignCommitted), areaEnd: wordAt(worker, offset: foreignRequestEnd), number: wordAt(worker, offset: foreignRequestNumber), kind: kind, answer: fieldAt(worker, offset: foreignAnswer))
+		let areaEnd = __Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: foreignRequested(worker))
+		return foreignReplyRead(wordAt(worker, offset: foreignSection), view: wordAt(worker, offset: foreignView), committed: fieldAt(worker, offset: foreignCommitted), areaEnd: areaEnd, number: foreignRequestWord(worker, offset: foreignRequestNumberOffset), kind: kind, answer: fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestAnswerOffset))
 	end 'foreignReplyOf'
 
 	// foreignDied is the status of the request during which the worker ended, its detail the code it ended with.
@@ -457,8 +559,9 @@
 		return foreignEndingOf(ending)
 	end 'foreignDied'
 
-	// foreignReplyRead reads the reply to the request of a number and a kind whose area ends at areaEnd, in the section at view, of which the word
-	// at committed says how much the program committed, writes what it says at answer, and gives its status: foreignCrashed for a reply that is none.
+	// foreignReplyRead reads the reply to the request of a number and a kind whose area ends at areaEnd, counted from foreignAreaOffset, in the
+	// section at view, of which the word at committed says how much the program committed, writes what it says at answer, and gives its
+	// status: foreignCrashed for a reply that is none.
 	// Any word of the section may be anything and may change at any time, so each is read once, a length is held to the section and
 	// its bytes are committed before they are read, and a text is looked at in the program's own copy. The number comes first, and any
 	// but the request's is no reply to it: a library may signal an answer by itself, and what the worker then writes when C returns, during
@@ -469,19 +572,18 @@
 		let result = wordAt(view, offset: foreignResultOffset)
 		let lastError = wordAt(view, offset: foreignReplyErrorOffset) and foreignErrorBits
 		let left = __Raw.wrappingSub(foreignAreaBytes, right: areaEnd)
-		let calls = kind == foreignKindCallWord or kind == foreignKindCallText
-		if not calls 'found'
+		if not isForeignCall(kind) 'found'
 			let refused = foreignNotStarted if kind == foreignKindStarted else foreignNotFound
 			if status == foreignOk then return foreignOk
 			if status != refused then return foreignMalformed(answer)
-			__Raw.storeWord(answer, offset: foreignAnswerDetail, value: lastError)
+			__Raw.storeWord(answer, offset: foreignAnswerDetailOffset, value: lastError)
 			return foreignTextRead(section, view: view, committed: committed, areaEnd: areaEnd, most: foreignReasonBytes if foreignReasonBytes < left else left, status: refused, answer: answer)
 		end 'found'
-		__Raw.storeWord(answer, offset: foreignAnswerLastError, value: lastError)
-		__Raw.storeWord(answer, offset: foreignAnswerErrno, value: wordAt(view, offset: foreignReplyErrnoOffset) and foreignErrorBits)
+		__Raw.storeWord(answer, offset: foreignAnswerLastErrorOffset, value: lastError)
+		__Raw.storeWord(answer, offset: foreignAnswerErrnoOffset, value: wordAt(view, offset: foreignReplyErrnoOffset) and foreignErrorBits)
 		if kind == foreignKindCallWord 'word'
 			if status != foreignOk then return foreignMalformed(answer)
-			__Raw.storeWord(answer, offset: foreignAnswerResult, value: result)
+			__Raw.storeWord(answer, offset: foreignAnswerResultOffset, value: result)
 			return foreignOk
 		end 'word'
 		if status == foreignTooLarge then return foreignTooLarge
@@ -499,57 +601,61 @@
 		if length > most then return foreignMalformed(answer)
 		let text = __Raw.wrappingAdd(foreignAreaOffset, right: areaEnd)
 		if not foreignRoom(section, view: view, committed: committed, until: __Raw.wrappingAdd(text, right: length)) then return foreignTooLarge
-		if length != 0 then __Raw.storeWord(answer, offset: foreignAnswerText, value: cStringOfBytes(__Raw.wrappingAdd(view, right: text), length: length))
-		__Raw.storeWord(answer, offset: foreignAnswerTextBytes, value: length)
+		if length != 0 then __Raw.storeWord(answer, offset: foreignAnswerTextOffset, value: cStringOfBytes(__Raw.wrappingAdd(view, right: text), length: length))
+		__Raw.storeWord(answer, offset: foreignAnswerTextBytesOffset, value: length)
 		return status
 	end 'foreignTextRead'
 
 	function foreignMalformed(answer Count) returns Count
-		__Raw.storeWord(answer, offset: foreignAnswerDetail, value: foreignReplyMalformed)
+		__Raw.storeWord(answer, offset: foreignAnswerDetailOffset, value: foreignReplyMalformed)
 		return foreignCrashed
 	end 'foreignMalformed'
 
-	// foreignTextLetGo frees the text of the last answer.
+	// foreignTextLetGo frees the text of the answer to the running request.
 	function foreignTextLetGo(worker Count)
-		let text = foreignAnswered(worker, offset: foreignAnswerText)
+		let text = foreignAnswered(worker, offset: foreignAnswerTextOffset)
 		if text != noBox then freeUncounted(text)
-		__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerText, value: noBox)
-		__Raw.storeWord(worker, offset: foreignAnswer + foreignAnswerTextBytes, value: 0)
+		foreignAnswerSet(worker, offset: foreignAnswerTextOffset, value: noBox)
+		foreignAnswerSet(worker, offset: foreignAnswerTextBytesOffset, value: 0)
 	end 'foreignTextLetGo'
 
+	// foreignAnswered is a word of the answer to the running request, and foreignAnswerSet writes one.
 	function foreignAnswered(worker Count, offset Count) returns Count
-		return wordAt(worker, offset: __Raw.wrappingAdd(foreignAnswer, right: offset))
+		return foreignRequestWord(worker, offset: __Raw.wrappingAdd(foreignRequestAnswerOffset, right: offset))
 	end 'foreignAnswered'
 
+	function foreignAnswerSet(worker Count, offset Count, value Count)
+		foreignRequestSet(worker, offset: __Raw.wrappingAdd(foreignRequestAnswerOffset, right: offset), value: value)
+	end 'foreignAnswerSet'
+
 	function foreignResult(worker Count) returns Count
-		return foreignAnswered(worker, offset: foreignAnswerResult)
+		return foreignAnswered(worker, offset: foreignAnswerResultOffset)
 	end 'foreignResult'
 
 	// foreignResultText is the text of the last answer, which the record then holds no more.
 	function foreignResultText(worker Count) returns String
-		let text = stringOfBytes(foreignAnswered(worker, offset: foreignAnswerText), length: foreignAnswered(worker, offset: foreignAnswerTextBytes))
+		let text = stringOfBytes(foreignAnswered(worker, offset: foreignAnswerTextOffset), length: foreignAnswered(worker, offset: foreignAnswerTextBytesOffset))
 		foreignTextLetGo(worker)
 		return text
 	end 'foreignResultText'
 
 	function foreignDetail(worker Count) returns Count
-		return foreignAnswered(worker, offset: foreignAnswerDetail)
+		return foreignAnswered(worker, offset: foreignAnswerDetailOffset)
 	end 'foreignDetail'
 
 	function foreignLastError(worker Count) returns Count
-		return foreignAnswered(worker, offset: foreignAnswerLastError)
+		return wordAt(worker, offset: foreignCallError)
 	end 'foreignLastError'
 
 	function foreignErrno(worker Count) returns Count
-		return foreignAnswered(worker, offset: foreignAnswerErrno)
+		return wordAt(worker, offset: foreignCallErrno)
 	end 'foreignErrno'
 
 	// foreignClose ends the worker and gives back all that its record holds, of which a start that failed made only a part.
 	function foreignClose(worker Count)
 		if wordAt(worker, offset: foreignState) == foreignOk then foreignLetEnd(worker, millis: foreignCloseMillis)
 		foreignTextLetGo(worker)
-		let taken = wordAt(worker, offset: foreignTakenRoom)
-		if taken != 0 then servedPagesFreed(taken, bytes: wordAt(worker, offset: foreignTakenRoom + wordBytes))
+		foreignRoomLetGo(fieldAt(worker, offset: foreignSpareRoom))
 		foreignGivenBack(worker)
 		freeUncounted(worker)
 	end 'foreignClose'
@@ -564,10 +670,10 @@
 	// constants, and ends by the system's or C's exit, never by the program's exit door, which writes the program's files. What it is
 	// given or finds in the section is held to its bounds before it is counted with, since no arithmetic of it may panic.
 
-	// The worker's record of itself: the words of the system, its view and how much of it the worker has
-	// committed, C's exit and the place of errno, how many libraries it loaded, and three rooms (foreignRoomOf): the libraries in the order
-	// of their loading, for each function its address and its stub's, and the record of a call; and then the number of the request that it
-	// serves and where that one's area ends, which nothing that C writes in the section changes.
+	// The worker's record of itself: the words of the system, its view and how much of it the worker has committed, C's exit and the place of
+	// errno, how many libraries it loaded, two rooms (foreignRoomOf), the libraries in the order of their loading and for each function its
+	// address and its stub's, and the number of the last request that it took. What it knows of one request is on the frame that serves it
+	// (requestServed) and never here: C may have the program make another during it.
 	let servedView = 24 as Count
 
 	let servedCommitted = 32 as Count
@@ -582,13 +688,29 @@
 
 	let servedFunctions = 80 as Count
 
-	let servedCall = 96 as Count
+	let servedLastNumber = 96 as Count
 
-	let servedNumber = 112 as Count
+	let servedBytes = 104 as Count
 
-	let servedAreaEnd = 120 as Count
+	// The record of the request that a frame serves, which nothing that C writes in the section changes: its number, its kind and its index,
+	// where its area ends, counted from foreignAreaOffset, the record of its call of C, and the bytes of the pages that this lies in, or 0
+	// where it is on the frame.
+	let servingNumber = 0 as Count
 
-	let servedBytes = 128 as Count
+	let servingKind = 8 as Count
+
+	let servingIndex = 16 as Count
+
+	let servingEnd = 24 as Count
+
+	let servingCall = 32 as Count
+
+	let servingCallPages = 40 as Count
+
+	let servingBytes = 48 as Count
+
+	// Room on the frame for the record of a call of up to 28 argument words.
+	let servingCallRoom = 256 as Count
 
 	// An entry of the functions: the address of the C function, 0 where none was looked up, and its stub's.
 	let servedFunctionBytes = 16 as Count
@@ -612,7 +734,7 @@
 		__Raw.storeWord(served, offset: servedView, value: view)
 		if view == 0 or not servedRoomIn(served, until: foreignAreaOffset) then servedRefused(foreignRoleRefused)
 		if wordAt(view, offset: foreignVersionOffset) == foreignLayoutVersion and wordAt(view, offset: foreignStampOffset) == foreignImageStamp() then return
-		servedReason(served, reason: __Raw.stringBytes(foreignOtherVersion), length: __Raw.stringLength(foreignOtherVersion))
+		servedReason(served, areaEnd: 0, reason: __Raw.stringBytes(foreignOtherVersion), length: __Raw.stringLength(foreignOtherVersion))
 		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: 0)
 		__Raw.storeRelease(view, offset: foreignStatusOffset, value: foreignNotStarted)
 		servedRefused(foreignOtherVersionRefused)
@@ -625,43 +747,64 @@
 
 	// serveRequests answers the start and then serves requests until one asks for the end.
 	function serveRequests(served Count)
-		requestReplied(served, status: foreignOk)
+		requestReplied(served, number: 0, status: foreignOk)
 		while true 'requests'
-			requestAwaited(served)
-			requestReplied(served, status: requestServed(served))
+			requestServed(served)
 		end 'requests'
 	end 'serveRequests'
 
-	// requestReplied answers the request that is served. The number of the reply is written last, so that a program that reads it reads the
+	// requestServed serves the next request, from the wait for it to its reply.
+	function requestServed(served Count)
+		let serving = __Raw.frameBuffer(servingBytes)
+		requestTaken(served, serving: serving)
+		// C's exit runs what the libraries registered and writes out the buffers of C's streams; it does not return.
+		if wordAt(serving, offset: servingKind) == foreignKindClose then _ = roleCalled(workerImportExit, address: wordAt(served, offset: servedExit), errnoPlace: wordAt(served, offset: servedErrnoPlace), first: 0, second: 0)
+		argumentsTaken(served, serving: serving, room: __Raw.frameBuffer(servingCallRoom))
+		let status = requestDone(served, serving: serving)
+		let pages = wordAt(serving, offset: servingCallPages)
+		if pages != 0 then servedPagesFreed(wordAt(serving, offset: servingCall), bytes: pages)
+		requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
+	end 'requestServed'
+
+	// requestReplied answers the request of a number. The number of the reply is written last, so that a program that reads it reads the
 	// rest of the same reply.
-	function requestReplied(served Count, status Count)
+	function requestReplied(served Count, number Count, status Count)
 		let view = wordAt(served, offset: servedView)
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
-		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: wordAt(served, offset: servedNumber))
-		replyPosted(served)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
+		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset) then programWoken(served)
 	end 'requestReplied'
 
-	// requestServed does the request in the section and gives the status of its reply, the rest of which it writes but for the number.
-	function requestServed(served Count) returns Count
+	// requestTaken waits for the request after the last one that was taken, and takes the head of it. A wake with no new request is not the
+	// program's: doing the last one again would call C a second time.
+	function requestTaken(served Count, serving Count)
 		let view = wordAt(served, offset: servedView)
-		let number = wordAt(view, offset: foreignNumberOffset)
-		// A wake with no new request is not the program's: doing the last one again would call C a second time.
-		if number == wordAt(served, offset: servedNumber) then servedRefused(foreignRequestRefused)
-		__Raw.storeWord(served, offset: servedNumber, value: number)
-		let kind = wordAt(view, offset: foreignKindOffset)
-		// C's exit runs what the libraries registered and writes out the buffers of C's streams; it does not return.
-		if kind == foreignKindClose then _ = roleCalled(workerImportExit, address: wordAt(served, offset: servedExit), errnoPlace: wordAt(served, offset: servedErrnoPlace), first: 0, second: 0)
-		argumentsTaken(served)
-		if kind == foreignKindLoad then return libraryServed(served)
-		if kind == foreignKindLookUp then return functionServed(served)
+		let number = __Raw.wrappingAdd(wordAt(served, offset: servedLastNumber), right: 1)
+		if foreignSleeps(view, sleeper: foreignWorkerSleepOffset, message: foreignNumberOffset, number: number) 'asleep'
+			requestAwaited(served)
+			foreignWakeTaken(view, sleeper: foreignWorkerSleepOffset)
+		end 'asleep'
+		if __Raw.loadAcquire(view, offset: foreignNumberOffset) != number then servedRefused(foreignRequestRefused)
+		__Raw.storeWord(served, offset: servedLastNumber, value: number)
+		__Raw.storeWord(serving, offset: servingNumber, value: number)
+		__Raw.storeWord(serving, offset: servingKind, value: wordAt(view, offset: foreignKindOffset))
+		__Raw.storeWord(serving, offset: servingIndex, value: wordAt(view, offset: foreignIndexOffset))
+	end 'requestTaken'
+
+	// requestDone does the request that was taken and gives the status of its reply, the rest of which it writes but for the number.
+	function requestDone(served Count, serving Count) returns Count
+		let kind = wordAt(serving, offset: servingKind)
+		if kind == foreignKindLoad then return libraryServed(served, serving: serving)
+		if kind == foreignKindLookUp then return functionServed(served, serving: serving)
 		if kind == foreignKindCallWord 'word'
-			__Raw.storeWord(view, offset: foreignResultOffset, value: callServed(served))
+			let result = callServed(served, serving: serving)
+			__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignResultOffset, value: result)
 			return foreignOk
 		end 'word'
-		if kind == foreignKindCallText then return textServed(served, text: callServed(served))
+		if kind == foreignKindCallText then return textServed(served, serving: serving, text: callServed(served, serving: serving))
 		servedRefused(foreignRequestRefused)
 		return foreignOk
-	end 'requestServed'
+	end 'requestDone'
 
 	// roleCalled calls a C function of an address that the worker itself needs, of the workerImport row that kind is, with up to two words,
 	// through the stub that the image has for the row: the one road by which the worker calls C, as the program's calls do.
@@ -686,17 +829,19 @@
 	let foreignPastEverything = 0xFFFFFFFFFFFF0000 as Count
 
 	// argumentsTaken makes an address of each word of the request's area that the list of places names, and then copies the argument words to
-	// the record of a call, in the worker's own memory, so that nothing that a library writes in the section changes them. The
-	// list, each place and the offset that is there are held to the area first: what C did during an earlier request may have
-	// changed them.
-	function argumentsTaken(served Count)
+	// the record of the call, in the worker's own memory, so that nothing that a library writes in the section changes them: to room, of the
+	// frame that serves the request, or to pages of the request's own. The bounds of the area, the list, each place and the offset that is
+	// there are checked first: what C did during an earlier request may have changed them.
+	function argumentsTaken(served Count, serving Count, room Count)
 		let view = wordAt(served, offset: servedView)
-		let area = foreignArea(view)
+		let start = wordAt(view, offset: foreignAreaStartOffset)
 		let areaEnd = wordAt(view, offset: foreignAreaEndOffset)
 		let arguments = wordAt(view, offset: foreignArgumentCountOffset)
 		let places = wordAt(view, offset: foreignPlaceCountOffset)
 		let words = areaEnd / wordBytes
-		if areaEnd > foreignAreaBytes or arguments > words or places > __Raw.wrappingSub(words, right: arguments) then servedRefused(foreignRequestRefused)
+		if start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes or areaEnd > __Raw.wrappingSub(foreignAreaBytes, right: start) then servedRefused(foreignRequestRefused)
+		if arguments > words or places > __Raw.wrappingSub(words, right: arguments) then servedRefused(foreignRequestRefused)
+		let area = fieldAt(foreignArea(view), offset: start)
 		let argumentBytes = servedEntries(arguments, each: wordBytes)
 		for i in 0 upto places 'places'
 			let at = wordAt(area, offset: __Raw.wrappingAdd(argumentBytes, right: servedEntries(i, each: wordBytes)))
@@ -705,20 +850,25 @@
 			if block > areaEnd then servedRefused(foreignRequestRefused)
 			__Raw.storeWord(area, offset: at, value: fieldAt(area, offset: block))
 		end 'places'
-		let call = servedRoomOf(fieldAt(served, offset: servedCall), bytes: __Raw.wrappingAdd(foreignCallArgumentsOffset, right: argumentBytes))
+		let bytes = __Raw.wrappingAdd(foreignCallArgumentsOffset, right: argumentBytes)
+		let pages = 0 if bytes <= servingCallRoom else foreignRounded(bytes, step: foreignCommitStep)
+		let call = room if pages == 0 else servedPages(pages)
+		if call == 0 then servedRefused(foreignNoMemoryRefused)
 		if arguments != 0 then copyBytes(area, target: fieldAt(call, offset: foreignCallArgumentsOffset), count: argumentBytes)
-		__Raw.storeWord(served, offset: servedAreaEnd, value: areaEnd)
+		__Raw.storeWord(serving, offset: servingCall, value: call)
+		__Raw.storeWord(serving, offset: servingCallPages, value: pages)
+		__Raw.storeWord(serving, offset: servingEnd, value: __Raw.wrappingAdd(start, right: areaEnd))
 	end 'argumentsTaken'
 
-	// servedArgument is an argument word of the request that is served, an address where the program lent a block.
-	function servedArgument(served Count, index Count) returns Count
-		return wordAt(wordAt(served, offset: servedCall), offset: __Raw.wrappingAdd(foreignCallArgumentsOffset, right: servedEntries(index, each: wordBytes)))
+	// servedArgument is an argument word of the request that a frame serves, an address where the program lent a block.
+	function servedArgument(serving Count, index Count) returns Count
+		return wordAt(wordAt(serving, offset: servingCall), offset: __Raw.wrappingAdd(foreignCallArgumentsOffset, right: servedEntries(index, each: wordBytes)))
 	end 'servedArgument'
 
 	// libraryServed loads the library that the request names, which the system gets as the program wrote it. The current directory and
 	// the environment that the system looks in are the program's at the open, which the worker was started with.
-	function libraryServed(served Count) returns Count
-		let library = foreignLibraryIn(served, name: servedArgument(served, index: 0))
+	function libraryServed(served Count, serving Count) returns Count
+		let library = foreignLibraryIn(served, serving: serving, name: servedArgument(serving, index: 0))
 		if library == 0 then return foreignNotFound
 		let count = wordAt(served, offset: servedLibraryCount)
 		let next = __Raw.wrappingAdd(count, right: 1)
@@ -729,37 +879,36 @@
 	end 'libraryServed'
 
 	// functionServed finds a function in the libraries, in the order they were loaded, and keeps it and its stub under its index.
-	function functionServed(served Count) returns Count
-		// Read before a library may run: a look up loads the one that a function is forwarded to.
-		let index = wordAt(wordAt(served, offset: servedView), offset: foreignIndexOffset)
+	function functionServed(served Count, serving Count) returns Count
+		let index = wordAt(serving, offset: servingIndex)
 		if index >= foreignMostWords then servedRefused(foreignRequestRefused)
-		let name = servedArgument(served, index: foreignLookUpName)
+		let name = servedArgument(serving, index: foreignLookUpName)
 		var address = 0 as Count
 		for i in 0 upto wordAt(served, offset: servedLibraryCount) 'libraries'
 			address = foreignFunctionIn(wordAt(wordAt(served, offset: servedLibraries), offset: servedEntries(i, each: wordBytes)), name: name)
 			if address != 0 then break
 		end 'libraries'
 		if address == 0 'missing'
-			notFoundTold(served)
+			notFoundTold(served, serving: serving)
 			return foreignNotFound
 		end 'missing'
 		let entry = servedEntries(index, each: servedFunctionBytes)
 		let functions = servedRoomOf(fieldAt(served, offset: servedFunctions), bytes: __Raw.wrappingAdd(entry, right: servedFunctionBytes))
 		__Raw.storeWord(functions, offset: entry, value: address)
-		__Raw.storeWord(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset), value: __Raw.wrappingAdd(__Raw.codeStartAddress(), right: servedArgument(served, index: foreignLookUpStub)))
+		__Raw.storeWord(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset), value: __Raw.wrappingAdd(__Raw.codeStartAddress(), right: servedArgument(serving, index: foreignLookUpStub)))
 		return foreignOk
 	end 'functionServed'
 
 	// callServed calls the function of the request's index through its stub, which reads the arguments in the record of the call, and gives
 	// the result word.
-	function callServed(served Count) returns Count
+	function callServed(served Count, serving Count) returns Count
 		let view = wordAt(served, offset: servedView)
-		let entry = servedEntries(wordAt(view, offset: foreignIndexOffset), each: servedFunctionBytes)
+		let entry = servedEntries(wordAt(serving, offset: servingIndex), each: servedFunctionBytes)
 		if entry >= wordAt(served, offset: servedFunctions + wordBytes) then servedRefused(foreignRequestRefused)
 		let functions = wordAt(served, offset: servedFunctions)
 		let address = wordAt(functions, offset: entry)
 		if address == 0 then servedRefused(foreignRequestRefused)
-		let call = wordAt(served, offset: servedCall)
+		let call = wordAt(serving, offset: servingCall)
 		__Raw.storeWord(call, offset: foreignCallFunctionOffset, value: address)
 		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: wordAt(served, offset: servedErrnoPlace))
 		let result = __Raw.callCode1(wordAt(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset)), arg1: call)
@@ -769,17 +918,17 @@
 	end 'callServed'
 
 	// textServed gives the program the zero-terminated text that a call gave, or says that it has no room.
-	function textServed(served Count, text Count) returns Count
+	function textServed(served Count, serving Count, text Count) returns Count
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignResultOffset, value: 0 if text == 0 else 1)
 		if text == 0 then return foreignOk
-		return foreignOk if servedText(served, text: text, length: terminatedLength(text)) else foreignTooLarge
+		return foreignOk if servedText(served, areaEnd: wordAt(serving, offset: servingEnd), text: text, length: terminatedLength(text)) else foreignTooLarge
 	end 'textServed'
 
 	// servedText copies the text of a reply to where the area of its request ended, and says whether the section and the memory have room.
-	function servedText(served Count, text Count, length Count) returns bool
+	function servedText(served Count, areaEnd Count, text Count, length Count) returns bool
 		if length > foreignSectionBytes then return false
 		let view = wordAt(served, offset: servedView)
-		let until = __Raw.wrappingAdd(foreignAreaOffset, right: wordAt(served, offset: servedAreaEnd))
+		let until = __Raw.wrappingAdd(foreignAreaOffset, right: areaEnd)
 		if not servedRoomIn(served, until: __Raw.wrappingAdd(until, right: length)) then return false
 		if length != 0 then copyBytes(text, target: __Raw.wrappingAdd(view, right: until), count: length)
 		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: length)
@@ -788,7 +937,7 @@
 
 	// servedReason writes the reason of a reply, empty for a length of 0 and where there is no room for it. One that is longer than a
 	// reason may be ends before the first character that does not fit whole.
-	function servedReason(served Count, reason Count, length Count)
+	function servedReason(served Count, areaEnd Count, reason Count, length Count)
 		var bytes = length
 		if length > foreignReasonBytes 'cut'
 			bytes = foreignReasonBytes
@@ -796,7 +945,7 @@
 				bytes = __Raw.wrappingSub(bytes, right: 1)
 			end 'inside'
 		end 'cut'
-		if not servedText(served, text: reason, length: bytes) then __Raw.storeWord(wordAt(served, offset: servedView), offset: foreignTextBytesOffset, value: 0)
+		if not servedText(served, areaEnd: areaEnd, text: reason, length: bytes) then __Raw.storeWord(wordAt(served, offset: servedView), offset: foreignTextBytesOffset, value: 0)
 	end 'servedReason'
 
 	// What the top two bits of a byte are that goes on with a character of UTF-8.
@@ -830,4 +979,18 @@
 		__Raw.storeWord(room, offset: wordBytes, value: capacity)
 		return wider
 	end 'foreignRoomOf'
+
+	// foreignRoomMoved has the two words at target be those of a room, which then has none.
+	function foreignRoomMoved(room Count, target Count)
+		__Raw.storeWord(target, offset: 0, value: wordAt(room, offset: 0))
+		__Raw.storeWord(target, offset: wordBytes, value: wordAt(room, offset: wordBytes))
+		__Raw.storeWord(room, offset: 0, value: 0)
+		__Raw.storeWord(room, offset: wordBytes, value: 0)
+	end 'foreignRoomMoved'
+
+	// foreignRoomLetGo gives back what a room has, of which its two words then still tell.
+	function foreignRoomLetGo(room Count)
+		let buffer = wordAt(room, offset: 0)
+		if buffer != 0 then servedPagesFreed(buffer, bytes: wordAt(room, offset: wordBytes))
+	end 'foreignRoomLetGo'
 #endif

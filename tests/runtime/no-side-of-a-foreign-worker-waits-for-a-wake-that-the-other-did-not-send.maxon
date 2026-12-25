@@ -1,0 +1,90 @@
+// The program and the worker of a foreign library wake each other only where the other sleeps, and neither ever waits for a wake that was
+// not sent or takes one that was sent for an earlier message: 100,000 calls of C's abs end, each with its own result. The program pauses for
+// a random time after it has asked, so that the reply comes before it says that it sleeps, while it does and after it has. In every
+// other call it then looks for the reply without a sleep, and asks again a random time after it is there, so that the request comes to a
+// worker that is about to sleep. The pauses are drawn from a fixed seed in steps of about a nanosecond, since what they are to hit is as
+// short. A wake that is lost leaves both sides asleep, which ends the test by its deadline; one too many ends the worker or makes
+// the reply a malformed one.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> 100000 calls each gave their own result: true
+
+#if os(Windows) or os(Linux)
+	// How many steps a pause may have.
+	typealias PauseLength = int(1 to 20000)
+
+	typealias PauseLengths = Array with PauseLength
+
+	let calls = 100000 as Count
+
+	let seed = 0xA0761D6478BD642F as RandomBits
+
+	let absIndex = 0 as Count
+
+	let mostLooks = 100000 as Count
+
+	// A pause has fewer steps than one of these: none at all, about what a side takes from its message to its sleep, more than that, and more
+	// than a call with two wakes takes.
+	let pauses = [1, 100, 300, 1000, 20000] as PauseLengths
+
+	// paused draws numbers for a random time and gives the state after it.
+	function paused(state RandomBits) returns RandomBits
+		var next = drawn(state)
+		let most = try pauses.get((next / 16 mod 64 mod 5) as Count) otherwise panic("no such pause")
+		for _ in 0 upto (next / 1024) as Count mod (most as Count) 'steps'
+			next = drawn(next)
+		end 'steps'
+		return next
+	end 'paused'
+
+	// lookedFor looks for the reply of a number until it is there, or for longer than most calls take: the worker may need this processor.
+	function lookedFor(view Count, number Count)
+		for _ in 0 upto mostLooks 'looks'
+			if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number then return
+		end 'looks'
+	end 'lookedFor'
+
+	function openedC() returns Count
+		#if os(Windows)
+			return workerOf("ucrtbase.dll")
+		#else
+			return clibrary()
+		#endif
+	end 'openedC'
+
+	function harness() returns ExitCode
+		let worker = openedC()
+		let view = wordAt(worker, offset: foreignView)
+		known(worker, index: absIndex, name: "abs", words: 1)
+		var state = seed
+		var right = true
+		for call in 0 upto calls 'calls'
+			done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of abs")
+			foreignWord(worker, at: argumentAt(0), value: __Raw.wrappingSub(0, right: call))
+			foreignPosted(worker, kind: foreignKindCallWord, index: absIndex)
+			let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+			state = paused(state)
+			if call mod 2 == 0 then lookedFor(view, number: number)
+			let wait = foreignAwaited(worker)
+			if wait != ForeignWait.replied then panic("the wait for the call {call} ended with no reply")
+			if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) != number then panic("a wake came before the reply to the call {call}")
+			done(worker, status: foreignReplied(worker, kind: foreignKindCallWord), step: "the call {call}")
+			if (foreignResult(worker) and lowHalfMask) != call then right = false
+			state = paused(state)
+		end 'calls'
+		foreignClose(worker)
+		print("{calls} calls each gave their own result: {right}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

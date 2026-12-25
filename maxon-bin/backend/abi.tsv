@@ -1106,9 +1106,13 @@ const	selectorBytes	4	words	runtime	-	the size of a selector.
 # the words of a reply, and the area of the request, which has the argument words, the list of places, whose entries are the offsets in the
 # area of the words that hold a block's offset, and the blocks. What the worker gives back as a text goes where the area ends. The
 # program writes no word of a reply, and believes none that the worker may have written.
+#
+# Each side has a word that says whether it sleeps, by which the other knows whether to wake it (foreignSleeps, foreignWakeOwed). A new
+# section says that both sleep, and so does any value that is none of the three: whatever a library writes over the word of a side that
+# sleeps, foreignSideAwake alone would keep it from being woken.
 const	foreignVersionOffset	0	words	runtime	-	where the section holds the version of its layout, which the program writes before the worker starts.
 const	foreignKindOffset	1	words	runtime	-	where a request holds its kind.
-const	foreignNumberOffset	2	words	runtime	-	where a request holds its number, counted up from 1 for each worker and never used again; a zeroed section holds the request numbered 0, the worker's start (foreignKindStarted).
+const	foreignNumberOffset	2	words	runtime	-	where a request holds its number, counted up from 1 for each worker and never used again, which the program writes last; a zeroed section holds the request numbered 0, the worker's start (foreignKindStarted).
 const	foreignIndexOffset	3	words	runtime	-	where a look up and a call hold the index of the function they are of.
 const	foreignArgumentCountOffset	4	words	runtime	-	where a request holds the count of its argument words.
 const	foreignPlaceCountOffset	5	words	runtime	-	where a request holds the count of its places.
@@ -1120,9 +1124,15 @@ const	foreignReplyErrnoOffset	10	words	runtime	-	where a reply holds the C runti
 const	foreignResultOffset	11	words	runtime	-	where a reply holds the result word: of a returned text, 0 for a null pointer and anything else for a text.
 const	foreignTextBytesOffset	12	words	runtime	-	where a reply holds the length in bytes of its text, which lies where the request's area ends: the text that a call returned, or the reason of a reply of foreignNotFound or foreignNotStarted.
 const	foreignStampOffset	13	words	runtime	-	where the section holds the build ID of the program's code, which the program writes before the worker starts and the worker compares with its own before anything else.
-const	foreignAreaOffset	14	words	runtime	-	where the area of a request starts, a multiple of foreignBlockAlignment.
+const	foreignAreaStartOffset	14	words	runtime	-	where a request holds where its area starts, in bytes from foreignAreaOffset and a multiple of foreignBlockAlignment: past the area of the request that it is made during, and 0 where it is made during none.
+const	foreignProgramSleepOffset	15	words	runtime	-	where the section says whether the program sleeps until the worker's next message: foreignSideAsleep, foreignSideAwake or foreignSideWoken.
+const	foreignWorkerSleepOffset	16	words	runtime	-	where the section says whether the worker sleeps until the next request, as foreignProgramSleepOffset does of the program.
+const	foreignAreaOffset	18	words	runtime	-	where the areas start, a multiple of foreignBlockAlignment.
 const	foreignBlockAlignment	16	plain	runtime	-	what the offset of a block in the area is a multiple of: the alignment of what C's malloc gives.
-const	foreignLayoutVersion	3	plain	runtime	-	the version of the section's layout.
+const	foreignSideAsleep	0	plain	runtime	-	what a side writes in its word before it looks for a message a last time and sleeps.
+const	foreignSideAwake	1	plain	runtime	-	what the word of a side holds that is to be sent no wake.
+const	foreignSideWoken	2	plain	runtime	-	what the other side writes in the word as it sends a wake, which the side whose word it is then takes, once.
+const	foreignLayoutVersion	4	plain	runtime	-	the version of the section's layout.
 const	foreignSectionBytes	1073741824	plain	runtime	-	the size of the section, reserved whole and committed as a call needs it.
 const	foreignReasonBytes	4096	plain	runtime	-	the most bytes of the text that gives the reason of a reply of foreignNotFound or foreignNotStarted: the worker cuts a longer one, and a longer length is no reply that a worker writes.
 const	foreignKindStarted	0	plain	runtime	-	the kind of the request numbered 0, the worker's start, which the worker answers by itself once it has mapped the section and found it to be of its program's layout and build.
@@ -1140,6 +1150,28 @@ const	foreignCrashed	5	plain	runtime	-	the status of the request during which th
 const	foreignExited	6	plain	runtime	-	the status of the request during which the library ended the worker, whose detail is the exit code.
 const	foreignEnded	7	plain	runtime	-	the status of every request after the worker died.
 const	foreignNotStarted	8	plain	runtime	-	the status of a worker's reply that it serves no request, whose text says why, and of every request to a worker that was not started, whose detail is the system's error of the step that failed.
+const	foreignCallbackAsked	9	plain	runtime	-	the status of a message of the worker that is no reply: C calls the program back.
+
+# The program's record of a request, in words from its start (runtime/foreign.maxon, foreignEnter): on the frame of the code of a C function
+# for a call, so that a request that is made while C runs has another, and within the worker's record for any other request.
+const	foreignRequestParentOffset	0	words	runtime	-	where the record of a request holds the address of the one that it is made during, or of the worker's own.
+const	foreignRequestNumberOffset	1	words	runtime	-	where the record of a request holds its number.
+const	foreignRequestStartOffset	2	words	runtime	-	where the record of a request holds where its area starts (foreignAreaStartOffset).
+const	foreignRequestArgumentsOffset	3	words	runtime	-	where the record of a request holds the count of its argument words.
+const	foreignRequestPlacesOffset	4	words	runtime	-	where the record of a request holds the count of its places.
+const	foreignRequestPlaceRoomOffset	5	words	runtime	-	where the record of a request holds how many places its list has room for.
+const	foreignRequestEndOffset	6	words	runtime	-	where the record of a request holds the length of its area so far.
+const	foreignRequestBlockOffset	7	words	runtime	-	where the record of a request holds the offset of its last block in the area.
+const	foreignRequestAnswerOffset	8	words	runtime	-	where the record of a request holds its answer, in which the foreignAnswer rows are offsets.
+const	foreignRequestTakenOffset	14	words	runtime	-	where the record of a request holds the room of the program's own copy of what C left (foreignTaken): its address and its size.
+const	foreignRequestBytes	16	words	runtime ir	-	the size of the record of a request.
+const	foreignAnswerResultOffset	0	words	runtime	-	where an answer holds the result word.
+const	foreignAnswerDetailOffset	1	words	runtime	-	where an answer holds what its status has a detail for: an error of the system's, or the code that the worker ended with.
+const	foreignAnswerLastErrorOffset	2	words	runtime	-	where an answer holds GetLastError as the call left it.
+const	foreignAnswerErrnoOffset	3	words	runtime	-	where an answer holds errno as the call left it.
+const	foreignAnswerTextOffset	4	words	runtime	-	where an answer holds its text, a box of the runtime's own, or noBox.
+const	foreignAnswerTextBytesOffset	5	words	runtime	-	where an answer holds the length in bytes of its text.
+const	foreignAnswerBytes	6	words	runtime	-	the size of an answer.
 
 # A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
 # with its record at the top of the reserve, so a stack given back to the system takes its record with it.

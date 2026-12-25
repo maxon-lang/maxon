@@ -6116,7 +6116,8 @@ one copy takes them out of the shared memory once C has returned (`rt.foreign.ta
 number of the copy is held to the range of its declared type (`rangeCheck`, `floatInside`), as is the word of a result, a miss being
 `outOfRange`, and every pointer that may not be null to that (`nullPointer`); only after the last check is the first value made, and the first
 argument changed. An array that crosses in one copy and whose elements are of a type that takes any bytes needs no check, and is copied from
-the shared memory straight into its buffer. A NaN and an infinity pass only where the declared type is all of `CFloat` or `CDouble`. A
+the shared memory straight into its buffer. An array gets as many elements as it was lent with, which made its block, and a program whose
+array has another length by then stops there (`rt.foreign.lengthKept`). A NaN and an infinity pass only where the declared type is all of `CFloat` or `CDouble`. A
 `bool` is false where its byte is 0. A text is a `String` of the bytes C gave, whether or not they are UTF-8.
 
 `open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
@@ -6156,8 +6157,8 @@ address of the place for its bytes: the stub writes as many as the record has th
 that goes by address is copied into the stub's own frame, above the outgoing arguments, at a multiple of 16, and a result in memory is written to room
 there first. A frame of more than a page touches each of its pages in order.
 
-The runtime's part is in two files: `runtime/foreign.maxon` has the request, the reading of the reply and the worker's loop, and
-`runtime/windows_foreign.maxon` what Windows does for them: the start and the end of the worker, the wake and the wait on each side, and the
+In the runtime, `runtime/foreign.maxon` has the request, the reading of the reply and the worker's loop, and
+`runtime/windows_foreign.maxon` and `runtime/linux_foreign.maxon` what each system does for them: the start and the end of the worker, the wake and the wait on each side, and the
 load of a library and the look up of a function.
 
 A request is a head and an **area**, both in the section that the two processes share (the `foreign` rows of `abi.tsv`, whose
@@ -6167,16 +6168,41 @@ what an argument points at. A word that points at a block holds the block's offs
 such word, which may be an argument or an aligned word within a block. `begin` says how many argument words there are and the most
 places that the call can have, `foreignBlockMade` makes a block of a number of bytes, whose offset `foreignBlock` then gives, and
 `foreignPlace` adds a place to the list; `foreignBlockLent` is these three for a number of entries of a size, whose product it holds to
-the area before it makes it, and `foreignLent` is that with the bytes of a text. The worker takes the counts, the end of the area and
-each place from the section, holds each to the area and ends itself where one is past it, makes an address of each word that a place
-names, and copies the argument words to its own memory before it calls C.
+the area before it makes it, and `foreignLent` is that with the bytes of a text. The worker takes the counts, the start and the end of
+the area and each place from the section, holds the area to the section and each of the others to the area, ends itself where one is
+past it, makes an address of each word that a place names, and copies the argument words to its own memory before it calls C.
+
+Each side holds what it knows of a request on the frame that makes it or serves it, and in no memory that another request uses. The
+code of a C function has the program's **record of the request** on its frame (the `foreignRequest` rows of `abi.tsv`):
+`rt.foreign.enter` chains it to that of the request around it, every other entry is then of it, and `rt.foreign.leave`, a drop of
+the function's own scope (`PendingDrop.ofForeignCall`), takes it out again on every way out, an error included. The copy of what C
+left lies in memory of the record's own, which the next call that needs some takes over when the record goes. The load of a
+library, a look up and the close have the one record that lies in what the program keeps of the worker. In the worker, `requestServed` has on its frame
+the number and the end of the area of the request that it serves and the record of the call that C's stub reads, which lies in pages
+of its own where the call has more arguments than the frame has room for. The areas are a stack: a request that is made while C runs
+in another starts past that one's area, at a multiple of 16, and every offset in an area counts from its own start.
 
 Every request, of a load, a look up, a call or the close, has a **number** that the program counts up for each worker and never uses
 again. The worker keeps it in its own memory before it runs any code of a library, and writes it into the reply last. The program
-accepts a reply with the number that it waits for and no other: a library can signal by itself that the worker has answered while its
-function still runs, and that function's own answer, which then comes during the next call, has the earlier number and ends the worker
-with `crashed`, as any malformed reply does. The worker refuses a wake that brings no new number, so C is never called twice for one
-request.
+accepts a reply with the number that it waits for and no other: a library can signal by itself that the worker has answered while
+its function still runs, and that function's own answer, which then comes during the next call, has the earlier number and ends the
+worker with `crashed`, as any malformed reply does. The worker takes the request after the last one that it took and no other, and
+refuses a wake that brings none, so C is never called twice for one request.
+
+A side writes its message whole and then its number, with a store that no earlier one passes, and the other reads the number first,
+so that whoever reads a number reads the rest of the same message. It then **wakes** the other side only where that sleeps. Each
+side has a word in the section that says so (`foreignProgramSleepOffset`, `foreignWorkerSleepOffset`). A side that waits exchanges
+`foreignSideAsleep` into its word, looks for the message once more, and only then waits for the wake (`foreignSleeps`); the other
+writes the number and then exchanges `foreignSideWoken` for whatever but `foreignSideAwake` the word holds, and sends a wake exactly
+where it did (`foreignWakeOwed`). The exchange and the number are ordered on every processor, so of the two sides one sees what the
+other wrote: the message is found, or the wake is sent. A side that finds its message exchanges `foreignSideAwake` back, and learns
+by it whether a wake was sent all the same, which it then takes, so that none is left for a later message. A library may write over
+the words. Any value but the three reads as asleep, so what that costs is a wake that nobody needed.
+
+A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAsked`, the one
+place that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. No program gives C a
+function to call, and that function answers nothing, so the message is a malformed reply. The inliner copies it into no caller
+(`isLinkReplaced`, `maxon-bin/ir/linkswaps.maxon`), so that a link can put another in its place.
 
 The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
 C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to

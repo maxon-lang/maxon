@@ -1,0 +1,114 @@
+// What C wrote for an array that it was lent to change goes back to as many elements as the array was lent with. Where the array has another
+// length by then, the program stops and copies nothing: a copy by the new length would read past the array's block of the request. The
+// check of ownership refuses each program that changes the length, so a green thread of the test's does it by hand, while it answers the
+// call as a worker does.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// with: runtime/drains
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: an array that a C function was lent changed its length during the call
+// An array is copied at once where any bits are an element, and else element by element.
+// expect-ir: Lender.whole calls rt.foreign.toArray
+// expect-ir: Lender.whole calls rt.foreign.lengthKept
+// expect-ir: Lender.ranged does not call rt.foreign.toArray
+// expect-ir: Lender.ranged calls rt.foreign.lengthKept
+//> an array of the length that it was lent with: 107 108
+
+#if os(Windows)
+	export typealias Score = int(-1 to 1000) implements CInt
+
+	export typealias Scores = Array with Score
+
+	export typealias Numbers = Array with CInt64
+
+	// The value here is a box that the test makes: the word of its worker alone.
+	export foreign type Lender has library "none.dll"
+		foreign function whole(mutates list Numbers) returns CInt8
+		foreign function ranged(mutates list Scores) returns CInt8
+	end 'Lender'
+
+	// Lending is what a call of the test is made with. Its value too is a box that the test makes, of these two words.
+	type Lending
+		export var lender as Lender
+		export var list as Numbers
+	end 'Lending'
+
+	let lentLength = 2 as Count
+
+	let grownLength = 3 as Count
+
+	// What the worker of the test adds to each number.
+	let added = 100 as Count
+
+	function asks(mutates lending Lending) returns Count
+		_ = try lending.lender.whole(lending.list) otherwise panic("the call of the test failed")
+		print("an array of the length that it was lent with:")
+		for n in lending.list 'numbers'
+			print(" {n}")
+		end 'numbers'
+		print("\n")
+		return 0
+	end 'asks'
+
+	// answers does what C does with the next request of a worker's record, and answers it.
+	function answers(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		enterBlocking()
+		let wait = __Raw.callImport2("WaitForSingleObject", arg1: wordAt(record, offset: foreignRequestEvent), arg2: waitForever)
+		exitBlocking()
+		if dword(wait) != waitObjectSignalled then panic("the test's worker was not woken")
+		let view = wordAt(record, offset: foreignView)
+		let block = fieldAt(foreignArea(view), offset: wordAt(foreignArea(view), offset: argumentAt(0)))
+		for i in 0 upto lentLength 'numbers'
+			let at = argumentAt(i)
+			__Raw.storeWord(block, offset: at, value: __Raw.wrappingAdd(wordAt(block, offset: at), right: added))
+		end 'numbers'
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignOk)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: 0)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: __Raw.loadAcquire(view, offset: foreignNumberOffset))
+		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset) then _ = __Raw.callImport1("SetEvent", arg1: wordAt(record, offset: foreignReplyEvent))
+		return 0
+	end 'answers'
+
+	function grows(g Count) returns Count
+		__Raw.storeWord(greenArgument(g, index: 1), offset: arrayLengthOffset, value: grownLength)
+		return answers(g)
+	end 'grows'
+
+	function harness() returns ExitCode
+		let record = sectionMade()
+		// An event that is never set stands for the process, which never ends.
+		__Raw.storeWord(record, offset: foreignProcess, value: __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 0, arg4: 0))
+		let box = allocUncounted(wordBytes)
+		__Raw.storeWord(box, offset: 0, value: record)
+		let list = arrayRoom(grownLength, elementBytes: wordBytes)
+		for i in 0 upto grownLength 'numbers'
+			__Raw.storeWord(collectionData(list), offset: argumentAt(i), value: __Raw.wrappingAdd(i, right: 7))
+		end 'numbers'
+		__Raw.storeWord(list, offset: arrayLengthOffset, value: lentLength)
+		let lending = allocUncounted(wordBytes * 2)
+		__Raw.storeWord(lending, offset: 0, value: box)
+		__Raw.storeWord(lending, offset: wordBytes, value: list)
+		// A value that is passed mutates is passed as the address of the variable that holds its box.
+		var held = lending
+		_ = startParty(__Raw.codeAddress("answers"), argument: record)
+		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+		_ = startParty(__Raw.codeAddress("grows"), argument: record, second: list)
+		_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+		return 0
+	end 'harness'
+
+	// rangedOf has the program hold a call of the other function, which the claims above are of.
+	export function rangedOf(mutates c Lender, mutates list Scores) returns CInt8 throws ForeignError
+		return try c.ranged(list)
+	end 'rangedOf'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -184,18 +184,17 @@ function pointerWordsAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'pointerWordsAt'
 
 // ForeignArgument is an argument of a call that is being lowered: how it crosses, the register that the function is given, which is the
-// address of the caller's place for one that C may write, the offset of its word in the request, and where in the area the block is that
-// C may write, noReg for none.
+// address of the caller's place for one that C may write, the offset of its word in the request, and the block that C may write.
 type ForeignArgument
 	var ty as ast.TypeID
 	var conv as ast.Convention
 	var crossing as ast.ForeignCrossing
 	var given as Reg
 	var at as Reg
-	var block as Reg
+	var lent as LentBlock
 
 	static function make(param ast.ParamSpec, consumes crossing ast.ForeignCrossing, given Reg, at Reg) returns ForeignArgument
-		return ForeignArgument{ty: param.ty, conv: param.conv, crossing: crossing, given: given, at: at, block: noReg}
+		return ForeignArgument{ty: param.ty, conv: param.conv, crossing: crossing, given: given, at: at, lent: LentBlock.none()}
 	end 'make'
 
 	function isWritten() returns bool
@@ -223,6 +222,29 @@ end 'ForeignArgument'
 
 typealias ForeignArguments = Array with ForeignArgument
 
+// LentBlock is a block that C may write: its offset in the area, noReg for no such block, and how many elements it has room for where it
+// is an array's, noReg for any other.
+type LentBlock
+	export let at as Reg
+	export let count as Reg
+
+	static function none() returns LentBlock
+		return LentBlock{at: noReg, count: noReg}
+	end 'none'
+
+	static function one(at Reg) returns LentBlock
+		return LentBlock{at: at, count: noReg}
+	end 'one'
+
+	static function many(at Reg, count Reg) returns LentBlock
+		return LentBlock{at: at, count: count}
+	end 'many'
+
+	function isGiven() returns bool
+		return at != noReg
+	end 'isGiven'
+end 'LentBlock'
+
 // recordPlaces is how many words point at a block for a record, or for a value that C gets the address of: the word that points at it,
 // and each text in it.
 function recordPlaces(value ast.CValue) returns Count
@@ -241,6 +263,18 @@ function crossesPointer(crossing ast.ForeignCrossing) returns bool
 	end 'crossing'
 end 'crossesPointer'
 
+// enterForeign has the call that is being lowered be the one which the entries of its worker are of, until the function is left on any
+// way: its record is on the function's own frame (runtime/foreign.maxon, foreignEnter).
+function enterForeign(mutates l Lowerer, worker Reg)
+	let request = newReg(l, kind: IrKind.kindScalar)
+	let area = l.b.frameArea(request, words: foreignRequestBytes / wordBytes)
+	emit(l, i: area)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignEnter, args: argsOf2(worker, b: request), routine: ast.noFunc)
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	emit(l, i: newStoreSlot(slot, src: worker, borrow: false))
+	l.scopeAt(table.predecessor(l.scopes.count())).drops.push(PendingDrop.ofForeignCall(slot))
+end 'enterForeign'
+
 // lowerForeignCall begins the request of a call, gives it each argument, makes the call, and gives its result and what C wrote for its
 // arguments. All that C gave is copied out of the shared memory once and checked before any of it is given (requireValue), so a call
 // that fails changes nothing.
@@ -248,6 +282,7 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let result = ast.foreignResult(p, ms: ms, from: entry.module, name: entry.name, t: entry.retTy)
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	enterForeign(l, worker: worker)
 	let cName = strReg(l, value: entry.name)
 	var call = ForeignCall.make(worker, cName: cName, from: entry.module)
 	var arguments = foreignArguments(l, p: p, ms: ms, entry: entry)
@@ -257,9 +292,9 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var first = noReg
 	for i in 0 upto arguments.count() 'written'
 		if not comesBack(p, ms: ms, call: call, argument: arguments.get(i)) then continue 'written'
-		let block = lendWritten(l, p: p, ms: ms, call: call, argument: arguments.get(i))
-		arguments.get(i).block = block
-		if first == noReg then first = block
+		let lent = lendWritten(l, p: p, ms: ms, call: call, argument: arguments.get(i))
+		if first == noReg then first = lent.at
+		arguments.get(i).lent = lent
 	end 'written'
 	var resultBlock = noReg
 	if resultBytes.isSome() 'resultPlace'
@@ -269,9 +304,9 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'resultPlace'
 	let until = runtime(l, symbol: Rt.rtForeignRequested, kind: IrKind.kindScalar, args: argsOf1(worker)) if first != noReg else noReg
 	for i in 0 upto arguments.count() 'others'
-		if arguments.get(i).block != noReg then continue 'others'
-		let block = lendArgument(l, p: p, ms: ms, call: call, argument: arguments.get(i))
-		arguments.get(i).block = block
+		if arguments.get(i).lent.isGiven() then continue 'others'
+		let lent = lendArgument(l, p: p, ms: ms, call: call, argument: arguments.get(i))
+		arguments.get(i).lent = lent
 	end 'others'
 	let index = countReg(l, value: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn))
 	let text = foreignAsked(l, p: p, ms: ms, result: result, args: argsOf3(worker, b: index, c: cName), t: entry.retTy)
@@ -389,9 +424,8 @@ function blockPlace(mutates l Lowerer, area Reg, block Reg) returns Reg
 	return wrappingBin(l, op: BinOp.binAdd, a: area, b: block, unsigned: true)
 end 'blockPlace'
 
-// lendWritten makes the block of an argument that C may write, with the value that the caller's place has for a `mutates` one, and gives
-// its offset.
-function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns Reg
+// lendWritten makes the block of an argument that C may write, with the value that the caller's place has for a `mutates` one.
+function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns LentBlock
 	if argument.conv == ast.Convention.convSets 'set'
 		let bytes = match argument.crossing 'crossing'
 			address(value, _) gives value.size
@@ -402,11 +436,11 @@ function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			callback(fault) gives panic("ir: {fault.place} does not cross to C")
 			refused(fault) gives panic("ir: {fault.place} does not cross to C")
 		end 'crossing'
-		return lendOne(l, p: p, ms: ms, call: call, at: argument.at, bytes: bytes, cleared: true)
+		return LentBlock.one(lendOne(l, p: p, ms: ms, call: call, at: argument.at, bytes: bytes, cleared: true))
 	end 'set'
 	let held = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty))
 	return match argument.crossing 'crossing'
-		address(value, _) gives lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: held)
+		address(value, _) gives LentBlock.one(lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: held))
 		elements(element) gives lendElements(l, p: p, ms: ms, call: call, at: argument.at, element: element, t: argument.ty, arr: held)
 		pointer(_) gives panic("ir: a foreign pointer that C changes")
 		byValue(_) gives panic("ir: a parameter that C writes and gets by value")
@@ -416,9 +450,9 @@ function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'crossing'
 end 'lendWritten'
 
-// lendArgument gives the call an argument whose value nothing brings back from the program's copy, and gives the offset of the block of
-// one that C may write all the same (comesBack), noReg for any other.
-function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns Reg
+// lendArgument gives the call an argument whose value nothing brings back from the program's copy, and gives the block of one that C may
+// write all the same (comesBack).
+function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument) returns LentBlock
 	if argument.isWritten() then return lendWritten(l, p: p, ms: ms, call: call, argument: argument)
 	match argument.crossing 'crossing'
 		byValue(value) then lendByValue(l, p: p, ms: ms, call: call, argument: argument, value: value)
@@ -429,7 +463,7 @@ function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		callback(fault) then panic("ir: {fault.place} does not cross to C")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
-	return noReg
+	return LentBlock.none()
 end 'lendArgument'
 
 // lendRecord lends the call the address of a record, which C has as value, or null for the none of an Option.
@@ -464,21 +498,16 @@ function lendValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return block
 end 'lendValue'
 
-// lendElements makes the block of the elements of arr, an array of the type t each of which C has as element, and gives its offset.
-function lendElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, element ast.CValue, t ast.TypeID, arr Reg) returns Reg
-	let elements = elementsOf(l, p: p, ms: ms, t: t, arr: arr, element: element)
+// lendElements makes the block of the elements of arr, an array of the type t each of which C has as element.
+function lendElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, element ast.CValue, t ast.TypeID, arr Reg) returns LentBlock
+	let box = arrayOf(l, p: p, ms: ms, site: diag.Site.make(l.module, offset: 0), t: t)
+	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let elements = ForeignElements.of(l, p: p, ms: ms, t: t, count: count, step: element.size)
 	let block = lendBlock(l, p: p, ms: ms, call: call, at: at, count: elements.count, each: element.size, cleared: element.isPadded())
 	let base = blockPlace(l, area: call.area, block: block)
 	writeElements(l, p: p, ms: ms, call: call, place: ForeignPlace.at(base), elements: elements, arr: arr)
-	return block
+	return LentBlock.many(block, count: count)
 end 'lendElements'
-
-// elementsOf are the elements of arr, an array of the type t each of which C has as element.
-function elementsOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, arr Reg, element ast.CValue) returns ForeignElements
-	let box = arrayOf(l, p: p, ms: ms, site: diag.Site.make(l.module, offset: 0), t: t)
-	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	return ForeignElements.of(l, p: p, ms: ms, t: t, count: count, step: element.size)
-end 'elementsOf'
 
 // foreignAsked makes the call of args, whose result is of the type t, and gives the slot that owns the text it gave, or noSlot for a
 // result that is none.
@@ -510,7 +539,7 @@ end 'givesText'
 
 // requireArgument has the call fail where what C wrote for the argument, in the program's copy of the area at taken, is no value of its type.
 function requireArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, taken Reg)
-	let place = ForeignPlace.at(blockPlace(l, area: taken, block: argument.block))
+	let place = ForeignPlace.at(blockPlace(l, area: taken, block: argument.lent.at))
 	match argument.crossing 'crossing'
 		address(_, _) then requireValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty)
 		elements(element) then requireArray(l, p: p, ms: ms, call: call, argument: argument, place: place, element: element)
@@ -528,8 +557,7 @@ function requireWritten(mutates l Lowerer, mutates call ForeignCall, place Forei
 end 'requireWritten'
 
 function requireArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, place ForeignPlace, element ast.CValue)
-	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged)
-	let elements = elementsOf(l, p: p, ms: ms, t: argument.ty, arr: arr, element: element)
+	let elements = ForeignElements.of(l, p: p, ms: ms, t: argument.ty, count: argument.lent.count, step: element.size)
 	requireElements(l, p: p, ms: ms, call: call, place: place, elements: elements)
 end 'requireArray'
 
@@ -537,7 +565,7 @@ end 'requireArray'
 // area itself where that copy has no part of it (comesBack).
 function giveArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, taken Reg)
 	let area = taken if comesBack(p, ms: ms, call: call, argument: argument) else call.area
-	let place = ForeignPlace.at(blockPlace(l, area: area, block: argument.block))
+	let place = ForeignPlace.at(blockPlace(l, area: area, block: argument.lent.at))
 	match argument.crossing 'crossing'
 		address(_, _) then giveValue(l, p: p, ms: ms, call: call, argument: argument, place: place)
 		elements(element) then giveArray(l, p: p, ms: ms, call: call, argument: argument, place: place, element: element)
@@ -560,9 +588,11 @@ function givePointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	giveAt(l, p: p, ms: ms, addr: argument.given, v: v, t: argument.ty)
 end 'givePointer'
 
+// giveArray gives each element of the caller's array what C wrote for it: of as many as the array was lent with, which it still has.
 function giveArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, place ForeignPlace, element ast.CValue)
 	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged)
-	let elements = elementsOf(l, p: p, ms: ms, t: argument.ty, arr: arr, element: element)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignLengthKept, args: argsOf2(arr, b: argument.lent.count), routine: ast.noFunc)
+	let elements = ForeignElements.of(l, p: p, ms: ms, t: argument.ty, count: argument.lent.count, step: element.size)
 	readElements(l, p: p, ms: ms, call: call, place: place, elements: elements, arr: arr)
 end 'giveArray'
 
