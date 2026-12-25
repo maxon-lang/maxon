@@ -1658,6 +1658,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 14:23:47 | 7bed0654 | A library beside the program is never passed over for the system's on macOS | 455716 | 8523 | 7357 | 7134 | 21542564 | 1675.6 | 1764.9 | eric-pc x64-windows | Lint +60.6% since f6d02133 | 4365 | 105194 | 2.4 | 1.3 | 2.4 | 31378 | — | 213776110879 (index 92.554894, 881374c7) |
 | 2026-12-25 14:30:57 | 8f25aada | A body that a syntax error refused refuses no caller | 455744 | 8590 | 7345 | 7183 | 21543332 | 1675.1 | 1762.9 | eric-pc x64-windows | Lint +58.3% since f6d02133 | 4373 | 105194 | 2.5 | 0.9 | 0.2 | 30944 | — | 213802692811 (index 92.746812, 7bed0654) |
 | 2026-12-25 14:54:02 | 56868450 | An error in a body refuses no caller for what the body would have said | 455841 | 8541 | 7718 | 7141 | 21547172 | 1677.0 | 1764.2 | eric-pc x64-windows | Lint +58.1% since f6d02133 | 4395 | 105194 | 0.8 | 0.4 | 1.5 | 30911 | — | 214131331831 (index 92.683982, 8f25aada) |
+| 2026-12-25 14:59:39 | 7c4c879b | A method that a parallel loop calls reads what its closures read, and a refusal there names what compiles | 456015 | 8510 | 7435 | 7179 | 21558308 | 1680.9 | 1767.8 | eric-pc x64-windows | Lint +58.4% since f6d02133 | 4397 | 105194 | 0.5 | 0.6 | 1.2 | 30979 | — | 214213599818 (index 92.629401, 56868450) |
 
 ## Accepted rises
 
@@ -2475,6 +2476,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 14:23:47 | 7bed0654 | eric-pc x64-windows | 6 | 49391541 | 10725.9 | 13875 | 1112.0 | 1.998 | 2.07 | 1.82 | — | 32818563 | 2.000 |
 | 2026-12-25 14:30:57 | 8f25aada | eric-pc x64-windows | 6 | 49391541 | 10725.9 | 13843 | 1118.4 | 1.998 | 2.23 | 1.84 | — | 32818563 | 2.000 |
 | 2026-12-25 14:54:02 | 56868450 | eric-pc x64-windows | 6 | 49407190 | 10726.5 | 14359 | 1111.2 | 1.998 | 2.22 | 1.89 | — | 32830471 | 2.000 |
+| 2026-12-25 14:59:39 | 7c4c879b | eric-pc x64-windows | 6 | 49422776 | 10726.9 | 13875 | 1114.3 | 1.998 | 2.11 | 1.79 | — | 32844999 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
