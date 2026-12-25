@@ -1,0 +1,54 @@
+// A record of texts that a C function is lent by address may be a part of the library value that the call is made on, as any other
+// value may. The record is the arguments of a print, which C of Windows reads one word after another.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 9: 55 32 115 101 118 101 110 32 119
+//> 5
+//> kept seven
+typealias Letters = Array with CUint8
+
+let roomBytes = 24 as CSize
+
+type Printed
+	export var number as CInt64
+	export var name as String
+	export var wide as WideText
+
+	static function make(number CInt64, consumes name String) returns Self
+		return Self{number: number, name: name, wide: WideText.from("w")}
+	end 'make'
+end 'Printed'
+
+foreign type Crt has library ["ucrtbase.dll", "ntdll.dll"]
+	export var printed as Printed
+	foreign function strlen(text String) returns CSize
+	foreign function _vsnprintf(mutates to Letters, size CSize, format String, arguments Printed) returns CInt
+end 'Crt'
+
+function crosses(mutates c Crt) throws ForeignError
+	var out = Letters.create(0)
+	for _ in 0 upto roomBytes 'room'
+		out.push(0)
+	end 'room'
+	let written = try c._vsnprintf(out, size: roomBytes, format: "%lld %s %ls", arguments: c.printed)
+	var left = written
+	print("{written}:")
+	for letter in out 'letters'
+		if left > 0 then print(" {letter}")
+		left = try left - 1 otherwise 0
+	end 'letters'
+	print("\n")
+	print("{try c.strlen(c.printed.name)}\n")
+	print("kept {c.printed.name}\n")
+end 'crosses'
+
+function main() returns ExitCode
+	var c = try Crt.open(Printed.make(7, name: "seven")) otherwise panic("the library does not open")
+	var code = 0 as ExitCode
+	try crosses(c) otherwise (error) 'failed'
+		print("{error}\n")
+		code = 1
+	end 'failed'
+	c.close()
+	return code
+end 'main'

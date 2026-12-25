@@ -1,0 +1,100 @@
+// A place that a call lends may be the whole of the value it is called on, also where the two have different types in generic
+// code: an associated type may be the type that implements the interface. So a generic function or a method that an extension
+// of an interface adds may replace the value behind it, which a foreign library's value that is lent does not go to, and which
+// meets no requirement. A `try` that falls back to another place gives either of them. A method of a foreign type that would
+// lend its whole `self` to be changed is refused where it returns it. A place that is surely a part is no such place.
+typealias Tally = int(0 to 1000)
+
+interface Me uses E
+	function me(mutates self) returns borrowed E
+end 'Me'
+
+interface Tallied uses N
+	function tally(mutates self) returns borrowed N
+end 'Tallied'
+
+interface Swapping uses E
+	function swap(mutates self, consumes by E) returns E
+end 'Swapping'
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+extension Libc implements Me with Libc, Tallied with Tally, Swapping with Libc
+	function me(mutates self) returns borrowed Libc
+		return self
+	end 'me'
+
+	function tally(mutates self) returns borrowed Tally
+		return clicks
+	end 'tally'
+end 'Libc'
+
+foreign type Marked uses Label has library "ucrtbase.dll"
+	export var label as Label
+
+	export function same(mutates self) returns borrowed Self
+		return self as Self
+	end 'same'
+end 'Marked'
+
+extension Me
+	function swap(mutates self, consumes by E) returns E
+		return exchange(self.me(), value: by)
+	end 'swap'
+
+	function swapTwice(mutates self, consumes by E) returns E
+		return self.swap(by)
+	end 'swapTwice'
+end 'Me'
+
+function swapped(mutates c T, consumes by E) uses T, E returns E where T implements Me with E
+	return exchange(c.me(), value: by)
+end 'swapped'
+
+function inGeneric(mutates c Libc, consumes other Libc) returns Libc
+	return swapped(c, by: other)
+end 'inGeneric'
+
+function inExtension(mutates c Libc, consumes other Libc) returns Libc
+	return c.swapTwice(other)
+end 'inExtension'
+
+function partSwapped(mutates c T) uses T returns Tally where T implements Tallied with Tally
+	return exchange(c.tally(), value: 3)
+end 'partSwapped'
+
+function part(mutates c Libc) returns Tally
+	return partSwapped(c)
+end 'part'
+
+enum Refusal implements Error
+	asked
+end 'Refusal'
+
+extension Libc
+	function lendBack() returns borrowed Libc throws Refusal
+		if clicks == 77 then throw Refusal.asked
+		return self
+	end 'lendBack'
+end 'Libc'
+
+function eitherOfTwo(mutates c Libc, consumes other Libc, consumes third Libc) returns Libc
+	var mine = other
+	exchange(try c.lendBack() otherwise mine, value: third).close()
+	return mine
+end 'eitherOfTwo'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 25:11 containing 'Me.swap' meets 'Swapping.swap', which only lends the value that it is called on, and may replace the whole value that it is called on (through 'exchange')
+// expect-error: E3926 at 27:10 containing 'me' lends the whole of 'self' to be changed, and 'self' is a 'Libc'
+// expect-error: E3926 at 39:15 containing 'same' lends the whole of 'self' to be changed, and 'self' is a 'Marked with Label'
+// expect-error: E2013 at 58:17 containing 'c' is a 'Libc' that is lent here, and 'swapped' may replace the whole value at its parameter 'c' (through 'exchange')
+// expect-error: E2013 at 62:9 containing 'c' is a 'Libc' that is lent here, and 'Me.swapTwice' may replace the whole value that it is called on (through 'Me.swap' → 'exchange')
+// expect-error: E2013 at 86:11 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// unsupported-targets: arm64-macos, wasm32-wasi

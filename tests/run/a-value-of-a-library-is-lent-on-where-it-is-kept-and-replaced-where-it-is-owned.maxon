@@ -1,0 +1,185 @@
+// A value of a foreign library's type that is lent `mutates` goes on to every parameter that keeps it: one of its own type,
+// one of a type parameter whose body and every body behind it keeps the value, and a requirement's of its own type. A
+// foreign type's `self` goes the same ways, in a closure too. What nobody lent, a local, a field, an element or a payload
+// that is lent by its owner alone, is replaced whole.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> price 12, asked 1
+//> doubled 24, asked 3
+//> self 7, asked 5
+//> closure 9, asked 6
+//> requirement 3, asked 7
+//> odd 5, asked 8
+//> local 1 2
+//> field 2 1
+//> element 3 1
+//> payload 4
+typealias Times = int(0 to 1000)
+
+typealias Cents = int(-1000 to 1000) implements CInt
+
+typealias Price = int(0 to 1000)
+
+interface PriceSource
+	function price(mutates self, of Cents) returns Price
+	function asked() returns Times
+end 'PriceSource'
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Prices has library library
+	export var times as Times
+	foreign function abs(x Cents) returns Cents
+end 'Prices'
+
+function counted(mutates prices Prices)
+	prices.times = try prices.times + 1 otherwise panic("too many")
+end 'counted'
+
+extension Prices implements PriceSource
+	function price(mutates self, of Cents) returns Price
+		counted(self)
+		let found = try self.abs(of) otherwise panic("no answer")
+		return try found as Price otherwise panic("no price")
+	end 'price'
+
+	function asked() returns Times
+		return times
+	end 'asked'
+end 'Prices'
+
+function priceOf(mutates source T, of Cents) uses T returns Price where T implements PriceSource
+	return source.price(of)
+end 'priceOf'
+
+function twice(mutates source T, of Cents) uses T returns Price where T implements PriceSource
+	let first = priceOf(source, of: of)
+	return try first + priceOf(source, of: of) otherwise 0
+end 'twice'
+
+function onEven(mutates source T, of Cents, left Times) uses T returns Price where T implements PriceSource
+	if left > 0 then return onOdd(source, of: of, left: (left - 1) as Times)
+	return priceOf(source, of: of)
+end 'onEven'
+
+function onOdd(mutates source T, of Cents, left Times) uses T returns Price where T implements PriceSource
+	if left > 0 then return onEven(source, of: of, left: (left - 1) as Times)
+	return priceOf(source, of: of)
+end 'onOdd'
+
+typealias Step = function(Cents) returns Price mutates captures
+
+function run(mutates step Step, of Cents) returns Price
+	return step(of)
+end 'run'
+
+extension Prices
+	function ownPrice(mutates self) returns Price
+		counted(self)
+		return priceOf(self, of: -7)
+	end 'ownPrice'
+
+	function closurePrice(mutates self) returns Price
+		return run(function(of Cents) gives priceOf(self, of: of), of: -9)
+	end 'closurePrice'
+end 'Prices'
+
+interface Asker
+	function ask(mutates prices Prices) returns Price
+end 'Asker'
+
+type Three implements Asker
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function ask(mutates prices Prices) returns Price
+		return prices.price(-3)
+	end 'ask'
+end 'Three'
+
+function askThrough(mutates prices Prices, asker Asker) returns Price
+	return asker.ask(prices)
+end 'askThrough'
+
+function lent(mutates prices Prices)
+	print("price {priceOf(prices, of: -12)}, asked {prices.asked()}\n")
+	print("doubled {twice(prices, of: -12)}, asked {prices.asked()}\n")
+	print("self {prices.ownPrice()}, asked {prices.asked()}\n")
+	print("closure {prices.closurePrice()}, asked {prices.asked()}\n")
+	print("requirement {askThrough(prices, asker: Three.make())}, asked {prices.asked()}\n")
+	print("odd {onEven(prices, of: -5, left: 3)}, asked {prices.asked()}\n")
+end 'lent'
+
+function opened(times Times) returns Prices
+	return try Prices.open(times) otherwise panic("no library")
+end 'opened'
+
+type Shop
+	export var prices as Prices
+
+	static function of(consumes prices Prices) returns Self
+		return Self{prices: prices}
+	end 'of'
+
+	function close(consumes self)
+		self.prices.close()
+	end 'close'
+end 'Shop'
+
+union Till
+	open(prices Prices)
+	shut
+end 'Till'
+
+function replaced(mutates place T, consumes by T) uses T returns T
+	return exchange(place, value: by)
+end 'replaced'
+
+function closeTill(consumes till Till)
+	match consumes till 'till'
+		open(prices) then closePayload(prices)
+		shut then break
+	end 'till'
+end 'closeTill'
+
+function closePayload(consumes prices Prices)
+	print("payload {prices.times}\n")
+	prices.close()
+end 'closePayload'
+
+function owned()
+	var one = opened(1)
+	let two = replaced(one, by: opened(2))
+	print("local {two.times} {one.times}\n")
+	two.close()
+	var shop = Shop.of(one)
+	one = exchange(shop.prices, value: opened(1))
+	print("field {one.times} {shop.prices.times}\n")
+	one.close()
+	var shelf = [shop]
+	let former = replaced((try shelf.get(0) otherwise panic("empty")).prices, by: opened(3))
+	let last = try shelf.pop() otherwise panic("empty")
+	print("element {last.prices.times} {former.times}\n")
+	former.close()
+	last.close()
+	shelf.dropEmpty()
+	var till = Till.open(opened(1))
+	match till 'till'
+		open(mutates prices) then replaced(prices, by: opened(4)).close()
+		shut then break
+	end 'till'
+	closeTill(till)
+end 'owned'
+
+function main() returns ExitCode
+	var prices = opened(0)
+	lent(prices)
+	prices.close()
+	owned()
+	return 0
+end 'main'

@@ -12,11 +12,13 @@ union Need
 end 'Need'
 
 // A RefusedFor is what a type is refused for at the bindings of its code: a value of it is put in an interface value, given to the
-// coroutine of an async call or captured by a closure, and does not cross there, or nothing gives what the code needs of it.
+// coroutine of an async call or captured by a closure, and does not cross there; a closure that is lent one may replace it, and it is
+// a library's; or nothing gives what the code needs of it.
 union RefusedFor
 	crossing
 	starting
 	capturing
+	replacing
 	ungiven(need Need)
 end 'RefusedFor'
 
@@ -169,6 +171,7 @@ type BindingWords
 			crossing gives Self.make("It is put there in", stays: "it does not cross", bound: "a type that crosses between threads", instead: "call the method on the value itself, without the interface value")
 			starting gives Self.make("It is given there in", stays: "no coroutine may have it", bound: "a type that a coroutine may have", instead: "make the call without 'async'")
 			capturing gives Self.make("It is captured there in", stays: "no closure may have it", bound: "a type that a closure may have", instead: "pass the value to the closure's call as an argument")
+			replacing gives Self.make("It is lent there in", stays: "it is a library's", bound: "a type that is no library", instead: "have the closure take the value 'consumes'")
 			ungiven(_) gives panic("ir: a type argument that nothing gives crosses nowhere")
 		end 'refusal'
 	end 'of'
@@ -252,6 +255,7 @@ function refusalAt(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t a
 		crossing gives ast.boxStays(ms.types, reads: p.types, t: applied)
 		starting or
 		capturing gives ast.staysText(ms.types, reads: p.types, t: applied)
+		replacing gives Option.some(ast.typeName(ms.types, reads: p.types, t: applied)) if ast.isForeignLibrary(p, ms: ms, t: applied) else Option.none
 		ungiven(need) gives Option.some(needText(p, ms: ms, need: need)) if lacks(p, ms: ms, need: need, t: applied) else Option.none
 	end 'of'
 end 'refusalAt'

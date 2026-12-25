@@ -1,0 +1,52 @@
+// A method that an extension of an interface adds and that lends its whole `self` to be changed is judged for each type that has
+// it: a record held in place lends itself, and a foreign library's value, whose worker may be running a call, does not.
+typealias Tally = int(0 to 1000)
+
+interface Counted
+	function count() returns Tally
+end 'Counted'
+
+extension Counted
+	function me(mutates self) returns borrowed Self
+		return self
+	end 'me'
+end 'Counted'
+
+type Plain implements Counted
+	export var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function count() returns Tally
+		return n
+	end 'count'
+end 'Plain'
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+extension Libc implements Counted
+	function count() returns Tally
+		return clicks
+	end 'count'
+end 'Libc'
+
+function counted(mutates c Libc) returns Tally
+	return c.me().count()
+end 'counted'
+
+function main() returns ExitCode
+	var plain = Plain.make()
+	plain.me().n = 2
+	var c = try Libc.open(4) otherwise return 1
+	print("{plain.count()} {counted(c)}\n")
+	c.close()
+	return 0
+end 'main'
+
+// expect-error: E3926 at 11:10 containing 'me' lends the whole of 'self' to be changed, and 'self' is a 'Libc'
+// unsupported-targets: arm64-macos, wasm32-wasi

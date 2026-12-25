@@ -1,0 +1,81 @@
+// A closure of generic code that may replace the whole value of a `mutates` parameter is refused at each instance that binds
+// its type to a foreign library's: whoever calls the function value lends it a value that a call may be waiting in. It is
+// found in a method, in the default of a field and of a parameter, in a static let and in a closure of its own. An instance at any
+// other type, and a closure that keeps what it is lent, is no error.
+typealias Tally = int(0 to 1000)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+function renew(mutates place T, consumes by T) uses T returns T
+	return exchange(place, value: by)
+end 'renew'
+
+function keep(mutates _ T) uses T
+end 'keep'
+
+type Swapper uses T
+	typealias Swap = function(mutates T, consumes T) returns T
+	typealias Keep = function(mutates T)
+	export let swap as Swap
+	export let later = (function(mutates place T, consumes by T) gives exchange(place, value: by)) as Swap
+	static let fixed = function(mutates place T, consumes by T) returns T gives exchange(place, value: by)
+
+	static function of(consumes swap Swap) returns Self
+		return Self{swap: swap}
+	end 'of'
+
+	static function swapping() returns Self
+		return Self{swap: function(mutates place T, consumes by T) gives renew(place, by: by)}
+	end 'swapping'
+
+	static function given(consumes swap Swap = function(mutates place T, consumes by T) gives exchange(place, value: by)) returns Self
+		return Self{swap: swap}
+	end 'given'
+
+	static function nested() returns Self
+		let make = function() returns Swap gives function(mutates place T, consumes by T) gives renew(place, by: by)
+		return Self{swap: make()}
+	end 'nested'
+
+	static function keeping() returns Keep
+		return function(mutates place T) gives keep(place)
+	end 'keeping'
+end 'Swapper'
+
+typealias LibcSwapper = Swapper with Libc
+
+typealias TextSwapper = Swapper with String
+
+typealias LibcSwap = function(mutates Libc, consumes Libc) returns Libc
+
+function run(swap LibcSwap)
+	var one = try Libc.open(0) otherwise panic("no library")
+	let two = try Libc.open(0) otherwise panic("no library")
+	let old = swap(one, two)
+	old.close()
+	one.close()
+end 'run'
+
+function main() returns ExitCode
+	let texts = TextSwapper.swapping()
+	var text = "a".clone()
+	print("{texts.swap(text, "b".clone())} {texts.later(text, "c".clone())} {text}\n")
+	var libc = try Libc.open(0) otherwise return 1
+	LibcSwapper.keeping()(libc)
+	libc.close()
+	run(LibcSwapper.fixed)
+	run(LibcSwapper.swapping().swap)
+	run(LibcSwapper.nested().later)
+	run(LibcSwapper.given().swap)
+	return 0
+end 'main'
+
+// expect-error: E2013 at 23:31 containing this closure is lent a 'Libc' there and may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 24:30 containing this closure is lent a 'Libc' there and may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 31:30 containing this closure is lent a 'Libc' there and may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// expect-error: E2013 at 34:54 containing this closure is lent a 'Libc' there and may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 39:53 containing this closure is lent a 'Libc' there and may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// unsupported-targets: arm64-macos, wasm32-wasi

@@ -1,0 +1,63 @@
+// A cast that changes nothing, around a foreign library's value that is lent or around the `self` of its type, is that place: it
+// goes on to a parameter that keeps the value, and what is changed through it is changed in the value. A part of the value that
+// a method lends is replaced as any place.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> self 1
+//> argument 2
+//> generic 3
+//> part 3 9, 5
+typealias Tally = int(0 to 1000)
+
+interface Clicked
+	function click(mutates self) returns Tally
+end 'Clicked'
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Libc has library library
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+
+	export function bump(mutates self) returns Tally
+		return clicked((self as Libc))
+	end 'bump'
+
+	export function lent(mutates self) returns borrowed Tally
+		return clicks
+	end 'lent'
+end 'Libc'
+
+extension Libc implements Clicked
+	function click(mutates self) returns Tally
+		clicks = try clicks + 1 otherwise panic("too many")
+		return clicks
+	end 'click'
+end 'Libc'
+
+function clicked(mutates c Libc) returns Tally
+	return c.click()
+end 'clicked'
+
+function clickedAny(mutates c T) uses T returns Tally where T implements Clicked
+	return (c as T).click()
+end 'clickedAny'
+
+function lend(mutates c Libc)
+	print("self {c.bump()}\n")
+	print("argument {clicked(c as Libc)}\n")
+	print("generic {clickedAny((c) as Libc)}\n")
+	let before = exchange(c.lent(), value: 9)
+	print("part {before} {c.clicks}, {try c.abs(-5) otherwise panic("no answer")}\n")
+end 'lend'
+
+function main() returns ExitCode
+	var c = try Libc.open(0) otherwise panic("no library")
+	lend(c)
+	c.close()
+	return 0
+end 'main'
