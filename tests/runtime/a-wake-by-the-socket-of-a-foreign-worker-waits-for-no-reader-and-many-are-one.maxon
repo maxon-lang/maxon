@@ -1,18 +1,18 @@
-// Neither side of a foreign library's worker on Linux waits for the other to read its wakes. A library may keep the worker's thread, answer
+// On Linux and macOS neither side of a foreign library's worker waits for the other to read its wakes. A library may keep the worker's thread, answer
 // the requests by itself and say that the worker sleeps, so that each request sends a wake which nobody reads, and a socket has
-// room for some hundreds: a wake that finds no room counts as sent, since a byte that is not read yet wakes its reader. The program sends
-// 1000 here while C is in a call, and goes on. A side that is behind takes all the bytes that are there as one wake. The byte is sent
+// room for some hundreds or thousands: a wake that finds no room counts as sent, since a byte that is not read yet wakes its reader. The program sends
+// 20000 here while C is in a call, and goes on. A side that is behind takes all the bytes that are there as one wake. The byte is sent
 // to a side that is gone without a signal.
 // with: runtime/foreigners
 // with: runtime/members
-// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
-//> 1000 wakes that no one reads: 1000 sent
+//> 20000 wakes that no one reads: 20000 sent
 //> all of them: one wake
 //> to a side that is gone: os error 32
-//> 1000 wakes of the worker while C is in a call: sent
+//> 20000 wakes of the worker while C is in a call: sent
 
-let many = 1000 as Count
+let many = 20000 as Count
 
 let waitsIndex = 0 as Count
 
@@ -27,6 +27,9 @@ function betweenSides()
 	if failed(socketPairMade(pair, kind: sockStream)) then panic("the test has no socket pair")
 	let writer = pipeFd(pair, writeEnd: false)
 	let reader = pipeFd(pair, writeEnd: true)
+	#if os(macOS)
+		nonblockingCloseOnExec(writer)
+	#endif
 	var sent = 0 as Count
 	for _ in 0 upto many 'wakes'
 		if foreignWakeSent(writer) == 1 then sent = __Raw.wrappingAdd(sent, right: 1)
@@ -66,11 +69,7 @@ end 'whileCWaits'
 
 // opened opens a FIFO to read, which waits until its other side is opened too, and closes it.
 function opened(path String)
-	let cPath = cStringOf(path)
-	enterBlocking()
-	let fifo = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenReadOnly, arg4: 0)
-	exitBlocking()
-	freeUncounted(cPath)
+	let fifo = openPath(path, flags: openReadOnly, mode: 0)
 	if failed(fifo) then panic("{path} was not opened: {errnoOf(fifo)}")
 	closeFd(fifo)
 end 'opened'

@@ -1,0 +1,54 @@
+// A library closes the worker's end of the socket in a call and goes on. The program's end can then be read for good, and says nothing
+// more: the program takes it out of its kqueue and sleeps until the worker ends, where it would else ask the kqueue again and again for
+// as long as the call lasts. A wait for the worker's end alone leaves the socket out from the start. What the kqueue still tells of after
+// a wait that its deadline ended is asked of the kqueue itself, since a processor's time would tell it by chance.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+//> a wait for a wake or the end: its deadline ended it: true, the events left: 0
+//> a wait for the end alone: its deadline ended it: true, the events left: 0
+
+let restIndex = 0 as Count
+
+// Above every descriptor of a new worker.
+let lastDescriptor = 31 as Count
+
+function main() returns ExitCode
+	print("a wait for a wake or the end: {waited(true)}\n")
+	print("a wait for the end alone: {waited(false)}\n")
+	return 0
+end 'main'
+
+// closesAndRests is a stub that closes every descriptor of the worker's above its standard streams and rests until it is killed.
+function closesAndRests(record Count) returns Count
+	for fd in 3 to lastDescriptor 'descriptors'
+		closeFd(fd)
+	end 'descriptors'
+	restsForGood()
+	return answered(record, result: 0)
+end 'closesAndRests'
+
+// socketLooked is the look for the end of what comes by a socket.
+function socketLooked(socket Count) returns Count
+	return set if pollReadable(socket, timeoutMs: 0) else unset
+end 'socketLooked'
+
+function waited(wakes bool) returns String
+	let worker = clibrary()
+	let socket = wordAt(worker, offset: foreignSocket)
+	done(worker, status: lookUpNamed(worker, index: restIndex, name: "getpid", stub: __Raw.codeAddress("closesAndRests")), step: "the look up")
+	done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the begin of a call")
+	foreignPosted(worker, kind: foreignKindCallWord, index: restIndex)
+	if not lookedUntil(__Raw.codeAddress("socketLooked"), subject: socket, deadline: treeEndDeadline(), greenThread: greenWalk()) then panic("the worker did not close its socket")
+	let ended = foreignPolled(worker, socket: socket if wakes else noFd, deadline: monotonicNanos()) == ForeignWait.failed
+	let time = __Raw.frameBuffer(timespecBytes)
+	__Raw.storeWord(time, offset: 0, value: 0)
+	__Raw.storeWord(time, offset: timespecNanosOffset, value: 0)
+	let events = __Raw.frameBuffer(foreignEventsBytes)
+	let left = keventTake(foreignQueueFd(worker), events: events, slots: foreignEventSlots, timeout: time)
+	foreignEndedByForce(worker)
+	foreignEndedAs(worker, state: foreignEnded, detail: 0)
+	foreignClose(worker)
+	return "its deadline ended it: {ended}, the events left: {left}"
+end 'waited'

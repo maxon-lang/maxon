@@ -1,7 +1,7 @@
 // A foreign library's worker on macOS (runtime/macos_foreign.maxon) is the program's image started again: it answers its start, finds
 // libraries and functions, and calls them on its process's first thread, as macOS wants of a library that shows windows. A word call
 // leaves errno, a text comes back, null or not, and a function of the worker is one of another process, in the program's session and in
-// a group behind the terminal, which writes no core. What is not there is told with the loader's text and no error code, and the
+// a group behind the terminal, which writes no core, is not stopped behind the terminal and ends by a hangup. What is not there is told with the loader's text and no error code, and the
 // worker goes on after it. A name is looked for in the directory of the program's file first, where a file that is no library is an
 // error although the system has a library of that name.
 // with: runtime/foreigners
@@ -20,6 +20,7 @@
 //> the worker is another process than this one, of this one's session and not of its group: true
 //> the thread of the calls is the first of the worker: 1
 //> the most bytes of a core of the worker: 0, and at the most ever: 0
+//> the worker ignores SIGTTIN: true, SIGTTOU: true, and SIGHUP, which its program ignores: false
 //> a library after a function that is not there: strlen of no letter: 0
 //> a file by the program that is no library: not found, 0, the text names it: true
 
@@ -39,6 +40,7 @@ let besideMode = "beside"
 
 function main() returns ExitCode
 	if streq(ownArgument(1), right: besideMode) then return besideCopy(ownArgument(2))
+	if not setAction(hangupSignal, handler: signalIgnore, flags: noFlags) then panic("the program does not ignore SIGHUP")
 	let worker = foreignOpen()
 	let begun = foreignBegin(worker, arguments: 0, places: 0)
 	print("the open: {"started" if begun == foreignOk else endingName(worker, status: begun)}\n")
@@ -65,6 +67,7 @@ function main() returns ExitCode
 	print("the thread of the calls is the first of the worker: {resultOf(worker, name: "pthread_main_np", words: 0) and lowHalfMask}\n")
 	let room = coreLimitOf(worker)
 	print("the most bytes of a core of the worker: {wordIn(worker, address: room)}, and at the most ever: {wordIn(worker, address: __Raw.wrappingAdd(room, right: wordBytes))}\n")
+	print("the worker ignores SIGTTIN: {ignores(worker, signal: readBehindSignal)}, SIGTTOU: {ignores(worker, signal: writeBehindSignal)}, and SIGHUP, which its program ignores: {ignores(worker, signal: hangupSignal)}\n")
 	print("a library after a function that is not there: strlen of no letter: {wordOfText(worker, index: strlenIndex, word: 0, text: "")}\n")
 	print("a file by the program that is no library: {besideProgram(worker)}\n")
 	foreignClose(worker)
@@ -87,6 +90,11 @@ function textFrom(worker Count, letter Count) returns String
 	done(worker, status: status, step: "strchr")
 	return foreignResultText(worker)
 end 'textFrom'
+
+// ignores is whether the worker ignored a signal, which it does from then on, by what C's signal gives of before.
+function ignores(worker Count, signal Count) returns bool
+	return resultOf(worker, name: "signal", words: 2, first: signal, second: signalIgnore) == signalIgnore
+end 'ignores'
 
 // coreLimitOf is the address in the worker of the struct rlimit of its cores.
 function coreLimitOf(worker Count) returns Count

@@ -1,5 +1,5 @@
 // An open worker on macOS gives everything back as it is closed, however it ended: by itself, by a crash, by an exit of the
-// library's, or with a process that the library started and left running, which the close ends. So does the close of an open that
+// library's, or with a process that the library started and left running, which has none of the worker's own and the close ends. So does the close of an open that
 // failed: at every limit of descriptors short of enough for one, under a limit of a file's size, for another image than the
 // program's, for a worker that finds another build than its own and for one that ends while it is held at its entry. No shared
 // object keeps the name that a worker's section had. What the first run of a process makes for good is counted before.
@@ -15,7 +15,7 @@
 //> 40 workers opened, called and closed: 0 descriptors, 0 sections, 0 children
 //> crashed: 0 descriptors, 0 sections, 0 children
 //> ended by its library: 0 descriptors, 0 sections, 0 children
-//> a process that the library left running: gone, 0 descriptors, 0 sections, 0 children
+//> a process that the library left running: with its standard streams alone, gone, 0 descriptors, 0 sections, 0 children
 //> no descriptor to be had, at each limit: refused more than once: true, 0 descriptors, 0 sections, 0 children
 //> a limit of a file's size: 0 descriptors, 0 sections, 0 children
 //> another image: 0 descriptors, 0 sections, 0 children
@@ -30,6 +30,8 @@ let mostDescriptors = 256 as Count
 
 // Lower than the section and higher than what a step writes.
 let lowFileSize = 0x100000 as Count
+
+let standardStreams = 3 as Count
 
 function main() returns ExitCode
 	foreignClose(clibrary())
@@ -89,15 +91,23 @@ function ended(name String, first Count)
 	foreignClose(worker)
 end 'ended'
 
+// streamsLooked is the look for a process that has its standard streams alone. One that starts has more for a moment, the shell's before its
+// exec and the loader's after it.
+function streamsLooked(pid Count) returns Count
+	return set if descriptorsOf(pid) == standardStreams else unset
+end 'streamsLooked'
+
 // leftRunning has the library start a process that outlives the call, closes the worker and says what became of the process.
 function leftRunning() returns String
 	let worker = clibrary()
-	let process = osProcessOpen(leftByLibrary(worker), start: 0, check: 0)
+	let left = leftByLibrary(worker)
+	let clean = lookedUntil(__Raw.codeAddress("streamsLooked"), subject: left, deadline: treeEndDeadline(), greenThread: greenWalk())
+	let process = osProcessOpen(left, start: 0, check: 0)
 	if failed(process) then panic("the process that the library started does not run")
 	foreignClose(worker)
 	let gone = osProcessWait(process, ms: memberWithinMs) == processWaitEnded
 	osProcessClose(process)
-	return "gone" if gone else "still there"
+	return "{"with its standard streams alone" if clean else "with more than its standard streams"}, {"gone" if gone else "still there"}"
 end 'leftRunning'
 
 // refused closes an open that is to have failed.
