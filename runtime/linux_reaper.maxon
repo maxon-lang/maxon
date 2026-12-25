@@ -322,7 +322,7 @@
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		let untaken = takeStreams(run, given: reaperStreamsIndex)
-		if failed(untaken) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(untaken))
+		if untaken != 0 then relayStartAndExit(run, relay: relay, pid: 0, errno: untaken)
 		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, given: mask or not standardSignals)
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
 		jobLeft()
@@ -442,7 +442,8 @@
 	// the fds that the arguments from the index given on name, or with ownStreams the process's own streams; a stream whose fd is not
 	// open is noFd, which leaves the child the null device. Then the process's own streams become the null device, never left closed
 	// so that no later fd takes their numbers: from the clone on only the child holds its streams, so that a child that closes its
-	// input leaves the pipe with no reader, and one that ends leaves its outputs with no writer. It gives 0 or -errno.
+	// input leaves the pipe with no reader, and one that ends leaves its outputs with no writer. It gives 0, or the
+	// errno of what failed, with nullDeviceMark where the null device is what did not open.
 	function takeStreams(run Count, given Count) returns Count
 		for stream in 0 upto standardStreams 'streams'
 			var fd = stream
@@ -450,16 +451,16 @@
 			var kept = noFd
 			if fdOpen(fd) 'open'
 				kept = keptAbove(fd)
-				if failed(kept) then return kept
+				if failed(kept) then return errnoOf(kept)
 			end 'open'
 			__Raw.storeWord(childStreamField(run, stream: stream), offset: 0, value: kept)
 		end 'streams'
 		let null = openNullDevice()
-		if failed(null) then return null
+		if failed(null) then return errnoOf(null) or nullDeviceMark
 		for stream in 0 upto standardStreams 'nulled'
 			if null != stream 'other'
 				let placed = __Raw.syscall3(linuxSysDup3, arg1: null, arg2: stream, arg3: noFlags)
-				if failed(placed) then return placed
+				if failed(placed) then return errnoOf(placed)
 			end 'other'
 		end 'nulled'
 		if null >= standardStreams then closeFd(null)
@@ -774,7 +775,7 @@
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd, token: token)
 		let untaken = takeStreams(run, given: ownStreams)
-		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd, token: token)
+		if untaken != 0 then launchFailed(cStringOf(nullDeviceName) if (untaken and nullDeviceMark) != 0 else path, errno: untaken and failureCodeMask, errors: stderrFd, token: token)
 		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsGroup)
 		let program = startReaped(run, path: path, at: programIndex, given: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd), token: token)

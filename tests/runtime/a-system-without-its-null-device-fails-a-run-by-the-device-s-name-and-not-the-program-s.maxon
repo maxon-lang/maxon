@@ -1,0 +1,42 @@
+// A run on Linux opens /dev/null for its own process, whatever the child's streams are, and for a stream that is none or discarded. A system
+// that has none, as a bare container's /dev has not, fails the start with the device's name, and with a step of its own, by which the
+// library tells it from a program that is not there: the errno is the same. So does the open of a foreign library's worker, whose
+// program is the loader. The open of the device is refused here by its flags, which no other file of a start is opened with.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> a run that inherits its streams: /dev/null: os error 2, of the device
+//> a run without an input: /dev/null: os error 2, of the device
+//> a foreign library's worker: 2, the worker process did not start: /dev/null: os error 2
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	callRefusedWhere(linuxSysOpenat, argument: 2, value: openReadOnly or openReadWrite, errno: linuxEnoent)
+	print("a run that inherits its streams: {failureOf(spawnStdinInherit)}\n")
+	print("a run without an input: {failureOf(spawnStdinNone)}\n")
+	let worker = foreignOpen()
+	if foreignBegin(worker, arguments: 0, places: 0) != foreignNotStarted then panic("the worker started")
+	let detail = foreignDetail(worker)
+	print("a foreign library's worker: {detail}, {foreignResultText(worker)}\n")
+	foreignClose(worker)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+// deviceStep is SpawnPreparation.nullDevice of the library.
+let deviceStep = 8 as Count
+
+function failureOf(input Count) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: "/bin/true")
+	let run = subprocessSpawn("/bin/true", argv: argv, argc: 1, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: input, stdinData: "", stdoutKind: spawnOutputInherit, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputInherit, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(argv)
+	if run != noHandle then panic("the run started")
+	let step = failureStepOf(subprocessLastErrorCode())
+	let message = subprocessLastErrorMessage()
+	let text = stringOfBytes(collectionData(message), length: collectionLength(message))
+	dropBytes(message)
+	return "{text}, {"of the device" if step == deviceStep else "of the step {step}"}"
+end 'failureOf'

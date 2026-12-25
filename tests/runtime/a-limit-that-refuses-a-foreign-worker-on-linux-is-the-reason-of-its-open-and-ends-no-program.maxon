@@ -1,0 +1,129 @@
+// A limit of the process that a foreign library's worker on Linux does not fit in fails the open with the limit for its reason, and the
+// program goes on. The section is a file of 1 GiB that is never stored, and a kernel answers a file that is longer than the limit of a
+// file's size with SIGXFSZ, which ends a program that has no handler: the limit is looked at first, and where it is lowered between
+// the look and the call, the thread takes the signal that the call made. The mask of the thread is as it was, and so is a SIGXFSZ
+// that waited for it. Once the section is made the limit binds nothing. Each limit is this program's, run again for it.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> file size: 27, a file may not be as long here as what the worker process shares with the program, 1 GiB, although hardly any of it is ever stored: raise the limit of a file's size (ulimit -f, RLIMIT_FSIZE)
+//> the thread after it: the same mask, no SIGXFSZ; the limit raised: started
+//> file size, lowered after the look: os error 27, the same mask, no SIGXFSZ
+//> with one that waited already: os error 27, the same mask, SIGXFSZ waits
+//> file size, lowered after the open: 131072 bytes passed
+//> address space: 12, the system refused mmap as the worker process was started: os error 12
+//> processes: 11, the worker process did not start: the system starts no more processes for this user or in this container (ulimit -u, pids.max): os error 11
+//> descriptors of the run's own process: 24, the worker process did not start: too many files are open
+
+let runBoundMs = 20000 as Count
+
+// Lower than the section and higher than what a step writes.
+let lowFileSize = 0x100000 as Count
+
+// A text of 2 to this power letters, more than the first pages of the section that are stored.
+let longTextDoublings = 17 as Count
+
+// RLIMIT_AS, and address space that a program has room for beside what it uses, where the section has none.
+let limitAddressSpace = 9 as Count
+
+let someAddressSpace = 0x20000000 as Count
+
+function main() returns ExitCode
+	let name = ownArgument(1)
+	if streq(name, right: "") 'all'
+		for step in ["size", "race", "opened", "space", "processes", "descriptors"] 'steps'
+			let argv = bytesWithOwnBox()
+			token(argv, text: ownPath())
+			token(argv, text: step)
+			print(runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs))
+		end 'steps'
+		return 0
+	end 'all'
+	let pin = schedPinToken()
+	if streq(name, right: "size") then sizeBefore()
+	if streq(name, right: "race") then sizeMeanwhile()
+	if streq(name, right: "opened") then sizeAfter()
+	if streq(name, right: "space") then spaceLimited()
+	if streq(name, right: "processes") then callRefused(linuxSysClone, errno: linuxEagain)
+	if streq(name, right: "processes") then print("processes: {reasonOfOpen()}\n")
+	// The run's own process places its streams by dup3, which the program does not call to start it.
+	if streq(name, right: "descriptors") then callRefused(linuxSysDup3, errno: errnoTooManyFiles)
+	if streq(name, right: "descriptors") then print("descriptors of the run's own process: {reasonOfOpen()}\n")
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function reasonOfOpen() returns String
+	let worker = foreignOpen()
+	let status = foreignBegin(worker, arguments: 0, places: 0)
+	let told = "started" if status == foreignOk else "{foreignDetail(worker)}, {foreignResultText(worker)}"
+	foreignClose(worker)
+	return told
+end 'reasonOfOpen'
+
+// limited sets the soft limit of a resource and gives the one that was.
+function limited(resource Count, soft Count) returns Count
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: resource, arg3: 0, arg4: limit)) then panic("a limit was not told")
+	let before = __Raw.loadWord(limit, offset: 0)
+	__Raw.storeWord(limit, offset: 0, value: soft)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: resource, arg3: limit, arg4: 0)) then panic("a limit was not set")
+	return before
+end 'limited'
+
+function sizeBefore()
+	let mask = signalsBlocked()
+	let limit = limited(linuxRlimitFsize, soft: lowFileSize)
+	print("file size: {reasonOfOpen()}\n")
+	let after = threadAfter(mask)
+	_ = limited(linuxRlimitFsize, soft: limit)
+	print("the thread after it: {after}; the limit raised: {reasonOfOpen()}\n")
+end 'sizeBefore'
+
+function threadAfter(mask Count) returns String
+	let masked = "the same mask" if signalsBlocked() == mask else "another mask"
+	return "{masked}, {"no SIGXFSZ" if (signalsWaiting() and fileSizeSignal) == 0 else "SIGXFSZ waits"}"
+end 'threadAfter'
+
+// sizeMeanwhile gives a file of memory its length as the limit is low already, which is what the program meets that looked before it was.
+function sizeMeanwhile()
+	let mask = signalsBlocked()
+	_ = limited(linuxRlimitFsize, soft: lowFileSize)
+	print("file size, lowered after the look: {sizedInVain()}, {threadAfter(mask)}\n")
+	if not changeSignalMask(linuxSigBlock, set: fileSizeSignal) then panic("SIGXFSZ was not blocked")
+	let blocked = signalsBlocked()
+	_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigxfsz)
+	print("with one that waited already: {sizedInVain()}, {threadAfter(blocked)}\n")
+end 'sizeMeanwhile'
+
+function sizedInVain() returns String
+	let name = cStringOf("test")
+	let file = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	freeUncounted(name)
+	let sized = foreignSized(file)
+	closeFd(file)
+	return "os error {errnoOf(sized)}" if failed(sized) else "sized"
+end 'sizedInVain'
+
+function sizeAfter()
+	let worker = clibrary()
+	_ = limited(linuxRlimitFsize, soft: 0)
+	known(worker, index: 0, name: "strlen", words: 1)
+	var text = "x"
+	for _ in 0 upto longTextDoublings 'longer'
+		text = "{text}{text}"
+	end 'longer'
+	print("file size, lowered after the open: {wordOfText(worker, index: 0, word: 0, text: text)} bytes passed\n")
+	foreignClose(worker)
+end 'sizeAfter'
+
+function spaceLimited()
+	let pages = fileText("/proc/self/statm")
+	let blank = stringFind(pages, needle: " ", from: 0)
+	let used = entriesBytes(decimalOf(stringOfBytes(__Raw.stringBytes(pages), length: __Raw.wrappingSub(blank, right: 1))), each: physPageSize())
+	_ = limited(limitAddressSpace, soft: __Raw.wrappingAdd(used, right: someAddressSpace))
+	print("address space: {reasonOfOpen()}\n")
+end 'spaceLimited'

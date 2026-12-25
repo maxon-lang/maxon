@@ -20,7 +20,7 @@
 //   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignEndAwaited, foreignEndedByForce, foreignEndCode,
 //     foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
-//     foreignLibraryIn, foreignFunctionIn, notFoundTold and servedRefused;
+//     servedUnlessForked, foreignLibraryIn, foreignFunctionIn, notFoundTold and servedRefused;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
 //   - the words of the two records that come before the shared ones, the section first.
 //
@@ -758,7 +758,7 @@
 		let serving = __Raw.frameBuffer(servingBytes)
 		requestTaken(served, serving: serving)
 		// C's exit runs what the libraries registered and writes out the buffers of C's streams; it does not return.
-		if wordAt(serving, offset: servingKind) == foreignKindClose then _ = roleCalled(workerImportExit, address: wordAt(served, offset: servedExit), errnoPlace: wordAt(served, offset: servedErrnoPlace), first: 0, second: 0)
+		if wordAt(serving, offset: servingKind) == foreignKindClose then _ = roleCalled(served, kind: workerImportExit, address: wordAt(served, offset: servedExit), first: 0, second: 0)
 		argumentsTaken(served, serving: serving, room: __Raw.frameBuffer(servingCallRoom))
 		let status = requestDone(served, serving: serving)
 		let pages = wordAt(serving, offset: servingCallPages)
@@ -769,6 +769,7 @@
 	// requestReplied answers the request of a number. The number of the reply is written last, so that a program that reads it reads the
 	// rest of the same reply.
 	function requestReplied(served Count, number Count, status Count)
+		servedUnlessForked(served)
 		let view = wordAt(served, offset: servedView)
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
 		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
@@ -778,6 +779,7 @@
 	// requestTaken waits for the request after the last one that was taken, and takes the head of it. A wake with no new request is not the
 	// program's: doing the last one again would call C a second time.
 	function requestTaken(served Count, serving Count)
+		servedUnlessForked(served)
 		let view = wordAt(served, offset: servedView)
 		let number = __Raw.wrappingAdd(wordAt(served, offset: servedLastNumber), right: 1)
 		if foreignSleeps(view, sleeper: foreignWorkerSleepOffset, message: foreignNumberOffset, number: number) 'asleep'
@@ -807,16 +809,24 @@
 	end 'requestDone'
 
 	// roleCalled calls a C function of an address that the worker itself needs, of the workerImport row that kind is, with up to two words,
-	// through the stub that the image has for the row: the one road by which the worker calls C, as the program's calls do.
-	function roleCalled(kind Count, address Count, errnoPlace Count, first Count, second Count) returns Count
+	// through the stub that the image has for the row.
+	function roleCalled(served Count, kind Count, address Count, first Count, second Count) returns Count
 		let call = __Raw.frameBuffer(roleCallBytes)
-		__Raw.storeWord(call, offset: foreignCallFunctionOffset, value: address)
-		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: errnoPlace)
 		__Raw.storeWord(call, offset: foreignCallArgumentsOffset, value: first)
 		__Raw.storeWord(call, offset: foreignCallArgumentsOffset + wordBytes, value: second)
 		let stubs = __Raw.foreignRoleStubsAddress()
-		return __Raw.callCode1(__Raw.wrappingSub(stubs, right: wordAt(stubs, offset: servedEntries(kind, each: wordBytes))), arg1: call)
+		return stubCalled(served, stub: __Raw.wrappingSub(stubs, right: wordAt(stubs, offset: servedEntries(kind, each: wordBytes))), call: call, address: address)
 	end 'roleCalled'
+
+	// stubCalled calls the C function of an address through a stub, with the arguments that the record of the call has: the one road by
+	// which the worker calls C. C may have forked and come back in the new process too, which does nothing more.
+	function stubCalled(served Count, stub Count, call Count, address Count) returns Count
+		__Raw.storeWord(call, offset: foreignCallFunctionOffset, value: address)
+		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: wordAt(served, offset: servedErrnoPlace))
+		let result = __Raw.callCode1(stub, arg1: call)
+		servedUnlessForked(served)
+		return result
+	end 'stubCalled'
 
 	// The record of a call of two argument words.
 	let roleCallBytes = foreignCallArgumentsOffset + 2 * wordBytes
@@ -885,7 +895,7 @@
 		let name = servedArgument(serving, index: foreignLookUpName)
 		var address = 0 as Count
 		for i in 0 upto wordAt(served, offset: servedLibraryCount) 'libraries'
-			address = foreignFunctionIn(wordAt(wordAt(served, offset: servedLibraries), offset: servedEntries(i, each: wordBytes)), name: name)
+			address = foreignFunctionIn(served, library: wordAt(wordAt(served, offset: servedLibraries), offset: servedEntries(i, each: wordBytes)), name: name)
 			if address != 0 then break
 		end 'libraries'
 		if address == 0 'missing'
@@ -909,9 +919,7 @@
 		let address = wordAt(functions, offset: entry)
 		if address == 0 then servedRefused(foreignRequestRefused)
 		let call = wordAt(serving, offset: servingCall)
-		__Raw.storeWord(call, offset: foreignCallFunctionOffset, value: address)
-		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: wordAt(served, offset: servedErrnoPlace))
-		let result = __Raw.callCode1(wordAt(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset)), arg1: call)
+		let result = stubCalled(served, stub: wordAt(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset)), call: call, address: address)
 		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: wordAt(call, offset: foreignCallLastErrorOffset))
 		__Raw.storeWord(view, offset: foreignReplyErrnoOffset, value: wordAt(call, offset: foreignCallErrnoOffset))
 		return result

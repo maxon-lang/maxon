@@ -1,0 +1,76 @@
+// Neither side of a foreign library's worker on Linux waits for the other to read its wakes. A library may keep the worker's thread, answer
+// the requests by itself and say that the worker sleeps, so that each request sends a wake which nobody reads, and a socket has
+// room for some hundreds: a wake that finds no room counts as sent, since a byte that is not read yet wakes its reader. The program sends
+// 1000 here while C is in a call, and goes on. A side that is behind takes all the bytes that are there as one wake. The byte is sent
+// to a side that is gone without a signal.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> 1000 wakes that no one reads: 1000 sent
+//> all of them: one wake
+//> to a side that is gone: os error 32
+//> 1000 wakes of the worker while C is in a call: sent
+
+let many = 1000 as Count
+
+let waitsIndex = 0 as Count
+
+function main() returns ExitCode
+	betweenSides()
+	whileCWaits()
+	return 0
+end 'main'
+
+function betweenSides()
+	let pair = __Raw.frameBuffer(pipeFdsBytes)
+	if failed(socketPairMade(pair, kind: linuxSockStream)) then panic("the test has no socket pair")
+	let writer = pipeFd(pair, writeEnd: false)
+	let reader = pipeFd(pair, writeEnd: true)
+	var sent = 0 as Count
+	for _ in 0 upto many 'wakes'
+		if foreignWakeSent(writer) == 1 then sent = __Raw.wrappingAdd(sent, right: 1)
+	end 'wakes'
+	print("{many} wakes that no one reads: {sent} sent\n")
+	if failed(foreignWakesTaken(reader, flags: linuxMsgDontwait)) then panic("no wake is there")
+	let left = foreignWakesTaken(reader, flags: linuxMsgDontwait)
+	print("all of them: {"one wake" if failed(left) and errnoOf(left) == eagain else "more than one"}\n")
+	closeFd(reader)
+	print("to a side that is gone: os error {errnoOf(foreignWakeSent(writer))}\n")
+	closeFd(writer)
+end 'betweenSides'
+
+// whileCWaits has C wait in a shell, which first opens a FIFO that tells the program that C is there, and then one that nobody else opens.
+function whileCWaits()
+	var refused = 0 as Count
+	let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-wakes-{osProcessId()}"
+	let there = "{path}-there"
+	let never = "{path}-never"
+	let worker = clibrary()
+	if shellOf(worker, command: "mkfifo {there} {never}") != 0 then panic("the test has no FIFO")
+	known(worker, index: waitsIndex, name: "system", words: 1)
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of the call that waits")
+	done(worker, status: foreignText(worker, at: argumentAt(0), text: ": > {there}; : < {never}"), step: "the command of the call that waits")
+	foreignPosted(worker, kind: foreignKindCallWord, index: waitsIndex)
+	opened(there)
+	for _ in 0 upto many 'wakes'
+		foreignWoken(worker)
+	end 'wakes'
+	print("{many} wakes of the worker while C is in a call: sent\n")
+	foreignEndedByForce(worker)
+	foreignEndedAs(worker, state: foreignEnded, detail: 0)
+	foreignClose(worker)
+	osDelete(there, errorAddress: __Raw.addressOf(refused))
+	osDelete(never, errorAddress: __Raw.addressOf(refused))
+end 'whileCWaits'
+
+// opened opens a FIFO to read, which waits until its other side is opened too, and closes it.
+function opened(path String)
+	let cPath = cStringOf(path)
+	enterBlocking()
+	let fifo = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenReadOnly, arg4: 0)
+	exitBlocking()
+	freeUncounted(cPath)
+	if failed(fifo) then panic("{path} was not opened: {errnoOf(fifo)}")
+	closeFd(fifo)
+end 'opened'

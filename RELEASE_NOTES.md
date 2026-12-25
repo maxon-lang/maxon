@@ -550,6 +550,9 @@ release's version as its heading when the release is cut.
   where the first file of the name was taken and its start refused as access denied. Where the process may execute none,
   the start is refused as before. An empty entry of `PATH` is `.`, as in Go, where it named the root directory.
   Fix: name a file that must not be passed over by its path, `Executable.path`; write `/` in `PATH` to search the root.
+- On a system without `/dev/null`, a run that needs it throws `MxSubprocessError.spawnFailed` with a reason that names it,
+  where 0.7.0 threw `executableNotFound` for the program that it was to run. On Linux every run that is not detached needs it.
+  Fix: match `spawnFailed`, and give the container its `/dev/null`.
 - A program found only through the working directory is not run. Where the file of a bare name is found through an empty or
   relative entry of `PATH`, such as `.` or `bin`, or on Windows in the working directory, and no later absolute entry names
   the same file, the spawn throws `MxSubprocessError.foundRelativeToWorkingDirectory(name, path)`, and the built-in

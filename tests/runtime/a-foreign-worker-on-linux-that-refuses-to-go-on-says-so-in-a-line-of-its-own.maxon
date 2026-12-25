@@ -1,0 +1,64 @@
+// A foreign library's worker on Linux that cannot go on writes one line to standard error and ends with 127, as one whose library closed the
+// socket by which the program wakes it does. Each text that a worker can end with is a line, with its end and no other, so that what
+// is written after it starts a line. This program is run again for the worker, its errors collected to the last byte.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the socket closed: exited 127, and wrote [maxon: a foreign library's worker has lost the socket by which its program wakes it$]
+//> texts that are no line: 0
+
+let runBoundMs = 20000 as Count
+
+let closeIndex = 0 as Count
+
+// Above every descriptor of a new worker.
+let lastDescriptor = 31 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: "socket") then return socketClosed()
+	print("the socket closed: {told("socket")}\n")
+	print("texts that are no line: {brokenLines()}\n")
+	return 0
+end 'main'
+
+// told runs this program for a step and gives what it wrote, its errors with a mark for the end of each line.
+function told(step String) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: step)
+	let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+	let text = "{takenText(subprocessResultStdout(result))}, and wrote [{takenText(subprocessResultStderr(result)).replace("\n", with: "$")}]"
+	subprocessResultRelease(result)
+	return text
+end 'told'
+
+// socketClosed has the library close every descriptor of the worker's own, the socket among them.
+function socketClosed() returns ExitCode
+	let worker = clibrary()
+	known(worker, index: closeIndex, name: "close", words: 1)
+	// The worker finds its socket gone only as it next sleeps.
+	var status = foreignOk
+	var fd = 3 as Count
+	while status == foreignOk 'descriptors'
+		status = callOfWords(worker, index: closeIndex, words: 1, first: fd)
+		fd = 3 if fd == lastDescriptor else __Raw.wrappingAdd(fd, right: 1)
+	end 'descriptors'
+	print(endingName(worker, status: status))
+	foreignClose(worker)
+	return 0
+end 'socketClosed'
+
+function brokenLines() returns Count
+	var broken = 0 as Count
+	for text in [foreignRequestRefused, foreignRoleRefused, foreignOtherVersionRefused, foreignNoMemoryRefused, foreignSocketLost, foreignSignalsRefused, foreignSectionUnmapped] 'texts'
+		if not isLine(text) then broken = __Raw.wrappingAdd(broken, right: 1)
+	end 'texts'
+	return broken
+end 'brokenLines'
+
+function isLine(text String) returns bool
+	let after = stringFind(text, needle: "\n", from: 0)
+	return after == __Raw.stringLength(text) and not says(text, part: "\\")
+end 'isLine'

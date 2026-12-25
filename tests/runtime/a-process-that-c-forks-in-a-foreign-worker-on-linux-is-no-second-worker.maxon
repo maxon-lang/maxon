@@ -1,0 +1,64 @@
+// A C function that forks may return in both processes, and the program has one worker: the one that it started answers, and the other ends
+// as soon as C comes back in it, by an exit that runs nothing of C's, writes nothing and wakes nobody. So the call gives what C gave in
+// the worker, the id of the new process, whose end C's wait then finds, and the next call is the worker's too. Where C ends the worker and
+// goes on in the new process, as daemon does, the program is told of that end. A kernel that does not clear memory in a new process has
+// the worker know it by its id.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> 40 forks: 0 went wrong
+//> daemon: exited 0, then ended
+//> 40 forks where no memory is cleared: 0 went wrong
+
+let rounds = 40 as Count
+
+let forkIndex = 0 as Count
+
+let waitIndex = 1 as Count
+
+let pidIndex = 2 as Count
+
+let daemonIndex = 3 as Count
+
+function main() returns ExitCode
+	print("{rounds} forks: {forked()} went wrong\n")
+	let worker = clibrary()
+	known(worker, index: daemonIndex, name: "daemon", words: 2)
+	known(worker, index: pidIndex, name: "getpid", words: 0)
+	let first = endingName(worker, status: callOfWords(worker, index: daemonIndex, words: 2, first: 1, second: 1))
+	print("daemon: {first}, then {endingName(worker, status: callOfWords(worker, index: pidIndex, words: 0))}\n")
+	foreignClose(worker)
+	// The filter is this OS thread's, and the worker's that it starts.
+	let pin = schedPinToken()
+	callRefusedWhere(linuxSysMadvise, argument: 2, value: madviseWipeOnFork, errno: linuxEinval)
+	print("{rounds} forks where no memory is cleared: {forked()} went wrong\n")
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+// MADV_WIPEONFORK.
+let madviseWipeOnFork = 18 as Count
+
+// forked is how many rounds of a fork, a wait and a call gave another word than the worker's.
+function forked() returns Count
+	let worker = clibrary()
+	known(worker, index: forkIndex, name: "fork", words: 0)
+	known(worker, index: waitIndex, name: "wait", words: 1)
+	known(worker, index: pidIndex, name: "getpid", words: 0)
+	var wrong = 0 as Count
+	for _ in 0 upto rounds 'rounds'
+		if not forkedRight(worker) then wrong = __Raw.wrappingAdd(wrong, right: 1)
+	end 'rounds'
+	foreignClose(worker)
+	return wrong
+end 'forked'
+
+function forkedRight(worker Count) returns bool
+	if callOfWords(worker, index: forkIndex, words: 0) != foreignOk then return false
+	let child = foreignResult(worker) and lowHalfMask
+	if child == 0 then return false
+	if callOfWords(worker, index: waitIndex, words: 1) != foreignOk or (foreignResult(worker) and lowHalfMask) != child then return false
+	return callOfWords(worker, index: pidIndex, words: 0) == foreignOk and (foreignResult(worker) and lowHalfMask) == workerPid(worker)
+end 'forkedRight'
