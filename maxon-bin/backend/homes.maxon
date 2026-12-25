@@ -24,6 +24,10 @@ end 'AreaObject'
 
 typealias AreaObjects = Array with AreaObject
 
+// addressReach is how far from an object an address of it may be known: half of what two additions of arm64 hold, which leaves the other
+// half to the object's own place.
+let addressReach = arm64WideImmediate / 2
+
 // AddressLists are, by virtual register, the address that it holds.
 typealias AddressList = Array with Option with StackAddress
 
@@ -179,7 +183,8 @@ type HomeFacts implements AddressPass
 		if object.isSome() then self.leave(self.homeOf(object.unwrap() as Count))
 	end 'refuse'
 
-	// placeIn is the place that the address in r has, where it is one of an object of the frame and known.
+	// placeIn is the place that the address in r has, where it is one of an object of the frame and known, and near enough that every
+	// architecture makes it of the object's own in the frame or the area.
 	function placeIn(r MReg) returns Option with ObjectPlace
 		let address = self.held(r, named: false, k: 0)
 		if not address.isSome() then return Option.none
@@ -187,7 +192,10 @@ type HomeFacts implements AddressPass
 		if given.kind != AddressKind.offset then return Option.none
 		let object = objectOf(self, address: given)
 		if not object.isSome() then return Option.none
-		return Option.some(ObjectPlace.make(object.unwrap() as Count, disp: given.disp))
+		let named = object.unwrap() as Count
+		let apart = try (given.disp as FullRangeInt) - ((try objects.get(named) otherwise panic("backend: an object past the frame's")).disp as FullRangeInt) otherwise panic("backend: a place past the frame's")
+		if apart > addressReach or apart < -addressReach then return Option.none
+		return Option.some(ObjectPlace.make(named, disp: given.disp))
 	end 'placeIn'
 
 	// placeAt is the place of the byte that the frame has at disp, where it is one of an object.
@@ -570,7 +578,7 @@ type FrameHomes implements InstrRewriter
 				setOperand(y, index: i, r: self.reached(fn, r: r))
 			end 'virtual' else if x.kind == MKind.target and r == facts.stack.fp and x.ref == MRef.none and inMask(addressOperands(x.form), i: i) and self.isAreaAt(x.aux as FrameOffset) 'object'
 				setOperand(y, index: i, r: self.areaBase(fn))
-				y.aux = imm32Of(self.areaOffset(facts.placeAt(x.aux as FrameOffset).unwrap()))
+				y.aux = areaDisp(self.areaOffset(facts.placeAt(x.aux as FrameOffset).unwrap()))
 			end 'object'
 		end 'operands'
 		if x.ref == MRef.edge 'edge'
@@ -610,7 +618,7 @@ type FrameHomes implements InstrRewriter
 				let disp = try ((object.disp as FullRangeInt) + (w * wordBytes as FullRangeInt)) as FrameOffset otherwise panic("backend: a word past the frame")
 				let lies = self.isAreaAt(disp)
 				let from = self.areaBase(fn) if lies else facts.stack.fp
-				let at = imm32Of(self.areaOffset(facts.placeAt(disp).unwrap())) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
+				let at = areaDisp(self.areaOffset(facts.placeAt(disp).unwrap())) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
 				fn.emit(newX64Target(X64Form.storeBaseDispReg, a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
 			end 'words'
 		end 'objects'
@@ -631,10 +639,10 @@ type FrameHomes implements InstrRewriter
 		return object.isSome() and facts.inArea(object.unwrap())
 	end 'isAreaAt'
 
-	// areaOffset is how far from the area's base a place lies.
-	function areaOffset(place ObjectPlace) returns Count
+	// areaOffset is how far from the area's base a place lies: before it for an address that the source counted back from its object.
+	function areaOffset(place ObjectPlace) returns FullRangeInt
 		let object = (try facts.objects.get(place.object) otherwise panic("backend: an object past the frame's")).clone()
-		return try (table.itemAt(offsets, at: place.object) as FullRangeInt + (place.disp - object.disp) as FullRangeInt) as Count otherwise panic("backend: a place before the area")
+		return try table.itemAt(offsets, at: place.object) as FullRangeInt + ((place.disp as FullRangeInt) - (object.disp as FullRangeInt)) otherwise panic("backend: an area past memory")
 	end 'areaOffset'
 
 	// reached is the register that the stretch being written reads for r: another one where r holds an address of the frame that
@@ -678,8 +686,14 @@ type FrameHomes implements InstrRewriter
 			return
 		end 'base'
 		let from = self.areaBase(fn)
-		emitDisplaced(fn, dst: dst, src: from, value: try offset as FullRangeInt otherwise panic("backend: an area past memory"))
+		emitDisplaced(fn, dst: dst, src: from, value: offset)
 	end 'address'
+
+	// addressIn is the place whose address r holds, where it always holds the same one.
+	function addressIn(r MReg) returns Option with ObjectPlace
+		if not isVirtual(r) or vregIndex(r) >= defAt.count() then return Option.none
+		return facts.placeIn(r)
+	end 'addressIn'
 
 	// noteBorder says of the object of the area whose place in the frame is the end of another one that the code has that address.
 	function noteBorder(mutates fn MirFunction, place ObjectPlace)
@@ -702,6 +716,10 @@ function settleHomes(mutates homes FrameHomes, mutates fn MirFunction, mutates m
 	homes.nextEmptied = 0
 	rewriteInstrs(fn, moves: moves, by: homes)
 end 'settleHomes'
+
+function areaDisp(offset FullRangeInt) returns Imm32
+	return try offset as Imm32 otherwise panic("backend: an area past 2 GiB")
+end 'areaDisp'
 
 // areaPlaceOf is where from the area's base the byte lies that selection put at disp from the frame pointer, where its object lies in
 // the area.
@@ -785,13 +803,16 @@ function emitDisplaced(mutates fn MirFunction, dst MReg, src MReg, value FullRan
 end 'emitDisplaced'
 
 function emitArm64FrameAddress(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
-	if value < 0 or value >= arm64WideImmediate then panic("backend: a frame past the reach of an add")
-	if arm64HoldsImm12(value) 'one'
-		fn.emit(newArm64Target(Arm64Form.addRegImm, a: dst, b: src, c: noMReg, aux: 0, imm: value))
+	let below = value < 0
+	let apart = (try -value otherwise panic("backend: a frame past the reach of an add")) if below else value
+	if apart >= arm64WideImmediate then panic("backend: a frame past the reach of an add")
+	let near = Arm64Form.subRegImm if below else Arm64Form.addRegImm
+	if arm64HoldsImm12(apart) 'one'
+		fn.emit(newArm64Target(near, a: dst, b: src, c: noMReg, aux: 0, imm: apart))
 		return
 	end 'one'
-	let low = value and arm64Imm12Max
+	let low = apart and arm64Imm12Max
 	let high = dst if low == 0 else fn.newVReg(RegClass.gpr)
-	fn.emit(newArm64Target(Arm64Form.addRegImmHigh, a: high, b: src, c: noMReg, aux: 0, imm: value shr arm64Imm12Bits))
-	if low != 0 then fn.emit(newArm64Target(Arm64Form.addRegImm, a: dst, b: high, c: noMReg, aux: 0, imm: low))
+	fn.emit(newArm64Target(Arm64Form.subRegImmHigh if below else Arm64Form.addRegImmHigh, a: high, b: src, c: noMReg, aux: 0, imm: apart shr arm64Imm12Bits))
+	if low != 0 then fn.emit(newArm64Target(near, a: dst, b: high, c: noMReg, aux: 0, imm: low))
 end 'emitArm64FrameAddress'
