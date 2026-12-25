@@ -10,6 +10,11 @@ let NestedModeAt = 3
 
 let ReadingScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\""
 
+// BesideScript reads its line while another child may wait at the terminal too, so it takes the line whole, by one read of a buffer: a
+// shell's own read takes a byte at a time, and two of them share a line. macOS fails the read of a process that it stopped behind the
+// terminal once that is resumed (EINTR), which a shell's own read tries again and head does not.
+let BesideScript = "echo \"$0 ready\"; line=$(head -n 1 2>/dev/null) || line=$(head -n 1); echo \"$0 read $line\""
+
 // HeldScript reads a line and then the next, which never comes.
 let HeldScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\" >&2; echo read; read -r line"
 
@@ -182,8 +187,8 @@ function main() returns ExitCode
 	if mode == "missed" then missedRun()
 	if mode == "leaves" then return leaves(argumentAt(ArgumentAt))
 	if mode == "two" 'two'
-		let first = run(ReadingScript, name: "one child")
-		let second = run(ReadingScript, name: "another child")
+		let first = run(BesideScript, name: "one child")
+		let second = run(BesideScript, name: "another child")
 		finished(first)
 		finished(second)
 	end 'two'
