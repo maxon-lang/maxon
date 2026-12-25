@@ -1178,7 +1178,7 @@ A service's handle becomes an interface handle while one of its messages takes, 
 
 ### E3178 — `aliasImplementsRangeDoesNotFit`
 
-A typealias implements one whose range does not hold its own, or that is over another primitive or signedness.
+A typealias implements one whose range does not hold its own, or that is over the other primitive (`int` or `float`). Which of the two ranges has negative values does not matter: `int(0 to 100)` implements any `int` range that holds it.
 
 The compiler reports it as:
 

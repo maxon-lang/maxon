@@ -213,8 +213,8 @@ are two types, but they meet in an operator and in the branches of a conditional
 rather than being `E3005`, and an operation whose context expects one of them is that one, as any operation is. A
 `mutates` or `sets` parameter takes exactly its type, so a subtype's variable is refused there: the callee could write
 any value of the parent. The parent is a ranged typealias, `int` or `float` (`E2003`), possibly of another module
-(`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive, a signed range
-(one that holds a negative value) only under a signed one (`E3178`); a chain that comes back to the alias is `E3091`. The
+(`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive (`E3178`), whether
+or not either holds a negative value; a chain that comes back to the alias is `E3091`. The
 built-in `Count` is a subtype of `ElementIndex`, and so is `BytePos`, maxon's position in a string's or a buffer's bytes.
 
 ### Bit patterns

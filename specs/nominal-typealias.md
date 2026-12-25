@@ -45,8 +45,8 @@ value fits an unnamed slot. Two DIFFERENT names conflict unless one `implements`
 of `ElementIndex`: a `BlockId` goes wherever an `ElementIndex` (or any alias `ElementIndex` implements)
 is declared, with no cast. The relation is one way — an `ElementIndex` needs a cast to become a
 `BlockId`, and a cast to an ancestor retypes the value as the ancestor — and two subtypes of one parent are still two types. The
-subtype's range must fit its parent's over the same primitive and signedness (E3178), a chain that comes
-back to itself is E3091, and a parent that is not a ranged typealias is E2003.
+subtype's range must fit its parent's over the same primitive, whether or not either holds negative values
+(E3178), a chain that comes back to itself is E3091, and a parent that is not a ranged typealias is E2003.
 
 **Arithmetic.** `+`, `-`, `*`, `/`, `mod` and unary `-` have no alias of their own: they take the type of the
 place their result goes into (a parameter, a field, a return value, an assignment, an `otherwise` value, a
@@ -838,7 +838,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3178: specs/nominal-typealias/error.an-implements-alias-must-share-its-parents-primitive.maxon:4:48: typealias 'Ratio' does not fit the alias it implements: it is a `float` range and 'FooId' is an unsigned `int` range
+error E3178: specs/nominal-typealias/error.an-implements-alias-must-share-its-parents-primitive.maxon:4:48: typealias 'Ratio' does not fit the alias it implements: it is a `float` range and 'FooId' is an `int` range
 ```
 
 <!-- test: a-value-narrowed-into-an-implements-alias-is-guarded -->

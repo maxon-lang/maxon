@@ -1,0 +1,145 @@
+// A value of a range without negative values is held in arrays, fields and optionals by its own range, whatever range it
+// implements: the ends of each width come back whole, and go on as values of the range that has negative values.
+
+typealias Wide = int(i32.min to i32.max)
+
+typealias Percent = int(0 to 100) implements Wide
+
+typealias Octet = int(0 to 255) implements Wide
+
+typealias Port = int(0 to 65535) implements Wide
+
+typealias Whole = int(0 to i32.max) implements Wide
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Size = int(0 to i64.max) implements Word
+
+typealias WideArray = Array with Wide
+
+typealias PercentArray = Array with Percent
+
+typealias OctetArray = Array with Octet
+
+typealias PortArray = Array with Port
+
+typealias WholeArray = Array with Whole
+
+typealias SizeArray = Array with Size
+
+typealias PercentOption = Option with Percent
+
+typealias OctetOption = Option with Octet
+
+typealias SizeOption = Option with Size
+
+type Packed
+	export var percent as Percent
+	export var octet as Octet
+	export var port as Port
+	export var whole as Whole
+	export var size as Size
+	export var maybePercent as PercentOption
+	export var maybeOctet as OctetOption
+	export var maybeSize as SizeOption
+
+	static function ends(isHigh bool) returns Self
+		if isHigh then return Self{percent: 100, octet: 255, port: 65535, whole: i32.max, size: i64.max, maybePercent: Option.some(100), maybeOctet: Option.some(255), maybeSize: Option.some(i64.max)}
+		return Self{percent: 0, octet: 0, port: 0, whole: 0, size: 0, maybePercent: Option.some(0), maybeOctet: Option.some(0), maybeSize: Option.some(0)}
+	end 'ends'
+end 'Packed'
+
+typealias PackedArray = Array with Packed
+
+// below is the wide value beside a negative one: a value read back with a sign it does not have would lie under it.
+function below(wide Wide) returns String
+	return "{wide} {wide / -2} {wide < -1}"
+end 'below'
+
+function belowWord(word Word) returns String
+	return "{word} {word / -2} {word < -1}"
+end 'belowWord'
+
+function percentText(maybe PercentOption) returns String
+	return match maybe 'maybe'
+		some(percent) gives below(percent)
+		none gives "none"
+	end 'maybe'
+end 'percentText'
+
+function octetText(maybe OctetOption) returns String
+	return match maybe 'maybe'
+		some(octet) gives below(octet)
+		none gives "none"
+	end 'maybe'
+end 'octetText'
+
+function sizeText(maybe SizeOption) returns String
+	return match maybe 'maybe'
+		some(size) gives belowWord(size)
+		none gives "none"
+	end 'maybe'
+end 'sizeText'
+
+function main() returns ExitCode
+	var percents = PercentArray.create(0)
+	for i in 0 to 100 'fill'
+		percents.push(i)
+	end 'fill'
+	var sum = 0 as Wide
+	for percent in percents 'sum'
+		sum = try sum - percent otherwise panic("a sum past its range")
+	end 'sum'
+	print("{percents.count()} {sum} {below(try percents.get(0) otherwise 1)} {below(try percents.get(100) otherwise 1)}\n")
+	let octets = OctetArray from [0, 127, 128, 255]
+	for octet in octets 'octets'
+		print("{below(octet)};")
+	end 'octets'
+	let ports = PortArray from [0, 32767, 32768, 65535]
+	for port in ports 'ports'
+		print("{below(port)};")
+	end 'ports'
+	print("\n")
+	let wholes = WholeArray from [0, i32.max]
+	for whole in wholes 'wholes'
+		print("{below(whole)};")
+	end 'wholes'
+	let sizes = SizeArray from [0, i64.max]
+	for size in sizes 'sizes'
+		print("{belowWord(size)};")
+	end 'sizes'
+	print("\n")
+	var wides = WideArray.create(0)
+	for i in 0 upto octets.count() 'widen'
+		wides.push(octets.get(i))
+		wides.push(try ports.get(i) otherwise 1)
+		wides.push(-1)
+	end 'widen'
+	for wide in wides 'wides'
+		print("{wide},")
+	end 'wides'
+	print("\n")
+	var records = PackedArray.create(0)
+	records.push(Packed.ends(false))
+	records.push(Packed.ends(true))
+	for record in records 'records'
+		print("{below(record.percent)}; {below(record.octet)}; {below(record.port)}; {below(record.whole)}; {belowWord(record.size)}\n")
+		print("{percentText(record.maybePercent)}; {octetText(record.maybeOctet)}; {sizeText(record.maybeSize)}\n")
+	end 'records'
+	var emptied = Packed.ends(true)
+	emptied.maybePercent = Option.none
+	emptied.maybeOctet = Option.none
+	emptied.maybeSize = Option.none
+	print("{percentText(emptied.maybePercent)} {octetText(emptied.maybeOctet)} {sizeText(emptied.maybeSize)}\n")
+	return 0
+end 'main'
+
+//> 101 -5050 0 0 false 100 -50 false
+//> 0 0 false;127 -63 false;128 -64 false;255 -127 false;0 0 false;32767 -16383 false;32768 -16384 false;65535 -32767 false;
+//> 0 0 false;2147483647 -1073741823 false;0 0 false;9223372036854775807 -4611686018427387903 false;
+//> 0,0,-1,127,32767,-1,128,32768,-1,255,65535,-1,
+//> 0 0 false; 0 0 false; 0 0 false; 0 0 false; 0 0 false
+//> 0 0 false; 0 0 false; 0 0 false
+//> 100 -50 false; 255 -127 false; 65535 -32767 false; 2147483647 -1073741823 false; 9223372036854775807 -4611686018427387903 false
+//> 100 -50 false; 255 -127 false; 9223372036854775807 -4611686018427387903 false
+//> none none none

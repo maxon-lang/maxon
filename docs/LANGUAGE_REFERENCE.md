@@ -998,8 +998,11 @@ end 'main'
   as the ancestor: `let hi = xs.count() as ElementIndex` is an `ElementIndex`.
 - The relation is one way: an ancestor value needs a cast to become the subtype, and that cast keeps its
   run-time range check. Two subtypes of one parent are two different types.
-- The subtype's range lies inside the parent's, over the same primitive and signedness (**E3178**). Its own
-  range is what its values are checked against.
+- The subtype's range lies inside the parent's, over the same primitive, `int` or `float` (**E3178**). Whether
+  either holds negative values does not matter: `int(0 to 100)` implements `int(i32.min to i32.max)`, and
+  `int(0 to u64.max)` implements no range with negative values, since none holds it. Its own range is what a
+  subtype's values are checked against and stored by; where an ancestor is declared, or joined to, its values are
+  computed on as the ancestor's are.
 - A parent is a ranged typealias (**E2003** otherwise), and may be qualified (`typealias Id = int(0 to 9)
   implements shapes.Index`). A chain that returns to itself is **E3091**.
 - `implements` applies to `int` and `float` ranges. An alias of an alias, `typealias X = Y`, is **E2015**.

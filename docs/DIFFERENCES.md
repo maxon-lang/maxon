@@ -1056,6 +1056,9 @@
 - **`min` and `max` of two integers are an integer** of the operands' alias, or of the exact range of the result (see
   "Floats"), where maxon promotes both to floats and gives a float, so that the integers need no `trunc` and no cast back. A
   float on either side is maxon's float function.
+- **A range without negative values implements one that has them** (see "Integers" in SUBSET.md, "Subtypes"): maxon refuses
+  `typealias Volume = int(0 to 100) implements Level` of an `int(-1000 to 1000)` with `E3178`, and here only the ranges and the
+  primitive decide.
 - **An operation takes its type from where its result goes, and has no alias of its own.** maxon types `+`, `-`, `*`, `/`, `mod`
   and unary `-` by their operands' alias, so `v + w` of two `VarId` values that goes into a `BlockId` field is `E3005` at the
   operation. Here the operation is of the type that its place expects, with the result checked there, and the operands need not fit

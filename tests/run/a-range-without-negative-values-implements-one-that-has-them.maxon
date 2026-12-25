@@ -1,0 +1,244 @@
+// A value of a range without negative values goes where the range with them that it implements is declared, at each place that
+// takes one, and is computed on there beside negative values as a value of that range.
+
+typealias Level = int(-1000 to 1000)
+
+typealias Volume = int(0 to 100) implements Level
+
+typealias Quiet = int(0 to 10) implements Volume
+
+typealias Offset = int(-50 to 50) implements Level
+
+typealias Tone = float(-100.0 to 100.0)
+
+typealias Gain = float(0.0 to 10.0) implements Tone
+
+typealias LevelArray = Array with Level
+
+typealias VolumeArray = Array with Volume
+
+typealias QuietArray = Array with Quiet
+
+typealias OffsetArray = Array with Offset
+
+typealias LevelOption = Option with Level
+
+typealias LevelPair = (Level, Level)
+
+typealias LevelFunction = function(Quiet) returns Level
+
+union Sound
+	at(level Level)
+	off
+end 'Sound'
+
+enum Side
+	left
+	middle
+	right
+end 'Side'
+
+type Desk
+	export var level as Level
+	export var maybe as LevelOption
+
+	static function make(level Level) returns Self
+		return Self{level: level, maybe: Option.some(level)}
+	end 'make'
+end 'Desk'
+
+type Holder uses T
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Holder'
+
+typealias LevelHolder = Holder with Level
+
+let faded = 7 as Volume
+
+let shared = faded as Level
+
+// computed is what the operators make of a level and a divisor, of which either may be negative.
+function computed(level Level, by Level) returns String
+	let sums = "{level + by} {level - by} {level * by} {-level} {not level}"
+	let quotients = "{try level / by otherwise 0} {try level mod by otherwise 0}"
+	let bits = "{try level and by otherwise 0} {try level or by otherwise 0} {try level xor by otherwise 0} {level shr 1} {try level shl 1 otherwise 0}"
+	let order = "{level < by} {level <= by} {level > by} {level >= by} {level == by} {level != by}"
+	return "{sums} | {quotients} | {bits} | {order} | {min(level, by)} {max(level, by)}"
+end 'computed'
+
+function defaulted(level Level = faded) returns Level
+	return level
+end 'defaulted'
+
+function either(consumes first T, consumes second T, takesFirst bool) uses T returns T where T implements Copyable
+	return first if takesFirst else second
+end 'either'
+
+function applied(change LevelFunction, to Quiet) returns Level
+	return change(to) / -2
+end 'applied'
+
+function louder(volume Volume) returns Volume
+	return volume / 2 + 50
+end 'louder'
+
+function sounded(sound Sound) returns Level
+	return match sound 'sound'
+		at(level) gives level / -3
+		off gives 0
+	end 'sound'
+end 'sounded'
+
+function returned(volume Volume) returns Level
+	return volume
+end 'returned'
+
+function given(volume Volume) returns LevelOption
+	return Option.some(volume as Level)
+end 'given'
+
+function ternary(volume Volume, offset Offset, isVolume bool) returns Level
+	let joined = volume if isVolume else offset
+	return joined / 2
+end 'ternary'
+
+function ternaryBelow(volume Volume, offset Offset, isVolume bool) returns bool
+	return (volume if isVolume else offset) < 0
+end 'ternaryBelow'
+
+function ternaryText(volume Volume, offset Offset, isVolume bool) returns String
+	return "{volume if isVolume else offset} {(offset if isVolume else volume) shr 1} {(volume if isVolume else offset) mod 7}"
+end 'ternaryText'
+
+function matched(side Side, volume Volume, offset Offset, quiet Quiet) returns Level
+	let joined = match side 'side'
+		left gives volume
+		middle gives quiet
+		right gives offset
+	end 'side'
+	return joined / 3
+end 'matched'
+
+function matchedText(side Side, volume Volume, offset Offset, quiet Quiet) returns String
+	let joined = match side 'side'
+		left gives volume
+		middle gives quiet
+		right gives offset
+	end 'side'
+	let sign = match joined 'sign'
+		min to -1 gives "below"
+		0 gives "zero"
+		default gives "above"
+	end 'sign'
+	return "{joined} {sign} {joined > -4}"
+end 'matchedText'
+
+function mixed(volume Volume, offset Offset) returns String
+	return "{volume + offset} {volume - offset} {volume * offset} {try volume / offset otherwise 0} {try volume mod offset otherwise 0} {try offset / volume otherwise 0} {volume < offset} {volume == offset} {volume and offset} {volume or offset}"
+end 'mixed'
+
+function walked(from Offset, upTo Volume) returns String
+	var text = ""
+	for i in from to upTo 'each'
+		text = "{text}{i / 2},"
+	end 'each'
+	return text
+end 'walked'
+
+function halved(gain Tone, by Tone) returns String
+	return "{gain - by} {gain < by} {gain / by}"
+end 'halved'
+
+function main() returns ExitCode
+	let volumes = VolumeArray from [0, 1, 7, 99, 100]
+	let offsets = OffsetArray from [-50, -7, -1, 3, 50]
+	let quiets = QuietArray from [0, 1, 5, 9, 10]
+	var levels = LevelArray.create(0)
+	var tallied = 0 as Level
+	for (i, volume) in volumes.enumerated() 'computed'
+		let offset = try offsets.get(i) otherwise 0
+		let quiet = try quiets.get(i) otherwise 0
+		print("{computed(volume, by: offset)}\n")
+		print("{computed(offset, by: volume)}\n")
+		print("{mixed(volume, offset: offset)}\n")
+		print("{computed(quiet, by: offset)}\n")
+		print("{ternary(volume, offset: offset, isVolume: true)} {ternary(volume, offset: offset, isVolume: false)} {ternaryBelow(volume, offset: offset, isVolume: true)} {ternaryBelow(volume, offset: offset, isVolume: false)} {ternaryText(volume, offset: offset, isVolume: true)} {ternaryText(volume, offset: offset, isVolume: false)}\n")
+		for side in Side.allCases 'sides'
+			print("{matched(side, volume: volume, offset: offset, quiet: quiet)} {matchedText(side, volume: volume, offset: offset, quiet: quiet)};")
+		end 'sides'
+		print("\n")
+		levels.push(volume)
+		levels.push(offset)
+		levels.push(quiet)
+		tallied = try tallied + volume otherwise panic("a tally past its range")
+		tallied = try tallied + offset * 2 otherwise panic("a tally past its range")
+		var place = -5 as Level
+		place = volume
+		let closure = function(by Offset) gives volume - by * 2
+		let held = LevelHolder.make(volume)
+		var desk = Desk.make(volume)
+		print("{place / -2} {closure(offset)} {held.held - 200} {desk.level / -3}")
+		desk.level = quiet
+		desk.maybe = given(volume)
+		let inside = match desk.maybe 'maybe'
+			some(level) gives level / -2
+			none gives -1
+		end 'maybe'
+		print(" {desk.level - 11} {inside} {returned(volume) - 101} {returned(quiet) / -1}\n")
+		let pair = (volume, quiet) as LevelPair
+		print("{pair.0 / -1} {pair.1 - 11} {sounded(Sound.at(volume))} {louder(quiet)} {applied(louder, to: quiet)} {either(volume as Level, second: offset, takesFirst: quiet > 4) / 2}\n")
+	end 'computed'
+	for level in levels 'levels'
+		print("{level / 2} ")
+	end 'levels'
+	print("{tallied} {defaulted()} {defaulted(-3)} {shared - 8} {(faded as Level) - 9}\n")
+	print("{walked(-3, upTo: 2)} {halved(2.5 as Gain, by: -4.0)}\n")
+	return 0
+end 'main'
+
+//> -50 50 0 0 -1 | 0 0 | 0 -50 -50 0 0 | false false true true false true | -50 0
+//> -50 -50 0 50 49 | 0 0 | 0 -50 -50 -25 -100 | true true false false false true | -50 0
+//> -50 50 0 0 0 0 false false 0 -50
+//> -50 50 0 0 -1 | 0 0 | 0 -50 -50 0 0 | false false true true false true | -50 0
+//> 0 -25 false true 0 -25 0 -50 0 -1
+//> 0 0 zero true;0 0 zero true;-16 -50 below false;
+//> 0 100 -200 0 -11 0 -101 0
+//> 0 -11 0 50 -25 -25
+//> -6 8 -7 -1 -2 | 0 1 | 1 -7 -8 0 2 | false false true true false true | -7 1
+//> -6 -8 -7 7 6 | -7 0 | 1 -7 -8 -4 -14 | true true false false false true | -7 1
+//> -6 8 -7 0 1 -7 false false 1 -7
+//> -6 8 -7 -1 -2 | 0 1 | 1 -7 -8 0 2 | false false true true false true | -7 1
+//> 0 -3 false true 1 -4 1 -7 0 0
+//> 0 1 above true;0 1 above true;-2 -7 below false;
+//> 0 15 -199 0 -10 0 -100 -1
+//> -1 -10 0 50 -25 -3
+//> 6 8 -7 -7 -8 | -7 0 | 7 -1 -8 3 14 | false false true true false true | -1 7
+//> 6 -8 -7 1 0 | 0 -1 | 7 -1 -8 -1 -2 | true true false false false true | -1 7
+//> 6 8 -7 -7 0 0 false false 7 -1
+//> 4 6 -5 -5 -6 | -5 0 | 5 -1 -6 2 10 | false false true true false true | -1 5
+//> 3 0 false true 7 -1 0 -1 3 -1
+//> 2 7 above true;1 5 above true;0 -1 below true;
+//> -3 9 -193 -2 -6 -3 -94 -5
+//> -7 -6 -2 52 -26 3
+//> 102 96 297 -99 -100 | 33 0 | 3 99 96 49 198 | false false true true false true | 3 99
+//> 102 -96 297 -3 -4 | 0 3 | 3 99 96 1 6 | true true false false false true | 3 99
+//> 102 96 297 33 0 0 false false 3 99
+//> 12 6 27 -9 -10 | 3 0 | 1 11 10 4 18 | false false true true false true | 3 9
+//> 49 1 false false 99 1 1 3 49 3
+//> 33 99 above true;3 9 above true;1 3 above true;
+//> -49 93 -101 -33 -2 -49 -2 -9
+//> -99 -2 -33 54 -27 49
+//> 150 50 5000 -100 -101 | 2 0 | 32 118 86 50 200 | false false true true false true | 50 100
+//> 150 -50 5000 -50 -51 | 0 50 | 32 118 86 25 100 | true true false false false true | 50 100
+//> 150 50 5000 2 0 0 false false 32 118
+//> 60 -40 500 -10 -11 | 0 10 | 2 58 56 5 20 | true true false false false true | 10 50
+//> 50 25 false false 100 25 2 50 50 1
+//> 33 100 above true;3 10 above true;16 50 above true;
+//> -50 0 -100 -33 -1 -50 -1 -10
+//> -100 -1 -33 55 -27 50
+//> 0 -25 0 0 -3 0 3 0 2 49 1 4 50 25 5 197 7 -3 -1 -2
+//> -1,-1,0,0,0,1, 6.5 false -0.625
