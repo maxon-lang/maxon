@@ -1,0 +1,217 @@
+// The memory of green threads' stacks, Go's stackalloc and stackfree (runtime/stack.go): runs of the page heap, cut into pieces for the stacks
+// smaller than a page, with no mapping and no guard of their own, so that the number of stacks is bound by memory alone.
+//
+// A processor caches the free stacks of the size that a green thread starts with and of the next three (stackCaches), up to
+// stackCacheMostBytes of each, and what it takes and gives there takes no lock. Where its cache is empty it takes half of one, and where it is
+// full it gives half away: stacks smaller than a page of the page heap to the scheduler's lists, under a lock of their own, and larger
+// ones to the page heap. A page whose pieces are all free leaves the lists and goes back to the page heap, which gives it back to the
+// system in its own time. So no list holds memory for a burst of green threads that is over.
+//
+// All of it runs on a thread's own stack: a stack that grows takes the next one here (stackGrown), whatever lock the green thread holds, and
+// no thread that holds a lock taken here waits for anything.
+
+// noStack is a green thread's stack before it first runs and after it finished, and the end of a list of free stacks.
+let noStack = 0 as Count
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// startStackClass is the class of the stack that a green thread starts with (stackSpan): 2 KiB as Go's stackMin, and on Windows 8 KiB, of
+	// which dispatchRoomBytes are out of a check's reach.
+	#if os(Windows)
+		let startStackClass = 2 as Count
+	#else
+		let startStackClass = 0 as Count
+	#endif
+
+	// stackCacheMostBytes is the most that a processor caches of one size, Go's _StackCacheSize.
+	let stackCacheMostBytes = 32768 as Count
+
+	// noStackCache is the cache of a thread that has no processor to itself, and of a size that none caches.
+	let noStackCache = 0 as Count
+
+	// firstStackClass is the class of the stack that a green thread starts with. The machine model has it start with a larger one
+	// (g.stackDoublings), since it follows no growth.
+	function firstStackClass() returns Count
+		return __Raw.wrappingAdd(startStackClass, right: stackDoublings())
+	end 'firstStackClass'
+
+	function stackDoublings() returns Count
+		return __Raw.loadWord(__Raw.stackDoublingsAddress(), offset: 0)
+	end 'stackDoublings'
+
+	// takeStack gives a thread the span of a free stack of a class. With MAXON_MOVE_STACKS each stack is a mapping of its own.
+	function takeStack(context Count, scheduler Count, class Count) returns Count
+		if stackMoves(scheduler) != 0 then return stackSpan(mappedStack(stackClassBytes(class)), class: class)
+		let cache = stackCache(context, class: class)
+		if cache != noStackCache 'cached'
+			let kept = listPop(cache, head: stackCacheFirstOffset, link: freeStackNextOffset)
+			if kept != noStack 'kept'
+				_ = addWord(cache, offset: stackCacheCountOffset, change: stepDown)
+				return stackSpan(kept, class: class)
+			end 'kept'
+		end 'cached'
+		return stackSpan(sharedStack(scheduler, class: class, cache: cache), class: class)
+	end 'takeStack'
+
+	// cacheStack puts the stack of a span that a green thread has left into the cache of the thread's processor, and says whether there was room.
+	function cacheStack(context Count, span Count) returns bool
+		let class = stackClass(span)
+		let cache = stackCache(context, class: class)
+		if cache == noStackCache or __Raw.loadWord(cache, offset: stackCacheCountOffset) >= stackCacheRoom(class) then return false
+		keepStack(cache, stack: spanLow(span))
+		return true
+	end 'cacheStack'
+
+	// shareStack gives away the stack of a span that cacheStack found no room for, with half of what is cached there. The world is not frozen as
+	// it is called (stacksStand), so no dump still walks one of them: each green thread that left one had done so before.
+	function shareStack(context Count, scheduler Count, span Count)
+		let class = stackClass(span)
+		let cache = stackCache(context, class: class)
+		var given = spanLow(span)
+		__Raw.storeWord(given, offset: freeStackNextOffset, value: noStack)
+		if cache != noStackCache 'half'
+			for _ in 0 upto stackCacheRoom(class) / 2 'stacks'
+				let stack = listPop(cache, head: stackCacheFirstOffset, link: freeStackNextOffset)
+				_ = addWord(cache, offset: stackCacheCountOffset, change: stepDown)
+				__Raw.storeWord(stack, offset: freeStackNextOffset, value: given)
+				given = stack
+			end 'stacks'
+		end 'half'
+		let bytes = stackClassBytes(class)
+		if bytes < pageBytes then given = pooledPieces(scheduler, class: class, stacks: given)
+		while given != noStack 'runs'
+			let run = given
+			given = __Raw.loadWord(run, offset: freeStackNextOffset)
+			freeStackPages(run, count: pagesFor(bytes))
+		end 'runs'
+	end 'shareStack'
+
+	// stackCache is the cache of the free stacks of a class that a thread's processor has. A thread in a blocking call has none, since
+	// the monitor may have taken its processor (enterBlocking).
+	function stackCache(context Count, class Count) returns Count
+		let place = __Raw.wrappingSub(class, right: firstStackClass())
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		if place >= stackCaches or proc == noProc or __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return noStackCache
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(proc, right: procStacksOffset), right: place * stackCacheBytes)
+	end 'stackCache'
+
+	// stackCacheRoom is how many stacks of a class a processor caches: 16 of the first size, 8 of the next.
+	function stackCacheRoom(class Count) returns Count
+		return shiftedUp(stackCacheMostBytes, bits: stackDoublings()) shr __Raw.wrappingAdd(class, right: stackClassShift)
+	end 'stackCacheRoom'
+
+	function keepStack(cache Count, stack Count)
+		listPush(cache, head: stackCacheFirstOffset, item: stack, link: freeStackNextOffset)
+		_ = addWord(cache, offset: stackCacheCountOffset, change: 1)
+	end 'keepStack'
+
+	// sharedStack gives a stack of a class, by its lowest address, from the scheduler's lists or the page heap, and with a small one as many more
+	// as fill half of an empty cache.
+	function sharedStack(scheduler Count, class Count, cache Count) returns Count
+		let bytes = stackClassBytes(class)
+		if bytes >= pageBytes then return stackPages(pagesFor(bytes))
+		let wanted = 1 if cache == noStackCache else stackCacheRoom(class) / 2
+		let list = stackList(scheduler, class: class)
+		var kept = 1 as Count
+		lock(scheduler, offset: schedStackLockOffset)
+		let first = pooledPiece(list)
+		while first != noStack and kept < wanted 'more'
+			let piece = pooledPiece(list)
+			if piece == noStack then break 'more'
+			keepStack(cache, stack: piece)
+			kept = __Raw.wrappingAdd(kept, right: 1)
+		end 'more'
+		unlock(scheduler, offset: schedStackLockOffset)
+		if first != noStack then return first
+		let pages = pagesFor(shiftedUp(wanted, bits: __Raw.wrappingAdd(class, right: stackClassShift)))
+		let run = stackPages(pages)
+		let past = __Raw.wrappingAdd(run, right: runBytes(pages))
+		var spare = noStack
+		var piece = __Raw.wrappingAdd(run, right: bytes)
+		while piece != past 'pieces'
+			if kept < wanted 'keeps'
+				keepStack(cache, stack: piece)
+				kept = __Raw.wrappingAdd(kept, right: 1)
+			end 'keeps' else 'spares'
+				__Raw.storeWord(piece, offset: freeStackNextOffset, value: spare)
+				spare = piece
+			end 'spares'
+			piece = __Raw.wrappingAdd(piece, right: bytes)
+		end 'pieces'
+		// The page of a spare piece has the piece given here, so none is whole.
+		if spare != noStack then _ = pooledPieces(scheduler, class: class, stacks: spare)
+		return run
+	end 'sharedStack'
+
+	// stackList is the place of the list of the free stacks of a class below a page.
+	function stackList(scheduler Count, class Count) returns Count
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(scheduler, right: schedStackListsOffset), right: shiftedUp(class, bits: wordBytesShift))
+	end 'stackList'
+
+	// pooledPiece takes the first piece off a list, or gives noStack, and pooledPieces puts a chain of them on the list of their class. It takes
+	// off again the pieces of each page that is free whole, and gives a chain of those pages for the page heap.
+	function pooledPiece(list Count) returns Count
+		let piece = __Raw.loadWord(list, offset: 0)
+		if piece == noStack then return noStack
+		unlinkPiece(piece)
+		_ = countPiece(piece, change: stepDown)
+		return piece
+	end 'pooledPiece'
+
+	function pooledPieces(scheduler Count, class Count, stacks Count) returns Count
+		let bytes = stackClassBytes(class)
+		let list = stackList(scheduler, class: class)
+		var whole = noStack
+		var given = stacks
+		lock(scheduler, offset: schedStackLockOffset)
+		while given != noStack 'pieces'
+			let piece = given
+			given = __Raw.loadWord(piece, offset: freeStackNextOffset)
+			linkPiece(list, piece: piece)
+			if countPiece(piece, change: 1) != pageBytes shr __Raw.wrappingAdd(class, right: stackClassShift) then continue 'pieces'
+			let page = alignedDown(piece, unit: pageBytes)
+			var at = page
+			while at != __Raw.wrappingAdd(page, right: pageBytes) 'free'
+				unlinkPiece(at)
+				_ = countPiece(at, change: stepDown)
+				at = __Raw.wrappingAdd(at, right: bytes)
+			end 'free'
+			__Raw.storeWord(page, offset: freeStackNextOffset, value: whole)
+			whole = page
+		end 'pieces'
+		unlock(scheduler, offset: schedStackLockOffset)
+		return whole
+	end 'pooledPieces'
+
+	function linkPiece(list Count, piece Count)
+		let next = __Raw.loadWord(list, offset: 0)
+		__Raw.storeWord(piece, offset: freeStackNextOffset, value: next)
+		__Raw.storeWord(piece, offset: freeStackBeforeOffset, value: list)
+		__Raw.storeWord(list, offset: 0, value: piece)
+		if next != noStack then __Raw.storeWord(next, offset: freeStackBeforeOffset, value: __Raw.wrappingAdd(piece, right: freeStackNextOffset))
+	end 'linkPiece'
+
+	function unlinkPiece(piece Count)
+		let next = __Raw.loadWord(piece, offset: freeStackNextOffset)
+		let before = __Raw.loadWord(piece, offset: freeStackBeforeOffset)
+		__Raw.storeWord(before, offset: 0, value: next)
+		if next != noStack then __Raw.storeWord(next, offset: freeStackBeforeOffset, value: before)
+	end 'unlinkPiece'
+
+	// countPiece changes how many free pieces of its page the scheduler's lists have, and gives the number.
+	function countPiece(piece Count, change Count) returns Count
+		let arena = arenaOf(runningPages(), address: piece)
+		let count = __Raw.wrappingAdd(arena, right: piecesOffset(arena, page: pageIndex(arena, address: piece)))
+		let sum = __Raw.wrappingAdd(__Raw.loadByte(count, offset: 0) as Count, right: change)
+		__Raw.storeByte(count, offset: 0, value: (sum mod 256) as Byte)
+		return sum
+	end 'countPiece'
+
+	// stackPages gives a run of pages for a stack, and freeStackPages gives one back.
+	function stackPages(count Count) returns Count
+		return callWithWords(__Raw.codeAddress("stackPagesOnWorker"), first: runningPages(), second: count, third: 0, fourth: 0)
+	end 'stackPages'
+
+	function freeStackPages(run Count, count Count)
+		_ = callWithWords(__Raw.codeAddress("freeStackPagesOnWorker"), first: runningPages(), second: run, third: count, fourth: 0)
+	end 'freeStackPages'
+#endif

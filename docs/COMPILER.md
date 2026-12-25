@@ -4451,8 +4451,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     refused (`the program is already stopped`). A fault stops the program with a `stop` of reason `fault` whose `fault`
     names it as the program's own fault handler would (the host's `FaultClass`): the Windows host by the exception code,
     through the table the handler is written from (`target.windowsFaults`), and the macOS host by the handler's rule for a
-    bad access (`target.isStackOverflow`), walking the paths to the guards of the faulting thread's stacks
-    (`target.stackGuardPaths`) with the figures of the program's sidecar; a sidecar that lacks them is refused at the
+    bad access (`target.isStackOverflow`), with the guard of the faulting thread's own stack, found by the figure of
+    `contextStackGuardOffset` in the program's sidecar; a sidecar that lacks it is refused at the
     launch, naming the rebuild. `detach` writes back the byte of every trap, answers every event
     the system holds for the session (a running program is broken into first, so that a trap a thread took before its byte
     was written back is reported, and put back on that byte, ahead of the break-in), holds every thread from the last
@@ -8606,6 +8606,7 @@ are a `Count`:
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
 | `__Raw.traceFactsAddress()` | the address of the link's record `g.traceFacts`, which the link lays out where live code names it (see "Stack traces") |
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |
+| `__Raw.stackDoublingsAddress()` | the address of `g.stackDoublings`, how many times the stack that a green thread starts with is doubled first: 0 but in a run of the machine model |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
@@ -8668,9 +8669,9 @@ preemption signal's handler reads one on the signal's stack.
 A site puts the host convention's arguments in their registers, and those past them from its stack pointer up, and names the code and
 the count of the words on the stack in two more registers (`rax` and `r11`, `x9` and `x10`); the door copies those words, for which it
 needs no signature. It keeps for its caller what the internal convention keeps and the system's does not, xmm6 to xmm15 by System V.
-On Windows the TEB's bounds of the running stack go with the stack pointer both ways, as in `rt.stackSwitch`: the kernel grows
-whichever stack runs by them, a DLL's function probes its frame from the limit, and the dispatch of an exception refuses a frame
-outside them. The door's frame on the worker's stack is a frame record over the return of the switch that left that stack, so the
+On Windows the TEB's bounds of the running stack stay those of the thread's own, as Go leaves them: the kernel grows that stack by them,
+and a DLL's function probes its frame from the limit. No code of the system runs on a green thread's stack but the dispatch of an
+exception, which calls the vectored handlers before it looks at the bounds. The door's frame on the worker's stack is a frame record over the return of the switch that left that stack, so the
 chain of `rbp` leads up that stack to the thread's start. The word for the running stack goes with the stack pointer both ways too
 ("The record of the running stack", below).
 The runtime's walks of the running thread's stack run there, each from the frame pointer that the door gave it, so that a
@@ -8752,7 +8753,7 @@ context: it saves the registers Win64 keeps that the internal convention does no
 the context in (`rbx`), stores the context in its slot of the TEB, keeps the fault handler's stack
 (`SetThreadStackGuarantee`) and calls the runtime's `workerMain` with it, after whose return the thread ends. The ABI table also has the layouts of a frozen
 value's box, a service's record, a behaviour's record with its request slot, the scheduler's record, a processor, a green thread's
-record, a pooled stack and a thread's block.
+record, a free stack's links and a thread's block.
 
 **Threads on Linux.** The context of a thread is the word that its `fs` points at, as maxon's runtime keeps its slot block: the entry
 makes `fs` point at `g.tlsSlot`, which holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
@@ -8785,9 +8786,7 @@ program fixes it and the offsets the stub reads. The entry stub of either system
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
-  the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, on Windows
-  also the TEB's bounds of the running stack (StackBase, StackLimit and DeallocationStack, which the kernel grows a stack
-  and raises its overflow by), loads the second's, puts its stack record in use, and returns on its stack with the first record: to the switch that
+  the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, loads the second's, puts its stack record in use, and returns on its stack with the first record: to the switch that
   left it, or to `rt.greenStart` on a stack that has not run. A switch is a call to the code that makes it, so it keeps
   what a call keeps and no more, as maxon's `__gt_context_switch` does; the switch record's layout (`switch*Offset`) is
   held to the convention's kept registers when the stub is written. x28 is none of them on arm64: the switch sets it.
@@ -8805,10 +8804,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   word, as Go's does, since the kernel lays the frame of a special user APC (`QueueUserAPC2`), which may run as the thread
   resumes, right below the stack pointer (`target.preemptResumeMoved`). The gate's step `memcheck of a preempted program` holds
   the Linux form to no error. On Linux and macOS the stop is the signal's handler, on the stopped thread itself. On Windows it is
-  the monitor's thread, and Windows grows a stack through its guard page only for the thread whose stack it is, by its
-  TEB's bounds: the monitor writes the word only where `VirtualQuery` finds its page committed and not the guard page,
-  and otherwise leaves the green thread running, counted as `guarded`, for its next ask. A stop is taken only with at least
-  `asyncPreemptStackBytes` (512) between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
+  the monitor's thread, which may write the word since a green thread's stack is committed whole. A stop is taken only with at least
+  `asyncPreemptStackBytes` (512) between the stopped stack pointer and the stack's low end, the room that `rt.asyncPreempt`'s frame
   and the return of its switch need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
   whose stub outgrows it. On Windows the monitor
   also sends a thread to `rt.asyncPreempt` only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the
@@ -8899,7 +8896,7 @@ block's first object and a block that is kept.
   room, so none of them links a block and the wipe reaches all that they left ("The entries that wipe").
 - **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the runtime (`moveArea`): each room is then a block of its own, and a
   give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill. It moves the stacks of green threads
-  too ("The growth of a stack").
+  too, one move for as many checks as it says, and each then stands above a page that nobody may touch ("The growth of a stack").
 
 **A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
 return address of its call of `rt.stackSwitch`: 400 bytes on x64 and 288 on arm64, under the 800 that Go keeps below a goroutine's stack
@@ -9009,12 +9006,28 @@ them names, are held to the room too. Every place that makes an address of an of
 **The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
 `newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
 may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
-functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread's stack is still 256 MiB of reserve with a
-guard page, so only a recursion without end comes to its limit, and ends in `panic: stack overflow` there, before the guard
-(`stackOverflowed`). On Windows the system commits that stack a page at a time and raises its own stack overflow before the limit. Elsewhere
-the program meets no fault, so the debugger keeps a trap at the start of that function, and a stop there is the
-fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). A test has the stacks
-start with 64 KiB and grow (`testHoldSmallStacks`), as `MAXON_MOVE_STACKS` does.
+functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread starts with 2 KiB,
+or 8 KiB on Windows (`firstStackClass`), and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
+end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
+debugger keeps a trap at the start of that function, and a stop there is the
+fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
+growth, so it doubles the first stack nine times (`g.stackDoublings`).
+
+- **Where stacks come from** (`runtime/stackpool.maxon`, Go's `stackalloc`). A stack is memory of the page heap with no mapping and no guard of
+  its own, so memory alone bounds how many green threads there are. A processor caches the free stacks of the first size and the
+  next three, 32 KiB of each, with no lock. Under that the stacks smaller than a page of the page heap, 8 KiB, come from the scheduler's lists,
+  and a page whose pieces are all free goes back to the page heap; the larger ones are runs of the page heap. The pages of stacks
+  and of the blocks of areas are counted apart (`pagesStacksOffset`), so that the free pages which a release leaves are a tenth of what
+  the program's boxes take. After a burst of green threads the release passes give the memory of the stacks back within two periods; the
+  records of the green threads stay, as Go's do.
+- **Nothing guards the low end.** That a function takes no more than its check asked for, and that what lies under the limit is enough for the
+  code without a check, is proved by the link (`requireStackRoom`). `MAXON_MOVE_STACKS` gives each stack a mapping of its own above a page
+  that nobody may touch (`mappedStack`), so a write below the low end is a fault there.
+- **Windows' dispatch of an exception** writes its frame right below the stack pointer, on the green thread's stack. One that is larger than the
+  room kept for it, as it may be on a processor with tile registers, has written past the low end. So `rt.fault` compares first where it was called
+  itself with the low end of the stack that the exception came from, and ends the process at once with `fatal error: exception dispatched
+  below green thread stack bottom`, by no code of the runtime's. The arenas of the page heap are reserved from the top of the address space down,
+  so every such stack lies above the stacks of the threads, and the header of an arena lies below the lowest stack in it.
 
 - **The way.** `rt.moreStack` leaves the green thread's stack through `rt.moveStack`, a third door to the worker's stack
   (`maxon-bin/backend/workerstack.maxon`): the function that it runs may move the stack that the door left, and gives how far, which the
@@ -9029,10 +9042,13 @@ start with 64 KiB and grow (`testHoldSmallStacks`), as `MAXON_MOVE_STACKS` does.
   doubled to the stack's size in the bits below. Whoever reads the bounds of another thread's green thread reads it once, so no reader has the
   end of one stack with the size of another. `runtimestacks.maxtest` lists every function that reads a stack pointer, a frame pointer or a
   bound out of a record, with why it is right though the stack moves.
-- **No lock and no wait.** A function that waits for one of the runtime's locks may be the one whose stack grows, and a thread waits for a
-  lock in one place, which it is about to use. So `stackGrown` takes no lock, neither those of the pools of stacks nor the page heap's, and maps
-  its stack itself; the same test follows its calls. It keeps the error of the system's last call, which the function may have been called to
-  read.
+- **No wait under a wait.** The new stack may come from under a lock, and a thread waits for a lock by the same words and the same semaphore as for
+  anything else. So a function that has a wait under way, `lock2` first of all, asks for the room of all that it calls at its entry
+  (`__Raw.askWholeStack`), or sleeps on the worker's stack; `runtimestacks.maxtest` holds every function that sleeps to it, and follows the
+  calls of `stackGrown` for what the function that grows may be in the middle of, the heap's lists among them. The locks taken under a growth,
+  that of the lists of stacks and the page heap's, are held over no other. A thread in a blocking call, whose processor may have been
+  taken, takes nothing from the processor's cache. A growth keeps the error of the system's last call, which the function may have been called
+  to read.
 - **Stops, dumps and faults meanwhile.** `contextMovingOffset` says how far a move is. An ask that comes during one is refused (`stopFinding`) and
   made again. While the words are copied the old stack is whole and the green thread's, so a dump or a fault lists its calls; while the
   records change they are not followed, and the listing says that the stack is unavailable.
@@ -9156,8 +9172,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   one is idle, and one that holds a processor puts as many as there are idle processors there, with a thread started for each,
   and the rest on its own ring, so that green threads readied together run at once. A put on its ring ends in a wake
   (injectglist's last wakep), for a processor that went idle meanwhile.
-- **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
-  256 MB that the system commits a page at a time, with a guard page. A thread runs one by `rt.stackSwitch`
+- **Stacks.** A green thread takes a small stack when it first runs, which grows as its calls need, and gives it back when it finishes
+  ("The growth of a stack"). A thread runs one by `rt.stackSwitch`
   from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to
   park, to be requeued (a yield or a preemption, onto the global queue as Go's are, with a thread woken for an idle processor
   unless the requeuing thread has nothing else to run and takes the green thread back at once), to wait for a processor it lost in a
@@ -9214,8 +9230,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   everything has finished, a line of the counts of preemption (`preempt: asks N, first asks N, signals N, ...`): every ask
   and the first of each slice, the signals or suspensions sent and the asks that sent none since one was unanswered, what
   each stop found (stopped, `armed` where it changed a return, a thread not asked, in a bracketed call, `unsafe` where it
-  changed nothing of the green thread, or on Windows a resume slot in a page not committed or in the guard page, `guarded`),
-  the asks taken,
+  changed nothing of the green thread), the asks taken,
   the processors retaken, the slices and the nanoseconds the stops took (a measurement aid; off, each count reads one
   word). A clock that a program reads is read
   with no bracket, and the read ends in the check of an ask (`preemptionPoint`). On Windows it holds the exit claim
@@ -9351,8 +9366,8 @@ bracket costs a call to a `ret` around a write, and the scheduler's code is not 
   starts nothing more and comes back to the entry once every processor is idle, to report what `main` left live or count the boxes. Its `main` may be
   preempted.
 
-`main` has the same stack in both: the main thread's is the 256 MB reserve of the executable's header on Windows and the
-stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's is a reserve of the same size. A
+`main` may recurse as deep in both: the main thread's stack is the 256 MB reserve of the executable's header on Windows and the
+stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's grows to as much. A
 test of the corpus says which it expects with `// expect-scheduler: used` or `none`, which the runner holds to the link's
 answer, and runs the programs the link gave the scheduler several times, and again under one and two workers. A panic or a
 trap on any thread writes its line, a stack trace and exits with 2 at once.
@@ -9470,12 +9485,7 @@ array before it counts. The interpreter makes a new array at each take and frees
 **Faults and the stack.** The executable's main thread has a 256 MB stack reserve (`peStackReserve` in
 `maxon-bin/backend/pe.maxon`): the compiler's passes recurse once per level of nesting of an expression, except down a chain of
 operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,000 terms needs no deep stack. A reserve is address space, committed a page at a time as the stack grows:
-the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
-stack starts with one page and, below it, guard pages that the scheduler sizes for the host as it starts (`stackGuardBytesOfHost`):
-the kernel writes the lowest byte of a fault's frame first, so they hold the context with the extended state the system enables
-(`GetEnabledXStateFeatures`, which a fault's frame holds whether or not the thread enabled an optional feature) that
-`InitializeContext2` sizes (about 11 KB with AMX's tile state), the rest of the frame and a page for a frame the faulting code
-had not touched, rounded up to pages: two on a host without AMX. Before `main` the stub has the system show no dialog for a failing program
+the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB). Before `main` the stub has the system show no dialog for a failing program
 (`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
 `WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
 `enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
@@ -9510,8 +9520,8 @@ handler runs with its own blocked, so a fault of that thread inside the door, an
 writes `fatal error: signal 0x<number> during the fatal path at …` and exits with 2, calling nothing of the runtime. Each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
-within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start
-write) or the running green thread's (the low end its switch record names, since the stack may be unmapped under a thread that has just parked it), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
+within 64 KB of the guard of the thread's own stack (`contextStackGuardOffset`, which the entry and a worker's start
+write), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
 calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
 failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated

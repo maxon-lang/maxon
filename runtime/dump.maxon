@@ -451,12 +451,12 @@ end 'threadRunning'
 // status and the listing's own thread say (dumpThreads), unless another thread has it. A run that ends between the look at the status and
 // the look for its thread leaves a green thread that no thread has.
 //
-// A thread that the freeze missed may run the green thread on, and finish it, at any point of this. Its stack stays mapped even so, since
-// the status is read after the freeze is claimed, and it was no finished one's (dumpThreads, unmapStack).
+// A thread that the freeze missed may run the green thread on, and finish it, at any point of this. Its stack stays as it left it even so, since
+// the status is read after the freeze is claimed, and it was no finished one's (dumpThreads, putFreeStack).
 function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
-	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
-	if stack == noStack 'unstarted'
+	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
+	if span == noStack 'unstarted'
 		dumpUnlisted(line, length: dumpText(line, at: at, text: " not started"))
 		return
 	end 'unstarted'
@@ -479,23 +479,12 @@ function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now
 	end 'running'
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let sp = __Raw.loadWord(record, offset: switchSpOffset)
-	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
-	if sp < stackReadLow(g, stack: stack) or sp >= high 'lost'
+	if sp < spanLow(span) or sp >= spanEnd(span) 'lost'
 		dumpUnlisted(line, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
 		return
 	end 'lost'
-	traceFrames(line, at: at, g: g, first: placeOfCall(returnHeld(g, slot: sp), callee: noCallee), registers: noRegisters, fp: __Raw.loadWord(record, offset: switchRbpOffset), low: sp, high: high)
+	traceFrames(line, at: at, g: g, first: placeOfCall(returnHeld(g, slot: sp), callee: noCallee), registers: noRegisters, fp: __Raw.loadWord(record, offset: switchRbpOffset), low: sp, high: spanEnd(span))
 end 'dumpGreenStack'
-
-// stackReadLow is the lowest address of a green thread's stack that a read may touch: on Linux and macOS the reserve's first byte
-// past its guard, on Windows the lowest one committed, which its switch record holds, since below it the system has committed none.
-function stackReadLow(g Count, stack Count) returns Count
-	#if os(Windows)
-		return __Raw.loadWord(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: switchStackLimitOffset)
-	#else
-		return pooledStackFloor(stack)
-	#endif
-end 'stackReadLow'
 
 // dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a
 // timer.

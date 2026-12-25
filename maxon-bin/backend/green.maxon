@@ -50,11 +50,7 @@ let switchFrom = target.X64Register.rax
 
 let switchTo = target.X64Register.r11
 
-// tebScratch reads and writes the TEB's bounds of the stack, and tebBase holds 0, the base the TEB's words are addressed
-// from.
-let tebScratch = target.X64Register.r10
-
-let tebBase = target.X64Register.rdx
+let switchScratch = target.X64Register.r10
 
 // xmmSlotBytes is the room of an xmm register in a switch record and in rt.asyncPreempt's frame.
 export let xmmSlotBytes = 16
@@ -77,10 +73,8 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	end 'saveGprs'
 	emitSwitchVectors(u, record: switchFrom, saves: true)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
-	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchFrom, at: 0, zero: tebBase, scratch: tebScratch, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
-	emitX64SetStackWord(u, system: system, record: switchTo, limit: argWord(), scratch: tebScratch)
-	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchTo, at: 0, zero: tebBase, scratch: tebScratch, saves: false)
+	emitX64SetStackWord(u, system: system, record: switchTo, limit: argWord(), scratch: switchScratch)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
 		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
@@ -117,36 +111,6 @@ function emitSwitchVectors(mutates u CodeUnit, record target.X64Register, saves 
 		end 'load'
 	end 'vectors'
 end 'emitSwitchVectors'
-
-// movesStackBounds is whether the TEB's bounds of the running stack go with the stack pointer to another stack: on Windows, whose
-// kernel grows a stack and raises its overflow by them; Linux's kernel reads no bounds of a stack.
-function movesStackBounds(system ast.TargetSystem) returns bool
-	return match system 'system'
-		windows gives true
-		linux gives false
-		macos gives panic("backend: x64 has no green threads for macOS")
-		wasi gives panic("backend: x64 has no green threads for Wasi")
-	end 'system'
-end 'movesStackBounds'
-
-// emitWindowsStackBounds moves the TEB's bounds of the running stack into the switch record at of a record, or from it into the TEB,
-// through a register it makes 0, the base of the TEB's words, and a scratch.
-function emitWindowsStackBounds(mutates u CodeUnit, record target.X64Register, at Count, zero target.X64Register, scratch target.X64Register, saves bool)
-	u.asm.movImm(zero, imm: 0)
-	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackBaseOffset), teb: tebStackBaseOffset, zero: zero, scratch: scratch, saves: saves)
-	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackLimitOffset), teb: tebStackLimitOffset, zero: zero, scratch: scratch, saves: saves)
-	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackLowOffset), teb: tebDeallocationStackOffset, zero: zero, scratch: scratch, saves: saves)
-end 'emitWindowsStackBounds'
-
-function emitSwitchStackBound(mutates u CodeUnit, record target.X64Register, slot Count, teb Count, zero target.X64Register, scratch target.X64Register, saves bool)
-	if saves 'save'
-		u.asm.loadGs(scratch, base: zero, disp: imm32Of(teb))
-		u.asm.store(record, disp: imm32Of(slot), src: scratch)
-	end 'save' else 'load'
-		u.asm.load(scratch, base: record, disp: imm32Of(slot))
-		u.asm.storeGs(zero, disp: imm32Of(teb), src: scratch)
-	end 'load'
-end 'emitSwitchStackBound'
 
 // emitGreenStart writes rt.greenStart, where a switch onto a stack that has not run returns to: the runtime seeded the
 // record's rbx with the word to pass and its r12 with the code to call, which never returns, since a green thread ends
@@ -191,8 +155,7 @@ end 'emitX64ZeroBlock'
 
 // emitStackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the xmm and general
 // registers the internal convention lets a call change, then the words below its caller's stack pointer down to that pointer less the
-// stack's depth, but not past the low end of the stack, which it reads from the record of the stack in use (switchStackLowOffset, under
-// which lies the stack's guard), then as much of the area above its top as the area's depth, and returns with the general registers it
+// stack's depth, but not past the low end of the stack, which it reads from the record of the stack in use (switchStackLowOffset), then as much of the area above its top as the area's depth, and returns with the general registers it
 // used itself zeroed too. A wipe runs on a thread's own stack or a green thread's, whose record is a switch record. Its return address, which its call wrote over
 // the first of those words, stays at the stack pointer, where a walk of a thread stopped here reads it, as Go's secretEraseRegisters
 // leaves its own (runtime/secret_amd64.s). Every system needs the general registers zeroed, since an
@@ -236,7 +199,6 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.sub(wipeLow, src: argWord())
 	emitX64LoadStackWord(u, system: system, dst: wipeCursor)
 	u.asm.load(wipeCursor, base: wipeCursor, disp: imm32Of(switchStackLowOffset))
-	u.asm.addImm(wipeCursor, imm: imm32Of(stackGuardOf(system)))
 	u.asm.cmp(wipeLow, right: wipeCursor)
 	u.asm.jcc(MCond.aboveEqual, label: floorReady)
 	u.asm.mov(wipeLow, src: wipeCursor)
@@ -294,16 +256,6 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackWipe'
-
-// stackGuardOf is the guard at the low end of a stack's reserve, the runtime's stackGuardBytes.
-function stackGuardOf(system ast.TargetSystem) returns Count
-	return match system 'system'
-		linux gives linuxPageBytes
-		macos gives macosPageBytes
-		windows gives windowsPageBytes
-		wasi gives panic("backend: wasi has no stack with a guard")
-	end 'system'
-end 'stackGuardOf'
 
 // emitWipeWord zeroes the next word of a wipe, and goes to a label where none is left.
 function emitWipeWord(mutates u CodeUnit, wiped LabelID)

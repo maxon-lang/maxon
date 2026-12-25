@@ -104,10 +104,10 @@ end 'entryStubOf'
 // unit's data.
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
@@ -607,11 +607,6 @@ function emitThrownArms(mutates u CodeUnit, report LabelID)
 	end 'signals'
 end 'emitThrownArms'
 
-// runtimeStackGuardPaths are the paths of the runtime this compiler builds, which its fault handlers walk.
-export function runtimeStackGuardPaths() returns target.GuardPaths
-	return target.stackGuardPaths(contextStackGuardOffset, contextGreen: contextGreenOffset, greenStackLow: greenSwitchOffset + switchStackLowOffset)
-end 'runtimeStackGuardPaths'
-
 // The handler's frame: WriteFile's fifth argument, the one a call passes from the stack pointer up (rt.hostCall), in the shadow space
 // of the call that ends the process; and above that space, the length of the faulting module's name, the count WriteFile writes back,
 // the fault line's tail from faultDigitsSlot (FaultTail), the faulting address, the code's start, the fault's registers, the panic line's opening and
@@ -803,7 +798,7 @@ let lastFaultExitSymbol = "rt.lastFaultExit"
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
 // For a fault it converts it leaves for the worker's stack (emitLeaveForWorker), where it writes `panic: <what> at
 // rip=0x<address> diag_base=0x<code start>` to standard error and ends the program through the fatal door (emitFaultExit), as
-// maxon's does; up to the end of the line it calls nothing but the exit claim and kernel32 and allocates nothing, so the line is
+// maxon's does, unless the dispatch has written past the stack (emitDispatchFitted); up to the end of the line it calls nothing but the exit claim and kernel32 and allocates nothing, so the line is
 // written when the heap or the stack is what failed. Every other exception goes on to the system, and so does a fault of the
 // faulting code outside the program's code (target.WindowsFault). It then writes rt.lastFault (emitLastFaultHandler) and the
 // routines that both leave for.
@@ -811,6 +806,7 @@ function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let leave = u.asm.newLabel()
 	u.asm.subImm(rsp, imm: handlerFrameSize)
+	emitDispatchFitted(u)
 	u.asm.load(rax, base: rcx, disp: exceptionRecordOffset)
 	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
 	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
@@ -829,7 +825,48 @@ function emitFaultHandler(mutates u CodeUnit)
 	emitLastFaultHandler(u)
 	emitWindowsFaultExit(u, symbol: faultExitSymbol, lastChance: false)
 	emitWindowsFaultExit(u, symbol: lastFaultExitSymbol, lastChance: true)
+	emitDispatchPassed(u)
 end 'emitFaultHandler'
+
+// emitDispatchFitted has the handler that the system calls first end the process where the dispatch of the exception, whose
+// EXCEPTION_POINTERS are in rcx, went past the low end of the green thread's stack that it was taken on: a frame of the system's larger than
+// the room under the stack's limit (runtime's dispatchRoomBytes) has written over whatever lies there, so it calls no code of the
+// runtime, whose records that may be, and says so from the worker's stack. The bounds are those of the green thread's record, as a door's
+// are, by which rt.onWorkerStack would take the handler for one that has left the stack.
+function emitDispatchFitted(mutates u CodeUnit)
+	let fitted = u.asm.newLabel()
+	emitLoadContext(u, system: ast.TargetSystem.windows, dst: r10)
+	u.asm.jumpIfZero(r10, label: fitted)
+	u.asm.load(r10, base: r10, disp: imm32Of(contextGreenOffset))
+	u.asm.jumpIfZero(r10, label: fitted)
+	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
+	u.asm.load(r11, base: r11, disp: imm32Of(windowsContextRspOffset))
+	u.asm.load(rax, base: r10, disp: imm32Of(greenSwitchOffset + switchStackBaseOffset))
+	u.asm.cmp(r11, right: rax)
+	u.asm.jcc(MCond.above, label: fitted)
+	u.asm.load(rax, base: r10, disp: imm32Of(greenSwitchOffset + switchStackLowOffset))
+	u.asm.cmp(r11, right: rax)
+	u.asm.jcc(MCond.below, label: fitted)
+	u.asm.cmp(rsp, right: rax)
+	u.asm.jcc(MCond.aboveEqual, label: fitted)
+	u.asm.jmpSymbol(dispatchPassedSymbol)
+	u.asm.bind(fitted)
+end 'emitDispatchFitted'
+
+let dispatchPassedSymbol = "rt.dispatchPassed"
+
+// emitDispatchPassed writes the end that emitDispatchFitted jumps to.
+function emitDispatchPassed(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(dispatchPassedSymbol)
+	emitLoadContext(u, system: ast.TargetSystem.windows, dst: r10)
+	u.asm.load(rsp, base: r10, disp: imm32Of(contextSwitchOffset + switchSpOffset))
+	u.asm.andImm(rsp, imm: -x64StackAlignment)
+	u.asm.subImm(rsp, imm: wordBytes + windowsFaultFrameSize)
+	emitDataWrite(u, text: "fatal error: exception dispatched below green thread stack bottom\n")
+	emitEndAtOnce(u, system: ast.TargetSystem.windows)
+	u.setSectionStack(wordBytes)
+end 'emitDispatchPassed'
 
 // emitLeaveForWorker keeps in a handler's frame the EXCEPTION_POINTERS in rcx and the word in rax, the panic line's opening where
 // the routine takes one, and goes on in the routine exit through rt.onWorkerStack, which never comes back to the handler. rbp is

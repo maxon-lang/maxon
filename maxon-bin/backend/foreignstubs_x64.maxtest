@@ -417,19 +417,23 @@ function emitRecordFunctions(mutates u CodeUnit)
 	u.asm.ret()
 end 'emitRecordFunctions'
 
-// runsOnWorker gives 1 on the worker's stack that the program makes, and 0 on any other.
+// runsOnWorker gives 1 on the worker's stack below what the worker holds once the program has gone over to a green thread's, and 0 before that and
+// on any other stack.
 let runsOnWorker = "test.runsOnWorker"
 
-// The record of a green thread whose stack is the one that the program starts on, and of the worker's stack that it makes: the lowest
-// address of that, and its switch record.
+// The record of a green thread whose stack the program makes, and the stack pointer that the worker's switch record holds, that of the stack
+// which the program starts on, or 0 before.
 let greenRecord = "test.green"
 
-let workerLow = "test.workerLow"
+let workerKept = "test.workerKept"
 
-let workerStackBytes = 0x100000
+let greenStackBytes = 0x100000
 
-// workerTopBytes is what the worker's stack holds above the stack pointer that its switch kept: the return of the switch, and room.
-let workerTopBytes = 0x100
+// greenTopBytes is what the green thread's stack holds already, with room above.
+let greenTopBytes = 0x100
+
+// workerCallBytes is more than a call takes of the worker's stack.
+let workerCallBytes = 0x10000
 
 function beginOwn(mutates u CodeUnit, symbol String)
 	u.beginSection(SectionKind.intrinsic)
@@ -473,10 +477,9 @@ function emitOwnFunctions(mutates u CodeUnit)
 	u.asm.moveToVector(x64VectorOfNumber(x64WindowsHostFloatResult), src: rax)
 	u.asm.ret()
 	beginOwn(u, symbol: runsOnWorker)
-	u.asm.loadSymbol(r10, symbol: workerLow)
-	u.asm.mov(rax, src: rsp)
-	u.asm.sub(rax, src: r10)
-	u.asm.cmpImm(rax, imm: workerStackBytes)
+	u.asm.loadSymbol(rax, symbol: workerKept)
+	u.asm.sub(rax, src: rsp)
+	u.asm.cmpImm(rax, imm: workerCallBytes)
 	u.asm.setccByte(MCond.below, reg: rax)
 	u.asm.ret()
 	beginOwn(u, symbol: lastOfMany)
@@ -720,27 +723,25 @@ function exitWith(mutates u CodeUnit, code FullRangeInt)
 	u.asm.callImport(ast.HostImport.exitProcess)
 end 'exitWith'
 
-// emitWorkerStack makes a worker's stack and has the main thread's context name a green thread that runs on the stack that the program
-// started on, so that a call through rt.hostCall leaves it for the one made here, as a switch back to the worker would.
-function emitWorkerStack(mutates u CodeUnit)
+// emitGreenStack goes over to a stack made here, as a switch to a green thread that the main thread's context names would: a call through
+// rt.hostCall leaves it for the stack that the program started on, whose bounds the TEB has all the time.
+function emitGreenStack(mutates u CodeUnit)
 	u.defineData(greenRecord, size: addCounts(greenSwitchOffset, b: switchBytes))
 	u.asm.movImm(rcx, imm: 0)
-	u.asm.movImm(rdx, imm: workerStackBytes)
+	u.asm.movImm(rdx, imm: greenStackBytes)
 	u.asm.movImm(r8, imm: commitReserve)
 	u.asm.movImm(r9, imm: readWrite)
 	u.asm.callImport(ast.HostImport.virtualAlloc)
-	u.asm.storeSymbol(workerLow, src: rax)
-	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackLowOffset), src: rax)
-	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackLimitOffset), src: rax)
-	u.asm.lea(rdx, base: rax, disp: workerStackBytes)
-	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchStackBaseOffset), src: rdx)
-	u.asm.lea(rdx, base: rax, disp: workerStackBytes - workerTopBytes)
-	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchSpOffset), src: rdx)
 	u.asm.leaSymbol(r9, symbol: greenRecord)
-	emitWindowsStackBounds(u, record: r9, at: greenSwitchOffset, zero: rdx, scratch: r10, saves: true)
+	u.asm.store(r9, disp: imm32Of(greenSwitchOffset + switchStackLowOffset), src: rax)
+	u.asm.lea(rdx, base: rax, disp: greenStackBytes)
+	u.asm.store(r9, disp: imm32Of(greenSwitchOffset + switchStackBaseOffset), src: rdx)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.store(rcx, disp: imm32Of(contextSwitchOffset + switchSpOffset), src: rsp)
+	u.asm.storeSymbol(workerKept, src: rsp)
+	u.asm.lea(rsp, base: rax, disp: greenStackBytes - greenTopBytes)
 	u.asm.store(rcx, disp: imm32Of(contextGreenOffset), src: r9)
-end 'emitWorkerStack'
+end 'emitGreenStack'
 
 // commitReserve is MEM_COMMIT | MEM_RESERVE, and readWrite PAGE_READWRITE.
 let commitReserve = 0x3000
@@ -755,7 +756,7 @@ function runProgramUnit() returns CodeUnit
 	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
 	asmPrologue(u)
 	defineGlobals(u, globals: [ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext] as ir.RtList)
-	u.defineData(workerLow, size: wordBytes)
+	u.defineData(workerKept, size: wordBytes)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
 	loadLibrary(u, name: "ucrtbase.dll\0", slot: ucrtSlot)
@@ -772,7 +773,7 @@ function runProgramUnit() returns CodeUnit
 	checks.append(runChecks(true))
 	var failures = FailLabels.create(0)
 	for (index, check) in checks.enumerated() 'checks'
-		if index == staying then emitWorkerStack(u)
+		if index == staying then emitGreenStack(u)
 		let fail = u.asm.newLabel()
 		failures.push(fail)
 		emitRunCheck(u, check: check, index: index as Count, fail: fail)

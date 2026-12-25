@@ -1,17 +1,15 @@
 // A stop saves the registers of the stopped code on its own stack and does the rest on the worker's, so a green thread is stopped wherever
-// it has the 800 bytes above its guard that Go keeps below a goroutine's stack guard (stackGuard - stackSmall). One recurses until its
-// frame lies a little further above the guard, and spins there while a thread of the test's asks it to stop, until it has taken stops.
+// it has the 800 bytes above the low end of its stack that Go keeps below a goroutine's stack guard (stackGuard - stackSmall). One recurses until its
+// frame lies a little further above that end, and spins there while a thread of the test's asks it to stop, until it has taken stops.
 // with: runtime/frames
 // with: runtime/returns
 // with: runtime/threads
 // with: runtime/watches
-// It touches the whole of its stack, which passes what a run of the machine model may hold.
-// model-gap: memory
-// Windows raises a stack overflow once a stack has less than the guarantee it keeps for the handler, far above the guard.
+// On Windows the limit of a stack lies 4 KiB higher, and no frame gets as low.
 // unsupported-targets: x64-windows, wasm32-wasi
 //> stopped again and again, and went on
 
-// testLeast and testMost are how far above the stack's floor the deepest frame's record lies: more than what is kept below the guard and
+// testLeast and testMost are how far above the stack's low end the deepest frame's record lies: more than what is kept there and
 // the frame of the function that spins, and less than two frames further.
 let testLeast = 900 as Count
 
@@ -34,7 +32,7 @@ function main() returns ExitCode
 	asksEnded(asks)
 	countsLeft()
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	if room == 0 then panic("a green thread {testLeast} to {testMost} bytes above its guard was asked to stop {testRefusals} times and never stopped")
+	if room == 0 then panic("a green thread {testLeast} to {testMost} bytes above the end of its stack was asked to stop {testRefusals} times and never stopped")
 	print("stopped again and again, and went on\n")
 	return 0
 end 'main'
@@ -43,7 +41,7 @@ function testWorker(g Count) returns Count
 	return descend(greenStackFloor(), counts: greenArgument(g, index: 0))
 end 'testWorker'
 
-// descend is how far above the floor the deepest frame's record lies once it has taken its stops, and 0 where it is refused them.
+// descend is how far above floor the deepest frame's record lies once it has taken its stops, and 0 where it is refused them.
 function descend(floor Count, counts Count) returns Count
 	let here = callersFrame()
 	let room = __Raw.wrappingSub(here, right: floor)

@@ -3,8 +3,8 @@
 // with: runtime/frames
 // model-gap: growth
 // unsupported-targets: wasm32-wasi
-//> a small frame fits: 6, the stack has 64 KiB
-//> a frame of 4096 bytes: 6, the stack has 128 KiB
+//> a small frame fits: 6, the stack has grown: false
+//> a frame of 4096 bytes: 6, the stack has grown: true
 
 let testBigBytes = 4096 as Count
 
@@ -14,7 +14,6 @@ let testLeftBytes = 2048 as Count
 
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
-		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldSmallStacks)
 		testRun("a small frame fits", code: __Raw.codeAddress("testSmall"))
 		testRun("a frame of {testBigBytes} bytes", code: __Raw.codeAddress("testBig"))
 	#endif
@@ -27,13 +26,12 @@ end 'main'
 		let g = greenSpawn(__Raw.codeAddress("testStart"))
 		greenSetArgument(g, index: 0, value: code)
 		greenReady(g)
-		let kib = greenAwait(g)
-		print("{which}: 6, the stack has {kib} KiB\n")
+		print("{which}: 6, the stack has grown: {greenAwait(g) == set}\n")
 	end 'testRun'
 
 	function testStart(g Count) returns Count
 		if testDown(greenArgument(g, index: 0)) != 6 then panic("a function with a frame is wrong")
-		return spanBytes(switchedStackSpan(g)) / 1024
+		return set if stackClass(switchedStackSpan(g)) > firstStackClass() else unset
 	end 'testStart'
 
 	// testDown calls itself until no more than testLeftBytes are left above the limit, and calls the function there.

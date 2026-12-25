@@ -1,11 +1,10 @@
-// A green thread whose stack has 64 KiB recurses far deeper than that: the stack goes over to one twice as large, and again, each time
+// A green thread recurses far deeper than the stack that it starts with holds: the stack goes over to one twice as large, and again, each time
 // with the calls that are on it, and every function goes on with the arguments that it was called with, in general and vector registers
 // and on the stack, and returns to its caller.
-// with: runtime/lots
 // model-gap: growth
 // unsupported-targets: wasm32-wasi
-//> the stack starts with 64 KiB
-//> 4000 calls deep: the sums are right, the stack has 1024 KiB
+//> the stack starts as small as one does: true
+//> 4000 calls deep: the sums are right, the stack has more than 256 KiB: true
 
 typealias TestWord = int(0 to 1000)
 
@@ -13,9 +12,10 @@ typealias TestSum = float(f64.min to f64.max)
 
 let testDepth = 4000 as Count
 
+let testGrownBytes = 262144 as Count
+
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
-		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldSmallStacks)
 		let g = greenSpawn(__Raw.codeAddress("testDeep"))
 		greenReady(g)
 		_ = greenAwait(g)
@@ -25,13 +25,13 @@ end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
 	function testDeep(g Count) returns Count
-		print("the stack starts with {spanBytes(switchedStackSpan(g)) / 1024} KiB\n")
+		print("the stack starts as small as one does: {stackClass(switchedStackSpan(g)) == firstStackClass()}\n")
 		let sum = testSum(testDepth, b: 2, c: 3, d: 4, x: 0.5, y: 0.25, e: 5, f: 6, h: 7, i: 8, j: 9)
 		var wanted = 0.0 as TestSum
 		for n in 0 upto testDepth 'levels'
 			wanted = wanted + ((n + 1) as TestSum) * 0.75 + 44.0
 		end 'levels'
-		print("{testDepth} calls deep: the sums are {"right" if sum == wanted else "wrong"}, the stack has {spanBytes(switchedStackSpan(g)) / 1024} KiB\n")
+		print("{testDepth} calls deep: the sums are {"right" if sum == wanted else "wrong"}, the stack has more than 256 KiB: {spanBytes(switchedStackSpan(g)) > testGrownBytes}\n")
 		return 0
 	end 'testDeep'
 
