@@ -176,12 +176,29 @@ end 'CTaken'
 
 // foreignCallPlaces is the row of a signature on a target.
 function foreignCallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
+	for value in signature.args 'args'
+		requireNaturalAlignment(value)
+	end 'args'
+	match signature.result 'result'
+		some(value) then requireNaturalAlignment(value)
+		none then break 'result'
+	end 'result'
 	return match platform.arch 'arch'
 		x64 gives x64CallPlaces(signature, platform: platform)
 		arm64 gives arm64CallPlaces(signature, platform: platform)
 		wasm32 gives panic("backend: the table of C's conventions has none for {platform.name()}")
 	end 'arch'
 end 'foreignCallPlaces'
+
+// requireNaturalAlignment refuses a value that is aligned to other than its largest leaf, as C's aligned attribute makes one and no layout
+// of ast.CRecord is: the conventions place such a value by rules that the table does not have.
+function requireNaturalAlignment(value ast.CValue)
+	var natural = 1 as Count
+	for leaf in value.leaves 'leaves'
+		natural = maxOf(natural, b: leaf.cType.size() as Count)
+	end 'leaves'
+	if value.alignment != natural then panic("backend: a value of C at a multiple of {value.alignment}, whose largest field is at one of {natural}")
+end 'requireNaturalAlignment'
 
 function x64CallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
 	return match platform.system 'system'
