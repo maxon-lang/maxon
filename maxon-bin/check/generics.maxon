@@ -888,7 +888,10 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			// The fix of a bound that a declaration of a conditional extension lacks is written in its 'where'.
 			let inFn = c.boundedFn if bounds.get(i).scope.isSome() else bounds.get(i).inFn
 			requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: bounds.get(i).used.clone().unwrap(), inFn: inFn, errs: errs)
-		end 'member' else if bounds.get(i).regionWord.isSome() 'region'
+		end 'member' else if bounds.get(i).foreignFields != ForeignFields.none 'foreign'
+			// A call of an instance that a type writes too is judged where it is written.
+			if not (bounds.get(i).foreignFields == ForeignFields.called and writesInstance(bounds, instance: bounds.get(i).argTy)) then requireForeignFields(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
+		end 'foreign' else if bounds.get(i).regionWord.isSome() 'region'
 			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 		end 'region' else if bounds.get(i).carried 'carried'
 			requireCarried(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
@@ -914,6 +917,14 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	judgeNamedAssociatedBounds(c, p: p, ms: ms, judged: judged, errs: errs)
 	c.givenAncestors = GivenAncestors.shut()
 end 'verifyBounds'
+
+// writesInstance is whether one of bounds is of the fields of the instance where a type writes it.
+function writesInstance(bounds PendingBoundList, instance ast.TypeID) returns bool
+	for bound in bounds 'bounds'
+		if bound.foreignFields == ForeignFields.written and bound.argTy == instance then return true
+	end 'bounds'
+	return false
+end 'writesInstance'
 
 // requireCarried holds, where a call of a method on the instance of bound is written, the bounds of its type's declaration
 // (queueInstanceBounds). Where the module queued them at the instance itself (Checker.madeInstances), which reports their

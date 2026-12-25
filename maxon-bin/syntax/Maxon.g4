@@ -210,7 +210,7 @@ constDecl
 // A foreign pointer is the type of a pointer that C functions give, one line with no body and no `end`. `pointer` is a word
 // only after `foreign`.
 typeDecl
-    : {atForeignType}? visibility=('export' | 'public')? foreignWord=Name 'type' name=Name{declares} Name{namesHas} libraryWord=Name{namesLibrary} library=expr Newline{opensMembers}
+    : {atForeignType}? visibility=('export' | 'public')? foreignWord=Name 'type' name=Name{declares} typeParams=usesClause? Name{namesHas} libraryWord=Name{namesLibrary} library=expr Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl | {atForeignFunc}? methods+=foreignFuncDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
     | {atForeignPointer}? visibility=('export' | 'public')? foreignWord=Name pointerWord=Name name=Name{declares}

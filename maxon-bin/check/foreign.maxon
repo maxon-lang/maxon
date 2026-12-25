@@ -36,6 +36,8 @@ function supplyForeignDestructor(mutates c Checker, p ast.Project, mutates ms as
 	var entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: p.builtins.voidTy)
 	entry.isDestructor = true
 	entry.selfConv = ast.Convention.convDestructs
+	// It drops the fields, whose types are the instance's.
+	entry.generics = ownerGenerics(p, ms: ms, nt: tid)
 	let id = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: waits, declared: declared)
 	ms.types.openEntry(tid).dropFunc = id
 end 'supplyForeignDestructor'
@@ -80,6 +82,7 @@ function supplyForeignOpen(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if ast.declaredForeignKind(td) != ast.ForeignKind.library or not ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.ForeignMember.close.name).isSome() then return
 	var open = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.open)
 	open.isStatic = true
+	open.generics = ownerGenerics(p, ms: ms, nt: tid)
 	open.retTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
 	open.errTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignOpenErrorName)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'fields'
@@ -170,6 +173,7 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 	return match fault.kind 'fault'
 		refusedType gives "its type was refused"
 		otherKind gives "what crosses is a number that names a C type, 'bool', a 'type' whose every field crosses, an 'Array' of these, a 'String', a 'WideText', a 'ForeignPointer' and a foreign pointer"
+		typeParameter gives "a type parameter does not cross, as every instance of the foreign type calls the one C function, so write the type that C takes"
 		unnamedNumber gives unnamedNumberAdvice(p, ms: ms, t: fault.ty)
 		lazyArgument gives "C takes a value, and no code that makes one later: remove 'lazy'"
 		numberMoved gives "a number and a bool are passed by value as they stand: write no convention, or 'mutates' or 'sets' for C to get its address"
@@ -231,16 +235,57 @@ end 'checkForeignFunction'
 function checkForeignType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'fields'
 		let field = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).clone()
-		if field.ty == ast.noType or not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: field.ty).missing then continue 'fields'
+		if not endsAtNoInstance(c, p: p, ms: ms, t: field.ty) then continue 'fields'
 		let written = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errForeignFieldEnded, msg: "the field '{field.name}' of the foreign type '{td.name}' holds a '{nameOfType(p, ms: ms, t: field.ty)}', which must be ended, and the 'close' of a foreign value ends its worker and nothing else: hold it outside '{td.name}'", errs: errs)
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errForeignFieldEnded, msg: fieldMustBeEnded(p, ms: ms, field: field.name, holder: td.name, t: field.ty, named: td.name), errs: errs)
 	end 'fields'
 	if ast.foreignCallsAvailable(p, reads: c.reads) then checkForeignLibraries(c, p: p, ms: ms, td: td, errs: errs)
 end 'checkForeignType'
 
+// endsAtNoInstance is whether a field of the declared type t is one that no instance of its foreign type can drop: it is or holds
+// a value with a destructor, or cannot be dropped for another reason than a type parameter that nothing says is Droppable. Any
+// other field that names a type parameter is judged at each instance (requireForeignFields).
+function endsAtNoInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	let dropping = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: t)
+	if not dropping.missing then return false
+	if not dropping.unbounded() then return true
+	return ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.noDestructor, t: t).missing
+end 'endsAtNoInstance'
+
+// fieldMustBeEnded is the refusal of the field of the foreign type holder, as a message writes it, whose type t has to be ended,
+// in the declaration that is named.
+function fieldMustBeEnded(p ast.Project, ms ast.ModuleState, field String, holder String, t ast.TypeID, named String) returns String
+	return "the field '{field}' of the foreign type '{holder}' holds a '{nameOfType(p, ms: ms, t: t)}', which must be ended, and the 'close' of a foreign value ends its worker and nothing else: hold it outside '{named}'"
+end 'fieldMustBeEnded'
+
+// requireForeignFields holds the instance of a generic foreign type that bound names to what its `close` can end: each field as
+// the instance has it, in code whose bounds are the function's around it. The instance that the type's own code makes over its
+// own parameters is held by the instances made of the type.
+function requireForeignFields(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
+	let instance = bound.argTy
+	let origin = ast.originOf(ms.types, reads: p.types, t: instance)
+	if instance == ast.selfType(ms.types, reads: p.types, declTy: origin) then return
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).fields.count() 'fields'
+		let field = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).clone()
+		if endsAtNoInstance(c, p: p, ms: ms, t: field.ty) then continue 'fields'
+		let held = ast.fieldType(ms.types, reads: p.types, owner: instance, index: i)
+		let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: held)
+		if not lacking.missing then continue 'fields'
+		let holder = nameOfType(p, ms: ms, t: instance)
+		if not lacking.unbounded() 'ended'
+			checkFail(c.modID, off: bound.off, code: diag.errForeignFieldEnded, msg: fieldMustBeEnded(p, ms: ms, field: field.name, holder: holder, t: held, named: declared), errs: errs)
+			continue 'fields'
+		end 'ended'
+		let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: capabilityName(false))
+		checkFailFixed(c.modID, off: bound.off, code: diag.errForeignFieldEnded, msg: "the field '{field.name}' of the foreign type '{holder}' may hold a value that must be ended ({why}), and the 'close' of a foreign value ends its worker and nothing else: {lackFixText(p, ms: ms, info: lacking, capName: capabilityName(false))}", fix: lackBoundFix(p, ms: ms, fn: bound.inFn, info: lacking, capName: capabilityName(false)), errs: errs)
+	end 'fields'
+end 'requireForeignFields'
+
 function checkForeignLibraries(c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
 	var libraries as ast.ForeignLibraries
-	match consumes ast.foreignLibraries(p, ms: ms, td: td) 'named'
+	match consumes ast.foreignLibraries(p, ms: ms, module: c.modID, td: td) 'named'
 		some(found) then libraries = found
 		none then return
 	end 'named'
