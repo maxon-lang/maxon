@@ -1,0 +1,168 @@
+// The request during which a foreign library's worker ends on Linux says how, by the wait status that its run's reaper relays: a crash by
+// the signal's number, an exit by its code. Every later request gets foreignEnded. The socket says nothing of the end: a worker whose
+// library closes it goes on until it finds so by itself, and one whose library left it open in another process has ended all the same.
+// A reply with another number than the request's is none, and the worker is killed for it, whose wake here is the test's own, sent
+// into the worker's end before the call. A reply that came before the end is the call's, and the next request finds the end. A reaper that is
+// killed takes the status with it: the worker reads as killed once it has ended, which the wait learns of from the worker itself.
+// Every ending is awaited, never slept for.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// expect-stderr: maxon: a foreign library's worker has lost the socket by which its program wakes it
+//> raise(SIGSEGV): crashed 11, then ended
+//> abort: crashed 6, then ended
+//> exit(7): exited 7, then ended
+//> exit(0): exited 0, then ended
+//> killed by another: crashed 9, then ended
+//> the socket closed by the library: exited 127, then ended
+//> a process that the library starts has neither of the worker's descriptors: true
+//> the socket held by a process of the library's: crashed 9, then ended
+//> a wake with no reply of its own: crashed 9, then ended; the worker has ended: true
+//> a reply and the end, both there before the wait: replied, then crashed 9, then ended
+//> the end after a reply: returned, then crashed 15, then ended
+//> its reaper killed: returned, then crashed 9, then ended
+
+let functionIndex = 0 as Count
+
+// pidfd_getfd(pidfd, fd, flags): a copy of a descriptor of another process.
+let sysPidfdGetfd = 438 as Count
+
+let segmentationSignal = 11 as Count
+
+let terminationSignal = 15 as Count
+
+function main() returns ExitCode
+	print("raise(SIGSEGV): {deadly("raise", first: segmentationSignal)}\n")
+	print("abort: {deadly("abort", first: 0)}\n")
+	print("exit(7): {deadly("exit", first: 7)}\n")
+	print("exit(0): {deadly("exit", first: 0)}\n")
+	let paused = clibrary()
+	print("killed by another: {endings(paused, first: pauseKilled(paused))}\n")
+	print("the socket closed by the library: {closedByLibrary()}\n")
+	print("a process that the library starts has neither of the worker's descriptors: {startsClean()}\n")
+	print("the socket held by a process of the library's: {heldByLibrary()}\n")
+	print("a wake with no reply of its own: {forged()}\n")
+	print("a reply and the end, both there before the wait: {bothThere()}\n")
+	print("the end after a reply: {endedAfterReply()}\n")
+	print("its reaper killed: {withoutReaper()}\n")
+	return 0
+end 'main'
+
+function deadly(name String, first Count) returns String
+	let worker = clibrary()
+	return endings(worker, first: calledOf(worker, name: name, words: 1, first: first))
+end 'deadly'
+
+// endings says what a call gave and what a look up after it gives, and closes the worker.
+function endings(worker Count, first Count) returns String
+	let name = "returned" if first == foreignOk else endingName(worker, status: first)
+	let later = lookUpNamed(worker, index: functionIndex, name: "getpid", stub: stubOf(0))
+	let last = endingName(worker, status: later)
+	foreignClose(worker)
+	return "{name}, then {last}"
+end 'endings'
+
+// closedByLibrary has the library close the worker's end of the socket, by the number that the last of the worker's descriptors has.
+function closedByLibrary() returns String
+	let worker = clibrary()
+	return endings(worker, first: calledOf(worker, name: "close", words: 1, first: workerSocket(worker)))
+end 'closedByLibrary'
+
+// workerSocket is the number of the worker's end of the socket pair, the one socket that the worker has.
+function workerSocket(worker Count) returns Count
+	for fd in 3 upto 64 'descriptors'
+		if says(linkText("/proc/{workerPid(worker)}/fd/{fd}"), part: "socket:") then return fd as Count
+	end 'descriptors'
+	panic("the worker has no socket")
+end 'workerSocket'
+
+function linkText(path String) returns String
+	let cPath = cStringOf(path)
+	let room = allocUncounted(linuxPathBytes)
+	let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: room, arg4: linuxPathBytes)
+	let text = stringOfBytes(room, length: 0 if failed(length) else length)
+	freeUncounted(room)
+	freeUncounted(cPath)
+	return text
+end 'linkText'
+
+// startsClean is whether a process that the library starts has neither the socket nor the section.
+function startsClean() returns bool
+	let worker = clibrary()
+	let left = leftByLibrary(worker)
+	let clean = not holds(left, part: "socket:") and not holds(left, part: foreignRoleName)
+	if not holds(workerPid(worker), part: foreignRoleName) then panic("the worker's own section is not found by its name")
+	foreignClose(worker)
+	return clean
+end 'startsClean'
+
+// heldByLibrary has the library give a process that it starts a copy of the worker's end that is open on exec, and then ends the worker.
+function heldByLibrary() returns String
+	let worker = clibrary()
+	_ = resultOf(worker, name: "dup", words: 1, first: workerSocket(worker))
+	let left = leftByLibrary(worker)
+	if not holds(left, part: "socket:") then panic("the process that the library started has no copy of the socket")
+	return endings(worker, first: calledOf(worker, name: "raise", words: 1, first: killSignal))
+end 'heldByLibrary'
+
+// holds is whether a process has a descriptor above its standard streams whose file's name has a text.
+function holds(pid Count, part String) returns bool
+	for fd in 3 upto 64 'descriptors'
+		if says(linkText("/proc/{pid}/fd/{fd}"), part: part) then return true
+	end 'descriptors'
+	return false
+end 'holds'
+
+// forged sends the program a wake from the worker's end before a call that never returns.
+function forged() returns String
+	let worker = clibrary()
+	known(worker, index: functionIndex, name: "pause", words: 0)
+	let pid = workerPid(worker)
+	let process = pidfdOpened(pid)
+	let socket = __Raw.syscall3(sysPidfdGetfd, arg1: process, arg2: workerSocket(worker), arg3: 0)
+	closeFd(process)
+	if failed(socket) then panic("the worker's end of the socket was not given: {errnoOf(socket)}")
+	if foreignWakeSent(socket) != 1 then panic("the wake was not sent")
+	closeFd(socket)
+	let status = callOfWords(worker, index: functionIndex, words: 0)
+	let gone = isReaped(waitOf(wordAt(worker, offset: foreignRun)))
+	return "{endings(worker, first: status)}; the worker has ended: {gone}"
+end 'forged'
+
+// bothThere waits for the reply to a call only once the reply lies there and the run has told the worker's end, and then makes another.
+function bothThere() returns String
+	let worker = clibrary()
+	known(worker, index: functionIndex, name: "getpid", words: 0)
+	done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the begin of a call")
+	foreignPosted(worker, kind: foreignKindCallWord, index: functionIndex)
+	var poll = 0 as Count
+	while interrupted(pollLinux(wordAt(worker, offset: foreignSocket), events: linuxPollIn, block: __Raw.addressOf(poll), timeout: noTimeout)) 'untilReplied'
+		poll = 0
+	end 'untilReplied'
+	foreignEndedByForce(worker)
+	let wait = foreignAwaited(worker)
+	return "{"replied" if wait == ForeignWait.replied else "ended"}, then {endings(worker, first: callOfWords(worker, index: functionIndex, words: 0))}"
+end 'bothThere'
+
+// endedAfterReply has the worker end by a signal that comes to it after its reply, as it waits for the next request.
+function endedAfterReply() returns String
+	let worker = clibrary()
+	let status = calledOf(worker, name: "getpid", words: 0)
+	let first = "returned" if status == foreignOk else endingName(worker, status: status)
+	_ = signalProcess(workerPid(worker), signal: terminationSignal)
+	return "{first}, then {endings(worker, first: lookUpNamed(worker, index: functionIndex, name: "getpid", stub: stubOf(0)))}"
+end 'endedAfterReply'
+
+// withoutReaper kills the reaper, whose worker then runs on, and then the worker.
+function withoutReaper() returns String
+	let worker = clibrary()
+	if signalProcess(workerReaper(worker), signal: killSignal) != 0 then panic("the reaper was not killed")
+	let status = calledOf(worker, name: "getpid", words: 0)
+	let first = "returned" if status == foreignOk else endingName(worker, status: status)
+	let last = calledOf(worker, name: "raise", words: 1, first: killSignal)
+	// The relay of a reaper that is gone is readable for good, so a wait on it would never sleep.
+	let run = wordAt(worker, offset: foreignRun)
+	if foreignEndFd(waitOf(run)) == relayFd(run, reaperEnd: false) then panic("the wait for the worker's end goes on at the relay")
+	return "{first}, then {endings(worker, first: last)}"
+end 'withoutReaper'

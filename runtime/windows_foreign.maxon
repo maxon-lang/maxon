@@ -6,9 +6,7 @@
 	// reply, in the order in which the program's record of the worker holds them.
 	let foreignSharedHandles = 3 as Count
 
-	// The first words of the program's record of a worker: the shared handles, the process and its job.
-	let foreignSectionHandle = 0 as Count
-
+	// The first words of the program's record of a worker: the shared handles, the section's (foreignSection) first, the process and its job.
 	let foreignRequestEvent = 8 as Count
 
 	let foreignReplyEvent = 16 as Count
@@ -50,11 +48,11 @@
 	// version written, and gives the Win32 error of what the system refused, or 0.
 	function foreignSectionMade(worker Count) returns Count
 		let security = inheritableSecurity()
-		var refused = handleKept(__Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: security, arg3: pageReadWrite or sectionReserve, arg4: sectionSizeHigh, arg5: foreignSectionBytes, arg6: noName), worker: worker, offset: foreignSectionHandle)
+		var refused = handleKept(__Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: security, arg3: pageReadWrite or sectionReserve, arg4: sectionSizeHigh, arg5: foreignSectionBytes, arg6: noName), worker: worker, offset: foreignSection)
 		if refused == 0 then refused = handleKept(__Raw.callImport4("CreateEventW", arg1: security, arg2: autoReset, arg3: startsUnset, arg4: noEventName), worker: worker, offset: foreignRequestEvent)
 		if refused == 0 then refused = handleKept(__Raw.callImport4("CreateEventW", arg1: security, arg2: autoReset, arg3: startsUnset, arg4: noEventName), worker: worker, offset: foreignReplyEvent)
 		freeUncounted(security)
-		if refused == 0 then refused = handleKept(shmMap(wordAt(worker, offset: foreignSectionHandle), bytes: foreignSectionBytes), worker: worker, offset: foreignView)
+		if refused == 0 then refused = handleKept(shmMap(wordAt(worker, offset: foreignSection), bytes: foreignSectionBytes), worker: worker, offset: foreignView)
 		if refused != 0 then return refused
 		if not foreignVersioned(worker) then return codeNotEnoughMemory
 		return 0
@@ -108,7 +106,7 @@
 	// foreignCreated creates the worker's process, which inherits the shared handles and the standard streams alone, and keeps its handle.
 	// The process group of its own keeps Ctrl-C from the worker until it takes it (consoleKeysTaken).
 	function foreignCreated(worker Count, application Count, command Count, startup Count, process Count, flags Count, job Count) returns Count
-		let refused = createChild(application, command: command, startup: startup, process: process, flags: extendedStartupInfoPresent or createNewProcessGroup or flags, directory: noCurrentDirectory, environment: noEnvironment, job: job, handles: fieldAt(worker, offset: foreignSectionHandle), handleCount: foreignSharedHandles)
+		let refused = createChild(application, command: command, startup: startup, process: process, flags: extendedStartupInfoPresent or createNewProcessGroup or flags, directory: noCurrentDirectory, environment: noEnvironment, job: job, handles: fieldAt(worker, offset: foreignSection), handleCount: foreignSharedHandles)
 		if refused == 0 then __Raw.storeWord(worker, offset: foreignProcess, value: wordAt(process, offset: processHandleOffset))
 		return refused
 	end 'foreignCreated'
@@ -139,7 +137,7 @@
 		at = storeNextByte(blob, offset: at, value: startMarkByte)
 		at = storeNextText(blob, offset: at, text: foreignRoleName)
 		at = storeNextByte(blob, offset: at, value: 0)
-		at = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignSectionHandle))
+		at = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignSection))
 		at = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignRequestEvent))
 		_ = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignReplyEvent))
 		return commandLineOfBlob(blob, argc: foreignSharedHandles + 2, first: image)
@@ -155,6 +153,21 @@
 	// The marker and three numbers of at most 20 digits, each token with its terminator.
 	let foreignBlobBytes = 128
 
+	// foreignBacked commits bytes of a view of the section from an offset on, and says whether the system had the memory. The pages are the
+	// section's, for every view of it.
+	function foreignBacked(section Count, view Count, from Count, bytes Count) returns bool
+		return usedPages(__Raw.wrappingAdd(view, right: from), bytes: bytes) == 0
+	end 'foreignBacked'
+
+	// servedPages is new zeroed memory of the system's own, or 0, which servedPagesFreed gives back whole.
+	function servedPages(bytes Count) returns Count
+		return __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memCommit, arg4: pageReadWrite)
+	end 'servedPages'
+
+	function servedPagesFreed(address Count, bytes Count)
+		_ = __Raw.callImport3("VirtualFree", arg1: address, arg2: 0, arg3: memRelease)
+	end 'servedPagesFreed'
+
 	// foreignWoken gives the worker the request that lies in the section.
 	function foreignWoken(worker Count)
 		_ = __Raw.callImport1("SetEvent", arg1: wordAt(worker, offset: foreignRequestEvent))
@@ -165,7 +178,9 @@
 		let handles = __Raw.frameBuffer(foreignWaitBytes)
 		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
 		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
+		enterBlocking()
 		let ended = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: foreignWaitHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
+		exitBlocking()
 		if ended == waitObjectSignalled then return ForeignWait.replied
 		if ended == waitObjectSignalled + 1 then return ForeignWait.ended
 		return ForeignWait.failed
@@ -177,7 +192,10 @@
 
 	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
 	function foreignEndAwaited(worker Count, millis Count) returns bool
-		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(worker, offset: foreignProcess), arg2: millis)) == waitObjectSignalled
+		enterBlocking()
+		let answer = dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(worker, offset: foreignProcess), arg2: millis))
+		exitBlocking()
+		return answer == waitObjectSignalled
 	end 'foreignEndAwaited'
 
 	// foreignEndCode is the code that a worker which has ended did so with.
@@ -198,16 +216,15 @@
 	// foreignGivenBack gives back the section and the handles that a record holds. The job goes last of the handles, since its end is what
 	// ends a worker that is still there.
 	function foreignGivenBack(worker Count)
-		shmRelease(wordAt(worker, offset: foreignSectionHandle), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
+		shmRelease(wordAt(worker, offset: foreignSection), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
 		shmCloseHandle(wordAt(worker, offset: foreignRequestEvent))
 		shmCloseHandle(wordAt(worker, offset: foreignReplyEvent))
 		shmCloseHandle(wordAt(worker, offset: foreignProcess))
 		shmCloseHandle(wordAt(worker, offset: foreignJob))
 	end 'foreignGivenBack'
 
-	// The first words of the worker's record of itself: the shared handles as the command line gave them.
-	let servedSection = 0 as Count
-
+	// The first words of the worker's record of itself: the shared handles as the command line gave them, the section's (foreignSection)
+	// first.
 	let servedRequest = 8 as Count
 
 	let servedReply = 16 as Count
@@ -222,11 +239,9 @@
 
 	let functionTableUnwind = 8 as Count
 
-	let foreignRoleRefused = "maxon: a foreign library's worker was started without the section that the program shares with it\n"
-
-	// serveForeign is the life of a worker, in a process that the marker says is one. unwind is the address of the unwind data of a
-	// function that keeps the chain of frame pointers, and console that of the worker's console handler.
-	function serveForeign(unwind Count, console Count)
+	// serveForeign is the life of a worker, in a process that the marker says is one. startData is the address of the unwind data of a
+	// function that keeps the chain of frame pointers, and handler that of the worker's console handler.
+	function serveForeign(startData Count, handler Count)
 		var length as Count
 		var scratch as Count
 		let line = processCommandLine(length, scratch: scratch)
@@ -235,7 +250,7 @@
 		if marker < length 'arguments'
 			let numbers = foreignArgument(line, length: length, position: marker, scratch: scratch)
 			let argument = __Raw.wrappingAdd(scratch, right: wordBytes)
-			if isMarker(argument, name: foreignRoleName) then serveWorker(line, length: length, numbers: numbers, scratch: scratch, unwind: unwind, console: console)
+			if isMarker(argument, name: foreignRoleName) then serveWorker(line, length: length, numbers: numbers, scratch: scratch, unwind: startData, console: handler)
 			if beginsMarked(argument, text: reservedNamePrefix) then refuseUnserved(argument)
 		end 'arguments'
 		freeUncounted(scratch)
@@ -251,11 +266,12 @@
 
 	// serveWorker opens what the numbers of the command line name, finds what the worker needs of C and serves the program's requests.
 	function serveWorker(line Count, length Count, numbers Count, scratch Count, unwind Count, console Count)
-		let served = allocUncounted(servedBytes)
-		var position = servedHandle(served, offset: servedSection, line: line, length: length, position: numbers, scratch: scratch)
+		let served = servedPages(servedBytes)
+		if served == 0 then refuse(foreignNoMemoryRefused)
+		var position = servedHandle(served, offset: foreignSection, line: line, length: length, position: numbers, scratch: scratch)
 		position = servedHandle(served, offset: servedRequest, line: line, length: length, position: position, scratch: scratch)
 		_ = servedHandle(served, offset: servedReply, line: line, length: length, position: position, scratch: scratch)
-		if not servedViewKept(served, view: shmMap(wordAt(served, offset: servedSection), bytes: foreignSectionBytes)) then refuse(foreignRoleRefused)
+		servedChecked(served, view: shmMap(wordAt(served, offset: foreignSection), bytes: foreignSectionBytes))
 		framesDescribed(unwind)
 		consoleKeysTaken(console)
 		let universalName = wideOf("ucrtbase.dll")
@@ -287,6 +303,12 @@
 	function replyPosted(served Count)
 		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(served, offset: servedReply))) == 0 then refuse(foreignRoleRefused)
 	end 'replyPosted'
+
+	// servedRefused ends a worker that cannot go on. The worker has a thread context here (emitForeignRole), so it ends as every role's
+	// process does that is refused.
+	function servedRefused(message String)
+		refuse(message)
+	end 'servedRefused'
 
 	// framesDescribed gives the system the unwind data of the program's code, whose images carry none: without it an exception of the C
 	// code below is not dispatched to the end of the thread's frames, and what the dispatch takes for a frame past the first of the
@@ -328,8 +350,9 @@
 	end 'foreignFunctionIn'
 
 	// notFoundTold writes in the reply the Win32 error of the call that did not find a library or a function, which the thread holds until
-	// its next call of the system.
+	// its next call of the system. Windows gives no text of its own for the name.
 	function notFoundTold(served Count)
 		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: dword(win32Error()))
+		servedReason(served, reason: 0, length: 0)
 	end 'notFoundTold'
 #endif

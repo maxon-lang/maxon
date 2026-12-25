@@ -477,16 +477,42 @@
 
 	// quietOwnFds gives up every fd the process holds of the program's but its standard streams, which takeStreams made the null
 	// device, and two of its own, relay and program, either noFd: every other is closed, so that the reaper holds no other run's pipe
-	// and no file a run of it would find busy. close_range is Linux 5.9's and the floor is 5.3.
+	// and no file a run of it would find busy. An fd that stayed open here would hide the end of the child from whoever reads the
+	// other end, so a refusal of one way goes on to the next: close_range, which is Linux 5.9's where the floor is 5.3, the listing of
+	// the fds, which a full table of files or a /proc that is not there refuses, and each number below the limit. Go has no
+	// counterpart: no process of its own lies between a program and its child.
 	function quietOwnFds(run Count, relay Count, program Count)
+		let first = relay if relay < program else program
+		let second = program if relay < program else relay
+		var closed = fdsClosed(standardStreams, until: first)
+		if first != noFd then closed = closed and fdsClosed(__Raw.wrappingAdd(first, right: 1), until: second)
+		if second != noFd then closed = closed and fdsClosed(__Raw.wrappingAdd(second, right: 1), until: noFd)
+		if closed then return
+		if not listedFdsClosed(relay, program: program) then numberedFdsClosed(relay, program: program)
+	end 'quietOwnFds'
+
+	// The last number that close_range takes for an fd, past every one that a process may have.
+	let lastFd = 0xFFFFFFFF as Count
+
+	// fdsClosed closes every fd from one on and below another, noFd for all of them, and says whether the kernel did.
+	function fdsClosed(from Count, until Count) returns bool
+		if from >= until then return true
+		let last = lastFd if until == noFd else __Raw.wrappingSub(until, right: 1)
+		return not failed(__Raw.syscall3(linuxSysCloseRange, arg1: from, arg2: last, arg3: noFlags))
+	end 'fdsClosed'
+
+	// listedFdsClosed is quietOwnFds by the listing of the process's fds, and says whether the system gave the whole of it.
+	function listedFdsClosed(relay Count, program Count) returns bool
 		let directory = openPath(ownFdsPath, flags: linuxOpenDirectory, mode: 0)
-		if failed(directory) then return
+		if failed(directory) then return false
 		let buffer = allocUncounted(directoryBufferBytes)
 		var listing = true
+		var whole = false
 		while listing 'batches'
 			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: buffer, arg3: directoryBufferBytes)
 			if failed(filled) or filled == 0 'done'
 				listing = false
+				whole = filled == 0
 			end 'done' else 'batch'
 				var at = 0 as Count
 				while at < filled 'records'
@@ -499,7 +525,18 @@
 		end 'batches'
 		freeUncounted(buffer)
 		closeFd(directory)
-	end 'quietOwnFds'
+		return whole
+	end 'listedFdsClosed'
+
+	// numberedFdsClosed is quietOwnFds by every number below the hard limit of the process's fds, past which only a fd that was opened
+	// before a privileged process lowered that limit can be.
+	function numberedFdsClosed(relay Count, program Count)
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		if failed(readFileLimit(limit)) then panic("maxon-reaper: the system does not say how many descriptors the process may have")
+		for fd in standardStreams upto __Raw.loadWord(limit, offset: fileLimitHardOffset) 'numbers'
+			if fd != relay and fd != program then closeFd(fd)
+		end 'numbers'
+	end 'numberedFdsClosed'
 
 	// reaperLoop serves the run until the program ends, or until it has let the run go and the reaper has no child left. Each wake
 	// takes the child's status where it has ended (STATUS, once), reaps every other child, and reaps the child once the run asks for it

@@ -1,0 +1,74 @@
+// SIGINT and SIGQUIT, which a key of the terminal sends to every process of the program's group, do not end a foreign library's worker on
+// Linux that has not yet taken them: the loader holds the worker, before any of its own code runs, at a FIFO that the program names as a
+// library to load first, and the signals are sent there. The open goes on, and a call answers. None of it stays in the worker, whose
+// signals blocked and waiting, as a process that its library starts gets them, are those of any other child of the program, for a
+// program that blocks SIGINT itself too.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+// expect-stderr: maxon-held-
+//> a program that blocks SIGINT: the worker's signals are another child's: true
+//> SIGINT and SIGQUIT as the worker starts: the call gives the worker's id: true
+//> the worker's signals are another child's: true
+//> the children of the two programs block the same: false
+
+let runBoundMs = 15000 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	if not changeSignalMask(linuxSigBlock, set: signalSetBit(linuxSigint)) then panic("SIGINT was not blocked")
+	let plain = clibrary()
+	let blocking = signalsOf("self")
+	print("a program that blocks SIGINT: the worker's signals are another child's: {streq(signalsOf("{workerPid(plain)}"), right: blocking)}\n")
+	foreignClose(plain)
+	if not unblockSignals(signalSetBit(linuxSigint)) then panic("SIGINT was not let through")
+	let worker = signalledAsItStarts()
+	print("SIGINT and SIGQUIT as the worker starts: the call gives the worker's id: {(resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)}\n")
+	let usual = signalsOf("self")
+	print("the worker's signals are another child's: {streq(signalsOf("{workerPid(worker)}"), right: usual)}\n")
+	foreignClose(worker)
+	print("the children of the two programs block the same: {streq(blocking, right: usual)}\n")
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+// signalledAsItStarts is a worker with the C library loaded that was sent both signals before its own code ran. The FIFO opens for writing
+// once the loader opens it for reading, and the loader goes on without a library that is empty.
+function signalledAsItStarts() returns Count
+	var refused = 0 as Count
+	let name = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-held-{osProcessId()}"
+	let path = cStringOf(name)
+	if failed(dsFifoMade(path)) then panic("the FIFO of the test was not made")
+	let worker = foreignRecord()
+	if not osSetEnvironmentVariable("LD_PRELOAD", value: name) then panic("the library to load first was not set")
+	let started = foreignStarted(worker)
+	if not osSetEnvironmentVariable("LD_PRELOAD", value: "") then panic("the library to load first was not taken back")
+	if started != 0 then panic("the worker did not start: {started}")
+	enterBlocking()
+	let door = dsFifoOpened(path, flags: linuxOpenWriteOnly or linuxOpenCloseOnExec)
+	exitBlocking()
+	if failed(door) then panic("the worker did not come to the FIFO: {errnoOf(door)}")
+	for signal in [linuxSigint, linuxSigquit] 'signals'
+		if signalProcess(workerPid(worker), signal: signal) != 0 then panic("the signal {signal} was not sent")
+	end 'signals'
+	dsFifoUnlinked(path)
+	freeUncounted(path)
+	closeFd(door)
+	foreignGreeted(worker, refused: 0)
+	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load after an open with both signals")
+	return worker
+end 'signalledAsItStarts'
+
+// signalsOf is what /proc says of the signals blocked and waiting of a process of an id, or of a child of the program for self. No shell
+// is between, since one may clear its mask.
+function signalsOf(process String) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: "grep")
+	token(argv, text: "-E")
+	token(argv, text: "^(SigPnd|ShdPnd|SigBlk)")
+	token(argv, text: "/proc/{process}/status")
+	return runOutput(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+end 'signalsOf'

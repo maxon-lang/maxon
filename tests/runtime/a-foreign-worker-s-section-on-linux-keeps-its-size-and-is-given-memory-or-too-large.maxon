@@ -1,0 +1,116 @@
+// The section that a program shares with its foreign library's worker on Linux is a file of memory that nobody can make shorter or
+// longer: the program's own ftruncate and the library's are refused, and it takes no further seal. Its storage is given before it is
+// touched, a step at a time: under a kernel that breaks off every longer call, as one may where a signal comes in it, with all that the
+// call gave taken back, a long text crosses each way. Storage that the system refuses is a call that is too large, and
+// no signal: in the program, as it lends a text, and in the worker, as it gives one back. The worker goes on after each. A kernel's answer is a
+// filter of this program's one thread, which the workers that it opens after it start with.
+//
+// Neither process's core file holds the section: a system that reads cores from a pipe is given each page of it, touched or not, and a
+// crash of the library would be seconds late.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> sealed against each: true
+//> the program's ftruncate, shorter: 1, longer: 1; one more seal: 1
+//> the library's ftruncate, shorter: 1, longer: 1
+//> strlen after them: 5
+//> left out of a core, the program's section: true, the worker's: true
+//> a text of 5000000 letters, given back by a kernel that breaks off long calls: 5000000
+//> a text past the section: too large
+//> a text that the program's system has no memory for: too large, then strlen: 5
+//> a text that the worker's system has no memory for: too large by the worker, then strlen: 5
+
+let strlenIndex = 0 as Count
+
+let strchrIndex = 1 as Count
+
+let manyLetters = 5000000 as Count
+
+let letterByte = 0x61 as Byte
+
+// More than the first step of the section holds, and a text that it holds once and not twice.
+let lentLetters = 300000 as Count
+
+let givenLetters = 40000 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let worker = opened()
+	let section = wordAt(worker, offset: foreignSection)
+	print("sealed against each: {(__Raw.syscall2(linuxSysFcntl, arg1: section, arg2: linuxFcntlGetSeals) and foreignSeals) == foreignSeals}\n")
+	print("the program's ftruncate, shorter: {cut(section, to: 0)}, longer: {cut(section, to: foreignSectionBytes + linuxPageBytes)}; one more seal: {osErrorOf(__Raw.syscall3(linuxSysFcntl, arg1: section, arg2: linuxFcntlAddSeals, arg3: linuxSealShrink))}\n")
+	// The descriptor has the same number in the worker, which kept it (keepInChild).
+	print("the library's ftruncate, shorter: {cutByLibrary(worker, to: 0)}, longer: {cutByLibrary(worker, to: foreignSectionBytes + linuxPageBytes)}\n")
+	print("strlen after them: {lengthOf(worker)}\n")
+	print("left out of a core, the program's section: {leftOutOfCore("/proc/self/smaps")}, the worker's: {leftOutOfCore("/proc/{workerPid(worker)}/smaps")}\n")
+	foreignClose(worker)
+	callRefusedFrom(linuxSysFallocate, argument: 3, value: foreignBackedStep + 1, errno: linuxEintr)
+	let broken = opened()
+	done(broken, status: givenBack(broken, count: manyLetters), step: "strchr of a long text")
+	print("a text of {manyLetters} letters, given back by a kernel that breaks off long calls: {stringLength(foreignResultText(broken))}\n")
+	done(broken, status: foreignBegin(broken, arguments: 1, places: 1), step: "the begin of a call")
+	print("a text past the section: {statusName(foreignBlockLent(broken, at: 0, count: foreignSectionBytes, each: byteBytes))}\n")
+	foreignClose(broken)
+	callRefusedFrom(linuxSysFallocate, argument: 2, value: foreignCommitStep, errno: linuxEnomem)
+	let poor = opened()
+	done(poor, status: foreignBegin(poor, arguments: 1, places: 1), step: "the begin of a call")
+	print("a text that the program's system has no memory for: {statusName(foreignText(poor, at: 0, text: letters(lentLetters)))}, then strlen: {lengthOf(poor)}\n")
+	let given = givenBack(poor, count: givenLetters)
+	let said = wordAt(wordAt(poor, offset: foreignView), offset: foreignStatusOffset) == foreignTooLarge
+	print("a text that the worker's system has no memory for: {statusName(given)}{" by the worker" if said else ""}, then strlen: {lengthOf(poor)}\n")
+	foreignClose(poor)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function opened() returns Count
+	let worker = clibrary()
+	known(worker, index: strlenIndex, name: "strlen", words: 1)
+	known(worker, index: strchrIndex, name: "strchr", words: 2)
+	return worker
+end 'opened'
+
+function cut(section Count, to Count) returns Count
+	return osErrorOf(__Raw.syscall2(linuxSysFtruncate, arg1: section, arg2: to))
+end 'cut'
+
+function cutByLibrary(worker Count, to Count) returns Count
+	_ = resultOf(worker, name: "ftruncate", words: 2, first: wordAt(worker, offset: foreignSection), second: to)
+	return foreignErrno(worker)
+end 'cutByLibrary'
+
+// leftOutOfCore says whether the section's mapping in a process's smaps has the flag dd (MADV_DONTDUMP).
+function leftOutOfCore(smaps String) returns bool
+	let text = fileText(smaps)
+	let mapping = stringFind(text, needle: "memfd:{foreignRoleName}", from: 0)
+	if mapping == 0 then panic("{smaps} has no section")
+	let flags = stringFind(text, needle: "VmFlags:", from: mapping)
+	let flag = stringFind(text, needle: " dd ", from: flags)
+	return flag != 0 and flag < stringFind(text, needle: "\n", from: flags)
+end 'leftOutOfCore'
+
+function lengthOf(worker Count) returns Count
+	return wordOfText(worker, index: strlenIndex, word: 0, text: "maxon")
+end 'lengthOf'
+
+// givenBack has strchr give a text of letters back from its first one, and gives the status.
+function givenBack(worker Count, count Count) returns Count
+	done(worker, status: foreignBegin(worker, arguments: 2, places: 1), step: "the begin of strchr")
+	done(worker, status: foreignText(worker, at: argumentAt(0), text: letters(count)), step: "the text of strchr")
+	foreignWord(worker, at: argumentAt(1), value: letterByte as Count)
+	return foreignCall(worker, index: strchrIndex, givesText: 1)
+end 'givenBack'
+
+function statusName(status Count) returns String
+	return "too large" if status == foreignTooLarge else "the status {status}"
+end 'statusName'
+
+function letters(count Count) returns String
+	let room = allocUncounted(count)
+	fillBytes(room, count: count, value: letterByte)
+	let text = stringOfBytes(room, length: count)
+	freeUncounted(room)
+	return text
+end 'letters'

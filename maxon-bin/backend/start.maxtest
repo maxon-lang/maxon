@@ -213,8 +213,6 @@ let loadedSymbol = "test.loaded"
 
 let libcSymbol = "test.libcStartMain"
 
-let servedSymbol = "test.serveForeign"
-
 // exitUnless ends the program with a code unless two registers hold the same word.
 function exitUnless(mutates u CodeUnit, left target.X64Register, right target.X64Register, code FullRangeInt)
 	let same = u.asm.newLabel()
@@ -287,12 +285,15 @@ function workerProgram() returns CodeUnit
 	u.asm.subImm(rsp, imm: wordBytes)
 	u.callRegister(rax)
 	exitLinux(u, code: 11)
-	beginOwn(u, symbol: servedSymbol)
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtServeForeign))
 	requireAlignedCall(u, code: 12)
 	u.asm.loadSymbol(r10, symbol: start)
 	u.asm.addImm(r10, imm: wordBytes)
 	exitUnless(u, left: x64InternalArg(0), right: r10, code: 13)
-	u.callRegister(x64InternalArg(1))
+	// Called by its name, since the link has every call of the role through a register named.
+	u.asm.leaSymbol(r10, symbol: foreignSignalSymbol)
+	exitUnless(u, left: x64InternalArg(1), right: r10, code: 14)
+	u.asm.callSymbol(foreignSignalSymbol)
 	exitLinux(u, code: servedExitCode as FullRangeInt)
 	return u
 end 'workerProgram'
@@ -302,12 +303,7 @@ end 'workerProgram'
 function workerStarted(entry String, argument String) returns Option with MxCollectedOutput
 	let platform = ast.Target.linuxX64()
 	var own = UnitList.create(0)
-	var stub = servingUnitOf(platform)
-	// The link refuses a program that reaches an entry which the runtime of the target lacks, wherever it is defined.
-	for mutates fixup in stub.asm.symbolFixups 'fixups'
-		if fixup.symbol == ir.rtSymbol(ir.Rt.rtServeForeign) then fixup.symbol = servedSymbol.clone()
-	end 'fixups'
-	own.push(stub)
+	own.push(servingUnitOf(platform))
 	own.push(workerProgram())
 	var shares = table.Shares.make(Option.none)
 	let linked = link(LinkUnits.make(testReady(platform, count: false), own: own), entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)

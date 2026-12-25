@@ -89,7 +89,10 @@
 	// The list of the fds that the run's child keeps (keepInChild), or noKeptFds.
 	let runKeptFdsOffset = (runTraceWaiterOffset + traceWaiterBytes) as Count
 
-	let runRecordBytes = (runKeptFdsOffset + wordBytes) as Count
+	// The signals that the run's child starts with blocked besides the program's own (blockInChild), or none.
+	let runBlockedOffset = (runKeptFdsOffset + wordBytes) as Count
+
+	let runRecordBytes = (runBlockedOffset + wordBytes) as Count
 
 	let noKeptFds = 0 as Count
 
@@ -162,6 +165,14 @@
 		__Raw.storeWord(run, offset: runKeptFdsOffset, value: list)
 	end 'keepInChild'
 
+	// blockInChild has the child of an attached run not yet started execute with a set of the standard signals blocked besides those that
+	// are in the program, for a child that takes them itself and lets them through once it can: one that comes before waits for it.
+	// The set goes in the mask that the reaper gives its child (reaperVector), so neither the program nor the reaper blocks more by
+	// it. Go has none such: the child of its forkAndExecInChild1 gets the mask that the program was started with.
+	function blockInChild(run Count, signals Count)
+		__Raw.storeWord(run, offset: runBlockedOffset, value: signals)
+	end 'blockInChild'
+
 	// launchChild makes the child of a run that startChild filled, of the program's path, the vector of the arguments, the
 	// zero-terminated directory unless it is noDirectory and the vector of the environment: an attached run's through its reaper,
 	// whose START it reads, a detached child directly. It keeps the child's pid in the run's wait, and an attached run's reaper's, and
@@ -221,24 +232,35 @@
 	function prepareReaper(run Count, path Count, vector Count) returns Count
 		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaper)
 		let pair = fieldAt(run, offset: runRelayOffset)
-		let made = __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: linuxSockSeqpacket or linuxSockCloexec, arg3: 0, arg4: pair)
+		let made = socketPairMade(pair, kind: linuxSockSeqpacket)
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
-		let ours = aboveStreams(pipeFd(pair, writeEnd: false))
-		let theirs = aboveStreams(pipeFd(pair, writeEnd: true))
 		let program = aboveStreams(pidfdOpened(osProcessId()))
-		if failed(ours) or failed(theirs) or failed(program) 'unmade'
-			if not failed(ours) then closeFd(ours)
-			if not failed(theirs) then closeFd(theirs)
-			if not failed(program) then closeFd(program)
-			let failure = ours if failed(ours) else (theirs if failed(theirs) else program)
-			return pipeFailure(win32CodeOf(errnoOf(failure)))
-		end 'unmade'
-		__Raw.storeWord32(pair, offset: 0, value: ours)
-		__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: theirs)
+		if failed(program) 'unopened'
+			closeFd(relayFd(run, reaperEnd: false))
+			closeFd(relayFd(run, reaperEnd: true))
+			return pipeFailure(win32CodeOf(errnoOf(program)))
+		end 'unopened'
 		__Raw.storeWord(run, offset: runProgramPidfdOffset, value: program)
-		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(run, path: path, vector: vector, relay: theirs, program: program))
+		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(run, path: path, vector: vector, relay: relayFd(run, reaperEnd: true), program: program))
 		return 0
 	end 'prepareReaper'
+
+	// socketPairMade writes at pair, as pipe2 writes a pipe's ends, two connected sockets of a kind, both closed on exec and above the
+	// standard streams (aboveStreams), and gives 0; or it gives -errno, with what it made closed.
+	function socketPairMade(pair Count, kind Count) returns Count
+		let made = __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind or linuxSockCloexec, arg3: 0, arg4: pair)
+		if failed(made) then return made
+		let first = aboveStreams(pipeFd(pair, writeEnd: false))
+		let second = aboveStreams(pipeFd(pair, writeEnd: true))
+		if failed(first) or failed(second) 'unmoved'
+			if not failed(first) then closeFd(first)
+			if not failed(second) then closeFd(second)
+			return first if failed(first) else second
+		end 'unmoved'
+		__Raw.storeWord32(pair, offset: 0, value: first)
+		__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: second)
+		return 0
+	end 'socketPairMade'
 
 	// childStream is the fd that the run names for a standard stream of its child's, or noFd for one the child inherits.
 	function childStream(run Count, stream Count) returns Count
@@ -312,7 +334,7 @@
 		at = storedDecimal(at, value: wordAt(run, offset: runTracedOffset))
 		__Raw.storeWord(arguments, offset: reaperMaskIndex * wordBytes, value: at)
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
-		at = storedDecimal(at, value: wordAt(run, offset: runCloneMaskOffset) and standardSignals)
+		at = storedDecimal(at, value: (wordAt(run, offset: runCloneMaskOffset) or wordAt(run, offset: runBlockedOffset)) and standardSignals)
 		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
 		for i in 0 upto argc 'arguments'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))

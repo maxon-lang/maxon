@@ -1,0 +1,78 @@
+// An open worker on Linux costs its program three descriptors of its own beside those of its run, one mapping and one child, the run's
+// reaper, whose child the worker is. The close gives all of them back before it returns, however the worker ended: by itself, by a crash,
+// by an exit of the library's, or with a process that the library started and left running, which the close ends. So does the close of
+// an open that failed at any step.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> one open worker: 4 descriptors, 1 sections, 1 children
+//> closed: 0 descriptors, 0 sections, 0 children
+//> 200 workers opened and closed: 0 descriptors, 0 sections, 0 children
+//> crashed: 0 descriptors, 0 sections, 0 children
+//> ended by its library: 0 descriptors, 0 sections, 0 children
+//> a process that the library left running: gone, 0 descriptors, 0 sections, 0 children
+//> no loader: 0 descriptors, 0 sections, 0 children
+//> no answer to the start: 0 descriptors, 0 sections, 0 children
+//> no descriptor to be had: 0 descriptors, 0 sections, 0 children
+
+let rounds = 200 as Count
+
+function main() returns ExitCode
+	// What the first run of a process makes for good, the event queue among it, is there from here on.
+	foreignClose(clibrary())
+	let before = Held.now()
+	let worker = clibrary()
+	print("one open worker: {Held.now().since(before)}\n")
+	foreignClose(worker)
+	print("closed: {Held.now().since(before)}\n")
+	for _ in 0 upto rounds 'rounds'
+		let one = foreignOpen()
+		done(one, status: foreignBegin(one, arguments: 0, places: 0), step: "an open of many")
+		foreignClose(one)
+	end 'rounds'
+	print("{rounds} workers opened and closed: {Held.now().since(before)}\n")
+	ended("abort", first: 0)
+	print("crashed: {Held.now().since(before)}\n")
+	ended("exit", first: 7)
+	print("ended by its library: {Held.now().since(before)}\n")
+	let left = leftRunning()
+	print("a process that the library left running: {left}, {Held.now().since(before)}\n")
+	refused("/nowhere/", image: "/bin/true")
+	print("no loader: {Held.now().since(before)}\n")
+	refused("/", image: "/bin/true")
+	print("no answer to the start: {Held.now().since(before)}\n")
+	let limit = descriptorsRefused()
+	let unmade = foreignOpen()
+	descriptorsGiven(limit)
+	if foreignBegin(unmade, arguments: 0, places: 0) != foreignNotStarted then panic("a worker started without a descriptor")
+	foreignClose(unmade)
+	print("no descriptor to be had: {Held.now().since(before)}\n")
+	return 0
+end 'main'
+
+function ended(name String, first Count)
+	let worker = clibrary()
+	if calledOf(worker, name: name, words: 1, first: first) == foreignOk then panic("{name} came back")
+	foreignClose(worker)
+end 'ended'
+
+// leftRunning has the library start a process that outlives the call, closes the worker and says what became of the process.
+function leftRunning() returns String
+	let worker = clibrary()
+	let runs = "/proc/{leftByLibrary(worker)}"
+	if not osIsDirectory(runs) then panic("the process that the library started does not run")
+	foreignClose(worker)
+	return "still there" if osIsDirectory(runs) else "gone"
+end 'leftRunning'
+
+function refused(root String, image String)
+	let worker = foreignRecord()
+	let path = cStringOf(image)
+	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path, root: root))
+	freeUncounted(path)
+	if foreignBegin(worker, arguments: 0, places: 0) != foreignNotStarted then panic("{image} started as a worker")
+	foreignClose(worker)
+end 'refused'

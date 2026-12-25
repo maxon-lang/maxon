@@ -1,0 +1,77 @@
+// A Linux run's reaper gives up every descriptor that it was started with but its own two, so that the end of the child ends a pipe that
+// the child alone was given: also where the system lists it none of its descriptors (/proc/self/fd is not to be opened: a full
+// table of files, no memory, no /proc), where it has no close_range, as before Linux 5.9, and where neither can be had. Each
+// refusal is a filter of the program's one thread, which its run's reaper starts with, so this program is run again for each. The
+// pipe is read while the reaper is still there, and a read that finds it open and empty has met a writer that is left.
+// with: runtime/denials
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> nothing refused: the pipe has ended
+//> no listing: the pipe has ended
+//> no close_range: the pipe has ended
+//> neither: the pipe has ended
+
+let childVerb = "child"
+
+let refusingVerb = "refusing"
+
+let runBoundMs = 20000 as Count
+
+// The most descriptors that a program run again may have, which bounds what its reaper goes through where nothing lists them.
+let mostDescriptors = 4096 as Count
+
+function main() returns ExitCode
+	let verb = ownArgument(1)
+	if streq(verb, right: childVerb) then return 0
+	if streq(verb, right: refusingVerb) then return refusing(ownArgument(2))
+	for refused in ["nothing refused", "no listing", "no close_range", "neither"] 'refusals'
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: refusingVerb)
+		token(argv, text: refused)
+		print("{refused}: {runOutput(runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0), ms: runBoundMs)}\n")
+	end 'refusals'
+	return 0
+end 'main'
+
+function refusing(refused String) returns ExitCode
+	let pin = schedPinToken()
+	descriptorsBounded(mostDescriptors)
+	if streq(refused, right: "no listing") or streq(refused, right: "neither") then callRefusedWhere(linuxSysOpenat, argument: 2, value: linuxOpenDirectory, errno: errnoFileTableOverflow)
+	if streq(refused, right: "no close_range") or streq(refused, right: "neither") then callRefused(linuxSysCloseRange, errno: linuxEnosys)
+	print(pipeAfterChild())
+	schedUnpinToken(pin)
+	return 0
+end 'refusing'
+
+// pipeAfterChild gives a pipe's write end to the child of a run, which ends at once, and says what the pipe reads after that end, this
+// program's own copy closed.
+function pipeAfterChild() returns String
+	let ends = allocUncounted(pipeFdsBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec or linuxOpenNonblock)) then panic("the test cannot make a pipe")
+	let list = allocUncounted(2 * wordBytes)
+	__Raw.storeWord(list, offset: 0, value: 1)
+	__Raw.storeWord(list, offset: wordBytes, value: pipeFd(ends, writeEnd: true))
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: childVerb)
+	let blob = collectionData(argv)
+	let request = newRunRequest(blob, programLength: terminatedLength(blob), blob: blob, argc: 2, inputKind: spawnStdinNone, outputKind: spawnOutputInherit, flags: 0)
+	let run = allocUncounted(runRecordBytes)
+	keepInChild(run, list: list)
+	if startRequest(request, run: run) != 0 then panic("the run of the test did not start")
+	dropBytes(argv)
+	freeUncounted(list)
+	closeFd(pipeFd(ends, writeEnd: true))
+	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
+	let readEnd = pipeFd(ends, writeEnd: false)
+	let got = readRetrying(readEnd, buffer: ends, length: 1)
+	closeFd(readEnd)
+	freeUncounted(ends)
+	freeStreams(run)
+	finishRun(run)
+	freeUncounted(run)
+	return "the pipe has ended" if got == 0 else "a writer is left: {errnoOf(got)}"
+end 'pipeAfterChild'

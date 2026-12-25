@@ -1,0 +1,174 @@
+// An open on Linux that starts no worker fails with the reason: no loader under the root of the file system, with each path that was
+// looked at; a loader that the system does not execute; an image that is another version of the program, told by the build that the link
+// wrote in it, which refuses the program itself; one that ends before it answers; the program's own file replaced or removed while it
+// runs, or a /proc that is not there; and a call of the start that the system refuses. Every later request gets the same status, and the
+// program opens another worker after it. A step that the system refuses is refused on this program's one thread, so this program is
+// run again for each.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// expect-stderr: maxon: a foreign library's worker is of another version than the program that started it
+//> no loader: 2, the system has no loader of C's libraries, by which the worker process starts, at ROOT/lib64/ld-linux-x86-64.so.2 or ROOT/lib/ld-musl-x86_64.so.1
+//> a loader that is no program: 8, the worker process did not start: ROOT/lib/ld-musl-x86_64.so.1: os error 8
+//> another version of the program: 0, the worker process runs another version of the program: its file was replaced while the program ran
+//> a program that ends at once: 0, the worker process exited with code 0 before it answered its start
+//> a program that crashes at once: 4, the worker process crashed with code 4 before it answered its start
+//> after all of them: started
+//> removed: 2, the program's file was replaced or removed while it ran: COPY (deleted)
+//> replaced: 2, the program's file was replaced or removed while it ran: COPY (deleted)
+//> no /proc: 2, the program's own path cannot be read from /proc/self/exe: os error 2; mount /proc
+//> memfd_create: 38, the system refused memfd_create as the worker process was started: os error 38
+//> seals: 22, the system refused the seals of a memfd as the worker process was started: os error 22
+//> memory: 12, the system has no memory for what the worker process shares with the program
+//> socketpair: 24, the system refused socketpair as the worker process was started: os error 24
+//> pipe: 24, the worker process did not start: too many files are open
+
+let stepVerb = "step"
+
+let runBoundMs = 20000 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: stepVerb) then return step(ownArgument(2))
+	var refused = 0 as Count
+	let root = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-foreign-root-{osProcessId()}"
+	if not osCreateDirectory(root) or not osCreateDirectory("{root}/lib") then panic("the root of the test was not made")
+	let own = ownPath()
+	print("no loader: {textReplaced(reasonOf("{root}/", image: own), part: root, by: "ROOT")}\n")
+	let broken = "{root}/{foreignMuslLoader}"
+	written(broken, text: "no program\n")
+	print("a loader that is no program: {textReplaced(reasonOf("{root}/", image: own), part: root, by: "ROOT")}\n")
+	let other = "{root}/other"
+	print("another version of the program: {otherVersion(own, path: other)}\n")
+	print("a program that ends at once: {reasonOf("/", image: "/bin/true")}\n")
+	print("a program that crashes at once: {crashing(own, path: other)}\n")
+	let worker = foreignOpen()
+	print("after all of them: {"started" if foreignBegin(worker, arguments: 0, places: 0) == foreignOk else endingName(worker, status: foreignNotStarted)}\n")
+	foreignClose(worker)
+	let copy = "{root}/copy"
+	for name in ["removed", "replaced", "no /proc", "memfd_create", "seals", "memory", "socketpair", "pipe"] 'steps'
+		copied(own, path: copy)
+		let argv = bytesWithOwnBox()
+		token(argv, text: copy)
+		token(argv, text: stepVerb)
+		token(argv, text: name)
+		print("{name}: {textReplaced(runOutput(runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0), ms: runBoundMs), part: copy, by: "COPY")}\n")
+	end 'steps'
+	for path in [broken, other, copy] 'files'
+		osDelete(path, errorAddress: __Raw.addressOf(refused))
+	end 'files'
+	osDeleteDirectory("{root}/lib", errorAddress: __Raw.addressOf(refused))
+	osDeleteDirectory(root, errorAddress: __Raw.addressOf(refused))
+	return 0
+end 'main'
+
+// step opens a worker of the program at its own path, a copy that is the step's to change, with one thing refused it.
+function step(name String) returns ExitCode
+	let pin = schedPinToken()
+	var refused = 0 as Count
+	let own = ownPath()
+	if streq(name, right: "removed") or streq(name, right: "replaced") then osDelete(own, errorAddress: __Raw.addressOf(refused))
+	if streq(name, right: "replaced") then written(own, text: "another program\n")
+	if streq(name, right: "no /proc") then callRefused(linuxSysReadlinkat, errno: linuxEnoent)
+	if streq(name, right: "memfd_create") then callRefused(linuxSysMemfdCreate, errno: linuxEnosys)
+	if streq(name, right: "seals") then callRefusedWhere(linuxSysFcntl, argument: 1, value: linuxFcntlAddSeals, errno: linuxEinval)
+	if streq(name, right: "memory") then callRefused(linuxSysFallocate, errno: linuxEnomem)
+	if streq(name, right: "socketpair") then callRefused(linuxSysSocketpair, errno: errnoTooManyFiles)
+	if streq(name, right: "pipe") then callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
+	let worker = foreignOpen()
+	print(reasonTold(worker))
+	foreignClose(worker)
+	schedUnpinToken(pin)
+	return 0
+end 'step'
+
+// reasonTold is the detail and the text of an open that failed.
+function reasonTold(worker Count) returns String
+	let status = foreignBegin(worker, arguments: 0, places: 0)
+	if status != foreignNotStarted then panic("the worker started")
+	let detail = foreignDetail(worker)
+	return "{detail}, {foreignResultText(worker)}"
+end 'reasonTold'
+
+// reasonOf opens a worker of an image, by the loader under a root, that does not start, and gives the reason.
+function reasonOf(root String, image String) returns String
+	let worker = foreignRecord()
+	let path = cStringOf(image)
+	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path, root: root))
+	freeUncounted(path)
+	let told = reasonTold(worker)
+	foreignClose(worker)
+	return told
+end 'reasonOf'
+
+// otherVersion opens a worker of a copy of this program whose build ID is another one, wherever the image has it.
+function otherVersion(own String, path String) returns String
+	var length as Count
+	let room = programRead(own, length: length)
+	let stamp = foreignImageStamp()
+	var found = 0 as Count
+	var at = 0 as Count
+	while at < length 'words'
+		if __Raw.loadWord(room, offset: at) == stamp 'here'
+			__Raw.storeWord(room, offset: at, value: __Raw.wrappingAdd(stamp, right: 1))
+			found = __Raw.wrappingAdd(found, right: 1)
+		end 'here'
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	if found == 0 then panic("the image of the test has its build ID nowhere")
+	if writeFile(path, data: room, length: length, executable: true) != 0 then panic("{path} was not written")
+	freeUncounted(room)
+	return reasonOf("/", image: path)
+end 'otherVersion'
+
+// crashing opens a worker of a copy of this program whose first instruction is none that a processor has.
+function crashing(own String, path String) returns String
+	var length as Count
+	let room = programRead(own, length: length)
+	let entry = __Raw.loadWord(room, offset: elfEntryOffset)
+	let segment = fieldAt(room, offset: __Raw.loadWord(room, offset: elfSegmentsOffset))
+	if __Raw.loadWord32(segment, offset: 0) != elfLoaded then panic("the first segment of the test's image is not its code")
+	let at = __Raw.wrappingAdd(__Raw.loadWord(segment, offset: segmentPlaceOffset), right: __Raw.wrappingSub(entry, right: __Raw.loadWord(segment, offset: segmentAddressOffset)))
+	__Raw.storeWord16(room, offset: at, value: undefinedInstruction)
+	if writeFile(path, data: room, length: length, executable: true) != 0 then panic("{path} was not written")
+	freeUncounted(room)
+	return reasonOf("/", image: path)
+end 'crashing'
+
+// Where a 64-bit ELF file has the address of its entry and the place of its segments, and a segment its type, its place in the file and its
+// address, PT_LOAD, and x64's ud2.
+let elfEntryOffset = 24 as Count
+
+let elfSegmentsOffset = 32 as Count
+
+let segmentPlaceOffset = 8 as Count
+
+let segmentAddressOffset = 16 as Count
+
+let elfLoaded = 1 as Count
+
+let undefinedInstruction = 0x0B0F as Count
+
+function copied(own String, path String)
+	var length as Count
+	let room = programRead(own, length: length)
+	if writeFile(path, data: room, length: length, executable: true) != 0 then panic("{path} was not written")
+	freeUncounted(room)
+end 'copied'
+
+function programRead(path String, sets length Count) returns Count
+	var bytes = 0 as Count
+	let room = try cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(bytes)) otherwise panic("{path} was not read")
+	length = bytes
+	return room
+end 'programRead'
+
+function written(path String, text String)
+	if writeFile(path, data: __Raw.stringBytes(text), length: __Raw.stringLength(text), executable: true) != 0 then panic("{path} was not written")
+end 'written'
+
+function textReplaced(text String, part String, by String) returns String
+	return text.replace(part, with: by)
+end 'textReplaced'
