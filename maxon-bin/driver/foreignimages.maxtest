@@ -23,7 +23,10 @@ let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMapping
 
 // What only a program links which gives C a function of its own: the table of the functions, the slots that C calls them by with their entry, what
 // each side does of a callback, and the routines of the function's type.
-let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignSlotsDescribed", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::servedEnded", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
+let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::servedEnded", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
+
+// What gives Windows the unwind data of the slots as the worker runs, which an image for Linux names in its headers.
+let describingSymbol = " runtime::foreignSlotsDescribed"
 
 // lendingImageSource gives C a function for one call, and keepingImageSource one that it keeps.
 let lendingImageSource = "typealias Numbers = Array with CInt\n\ntype Cell\n\texport let value as CInt\nend 'Cell'\n\ntypealias Compare = function(mutates Crt, Cell, Cell) returns CInt\n\nforeign type Crt has library \"ucrtbase.dll\"\n\tforeign function qsort(mutates values Numbers, count CSize, width CSize, compare Compare)\nend 'Crt'\n\nfunction main() returns ExitCode\n\tvar crt = try Crt.open() otherwise return 1\n\tvar numbers = Numbers from [2, 1]\n\ttry crt.qsort(numbers, count: 2, width: 4, compare: function(_, a, b) gives -1 if a.value < b.value else 1) otherwise ignore\n\tcrt.close()\n\treturn 0\nend 'main'\n"
@@ -126,21 +129,38 @@ function calledBackErrors(made TestDirectory, platform ast.Target, sanitizes boo
 end 'calledBackErrors'
 
 test 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
-	let linked = linkedImagesOf(["calling", "lending", "keeping"], sources: [callingImageSource, lendingImageSource, keepingImageSource])
-	for symbol in callbackSymbols 'symbols'
-		for (i, image) in linked.enumerated() 'images'
-			if image.map.contains(symbol) != (i > 0) then panic("foreign images: the map of image {i}, where the first alone gives C no function, has or lacks{symbol}")
-		end 'images'
-	end 'symbols'
+	for platform in ast.callbackTargets() 'platforms'
+		let linked = linkedImagesOf(["calling", "lending", "keeping"], sources: [callingImageSource, lendingImageSource, keepingImageSource], platform: platform)
+		var symbols = callbackSymbols.clone()
+		if platform.system == ast.TargetSystem.windows then symbols.push(describingSymbol.clone())
+		for symbol in symbols 'symbols'
+			for (i, image) in linked.enumerated() 'images'
+				if image.map.contains(symbol) != (i > 0) then panic("foreign images: the map of image {i} for {platform.name()}, where the first alone gives C no function, has or lacks{symbol}")
+			end 'images'
+		end 'symbols'
+		if platform.system != ast.TargetSystem.linux then continue 'platforms'
+		for (i, image) in linked.enumerated() 'headers'
+			var framed = 0 as Count
+			let headers = try target.elfProgramHeaders(image.bytes) otherwise panic("foreign images: the headers of image {i} for {platform.name()} run past its end")
+			for header in headers 'kinds'
+				if header.kind == target.elfProgramGnuFrames then framed = framed + 1
+			end 'kinds'
+			// What an unwinder of C reads of the frames adds a header, PT_GNU_EH_FRAME, to those of an image that the loader binds.
+			let expected = 0 if i == 0 else 1
+			if framed != expected or headers.count() != boundImageHeaders + expected then panic("foreign images: image {i} for {platform.name()} has {headers.count()} program headers, {framed} of them PT_GNU_EH_FRAME")
+		end 'headers'
+	end 'platforms'
 end 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
 
 // The link refuses an image in which the code between C and the runtime could reach the context of a thread (backend, requireCallbackReach),
 // which the runtime of a build given --sanitize asks for in more places.
 test 'a program that C calls a function of links built with --sanitize'
 	var made = TestDirectory.make("images", of: "callbacks")
-	let errs = calledBackErrors(made, platform: ast.Target.windowsX64(), sanitizes: true)
+	for platform in ast.callbackTargets() 'platforms'
+		let errs = calledBackErrors(made, platform: platform, sanitizes: true)
+		if errs.count() > 0 then panic("foreign images: a program for {platform.name()} that C calls a function of does not compile with --sanitize: {joinErrors(errs)}")
+	end 'platforms'
 	made.ended()
-	if errs.count() > 0 then panic("foreign images: a program that C calls a function of does not compile with --sanitize: {joinErrors(errs)}")
 end 'a program that C calls a function of links built with --sanitize'
 
 test 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
@@ -160,6 +180,9 @@ test 'each target whose runtime has the worker and no code for C to enter the pr
 	end 'platforms'
 	made.ended()
 end 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
+
+// The program headers of an image that the loader binds: those of a static one, PT_DYNAMIC and PT_GNU_STACK.
+let boundImageHeaders = staticImageHeaders + 2
 
 // What an image that the system's loader binds names: the loader's libraries and two of the functions a worker calls.
 let loaderNames = ["libc.so.6", "__libc_start_main", "__errno_location"]

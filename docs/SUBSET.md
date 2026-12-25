@@ -16,8 +16,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   (see "Services"). A `foreign type`, on x64-windows, x64-linux, arm64-linux and arm64-macos, is a C library that a worker process
   runs: its `foreign function`s have no body, the compiler supplies its `open`, `close`, `lastError`, `keep` and `release`, and
   every call of C waits (LANGUAGE_REFERENCE.md, "Foreign Libraries"). A C function may take a function that C calls, whose first
-  parameter is the library value, for one call or kept until `release`, on x64-windows: on any other target each is `E3104`
-  where it is given. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
+  parameter is the library value, for one call or kept until `release`, on x64-windows and x64-linux: on any other target each is
+  `E3104` where it is given. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
   never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`).
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.

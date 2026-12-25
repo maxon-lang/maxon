@@ -3,20 +3,28 @@
 // run where C calls a function of the program (foreignTarget), and must print what its generator says that C read: the part as it was before
 // the call, whatever the program did to it meanwhile. The interpreter calls no C, so it judges none.
 
-// foreignTarget is the target whose programs C calls back, for which every host checks the programs.
-let foreignTarget = "x64-windows"
+// foreignTarget is the target for which the programs are checked: the host's own where C calls the functions of its programs, which then run, and
+// else x64-windows.
+function foreignTarget() returns ast.Target
+	return hostTarget() if foreignRuns() else ast.Target.windowsX64()
+end 'foreignTarget'
+
+// foreignRuns is whether the host runs the programs.
+function foreignRuns() returns bool
+	return ast.hasCallbacks(hostTarget())
+end 'foreignRuns'
 
 // foreignChecking are the options of a run whose programs are checked for foreignTarget.
 function foreignChecking(options FuzzOptions) returns FuzzOptions
 	var checking = options.clone()
-	checking.base.target = targetOrPanic(foreignTarget)
+	checking.base.target = foreignTarget()
 	return checking
 end 'foreignChecking'
 
 // foreignLibraries is the library that the checks of a worker share, of the one target they are for.
 function foreignLibraries(programs Count, given Options) returns FixLibraries
 	var needed = noTargetFlags()
-	markTargets(needed, targets: [targetOrPanic(foreignTarget)])
+	markTargets(needed, targets: [foreignTarget()])
 	return prepareFixLibraries(needed, programs: programs, given: given)
 end 'foreignLibraries'
 
@@ -28,7 +36,7 @@ end 'foreignPrograms'
 // foreignFault is why the program of a seed fails the run, or none.
 function foreignFault(options FuzzOptions, program fuzz.ForeignProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
 	var faults = calmedPairFaults(foreignChecking(options), programs: foreignPrograms(program), units: program.cases, libraries: libraries, accepts: "that lend a part of a library value to what may read it once the value has changed", calm: "a copy lent in each case that breaks the rule", tally: tally)
-	if faults.count() > 0 or hostTarget().name() != foreignTarget then return joinedFaults(faults)
+	if faults.count() > 0 or not foreignRuns() then return joinedFaults(faults)
 	var expected = GeneratedRun.new()
 	expected.stdout = program.stdout.clone()
 	let check = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(program.calmed.clone()), lane: FuzzLane.foreign, outcome: expected, pins: options.pins, tally: tally)
@@ -39,14 +47,14 @@ end 'foreignFault'
 
 // judgeForeign judges the program of a seed of the foreign generator and adds what it came to to the tally.
 function judgeForeign(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let fault = try foreignFault(options, program: fuzz.generateForeign(seed, library: library), libraries: libraries, shared: shared, tally: tally)
+	let fault = try foreignFault(options, program: fuzz.generateForeign(seed, library: library, system: foreignTarget().system), libraries: libraries, shared: shared, tally: tally)
 	judgedSeed(options, seed: seed, fault: fault, tally: tally)
 end 'judgeForeign'
 
 // foreignSummary is what a run of the foreign lane came to, after the line every lane prints.
 function foreignSummary(tally FuzzTally, options FuzzOptions) returns String
 	var text = "{tally.judged.units} cases that lend C a part of a library value: {tally.judged.refused} that lend it to what may read it later refused with {diag.errExclusivity} as they must, the rest accepted\n"
-	if hostTarget().name() != foreignTarget then text = "{text}none ran: C calls the functions of a program on {foreignTarget} alone, for which they were checked\n"
+	if not foreignRuns() then text = "{text}none ran: C calls no function of a program on {hostTarget().name()}, and they were checked for {foreignTarget().name()}\n"
 	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzForeignFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its programs\n"
 	return text
 end 'foreignSummary'

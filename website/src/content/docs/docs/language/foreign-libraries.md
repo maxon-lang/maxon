@@ -562,11 +562,17 @@ end 'main'
 
 A C function that takes a function, as `qsort` takes its comparison, is given one of the program's. The function runs in the
 program, never in the worker: while the call of C runs, C's call comes back to the program, the function answers it, and C goes
-on. C can call a program on x64-windows. On any other target a C function that takes a function, and `keep`, are **E3104**, so a
-program that is built for more targets has them inside `#if os(Windows)`.
+on. C can call a program on x64-windows and x64-linux. On any other target a C function that takes a function, and `keep`, are
+**E3104**, so a program that is built for more targets has them inside `#if os(Windows) or os(Linux) and arch(x64)`.
 
 ```maxon
 #if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) and arch(x64)
 	typealias CIntArray = Array with CInt
 
 	// The layout of a C int behind a pointer.
@@ -576,13 +582,13 @@ program that is built for more targets has them inside `#if os(Windows)`.
 
 	typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
 
-	foreign type Libc has library "ucrtbase.dll"
+	foreign type Libc has library cLibrary
 		foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
 	end 'Libc'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows)
+	#if os(Windows) or os(Linux) and arch(x64)
 		var c = try Libc.open() otherwise return 1
 		var values = CIntArray from [5, -3, 9, 1]
 		try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives -1 if a.value < b.value else 1) otherwise (e) 'failed'
@@ -644,8 +650,9 @@ the value to go on, and no service that is asked can call back into it. In a mes
 that may wait on another party is **E3221**, as
 [everywhere](/docs/language/async/#holders-never-wait).
 
-**What a call by C costs** is about 0.3 microseconds there and back where C calls again at once: a `qsort` of 10,000 numbers takes
-about 40 milliseconds. After 20 microseconds without a message each side sleeps, and the next call or answer then costs about 10.
+**What a call by C costs** is about 0.3 microseconds there and back on Windows, and about 1.3 on Linux, a system call included,
+where C calls again at once: a `qsort` of 10,000 numbers takes about 40 milliseconds on Windows and about 150 on Linux. After 20
+microseconds without a message each side sleeps, and the next call or answer then costs about 10 on Windows.
 
 ### Kept Functions
 
@@ -793,18 +800,22 @@ call fails with `callbacksFull`, and C is not called.
 function that was called during it. What breaks this ends the worker, and the call that C ran in fails with `protocolBroken`:
 
 - a call from a thread that C started;
-- a `longjmp` or an exception of C's past a function of the program's;
+- a `longjmp` or an exception of C's past a function of the program's, or, with glibc, the end of the thread by `pthread_exit` within one;
+- on Linux a call from a handler of a signal that came while no code of C's ran, as while C waits for a function of the program's;
 - a call of C that returns while a function that was called during it still waits, or that returns on another thread than it was called on.
 
 Where C jumps out of a call that a function of the program's made, by `longjmp` for example, and then calls back again, the function may
 run again for each such call before the worker is ended. No answer of C's is taken, and the call that C left fails with `protocolBroken`.
+
+A handler of a signal may call the program where the signal came while C ran, on whatever stack it runs. In a process that C made by `fork`
+or `vfork` there is no program to answer: a call of one of its functions ends that process, with 0, and the worker goes on.
 
 **Fibers** of that thread may call the program, each while a function that another one called waits: a library that runs its work on fibers
 needs nothing more. The functions of the program are answered in the order of one stack, the last one called first, whichever fiber
 each was called on. So a fiber on which a function waits may be left for others and must be gone back to, and the function answered, before the
 call around it returns. A call that returns first, as after the fiber was deleted or was left for good, fails with `protocolBroken`. A
 fiber that comes to its end ends its thread, as Windows has it, and with the thread the worker: the call fails with `exited`. `lastError`
-is that of the fiber on which C returned.
+is that of the fiber on which C returned. On Linux a stack that C switches to by itself, as with `swapcontext`, is such a fiber.
 
 ## Errors of a Call
 
@@ -822,7 +833,7 @@ fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended |
 | `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
 | `callbackEnded(function)` | C called a function that was released, or that was given for one call that has returned; the name is that of the function's type, and the worker is ended |
-| `protocolBroken` | C called the program from a thread of its own, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended |
+| `protocolBroken` | C called the program from a thread of its own or while no code of C's ran, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended |
 | `callbacksFull(function)` | the value has given C as many functions as it can, 1,024, so C was not called |
 
 `code` says how the worker's process ended:

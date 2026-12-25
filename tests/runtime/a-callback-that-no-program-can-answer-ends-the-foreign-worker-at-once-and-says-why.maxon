@@ -2,8 +2,11 @@
 // jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
-// a reason that C wrote. A worker that ends in a call that a callback made tells that call how, once, and the call around it that it has ended,
-// also where the callback then refuses. So does the end of the one thread that serves, while one of C's goes on. One that is killed while the callback runs tells the call itself. After each of them the next call says that the worker has ended.
+// a reason that C wrote. Code that comes between, as a handler of a signal does, and calls back while the worker lays out what C is given breaks the
+// protocol: the area that it would write has that result. So does a library that calls back as it is loaded in a callback, whose call runs. A worker
+// that ends in a call that a callback made tells that call how, once, and the call around it that it has ended, also where the callback then refuses.
+// So does the end of the one thread that serves, while one of C's goes on. One that is killed while the callback runs tells the call itself. After
+// each of them the next call says that the worker has ended.
 //
 // The process that a library forks is not the worker: a callback there ends it alone, and the worker's own call goes on.
 // with: runtime/foreigners
@@ -25,6 +28,8 @@
 //> the call in the callback: exited 3, the call around it, whose callback refuses: ended, then ended
 //> the call in the callback, which ends the thread that serves: exited 3, the call around it: ended, then ended
 //> killed while the callback runs: by a kill true, then ended
+//> a call while a result is laid out: protocol broken, then ended
+//> a load in a callback: protocol broken, the call around it: ended, then ended
 //> during a load: not started (a callback during the library's load), then ended
 //> during the close: within a second true
 //> the errors of C are kept: returned 1, then returned 1
@@ -73,6 +78,8 @@
 
 	let kindThreadEnds = 13 as Count
 
+	let kindInterrupts = 14 as Count
+
 	// What the callback does, the first word that C gives it: to give the second plus 1, or one of these.
 	let asksAnswer = 0 as Count
 
@@ -85,6 +92,13 @@
 	let asksEndAndRefuse = 4 as Count
 
 	let asksThreadEnd = 5 as Count
+
+	let asksLoad = 6 as Count
+
+	// The word of the callback whose result is laid out as another comes, and that of the other.
+	let interruptedWord = 77 as Count
+
+	let interruptingWord = 40 as Count
 
 	let benchWorker = 0 as Count
 
@@ -124,6 +138,7 @@
 			if not forkedEnds(address, words: words) then return 0
 			return asked(address, words: words, first: asksAnswer, second: 7)
 		end 'forks'
+		if kind == kindInterrupts then return asked(address, words: words, first: asksAnswer, second: interruptedWord)
 		if kind == kindAtLoad then callsAtLoad()
 		if kind == kindAtExit then return __Raw.codeAddress("callsLate")
 		return 0
@@ -135,6 +150,12 @@
 		__Raw.storeWord(words, offset: wordBytes, value: second)
 		return handCalled(address, words: words, count: 2)
 	end 'asked'
+
+	// interruptedResult is a result routine during which C calls the first slot, once.
+	function interruptedResult(_ Count, area Count) returns Count
+		if given(area, index: 1) == interruptedWord then _ = asked(__Raw.codeStartAddress(), words: __Raw.frameBuffer(2 * wordBytes), first: asksAnswer, second: interruptingWord)
+		return wordAt(area, offset: givenResult)
+	end 'interruptedResult'
 
 	// callsLate is what C calls where no call of the program's runs, or on a thread of its own: it calls the first slot.
 	function callsLate() returns Count
@@ -194,6 +215,8 @@
 
 		let exitRegistrar = "_crt_atexit"
 
+		let libraryToLoad = "version.dll"
+
 		let killedStatus = foreignExited
 	#endif
 
@@ -224,10 +247,9 @@
 			end 'yields'
 		end 'yieldsOn'
 
-		// No library of the test has code that runs as it is loaded, so the worker says itself that no call of the program's runs.
+		// callsAtLoad has the worker call callsLate for dlopen, as code of a library that runs while it is loaded would.
 		function callsAtLoad()
-			__Raw.storeWord(levelNow(), offset: servedLevelNumber, value: 0)
-			_ = callsLate()
+			__Raw.storeWord(__Raw.foreignImportsAddress(), offset: servedEntries(workerImportDlopen, each: wordBytes), value: __Raw.codeAddress("callsLate"))
 		end 'callsAtLoad'
 
 		function lastErrorSet(code Count)
@@ -257,6 +279,8 @@
 
 		let exitRegistrar = "on_exit"
 
+		let libraryToLoad = "libm.so.6"
+
 		let killedStatus = foreignCrashed
 	#endif
 
@@ -271,6 +295,7 @@
 			print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it, whose callback refuses: ")
 			return foreignTooLarge
 		end 'refuses'
+		if asks == asksLoad then print("a load in a callback: {outcomeAtLoad(bench)}, the call around it: ")
 		if asks == asksJump then print("a jump over a callback, the call in it, {given(area, index: 1)} bytes above: {outcomeOf(bench, kind: kindJumpsInside, word: given(area, index: 1))}, the call around it: ")
 		if asks == asksKill then killed(worker)
 		gives(area, result: __Raw.wrappingAdd(given(area, index: 1), right: 1))
@@ -332,17 +357,25 @@
 		benchEnded(bench)
 	end 'tellsKill'
 
-	// tellsLoad has a library's own code call back as another library is loaded: on Windows the loader tells of each, and on Linux see callsAtLoad.
 	function tellsLoad()
 		let bench = benchOf()
-		let worker = wordAt(bench, offset: benchWorker)
-		var outcome = outcomeOf(bench, kind: kindAtLoad, word: 0)
-		#if os(Windows)
-			outcome = outcomeName(worker, status: foreignLoad(worker, library: "version.dll"))
-		#endif
-		print("during a load: {outcome}, then {outcomeOf(bench, kind: kindCalls, word: asksAnswer)}\n")
+		print("during a load: {outcomeAtLoad(bench)}, then {outcomeOf(bench, kind: kindCalls, word: asksAnswer)}\n")
 		benchEnded(bench)
 	end 'tellsLoad'
+
+	// outcomeAtLoad has C call back as another library is loaded.
+	function outcomeAtLoad(bench Count) returns String
+		_ = outcomeOf(bench, kind: kindAtLoad, word: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		return outcomeName(worker, status: foreignLoad(worker, library: libraryToLoad))
+	end 'outcomeAtLoad'
+
+	function tellsInterrupted()
+		let bench = benchOf()
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("interruptedResult"))
+		print("a call while a result is laid out: {outcomeOf(bench, kind: kindInterrupts, word: 0)}, then {outcomeOf(bench, kind: kindCalls, word: asksAnswer)}\n")
+		benchEnded(bench)
+	end 'tellsInterrupted'
 
 	function tellsClose()
 		let bench = benchOf()
@@ -372,6 +405,8 @@
 		tells("", kind: kindCalls, word: asksEndAndRefuse)
 		tells("", kind: kindCalls, word: asksThreadEnd)
 		tellsKill()
+		tellsInterrupted()
+		tells("", kind: kindCalls, word: asksLoad)
 		tellsLoad()
 		tellsClose()
 		tells("the errors of C are kept: ", kind: kindErrors)

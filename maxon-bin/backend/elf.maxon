@@ -8,7 +8,8 @@
 // a foreign type calls the system's libraries) also holds what the system's loader reads when it is the one asked to start
 // the file: the read-only segment ends with the tables of the imports, and the data segment with a word for each import, zero
 // in the file, and then the dynamic section, which PT_DYNAMIC names. The loader writes those words alone and jumps to the same
-// entry; the kernel reads none of it. PT_GNU_STACK keeps the loader from making the stacks executable.
+// entry; the kernel reads none of it. PT_GNU_STACK keeps the loader from making the stacks executable. Where C calls code of the image, the read-only
+// segment has the frames of the code too (frametable.maxon), before the tables, which PT_GNU_EH_FRAME names.
 
 // elfLoadAddress is where the image is loaded, maxon's: the address of the first byte of the file.
 let elfLoadAddress = 0x400000 as Count
@@ -24,6 +25,8 @@ let elfProgramHeaderBytes = 56 as Count
 let elfStaticHeaderCount = 3 as Count
 
 let elfImportingHeaderCount = 5 as Count
+
+let elfFramesAlignment = 4 as Count
 
 // elfNeededLibraries are the libraries that hold an image's imports: libc, and libdl and libpthread, where glibc before 2.34
 // keeps dlopen and the threads; musl takes all three names for itself.
@@ -61,14 +64,23 @@ let elfNoSections = 0 as Count
 function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList) returns Image
 	let binds = imports.count() > 0
 	let binding = ElfBinding.of(imports)
-	let headerCount = elfImportingHeaderCount if binds else elfStaticHeaderCount
+	let framed = layout.frames.isSome()
+	let boundHeaderCount = elfImportingHeaderCount if binds else elfStaticHeaderCount
+	let headerCount = target.sum(boundHeaderCount, b: 1) if framed else boundHeaderCount
 	let headersSize = target.sum(elfHeaderBytes, b: target.product(elfProgramHeaderBytes, b: headerCount))
 	let codeOffset = target.alignUp(headersSize, alignment: codeBoundary(arch))
 	let codeEnd = target.sum(codeOffset, b: layout.codeSize)
 	let constOffset = target.alignUp(codeEnd, alignment: elfPageBytes)
-	let tablesAt = target.alignUp(layout.constSize, alignment: wordBytes)
+	let framesAt = target.alignUp(layout.constSize, alignment: wordBytes) if framed else layout.constSize
+	let framesOffset = target.sum(constOffset, b: framesAt)
+	let frames = match layout.frames 'frames'
+		some(table) gives table.bytes(elfAddress(framesOffset), codeAddress: elfAddress(codeOffset))
+		none gives ByteArray.create(0)
+	end 'frames'
+	let framesEnd = target.sum(framesAt, b: frames.count())
+	let tablesAt = target.alignUp(framesEnd, alignment: wordBytes)
 	let tablesOffset = target.sum(constOffset, b: tablesAt)
-	let constContent = target.sum(tablesAt, b: binding.tableBytes()) if binds else layout.constSize
+	let constContent = target.sum(tablesAt, b: binding.tableBytes()) if binds else framesEnd
 	let constLength = constContent if constContent > 0 else elfEmptyDataBytes
 	let dataOffset = target.alignUp(target.sum(constOffset, b: constLength), alignment: elfPageBytes)
 	let wordsAt = target.alignUp(layout.dataSize, alignment: wordBytes)
@@ -106,8 +118,10 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 		// Go's PT_GNU_STACK (cmd/link/internal/ld/elf.go): a header of no bytes whose flags are the stacks' access.
 		pushProgramHeader(w, kind: target.elfProgramGnuStack, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: 0, address: 0, size: 0, alignment: wordBytes)
 	end 'binds'
+	if framed then pushProgramHeader(w, kind: target.elfProgramGnuFrames, flags: target.elfSegmentRead, fileOffset: framesOffset, address: elfAddress(framesOffset), size: frames.count(), alignment: elfFramesAlignment)
 	var file = ByteArray.create(target.sum(dataOffset, b: dataLength))
 	target.copyInto(file, at: 0, src: w)
+	if framed then target.copyInto(file, at: framesOffset, src: frames)
 	if binds 'tables'
 		target.copyInto(file, at: tablesOffset, src: binding.tables(elfAddress(wordsOffset), relocation: elfGlobalDataRelocation(arch)))
 		target.copyInto(file, at: dynamicOffset, src: dynamic)

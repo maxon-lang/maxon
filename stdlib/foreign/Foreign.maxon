@@ -59,12 +59,15 @@ public typealias CDouble = float(f64.min to f64.max)
 /// and macOS the number of the signal that ended it or the code that it gave to `exit`.
 public typealias WorkerExitCode = int(0 to u32.max)
 
-// The bytes of a `wchar_t`: two on Windows and four elsewhere.
-#if os(Windows)
-	let wideUnitBytes = 2
-#else
-	let wideUnitBytes = 4
-#endif
+// WideUnitBytes is how many bytes of a `wchar_t`, all of them at the most.
+typealias WideUnitBytes = int(0 to 4)
+
+function wideUnitBytes() returns WideUnitBytes
+	return try __Builtins.wideUnitBytes() as WideUnitBytes otherwise panic("a `wchar_t` as wide as on no system")
+end 'wideUnitBytes'
+
+// The bytes of a unit of UTF-16.
+let utf16UnitBytes = 2
 
 typealias WideUnit = int(0 to u32.max)
 
@@ -82,15 +85,15 @@ public type WideText
 	/// `text` makes the call that lends the value throw `ForeignError.textHoldsZero`.
 	public static function from(text String) returns WideText
 		var units = ByteArray.create(0)
-		#if os(Windows)
+		if wideUnitBytes() == utf16UnitBytes 'utf16'
 			for unit in text.utf16() 'units'
 				pushWideUnit(units, unit: unit as WideUnit)
 			end 'units'
-		#else
+		end 'utf16' else 'utf32'
 			for codepoint in text.codepoints() 'codepoints'
 				pushWideUnit(units, unit: codepoint as WideUnit)
 			end 'codepoints'
-		#endif
+		end 'utf32'
 		pushWideUnit(units, unit: 0)
 		return Self{units: units}
 	end 'from'
@@ -98,7 +101,7 @@ end 'WideText'
 
 // pushWideUnit adds the bytes of a `wchar_t`, the lowest first, as every processor with a worker holds them.
 function pushWideUnit(mutates units ByteArray, unit WideUnit)
-	for i in 0 upto wideUnitBytes 'bytes'
+	for i in 0 upto wideUnitBytes() 'bytes'
 		units.push(((unit shr (i * bitsPerByte)) and lowByte) as Byte)
 	end 'bytes'
 end 'pushWideUnit'
@@ -134,10 +137,11 @@ public union ForeignError implements Error
 	/// C called a function of the program's that it may no longer call: one that was released, or that was given for a call
 	/// that has returned. The name is that of the function's type, and the worker is ended.
 	callbackEnded(function String)
-	/// A call of C came back in no way that C returns: C called the program back on a thread of its own, left a function of
-	/// the program's by a jump or an exception, ended a call while a function that was called later waited on another
-	/// fiber, or on another thread than it was called on, or called one that changes what it captured while it ran. The
-	/// worker is ended.
+	/// A call of C came back in no way that C returns: C called the program back on a thread of its own or, by a handler of a
+	/// signal, while no code of C's ran, left a function of the program's by a jump or an exception, ended a call while a
+	/// function that was called later waited on another fiber, or on another thread than it was called on, or called one
+	/// that changes what it captured while it ran.
+	/// The worker is ended.
 	protocolBroken
 	/// The value has given C as many functions as it can tell apart, so this one was not given and C was not called.
 	callbacksFull(function String)

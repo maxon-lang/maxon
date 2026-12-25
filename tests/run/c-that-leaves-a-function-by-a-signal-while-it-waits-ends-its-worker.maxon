@@ -1,0 +1,110 @@
+// C's handler of a signal jumps past a function of the program that still waits, and C returns: the call that C ran in gives no result and fails with
+// protocolBroken. The signal comes once while the function runs, which has it sent by another worker and waits until the C that was jumped to says so,
+// and once as the worker lays the function's record out where C asked for it, which is at no address.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> while the function runs: protocolBroken
+//> as C takes the result: protocolBroken
+
+foreign pointer CFile
+
+#if os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+
+	// SIGUSR1.
+	let jumpingSignal = 30 as CInt
+#else
+	let library = "libc.so.6"
+
+	let jumpingSignal = 10 as CInt
+#endif
+
+// The permissions of the FIFO: read and written by its owner.
+let ownerOnly = 0x180 as CUint32
+
+type Three
+	export let first as CInt64
+	export let second as CInt64
+	export let third as CInt64
+
+	static function of(number CInt64) returns Self
+		return Self{first: number, second: number, third: number}
+	end 'of'
+end 'Three'
+
+typealias Waits = function(mutates Leaving, CInt64) returns CInt64
+
+typealias Gives = function(mutates Leaving, CInt64) returns Three
+
+foreign type Libc has library library
+	foreign function kill(process CInt, signal CInt) returns CInt
+	foreign function mkfifo(path String, mode CUint32) returns CInt
+	foreign function fopen(path String, mode String) returns CFile
+	foreign function fgetc(stream CFile) returns CInt
+	foreign function fclose(consumes stream CFile) returns CInt
+end 'Libc'
+
+foreign type Leaving has library recordedLibraryName
+	export var fifo as String
+	// It calls the function with the number of its process. After a jump it writes a byte to told and returns.
+	foreign function mx_jumps_out_while_it_waits(f Waits, signal CInt, told String) returns CInt64
+	foreign function mx_jumps_out_as_it_takes_a_result(f Gives) returns CInt64
+end 'Leaving'
+
+// waits has the signal sent to the worker that waits for its answer, and gives it only once C says that it has jumped.
+function waits(mutates leaving Leaving, worker CInt64) returns CInt64
+	var other = try Libc.open() otherwise panic("a second worker did not start")
+	_ = try other.kill(try worker as CInt otherwise panic("no number of a process"), signal: jumpingSignal) otherwise panic("no signal was sent")
+	let written = try other.fopen(leaving.fifo, mode: "r") otherwise panic("the FIFO was not opened")
+	_ = try other.fgetc(written) otherwise panic("the FIFO was not read")
+	_ = try other.fclose(written) otherwise panic("the FIFO was not closed")
+	other.close()
+	return worker
+end 'waits'
+
+function gives(mutates _ Leaving, number CInt64) returns Three
+	return Three.of(number)
+end 'gives'
+
+function whileItRuns(fifo FilePath) returns String
+	var c = try Leaving.open(fifo.path.clone()) otherwise panic("a worker did not start")
+	_ = try c.mx_jumps_out_while_it_waits(waits, signal: jumpingSignal, told: fifo.path.clone()) otherwise (e) 'failed'
+		c.close()
+		return callText(e)
+	end 'failed'
+	c.close()
+	return "a result"
+end 'whileItRuns'
+
+function asItTakes() returns String
+	var c = try Leaving.open("") otherwise panic("a worker did not start")
+	_ = try c.mx_jumps_out_as_it_takes_a_result(gives) otherwise (e) 'failed'
+		c.close()
+		return callText(e)
+	end 'failed'
+	c.close()
+	return "a result"
+end 'asItTakes'
+
+function main() returns ExitCode
+	let placed = recordedLibraryPlaced()
+	let top = try Directory.createTemporary("mx-c-leaves-*") otherwise panic("no directory to work in")
+	let fifo = top.join("told")
+	var libc = try Libc.open() otherwise panic("a worker did not start")
+	let made = try libc.mkfifo(fifo.path, mode: ownerOnly) otherwise panic("no FIFO")
+	if made != 0 then panic("mkfifo gave {made}")
+	libc.close()
+	print("while the function runs: {whileItRuns(fifo)}\n")
+	print("as C takes the result: {asItTakes()}\n")
+	_ = Directory.removeTree(top)
+	recordedLibraryRemoved(placed)
+	return 0
+end 'main'

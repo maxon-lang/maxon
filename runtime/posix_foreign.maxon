@@ -290,7 +290,7 @@
 		shmRelease(wordAt(worker, offset: foreignSection), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
 	end 'foreignGivenBack'
 
-	// The worker's record of itself, after the section: its end of the socket pair, and what tells the worker from a process that a library
+	// The worker's record of itself, after the section: its end of the socket pair, and the worker's process, which tells it from one that a library
 	// forked of it (servedUnlessForked).
 	let servedSocket = 8 as Count
 
@@ -301,13 +301,7 @@
 
 	let servedSocketIdentity = servedSectionIdentity + fileIdentityBytes
 
-	// The end of the stack that the worker began on: its arguments, which lie above every frame.
-	let servedStackEnd = servedSocketIdentity + fileIdentityBytes
-
-	let servedPosixBytes = servedStackEnd + wordBytes
-
-	// What a process begins with for a stack: nothing else lies within so many bytes of the end.
-	let foreignStackBytes = 0x800000 as Count
+	let servedPosixBytes = servedSocketIdentity + fileIdentityBytes
 
 	let foreignSocketLost = "maxon: a foreign library's worker has lost the socket by which its program wakes it\n"
 
@@ -322,7 +316,6 @@
 		if served == 0 then servedRefused(foreignNoMemoryRefused)
 		servedHolds(served, offset: foreignSection, identity: servedSectionIdentity, fd: section)
 		servedHolds(served, offset: servedSocket, identity: servedSocketIdentity, fd: socket)
-		__Raw.storeWord(served, offset: servedStackEnd, value: arguments)
 		return served
 	end 'servedRecord'
 
@@ -429,21 +422,14 @@
 		return foreignSpinNanos
 	end 'foreignSpinTicks'
 
-	// foreignStackBounds writes the lowest address of the stack that the worker began on and the one after its highest. A stack that C made for a
-	// context of its own is none that the system knows of.
-	function foreignStackBounds(served Count, bounds Count)
-		let above = wordAt(served, offset: servedStackEnd)
-		__Raw.storeWord(bounds, offset: 0, value: __Raw.wrappingSub(above, right: foreignStackBytes))
-		__Raw.storeWord(bounds, offset: wordBytes, value: above)
-	end 'foreignStackBounds'
-
 	function foreignErrnoPlace(served Count) returns Count
 		return wordAt(served, offset: servedErrnoPlace)
 	end 'foreignErrnoPlace'
 
-	// servedEnded ends the worker for a reason that the program finds in the section, at once: C's exit would run code of the libraries.
+	// servedEnded ends the worker for a reason that the program finds in the section, at once: C's exit would run code of the libraries. A child of
+	// vfork has the worker's memory, so that servedUnlessForked may take it for the worker, and it comes here by its thread: it alone ends.
 	function servedEnded(served Count, reason Count)
-		servedUnlessForked(served)
+		if osProcessId() != wordAt(served, offset: servedProcess) then __Raw.exitProcess(0)
 		__Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: reason)
 		__Raw.exitProcess(startRefusedExitCode)
 	end 'servedEnded'

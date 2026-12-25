@@ -1,7 +1,7 @@
 // Each iteration of a parallel loop calls C on the library value that it is lent, with functions that change that value, count in a
 // variable of the iteration and read what lies around the loop; it keeps a function, and lends C a part of its value. An iteration that
 // opens a value of its own does the same.
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> 0: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 6
 //> 1: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 7
@@ -29,14 +29,34 @@ type Cell
 	end 'of'
 end 'Cell'
 
-foreign type Libc has library "ucrtbase.dll"
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Libc has library library
 	export var compared as Tally
 	export var title as String
 	export var told as String
 	foreign function qsort(mutates values Values, count CSize, width CSize, compare Compare)
 	foreign function bsearch(key Cell, values Values, count CSize, width CSize, mutates compare Counting) returns ForeignPointer
-	foreign function _lfind(key Cell, values Values, mutates count CUint, width CUint, compare ForeignPointer) returns ForeignPointer
+	#if os(Windows)
+		foreign function _lfind(key Cell, values Values, mutates count CUint, width CUint, compare ForeignPointer) returns ForeignPointer
+	#else
+		foreign function lfind(key Cell, values Values, mutates count CSize, width CSize, compare ForeignPointer) returns ForeignPointer
+	#endif
 	foreign function strlen(text String) returns CSize
+
+	function firstOf(mutates self, values Values, compare ForeignPointer) returns ForeignPointer throws ForeignError
+		#if os(Windows)
+			var count = 3 as CUint
+			return try self._lfind(Cell.of(0), values: values, count: count, width: 4, compare: compare)
+		#else
+			var count = 3 as CSize
+			return try self.lfind(Cell.of(0), values: values, count: count, width: 4, compare: compare)
+		#endif
+	end 'firstOf'
 end 'Libc'
 
 function order(a CInt, b CInt) returns CInt
@@ -68,8 +88,7 @@ function told(mutates c Libc, weights Values) returns String throws ForeignError
 	let found = try c.bsearch(Cell.of(3), values: up, count: 3, width: 4, compare: function(_, a, b) gives counted(calls, a: a, b: b))
 	let least = try up.get(0) otherwise panic("nothing sorted")
 	let kept = try c.keep((function(_, _, b) gives order(b.value, b: least)) as Compare)
-	var count = 3 as CUint
-	let first = try c._lfind(Cell.of(0), values: weighed, count: count, width: 4, compare: kept.pointer()) otherwise ForeignPointer.none
+	let first = try c.firstOf(weighed, compare: kept.pointer()) otherwise ForeignPointer.none
 	try c.release(kept)
 	return "{up.joined(" ")}, by weight {weighed.joined(" ")}, found: {found != ForeignPointer.none}, by the kept: {first != ForeignPointer.none}, compared: {c.compared >= 2}, counted: {calls >= 2}, title {try c.strlen(c.title)}"
 end 'told'

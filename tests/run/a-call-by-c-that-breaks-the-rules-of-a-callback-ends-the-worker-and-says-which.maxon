@@ -7,8 +7,12 @@
 // with: core_limit
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: callinglibraries
 // with: library_search
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> given for one call: callbackEnded(OnceSignal), 0 runs, then ended
 //> kept: a result, 1 run
@@ -33,12 +37,45 @@ let terminate = 15 as CInt
 // How long the test waits for a thread of C's, in milliseconds, where the thread's end or the worker's does not end the wait.
 let threadMillis = 60000 as CUint32
 
-let exceptionOfTest = 0xE0000001 as CUint32
+#if os(Windows)
+	let exceptionOfTest = 0xE0000001 as CUint64
 
-let exceptionOfCpp = 0xE06D7363 as CUint32
+	let exceptionOfCpp = 0xE06D7363 as CUint64
 
-// EXCEPTION_NONCONTINUABLE.
-let notContinuable = 1 as CUint32
+	// EXCEPTION_NONCONTINUABLE.
+	let notContinuable = 1 as CUint32
+
+	let kernelLibraries = [cLibrary, "kernel32.dll", "user32.dll"]
+
+	let itselfLibraries = [itself, "user32.dll"]
+
+	let raisingLibraries = [jumps, "kernel32.dll"]
+#else
+	let exceptionOfTest = 0x4D58544553540000 as CUint64
+
+	// GNU's class of an exception of C++.
+	let exceptionOfCpp = 0x474E5543432B2B00 as CUint64
+
+	let kernelLibraries = [cLibrary, itself]
+
+	let itselfLibraries = [itself]
+
+	let raisingLibraries = [jumps, "libgcc_s.so.1", cLibrary]
+
+	let exceptionBytes = 32 as CSize
+
+	// Raised is what an unwinder finds of an exception, the _Unwind_Exception of the Itanium C++ ABI.
+	type Raised
+		let class as CUint64
+		let cleanup as ForeignPointer
+		let first as CUint64
+		let second as CUint64
+
+		static function of(class CUint64) returns Self
+			return Self{class: class, cleanup: ForeignPointer.none, first: 0, second: 0}
+		end 'of'
+	end 'Raised'
+#endif
 
 function more(runs Runs) returns Runs
 	return try runs + 1 otherwise panic("more runs than the test has")
@@ -49,7 +86,7 @@ function times(runs Runs) returns String
 end 'times'
 
 // Once gives C a function for the one call that stores it.
-foreign type Once has library "ucrtbase.dll"
+foreign type Once has library cLibrary
 	export var runs as Runs
 	foreign function signal(number CInt, f OnceSignal) returns ForeignPointer
 	foreign function raise(number CInt) returns CInt
@@ -76,16 +113,23 @@ function once()
 	c.close()
 end 'once'
 
-foreign pointer Thread
+#if os(Windows)
+	foreign pointer Thread
+#endif
 
 // Kernel gives C kept functions, by their addresses.
-foreign type Kernel has library ["ucrtbase.dll", "kernel32.dll", "user32.dll"]
+foreign type Kernel has library kernelLibraries
 	export var runs as Runs
 	export var inside as String
 	foreign function signal(number CInt, f ForeignPointer) returns ForeignPointer
 	foreign function raise(number CInt) returns CInt
-	foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, parameter ForeignPointer, flags CUint32, id ForeignPointer) returns Thread
-	foreign function WaitForSingleObject(thread Thread, millis CUint32) returns CUint32
+	#if os(Windows)
+		foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, parameter ForeignPointer, flags CUint32, id ForeignPointer) returns Thread
+		foreign function WaitForSingleObject(thread Thread, millis CUint32) returns CUint32
+	#else
+		// It calls the function on a new thread, and waits for that.
+		foreign function mx_calls_on_a_thread(f ForeignPointer) returns CInt
+	#endif
 	// It calls the function with the four arguments after it.
 	foreign function CallWindowProcW(f ForeignPointer, window ForeignPointer, message CUint, wide CUint64, long CInt64) returns CInt64
 end 'Kernel'
@@ -140,7 +184,7 @@ function repeated()
 	c.close()
 end 'repeated'
 
-foreign type Itself has library [itself, "user32.dll"]
+foreign type Itself has library itselfLibraries
 	export var inside as String
 	// It calls the function with the function's own address and the message.
 	foreign function which_copy(mutates f Counting, message CUint) returns CInt64
@@ -180,12 +224,16 @@ function onThread(mutates c Kernel, _ ForeignPointer) returns CUint32
 end 'onThread'
 
 function threaded(mutates c Kernel, address ForeignPointer) throws ForeignError
-	let thread = try c.CreateThread(ForeignPointer.none, stack: 0, start: address, parameter: ForeignPointer.none, flags: 0, id: ForeignPointer.none)
-	_ = try c.WaitForSingleObject(thread, millis: threadMillis) otherwise (e) 'failed'
+	#if os(Windows)
+		let thread = try c.CreateThread(ForeignPointer.none, stack: 0, start: address, parameter: ForeignPointer.none, flags: 0, id: ForeignPointer.none)
+		_ = try c.WaitForSingleObject(thread, millis: threadMillis) otherwise (e) 'failed'
+			thread.abandon()
+			throw e
+		end 'failed'
 		thread.abandon()
-		throw e
-	end 'failed'
-	thread.abandon()
+	#else
+		_ = try c.mx_calls_on_a_thread(address)
+	#endif
 end 'threaded'
 
 function onItsThread()
@@ -200,11 +248,27 @@ function onItsThread()
 	c.close()
 end 'onItsThread'
 
-foreign type Jumps has library [jumps, "kernel32.dll"]
+foreign type Jumps has library raisingLibraries
 	export var inside as String
 	// It calls the function with the number, and with 0 jumps to where the call with another waits, without unwinding.
 	foreign function which_copy(f Leaving, number CInt) returns CInt
-	foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments ForeignPointer)
+	#if os(Windows)
+		foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments ForeignPointer)
+	#else
+		foreign function _Unwind_RaiseException(exception ForeignPointer) returns CInt
+		foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
+		foreign function memcpy(target ForeignPointer, source Raised, bytes CSize) returns ForeignPointer
+	#endif
+
+	function raise(mutates self, code CUint64) throws ForeignError
+		#if os(Windows)
+			try self.RaiseException(try code as CUint32 otherwise panic("no code of Windows"), flags: notContinuable, count: 0, arguments: ForeignPointer.none)
+		#else
+			let exception = try self.calloc(1, bytes: exceptionBytes)
+			_ = try self.memcpy(exception, source: Raised.of(code), bytes: exceptionBytes)
+			_ = try self._Unwind_RaiseException(exception)
+		#endif
+	end 'raise'
 end 'Jumps'
 
 typealias Leaving = function(mutates Jumps, CInt)
@@ -216,8 +280,8 @@ function leaps(mutates c Jumps, _ CInt)
 	end 'failed'
 end 'leaps'
 
-function raises(mutates c Jumps, code CUint32)
-	try c.RaiseException(code, flags: notContinuable, count: 0, arguments: ForeignPointer.none) otherwise (e) 'failed'
+function raises(mutates c Jumps, code CUint64)
+	try c.raise(code) otherwise (e) 'failed'
 		c.inside = callText(e)
 	end 'failed'
 end 'raises'
@@ -237,8 +301,8 @@ end 'left'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(itself, image: dllRunning(callingItselfCode()))
-	writtenLibrary(top, name: jumps, image: dllRunning(jumpingBackCode()))
+	let top = libraryPlaced(itself, image: libraryCalling(CallingC.callsItself))
+	writtenLibrary(top, name: jumps, image: libraryCalling(CallingC.jumps))
 	once()
 	releasedAndCalled()
 	repeated()
