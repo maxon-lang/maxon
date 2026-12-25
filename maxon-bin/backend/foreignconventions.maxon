@@ -21,6 +21,21 @@ union CPlace
 			stack(_) gives true
 		end 'place'
 	end 'onStack'
+
+	// registerClass and registerIndex are of a place in a register, as every piece of a result has.
+	function registerClass() returns CRegisterClass
+		return match self 'place'
+			register(class, _) gives class
+			stack(_) gives panic("backend: a register is asked of a place on the stack")
+		end 'place'
+	end 'registerClass'
+
+	function registerIndex() returns Count
+		return match self 'place'
+			register(_, index) gives index
+			stack(_) gives panic("backend: a register is asked of a place on the stack")
+		end 'place'
+	end 'registerIndex'
 end 'CPlace'
 
 // CPiece is a part of a value that one register or one place of the stack holds: how many bytes from the value's start it lies, and
@@ -61,15 +76,17 @@ union CReturning
 	addressRegister
 end 'CReturning'
 
-// CCallPlaces is a row of the table: how each argument is passed and the result comes back, and how many bytes the stack arguments
-// have.
+// CCallPlaces is a row of the table: how each argument is passed and the result comes back, how many bytes the stack arguments
+// have, and whether the caller widens an argument that is a whole number of less than 32 bits to them, by its sign. System V and
+// AAPCS64 do not ask that, but code that clang makes for System V reads the 32 bits; on Win64 every callee widens its own.
 type CCallPlaces
 	var args as CPassings
 	var result as CReturning
 	var stackBytes as Count
+	var widensNarrow as bool
 
-	static function make(consumes args CPassings, consumes result CReturning, stackBytes Count) returns CCallPlaces
-		return CCallPlaces{args: args, result: result, stackBytes: stackBytes}
+	static function make(consumes args CPassings, consumes result CReturning, stackBytes Count, widensNarrow bool) returns CCallPlaces
+		return CCallPlaces{args: args, result: result, stackBytes: stackBytes, widensNarrow: widensNarrow}
 	end 'make'
 end 'CCallPlaces'
 
@@ -153,7 +170,7 @@ type CTaken
 
 	// placed is the row of the arguments, whose stack is a number of words in every convention.
 	function placed(consumes args CPassings, consumes result CReturning) returns CCallPlaces
-		return CCallPlaces.make(args, result: result, stackBytes: target.alignUp(stackBytes, alignment: wordBytes))
+		return CCallPlaces.make(args, result: result, stackBytes: target.alignUp(stackBytes, alignment: wordBytes), widensNarrow: true)
 	end 'placed'
 end 'CTaken'
 
@@ -202,7 +219,7 @@ function win64CallPlaces(signature ast.ForeignSignature) returns CCallPlaces
 		args.push(win64Passing(value, position: position))
 		position = addCounts(position, b: 1)
 	end 'args'
-	return CCallPlaces.make(args, result: result, stackBytes: win64StackOffset(maxOf(position, b: x64WindowsHostArgCount)))
+	return CCallPlaces.make(args, result: result, stackBytes: win64StackOffset(maxOf(position, b: x64WindowsHostArgCount)), widensNarrow: false)
 end 'win64CallPlaces'
 
 function win64Returning(value ast.CValue) returns CReturning

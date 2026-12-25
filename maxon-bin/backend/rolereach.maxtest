@@ -1,0 +1,332 @@
+// The role of the tests starts at roleRoot; roleOther is code of the image that it does not reach.
+let roleEntry = "app::entry"
+
+let roleRoot = "role::root"
+
+let roleMiddle = "role::middle"
+
+let roleDeep = "role::deep"
+
+let roleOther = "app::other"
+
+function roleOf(consumes calls RoleCalls) returns RoleReach
+	return RoleReach.make("the test's role", roots: ast.StringList from [roleRoot], calls: calls)
+end 'roleOf'
+
+function reachText(u CodeUnit, role RoleReach) returns String
+	let linked = DepthLink.of(u)
+	return roleReachProblems(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, role: role).joined(separator: "\n")
+end 'reachText'
+
+// expectRole holds the refusals of a role in the image of u to the expected text, of u as it was made and as the build cache keeps it.
+function expectRole(u CodeUnit, role RoleReach, expected String, label String)
+	table.assertEqStr(reachText(u, role: role), expected: expected, label: "{label}: a unit made now")
+	table.assertEqStr(reachText(keptUnit(u), role: role), expected: expected, label: "{label}: a kept unit")
+end 'expectRole'
+
+// RoleSection is a function of an image: what it calls, and what its section says.
+type RoleSection
+	var symbol as String
+	var calls as StringArray
+	var notes as SectionNotes
+
+	static function make(symbol String, consumes calls StringArray, consumes notes SectionNotes = SectionNotes.create(0)) returns RoleSection
+		return RoleSection{symbol: symbol.clone(), calls: calls, notes: notes}
+	end 'make'
+end 'RoleSection'
+
+typealias SectionNotes = Array with SectionNote
+
+typealias RoleSections = Array with RoleSection
+
+// imageOf is a unit of the sections and of an entry that calls each of them.
+function imageOf(sections RoleSections) returns CodeUnit
+	var u = CodeUnit.new()
+	var named = StringArray.create(0)
+	for section in sections 'named'
+		named.push(section.symbol.clone())
+	end 'named'
+	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: named)
+	for section in sections 'sections'
+		addSection(u, symbol: section.symbol, stack: 0, returns: true, calls: section.calls)
+		for note in section.notes 'notes'
+			u.noteSection(note)
+		end 'notes'
+	end 'sections'
+	return u
+end 'imageOf'
+
+// roleGraph is an image whose role goes from its root over roleMiddle to roleDeep, which says what deep has, and roleOther, which
+// the role does not reach, reads the context.
+function roleGraph(consumes deep SectionNotes) returns CodeUnit
+	return imageOf([RoleSection.make(roleRoot, calls: [roleMiddle]), RoleSection.make(roleMiddle, calls: [roleRoot, roleDeep]), RoleSection.make(roleDeep, calls: [roleMiddle], notes: deep), RoleSection.make(roleOther, calls: [roleRoot], notes: [SectionNote.readsContext])])
+end 'roleGraph'
+
+test 'a role that reaches a read of the context through two calls is refused with the whole chain, and one that reaches none passes'
+	expectRole(roleGraph([SectionNote.readsContext]), role: roleOf(RoleCalls.create(0)), expected: "the test's role reaches the thread context: {roleRoot} -> {roleMiddle} -> {roleDeep}", label: "a read two calls down")
+	expectRole(roleGraph(SectionNotes.create(0)), role: roleOf(RoleCalls.create(0)), expected: "", label: "a read outside the role")
+end 'a role that reaches a read of the context through two calls is refused with the whole chain, and one that reaches none passes'
+
+// registerGraph is an image whose role calls through a register in roleMiddle, and in which only roleEntry names roleDeep, which reads
+// the context.
+function registerGraph() returns CodeUnit
+	return imageOf([RoleSection.make(roleRoot, calls: [roleMiddle]), RoleSection.make(roleMiddle, calls: StringArray.create(0), notes: [SectionNote.callsRegister]), RoleSection.make(roleDeep, calls: StringArray.create(0), notes: [SectionNote.readsContext]), RoleSection.make(roleOther, calls: StringArray.create(0))])
+end 'registerGraph'
+
+function callsOf(caller String, consumes targets RoleCallTargets) returns RoleCalls
+	var calls = RoleCalls.create(0)
+	calls.push(RoleCall.make(caller.clone(), targets: targets))
+	return calls
+end 'callsOf'
+
+test 'a call of a role through a register is refused unless the role says where it goes, and the walk goes on there'
+	let unsaid = "the test's role calls through a register, and nothing says where to: {roleRoot} -> {roleMiddle}"
+	expectRole(registerGraph(), role: roleOf(RoleCalls.create(0)), expected: unsaid, label: "a call that nothing describes")
+	expectRole(registerGraph(), role: roleOf(callsOf(roleRoot, targets: RoleCallTargets.outside("a function of C"))), expected: unsaid, label: "a call of another function described")
+	expectRole(registerGraph(), role: roleOf(callsOf(roleMiddle, targets: RoleCallTargets.outside("a function of C"))), expected: "", label: "a call out of the image")
+	expectRole(registerGraph(), role: roleOf(callsOf(roleMiddle, targets: RoleCallTargets.code(ast.StringList from [roleOther]))), expected: "", label: "a call of code that reads no context")
+	expectRole(registerGraph(), role: roleOf(callsOf(roleMiddle, targets: RoleCallTargets.code(ast.StringList from [roleOther, roleDeep]))), expected: "the test's role reaches the thread context: {roleRoot} -> {roleMiddle} -> {roleDeep}", label: "a call of code that reads the context")
+end 'a call of a role through a register is refused unless the role says where it goes, and the walk goes on there'
+
+// refusesRoleOption and lacksRootOption have the tests below, in a second process of this executable, link a role that is refused and one
+// whose root the image has not, each of which ends that process.
+let refusesRoleOption = "stops-at-a-role"
+
+let lacksRootOption = "stops-at-a-role-without-its-root"
+
+function linkRole(u CodeUnit)
+	let linked = DepthLink.of(u)
+	requireRoleReach(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, role: roleOf(RoleCalls.create(0)))
+end 'linkRole'
+
+test 'the link of an image whose role is refused ends the compiler with the chain'
+	linkRole(roleGraph(SectionNotes.create(0)))
+	if startedWith(refusesRoleOption) 'child'
+		linkRole(roleGraph([SectionNote.readsContext]))
+		return
+	end 'child'
+	expectPanicOfSecondRun(refusesRoleOption, expected: "link: the test's role reaches the thread context: {roleRoot} -> {roleMiddle} -> {roleDeep}")
+end 'the link of an image whose role is refused ends the compiler with the chain'
+
+test 'a role whose root the image has not is refused, since nothing of it would be read'
+	if startedWith(lacksRootOption) 'child'
+		linkRole(imageOf(RoleSections.create(0)))
+		return
+	end 'child'
+	expectPanicOfSecondRun(lacksRootOption, expected: "link: the test's role names {roleRoot}, whose code is not in the image")
+end 'a role whose root the image has not is refused, since nothing of it would be read'
+
+// noted is what a section says that a walk of a role asks.
+function noted(section CodeSection) returns String
+	return "context {section.readsContext}, register {section.callsRegister}"
+end 'noted'
+
+// onlySection is the section of the code of a unit of one function.
+function onlySection(u CodeUnit) returns CodeSection
+	if u.sections.count() != 1 then panic("a unit of one function has {u.sections.count()} sections")
+	return u.sections.get(0).clone()
+end 'onlySection'
+
+// expectNoted holds the one section of the code compiled from f to what it says.
+function expectNoted(mutates p ast.Project, consumes f ir.IrFunction, context bool, register bool, label String)
+	let u = unitOf(p, f: f)
+	let expected = "context {context}, register {register}"
+	table.assertEqStr(noted(onlySection(u)), expected: expected, label: label)
+	table.assertEqStr(noted(onlySection(keptUnit(u))), expected: expected, label: "{label}, kept")
+end 'expectNoted'
+
+function contextFunction(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "context", paramCount: 0)
+	let context = b.reg()
+	b.emit(ir.newThreadContext(context))
+	b.finish(ir.newRet(context))
+	return b.f
+end 'contextFunction'
+
+function addressCallFunction(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "called", paramCount: 1)
+	let code = loadedParam(b, param: 0)
+	let result = b.reg()
+	let start = b.pushArgs(ir.RegList from [code, code])
+	var call = ir.Instr.make(ir.Opcode.opCallCode)
+	call.dst = result
+	call.a = start
+	call.b = 2
+	b.emit(call)
+	b.finish(ir.newRet(result))
+	return b.f
+end 'addressCallFunction'
+
+test 'compiled code says that it reads the context or calls through a register on each target, and so does the cache of its unit'
+	for machine in nativeTargets 'targets'
+		var p = ir.irProject(target: machine.clone())
+		let reading = addFunction(p, name: "context", errTy: ast.noType)
+		let calling = addFunction(p, name: "called", errTy: ast.noType)
+		let hosting = addFunction(p, name: "host", errTy: ast.noType)
+		let plain = addFunction(p, name: "plain", errTy: ast.noType)
+		expectNoted(p, f: contextFunction(reading), context: true, register: false, label: "{machine.name()}: __Raw.threadContext")
+		expectNoted(p, f: addressCallFunction(calling), context: false, register: true, label: "{machine.name()}: __Raw.callCode1")
+		// Where the call goes through rt.hostCall, that symbol's code says both.
+		let written = not hostCallsThroughDoor(machine.system)
+		expectNoted(p, f: hostCallOf(hosting, words: 1), context: written, register: written, label: "{machine.name()}: __Raw.callHost1")
+		expectNoted(p, f: countedFunction(plain, counts: false, index: 0), context: false, register: false, label: "{machine.name()}: neither")
+	end 'targets'
+end 'compiled code says that it reads the context or calls through a register on each target, and so does the cache of its unit'
+
+test 'a read of the context and a call through a register that a selection writes without its helper are found'
+	for machine in nativeTargets 'targets'
+		var fn = MirFunction.new("silent", canThrow: false, arch: machine.arch)
+		match machine.arch 'arch'
+			x64 then writeSilentX64(fn)
+			arm64 then writeSilentArm64(fn)
+			wasm32 then panic("wasm32 is no native target")
+		end 'arch'
+		table.assertEqStr("{checkNotedReach(fn).count()}", expected: "2", label: "{machine.name()}: what the function does not say")
+		fn.readsContext = true
+		fn.callsRegister = true
+		table.assertEqStr(checkNotedReach(fn).joined(separator: "\n"), expected: "", label: "{machine.name()}: what the function says")
+	end 'targets'
+end 'a read of the context and a call through a register that a selection writes without its helper are found'
+
+function writeSilentX64(mutates fn MirFunction)
+	let r = x64PhysReg(target.X64Register.rax)
+	fn.emit(newX64Target(X64Form.loadRegFsBaseDisp, a: r, b: r, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newCall(X64Form.callReg, a: r, ref: MRef.none, aux: 0, argRegs: 0))
+end 'writeSilentX64'
+
+function writeSilentArm64(mutates fn MirFunction)
+	let r = arm64PhysReg(target.Arm64Register.x9)
+	fn.emit(newArm64Target(Arm64Form.mrsTpidr, a: r, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newArm64Call(Arm64Form.blr, a: r, ref: MRef.none, aux: 0, argRegs: 0))
+end 'writeSilentArm64'
+
+// The bytes and words of the instructions that the scans below look for: x64's move of a word from fs or gs, whose ModR/M byte and
+// displacement follow, and its call through a register; arm64's read of a thread register, but for the register it is read
+// into, and its call and its jump through a register, but for the register.
+let x64FsPrefix = 0x64 as Count
+
+let x64GsPrefix = 0x65 as Count
+
+let x64RexWide = 0x48 as Count
+
+let x64RexMask = 0xF8 as Count
+
+let x64SegmentDispAt = 4 as Count
+
+let arm64ReadRegisterMask = 0xFFFFFFE0 as Count
+
+let arm64ReadTpidr = 0xD53BD040 as Count
+
+let arm64ReadTpidrro = 0xD53BD060 as Count
+
+let arm64BranchRegisterMask = 0xFFFFFC1F as Count
+
+let arm64CallRegisterBits = 0xD63F0000 as Count
+
+let arm64JumpRegisterBits = 0xD61F0000 as Count
+
+function holdsX64ContextRead(code ByteArray, first Count, past Count, system ast.TargetSystem) returns bool
+	let prefix = x64FsPrefix if system == ast.TargetSystem.linux else x64GsPrefix
+	for at in first upto past 'bytes'
+		if target.sum(at, b: x64SegmentDispAt + 4) > past then return false
+		if codeByte(code, at: at) != prefix or (codeByte(code, at: target.sum(at, b: 1)) and x64RexMask) != x64RexWide or codeByte(code, at: target.sum(at, b: 2)) != x64LoadOpcode then continue 'bytes'
+		// Windows' stack switch reads the bounds of the stack from the TEB, past which its slots lie.
+		if system == ast.TargetSystem.linux or target.readLittle(code, at: target.sum(at, b: x64SegmentDispAt), width: 4) == target.tebTlsSlotsOffset then return true
+	end 'bytes'
+	return false
+end 'holdsX64ContextRead'
+
+function holdsX64RegisterCall(code ByteArray, first Count, past Count) returns bool
+	for at in first upto table.predecessor(past) 'bytes'
+		let modrm = codeByte(code, at: at + 1)
+		if codeByte(code, at: at) == x64Group5 and modrm >= x64CallRegisterFirst and modrm <= x64CallRegisterLast then return true
+	end 'bytes'
+	return false
+end 'holdsX64RegisterCall'
+
+function holdsArm64Word(u CodeUnit, first Count, past Count, mask Count, bits Count) returns bool
+	for i in first / arm64InstrBytes upto past / arm64InstrBytes 'words'
+		if (arm64WordAt(u.asm.code, i: i) and mask) == bits and not followsImport(u, at: i * arm64InstrBytes) then return true
+	end 'words'
+	return false
+end 'holdsArm64Word'
+
+// followsImport is whether the instruction at is the one after the load of an import's slot, which is the call of the import.
+function followsImport(u CodeUnit, at Count) returns bool
+	for fixup in u.asm.importFixups 'imports'
+		if target.sum(fixup.pos, b: arm64InstrBytes) == at then return true
+	end 'imports'
+	return false
+end 'followsImport'
+
+// scanned is what the bytes of a section of written code do, as noted says it.
+function scanned(u CodeUnit, first Count, past Count, machine ast.Target) returns String
+	return match machine.arch 'arch'
+		x64 gives "context {holdsX64ContextRead(u.asm.code, first: first, past: past, system: machine.system)}, register {holdsX64RegisterCall(u.asm.code, first: first, past: past)}"
+		arm64 gives "context {holdsArm64Word(u, first: first, past: past, mask: arm64ReadRegisterMask, bits: arm64ReadTpidr if machine.system == ast.TargetSystem.linux else arm64ReadTpidrro)}, register {holdsArm64Word(u, first: first, past: past, mask: arm64BranchRegisterMask, bits: arm64CallRegisterBits) or holdsArm64Word(u, first: first, past: past, mask: arm64BranchRegisterMask, bits: arm64JumpRegisterBits)}"
+		wasm32 gives panic("wasm32 is no native target")
+	end 'arch'
+end 'scanned'
+
+// The written code is held to its own bytes, so that an instruction written past the helpers that note it (emitLoadContext,
+// CodeUnit.callRegister and their siblings) is found.
+test 'each section of the entry stub says that it reads the context or calls through a register exactly where its code does'
+	for machine in nativeTargets 'targets'
+		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
+		for def in u.codeSymbols 'symbols'
+			let at = sectionHolding(u, offset: def.offset)
+			let (section, next) = u.sectionBounds(at)
+			let label = "{machine.name()}: {def.symbol}"
+			if def.symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) 'switch'
+				// Its return, to the code of the other stack, is no call through a register by its bytes.
+				table.assertEqStr(noted(section), expected: "context false, register true", label: label)
+				continue 'symbols'
+			end 'switch'
+			table.assertEqStr(noted(section), expected: scanned(u, first: section.code, past: next.code, machine: machine), label: label)
+		end 'symbols'
+		// The least that the scan has to have met, on every target.
+		for reader in [ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt] as ir.RtList 'readers'
+			if not sectionNamed(u, symbol: ir.rtSymbol(reader)).readsContext then panic("{machine.name()}: {ir.rtSymbol(reader)} does not say that it reads the context")
+		end 'readers'
+	end 'targets'
+end 'each section of the entry stub says that it reads the context or calls through a register exactly where its code does'
+
+test 'each call and each jump through a register in written code is said by its section'
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.callRegister(target.X64Register.rax)
+	u.beginSection(SectionKind.intrinsic)
+	u.arm64CallRegister(target.Arm64Register.x9)
+	u.beginSection(SectionKind.intrinsic)
+	u.arm64JumpRegister(target.Arm64Register.x9)
+	for (i, section) in u.sections.enumerated() 'sections'
+		table.assertEqStr(noted(section), expected: "context false, register true", label: "written call {i}")
+	end 'sections'
+end 'each call and each jump through a register in written code is said by its section'
+
+function sectionNamed(u CodeUnit, symbol String) returns CodeSection
+	for def in u.codeSymbols 'symbols'
+		if def.symbol == symbol then return (try u.sections.get(sectionHolding(u, offset: def.offset)) otherwise panic("sections: index out of range")).clone()
+	end 'symbols'
+	panic("the unit does not define {symbol}")
+end 'sectionNamed'
+
+let workerCaller = "role::callServed"
+
+// workerImage is an image with the stubs of signatures, which roleMiddle calls out of the table by their addresses.
+function workerImage(signatures ast.ForeignSignatures) returns CodeUnit
+	var u = imageOf([RoleSection.make(roleRoot, calls: [roleMiddle], notes: [SectionNote.callsRegister]), RoleSection.make(roleMiddle, calls: [workerCaller]), RoleSection.make(workerCaller, calls: StringArray.create(0), notes: [SectionNote.callsRegister]), RoleSection.make(roleOther, calls: [foreignStubTableSymbol])])
+	emitForeignStubTable(u, signatures: signatures, platform: ast.Target.windowsX64())
+	return u
+end 'workerImage'
+
+test 'the role of a foreign worker is its entry, its main and every stub, and only the calls of stubs that it names'
+	let int32 = ast.CValue.scalar(ast.CType.int32)
+	var signatures = ast.ForeignSignatures.create(0)
+	signatures.push(ast.ForeignSignature.make(ast.CValues from [int32.clone()], result: Option.some(int32.clone())))
+	signatures.push(ast.ForeignSignature.make(ast.CValues from [int32.clone()], result: Option.some(int32.clone())))
+	signatures.push(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.none))
+	let u = workerImage(signatures)
+	expectRole(u, role: RoleReach.ofForeignWorker(roleRoot, main: roleMiddle, callers: ast.StringList from [workerCaller], signatures: signatures), expected: "", label: "a role that says all")
+	expectRole(u, role: RoleReach.ofForeignWorker(roleRoot, main: roleMiddle, callers: ast.StringList.create(0), signatures: signatures), expected: "the foreign worker's role calls through a register, and nothing says where to: {roleMiddle} -> {workerCaller}", label: "a caller that is not named")
+end 'the role of a foreign worker is its entry, its main and every stub, and only the calls of stubs that it names'

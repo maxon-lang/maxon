@@ -195,6 +195,8 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 	end 'loadGprs'
 	u.asm.arm64Pop(arm64LinkRegister, second: arm64ZeroRegister)
 	u.asm.arm64Mov(arm64ResultWord(), src: arm64SwitchFrom)
+	// The return is to the code of the other stack.
+	u.noteSection(SectionNote.callsRegister)
 	u.asm.arm64Ret()
 	u.setSectionStack(arm64FrameRecordBytes)
 end 'emitArm64StackSwitch'
@@ -222,7 +224,7 @@ function emitArm64GreenStart(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtGreenStart))
 	u.asm.arm64Mov(arm64ArgWord(), src: target.Arm64Register.x19)
-	u.asm.arm64CallRegister(target.Arm64Register.x20)
+	u.arm64CallRegister(target.Arm64Register.x20)
 	u.asm.arm64Brk()
 end 'emitArm64GreenStart'
 
@@ -285,7 +287,7 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64LoadContext(u, system: system, dst: resume)
 	u.asm.arm64Mov(arm64ArgWord(), src: resume)
 	u.asm.arm64Load(resume, base: resume, disp: arm64Disp(contextPreemptCodeOffset))
-	u.asm.arm64CallRegister(resume)
+	u.arm64CallRegister(resume)
 	for n in 0 upto preemptVectorCount 'loadVectors'
 		u.asm.arm64LoadVectorWhole(n, base: target.Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes))
 	end 'loadVectors'
@@ -301,7 +303,7 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Load(target.Arm64Register.x29, base: target.Arm64Register.sp, disp: arm64Disp(preemptRecordDisp))
 	let restored = u.asm.pos()
 	u.asm.arm64ReleaseStack(target.asyncPreemptArm64FrameBytes)
-	u.asm.arm64JumpRegister(resume)
+	u.arm64JumpRegister(resume)
 	let epilogue = try u.asm.pos() - restored otherwise panic("backend: an epilogue that ends before it starts")
 	if epilogue != target.asyncPreemptArm64EpilogueBytes then panic("backend: rt.asyncPreempt's epilogue is {epilogue} bytes, and asyncPreemptArm64EpilogueBytes says {target.asyncPreemptArm64EpilogueBytes}")
 	u.setSectionStack(target.asyncPreemptArm64FrameBytes)
@@ -337,6 +339,7 @@ end 'arm64Preserved'
 // (arm64.rules). It changes no flag, which rt.returnPreempt must not; a read of the TSD slot changes the scratch register
 // too, which every caller here has saved or holds nothing in.
 function emitArm64LoadContext(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register)
+	u.noteSection(SectionNote.readsContext)
 	match arm64ThreadContext(system) 'context'
 		threadRegister then encodeArm64MrsTpidr(u.asm.code, dest: dst)
 		tlsSlot then emitArm64LoadTsdContext(u, dst: dst)
@@ -404,7 +407,7 @@ end 'emitArm64LeaveContextless'
 // offset of the record in holder names, through the register code, and returns.
 function emitArm64SignalHandlerCall(mutates u CodeUnit, code target.Arm64Register, holder target.Arm64Register, offset Count)
 	u.asm.arm64Load(code, base: holder, disp: arm64Disp(offset))
-	u.asm.arm64CallRegister(code)
+	u.arm64CallRegister(code)
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
 end 'emitArm64SignalHandlerCall'

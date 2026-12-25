@@ -1,8 +1,10 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
-// no library function is listed twice in a system, no two import rows are one case of ast.HostImport, an import row is of a
-// system whose programs reach it through its libraries or the interfaces of components, a row of the second has a signature and
-// neither Windows' nor a component function's has fixed words, and a row a debugger, the tool child's layout, the sampler's,
-// the target's or the sidecar's format reads is one value on every target, and no two bits of a word share a place.
+// no library function is listed twice in a system, no two import rows are one case of ast.HostImport and no two workerImport
+// rows one of WorkerImport, an import row is of a system whose programs reach it through its libraries or the interfaces of
+// components, a row of the second has a signature and neither Windows' nor a component function's has fixed words, a
+// workerImport row is of a system whose programs make system calls and has at most one result, a row a debugger, the tool
+// child's layout, the sampler's, the target's or the sidecar's format reads is one value on every target, and no two bits of a
+// word share a place.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -22,8 +24,10 @@ export union CheckError implements Error
 	pastEnd(line Count, windows bool, name String)
 	overlaps(line Count, windows bool, name String, other String, word Count)
 	importTwice(line Count, name String, system String)
-	importCase(line Count, name String, system String, other String, otherSystem String, caseName String)
-	importSystem(line Count, system String, systems String)
+	importCase(line Count, name String, system String, other String, otherSystem String, caseName String, enumName String)
+	importSystem(line Count, row String, system String, systems String)
+	workerImportReach(line Count, system String)
+	workerImportResults(line Count, name String)
 	importNoReach(line Count, system String)
 	importSignature(line Count, name String, system String, wanted bool)
 	importFixedWords(line Count, name String, system String)
@@ -60,9 +64,11 @@ export union CheckError implements Error
 			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
 			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
 			importTwice(line, name, system) gives "{at(line)}the function {name} is listed twice for {system}"
-			importCase(line, name, system, other, otherSystem, caseName) gives "{at(line)}the functions {name} of {system} and {other} of {otherSystem} are both the case {caseName} of HostImport, which has one case for each name: list one of them only"
-			importSystem(line, system, systems) gives "{at(line)}an import row is of a system of the target table: {systems}, not {system}"
-			importNoReach(line, system) gives "{at(line)}the programs of {system} reach the system by system calls and import nothing: delete the row"
+			importCase(line, name, system, other, otherSystem, caseName, enumName) gives "{at(line)}the functions {name} of {system} and {other} of {otherSystem} are both the case {caseName} of {enumName}, which has one case for each name: list one of them only"
+			importSystem(line, row, system, systems) gives "{at(line)}{row} row is of a system of the target table: {systems}, not {system}"
+			importNoReach(line, system) gives "{at(line)}the programs of {system} reach the system by system calls and import nothing: delete the row, or write a workerImport row for a function that the worker of a foreign type calls"
+			workerImportReach(line, system) gives "{at(line)}a workerImport row is of a system whose programs make system calls, and {system}'s do not: write an import row"
+			workerImportResults(line, name) gives "{at(line)}{name} returns more than one value, and a function of C returns at most one"
 			importSignature(line, name, system, wanted) gives "{at(line)}{name} is {system}'s: write {signatureWanted if wanted else signatureUnwanted}"
 			importFixedWords(line, name, system) gives "{at(line)}{name} has fixed words, which {system}'s functions do not have: Win64 passes a variadic word as a named one, and a component function takes no variadic word: write - for them"
 			splitArm64(name, reader) gives "{tablePath}: {name} goes to {reader}, and the arm64 kernel's differs"
@@ -117,6 +123,7 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkSignals(table, linuxSystem: false)
 	try checkSignalConstNames(table)
 	try checkImports(table, systems: systems)
+	try checkWorkerImports(table, systems: systems)
 	try checkVariables(table)
 	try checkKinds(table)
 	try checkWaitReasons(table)
@@ -273,50 +280,97 @@ function runtimeConstNamed(table Table, name String) returns bool
 	return false
 end 'runtimeConstNamed'
 
+// ImportNames are the names of the rows of one enum of library functions, which has one case for each name.
+type ImportNames
+	var enumName as String
+	var listed as NameSet
+	var cases as NameSet
+	var declared as DeclaredImports
+
+	static function of(consumes enumName String) returns ImportNames
+		return ImportNames{enumName: enumName, listed: NameSet.create(), cases: NameSet.create(), declared: DeclaredImports.create(0)}
+	end 'of'
+
+	// declare adds the name of a row, which no earlier row of its system has and whose case no earlier row makes.
+	function declare(mutates self, line Count, system String, name String) throws CheckError
+		if listed.contains("{system} {name}") then throw CheckError.importTwice(line, name: name.clone(), system: system.clone())
+		listed.insert("{system} {name}")
+		let caseName = importCaseName(name)
+		if cases.contains(caseName) 'twice'
+			let other = self.ofCase(caseName)
+			throw CheckError.importCase(line, name: name.clone(), system: system.clone(), other: other.name.clone(), otherSystem: other.system.clone(), caseName: caseName, enumName: enumName.clone())
+		end 'twice'
+		cases.insert(caseName.clone())
+		declared.push(DeclaredImport.make(system.clone(), name: name.clone()))
+	end 'declare'
+
+	// ofCase is the first declared name that makes the case caseName.
+	function ofCase(caseName String) returns DeclaredImport
+		for f in declared 'declared'
+			if importCaseName(f.name) == caseName then return f.clone()
+		end 'declared'
+		panic("abi: no import row is the case {caseName}")
+	end 'ofCase'
+end 'ImportNames'
+
+// DeclaredImport is a library function's system and C name.
+type DeclaredImport
+	var system as String
+	var name as String
+
+	static function make(consumes system String, consumes name String) returns DeclaredImport
+		return DeclaredImport{system: system, name: name}
+	end 'make'
+end 'DeclaredImport'
+
+typealias DeclaredImports = Array with DeclaredImport
+
 // checkImports refuses an import row of a system the target table lacks or whose programs import nothing, Windows' with fixed
 // words, a name listed twice in a system, and two rows that are one case of ast.HostImport.
 function checkImports(table Table, systems target.OsReaches) throws CheckError
-	var listed = NameSet.create()
-	var cases = NameSet.create()
+	var names = ImportNames.of("HostImport")
 	for f in table.imports 'imports'
 		try checkImportSystem(f, systems: systems)
 		if (f.system == windowsSystem or f.signature.isSome()) and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
-		if listed.contains("{f.system} {f.name}") then throw CheckError.importTwice(f.line, name: f.name.clone(), system: f.system.clone())
-		listed.insert("{f.system} {f.name}")
-		let caseName = f.caseName()
-		if cases.contains(caseName) 'twice'
-			let other = importOfCase(table, caseName: caseName)
-			throw CheckError.importCase(f.line, name: f.name.clone(), system: f.system.clone(), other: other.name.clone(), otherSystem: other.system.clone(), caseName: caseName)
-		end 'twice'
-		cases.insert(caseName.clone())
+		try names.declare(f.line, system: f.system, name: f.name)
 	end 'imports'
 end 'checkImports'
 
-// importOfCase is the first import row that is the case of ast.HostImport named caseName.
-function importOfCase(table Table, caseName String) returns Import
-	for f in table.imports 'imports'
-		if f.caseName() == caseName then return f.clone()
+// checkWorkerImports refuses a workerImport row of a system the target table lacks or whose programs import from libraries, one
+// of more than one result, a name listed twice in a system, and two rows that are one case of WorkerImport.
+function checkWorkerImports(table Table, systems target.OsReaches) throws CheckError
+	var names = ImportNames.of("WorkerImport")
+	for w in table.workerImports 'imports'
+		let reach = try reachOf(w.system, line: w.line, row: "a workerImport", systems: systems)
+		if reach != target.SystemReach.syscalls then throw CheckError.workerImportReach(w.line, system: w.system.clone())
+		try names.declare(w.line, system: w.system, name: w.name)
+		let results = match w.signature 'signature'
+			some(signature) gives signature.results.count()
+			none gives 0 as Count
+		end 'signature'
+		if results > 1 then throw CheckError.workerImportResults(w.line, name: w.name.clone())
 	end 'imports'
-	panic("abi: no import row is the case {caseName}")
-end 'importOfCase'
+end 'checkWorkerImports'
 
 // checkImportSystem refuses an import row of a system that is none of the target table's, or whose programs make system
 // calls and import nothing, a row of a system whose programs import component functions that has no signature, and a row of
 // one whose programs import a library's functions that has one.
 function checkImportSystem(f Import, systems target.OsReaches) throws CheckError
+	let reach = try reachOf(f.system, line: f.line, row: "an import", systems: systems)
+	if reach == target.SystemReach.syscalls then throw CheckError.importNoReach(f.line, system: f.system.clone())
+	let components = reach == target.SystemReach.components
+	if components != f.signature.isSome() then throw CheckError.importSignature(f.line, name: f.name.clone(), system: f.system.clone(), wanted: components)
+end 'checkImportSystem'
+
+// reachOf is how the programs of the system named by a row, `an import` or `a workerImport`, reach it.
+function reachOf(system String, line Count, row String, systems target.OsReaches) returns target.SystemReach throws CheckError
 	var names = StringArray.create(0)
 	for s in systems 'systems'
-		if s.name != f.system 'other'
-			names.push(s.name.clone())
-			continue 'systems'
-		end 'other'
-		if s.reach == target.SystemReach.syscalls then throw CheckError.importNoReach(f.line, system: f.system.clone())
-		let components = s.reach == target.SystemReach.components
-		if components != f.signature.isSome() then throw CheckError.importSignature(f.line, name: f.name.clone(), system: f.system.clone(), wanted: components)
-		return
+		if s.name == system then return s.reach
+		names.push(s.name.clone())
 	end 'systems'
-	throw CheckError.importSystem(f.line, system: f.system.clone(), systems: output.joined(names, separator: ", "))
-end 'checkImportSystem'
+	throw CheckError.importSystem(line, row: row.clone(), system: system.clone(), systems: output.joined(names, separator: ", "))
+end 'reachOf'
 
 // checkEntry refuses a system's event entry that is not a whole number of lines, or that has a field past its end or two
 // fields in one word.

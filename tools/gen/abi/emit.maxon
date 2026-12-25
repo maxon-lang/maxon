@@ -359,8 +359,50 @@ function backendText(table Table, rows Consts) returns String
 		if c.to.backend then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.value, plain: c.plain, doc: c.doc.clone()))
 	end 'extra'
 	let w = table.wordBytes
-	return "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}"
+	return "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}{workerImportsText(table.workerImports)}"
 end 'backendText'
+
+// workerImportsText is the backend's WorkerImport, a case for each workerImport row, with its C name and the signature of the
+// stub that calls it; nothing for a table of no such row.
+function workerImportsText(imports WorkerImports) returns String
+	if imports.count() == 0 then return ""
+	var cases = EnumCaseTexts.create(0)
+	var arms = ""
+	for w in imports 'imports'
+		let caseName = importCaseName(w.name)
+		cases.push(EnumCaseText.make(caseName.clone(), doc: "the function {w.name}", value: Option.none, text: w.name.clone()))
+		let signature = match w.signature 'signature'
+			some(signature) gives "Option.some({foreignSignatureText(signature)})"
+			none gives "Option.none"
+		end 'signature'
+		arms = "{arms}\t\t{caseName} gives {signature}\n"
+	end 'imports'
+	let named = enumWithText(cases, enumName: "WorkerImport", enumDoc: "WorkerImport is a function of the system's libraries that the worker of a foreign type calls, a case for each workerImport row of the ABI table in its order.", textName: "workerImportName", textDoc: "workerImportName is the function's C name.")
+	return "{named}\n// workerImportSignature is the signature of the stub that calls the function, none for a function that no stub calls.\nfunction workerImportSignature(kind WorkerImport) returns Option with ast.ForeignSignature\n\treturn match kind 'kind'\n{arms}\tend 'kind'\nend 'workerImportSignature'\n"
+end 'workerImportsText'
+
+// foreignSignatureText is the expression of an ast.ForeignSignature of a function of C.
+function foreignSignatureText(signature Signature) returns String
+	var args = StringArray.create(0)
+	for word in signature.params 'params'
+		args.push(scalarText(word))
+	end 'params'
+	var result = "Option.none"
+	for word in signature.results 'results'
+		result = "Option.some({scalarText(word)})"
+	end 'results'
+	return "ast.ForeignSignature.make({arrayText("ast.CValues", elements: args)}, result: {result})"
+end 'foreignSignatureText'
+
+// scalarText is the expression of the ast.CValue that a word of a signature of C is.
+function scalarText(word String) returns String
+	let cWord = try CWord.fromName(word) otherwise panic("abi: {word} is no type of C")
+	let cType = match cWord 'word'
+		ptr gives "pointer"
+		int gives "int32"
+	end 'word'
+	return "ast.CValue.scalar(ast.CType.{cType})"
+end 'scalarText'
 
 // systemCallPrefix starts the name of a row that is the number of an x64 Linux system call, whose doc starts with the call's name.
 let systemCallPrefix = "linuxSys"
@@ -546,14 +588,19 @@ function signatureArm(f Import) returns String
 end 'signatureArm'
 
 // coreTypesText is the expression of an ImportCoreTypes of the types.
-function coreTypesText(types CoreTypes) returns String
-	if types.count() == 0 then return "ImportCoreTypes.create(0)"
+function coreTypesText(types StringArray) returns String
 	var names = StringArray.create(0)
 	for t in types 'types'
 		names.push("ImportCoreType.{t}")
 	end 'types'
-	return "ImportCoreTypes from [{output.joined(names, separator: ", ")}]"
+	return arrayText("ImportCoreTypes", elements: names)
 end 'coreTypesText'
+
+// arrayText is the expression of an array of a type that holds the elements.
+function arrayText(typeName String, elements StringArray) returns String
+	if elements.count() == 0 then return "{typeName}.create(0)"
+	return "{typeName} from [{output.joined(elements, separator: ", ")}]"
+end 'arrayText'
 
 // importsOf are the import rows of a system, in the table's order.
 function importsOf(imports Imports, system String) returns Imports

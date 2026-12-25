@@ -19,6 +19,7 @@ enum RowKind
 	arm64 = tsv.Shape.of(6)
 	entry = tsv.Shape.of(5)
 	import = tsv.Shape.of(5)
+	workerImport = tsv.Shape.of(4)
 	signal = tsv.Shape.of(6)
 	violation = tsv.Shape.of(5)
 	access = tsv.Shape.of(4)
@@ -35,6 +36,7 @@ enum RowKind
 	function declaredColumn() returns Option with Count
 		return match self 'kind'
 			import or
+			workerImport or
 			signal gives Option.none
 			variableWord or
 			bitset or
@@ -274,14 +276,14 @@ type Import
 	var name as String
 	var variadic as bool
 	var fixed as Count
-	var signature as Option with ImportSignature
+	var signature as Option with Signature
 
 	static function fromRow(row tsv.Row) returns Import throws tsv.CellError
 		let variadic = row.column(3) != tsv.noneCell
 		var fixed = 0 as Count
 		if variadic then fixed = try row.number(3)
-		var signature = Option.none as Option with ImportSignature
-		if row.column(signatureColumn) != tsv.noneCell then signature = Option.some(try ImportSignature.fromRow(row))
+		var signature = Option.none as Option with Signature
+		if row.column(signatureColumn) != tsv.noneCell then signature = Option.some(try Signature.fromRow(row, at: signatureColumn, vocabulary: CoreType.allCaseNames))
 		return Import{line: row.line, system: row.column(1), name: row.column(2), variadic: variadic, fixed: fixed, signature: signature}
 	end 'fromRow'
 
@@ -290,22 +292,27 @@ type Import
 	// nsGetExecutablePath, `GetProcessHeap` getProcessHeap). The punctuation of a component function's name
 	// (`wasi:cli/exit@0.2.6#exit-with-code`) separates words as the underscore does: wasiCliExit026ExitWithCode.
 	function caseName() returns String
-		var snake = name.clone()
-		for mark in importNameMarks 'marks'
-			snake = snake.replace(mark, with: "_")
-		end 'marks'
-		var start = 0 as Count
-		while start < snake.byteLength() and snake.byteAt(start) == underscoreByte 'underscores'
-			start = start + 1
-		end 'underscores'
-		var out = ""
-		for (i, word) in snake.sliceBytes(start, endPos: snake.byteLength()).split("_").enumerated() 'words'
-			let part = loweredCapitals(word) if i == 0 else output.upperFirst(word)
-			out = "{out}{part}"
-		end 'words'
-		return out
+		return importCaseName(name)
 	end 'caseName'
 end 'Import'
+
+// importCaseName is the name of the case that stands for a library function of the C name.
+function importCaseName(name String) returns String
+	var snake = name.clone()
+	for mark in importNameMarks 'marks'
+		snake = snake.replace(mark, with: "_")
+	end 'marks'
+	var start = 0 as Count
+	while start < snake.byteLength() and snake.byteAt(start) == underscoreByte 'underscores'
+		start = start + 1
+	end 'underscores'
+	var out = ""
+	for (i, word) in snake.sliceBytes(start, endPos: snake.byteLength()).split("_").enumerated() 'words'
+		let part = loweredCapitals(word) if i == 0 else output.upperFirst(word)
+		out = "{out}{part}"
+	end 'words'
+	return out
+end 'importCaseName'
 
 let underscoreByte = 95 as Byte
 
@@ -329,32 +336,58 @@ enum CoreType
 	i64
 end 'CoreType'
 
-typealias CoreTypes = Array with CoreType
+// Signature is the types of the parameters and of the results of a function, as a signature cell writes them: the types of the
+// parameters, ->, and the types of the results, - for none on either side (`i32 i32 -> i64`).
+type Signature
+	var params as StringArray
+	var results as StringArray
 
-// ImportSignature is the parameters and the results of a component function as core WebAssembly types, as the row's cell
-// writes them: the types of the parameters, ->, and the types of the results, - for none on either side (`i32 i32 -> i64`).
-type ImportSignature
-	var params as CoreTypes
-	var results as CoreTypes
-
-	static function fromRow(row tsv.Row) returns ImportSignature throws tsv.CellError
-		let words = tsv.words(row.column(signatureColumn))
+	// fromRow reads the signature cell of a row, whose types are words of the vocabulary.
+	static function fromRow(row tsv.Row, at Count, vocabulary StringArray) returns Signature throws tsv.CellError
+		let words = tsv.words(row.column(at))
 		var arrow = words.count()
 		for (i, word) in words.enumerated() 'arrow'
 			if word == signatureArrow then arrow = i as Count
 		end 'arrow'
-		if arrow == words.count() then throw row.notWord(signatureColumn, words: [tsv.noneCell.clone(), signatureForm.clone()])
-		var out = ImportSignature{params: CoreTypes.create(0), results: CoreTypes.create(0)}
+		if arrow == words.count() then throw row.notWord(at, words: [tsv.noneCell.clone(), signatureForm.clone()])
+		var out = Signature{params: StringArray.create(0), results: StringArray.create(0)}
 		for (i, word) in words.enumerated() 'words'
 			let place = i as Count
 			if place == arrow or word == tsv.noneCell then continue 'words'
-			let core = try CoreType.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: CoreType.allCaseNames)
-			if place < arrow then out.params.push(core)
-			if place > arrow then out.results.push(core)
+			if not vocabulary.contains(word) then throw tsv.CellError.notWord(row.line, word: word.clone(), words: vocabulary.clone())
+			if place < arrow then out.params.push(word.clone())
+			if place > arrow then out.results.push(word.clone())
 		end 'words'
 		return out
 	end 'fromRow'
-end 'ImportSignature'
+end 'Signature'
+
+// CWord is a type of C that a word of a worker import's signature names: a pointer, and C's int.
+enum CWord
+	ptr
+	int
+end 'CWord'
+
+// workerSignatureColumn is the column of a workerImport row that holds the C signature of the function, - for one that no
+// stub calls.
+let workerSignatureColumn = 3 as Count
+
+// WorkerImport is a library function that the worker of a foreign type calls, on a system whose programs make system calls: by
+// its C name, and its signature where a stub calls it.
+type WorkerImport
+	var line as Count
+	var system as String
+	var name as String
+	var signature as Option with Signature
+
+	static function fromRow(row tsv.Row) returns WorkerImport throws tsv.CellError
+		var signature = Option.none as Option with Signature
+		if row.column(workerSignatureColumn) != tsv.noneCell then signature = Option.some(try Signature.fromRow(row, at: workerSignatureColumn, vocabulary: CWord.allCaseNames))
+		return WorkerImport{line: row.line, system: row.column(1), name: row.column(2), signature: signature}
+	end 'fromRow'
+end 'WorkerImport'
+
+typealias WorkerImports = Array with WorkerImport
 
 // loweredCapitals is a word with the capitals that start it made lower case, but for the last of a run that is followed by a
 // lower case letter, which starts the next word of a camel case name: NSGet is nsGet, and Get is get.
@@ -490,7 +523,8 @@ end 'AccessRow'
 typealias AccessRows = Array with AccessRow
 
 // DetailRow is a piece of text that the runtime and the compiler's code both spell: a piece of a report's detail between the
-// parts a report gives by value, the message of a panic, or a piece of the protocol of the executables of tests.
+// parts a report gives by value, the message of a panic, a piece of the protocol of the executables of tests, or the name of a
+// role that a process is started for.
 type DetailRow
 	var name as String
 	var text as String
@@ -647,6 +681,7 @@ type Table
 	var arm64Only as Consts
 	var entry as EntryRows
 	var imports as Imports
+	var workerImports as WorkerImports
 	var signals as SignalRows
 	var violations as ViolationRows
 	var accesses as AccessRows
@@ -661,7 +696,7 @@ type Table
 	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bitsets: BitsetRows.create(0), bits: BitRows.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), workerImports: WorkerImports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bitsets: BitsetRows.create(0), bits: BitRows.create(0), wordBytes: 0}
 	end 'empty'
 
 	// add reads a row of a kind the table has into the rows of its kind.
@@ -671,6 +706,7 @@ type Table
 			arm64 then arm64Only.push(try Const.fromArm64Row(row))
 			entry then self.entry.push(try EntryRow.fromRow(row))
 			import then imports.push(try Import.fromRow(row))
+			workerImport then workerImports.push(try WorkerImport.fromRow(row))
 			signal then signals.push(try SignalRow.fromRow(row))
 			violation then violations.push(ViolationRow.fromRow(row))
 			access then accesses.push(AccessRow.fromRow(row))
@@ -704,8 +740,9 @@ end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
 // variableWord, kind, waitReason, bitset and bit rows, whose names the generated files' constants and cases are made of
-// (RowKind.declaredColumn, and a bitset row's second name), and once among the import rows. A signal's name may have two rows, one for each
-// system whose flags differ, which checkTable holds to one number of a system each.
+// (RowKind.declaredColumn, and a bitset row's second name), and once among a system's import rows and its workerImport rows, as
+// checkTable holds them. A signal's name may have two rows, one for each system whose flags differ, which checkTable holds to
+// one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()
 	var names = NameSet.create()

@@ -315,6 +315,9 @@ let foreignCallErrnoOffset = 24
 // foreignCallArgumentsOffset is where the argument words of a foreign call start in its record.
 let foreignCallArgumentsOffset = 32
 
+// foreignImageStampOffset is where g.foreignWorkers holds, after the count of the workers, the build ID of the code, which the link stamps there and a program copies to foreignStampOffset of each worker's section.
+let foreignImageStampOffset = 8
+
 // foreignRowOwnerOffset is where a row of the table of foreign functions holds the name of the function's foreign type.
 let foreignRowOwnerOffset = 0
 
@@ -654,6 +657,12 @@ let macosStackFlagsOffset = 16
 // macosStackRecordBytes is the size of a stack_t.
 let macosStackRecordBytes = 24
 
+// startMark is the control byte that begins a marker, which no argument that is typed begins with.
+let startMark = 1
+
+// startRefusedExitCode is what a process started with a marker that it cannot serve exits with.
+let startRefusedExitCode = 127
+
 // arm64LinuxSysWrite is write(fd, buffer, count), on arm64.
 let arm64LinuxSysWrite = 64
 
@@ -698,3 +707,47 @@ let arm64LinuxUcontextPcOffset = 440
 
 // arm64LinuxCloneThreadFlags is the worker's flags with CLONE_SYSVSEM, glibc's flags of a thread: the thread shares the undo list of System V semaphores, which no thread of the runtime has.
 let arm64LinuxCloneThreadFlags = 855808
+
+// WorkerImport is a function of the system's libraries that the worker of a foreign type calls, a case for each workerImport row of the ABI table in its order.
+enum WorkerImport
+	// libcStartMain is the function __libc_start_main
+	libcStartMain
+	// dlopen is the function dlopen
+	dlopen
+	// dlsym is the function dlsym
+	dlsym
+	// dlerror is the function dlerror
+	dlerror
+	// errnoLocation is the function __errno_location
+	errnoLocation
+	// signal is the function signal
+	signal
+	// exit is the function exit
+	exit
+end 'WorkerImport'
+
+// workerImportName is the function's C name.
+function workerImportName(kind WorkerImport) returns String
+	return match kind 'kind'
+		libcStartMain gives "__libc_start_main"
+		dlopen gives "dlopen"
+		dlsym gives "dlsym"
+		dlerror gives "dlerror"
+		errnoLocation gives "__errno_location"
+		signal gives "signal"
+		exit gives "exit"
+	end 'kind'
+end 'workerImportName'
+
+// workerImportSignature is the signature of the stub that calls the function, none for a function that no stub calls.
+function workerImportSignature(kind WorkerImport) returns Option with ast.ForeignSignature
+	return match kind 'kind'
+		libcStartMain gives Option.none
+		dlopen gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.pointer), ast.CValue.scalar(ast.CType.int32)], result: Option.some(ast.CValue.scalar(ast.CType.pointer))))
+		dlsym gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.pointer), ast.CValue.scalar(ast.CType.pointer)], result: Option.some(ast.CValue.scalar(ast.CType.pointer))))
+		dlerror gives Option.some(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.some(ast.CValue.scalar(ast.CType.pointer))))
+		errnoLocation gives Option.some(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.some(ast.CValue.scalar(ast.CType.pointer))))
+		signal gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.int32), ast.CValue.scalar(ast.CType.pointer)], result: Option.some(ast.CValue.scalar(ast.CType.pointer))))
+		exit gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.int32)], result: Option.none))
+	end 'kind'
+end 'workerImportSignature'

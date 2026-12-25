@@ -19,11 +19,14 @@ enum LinkTargetKind
 	linkCodeEnd
 	linkTraceFacts
 	linkForeignFunctions
+	linkImportWords
+	linkForeignRoleStubs
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
-// map of the code, the table of wait names, that of foreign functions, the record of the trace facts, or the first byte of the code (rt.codeStart)
-// or the byte past its last (rt.codeEnd), whichever sections the layout puts there.
+// map of the code, the table of wait names, that of foreign functions, that of the stubs of a foreign worker's own code, the record
+// of the trace facts, the words of the imports, which the image's writer lays out, or the first byte of the code (rt.codeStart) or the
+// byte past its last (rt.codeEnd), whichever sections the layout puts there.
 type LinkTarget
 	var kind as LinkTargetKind
 	var unit as Count
@@ -358,7 +361,9 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkCodeStart or
 		linkCodeEnd or
 		linkTraceFacts or
-		linkForeignFunctions gives false
+		linkForeignFunctions or
+		linkImportWords or
+		linkForeignRoleStubs gives false
 	end 'kind'
 end 'reaches'
 
@@ -437,7 +442,8 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
 	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
-	// code's start and end, the record of the trace facts and the table of foreign functions.
+	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports and the table of a
+	// foreign worker's stubs.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
@@ -449,23 +455,25 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let codeEnd = table.successor(codeStart)
 	let traceFacts = table.successor(codeEnd)
 	let foreignFunctions = table.successor(traceFacts)
+	let importWords = table.successor(foreignFunctions)
+	let foreignRoleStubs = table.successor(importWords)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(foreignFunctions), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(foreignRoleStubs), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
-	try defined.set(codeMap, value: LinkTarget.make(LinkTargetKind.linkCodeMap, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: codeMap, symbol: ir.rtSymbol(ir.Rt.rtCodeMap), repeatable: false)
-	try defined.set(waitNames, value: LinkTarget.make(LinkTargetKind.linkWaitNames, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: waitNames, symbol: ir.rtSymbol(ir.Rt.rtWaitNames), repeatable: false)
-	try defined.set(codeStart, value: LinkTarget.make(LinkTargetKind.linkCodeStart, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: codeStart, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), repeatable: false)
-	try defined.set(codeEnd, value: LinkTarget.make(LinkTargetKind.linkCodeEnd, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: codeEnd, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd), repeatable: false)
-	try defined.set(traceFacts, value: LinkTarget.make(LinkTargetKind.linkTraceFacts, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: traceFacts, symbol: ir.rtSymbol(ir.Rt.rtTraceFacts), repeatable: false)
-	try defined.set(foreignFunctions, value: LinkTarget.make(LinkTargetKind.linkForeignFunctions, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
-	_ = defineSymbol(symbols, id: foreignFunctions, symbol: ir.rtSymbol(ir.Rt.rtForeignFunctionsTable), repeatable: false)
+	defineMade(symbols, defined: defined, id: codeMap, kind: LinkTargetKind.linkCodeMap, rt: ir.Rt.rtCodeMap)
+	defineMade(symbols, defined: defined, id: waitNames, kind: LinkTargetKind.linkWaitNames, rt: ir.Rt.rtWaitNames)
+	defineMade(symbols, defined: defined, id: codeStart, kind: LinkTargetKind.linkCodeStart, rt: ir.Rt.rtCodeStart)
+	defineMade(symbols, defined: defined, id: codeEnd, kind: LinkTargetKind.linkCodeEnd, rt: ir.Rt.rtCodeEnd)
+	defineMade(symbols, defined: defined, id: traceFacts, kind: LinkTargetKind.linkTraceFacts, rt: ir.Rt.rtTraceFacts)
+	defineMade(symbols, defined: defined, id: foreignFunctions, kind: LinkTargetKind.linkForeignFunctions, rt: ir.Rt.rtForeignFunctionsTable)
+	if ast.imageFormatOf(platform.system) == ast.ImageFormat.elf 'bound'
+		defineMade(symbols, defined: defined, id: importWords, kind: LinkTargetKind.linkImportWords, rt: ir.Rt.rtForeignImports)
+	end 'bound'
+	if hasForeignRole(platform.system) 'role'
+		defineMade(symbols, defined: defined, id: foreignRoleStubs, kind: LinkTargetKind.linkForeignRoleStubs, rt: ir.Rt.rtForeignRoleStubs)
+	end 'role'
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
@@ -534,8 +542,11 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	var foreigners = ForeignFunctionTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: foreignFunctions))
 	let foreignAt = target.alignUp(constSize, alignment: linkDataAlignment)
 	if foreigners.wanted then constSize = try foreignAt + foreigners.bytes() otherwise panic("link: data past memory")
+	let roleWanted = namedByLiveCode(links, id: foreignRoleStubs)
+	let roleAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
-	let imports = LinkImports.of(platform.system, links: links, units: units)
+	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords))
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
 	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
@@ -543,13 +554,20 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
-	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, codeSize: sizes.code)
+	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
 	map.write(parts.data, at: tableAt, image: image)
 	waits.write(parts.constants, at: waitsAt, image: image)
 	foreigners.write(parts.constants, at: foreignAt, image: image)
+	if roleWanted 'role'
+		// A program with no such stubs keeps the table's zeros, each of which says none.
+		match consumes foreignStubTable(symbols, defined: defined, symbol: foreignRoleTableSymbol) 'stubs'
+			some(t) then writeForeignRoleStubs(parts.constants, at: roleAt, stubs: codeOffset(links, t: t), image: image, system: platform.system)
+			none then break 'stubs'
+		end 'stubs'
+	end 'role'
 	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
 	// The code is patched, so its hash is what a reader of the executable finds.
 	let buildId = codeBuildId(code)
@@ -791,24 +809,32 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
 			linkTraceFacts then reachNamed(links, work: work, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
-			linkForeignFunctions then reachForeignStubs(links, work: work, symbols: symbols, defined: defined)
+			linkForeignFunctions then reachForeignStubs(links, work: work, symbols: symbols, defined: defined, symbol: foreignStubTableSymbol)
+			linkForeignRoleStubs then reachForeignStubs(links, work: work, symbols: symbols, defined: defined, symbol: foreignRoleTableSymbol)
 			linkCodeMap or
 			linkWaitNames or
 			linkCodeStart or
-			linkCodeEnd then continue 'symbols'
+			linkCodeEnd or
+			linkImportWords then continue 'symbols'
 		end 'kind'
 	end 'symbols'
 end 'markSection'
 
-// foreignStubTable is where the table of the stubs of foreign functions is defined: none in a program with no foreign function,
-// though a test of the runtime there may ask for the table of the functions.
-function foreignStubTable(symbols SymbolIds, defined LinkTargetList) returns Option with LinkTarget
-	if lookupSymbol(symbols, symbol: foreignStubTableSymbol) == 0 then return Option.none
-	return Option.some(codeTarget(symbols, defined: defined, symbol: foreignStubTableSymbol))
+// defineMade defines an entry of the runtime whose place the link itself makes, in no unit.
+function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, rt ir.Rt)
+	try defined.set(id, value: LinkTarget.make(kind, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: id, symbol: ir.rtSymbol(rt), repeatable: false)
+end 'defineMade'
+
+// foreignStubTable is where a table of stubs (foreignStubTableSymbol, foreignRoleTableSymbol) is defined: none in a program that has no
+// such stubs, though its code may name the words that the link makes of the table.
+function foreignStubTable(symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with LinkTarget
+	if lookupSymbol(symbols, symbol: symbol) == 0 then return Option.none
+	return Option.some(codeTarget(symbols, defined: defined, symbol: symbol))
 end 'foreignStubTable'
 
-function reachForeignStubs(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList)
-	match consumes foreignStubTable(symbols, defined: defined) 'stubs'
+function reachForeignStubs(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList, symbol String)
+	match consumes foreignStubTable(symbols, defined: defined, symbol: symbol) 'stubs'
 		some(t) then reachCode(links, work: work, unit: t.unit, part: t.part)
 		none then return
 	end 'stubs'
@@ -991,10 +1017,14 @@ end 'writeFactBelow'
 
 // stampBuildIds writes the build id of the code, the sidecar's, into the start unit's data that an exit door writes a file of:
 // the .mxcov image of a coverage build (emitCoverageImage) and the heap profile's data (emitHeapProfileData), so that a reader
-// joins a file only to the build that wrote it.
+// joins a file only to the build that wrote it; and into the word after the count of the workers of foreign types, by which a
+// worker knows the program that started it for its own build.
 function stampBuildIds(mutates data ByteArray, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, buildId ByteArray)
 	stampBuildIdAt(data, links: links, symbols: symbols, defined: defined, buildId: buildId, symbol: coverageImageSymbol, within: mxdbg.MxcovOffBuildId)
 	stampBuildIdAt(data, links: links, symbols: symbols, defined: defined, buildId: buildId, symbol: heapProfileBuildIdSymbol, within: 0)
+	// A program that declares a foreign type and opens none has no code that names the count, and the link drops it.
+	let workers = ir.rtSymbol(ir.Rt.rtForeignWorkers)
+	if reaches(links, symbols: symbols, defined: defined, symbol: workers) then stampBuildIdAt(data, links: links, symbols: symbols, defined: defined, buildId: buildId, symbol: workers, within: foreignImageStampOffset)
 end 'stampBuildIds'
 
 // stampBuildIdAt writes the build id within bytes past symbol, when the build defines it.
@@ -1189,17 +1219,18 @@ function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target
 end 'patchLinkRel32'
 
 // TablePlaces are where the link puts what it lays out past the units' parts: the map of the code in the data, the
-// table of wait names, the record of the trace facts and the table of foreign functions in the read-only data, as offsets of them, and the code's size, which
+// table of wait names, the record of the trace facts, the table of foreign functions and that of a foreign worker's stubs in the read-only data, as offsets of them, and the code's size, which
 // rt.codeEnd is past.
 type TablePlaces
 	var tableAt as Count
 	var waitsAt as Count
 	var factsAt as Count
 	var foreignAt as Count
+	var roleAt as Count
 	var codeSize as Count
 
-	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, codeSize Count) returns TablePlaces
-		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, codeSize: codeSize}
+	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, roleAt Count, codeSize Count) returns TablePlaces
+		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, codeSize: codeSize}
 	end 'make'
 end 'TablePlaces'
 
@@ -1215,11 +1246,13 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkCodeEnd gives target.sum(image.textRva, b: places.codeSize)
 		linkTraceFacts gives target.sum(image.constRva, b: places.factsAt)
 		linkForeignFunctions gives target.sum(image.constRva, b: places.foreignAt)
+		linkImportWords gives image.iatRva
+		linkForeignRoleStubs gives target.sum(image.constRva, b: places.roleAt)
 	end 'kind'
 end 'targetRva'
 
 // isLiveTarget is whether the link keeps what t names: a section or a piece the entry reaches, or a table, the record of the
-// trace facts or a bound of the code, which it lays out whatever reaches them.
+// trace facts, a bound of the code or the words of the imports, which are kept wherever live code names them.
 function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 	return match t.kind 'kind'
 		linkUndefined gives false
@@ -1230,7 +1263,9 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkCodeStart or
 		linkCodeEnd or
 		linkTraceFacts or
-		linkForeignFunctions gives true
+		linkForeignFunctions or
+		linkImportWords or
+		linkForeignRoleStubs gives true
 	end 'kind'
 end 'isLiveTarget'
 
@@ -1292,22 +1327,35 @@ function copyPiece(mutates into ByteArray, base Count, l LinkUnit, p Count, src 
 	copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
 end 'copyPiece'
 
-// LinkImports are the library functions an executable imports, which are the ones its live sections call and no other:
-// the names its table binds, in the order of their slots, and the function's name of each slot that a fixup names. A PE
-// binds its DLL functions in the order of their names, by byte; a Mach-O binds its libSystem functions in the order of
-// ast.HostImport's cases, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing, and a wasm module declares its fixed imports itself.
+// LinkImports are the library functions an executable imports: the names its table binds, in the order of their slots, and the
+// function's name of each slot. A PE imports the DLL functions its live sections call and no other, and binds them in the
+// order of their names, by byte; a Mach-O does so with its libSystem functions, in the order of ast.HostImport's cases, under
+// their symbols, since dyld binds each slot at launch. An ELF imports what the worker of a foreign type calls, all of it where
+// live code names the words of the imports and nothing elsewhere, and a wasm module declares its fixed imports itself.
 type LinkImports
 	var names as NameList
 	var called as NameList
 
-	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits) returns LinkImports
+	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits, namesImportWords bool) returns LinkImports
 		return match ast.imageFormatOf(system) 'format'
 			pe gives LinkImports.dll(calledNames(links, units: units))
-			elf or
+			elf gives LinkImports.worker(namesImportWords)
 			wasm gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
 			machO gives LinkImports.libSystem(calledNames(links, units: units))
 		end 'format'
 	end 'of'
+
+	// worker is an ELF's table: where bound, every WorkerImport in the order of its cases, which is the order of the words
+	// whether or not the program's code reads each.
+	static function worker(bound bool) returns LinkImports
+		var names = NameList.create(0)
+		if bound 'bound'
+			for kind in WorkerImport.allCases 'kinds'
+				names.push(workerImportName(kind))
+			end 'kinds'
+		end 'bound'
+		return LinkImports{names: names.clone(), called: names}
+	end 'worker'
 
 	// dll is a PE's table: each DLL function called, under its own name.
 	static function dll(consumes called NameList) returns LinkImports
@@ -1382,7 +1430,7 @@ function namedByLiveCode(links LinkUnitList, id Count) returns bool
 end 'namedByLiveCode'
 
 // belowTable is how far an address of the code is below a table that the link puts after it: the map of the code, or the table
-// of wait names or of foreign functions.
+// of wait names, of foreign functions or of a foreign worker's stubs.
 function belowTable(address Count, table Count) returns Count
 	return try table - address otherwise panic("link: the image's code is not below its data")
 end 'belowTable'
@@ -1527,7 +1575,7 @@ type ForeignFunctionTable
 		var made = ForeignFunctionTable{wanted: wanted, rows: ForeignTableRows.create(0), texts: TextPool.empty()}
 		if not wanted then return made
 		// The entries of the table of stubs are in the order of the units' functions, the dropped ones among them (foreignSignaturesOf).
-		let stubs = foreignStubTable(symbols, defined: defined)
+		let stubs = foreignStubTable(symbols, defined: defined, symbol: foreignStubTableSymbol)
 		var stub = codeOffset(links, t: stubs.clone().unwrap()) if stubs.isSome() else 0
 		for u in 0 upto units.count() 'units'
 			for foreigner in units.at(u).foreignFunctions 'functions'
@@ -1565,6 +1613,22 @@ type ForeignFunctionTable
 		end 'rows'
 	end 'write'
 end 'ForeignFunctionTable'
+
+// writeForeignRoleStubs puts the table of the stubs that a foreign worker's own code calls C through (g.foreignRoleStubs) at an offset of the
+// image's read-only data: a word for each WorkerImport in their order, which says where its stub is as a row of ForeignFunctionTable does,
+// and is 0 where the worker calls none (foreignRoleSignature). stubs is where the entries of the stubs are in the image's code.
+function writeForeignRoleStubs(mutates data ByteArray, at Count, stubs Count, image Image, system ast.TargetSystem)
+	let tableRva = target.sum(image.constRva, b: at)
+	var stub = stubs
+	var row = at
+	for kind in WorkerImport.allCases 'imports'
+		if foreignRoleSignature(kind, system: system).isSome() 'stub'
+			writeRowWord(data, row: row, offset: 0, value: belowTable(target.sum(image.textRva, b: stub), table: tableRva))
+			stub = addCounts(stub, b: foreignStubEntryBytes)
+		end 'stub'
+		row = addCounts(row, b: wordBytes)
+	end 'imports'
+end 'writeForeignRoleStubs'
 
 // keptCodeOffset is the offset in the code of the definition of symbol that the unit unit made, none where the link drops it
 // or keeps another unit's, which defines it too.

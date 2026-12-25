@@ -4,8 +4,9 @@
 // A stub is a function of the internal convention that takes one word, the address of a record in the worker's own memory
 // (the foreignCall rows of abi.tsv), and gives the result word. It clears errno, puts each argument word where the convention
 // of the target has an argument of its C type (foreignconventions.maxon), calls, writes the errors of the call into the record
-// before anything else runs, and widens the result by its C type. A function with no result gives 0. The code of a stub is
-// its processor's (foreignstubs_x64.maxon).
+// before anything else runs, and widens the result by its C type. A function with no result gives 0. The errors are errno and, on
+// Windows alone, GetLastError, whose word of the record a stub of another system leaves as it was. What a stub does, and in which
+// order, is the plan of the call (StubPlan), whose steps the emitter of a processor writes (foreignstubs_x64.maxon).
 //
 // The argument word of a record is the address of its bytes, which the stub reads and C never gets the address of. Where the
 // result is a record, one word more, after the last argument's, is the address of the place that the stub writes the result's
@@ -15,6 +16,10 @@
 // times i past the symbol, takes what a stub takes and runs the stub of function i: a word of the data cannot hold the
 // address of code, and a jump is relative, so an index holds wherever the image is loaded.
 let foreignStubTableSymbol = "foreign stubs"
+
+// foreignRoleTableSymbol names the table of the stubs that the worker's own code calls C through, made as that of the program's functions:
+// entry i is for the ith of foreignRoleSignatures.
+let foreignRoleTableSymbol = "foreign role stubs"
 
 let foreignStubEntryBytes = 8 as Count
 
@@ -84,19 +89,19 @@ end 'cTypeName'
 
 // emitForeignStubTable writes into u the table of the stubs of signatures, entry i for signatures[i], and each stub it
 // names, one for each signature.
-function emitForeignStubTable(mutates u CodeUnit, signatures ast.ForeignSignatures, platform ast.Target)
+function emitForeignStubTable(mutates u CodeUnit, symbol String = foreignStubTableSymbol, signatures ast.ForeignSignatures, platform ast.Target)
 	// A symbol whose section holds no code is one the link cannot place.
 	if signatures.isEmpty() then return
 	u.beginSection(SectionKind.intrinsic)
-	u.defineFunction(foreignStubTableSymbol, instance: false)
+	u.defineFunction(symbol, instance: false)
 	for signature in signatures 'entries'
 		emitForeignStubEntry(u, stub: foreignStubSymbol(signature), platform: platform)
 	end 'entries'
 	var written = StringOffsets.new()
 	for signature in signatures 'stubs'
-		let symbol = foreignStubSymbol(signature)
-		if written.has(symbol) then continue 'stubs'
-		written.insert(symbol, value: 0 as Count)
+		let stub = foreignStubSymbol(signature)
+		if written.has(stub) then continue 'stubs'
+		written.insert(stub, value: 0 as Count)
 		emitForeignStub(u, signature: signature, platform: platform)
 	end 'stubs'
 end 'emitForeignStubTable'
@@ -111,15 +116,278 @@ end 'emitForeignStubEntry'
 
 // emitForeignStub writes into u the stub of a signature.
 function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, platform ast.Target)
-	let places = foreignCallPlaces(signature, platform: platform)
+	let plan = StubPlan.of(signature, platform: platform)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(foreignStubSymbol(signature), instance: true)
 	match platform.arch 'arch'
-		x64 then emitX64ForeignStub(u, signature: signature, places: places)
+		x64 then emitX64ForeignStub(u, plan: plan, system: platform.system)
 		arm64 or
 		wasm32 panic("backend: no code of a stub of a foreign function is written for {platform.name()}")
 	end 'arch'
 end 'emitForeignStub'
+
+// StubSource is where a stub finds the bytes of a record that it passes: at the address that the argument word index holds, or in the
+// copy that it made of them in its frame, start bytes past the stack pointer, which has room for whole words. A record that a
+// copy put where C takes it needs nothing more.
+union StubSource
+	given(index Count)
+	copied(start Count)
+	placed
+
+	function isPlaced() returns bool
+		return match self 'source'
+			placed gives true
+			given(_) gives false
+			copied(_) gives false
+		end 'source'
+	end 'isPlaced'
+end 'StubSource'
+
+// StubArgument is an argument of a call: the index of its word, how C takes it, and where the stub finds it.
+type StubArgument
+	var index as Count
+	var value as ast.CValue
+	var passing as CPassing
+	var source as StubSource
+
+	static function make(index Count, value ast.CValue, consumes passing CPassing, consumes source StubSource) returns StubArgument
+		return StubArgument{index: index, value: value.clone(), passing: passing, source: source}
+	end 'make'
+end 'StubArgument'
+
+typealias StubArguments = Array with StubArgument
+
+// StubResultSource is where a stub finds the bytes of a record that C returned: in the words that kept its result registers, or in the
+// room that C wrote it in, start bytes past the stack pointer.
+union StubResultSource
+	kept
+	room(start Count)
+end 'StubResultSource'
+
+// StubStep is one thing that a stub does. A processor's emitter writes each, and knows of a call nothing but the registers that
+// the places name.
+union StubStep
+	// copyRecord copies the record at the address that the argument word index holds to the frame.
+	copyRecord(index Count, bytes Count, start Count)
+	// passScalar moves the argument word index to its place, a 32-bit float narrowed from the double's bits, and a whole number of less
+	// than 32 bits widened by its sign where widens.
+	passScalar(index Count, cType ast.CType, place CPlace, widens bool)
+	passPart(piece CPiece, source StubSource)
+	// passAddress puts the address of what starts in the frame at start where C takes an argument of it, and passResultAddress in the
+	// register that a convention keeps for the address of a result.
+	passAddress(start Count, place CPlace)
+	passResultAddress(start Count)
+	callFunction
+	// keepResult holds the result registers in the frame, since what reads the errors changes them.
+	keepResult(pieces CPieces)
+	keepErrors
+	giveScalar(cType ast.CType)
+	// giveRecord writes the bytes of the result to the address that the argument word index holds.
+	giveRecord(index Count, bytes Count, source StubResultSource)
+	giveNothing
+end 'StubStep'
+
+typealias StubSteps = Array with StubStep
+
+// StubPlan is the one walk over the pieces of a call, for every processor and convention: the steps of its stub in their order, and
+// how many bytes of the frame lie from the stack pointer up, the stack arguments first, for its emitter to keep its own words above.
+type StubPlan
+	var steps as StubSteps
+	var frameBytes as Count
+	var alignment as Count
+
+	static function of(signature ast.ForeignSignature, platform ast.Target) returns StubPlan
+		let places = foreignCallPlaces(signature, platform: platform)
+		let stackStart = stubStackStart(platform)
+		var plan = StubPlan{steps: StubSteps.create(0), frameBytes: addCounts(stackStart, b: places.stackBytes), alignment: hostStackAlignment(platform)}
+		// The copies go first, since a processor may copy through registers of arguments, and the stack arguments next, since they pass
+		// through scratch registers that the arguments in registers may be given in.
+		var arguments = StubArguments.create(0)
+		for (i, value) in signature.args.enumerated() 'copies'
+			let passing = (try places.args.get(i) otherwise panic("backend: an argument with no place")).clone()
+			let source = plan.copyFor(value, index: i as Count, passing: passing, stackStart: stackStart)
+			arguments.push(StubArgument.make(i as Count, value: value, passing: passing, source: source))
+		end 'copies'
+		for onStack in [true, false] 'passes'
+			for argument in arguments 'args'
+				plan.pass(argument, onStack: onStack, widens: places.widensNarrow)
+			end 'args'
+		end 'passes'
+		plan.callAndGive(signature, result: places.result)
+		plan.frameBytes = target.alignUp(plan.frameBytes, alignment: plan.alignment)
+		return plan
+	end 'of'
+
+	// room takes bytes of the frame, from the stack's alignment on, which Win64 and AAPCS64 ask of the copy of an argument.
+	function room(mutates self, bytes Count) returns Count
+		let start = target.alignUp(frameBytes, alignment: alignment)
+		frameBytes = target.alignUp(addCounts(start, b: bytes), alignment: alignment)
+		return start
+	end 'room'
+
+	// copyFor copies a record that C takes the address of, one whose pieces no single load moves, and one of more than a word that lies on
+	// the stack, which goes there at once.
+	function copyFor(mutates self, value ast.CValue, index Count, passing CPassing, stackStart Count) returns StubSource
+		if not value.isRecord then return StubSource.given(index)
+		return match passing 'passing'
+			copyAddress(_) gives self.copied(value, index: index)
+			pieces(pieces) gives self.copyForPieces(value, index: index, pieces: pieces, stackStart: stackStart)
+		end 'passing'
+	end 'copyFor'
+
+	function copyForPieces(mutates self, value ast.CValue, index Count, pieces CPieces, stackStart Count) returns StubSource
+		let whole = movesWhole(pieces)
+		return match (try pieces.get(0) otherwise panic("backend: a record of no piece")).place 'place'
+			register(_, _) gives StubSource.given(index) if whole else self.copied(value, index: index)
+			stack(offset) gives StubSource.given(index) if whole and pieces.count() == 1 else self.copiedTo(addCounts(stackStart, b: offset), value: value, index: index)
+		end 'place'
+	end 'copyForPieces'
+
+	function copied(mutates self, value ast.CValue, index Count) returns StubSource
+		let start = self.room(value.size)
+		steps.push(StubStep.copyRecord(index, bytes: value.size, start: start))
+		return StubSource.copied(start)
+	end 'copied'
+
+	function copiedTo(mutates self, start Count, value ast.CValue, index Count) returns StubSource
+		steps.push(StubStep.copyRecord(index, bytes: value.size, start: start))
+		return StubSource.placed
+	end 'copiedTo'
+
+	// pass moves what of an argument lies on the stack, or what does not, to its place.
+	function pass(mutates self, argument StubArgument, onStack bool, widens bool)
+		match argument.passing 'passing'
+			pieces(pieces) then self.passPieces(argument, pieces: pieces, onStack: onStack, widens: widens)
+			copyAddress(place) then self.passCopy(argument.source, place: place, onStack: onStack)
+		end 'passing'
+	end 'pass'
+
+	function passPieces(mutates self, argument StubArgument, pieces CPieces, onStack bool, widens bool)
+		if argument.source.isPlaced() then return
+		for piece in pieces 'pieces'
+			if piece.place.onStack() != onStack then continue 'pieces'
+			if argument.value.isRecord 'record'
+				steps.push(StubStep.passPart(piece.clone(), source: argument.source.clone()))
+			end 'record' else 'scalar'
+				steps.push(StubStep.passScalar(argument.index, cType: argument.value.scalarType(), place: piece.place.clone(), widens: widens))
+			end 'scalar'
+		end 'pieces'
+	end 'passPieces'
+
+	function passCopy(mutates self, source StubSource, place CPlace, onStack bool)
+		if place.onStack() != onStack then return
+		match source 'source'
+			copied(start) then steps.push(StubStep.passAddress(start, place: place.clone()))
+			given(_) then panic("backend: C takes the address of a record that has no copy")
+			placed then panic("backend: C takes the address of a record that lies in its place")
+		end 'source'
+	end 'passCopy'
+
+	function callAndGive(mutates self, signature ast.ForeignSignature, result CReturning)
+		var source = StubResultSource.kept
+		match result 'room'
+			hiddenArgument(place) then source = self.roomForResult(signature, place: Option.some(place.clone()))
+			addressRegister then source = self.roomForResult(signature, place: Option.none)
+			pieces(_) then break 'room'
+			nothing then break 'room'
+		end 'room'
+		steps.push(StubStep.callFunction)
+		match result 'kept'
+			pieces(pieces) then steps.push(StubStep.keepResult(pieces.clone()))
+			hiddenArgument(_) then break 'kept'
+			nothing or
+			addressRegister then break 'kept'
+		end 'kept'
+		steps.push(StubStep.keepErrors)
+		match signature.result 'give'
+			some(value) then steps.push(StubStep.giveRecord(signature.args.count(), bytes: value.size, source: source) if value.isRecord else StubStep.giveScalar(value.scalarType()))
+			none then steps.push(StubStep.giveNothing)
+		end 'give'
+	end 'callAndGive'
+
+	// roomForResult is room for a result that C writes in memory, whose address goes to the place of an argument, or to the register of
+	// its own where there is none.
+	function roomForResult(mutates self, signature ast.ForeignSignature, place Option with CPlace) returns StubResultSource
+		let bytes = match signature.result 'result'
+			some(value) gives value.size
+			none gives panic("backend: C writes in memory the result of a function without one")
+		end 'result'
+		let start = self.room(bytes)
+		match place 'place'
+			some(at) then steps.push(StubStep.passAddress(start, place: at.clone()))
+			none then steps.push(StubStep.passResultAddress(start))
+		end 'place'
+		return StubResultSource.room(start)
+	end 'roomForResult'
+end 'StubPlan'
+
+// movesWhole is whether one load moves each of the pieces: a load of a word past the end of a shorter piece could reach past
+// the memory that the record is in.
+function movesWhole(pieces CPieces) returns bool
+	for piece in pieces 'pieces'
+		if largestMove(piece.bytes as Count) != piece.bytes then return false
+	end 'pieces'
+	return true
+end 'movesWhole'
+
+// largestMove is the most bytes that one load and one store move of the rest of a block.
+function largestMove(rest Count) returns ast.CTypeBytes
+	if rest >= 8 then return 8
+	if rest >= 4 then return 4
+	if rest >= 2 then return 2
+	return 1
+end 'largestMove'
+
+// stubStackStart is how far from the stack pointer the first stack argument lies: Win64 has the shadow space below it.
+function stubStackStart(platform ast.Target) returns Count
+	return match platform.arch 'arch'
+		x64 gives x64HostShadowBytes(platform.system)
+		arm64 gives 0
+		wasm32 gives panic("backend: {platform.name()} has no stack arguments")
+	end 'arch'
+end 'stubStackStart'
+
+function hostStackAlignment(platform ast.Target) returns Count
+	return match platform.arch 'arch'
+		x64 gives x64StackAlignment
+		arm64 gives arm64StackAlignment
+		wasm32 gives panic("backend: {platform.name()} has no stack pointer")
+	end 'arch'
+end 'hostStackAlignment'
+
+// hasForeignRole says whether a system's executables can be the worker of a foreign library.
+function hasForeignRole(system ast.TargetSystem) returns bool
+	return match system 'system'
+		windows or
+		linux gives true
+		macos or
+		wasi gives false
+	end 'system'
+end 'hasForeignRole'
+
+// foreignRoleSignature is the signature of the stub that the worker's own code calls a function of the system's libraries through, none
+// where it calls none: every function of the worker's imports but __libc_start_main on Linux, whose worker reaches C by
+// stubs alone, and on Windows exit.
+function foreignRoleSignature(kind WorkerImport, system ast.TargetSystem) returns Option with ast.ForeignSignature
+	return match system 'system'
+		linux gives workerImportSignature(kind)
+		windows gives workerImportSignature(kind) if kind == WorkerImport.exit else Option.none
+		macos or
+		wasi gives panic("backend: no worker of a foreign library is served on {system.name}")
+	end 'system'
+end 'foreignRoleSignature'
+
+// foreignRoleSignatures are the signatures that foreignRoleSignature gives for the worker's imports, in their order.
+function foreignRoleSignatures(system ast.TargetSystem) returns ast.ForeignSignatures
+	var signatures = ast.ForeignSignatures.create(0)
+	for kind in WorkerImport.allCases 'imports'
+		match consumes foreignRoleSignature(kind, system: system) 'signature'
+			some(signature) then signatures.push(signature)
+			none then continue 'imports'
+		end 'signature'
+	end 'imports'
+	return signatures
+end 'foreignRoleSignatures'
 
 // foreignSignaturesOf are the signatures of the foreign functions that the units define, in the order of the units and of their
 // functions in each, which is the order of the entries of the table of their stubs.

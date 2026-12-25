@@ -83,6 +83,8 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
 	end 'loadGprs'
 	u.asm.mov(resultWord(), src: switchFrom)
+	// The return is to the code of the other stack.
+	u.noteSection(SectionNote.callsRegister)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackSwitch'
@@ -150,7 +152,7 @@ function emitGreenStart(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtGreenStart))
 	u.asm.mov(argWord(), src: greenStartWord)
-	u.asm.callRegister(greenStartCode)
+	u.callRegister(greenStartCode)
 	u.asm.ud2()
 end 'emitGreenStart'
 
@@ -361,7 +363,7 @@ end 'emitPreemptGenerals'
 // emitX64CallCodeAt calls the code whose address the word at offset of the record in holder names, through rax.
 function emitX64CallCodeAt(mutates u CodeUnit, holder target.X64Register, offset Count)
 	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
-	u.asm.callRegister(target.X64Register.rax)
+	u.callRegister(target.X64Register.rax)
 end 'emitX64CallCodeAt'
 
 // isFrameKept is whether rt.asyncPreempt stores a register apart from its frame record: every one but the stack pointer and rbp,
@@ -411,6 +413,7 @@ end 'emitReturnPreempt'
 // emitLoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
 // (x64.rules). It changes no flag, which rt.returnPreempt must not.
 function emitLoadContext(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
+	u.noteSection(SectionNote.readsContext)
 	match x64ThreadContext(system) 'context'
 		tlsSlot then u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
 		fsWord then u.asm.movImm(dst, imm: 0)

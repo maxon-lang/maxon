@@ -2387,14 +2387,19 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	let options = linkOptionsOf(c, p: p, units: units)
 	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
 	delivered = Option.some(delivery)
-	for refused in facts.refused 'refused'
-		diag.pushUnplacedError(errs, code: diag.errTargetUnsupported, message: refused.clone())
-	end 'refused'
+	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
 		project.pushChangedSource(errs, path: path)
 	end 'changed'
 	return facts
 end 'linkUnits'
+
+// pushLinkRefusals reports what the link found that the runtime of the target cannot give the program (backend.Linked's refused).
+function pushLinkRefusals(mutates errs diag.ErrorList, refused ast.StringList)
+	for text in refused 'refused'
+		diag.pushUnplacedError(errs, code: diag.errTargetUnsupported, message: text.clone())
+	end 'refused'
+end 'pushLinkRefusals'
 
 // linkOptionsOf are the options of the entry and the link of the program of the compile c, of the project p and its modules' units.
 function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns backend.RuntimeOptions
@@ -2432,14 +2437,17 @@ function testOpensForeign(p ast.Project, units backend.UnitList) returns bool
 end 'testOpensForeign'
 
 // linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
-// each module's unit was made of (madeCode). A module that the build cache restored has none, so the compile uses no cache.
-function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known) returns ModelImage
+// each module's unit was made of (madeCode), or none, with the errors in errs, of a program that the link refuses. A module that the build
+// cache restored has none, so the compile uses no cache.
+function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, mutates errs diag.ErrorList) returns Option with ModelImage
 	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
 	var options = linkOptionsOf(c, p: p, units: units)
 	options.forModel = true
 	let linked = backend.linkProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, mapsSymbols: false, describes: true)
-	return ModelImage.make(linked, lowered: madeCode(known.products()))
+	pushLinkRefusals(errs, refused: linked.refused)
+	if linked.refused.count() > 0 then return Option.none
+	return Option.some(ModelImage.make(linked, lowered: madeCode(known.products())))
 end 'linkImage'
 
 // placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended

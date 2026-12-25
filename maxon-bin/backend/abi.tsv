@@ -51,6 +51,13 @@
 #   (the link narrows them and numbers their slots of __got, in the order of macOS's rows; a WebAssembly module declares every
 #   function of its rows, in their order, as the functions 0 and up), and the checker refuses a call of a
 #   function that has no row for the target's system (E3993).
+# workerImport	system	name	signature
+#   a function of a system's libraries that the worker of a foreign type calls, on a system whose programs make system calls
+#   and so have no import rows (linux): the image of a program with a foreign type names each in its dynamic section, and the
+#   loader that starts its worker binds it. The signature is that of the stub which calls the function, in C's types, as the
+#   types of its parameters, ->, and the type of its result (ptr or int; - for none on a side), or - for a function that the
+#   entry stub calls itself. tools/gen/abi writes maxon-bin/backend WorkerImport, a case for each row in the table's order,
+#   with its name and signature. A name is listed once in a system, and no two rows' names make one case.
 # signal	name	linux	macos	flags	words
 #   a signal: its number on Linux and on macOS (- where the system has none), Go's sigtable flags of it (notify, kill, throw,
 #   panic, default, goexit, setstack, unblock, ign; own, a signal whose notify the runtime keeps for itself; uncatchable,
@@ -73,8 +80,8 @@
 #   maxon-bin/ir/runtime_entries.tsv (access=name) name it by.
 # detail	name	text	doc
 #   a piece of text that the runtime and the compiler's code both spell: a piece of a report's detail between the parts a report
-#   gives by value (the access, an index, a count), the message of a panic that the interpreter raises too, or a piece of the
-#   protocol between an executable of tests and its runner: tools/gen/abi writes it as
+#   gives by value (the access, an index, a count), the message of a panic that the interpreter raises too, a piece of the
+#   protocol between an executable of tests and its runner, or the name of a role that a process is started for: tools/gen/abi writes it as
 #   `let name = text` to the runtime's file and as `export let name = text` to maxon-bin/ir's, so that none spells it twice.
 # waitReason	name	word	text	doc
 #   a reason a green thread parks for, which the runtime's park records in the green thread's record and the interpreter's park
@@ -414,6 +421,8 @@ const	foreignCallErrnoPlaceOffset	8	plain	runtime backend	-	where the record of 
 const	foreignCallLastErrorOffset	16	plain	runtime backend	-	where the stub writes GetLastError of a foreign call.
 const	foreignCallErrnoOffset	24	plain	runtime backend	-	where the stub writes errno of a foreign call.
 const	foreignCallArgumentsOffset	32	plain	runtime backend	-	where the argument words of a foreign call start in its record.
+
+const	foreignImageStampOffset	1	words	runtime backend	-	where g.foreignWorkers holds, after the count of the workers, the build ID of the code, which the link stamps there and a program copies to foreignStampOffset of each worker's section.
 
 # The link's table of the C functions of foreign types that live code reaches (g.foreignFunctions): the count of its rows, the rows,
 # and the bytes of their texts. A text is where its bytes are, as how far above the table, and its length.
@@ -1098,21 +1107,24 @@ const	selectorBytes	4	words	runtime	-	the size of a selector.
 # program writes no word of a reply, and believes none that the worker may have written.
 const	foreignVersionOffset	0	words	runtime	-	where the section holds the version of its layout, which the program writes before the worker starts.
 const	foreignKindOffset	1	words	runtime	-	where a request holds its kind.
-const	foreignNumberOffset	2	words	runtime	-	where a request holds its number, counted up from 1 for each worker and never used again.
+const	foreignNumberOffset	2	words	runtime	-	where a request holds its number, counted up from 1 for each worker and never used again; a zeroed section holds the request numbered 0, the worker's start (foreignKindStarted).
 const	foreignIndexOffset	3	words	runtime	-	where a look up and a call hold the index of the function they are of.
 const	foreignArgumentCountOffset	4	words	runtime	-	where a request holds the count of its argument words.
 const	foreignPlaceCountOffset	5	words	runtime	-	where a request holds the count of its places.
 const	foreignAreaEndOffset	6	words	runtime	-	where a request holds the length in bytes of its area.
 const	foreignReplyNumberOffset	7	words	runtime	-	where a reply holds the number of the request that it answers, which the worker writes last.
 const	foreignStatusOffset	8	words	runtime	-	where a reply holds its status.
-const	foreignReplyErrorOffset	9	words	runtime	-	where a reply holds GetLastError as the call left it, or the system's error of a library or a function that was not found.
+const	foreignReplyErrorOffset	9	words	runtime	-	where a reply holds GetLastError as the call left it, or the system's error of a library or a function that was not found, 0 where the system gives a text instead.
 const	foreignReplyErrnoOffset	10	words	runtime	-	where a reply holds the C runtime's errno as the call left it.
 const	foreignResultOffset	11	words	runtime	-	where a reply holds the result word: of a returned text, 0 for a null pointer and anything else for a text.
-const	foreignTextBytesOffset	12	words	runtime	-	where a reply holds the length in bytes of the returned text.
+const	foreignTextBytesOffset	12	words	runtime	-	where a reply holds the length in bytes of its text, which lies where the request's area ends: the text that a call returned, or the reason of a reply of foreignNotFound or foreignNotStarted.
+const	foreignStampOffset	13	words	runtime	-	where the section holds the build ID of the program's code, which the program writes before the worker starts and the worker compares with its own before anything else.
 const	foreignAreaOffset	14	words	runtime	-	where the area of a request starts, a multiple of foreignBlockAlignment.
 const	foreignBlockAlignment	16	plain	runtime	-	what the offset of a block in the area is a multiple of: the alignment of what C's malloc gives.
-const	foreignLayoutVersion	2	plain	runtime	-	the version of the section's layout.
+const	foreignLayoutVersion	3	plain	runtime	-	the version of the section's layout.
 const	foreignSectionBytes	1073741824	plain	runtime	-	the size of the section, reserved whole and committed as a call needs it.
+const	foreignReasonBytes	4096	plain	runtime	-	the most bytes of the text that gives the reason of a reply of foreignNotFound or foreignNotStarted: the worker cuts a longer one, and a longer length is no reply that a worker writes.
+const	foreignKindStarted	0	plain	runtime	-	the kind of the request numbered 0, the worker's start, which the worker answers by itself once it has mapped the section and found it to be of its program's layout and build.
 const	foreignKindLoad	1	plain	runtime	-	a request to load the library that its one argument names, after those loaded before it.
 const	foreignKindLookUp	2	plain	runtime	-	a request to find the function of an index: the offset of its stub in the program's code, and its name.
 const	foreignKindCallWord	3	plain	runtime	-	a request to call the function of an index, whose result is a word.
@@ -1120,13 +1132,13 @@ const	foreignKindCallText	4	plain	runtime	-	a request to call the function of an
 const	foreignKindClose	5	plain	runtime	-	a request to end by the C runtime's exit(0), which nothing answers.
 const	foreignOk	0	plain	runtime	-	the status of a request that was done.
 const	foreignNullText	1	plain	runtime	-	the status of a call for a text that gave a null pointer.
-const	foreignNotFound	2	plain	runtime	-	the status of a load or a look up that found nothing, whose detail is the system's error.
+const	foreignNotFound	2	plain	runtime	-	the status of a load or a look up that found nothing, whose reason is the system's error, or its text where the system gives one.
 const	foreignTooLarge	3	plain	runtime	-	the status of a call whose texts the section or the memory of the machine has no room for.
 const	foreignHoldsZero	4	plain	runtime	-	the status of a lent text that holds a zero byte, where C would end it.
-const	foreignCrashed	5	plain	runtime	-	the status of the request during which the worker died of an exception, whose detail is the exception's code.
+const	foreignCrashed	5	plain	runtime	-	the status of the request during which the worker died of an exception or a signal, whose detail is the exception's code or the signal's number.
 const	foreignExited	6	plain	runtime	-	the status of the request during which the library ended the worker, whose detail is the exit code.
 const	foreignEnded	7	plain	runtime	-	the status of every request after the worker died.
-const	foreignNotStarted	8	plain	runtime	-	the status of every request to a worker that was not started, whose detail is the Win32 error of the step that failed.
+const	foreignNotStarted	8	plain	runtime	-	the status of a worker's reply that it serves no request, whose text says why, and of every request to a worker that was not started, whose detail is the system's error of the step that failed.
 
 # A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
 # with its record at the top of the reserve, so a stack given back to the system takes its record with it.
@@ -1454,6 +1466,8 @@ const	linuxSysGetsockopt	55	plain	runtime model	209	getsockopt(fd, level, option
 const	linuxSysPrlimit64	302	plain	runtime model	261	prlimit64(pid, resource, new limit, old limit): reads or sets a limit of a process, 0 for the caller, as Go's syscall package does.
 const	linuxSysUname	63	plain	runtime	160	uname(buffer): fills a struct new_utsname, whose nodename is the machine's name.
 const	linuxSysPpoll	271	plain	runtime model	73	ppoll(fds, count, timeout, signal mask, size of the mask): which of the fds are ready now, where the timeout is a timespec of 0.
+const	linuxSysMemfdCreate	319	plain	runtime	279	memfd_create(name, flags): a file of memory that no directory names.
+const	linuxSysFallocate	285	plain	runtime	47	fallocate(fd, mode, offset, length): the storage of a range of a file, given at once, so that storage which the system refuses is an error of this call and not a SIGBUS at a later write.
 
 # epoll and eventfd.
 const	linuxEpollCloexec	0x80000	plain	runtime model	-	EPOLL_CLOEXEC: the event queue is closed in a child that execs.
@@ -1570,6 +1584,20 @@ const	linuxFpXstateMagic1	0x46505853	plain	model	-	FP_XSTATE_MAGIC1: the word th
 const	linuxFpXstateMagic2	0x46505845	plain	model	-	FP_XSTATE_MAGIC2: the word after the XSAVE state of a signal's frame.
 const	linuxX64XstateHeaderOffset	512	plain	model	-	where an XSAVE area holds xstate_bv, the features whose state it holds, after the FXSAVE area.
 const	linuxX64XstateAvxOffset	576	plain	model	-	where an XSAVE area holds the upper halves of ymm0 to ymm15, 16 bytes each, after its header: the offset CPUID's leaf 0xD gives the AVX state.
+
+# A file of memory and its seals (<linux/memfd.h>, <linux/fcntl.h>, <linux/falloc.h>), the same on x64 and arm64.
+const	linuxMfdCloexec	1	plain	runtime	-	MFD_CLOEXEC: a file of memory that an execve closes.
+const	linuxMfdAllowSealing	2	plain	runtime	-	MFD_ALLOW_SEALING: a file of memory that takes seals.
+const	linuxFcntlAddSeals	1033	plain	runtime	-	F_ADD_SEALS: fcntl adds seals to a file of memory.
+const	linuxFcntlGetSeals	1034	plain	runtime	-	F_GET_SEALS: fcntl gives the seals of a file of memory.
+const	linuxSealSeal	1	plain	runtime	-	F_SEAL_SEAL: no further seal may be added.
+const	linuxSealShrink	2	plain	runtime	-	F_SEAL_SHRINK: the file cannot be made shorter.
+const	linuxSealGrow	4	plain	runtime	-	F_SEAL_GROW: the file cannot be made longer.
+const	linuxFallocAllocateRange	0	plain	runtime	-	FALLOC_FL_ALLOCATE_RANGE: the mode of a fallocate that gives a range its storage and changes nothing that it reads as.
+
+# dlopen (<dlfcn.h>), the same in glibc and musl, on x64 and arm64.
+const	linuxRtldNow	2	plain	runtime	-	RTLD_NOW: every reference of a library is bound as it is loaded.
+const	linuxRtldLocal	0	plain	runtime	-	RTLD_LOCAL: no library loaded later binds to a library's names.
 
 # A system call that fails returns -errno, a word in the last page of the address space.
 const	linuxErrnoLimit	4096	plain	runtime backend model	-	one past the largest errno: a result above the word -linuxErrnoLimit is a failure.
@@ -2373,6 +2401,16 @@ import	macos	host_processor_info	-	-
 import	macos	dlopen	-	-
 import	macos	dlsym	-	-
 
+# What the worker of a foreign type calls of the libraries of Linux, glibc's and musl's alike: libc's start of the worker, the
+# loader's dlopen, dlsym and dlerror, the place of errno, signal and C's exit. The loader binds them in this order.
+workerImport	linux	__libc_start_main	-
+workerImport	linux	dlopen	ptr int -> ptr
+workerImport	linux	dlsym	ptr ptr -> ptr
+workerImport	linux	dlerror	- -> ptr
+workerImport	linux	__errno_location	- -> ptr
+workerImport	linux	signal	int ptr -> ptr
+workerImport	linux	exit	int -> -
+
 # The kernel32 functions a PE may call, by their names: every one the runtime, its tests and the entry stub name. A PE imports the
 # ones its live code calls. Win64 passes a variadic word as a named one, so no row has fixed words.
 import	windows	AddVectoredContinueHandler	-	-
@@ -2743,6 +2781,13 @@ const	maxLeaksReported	8	plain	runtime ir	-	the most groups of leaked boxes that
 detail	testProtocolWrapper	@@maxon-test@@	what brackets each record of the protocol between an executable of tests and its runner, maxon's TestProtocolWrapper.
 detail	testProtocolCompletedTag	.	the tag of the last record of the protocol, the end of a process that main's return or Process.exit ended.
 detail	testTokenArgument	--descendant-token=	the start of the argument that gives an executable of tests the token of its launch.
+
+# The marker that starts a process to serve a role in place of its program (runtime/startroles.maxon) is its first argument: the byte
+# startMark and the role's name. The entry stub of an x64 Linux program reads the marker of a foreign library's worker itself,
+# before the runtime starts.
+const	startMark	1	plain	runtime backend	-	the control byte that begins a marker, which no argument that is typed begins with.
+const	startRefusedExitCode	127	plain	runtime backend	-	what a process started with a marker that it cannot serve exits with.
+detail	foreignRoleName	maxon-foreign	the name of the role of a foreign library's worker.
 
 # The environment variables the runtime reads, each also named by the compiler's code where its row says so, and the words of
 # their values that both sides spell.

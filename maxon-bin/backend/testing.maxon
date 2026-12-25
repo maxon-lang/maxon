@@ -62,11 +62,22 @@ end 'runImageOutput'
 // imageRunDeadlineMs is how long a test's image may run: a backstop against a hang, far above what any test image takes.
 let imageRunDeadlineMs = 60000 as WaitDeadlineMs
 
-// runImageCollected writes the image, runs it and deletes it, and gives what it wrote and its exit code, whatever it is.
-function runImageCollected(consumes image Image, name String) returns MxCollectedOutput
+// runImageCollected writes the image, runs it with the arguments and deletes it, and gives what it wrote and its exit code, whatever it
+// is. under names a program to run in the image's place with the image's path as its first argument, as a system's loader is run.
+function runImageCollected(consumes image Image, name String, arguments StringArray = StringArray.create(0), consumes under Option with FilePath = Option.none) returns MxCollectedOutput
 	let path = imageTempPath(name)
 	writeTestImage(image, path: path, attachable: false)
-	let out = try MxSubprocess.run(Executable.path(imageTempPath(name)), arguments: Array.create(0), deadline: imageRunDeadlineMs) otherwise (failure) 'unrun'
+	var program = imageTempPath(name)
+	var given = StringArray.create(0)
+	match consumes under 'loader'
+		some(loader) then program = loader
+		none then break 'loader'
+	end 'loader'
+	if program.path != path.path then given.push(path.path.clone())
+	for argument in arguments 'arguments'
+		given.push(argument.clone())
+	end 'arguments'
+	let out = try MxSubprocess.run(Executable.path(program), arguments: given, deadline: imageRunDeadlineMs) otherwise (failure) 'unrun'
 		panic("cannot run {name}: {failure.displayReason()}")
 	end 'unrun'
 	if project.removeAfterRun(path).count() > 0 then panic("cannot delete {path.path}")

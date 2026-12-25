@@ -914,6 +914,7 @@ export type Selector
 
 	// contextInto reads the running thread's context into dst.
 	function contextInto(mutates self, dst MReg)
+		mir.readsContext = true
 		match arch 'arch'
 			x64 then self.x64ContextInto(dst)
 			arm64 then self.arm64ContextInto(dst)
@@ -1121,6 +1122,7 @@ export type Selector
 	// callRegister calls the code at the address in a register by the internal convention with the arguments of the
 	// call being selected.
 	function callRegister(mutates self, code MReg)
+		mir.callsRegister = true
 		match arch 'arch'
 			x64 then self.x64CallRegister(code)
 			arm64 then self.arm64CallRegister(code)
@@ -2585,9 +2587,12 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
 	sel.u.setSectionPushes(fn.belowFrame)
-	if not holdsReturn(fn) then sel.u.setSectionNeverReturns()
+	if not holdsReturn(fn) then sel.u.noteSection(SectionNote.neverReturns)
+	if fn.readsContext then sel.u.noteSection(SectionNote.readsContext)
+	if fn.callsRegister then sel.u.noteSection(SectionNote.callsRegister)
 	if sel.allocator.verifies 'flags'
-		let problems = checkEncodedFlags(fn, lay: sel.layout)
+		var problems = checkEncodedFlags(fn, lay: sel.layout)
+		problems.append(checkNotedReach(fn))
 		if problems.count() > 0 then panic("backend: {fn.symbol} is encoded wrong: {problems.get(0)}")
 		sel.allocator.spiller.clock.lap(EmitPhase.verification)
 	end 'flags'

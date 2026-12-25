@@ -45,7 +45,7 @@ export type RuntimeOptions
 	export var attachable as bool
 	// forModel has the link keep the runtime's functions that the machine model calls and nothing of a program does (schedulerChoice).
 	export var forModel as bool
-	// servesForeign has the entry serve a process started as a foreign library's worker (emitForeignRole). It is set for a program that
+	// servesForeign has the entry serve a process started as a foreign library's worker (emitForeignRole, emitLinuxForeignRole). It is set for a program that
 	// can open one alone, so that every other program's entry is without the call.
 	export var servesForeign as bool
 	// forcedSharing is how a test has the link split its work (table.Shares).
@@ -106,8 +106,8 @@ end 'entryStubOf'
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
 		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers] as ir.RtList
 		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
@@ -121,12 +121,13 @@ function definedGlobals(target ast.Target) returns ir.RtList
 end 'definedGlobals'
 
 // globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, a slot for a standard
-// stream's, the hash state's and the environment store's words, else a word.
+// stream's, the hash state's and the environment store's words, the count of foreign workers with the image's stamp after it, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
 	if rt == ir.Rt.rtStdin or rt == ir.Rt.rtStdout or rt == ir.Rt.rtStderr then return slotBytes
 	if rt == ir.Rt.rtHashState then return hashStateBytes
 	if rt == ir.Rt.rtEnvironment then return environmentStoreBytes
+	if rt == ir.Rt.rtForeignWorkers then return foreignImageStampOffset + wordBytes
 	return wordBytes
 end 'globalBytes'
 
@@ -149,7 +150,7 @@ end 'newRuntimeUnit'
 // functions the entry calls.
 function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
 	let stub = entryStubOf(target)
-	if options.servesForeign and stub != EntryStub.x64Windows then panic("backend: a foreign library's worker is served on x64 Windows alone")
+	if options.servesForeign and stub != EntryStub.x64Windows and stub != EntryStub.x64Linux then panic("backend: a foreign library's worker is served on x64 Windows and x64 Linux alone")
 	if stub == EntryStub.wasm32Wasi then return emitWasmRuntime(calls, options: options, platform: target)
 	let count = options.countAllocations
 	var u = newRuntimeUnit(stub, options: options)
@@ -159,7 +160,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	keepDebugStreamNames(u, options: options, a: target.arch)
 	match stub 'entry'
 		x64Windows then emitEntry(u, start: entryStart, options: options)
-		x64Linux then emitLinuxEntry(u, count: count)
+		x64Linux then emitLinuxEntry(u, count: count, servesForeign: options.servesForeign)
 		arm64Linux then emitArm64LinuxEntry(u, count: count)
 		arm64Macos then emitArm64MacosEntry(u, count: count)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
@@ -196,7 +197,15 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		arm64Macos then emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'interrupt'
-	if options.servesForeign then emitWorkerConsoleHandler(u)
+	if options.servesForeign 'foreign'
+		match stub 'role'
+			x64Windows then emitWorkerConsoleHandler(u)
+			x64Linux then emitLinuxForeignRole(u)
+			arm64Linux or
+			arm64Macos or
+			wasm32Wasi then panic("backend: {stub.name} has no role of a foreign library's worker")
+		end 'role'
+	end 'foreign'
 	if hasSignals(target.system) 'dump'
 		match target.arch 'arch'
 			x64 then emitX64DumpHandler(u)

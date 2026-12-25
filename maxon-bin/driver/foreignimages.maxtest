@@ -1,5 +1,6 @@
-// What a program's image for x64-windows, the one target that calls C, holds of the foreign runtime: all of it where the program
-// declares a foreign type, and nothing where it declares none. The images are linked and read, on every host, and never run.
+// What a program's image holds of the foreign runtime: for x64-windows, the one target that calls C, all of it where the program
+// declares a foreign type and nothing where it declares none, and for Linux nothing, in a static image, where it declares none.
+// The images are linked and read, on every host, and never run.
 
 // plainImageSource declares no foreign type. It names a foreign pointer and a ForeignPointer, which every target may, and starts
 // the scheduler.
@@ -16,27 +17,31 @@ let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMapping
 
 // LinkedImage is a linked executable's text and the map of its code's symbols.
 type LinkedImage
-	export var image as String
+	export var bytes as ByteArray
 	export var map as String
 
-	static function make(consumes image String, consumes map String) returns Self
-		return Self{image: image, map: map}
+	static function make(consumes bytes ByteArray, consumes map String) returns Self
+		return Self{bytes: bytes, map: map}
 	end 'make'
 end 'LinkedImage'
 
-function linkedImage(made TestDirectory, shared SharedRuntime, name String, source String) returns LinkedImage
-	let target = ast.Target.windowsX64()
-	let exe = stagedExecutable(made.path, name: name, target: target)
+function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String) returns LinkedImage
+	let exe = stagedExecutable(made.path, name: name, target: platform)
 	var options = testOptions(shared.blankOptions())
-	options.target = target.clone()
+	options.target = platform.clone()
 	options.emitMap = true
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("foreign images: {name} does not compile: {joinErrors(errs)}")
 	let bytes = try File.readBinary(try FilePath.from(exe) otherwise panic("foreign images: {exe} is not a path")) otherwise panic("foreign images: cannot read {exe}")
 	let map = try File.readText(try FilePath.from("{exe}.map") otherwise panic("foreign images: {exe} has no map path")) otherwise panic("foreign images: cannot read the map of {exe}")
-	return LinkedImage.make(String.from(bytes), map: map)
+	return LinkedImage.make(bytes, map: map)
 end 'linkedImage'
+
+// sharedFor is the runtime a program for platform links with.
+function sharedFor(made TestDirectory, platform ast.Target) returns SharedRuntime
+	return prepareCachedRuntime(platform, cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome(), cache: TestCache.cold))
+end 'sharedFor'
 
 // requireWorkerParts holds each of the parts to being there, or each to being absent.
 function requireWorkerParts(linked LinkedImage, present bool, of String)
@@ -44,17 +49,44 @@ function requireWorkerParts(linked LinkedImage, present bool, of String)
 	for symbol in workerSymbols 'symbols'
 		if linked.map.contains(symbol) != present then panic("foreign images: the map of {of} {found}{symbol}")
 	end 'symbols'
+	let text = String.from(linked.bytes.clone())
 	for imported in workerImports 'imports'
-		if linked.image.contains(imported) != present then panic("foreign images: the image of {of} {found} {imported}")
+		if text.contains(imported) != present then panic("foreign images: the image of {of} {found} {imported}")
 	end 'imports'
 end 'requireWorkerParts'
 
 test 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
 	var made = TestDirectory.make("images", of: "foreign")
-	let shared = prepareCachedRuntime(ast.Target.windowsX64(), cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome(), cache: TestCache.cold))
-	let calling = linkedImage(made, shared: shared, name: "calling", source: callingImageSource)
-	let plain = linkedImage(made, shared: shared, name: "plain", source: plainImageSource)
+	let windows = ast.Target.windowsX64()
+	let shared = sharedFor(made, platform: windows)
+	let calling = linkedImage(made, shared: shared, platform: windows, name: "calling", source: callingImageSource)
+	let plain = linkedImage(made, shared: shared, platform: windows, name: "plain", source: plainImageSource)
 	made.ended()
 	requireWorkerParts(calling, present: true, of: "a program with a foreign type")
 	requireWorkerParts(plain, present: false, of: "a program without one")
 end 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
+
+// What an image that the system's loader binds names: the loader's libraries and two of the functions a worker calls.
+let loaderNames = ["libc.so.6", "__libc_start_main", "__errno_location"]
+
+// The program headers of a static image: one PT_LOAD each for the code, the read-only data and the data.
+let staticImageHeaders = 3
+
+test 'a Linux program without a foreign type is a static image of three segments that imports nothing and holds nothing of a worker'
+	var made = TestDirectory.make("images", of: "foreign")
+	for platform in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'platforms'
+		let plain = linkedImage(made, shared: sharedFor(made, platform: platform), platform: platform, name: "plain", source: plainImageSource)
+		let start = try target.elfStart(plain.bytes) otherwise panic("foreign images: the headers of the image for {platform.name()} run past its end")
+		let loads = try target.elfLoads(plain.bytes) otherwise panic("foreign images: the headers of the image for {platform.name()} run past its end")
+		// Three headers, all of them PT_LOAD: no PT_DYNAMIC and no PT_GNU_STACK.
+		if start.headerCount != staticImageHeaders or loads.count() != staticImageHeaders then panic("foreign images: the image for {platform.name()} has {start.headerCount} program headers, {loads.count()} of them segments")
+		let text = String.from(plain.bytes.clone())
+		for name in loaderNames 'names'
+			if text.contains(name) then panic("foreign images: the image for {platform.name()} names {name}")
+		end 'names'
+		for symbol in workerSymbols 'symbols'
+			if plain.map.contains(symbol) then panic("foreign images: the map of the image for {platform.name()} has{symbol}")
+		end 'symbols'
+	end 'platforms'
+	made.ended()
+end 'a Linux program without a foreign type is a static image of three segments that imports nothing and holds nothing of a worker'

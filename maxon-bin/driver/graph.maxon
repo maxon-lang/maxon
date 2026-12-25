@@ -963,6 +963,14 @@ function programTask(mutates run Run, mutates p ast.Project, known Known, ready 
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
 end 'programTask'
 
+// keepImage keeps an image that the link made in memory, and what it says of the program.
+function keepImage(mutates run Run, consumes image ModelImage)
+	run.scheduled = image.linked.scheduled
+	run.startsHostProcess = image.linked.startsHostProcess
+	run.code = LinkedCode.make(Hex.encode(image.linked.buildId), bytes: image.linked.codeBytes)
+	run.image = Option.some(image)
+end 'keepImage'
+
 // linkTask is linkUnits on the project, which holds the modules' homes from then on, with each module's unit; a compile whose
 // goal is the units keeps them instead (made), and one whose goal is the image links them in memory (linkImage).
 function linkTask(mutates run Run, mutates p ast.Project, known Known, ready frozen with Ready, mutates errs diag.ErrorList)
@@ -976,11 +984,10 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		return
 	end 'units'
 	if run.compile.goal == Goal.image 'image'
-		let image = linkImage(run.compile, p: p, units: units, ready: ready.units, known: known)
-		run.scheduled = image.linked.scheduled
-		run.startsHostProcess = image.linked.startsHostProcess
-		run.code = LinkedCode.make(Hex.encode(image.linked.buildId), bytes: image.linked.codeBytes)
-		run.image = Option.some(image)
+		match consumes linkImage(run.compile, p: p, units: units, ready: ready.units, known: known, errs: errs) 'linked'
+			some(image) then keepImage(run, image: image)
+			none then return
+		end 'linked'
 		return
 	end 'image'
 	var delivered as Option with ast.Delivery

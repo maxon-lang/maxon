@@ -247,6 +247,31 @@ test 'a function of a component has its core signature, and the case of its name
 	Expect.contains(code, needle: "\t\twasiCliExit026ExitWithCode or\n\t\twasiClocksMonotonicClock026SubscribeDuration or\n\t\twasiCliStdout026GetStdout gives TargetSystem.wasi\n", message: "each function's system")
 end 'a function of a component has its core signature, and the case of its name spells the punctuation as words'
 
+// smallWorkerImports are the rows of a function that the entry stub calls itself and of three that stubs call, one of them
+// under the C name that the small table imports for macOS.
+let smallWorkerImports = "import\tmacos\tdlopen\t-\t-\nworkerImport\tlinux\t__libc_start_main\t-\nworkerImport\tlinux\tdlopen\tptr int -> ptr\nworkerImport\tlinux\tdlerror\t- -> ptr\nworkerImport\tlinux\texit\tint -> -\n"
+
+test 'a worker import is a case of the backend\'s WorkerImport with its C name and signature, and none of HostImport'
+	let outs = accepted("{smallTable()}{smallWorkerImports}", what: "the table with worker imports")
+	let code = fixture.outputCode(outs, path: backendOutput)
+	Expect.contains(code, needle: "enum WorkerImport\n\t// libcStartMain is the function __libc_start_main\n\tlibcStartMain\n", message: "a case for each row, in the table's order")
+	Expect.contains(code, needle: "\t\tlibcStartMain gives \"__libc_start_main\"\n\t\tdlopen gives \"dlopen\"\n\t\tdlerror gives \"dlerror\"\n\t\texit gives \"exit\"\n", message: "each case's C name")
+	Expect.contains(code, needle: "\t\tlibcStartMain gives Option.none\n\t\tdlopen gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.pointer), ast.CValue.scalar(ast.CType.int32)], result: Option.some(ast.CValue.scalar(ast.CType.pointer))))\n\t\tdlerror gives Option.some(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.some(ast.CValue.scalar(ast.CType.pointer))))\n\t\texit gives Option.some(ast.ForeignSignature.make(ast.CValues from [ast.CValue.scalar(ast.CType.int32)], result: Option.none))\n", message: "each case's signature, none for a function with no stub")
+	if fixture.outputCode(outs, path: importsOutput).contains("libcStartMain") then panic("a worker import is a case of HostImport")
+	if fixture.outputCode(accepted(smallTable(), what: "the small table"), path: backendOutput).contains("WorkerImport") then panic("a table of no worker import declares WorkerImport")
+end 'a worker import is a case of the backend\'s WorkerImport with its C name and signature, and none of HostImport'
+
+// workerImportRefusals are worker import rows added to the small table, whose rows end at line 11, and the refusal of each.
+let workerImportRefusals = [["workerImport\twindows\tdlopen\t-\n", ":12: a workerImport row is of a system whose programs make system calls, and windows's do not: write an import row"], ["workerImport\tplan9\tdlopen\t-\n", ":12: a workerImport row is of a system of the target table: windows, linux, macos, wasi, not plan9"], ["workerImport\tlinux\tdlopen\tptr long -> ptr\n", ":12: \"long\" is none of its column's words: write ptr or int"], ["workerImport\tlinux\tdlopen\tptr\n", ":12: \"ptr\" is none of its column's words: write - or <types> -> <types>"], ["workerImport\tlinux\tdlopen\t- -> ptr ptr\n", ":12: dlopen returns more than one value, and a function of C returns at most one"], ["workerImport\tlinux\tdlopen\t-\nworkerImport\tlinux\tdlopen\t-\n", ":13: the function dlopen is listed twice for linux"], ["workerImport\tlinux\tget_x\t-\nworkerImport\tlinux\tgetX\t-\n", ":13: the functions getX of linux and get_x of linux are both the case getX of WorkerImport"]]
+
+test 'a malformed worker import row is refused at its line'
+	for c in workerImportRefusals 'rows'
+		let rows = try c.get(0) otherwise panic("a worker import refusal's rows")
+		let refusal = try c.get(1) otherwise panic("a worker import refusal's refusal")
+		Expect.contains(tableProblem("{smallTable()}{rows}"), needle: refusal, message: rows)
+	end 'rows'
+end 'a malformed worker import row is refused at its line'
+
 // violationRows are two kinds of violation, whose second's reports end in a tail, and an access that a report names, after the
 // small table's rows, which end at line 11.
 let violationRows = "violation\tleak\tleak\t-\ta value still live at the end.\nviolation\tprovenAccess\tproven access out of range\t: the proof is wrong\tan access past the end.\naccess\tpop\ta pop\tthe move of the last element.\n"

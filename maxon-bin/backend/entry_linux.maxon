@@ -42,10 +42,26 @@ let stackUnmapped = "the runtime could not map the main thread's stack"
 
 let signalStackUnmapped = "the runtime could not give a thread its signal stack (mmap, mprotect or sigaltstack failed)"
 
+// The code that is in the image of a program that can open a foreign library alone: the branch of the entry into the worker's role,
+// the main that the role has C call, and a signal's handler that only returns.
+let foreignRoleSymbol = "foreign worker's entry"
+
+let foreignRoleMainSymbol = "foreign worker's main"
+
+let foreignSignalSymbol = "foreign worker's signal handler"
+
+// foreignMarkerIndex is where the worker's argument vector has its marker, after the program's path.
+let foreignMarkerIndex = 1
+
+// noStartFunction is the init and the fini that the worker gives C's start.
+let noStartFunction = 0
+
+let foreignRoleUnloaded = "maxon: a foreign library's worker was started without the system's loader; a program is never started with its marker by hand\n"
+
 // emitLinuxEntry writes the executable's entry point, where the kernel starts the process with rsp at the argument count.
 // It zeroes the frame pointer before it runs main, as System V has the deepest frame mark itself, which ends a walk of the
 // main thread's frames at the entry.
-function emitLinuxEntry(mutates u CodeUnit, count bool)
+function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: rsp)
 	u.asm.movImm(rax, imm: linuxStdinFd)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdin), src: rax)
@@ -53,6 +69,7 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: rax)
 	u.asm.movImm(rax, imm: linuxStderrFd)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
+	if servesForeign then u.asm.callSymbol(foreignRoleSymbol)
 	let unpublished = u.asm.newLabel()
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
@@ -75,6 +92,83 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	emitStubPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
 
+// emitLinuxForeignRole writes the branch of the entry into the role of a foreign library's worker, and the code that the role gives C.
+//
+// The entry calls the branch before fs, the signal stack and the fault actions are set: the process is C's, whose loader has set fs, and
+// the worker has none of the three. It returns with the stack as it was in a process whose first argument is not the worker's marker.
+// Until then it leaves rdx as the entry had it, where System V's loader passes the function that ends the libraries it loaded.
+//
+// In the worker it goes on as C's own _start does (glibc's start.S), with no init and no fini of the image's. The call of C is a plain
+// one and never goes through rt.hostCall, which would take what C keeps at fs for the runtime's context. The kernel reads no dynamic
+// section, so the word of the import is still 0 in a process that was started by hand with no loader, which is refused.
+function emitLinuxForeignRole(mutates u CodeUnit)
+	let start = rax
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignRoleSymbol)
+	let ordinary = u.asm.newLabel()
+	let unloaded = u.asm.newLabel()
+	u.asm.loadSymbol(start, symbol: ir.rtSymbol(ir.Rt.rtProcessStart))
+	u.asm.load(rcx, base: start, disp: 0)
+	u.asm.cmpImm(rcx, imm: foreignMarkerIndex)
+	u.asm.jcc(MCond.belowEqual, label: ordinary)
+	let marker = foreignMarker()
+	u.asm.load(rsi, base: start, disp: (1 + foreignMarkerIndex) * wordBytes)
+	u.asm.leaData(rdi, dataOffset: u.data.textOffset(marker))
+	u.asm.movImm(rcx, imm: marker.byteLength() as FullRangeInt)
+	// It stops at the first byte that differs, so it reads nothing past the end of a shorter argument.
+	u.asm.repeCmpsb()
+	u.asm.jcc(MCond.notEqual, label: ordinary)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.load(r11, base: rcx, disp: foreignImportDisp(WorkerImport.libcStartMain))
+	u.asm.jumpIfZero(r11, label: unloaded)
+	emitDeepestFrame(u)
+	u.asm.mov(x64LinuxHostArg(5), src: rdx)
+	u.asm.leaSymbol(x64LinuxHostArg(0), symbol: foreignRoleMainSymbol)
+	u.asm.load(x64LinuxHostArg(1), base: start, disp: 0)
+	u.asm.lea(x64LinuxHostArg(2), base: start, disp: wordBytes)
+	u.asm.movImm(x64LinuxHostArg(3), imm: noStartFunction)
+	u.asm.movImm(x64LinuxHostArg(4), imm: noStartFunction)
+	// The stack's end is the seventh argument, and pushed twice it keeps the stack pointer a multiple of 16, which an older glibc's
+	// loader may not have left it.
+	u.asm.andImm(rsp, imm: -x64StackAlignment)
+	u.asm.push(start)
+	u.asm.push(start)
+	u.callRegister(r11)
+	u.asm.ud2()
+	u.asm.bind(ordinary)
+	u.asm.ret()
+	emitLineAndExit(u, at: unloaded, line: foreignRoleUnloaded, code: startRefusedExitCode)
+	emitForeignRoleMain(u)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignSignalSymbol)
+	u.asm.ret()
+end 'emitLinuxForeignRole'
+
+// emitForeignRoleMain writes the main that C calls in the worker (System V: argc in rdi, argv in rsi), which goes on as rt.serveForeign
+// with argv and the address of the signal handler that only returns. That never returns, so C's registers are not kept, and the stack is
+// as a call leaves it in either convention.
+function emitForeignRoleMain(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(foreignRoleMainSymbol)
+	u.asm.mov(x64InternalArg(0), src: x64LinuxHostArg(1))
+	u.asm.leaSymbol(x64InternalArg(1), symbol: foreignSignalSymbol)
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+end 'emitForeignRoleMain'
+
+// foreignMarker is the first argument of a foreign library's worker, zero-terminated.
+function foreignMarker() returns String
+	var bytes = ByteArray.create(0)
+	target.pushU8(bytes, v: startMark)
+	bytes.append(ir.foreignRoleName.toByteArray())
+	target.pushZeros(bytes, n: 1)
+	return String.from(bytes)
+end 'foreignMarker'
+
+// foreignImportDisp is where the word of an import lies from the first of them (g.foreignImports).
+function foreignImportDisp(kind WorkerImport) returns Imm32
+	return imm32Of(try kind.ordinal * wordBytes otherwise panic("backend: an import past memory"))
+end 'foreignImportDisp'
+
 // emitDeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread: a walk of its frames ends at a frame
 // record that holds 0. A thread that clone starts holds its parent's frame pointer, which would lead a walk into the parent's
 // stack.
@@ -86,14 +180,20 @@ end 'emitDeepestFrame'
 // is not to run: before fs points at the main thread's context, which it reads at its exit door, or before the thread has
 // the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
 function emitContextlessPanic(mutates u CodeUnit, at LabelID, message String)
+	emitLineAndExit(u, at: at, line: "panic: {message}\n", code: fatalExitCode)
+end 'emitContextlessPanic'
+
+// emitLineAndExit writes, at a label, the end of a process that no part of the runtime serves: the stub writes the line to standard error
+// itself and exits with the code.
+function emitLineAndExit(mutates u CodeUnit, at LabelID, line String, code FullRangeInt)
 	u.asm.bind(at)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(line))
 	u.asm.load(rdx, base: rax, disp: 0)
 	u.asm.lea(rsi, base: rax, disp: wordBytes)
 	emitStderrSyscall(u)
-	u.asm.movImm(rdi, imm: fatalExitCode)
+	u.asm.movImm(rdi, imm: code)
 	emitExit(u, system: ast.TargetSystem.linux)
-end 'emitContextlessPanic'
+end 'emitLineAndExit'
 
 // stubSyscall makes the system call of a number with the words in the registers of the system call convention.
 function stubSyscall(mutates u CodeUnit, number FullRangeInt)

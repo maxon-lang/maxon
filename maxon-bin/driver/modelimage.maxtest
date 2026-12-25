@@ -343,12 +343,17 @@ let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 
 // modelProgramOfSource is source, a test of the runtime called name, compiled for the machine model, which must compile.
 function modelProgramOfSource(name String, source String) returns ModelProgram
 	var made = TestDirectory.make("model-faults", of: name)
-	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
-	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
-	let program = modelProgramAt(file)
+	let program = modelProgramAt(writtenSource(made, name: name, source: source))
 	made.ended()
 	return program
 end 'modelProgramOfSource'
+
+// writtenSource is the path of the file called name that it writes source to in a test's directory.
+function writtenSource(made TestDirectory, name String, source String) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
+	return file
+end 'writtenSource'
 
 // outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
 // ended with the link name of its main and the addresses of main and of the code's start.
@@ -529,3 +534,19 @@ let changedReturnSource = "function main() returns ExitCode\n\tlet other = green
 test 'a return changed to rt.returnPreempt goes through the stub on the machine model to where it was, with what was returned'
 	assertExitsWriting("changed-return", source: changedReturnSource, expected: "sum 14, changed 0, asked 0\n", label: "what the program of changed returns wrote")
 end 'a return changed to rt.returnPreempt goes through the stub on the machine model to where it was, with what was returned'
+
+// unlinkedSource names rt.heapProfilePath, which only a build given --heap-profile defines.
+let unlinkedSource = "function main() returns ExitCode\n\tprint(\"\{__Raw.heapProfilePathAddress()\}\")\n\treturn 0\nend 'main'\n"
+
+test 'a program that the link refuses is an error of its compile for the machine model too'
+	var made = TestDirectory.make("model-run", of: "unlinked")
+	let file = writtenSource(made, name: "unlinked", source: unlinkedSource)
+	let process = TestProcess.start()
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileForModel(file, given: process.options(project.findHome(), cache: TestCache.cold), errs: errs)
+	process.ended()
+	made.ended()
+	if compiled.isSome() then panic("model image: a program that the link refuses has an image")
+	let refused = "reaches 'rt.heapProfilePath', which no unit of the program defines"
+	if errs.count() != 1 or not joinErrors(errs).contains(refused) then panic("model image: expected one error that {refused}, got {joinErrors(errs)}")
+end 'a program that the link refuses is an error of its compile for the machine model too'

@@ -95,3 +95,50 @@ test 'a kept unit keeps the layout of what a foreign function takes and returns'
 	let record = "record of 24 at 8: uint8@0 float64@8 int32@16"
 	if kept.args.count() != 2 or got != "{record}; scalar of 2 at 2: uint16@0; {record}" then panic("the kept signature is {got}")
 end 'a kept unit keeps the layout of what a foreign function takes and returns'
+
+// roleTableImage is the image of an entry that names the table of the stubs of the worker's own code, beside a program with a foreign
+// function of the signature of one of them.
+function roleTableImage(platform ast.Target) returns Linked
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignRoleStubs))
+	u.asm.leaSymbol(rax, symbol: foreignStubTableSymbol)
+	u.asm.ret()
+	var program = CodeUnit.new()
+	emitForeignStubTable(program, signatures: [stubSignature([ast.CType.int32], result: Option.none)], platform: platform)
+	var role = CodeUnit.new()
+	emitForeignStubTable(role, symbol: foreignRoleTableSymbol, signatures: foreignRoleSignatures(platform.system), platform: platform)
+	var shares = table.Shares.make(Option.none)
+	return link(LinkUnits.make(freeze(UnitList.create(0)), own: [u, program, role] as UnitList), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: true, describesLines: false, describes: false, countsCopies: false)
+end 'roleTableImage'
+
+// roleStubOf is the line of the symbol map of the stub that the entry which a word of the table leads to jumps to, or none for a word of
+// 0. The table is all that the image has in its read-only data.
+function roleStubOf(linked Linked, index Count) returns String
+	let image = linked.image.file.clone()
+	let word = target.readLittle(image, at: try linked.image.constOffset + index * wordBytes otherwise panic("an address past the image"), width: wordBytes)
+	if word == 0 then return "none"
+	let field = try linked.image.constRva - word + 1 otherwise panic("an address past the image")
+	let distance = target.readLittle(image, at: try linked.image.codeOffset + (field - linked.image.textRva) otherwise panic("an address past the image"), width: linkFieldBytes)
+	// The distance is a signed 32-bit number, and an address of an image has 32 bits.
+	let address = try (field + linkFieldBytes + distance) and 0xFFFFFFFF otherwise panic("an address past the image")
+	let stub = "{address:08x} "
+	for line in linked.symbolMap.split("\n") 'symbols'
+		if line.startsWith(stub) then return line.clone()
+	end 'symbols'
+	return "a jump to {stub}"
+end 'roleStubOf'
+
+test 'the table of the stubs of a worker leads to the stub of each import that it calls, and has 0 for the others'
+	let linux = ["none", "(ptr,i32) ptr", "(ptr,ptr) ptr", "() ptr", "() ptr", "(i32,ptr) ptr", "(i32) void"]
+	let windows = ["none", "none", "none", "none", "none", "none", "(i32) void"]
+	for (platform, expected) in [(ast.Target.linuxX64(), linux), (ast.Target.windowsX64(), windows)] 'platforms'
+		let linked = roleTableImage(platform)
+		for (i, kind) in WorkerImport.allCases.enumerated() 'imports'
+			let got = roleStubOf(linked, index: i as Count)
+			let stub = expected.get(i)
+			if got != stub and not got.endsWith("foreign stub {stub}") then panic("{platform.name()}: the word of {workerImportName(kind)} leads to {got}, not to the stub of {stub}")
+		end 'imports'
+	end 'platforms'
+end 'the table of the stubs of a worker leads to the stub of each import that it calls, and has 0 for the others'

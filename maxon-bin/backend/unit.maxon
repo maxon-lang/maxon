@@ -386,9 +386,15 @@ export type CodeSection
 	// neverReturns says that control never goes back to the caller. False wherever that is not known, which counts as
 	// coming back: a stack depth may then count too much, never too little.
 	export var neverReturns as bool
+	// readsContext says that the code reads the thread's context, and callsRegister that it goes on at an address that no fixup
+	// of the section names: a call or a jump through a register, or the return onto another stack. A call of an import is
+	// neither, and an indexed jump stays in its section. They are what the walk of a role's code asks (RoleReach), so native
+	// code that does either and does not say so is code that the walk passes over.
+	export var readsContext as bool
+	export var callsRegister as bool
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, consumes walk CodeWalk, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, walk: walk, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false, readsContext: false, callsRegister: false}
 	end 'make'
 end 'CodeSection'
 
@@ -401,6 +407,13 @@ export enum SectionKind
 	routine
 	intrinsic
 end 'SectionKind'
+
+// SectionNote is what the writer of a section's code says of it (CodeUnit.noteSection), the field of CodeSection of the same name.
+export enum SectionNote
+	neverReturns
+	readsContext
+	callsRegister
+end 'SectionNote'
 
 export typealias CodeSectionList = Array with CodeSection
 
@@ -1010,11 +1023,32 @@ export type CodeUnit
 		(try sections.get(last) otherwise panic("sections: index out of range")).pushedBytes = bytes
 	end 'setSectionPushes'
 
-	// setSectionNeverReturns says that the code of the section begun last never goes back to its caller.
-	export function setSectionNeverReturns(mutates self)
+	// noteSection says note of the code of the section begun last.
+	export function noteSection(mutates self, note SectionNote)
 		let last = self.lastSection()
-		(try sections.get(last) otherwise panic("sections: index out of range")).neverReturns = true
-	end 'setSectionNeverReturns'
+		match note 'note'
+			neverReturns then (try sections.get(last) otherwise panic("sections: index out of range")).neverReturns = true
+			readsContext then (try sections.get(last) otherwise panic("sections: index out of range")).readsContext = true
+			callsRegister then (try sections.get(last) otherwise panic("sections: index out of range")).callsRegister = true
+		end 'note'
+	end 'noteSection'
+
+	// callRegister calls the code at the address a register holds, as arm64CallRegister does on arm64, and arm64JumpRegister
+	// jumps to it. The assembler has none of the three, so no code is written that calls through a register and does not say so.
+	function callRegister(mutates self, reg target.X64Register)
+		self.noteSection(SectionNote.callsRegister)
+		encodeCallReg(asm.code, reg: reg)
+	end 'callRegister'
+
+	function arm64CallRegister(mutates self, reg target.Arm64Register)
+		self.noteSection(SectionNote.callsRegister)
+		encodeArm64Blr(asm.code, target: reg)
+	end 'arm64CallRegister'
+
+	function arm64JumpRegister(mutates self, reg target.Arm64Register)
+		self.noteSection(SectionNote.callsRegister)
+		encodeArm64Br(asm.code, target: reg)
+	end 'arm64JumpRegister'
 
 	// sectionOffset is how far the code written next is from the start of the section begun last.
 	function sectionOffset() returns Count

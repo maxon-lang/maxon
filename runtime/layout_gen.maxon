@@ -588,6 +588,9 @@ let foreignCallErrnoOffset = 24 as Count
 // foreignCallArgumentsOffset is where the argument words of a foreign call start in its record.
 let foreignCallArgumentsOffset = 32 as Count
 
+// foreignImageStampOffset is where g.foreignWorkers holds, after the count of the workers, the build ID of the code, which the link stamps there and a program copies to foreignStampOffset of each worker's section.
+let foreignImageStampOffset = 8 as Count
+
 // foreignRowOwnerOffset is where a row of the table of foreign functions holds the name of the function's foreign type.
 let foreignRowOwnerOffset = 0 as Count
 
@@ -1842,7 +1845,7 @@ let foreignVersionOffset = 0 as Count
 // foreignKindOffset is where a request holds its kind.
 let foreignKindOffset = 8 as Count
 
-// foreignNumberOffset is where a request holds its number, counted up from 1 for each worker and never used again.
+// foreignNumberOffset is where a request holds its number, counted up from 1 for each worker and never used again; a zeroed section holds the request numbered 0, the worker's start (foreignKindStarted).
 let foreignNumberOffset = 16 as Count
 
 // foreignIndexOffset is where a look up and a call hold the index of the function they are of.
@@ -1863,7 +1866,7 @@ let foreignReplyNumberOffset = 56 as Count
 // foreignStatusOffset is where a reply holds its status.
 let foreignStatusOffset = 64 as Count
 
-// foreignReplyErrorOffset is where a reply holds GetLastError as the call left it, or the system's error of a library or a function that was not found.
+// foreignReplyErrorOffset is where a reply holds GetLastError as the call left it, or the system's error of a library or a function that was not found, 0 where the system gives a text instead.
 let foreignReplyErrorOffset = 72 as Count
 
 // foreignReplyErrnoOffset is where a reply holds the C runtime's errno as the call left it.
@@ -1872,8 +1875,11 @@ let foreignReplyErrnoOffset = 80 as Count
 // foreignResultOffset is where a reply holds the result word: of a returned text, 0 for a null pointer and anything else for a text.
 let foreignResultOffset = 88 as Count
 
-// foreignTextBytesOffset is where a reply holds the length in bytes of the returned text.
+// foreignTextBytesOffset is where a reply holds the length in bytes of its text, which lies where the request's area ends: the text that a call returned, or the reason of a reply of foreignNotFound or foreignNotStarted.
 let foreignTextBytesOffset = 96 as Count
+
+// foreignStampOffset is where the section holds the build ID of the program's code, which the program writes before the worker starts and the worker compares with its own before anything else.
+let foreignStampOffset = 104 as Count
 
 // foreignAreaOffset is where the area of a request starts, a multiple of foreignBlockAlignment.
 let foreignAreaOffset = 112 as Count
@@ -1882,10 +1888,16 @@ let foreignAreaOffset = 112 as Count
 let foreignBlockAlignment = 16 as Count
 
 // foreignLayoutVersion is the version of the section's layout.
-let foreignLayoutVersion = 2 as Count
+let foreignLayoutVersion = 3 as Count
 
 // foreignSectionBytes is the size of the section, reserved whole and committed as a call needs it.
 let foreignSectionBytes = 1073741824 as Count
+
+// foreignReasonBytes is the most bytes of the text that gives the reason of a reply of foreignNotFound or foreignNotStarted: the worker cuts a longer one, and a longer length is no reply that a worker writes.
+let foreignReasonBytes = 4096 as Count
+
+// foreignKindStarted is the kind of the request numbered 0, the worker's start, which the worker answers by itself once it has mapped the section and found it to be of its program's layout and build.
+let foreignKindStarted = 0 as Count
 
 // foreignKindLoad is a request to load the library that its one argument names, after those loaded before it.
 let foreignKindLoad = 1 as Count
@@ -1908,7 +1920,7 @@ let foreignOk = 0 as Count
 // foreignNullText is the status of a call for a text that gave a null pointer.
 let foreignNullText = 1 as Count
 
-// foreignNotFound is the status of a load or a look up that found nothing, whose detail is the system's error.
+// foreignNotFound is the status of a load or a look up that found nothing, whose reason is the system's error, or its text where the system gives one.
 let foreignNotFound = 2 as Count
 
 // foreignTooLarge is the status of a call whose texts the section or the memory of the machine has no room for.
@@ -1917,7 +1929,7 @@ let foreignTooLarge = 3 as Count
 // foreignHoldsZero is the status of a lent text that holds a zero byte, where C would end it.
 let foreignHoldsZero = 4 as Count
 
-// foreignCrashed is the status of the request during which the worker died of an exception, whose detail is the exception's code.
+// foreignCrashed is the status of the request during which the worker died of an exception or a signal, whose detail is the exception's code or the signal's number.
 let foreignCrashed = 5 as Count
 
 // foreignExited is the status of the request during which the library ended the worker, whose detail is the exit code.
@@ -1926,7 +1938,7 @@ let foreignExited = 6 as Count
 // foreignEnded is the status of every request after the worker died.
 let foreignEnded = 7 as Count
 
-// foreignNotStarted is the status of every request to a worker that was not started, whose detail is the Win32 error of the step that failed.
+// foreignNotStarted is the status of a worker's reply that it serves no request, whose text says why, and of every request to a worker that was not started, whose detail is the system's error of the step that failed.
 let foreignNotStarted = 8 as Count
 
 // pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
@@ -2684,6 +2696,36 @@ let linuxX64FpstateVectorsOffset = 160 as Count
 
 // linuxArm64UcontextVectorsOffset is where an arm64 ucontext_t holds v0, the vector registers 16 bytes each, in the fpsimd_context that the kernel always writes first in the reserved area.
 let linuxArm64UcontextVectorsOffset = 480 as Count
+
+// linuxMfdCloexec is MFD_CLOEXEC: a file of memory that an execve closes.
+let linuxMfdCloexec = 1 as Count
+
+// linuxMfdAllowSealing is MFD_ALLOW_SEALING: a file of memory that takes seals.
+let linuxMfdAllowSealing = 2 as Count
+
+// linuxFcntlAddSeals is F_ADD_SEALS: fcntl adds seals to a file of memory.
+let linuxFcntlAddSeals = 1033 as Count
+
+// linuxFcntlGetSeals is F_GET_SEALS: fcntl gives the seals of a file of memory.
+let linuxFcntlGetSeals = 1034 as Count
+
+// linuxSealSeal is F_SEAL_SEAL: no further seal may be added.
+let linuxSealSeal = 1 as Count
+
+// linuxSealShrink is F_SEAL_SHRINK: the file cannot be made shorter.
+let linuxSealShrink = 2 as Count
+
+// linuxSealGrow is F_SEAL_GROW: the file cannot be made longer.
+let linuxSealGrow = 4 as Count
+
+// linuxFallocAllocateRange is FALLOC_FL_ALLOCATE_RANGE: the mode of a fallocate that gives a range its storage and changes nothing that it reads as.
+let linuxFallocAllocateRange = 0 as Count
+
+// linuxRtldNow is RTLD_NOW: every reference of a library is bound as it is loaded.
+let linuxRtldNow = 2 as Count
+
+// linuxRtldLocal is RTLD_LOCAL: no library loaded later binds to a library's names.
+let linuxRtldLocal = 0 as Count
 
 // linuxErrnoLimit is one past the largest errno: a result above the word -linuxErrnoLimit is a failure.
 let linuxErrnoLimit = 4096 as Count
@@ -4074,6 +4116,12 @@ let sanitizerQuarantineBytes = 16777216 as Count
 // maxLeaksReported is the most groups of leaked boxes that a report lists, which keeps a report of a program that leaks everything short.
 let maxLeaksReported = 8 as Count
 
+// startMark is the control byte that begins a marker, which no argument that is typed begins with.
+let startMark = 1 as Count
+
+// startRefusedExitCode is what a process started with a marker that it cannot serve exits with.
+let startRefusedExitCode = 127 as Count
+
 // mxdbgMagicWord is the file's first eight bytes as a little-endian word, MXDBG and three zeros; a reader refuses a file that lacks it.
 let mxdbgMagicWord = 306054453325 as Count
 
@@ -4812,6 +4860,12 @@ let linuxSig64 = 64 as Count
 	// linuxSysPpoll is ppoll(fds, count, timeout, signal mask, size of the mask): which of the fds are ready now, where the timeout is a timespec of 0.
 	let linuxSysPpoll = 73 as Count
 
+	// linuxSysMemfdCreate is memfd_create(name, flags): a file of memory that no directory names.
+	let linuxSysMemfdCreate = 279 as Count
+
+	// linuxSysFallocate is fallocate(fd, mode, offset, length): the storage of a range of a file, given at once, so that storage which the system refuses is an error of this call and not a SIGBUS at a later write.
+	let linuxSysFallocate = 47 as Count
+
 	// linuxEpollEventDataOffset is where a struct epoll_event, which x86-64 packs, holds its 64-bit data word, after the 32-bit events.
 	let linuxEpollEventDataOffset = 8 as Count
 
@@ -5103,6 +5157,12 @@ let linuxSig64 = 64 as Count
 	// linuxSysPpoll is ppoll(fds, count, timeout, signal mask, size of the mask): which of the fds are ready now, where the timeout is a timespec of 0.
 	let linuxSysPpoll = 271 as Count
 
+	// linuxSysMemfdCreate is memfd_create(name, flags): a file of memory that no directory names.
+	let linuxSysMemfdCreate = 319 as Count
+
+	// linuxSysFallocate is fallocate(fd, mode, offset, length): the storage of a range of a file, given at once, so that storage which the system refuses is an error of this call and not a SIGBUS at a later write.
+	let linuxSysFallocate = 285 as Count
+
 	// linuxEpollEventDataOffset is where a struct epoll_event, which x86-64 packs, holds its 64-bit data word, after the 32-bit events.
 	let linuxEpollEventDataOffset = 4 as Count
 
@@ -5247,6 +5307,9 @@ let testProtocolCompletedTag = "."
 
 // testTokenArgument is the start of the argument that gives an executable of tests the token of its launch.
 let testTokenArgument = "--descendant-token="
+
+// foreignRoleName is the name of the role of a foreign library's worker.
+let foreignRoleName = "maxon-foreign"
 
 // maxProcsVariable is the environment variable that sets the number of processors the scheduler runs on.
 let maxProcsVariable = "MAXON_MAX_PROCS"

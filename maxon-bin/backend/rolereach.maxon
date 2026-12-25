@@ -1,0 +1,205 @@
+// The link's check that the code of a role that runs with no thread context reaches none: the worker of a foreign library on Linux runs
+// under libc's start, where the word that a thread's context is read from is libc's own. Only the linked code shows what the compiler
+// put in it: a trap that panics, a call of C through rt.hostCall, an allocation.
+//
+// The walk goes along every code fixup, a call or an address taken, as Go's compiler goes along the call graph for
+// go:nowritebarrierrec (ssagen's nowritebarrierrecCheck). No word of the data holds the address of code, so what no fixup says is where
+// a call through a register goes (CodeSection.callsRegister). The role says that of each function that makes one (RoleCall).
+
+// RoleCallTargets is where the calls through a register of a function go: to code of the image, which the walk then goes on from, or out
+// of it, for a reason.
+union RoleCallTargets
+	code(symbols ast.StringList)
+	outside(reason String)
+
+	function symbolsNamed() returns ast.StringList
+		return match self 'targets'
+			code(symbols) gives symbols.clone()
+			outside(_) gives ast.StringList.create(0)
+		end 'targets'
+	end 'symbolsNamed'
+end 'RoleCallTargets'
+
+// RoleCall is where the calls through a register of the function of a symbol go, all of them.
+type RoleCall
+	var caller as String
+	var targets as RoleCallTargets
+
+	static function make(consumes caller String, consumes targets RoleCallTargets) returns RoleCall
+		return RoleCall{caller: caller, targets: targets}
+	end 'make'
+end 'RoleCall'
+
+typealias RoleCalls = Array with RoleCall
+
+// RoleReach is a role: what it is called, the symbols its code starts at, and where its calls through a register go. A function that is
+// named with none, or that the image lacks, is no fault: only a call that nothing describes is one.
+type RoleReach
+	var name as String
+	var roots as ast.StringList
+	var calls as RoleCalls
+
+	static function make(consumes name String, consumes roots ast.StringList, consumes calls RoleCalls) returns RoleReach
+		return RoleReach{name: name, roots: roots, calls: calls}
+	end 'make'
+
+	// ofForeignWorker is the role of the worker of a foreign library: entry is its code before libc's start, which calls that through its
+	// import's word, main the code that libc's start calls, callers the runtime's functions that call a stub by its address, and signatures
+	// those of every stub of the image.
+	static function ofForeignWorker(entry String, main String, callers ast.StringList, signatures ast.ForeignSignatures) returns RoleReach
+		var stubs = ast.StringList.create(0)
+		for signature in signatures 'stubs'
+			let stub = foreignStubSymbol(signature)
+			if not stubs.contains(stub) then stubs.push(stub)
+		end 'stubs'
+		var calls = RoleCalls.create(0)
+		calls.push(RoleCall.make(entry.clone(), targets: RoleCallTargets.outside("libc's start, which calls the role's main")))
+		for caller in callers 'callers'
+			calls.push(RoleCall.make(caller.clone(), targets: RoleCallTargets.code(stubs.clone())))
+		end 'callers'
+		for stub in stubs 'outside'
+			calls.push(RoleCall.make(stub.clone(), targets: RoleCallTargets.outside("a function of C")))
+		end 'outside'
+		var roots = ast.StringList.create(0)
+		roots.push(entry.clone())
+		roots.push(main.clone())
+		roots.append(stubs)
+		return RoleReach.make("the foreign worker's role", roots: roots, calls: calls)
+	end 'ofForeignWorker'
+end 'RoleReach'
+
+// RoleStep is a section that the walk has reached, and the symbols on the way to it from a root.
+type RoleStep
+	var unit as Count
+	var section as Count
+	var chain as String
+
+	static function make(unit Count, section Count, consumes chain String) returns RoleStep
+		return RoleStep{unit: unit, section: section, chain: chain}
+	end 'make'
+end 'RoleStep'
+
+typealias RoleSteps = Array with RoleStep
+
+typealias SeenSections = Array with BoolList
+
+// RoleWalk is the sections of a link that a role reaches, the nearest first, so that the chain to each is a shortest one.
+type RoleWalk
+	var steps as RoleSteps
+	var seen as SeenSections
+
+	static function of(links LinkUnitList) returns RoleWalk
+		var seen = SeenSections.create(0)
+		for l in links 'units'
+			seen.push(falses(l.liveCode.count()))
+		end 'units'
+		return RoleWalk{steps: RoleSteps.create(0), seen: seen}
+	end 'of'
+
+	function reach(mutates self, at LinkTarget, consumes chain String)
+		if (try seen.get(at.unit).get(at.part) otherwise panic("RoleWalk: a section past the link's")) then return
+		try seen.get(at.unit).set(at.part, value: true) otherwise panic("RoleWalk: a section past the link's")
+		steps.push(RoleStep.make(at.unit, section: at.part, chain: chain))
+	end 'reach'
+end 'RoleWalk'
+
+// roleReachProblems is why the live code of a role is refused, one text for each section that it may not reach, with the chain to it. The
+// walk goes no further from a section that reads the context, since all that only it reaches goes with it.
+function roleReachProblems(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach) returns ast.StringList
+	var problems = ast.StringList.create(0)
+	var walk = RoleWalk.of(links)
+	for root in role.roots 'roots'
+		walk.reach(roleCode(links, symbols: symbols, defined: defined, symbol: root, role: role), chain: root.clone())
+	end 'roots'
+	var at = 0 as Count
+	while at < walk.steps.count() 'steps'
+		let step = walk.steps.get(at).clone()
+		let l = try links.get(step.unit) otherwise panic("links: index out of range")
+		if l.sectionAt(step.section).readsContext 'context'
+			problems.push("{role.name} reaches the thread context: {step.chain}")
+			at = table.successor(at)
+			continue 'steps'
+		end 'context'
+		if l.sectionAt(step.section).callsRegister 'register'
+			let targets = roleTargetsOf(links, symbols: symbols, defined: defined, step: step, calls: role.calls)
+			if not targets.isSome() 'unsaid'
+				problems.push("{role.name} calls through a register, and nothing says where to: {step.chain}")
+			end 'unsaid' else 'said'
+				for symbol in targets.unwrap().symbolsNamed() 'code'
+					walk.reach(roleCode(links, symbols: symbols, defined: defined, symbol: symbol, role: role), chain: "{step.chain} -> {symbol}")
+				end 'code'
+			end 'said'
+		end 'register'
+		let u = units.at(step.unit)
+		for j in l.sectionAt(step.section).symbolFixups upto l.sectionAt(table.successor(step.section)).symbolFixups 'fixups'
+			let named = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			if named.kind == LinkTargetKind.linkCode then walk.reach(named, chain: "{step.chain} -> {u.asm.symbolFixupAt(j).symbol}")
+		end 'fixups'
+		at = table.successor(at)
+	end 'steps'
+	return problems
+end 'roleReachProblems'
+
+// roleCode is where the code is that a role names, which has to be in the image: a role whose code is not where it says would pass unread.
+function roleCode(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String, role RoleReach) returns LinkTarget
+	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'code'
+		some(t) gives t
+		none gives panic("link: {role.name} names {symbol}, whose code is not in the image")
+	end 'code'
+end 'roleCode'
+
+// roleTargetsOf is where the calls through a register of the section of a step go, by the function that the section is the code of.
+function roleTargetsOf(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, step RoleStep, calls RoleCalls) returns Option with RoleCallTargets
+	for call in calls 'calls'
+		let here = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: call.caller) 'caller'
+			some(t) gives t.unit == step.unit and t.part == step.section
+			none gives false
+		end 'caller'
+		if here then return Option.some(call.targets.clone())
+	end 'calls'
+	return Option.none
+end 'roleTargetsOf'
+
+// requireRoleReach fails the link of an image in which the code of a role reaches the thread's context, or calls code that nothing names.
+// The runtime is at fault, and never the program, which adds no code of its own to a role.
+function requireRoleReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach)
+	let problems = roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: role)
+	if problems.count() > 0 then panic("link: {problems.joined(separator: "\nlink: ")}")
+end 'requireRoleReach'
+
+// checkNotedReach gives what the code of an allocated function does that the function does not say of itself (MirFunction.readsContext and
+// callsRegister): a read of the context or a call through a register that some selection wrote without its helper, which a walk of a
+// role would pass over.
+function checkNotedReach(fn MirFunction) returns NameList
+	var problems = NameList.create(0)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if readsContextWord(fn, k: k) and not fn.readsContext then problems.push("instruction {k} reads the thread's context, which the function does not say")
+		if callsThroughRegister(fn, k: k) and not fn.callsRegister then problems.push("instruction {k} calls through a register, which the function does not say")
+	end 'instrs'
+	return problems
+end 'checkNotedReach'
+
+function readsContextWord(fn MirFunction, k Count) returns bool
+	return match fn.arch 'arch'
+		x64 gives isX64Form(fn.instrAt(k), form: X64Form.loadRegFsBaseDisp) or isX64Form(fn.instrAt(k), form: X64Form.loadRegGsBaseDisp)
+		arm64 gives isArm64Form(fn.instrAt(k), form: Arm64Form.mrsTpidr) or isArm64Form(fn.instrAt(k), form: Arm64Form.mrsTpidrro)
+		wasm32 gives panic("backend: wasm32 has no machine instructions")
+	end 'arch'
+end 'readsContextWord'
+
+// callsThroughRegister is whether the instruction k calls the code whose address a register holds, where arm64's call of an import, whose
+// slot it loads into one, is none.
+function callsThroughRegister(fn MirFunction, k Count) returns bool
+	return match fn.arch 'arch'
+		x64 gives isX64Form(fn.instrAt(k), form: X64Form.callReg)
+		arm64 gives isArm64Form(fn.instrAt(k), form: Arm64Form.blr) and not namesImport(fn)
+		wasm32 gives panic("backend: wasm32 has no machine instructions")
+	end 'arch'
+end 'callsThroughRegister'
+
+function namesImport(fn MirFunction) returns bool
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.instrAt(k).ref == MRef.importSlot then return true
+	end 'instrs'
+	return false
+end 'namesImport'

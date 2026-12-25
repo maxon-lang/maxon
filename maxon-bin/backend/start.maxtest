@@ -84,26 +84,261 @@ function codeDefined(u CodeUnit, symbol String) returns bool
 	return false
 end 'codeDefined'
 
+// namedAt is where the unit's code first names a symbol, which it names.
+function namedAt(u CodeUnit, symbol String) returns Count
+	return match consumes fixupOf(u, symbol: symbol) 'at'
+		some(at) gives at
+		none gives panic("the unit's code does not name {symbol}")
+	end 'at'
+end 'namedAt'
+
+// servingUnitOf is the start unit of a program that can open a foreign library.
+function servingUnitOf(platform ast.Target) returns CodeUnit
+	var options = RuntimeOptions.make(false)
+	options.servesForeign = true
+	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none), options: options, target: platform)
+end 'servingUnitOf'
+
 test 'the entry calls the life of a worker of a foreign library where the program has one alone, before it names its fault handler'
 	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
 	let serve = ir.rtSymbol(ir.Rt.rtServeForeign)
 	let plain = startUnitOf(windows, coverage: Option.none, heapProfile: Option.none)
 	if fixupOf(plain, symbol: serve).isSome() then panic("the entry of a plain build calls {serve}")
 	if codeDefined(plain, symbol: workerConsoleSymbol) then panic("a plain build has the console handler of a worker")
-	var options = RuntimeOptions.make(false)
-	options.servesForeign = true
-	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none), options: options, target: windows)
-	let call = match consumes fixupOf(u, symbol: serve) 'call'
-		some(at) gives at
-		none gives panic("the entry does not call {serve}")
-	end 'call'
-	let handler = match consumes fixupOf(u, symbol: faultSymbol) 'handler'
-		some(at) gives at
-		none gives panic("the entry does not name its fault handler")
-	end 'handler'
+	let u = servingUnitOf(windows)
+	let call = namedAt(u, symbol: serve)
+	let handler = namedAt(u, symbol: faultSymbol)
 	if call >= handler then panic("the entry names its fault handler before it calls {serve}")
 	if not fixupOf(u, symbol: workerConsoleSymbol).isSome() or not codeDefined(u, symbol: workerConsoleSymbol) then panic("the entry does not give {serve} the worker's console handler")
 end
+
+// sectionCode is the code of the section that a symbol starts, with 0 for each address that the link fills in.
+function sectionCode(u CodeUnit, symbol String) returns ByteArray
+	for def in u.codeSymbols 'symbols'
+		if def.symbol != symbol then continue 'symbols'
+		for i in 0 upto u.sections.count() 'sections'
+			let (section, next) = u.sectionBounds(i as Count)
+			if section.code == def.offset then return (try u.asm.code.slice(section.code, endIndex: next.code) otherwise panic("a section past its unit")).toArray()
+		end 'sections'
+		panic("{symbol} starts no section")
+	end 'symbols'
+	panic("the unit does not define the code of {symbol}")
+end 'sectionCode'
+
+// callBytes is the length of a call of a symbol, whose last 4 bytes the fixup is at.
+let callBytes = 5 as Count
+
+test 'the entry of an x64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
+	let plain = startUnitOf(ast.Target.linuxX64(), coverage: Option.none, heapProfile: Option.none)
+	let u = servingUnitOf(ast.Target.linuxX64())
+	for symbol in [foreignRoleSymbol, foreignRoleMainSymbol, foreignSignalSymbol] 'symbols'
+		if codeDefined(plain, symbol: symbol) then panic("a plain build has the {symbol}")
+		if not codeDefined(u, symbol: symbol) then panic("the start unit lacks the {symbol}")
+	end 'symbols'
+	let field = namedAt(u, symbol: foreignRoleSymbol)
+	if field <= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtStderr)) then panic("the entry calls the role before it sets the standard handles")
+	if field >= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)) then panic("the entry sets the thread's context before it calls the role")
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	let whole = sectionCode(u, symbol: entry)
+	let call = try field + 4 - callBytes otherwise panic("a call before the code")
+	if codeByte(whole, at: call) != 0xE8 then panic("the entry names the role by no call")
+	let before = Hex.encode((try whole.slice(0, endIndex: call) otherwise panic("a call past the entry")).toArray())
+	let after = Hex.encode((try whole.slice(target.sum(call, b: callBytes), endIndex: whole.count()) otherwise panic("a call past the entry")).toArray())
+	table.assertEqStr("{before}{after}", expected: Hex.encode(sectionCode(plain, symbol: entry)), label: "the entry without its call of the role")
+end 'the entry of an x64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
+
+// expectSectionCode holds the code of the section that a symbol starts to the golden code, which clang assembled from the instructions in
+// the comments.
+function expectSectionCode(u CodeUnit, symbol String, golden ByteArray)
+	table.assertEqStr(Hex.encode(sectionCode(u, symbol: symbol)), expected: Hex.encode(golden), label: "the {symbol}")
+end 'expectSectionCode'
+
+test 'the role of a foreign worker on x64 Linux leaves rdx to C, whose start it calls with the stack aligned, or is refused by system calls alone'
+	let u = servingUnitOf(ast.Target.linuxX64())
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "48 8b 05 00 00 00 00") // mov rax, [rip + g.processStart]
+	emitHex(golden, hex: "48 8b 08") // mov rcx, [rax]
+	emitHex(golden, hex: "48 83 f9 01") // cmp rcx, 1
+	emitHex(golden, hex: "0f 86 55 00 00 00") // jbe ordinary
+	emitHex(golden, hex: "48 8b 70 10") // mov rsi, [rax+16]
+	emitHex(golden, hex: "48 8d 3d 00 00 00 00") // lea rdi, [rip + the marker]
+	emitHex(golden, hex: "b9 0f 00 00 00") // mov ecx, 15
+	emitHex(golden, hex: "f3 a6") // repe cmpsb
+	emitHex(golden, hex: "0f 85 3d 00 00 00") // jne ordinary
+	emitHex(golden, hex: "48 8d 0d 00 00 00 00") // lea rcx, [rip + g.foreignImports]
+	emitHex(golden, hex: "4c 8b 19") // mov r11, [rcx]
+	emitHex(golden, hex: "4d 85 db") // test r11, r11
+	emitHex(golden, hex: "0f 84 2b 00 00 00") // je unloaded
+	emitHex(golden, hex: "48 31 ed") // xor rbp, rbp
+	emitHex(golden, hex: "49 89 d1") // mov r9, rdx
+	emitHex(golden, hex: "48 8d 3d 00 00 00 00") // lea rdi, [rip + the worker's main]
+	emitHex(golden, hex: "48 8b 30") // mov rsi, [rax]
+	emitHex(golden, hex: "48 8d 50 08") // lea rdx, [rax+8]
+	emitHex(golden, hex: "b9 00 00 00 00") // mov ecx, 0
+	emitHex(golden, hex: "41 b8 00 00 00 00") // mov r8d, 0
+	emitHex(golden, hex: "48 83 e4 f0") // and rsp, -16
+	emitHex(golden, hex: "50") // push rax
+	emitHex(golden, hex: "50") // push rax
+	emitHex(golden, hex: "41 ff d3") // call r11
+	emitHex(golden, hex: "0f 0b") // ud2
+	emitHex(golden, hex: "c3") // ret
+	emitHex(golden, hex: "48 8d 05 00 00 00 00") // lea rax, [rip + the refusal, after its length]
+	emitHex(golden, hex: "48 8b 10") // mov rdx, [rax]
+	emitHex(golden, hex: "48 8d 70 08") // lea rsi, [rax+8]
+	emitHex(golden, hex: "48 8b 3d 00 00 00 00") // mov rdi, [rip + g.stderr]
+	emitHex(golden, hex: "b8 01 00 00 00") // mov eax, 1
+	emitHex(golden, hex: "0f 05") // syscall
+	emitHex(golden, hex: "bf 7f 00 00 00") // mov edi, 127
+	emitHex(golden, hex: "b8 e7 00 00 00") // mov eax, 231
+	emitHex(golden, hex: "0f 05") // syscall
+	expectSectionCode(u, symbol: foreignRoleSymbol, golden: golden)
+	golden.clear()
+	emitHex(golden, hex: "48 89 f1") // mov rcx, rsi
+	emitHex(golden, hex: "48 8d 15 00 00 00 00") // lea rdx, [rip + the signal handler]
+	emitHex(golden, hex: "e9 00 00 00 00") // jmp rt.serveForeign
+	expectSectionCode(u, symbol: foreignRoleMainSymbol, golden: golden)
+	golden.clear()
+	emitHex(golden, hex: "c3") // ret
+	expectSectionCode(u, symbol: foreignSignalSymbol, golden: golden)
+end 'the role of a foreign worker on x64 Linux leaves rdx to C, whose start it calls with the stack aligned, or is refused by system calls alone'
+
+let ownExitCode = 7 as ExitCode
+
+let servedExitCode = 42 as ExitCode
+
+// The word that a loader leaves in rdx at the entry, the address of its function to call at the end.
+let loaderFini = 0x1F1F1F
+
+let loadedSymbol = "test.loaded"
+
+let libcSymbol = "test.libcStartMain"
+
+let servedSymbol = "test.serveForeign"
+
+// exitUnless ends the program with a code unless two registers hold the same word.
+function exitUnless(mutates u CodeUnit, left target.X64Register, right target.X64Register, code FullRangeInt)
+	let same = u.asm.newLabel()
+	u.asm.cmp(left, right: right)
+	u.asm.jcc(MCond.equal, label: same)
+	exitLinux(u, code: code)
+	u.asm.bind(same)
+end 'exitUnless'
+
+function exitLinux(mutates u CodeUnit, code FullRangeInt)
+	u.asm.movImm(rdi, imm: code)
+	emitExit(u, system: ast.TargetSystem.linux)
+end 'exitLinux'
+
+// requireAlignedCall holds the stack pointer that a function starts with to what System V demands: a multiple of 16 before the
+// call pushed the return address.
+function requireAlignedCall(mutates u CodeUnit, code FullRangeInt)
+	u.asm.lea(rax, base: rsp, disp: wordBytes)
+	u.asm.andImm(rax, imm: 15)
+	u.asm.movImm(r10, imm: 0)
+	exitUnless(u, left: rax, right: r10, code: code)
+end 'requireAlignedCall'
+
+// workerProgram stands in for what the rest of a program with a foreign library gives the role: main, which ends with ownExitCode,
+// C's start, and the life of a worker, which ends with servedExitCode. From loadedSymbol it starts as a loader starts
+// it: with the word of __libc_start_main bound, the loader's function in rdx, and the arguments, of which there are two, at an address
+// that is no multiple of 16, as the loader of an older glibc may leave them. C's start and the life of the worker hold what they are given
+// and end with a code of their own for each word that is wrong.
+function workerProgram() returns CodeUnit
+	var u = CodeUnit.new()
+	let start = ir.rtSymbol(ir.Rt.rtProcessStart)
+	beginOwn(u, symbol: "main")
+	u.asm.movImm(resultWord(), imm: ownExitCode as FullRangeInt)
+	u.asm.ret()
+	beginOwn(u, symbol: loadedSymbol)
+	u.asm.load(rax, base: rsp, disp: 0)
+	u.asm.load(rcx, base: rsp, disp: wordBytes)
+	u.asm.load(rsi, base: rsp, disp: 2 * wordBytes)
+	u.asm.andImm(rsp, imm: -16)
+	u.asm.subImm(rsp, imm: wordBytes)
+	u.asm.movImm(rdi, imm: 0)
+	for word in [rdi, rsi, rcx, rax] 'words'
+		u.asm.push(word)
+	end 'words'
+	u.asm.leaSymbol(rax, symbol: libcSymbol)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.store(rcx, disp: foreignImportDisp(WorkerImport.libcStartMain), src: rax)
+	u.asm.movImm(rdx, imm: loaderFini)
+	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtEntry))
+	beginOwn(u, symbol: libcSymbol)
+	requireAlignedCall(u, code: 1)
+	u.asm.movImm(r10, imm: 0)
+	exitUnless(u, left: rbp, right: r10, code: 2)
+	exitUnless(u, left: rcx, right: r10, code: 3)
+	exitUnless(u, left: r8, right: r10, code: 4)
+	u.asm.loadSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	exitUnless(u, left: r11, right: r10, code: 5)
+	u.asm.movImm(r10, imm: loaderFini)
+	exitUnless(u, left: r9, right: r10, code: 6)
+	u.asm.movImm(r10, imm: 2)
+	exitUnless(u, left: rsi, right: r10, code: 8)
+	u.asm.loadSymbol(r10, symbol: start)
+	u.asm.load(r11, base: rsp, disp: wordBytes)
+	exitUnless(u, left: r11, right: r10, code: 9)
+	u.asm.addImm(r10, imm: wordBytes)
+	exitUnless(u, left: rdx, right: r10, code: 10)
+	u.asm.mov(rax, src: rdi)
+	u.asm.mov(rdi, src: rsi)
+	u.asm.mov(rsi, src: rdx)
+	u.asm.subImm(rsp, imm: wordBytes)
+	u.callRegister(rax)
+	exitLinux(u, code: 11)
+	beginOwn(u, symbol: servedSymbol)
+	requireAlignedCall(u, code: 12)
+	u.asm.loadSymbol(r10, symbol: start)
+	u.asm.addImm(r10, imm: wordBytes)
+	exitUnless(u, left: x64InternalArg(0), right: r10, code: 13)
+	u.callRegister(x64InternalArg(1))
+	exitLinux(u, code: servedExitCode as FullRangeInt)
+	return u
+end 'workerProgram'
+
+// workerStarted runs an x64 Linux program with a foreign library from entry, with the argument, and gives what it wrote and how it ended;
+// none on a host that does not run it, where it is only linked.
+function workerStarted(entry String, argument String) returns Option with MxCollectedOutput
+	let platform = ast.Target.linuxX64()
+	var own = UnitList.create(0)
+	var stub = servingUnitOf(platform)
+	// The link refuses a program that reaches an entry which the runtime of the target lacks, wherever it is defined.
+	for mutates fixup in stub.asm.symbolFixups 'fixups'
+		if fixup.symbol == ir.rtSymbol(ir.Rt.rtServeForeign) then fixup.symbol = servedSymbol.clone()
+	end 'fixups'
+	own.push(stub)
+	own.push(workerProgram())
+	var shares = table.Shares.make(Option.none)
+	let linked = link(LinkUnits.make(testReady(platform, count: false), own: own), entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	if linked.refused.count() > 0 then panic("the link refuses the program: {linked.refused.get(0)}")
+	if ast.Target.host().name() != platform.name() then return Option.none
+	return Option.some(runImageCollected(linked.image, name: "maxon_foreign_role", arguments: [argument.clone()]))
+end 'workerStarted'
+
+// expectWorkerStarted holds such a start to its exit code and to what it writes to standard error.
+function expectWorkerStarted(entry String, argument String, code ExitCode, told String)
+	let ran = workerStarted(entry, argument: argument)
+	if not ran.isSome() then return
+	let out = ran.unwrap()
+	if target.shellExitCodeOf(out.status) != code then panic("started with {Hex.encode(argument.toByteArray())}, the program ends with {target.endWords(out.status)}, expected {code}")
+	table.assertEqStr(out.stderr, expected: told, label: "standard error")
+end 'expectWorkerStarted'
+
+let foreignMarkerArgument = "\u0001maxon-foreign"
+
+test 'an x64 Linux program started by hand with the marker of a foreign worker is refused, and runs main with any other argument'
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	expectWorkerStarted(entry, argument: foreignMarkerArgument, code: 127, told: foreignRoleUnloaded)
+	for other in ["", "\u0001", "maxon-foreign", "\u0001maxon-foreig", "\u0001maxon-foreigner", "\u0001maxon-reaper"] 'others'
+		expectWorkerStarted(entry, argument: other, code: ownExitCode, told: "")
+	end 'others'
+end 'an x64 Linux program started by hand with the marker of a foreign worker is refused, and runs main with any other argument'
+
+test 'an x64 Linux program that a loader started with the marker of a foreign worker serves it inside C, and runs main with any other argument'
+	expectWorkerStarted(loadedSymbol, argument: foreignMarkerArgument, code: servedExitCode, told: "")
+	expectWorkerStarted(loadedSymbol, argument: "maxon-foreign", code: ownExitCode, told: "")
+end 'an x64 Linux program that a loader started with the marker of a foreign worker serves it inside C, and runs main with any other argument'
 
 test 'the path of a coverage build follows the last counter of its image'
 	let linux = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)

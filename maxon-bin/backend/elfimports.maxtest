@@ -1,0 +1,325 @@
+// The image of an x64-linux program whose code names the words of its imports, as the entry of one that serves foreign types
+// does: what the system's loader reads to bind them, read back from the image's bytes, and the build ID that the link writes
+// after the count of the workers of foreign types. The units are written by hand.
+
+// boundExitCode is what the program leaves by, through the word of C's exit, once the loader has written every word.
+let boundExitCode = 42
+
+// importingUnit is an entry that counts the words of its imports that are zero. With none it leaves through the word of exit
+// with boundExitCode; else it leaves by the kernel with the count, as it does when the kernel starts it, which reads no dynamic
+// section.
+function importingUnit() returns CodeUnit
+	var u = CodeUnit.new()
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	u.asm.bitXor(rdi, src: rdi)
+	for kind in WorkerImport.allCases 'words'
+		let written = u.asm.newLabel()
+		u.asm.load(rax, base: rbx, disp: imm32Of(target.product(kind.ordinal as Count, b: wordBytes)))
+		u.asm.test(rax, right: rax)
+		u.asm.jcc(MCond.notEqual, label: written)
+		u.asm.addImm(rdi, imm: 1)
+		u.asm.bind(written)
+	end 'words'
+	let unbound = u.asm.newLabel()
+	u.asm.test(rdi, right: rdi)
+	u.asm.jcc(MCond.notEqual, label: unbound)
+	u.asm.movImm(rdi, imm: boundExitCode)
+	u.asm.load(rax, base: rbx, disp: imm32Of(target.product(WorkerImport.exit.ordinal as Count, b: wordBytes)))
+	u.callRegister(rax)
+	u.asm.bind(unbound)
+	emitExit(u, system: ast.TargetSystem.linux)
+	u.asm.endLabels()
+	return u
+end 'importingUnit'
+
+// countingUnit is an entry whose unit holds the count of the workers with the word after it, and whose code holds marker, so
+// that two markers make two programs. named says whether the code names the count.
+function countingUnit(marker FullRangeInt, named bool) returns CodeUnit
+	var u = CodeUnit.new()
+	u.defineData(ir.rtSymbol(ir.Rt.rtForeignWorkers), size: foreignImageStampOffset + wordBytes)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	if named then u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
+	u.asm.movImm(rax, imm: marker)
+	u.asm.ret()
+	u.asm.endLabels()
+	return u
+end 'countingUnit'
+
+function linkedAlone(consumes u CodeUnit, platform ast.Target) returns Linked
+	var own = UnitList.create(0)
+	own.push(u)
+	var ready = UnitList.create(0)
+	var shares = table.Shares.make(Option.none)
+	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.get(0)}")
+	return linked
+end 'linkedAlone'
+
+// addressNamed is the address that the first reference of u's code to symbol reaches in the image linked of it, u being the
+// only unit, whose code the image's code starts with.
+function addressNamed(linked Linked, u CodeUnit, symbol String) returns Count
+	for fixup in u.asm.symbolFixups 'fixups'
+		if fixup.symbol != symbol then continue 'fixups'
+		let after = target.sum(fixup.pos, b: linkFieldBytes)
+		let distance = target.readLittle(linked.image.file, at: target.sum(linked.image.codeOffset, b: fixup.pos), width: linkFieldBytes)
+		return target.sum(linked.image.base, b: target.sum(linked.image.textRva, b: target.sum(after, b: distance)))
+	end 'fixups'
+	panic("the code does not name {symbol}")
+end 'addressNamed'
+
+// ProgramHeader is a program header of an ELF image, of any type.
+type ProgramHeader
+	var kind as Count
+	var flags as Count
+	var offset as Count
+	var address as Count
+	var fileBytes as Count
+	var memoryBytes as Count
+
+	static function make(kind Count, flags Count, offset Count, address Count, fileBytes Count, memoryBytes Count) returns ProgramHeader
+		return ProgramHeader{kind: kind, flags: flags, offset: offset, address: address, fileBytes: fileBytes, memoryBytes: memoryBytes}
+	end 'make'
+end 'ProgramHeader'
+
+typealias ProgramHeaders = Array with ProgramHeader
+
+let halfWordBytes = 4 as Count
+
+function fileWord32(file ByteArray, at Count) returns Count
+	return target.readLittle(file, at: at, width: halfWordBytes)
+end 'fileWord32'
+
+function fileWord64(file ByteArray, at Count) returns Count
+	return target.readLittle(file, at: at, width: wordBytes)
+end 'fileWord64'
+
+// programHeadersOf are the program headers of the image, by the gABI's Elf64_Phdr.
+function programHeadersOf(file ByteArray) returns ProgramHeaders
+	let start = try target.elfStart(file) otherwise panic("the image's headers run past its end")
+	var at = try start.programHeaders - elfLoadAddress otherwise panic("the program headers are below the load address")
+	var headers = ProgramHeaders.create(0)
+	for _ in 0 upto start.headerCount 'headers'
+		headers.push(ProgramHeader.make(fileWord32(file, at: at), flags: fileWord32(file, at: target.sum(at, b: 4)), offset: fileWord64(file, at: target.sum(at, b: 8)), address: fileWord64(file, at: target.sum(at, b: 16)), fileBytes: fileWord64(file, at: target.sum(at, b: 32)), memoryBytes: fileWord64(file, at: target.sum(at, b: 40))))
+		at = target.sum(at, b: start.headerBytes)
+	end 'headers'
+	return headers
+end 'programHeadersOf'
+
+function headersOfKind(headers ProgramHeaders, kind Count) returns ProgramHeaders
+	var found = ProgramHeaders.create(0)
+	for i in 0 upto headers.count() 'headers'
+		let header = headers.get(i)
+		if header.kind == kind then found.push(header.clone())
+	end 'headers'
+	return found
+end 'headersOfKind'
+
+function onlyHeader(headers ProgramHeaders, kind Count) returns ProgramHeader
+	let found = headersOfKind(headers, kind: kind)
+	if found.count() != 1 then panic("the image has {found.count()} program headers of type {kind}")
+	return found.get(0).clone()
+end 'onlyHeader'
+
+// fileOffsetOf is where the file holds the bytes bytes at address, which a PT_LOAD of the access flags maps.
+function fileOffsetOf(headers ProgramHeaders, address Count, bytes Count, flags Count) returns Count
+	let loads = headersOfKind(headers, kind: target.elfProgramLoad)
+	for i in 0 upto loads.count() 'loads'
+		let load = loads.get(i)
+		if address < load.address or target.sum(address, b: bytes) > target.sum(load.address, b: load.fileBytes) then continue 'loads'
+		if load.flags != flags then panic("the {bytes} bytes at {address} lie in a segment of flags {load.flags}, not {flags}")
+		return target.sum(load.offset, b: address - load.address)
+	end 'loads'
+	panic("no segment holds the {bytes} bytes at {address}")
+end 'fileOffsetOf'
+
+// DynamicEntry is an entry of the dynamic section.
+type DynamicEntry
+	var tag as Count
+	var value as Count
+
+	static function make(tag Count, value Count) returns DynamicEntry
+		return DynamicEntry{tag: tag, value: value}
+	end 'make'
+end 'DynamicEntry'
+
+typealias DynamicEntries = Array with DynamicEntry
+
+// dynamicEntriesOf are the entries of the dynamic section up to DT_NULL, which must end it.
+function dynamicEntriesOf(file ByteArray, dynamic ProgramHeader) returns DynamicEntries
+	var entries = DynamicEntries.create(0)
+	var at = dynamic.offset
+	let finish = target.sum(dynamic.offset, b: dynamic.fileBytes)
+	while at < finish 'entries'
+		let tag = fileWord64(file, at: at)
+		let value = fileWord64(file, at: target.sum(at, b: wordBytes))
+		at = target.sum(at, b: target.elfDynamicEntryBytes)
+		if tag == target.elfDynamicNull 'last'
+			if at != finish then panic("DT_NULL does not end the dynamic section")
+			return entries
+		end 'last'
+		entries.push(DynamicEntry.make(tag, value: value))
+	end 'entries'
+	panic("the dynamic section has no DT_NULL")
+end 'dynamicEntriesOf'
+
+function valuesOf(entries DynamicEntries, tag Count) returns project.CountList
+	var values = project.CountList.create(0)
+	for i in 0 upto entries.count() 'entries'
+		let entry = entries.get(i)
+		if entry.tag == tag then values.push(entry.value)
+	end 'entries'
+	return values
+end 'valuesOf'
+
+function onlyValue(entries DynamicEntries, tag Count) returns Count
+	let values = valuesOf(entries, tag: tag)
+	if values.count() != 1 then panic("the dynamic section has {values.count()} entries of tag {tag}")
+	return values.get(0)
+end 'onlyValue'
+
+// textAt is the zero-terminated text at an offset of the file.
+function textAt(file ByteArray, at Count) returns String
+	var bytes = ByteArray.create(0)
+	var next = at
+	while true 'bytes'
+		let b = try file.get(next) otherwise panic("a text past the file")
+		if b == 0 then break 'bytes'
+		bytes.push(b)
+		next = target.sum(next, b: 1)
+	end 'bytes'
+	return String.from(bytes)
+end 'textAt'
+
+test 'the hash of a symbol name is the one of the gABI'
+	// Values by the algorithm of Go's elfhash.
+	if elfSymbolHash("exit") != 0x6CF04 then panic("the hash of exit is {elfSymbolHash("exit")}")
+	if elfSymbolHash("__libc_start_main") != 0x177FF8E then panic("the hash of __libc_start_main is {elfSymbolHash("__libc_start_main")}")
+end 'the hash of a symbol name is the one of the gABI'
+
+test 'an x64-linux image whose code names the words of its imports holds what the loader reads to bind them'
+	let linked = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
+	let file = linked.image.file.clone()
+	let headers = programHeadersOf(file)
+	if headers.count() != 5 then panic("the image has {headers.count()} program headers")
+	if headersOfKind(headers, kind: target.elfProgramLoad).count() != 3 then panic("the image does not have three PT_LOAD")
+	// PT_INTERP, which would have the kernel start the loader.
+	if headersOfKind(headers, kind: 3).count() != 0 then panic("the image names an interpreter")
+	let readWrite = target.elfSegmentRead or target.elfSegmentWrite
+	let stack = onlyHeader(headers, kind: target.elfProgramGnuStack)
+	if stack.flags != readWrite then panic("PT_GNU_STACK has flags {stack.flags}")
+	let dynamic = onlyHeader(headers, kind: target.elfProgramDynamic)
+	if dynamic.flags != readWrite or dynamic.fileBytes != dynamic.memoryBytes then panic("PT_DYNAMIC has flags {dynamic.flags} and {dynamic.fileBytes} of {dynamic.memoryBytes} bytes")
+	if fileOffsetOf(headers, address: dynamic.address, bytes: dynamic.fileBytes, flags: readWrite) != dynamic.offset then panic("PT_DYNAMIC does not name its own bytes")
+	let entries = dynamicEntriesOf(file, dynamic: dynamic)
+	let readOnly = target.elfSegmentRead
+	let stringBytes = onlyValue(entries, tag: target.elfDynamicStringBytes)
+	let strings = fileOffsetOf(headers, address: onlyValue(entries, tag: target.elfDynamicStringTable), bytes: stringBytes, flags: readOnly)
+	var needed = ast.StringList.create(0)
+	for name in valuesOf(entries, tag: target.elfDynamicNeeded) 'needed'
+		needed.push(textAt(file, at: target.sum(strings, b: name)))
+	end 'needed'
+	if needed.joined(separator: " ") != "libc.so.6 libdl.so.2 libpthread.so.0" then panic("the image needs {needed.joined(separator: " ")}")
+	let runPath = textAt(file, at: target.sum(strings, b: onlyValue(entries, tag: target.elfDynamicRunPath)))
+	if runPath != "$ORIGIN" then panic("the run path is {runPath}")
+	let words = WorkerImport.allCases.count()
+	if onlyValue(entries, tag: target.elfDynamicSymbolBytes) != target.elfSymbolBytes then panic("DT_SYMENT is wrong")
+	if onlyValue(entries, tag: target.elfDynamicRelaEntryBytes) != target.elfRelocationBytes then panic("DT_RELAENT is wrong")
+	let relocationBytes = onlyValue(entries, tag: target.elfDynamicRelaBytes)
+	if relocationBytes != target.product(words, b: target.elfRelocationBytes) then panic("DT_RELASZ is {relocationBytes}")
+	let relocations = fileOffsetOf(headers, address: onlyValue(entries, tag: target.elfDynamicRela), bytes: relocationBytes, flags: readOnly)
+	let symbolCount = target.sum(words, b: 1)
+	let symbols = fileOffsetOf(headers, address: onlyValue(entries, tag: target.elfDynamicSymbolTable), bytes: target.product(symbolCount, b: target.elfSymbolBytes), flags: readOnly)
+	let hashAddress = onlyValue(entries, tag: target.elfDynamicHash)
+	let hashHead = fileOffsetOf(headers, address: hashAddress, bytes: wordBytes, flags: readOnly)
+	let buckets = fileWord32(file, at: hashHead)
+	if fileWord32(file, at: target.sum(hashHead, b: halfWordBytes)) != symbolCount then panic("the hash table counts {fileWord32(file, at: target.sum(hashHead, b: halfWordBytes))} symbols")
+	let tableBytes = target.product(target.sum(2, b: target.sum(buckets, b: symbolCount)), b: halfWordBytes)
+	let table32 = fileOffsetOf(headers, address: hashAddress, bytes: tableBytes, flags: readOnly)
+	let importWords = addressNamed(linked, u: importingUnit(), symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
+	let importAt = fileOffsetOf(headers, address: importWords, bytes: target.product(words, b: wordBytes), flags: readWrite)
+	for kind in WorkerImport.allCases 'imports'
+		let index = kind.ordinal as Count
+		let name = workerImportName(kind)
+		// A loader's lookup: the chain of the name's bucket.
+		var symbol = fileWord32(file, at: target.sum(table32, b: target.product(target.sum(2, b: try elfSymbolHash(name) mod buckets otherwise panic("the hash table has no bucket")), b: halfWordBytes)))
+		var steps = 0 as Count
+		while symbol != 0 'chain'
+			let entry = target.sum(symbols, b: target.product(symbol, b: target.elfSymbolBytes))
+			if textAt(file, at: target.sum(strings, b: fileWord32(file, at: entry))) == name then break 'chain'
+			symbol = fileWord32(file, at: target.sum(table32, b: target.product(target.sum(2, b: target.sum(buckets, b: symbol)), b: halfWordBytes)))
+			steps = target.sum(steps, b: 1)
+			if steps > symbolCount then panic("the chain of {name} does not end")
+		end 'chain'
+		if symbol == 0 then panic("the hash table does not find {name}")
+		let entry = target.sum(symbols, b: target.product(symbol, b: target.elfSymbolBytes))
+		// st_info, st_other, st_shndx: a global function that another object defines.
+		if fileWord32(file, at: target.sum(entry, b: 4)) != target.elfSymbolGlobalFunction then panic("{name} is not an undefined global function")
+		if fileWord64(file, at: target.sum(entry, b: 8)) != 0 or fileWord64(file, at: target.sum(entry, b: 16)) != 0 then panic("{name} has a value or a size")
+		let relocation = target.sum(relocations, b: target.product(index, b: target.elfRelocationBytes))
+		if fileWord64(file, at: relocation) != target.sum(importWords, b: target.product(index, b: wordBytes)) then panic("the relocation of {name} is not of word {index}")
+		let info = fileWord64(file, at: target.sum(relocation, b: 8))
+		if info != (symbol shl target.elfRelocationSymbolShift) + target.elfRelocationX64GlobalData then panic("the relocation of {name} has info {info}")
+		if fileWord64(file, at: target.sum(relocation, b: 16)) != 0 then panic("the relocation of {name} has an addend")
+		if fileWord64(file, at: target.sum(importAt, b: target.product(index, b: wordBytes))) != 0 then panic("the word of {name} is not zero in the file")
+	end 'imports'
+end 'an x64-linux image whose code names the words of its imports holds what the loader reads to bind them'
+
+// loadersOfX64 are where glibc and musl put the loader of an x64 program.
+let loadersOfX64 = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-musl-x86_64.so.1"]
+
+test 'the system loader writes every word of the imports of such an image, which the kernel leaves zero'
+	let host = ast.Target.host()
+	if host.arch != ast.TargetArch.x64 or host.system != ast.TargetSystem.linux then return
+	var loader = ""
+	for path in loadersOfX64 'loaders'
+		if File.exists(try FilePath.from(path) otherwise panic("not a path")) then loader = path.clone()
+	end 'loaders'
+	if loader == "" then panic("this x64 Linux has no loader")
+	var forLoader = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
+	let loaded = runImageCollected(exchange(forLoader.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports", under: Option.some(try FilePath.from(loader) otherwise panic("not a path")))
+	if target.shellExitCodeOf(loaded.status) != boundExitCode then panic("under the loader the image {target.endWords(loaded.status)}: {loaded.stderr}")
+	var forKernel = linkedAlone(importingUnit(), platform: ast.Target.linuxX64())
+	let direct = runImageCollected(exchange(forKernel.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports")
+	let unwritten = try WorkerImport.allCases.count() as ExitCode otherwise panic("more imports than an exit code holds")
+	if target.shellExitCodeOf(direct.status) != unwritten then panic("started by the kernel the image {target.endWords(direct.status)}")
+end 'the system loader writes every word of the imports of such an image, which the kernel leaves zero'
+
+// stampedWord is the word after the count of the workers in the image of countingUnit, held to the build ID of its code.
+function stampedWord(platform ast.Target, marker FullRangeInt) returns Count
+	let linked = linkedAlone(countingUnit(marker, named: true), platform: platform)
+	let count = addressNamed(linked, u: countingUnit(marker, named: true), symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
+	let at = target.sum(linked.image.dataOffset, b: try count - linked.image.base - linked.image.dataRva otherwise panic("the count of the workers is not in the data"))
+	if fileWord64(linked.image.file, at: at) != 0 then panic("the count of the workers is not zero")
+	let stamp = fileWord64(linked.image.file, at: target.sum(at, b: foreignImageStampOffset))
+	// The word is the digest's bytes read as one number, as mxdbg.stampBuildId writes every build ID.
+	var expected = ByteArray.create(wordBytes)
+	mxdbg.stampBuildId(expected, at: 0, buildId: linked.buildId)
+	if stamp != fileWord64(expected, at: 0) then panic("the image for {platform.name()} holds {stamp} where the build ID of its code is {fileWord64(expected, at: 0)}")
+	return stamp
+end 'stampedWord'
+
+test 'the link writes the build ID of the code after the count of the workers of foreign libraries, on Linux and Windows'
+	for platform in [ast.Target.linuxX64(), ast.Target.windowsX64()] 'platforms'
+		if stampedWord(platform, marker: 1) == stampedWord(platform, marker: 2) then panic("two programs for {platform.name()} have one stamp")
+		// Nothing reads the word where no code names the count, so the link drops it.
+		_ = linkedAlone(countingUnit(1, named: false), platform: platform)
+	end 'platforms'
+end 'the link writes the build ID of the code after the count of the workers of foreign libraries, on Linux and Windows'
+
+test 'the entry of a program with a foreign type has a word for the build ID after the count of the workers'
+	var options = RuntimeOptions.make(false)
+	options.servesForeign = true
+	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none), options: options, target: ast.Target.windowsX64())
+	let count = ir.rtSymbol(ir.Rt.rtForeignWorkers)
+	for def in u.dataSymbols 'symbols'
+		if def.symbol != count then continue 'symbols'
+		var finish = u.data.bytes.count()
+		for piece in u.data.pieces 'pieces'
+			if piece > def.offset and piece < finish then finish = piece
+		end 'pieces'
+		if (try finish - def.offset otherwise panic("a piece that ends before it starts")) != foreignImageStampOffset + wordBytes then panic("{count} has no word after it for the build ID")
+		return
+	end 'symbols'
+	panic("the entry does not define {count}")
+end 'the entry of a program with a foreign type has a word for the build ID after the count of the workers'
