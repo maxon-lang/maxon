@@ -21,7 +21,12 @@
   which need none.
 - `onGreenStack` asks the bounds of the green stack, not the system record, which a signal's handler makes wrong.
 
+- K1: the stack record (limit first, 6 words: limit, area top, area end, area block start, area spare, span) is the front of the switch record. The thread's own switch record is in its context
+  (`contextSwitchOffset`), beside a second record for its handlers (`contextHandlerRecordOffset`). The word: `fs:[8]` on x64 Linux, a second TLS slot (`g.tlsStackOffset`, 0x1480 added) on x64 Windows, x28 on arm64;
+  `backend/stackrecord.maxon` writes it. `g.contextlessRecord` serves SIGQUIT on threads with no context, which all share it: it must never be given an area.
+
 ## K6 (the check)
+- K1 added the operand kind `absolute` to the x64 generator (`mov r, fs:[8]` with no base register).
 - The head compares against the section's `stackBytes` less the return address, pushes included.
 - `sectionOffset()`, which places jump tables, must count from the body.
 - arm64: the tail's `bl` overwrites x30, so the tail saves it in a register first.
