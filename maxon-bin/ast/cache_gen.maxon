@@ -654,6 +654,24 @@ function loadArrayOfKeptPlace(mutates r table.CacheReader) returns Array with Ke
 	return a
 end 'loadArrayOfKeptPlace'
 
+function storeArrayOfLentParam(mutates w table.CacheWriter, v Array with LentParam)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeLentParam(w, v: item)
+	end 'items'
+end 'storeArrayOfLentParam'
+
+function loadArrayOfLentParam(mutates r table.CacheReader) returns Array with LentParam
+	let n = r.items()
+	var a as Array with LentParam
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(LentParam.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfLentParam'
+
 function storeArrayOfLocalEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with LocalEntry)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1220,6 +1238,8 @@ function storeCallFacts(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	judgeFuncKeys(v.sparedTables, held: held, field: "ast.CallFacts.sparedTables")
 	storeIntMapOfArrayOfCount(w, v: v.sparedKeys)
 	judgeFuncKeys(v.sparedKeys, held: held, field: "ast.CallFacts.sparedKeys")
+	storeIntMapOfArrayOfLentParam(w, v: v.lentParams)
+	judgeFuncKeys(v.lentParams, held: held, field: "ast.CallFacts.lentParams")
 	storeIntMapOfBool(w, v: v.partyWaits)
 	judgeFuncKeys(v.partyWaits, held: held, field: "ast.CallFacts.partyWaits")
 	storeIntMapOfArrayOfBoundCall(w, held: held, v: v.boundCalls)
@@ -1256,6 +1276,7 @@ extension CallFacts
 		let theLentFrom = loadIntMapOfArrayOfCount(r)
 		let theSparedTables = loadIntMapOfArrayOfCount(r)
 		let theSparedKeys = loadIntMapOfArrayOfCount(r)
+		let theLentParams = loadIntMapOfArrayOfLentParam(r)
 		let thePartyWaits = loadIntMapOfBool(r)
 		let theBoundCalls = loadIntMapOfArrayOfBoundCall(r)
 		let theParamCalls = loadIntMapOfArrayOfCount(r)
@@ -1275,7 +1296,7 @@ extension CallFacts
 		let theDefaultLends = loadIntMapOfDefaultLends(r)
 		let theDefaultKeeps = loadIntMapOfDefaultKeeps(r)
 		let theJudgedDefaults = r.flag()
-		return CallFacts{lendsPlace: theLendsPlace, lentFrom: theLentFrom, sparedTables: theSparedTables, sparedKeys: theSparedKeys, partyWaits: thePartyWaits, boundCalls: theBoundCalls, paramCalls: theParamCalls, paramGivens: theParamGivens, unseen: theUnseen, unpoliced: theUnpoliced, storedPartyWaits: theStoredPartyWaits, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions, storedReadPositions: theStoredReadPositions, missingEntry: theMissingEntry, storedMissingEntry: theStoredMissingEntry, past: thePast, storedPast: theStoredPast, defaultLends: theDefaultLends, defaultKeeps: theDefaultKeeps, judgedDefaults: theJudgedDefaults}
+		return CallFacts{lendsPlace: theLendsPlace, lentFrom: theLentFrom, sparedTables: theSparedTables, sparedKeys: theSparedKeys, lentParams: theLentParams, partyWaits: thePartyWaits, boundCalls: theBoundCalls, paramCalls: theParamCalls, paramGivens: theParamGivens, unseen: theUnseen, unpoliced: theUnpoliced, storedPartyWaits: theStoredPartyWaits, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions, storedReadPositions: theStoredReadPositions, missingEntry: theMissingEntry, storedMissingEntry: theStoredMissingEntry, past: thePast, storedPast: theStoredPast, defaultLends: theDefaultLends, defaultKeeps: theDefaultKeeps, judgedDefaults: theJudgedDefaults}
 	end 'cacheLoad'
 end 'CallFacts'
 
@@ -1381,6 +1402,7 @@ function storeClosureInfo(mutates w table.CacheWriter, mutates held HeldPlaces, 
 	storeFuncPlace(w, held: held, v: v.fn, field: "ast.ClosureInfo.fn")
 	storeTypePlace(w, held: held, v: v.ty, field: "ast.ClosureInfo.ty")
 	storeArrayOfCapture(w, held: held, v: v.captures)
+	storeArrayOfLentParam(w, v: v.lentParams)
 end 'storeClosureInfo'
 
 extension ClosureInfo
@@ -1388,7 +1410,8 @@ extension ClosureInfo
 		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theCaptures = loadArrayOfCapture(r)
-		return ClosureInfo{fn: theFn, ty: theTy, captures: theCaptures}
+		let theLentParams = loadArrayOfLentParam(r)
+		return ClosureInfo{fn: theFn, ty: theTy, captures: theCaptures, lentParams: theLentParams}
 	end 'cacheLoad'
 end 'ClosureInfo'
 
@@ -2071,6 +2094,25 @@ function storeIntMapOfArrayOfKeptDefault(mutates w table.CacheWriter, mutates he
 		storeArrayOfKeptDefault(w, held: held, v: v.valueAt(i))
 	end 'entries'
 end 'storeIntMapOfArrayOfKeptDefault'
+
+function storeIntMapOfArrayOfLentParam(mutates w table.CacheWriter, v table.IntMap with (Array with LentParam))
+	w.word64(v.count() as Word64)
+	for i in v.inKeyOrder() 'entries'
+		w.word64(v.keyAt(i) as Word64)
+		storeArrayOfLentParam(w, v: v.valueAt(i))
+	end 'entries'
+end 'storeIntMapOfArrayOfLentParam'
+
+function loadIntMapOfArrayOfLentParam(mutates r table.CacheReader) returns table.IntMap with (Array with LentParam)
+	let length = r.items()
+	var m as table.IntMap with (Array with LentParam)
+	m = table.IntMap.sized(length)
+	for _ in 0 upto length 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: loadArrayOfLentParam(r))
+	end 'entries'
+	return m
+end 'loadIntMapOfArrayOfLentParam'
 
 function storeIntMapOfArrayOfLocalID(mutates w table.CacheWriter, mutates held HeldPlaces, v table.IntMap with (Array with LocalID), field String)
 	w.word64(v.count() as Word64)
@@ -4231,6 +4273,41 @@ function storeKeyNames(mutates w table.CacheWriter, v KeyNames)
 	storeDeclRef(w, v: v.hashValue)
 end 'storeKeyNames'
 
+function storeLentFate(mutates w table.CacheWriter, v LentFate)
+	match v 'v'
+		kept then w.word8(0 as Word64)
+		replaced(p0) then storeLentFateReplaced(w, p0: p0)
+	end 'v'
+end 'storeLentFate'
+
+function storeLentFateReplaced(mutates w table.CacheWriter, p0 Array with String)
+	w.word8(1 as Word64)
+	storeArrayOfString(w, v: p0)
+end 'storeLentFateReplaced'
+
+function loadLentFate(mutates r table.CacheReader) returns LentFate
+	let tag = r.word8()
+	if tag == 0 then return LentFate.kept
+	if tag == 1 'replaced'
+		let theThrough = loadArrayOfString(r)
+		return LentFate.replaced(theThrough)
+	end 'replaced'
+	panic("cache: a stored LentFate has no case {tag}")
+end 'loadLentFate'
+
+function storeLentParam(mutates w table.CacheWriter, v LentParam)
+	w.word64(v.position as Word64)
+	storeLentFate(w, v: v.fate)
+end 'storeLentParam'
+
+extension LentParam
+	static function cacheLoad(mutates r table.CacheReader) returns LentParam
+		let thePosition = r.word64() as Count
+		let theFate = loadLentFate(r)
+		return LentParam{position: thePosition, fate: theFate}
+	end 'cacheLoad'
+end 'LentParam'
+
 function storeLocalEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v LocalEntry)
 	storePlace(w, held: held, v: v.id as Count, field: "ast.LocalEntry.id")
 	w.text(v.name)
@@ -5288,6 +5365,13 @@ function digestArrayOfKeptPlace(mutates h table.Hasher, v Array with KeptPlace)
 	end 'items'
 end 'digestArrayOfKeptPlace'
 
+function digestArrayOfLentParam(mutates h table.Hasher, v Array with LentParam)
+	h.addCount(v.count())
+	for item in v 'items'
+		digestLentParam(h, v: item)
+	end 'items'
+end 'digestArrayOfLentParam'
+
 function digestArrayOfParamGiven(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Array with ParamGiven)
 	h.addCount(v.count())
 	for item in v 'items'
@@ -5333,6 +5417,7 @@ function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Proj
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.lentFrom)
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.sparedTables)
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.sparedKeys)
+	digestIntMapByFuncIDOfArrayOfLentParam(h, names: names, p: p, ms: ms, v: v.lentParams)
 	digestIntMapByFuncIDOfBool(h, names: names, p: p, ms: ms, v: v.partyWaits)
 	digestIntMapByFuncIDOfArrayOfBoundCall(h, names: names, p: p, ms: ms, v: v.boundCalls)
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.paramCalls)
@@ -5397,6 +5482,15 @@ function digestIntMapByFuncIDOfArrayOfCount(mutates h table.Hasher, mutates name
 		digestArrayOfCount(h, v: v.expect(key as Count, what: "a key the map holds"))
 	end 'keys'
 end 'digestIntMapByFuncIDOfArrayOfCount'
+
+function digestIntMapByFuncIDOfArrayOfLentParam(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with (Array with LentParam))
+	let keys = names.inLinkOrder(p, ms: ms, fids: heldFuncs(v))
+	h.addCount(keys.count())
+	for key in keys 'keys'
+		addFuncLinkName(h, p: p, ms: ms, names: names, fid: key)
+		digestArrayOfLentParam(h, v: v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByFuncIDOfArrayOfLentParam'
 
 function digestIntMapByFuncIDOfArrayOfParamGiven(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with (Array with ParamGiven))
 	let keys = names.inLinkOrder(p, ms: ms, fids: heldFuncs(v))
@@ -5525,6 +5619,23 @@ function digestKeptPlaces(mutates h table.Hasher, v KeptPlaces)
 	digestArrayOfCount(h, v: v.made)
 	digestArrayOfKeptPlace(h, v: v.defaults)
 end 'digestKeptPlaces'
+
+function digestLentFate(mutates h table.Hasher, v LentFate)
+	match v 'v'
+		kept then h.addCount(0)
+		replaced(p0) then digestLentFateReplaced(h, p0: p0)
+	end 'v'
+end 'digestLentFate'
+
+function digestLentFateReplaced(mutates h table.Hasher, p0 Array with String)
+	h.addCount(1)
+	digestArrayOfString(h, v: p0)
+end 'digestLentFateReplaced'
+
+function digestLentParam(mutates h table.Hasher, v LentParam)
+	h.addCount(v.position)
+	digestLentFate(h, v: v.fate)
+end 'digestLentParam'
 
 export function digestModuleTier(mutates h table.Hasher, v ModuleTier)
 	h.addBool(v.isRuntime)

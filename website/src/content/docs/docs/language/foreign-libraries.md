@@ -131,6 +131,42 @@ itself, but a lent number, `bool` or foreign pointer is passed as it stands.
 A [`ForeignPointer`](#foreignpointer) crosses as a number does. A `String` and a `WideText` are lent, and a `String` may
 be a result (see [Texts](#texts)). Functions do not cross.
 
+An argument that a C function borrows is copied into the call before C starts, so it may be a part of the foreign value that
+the call is made on, and C reads the copy:
+
+```maxon
+#if os(Windows) and arch(x64)
+	foreign type Texts has library "ucrtbase.dll"
+		var title as String
+		foreign function strlen(text String) returns CSize
+	end 'Texts'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) and arch(x64)
+		var texts = try Texts.open("sizes") otherwise return 1
+		let length = try texts.strlen(texts.title) otherwise 0
+		print("{length}\n") // 5
+		texts.close()
+	#endif
+	return 0
+end 'main'
+```
+
+An argument that C changes or sets is no copy, and may not be such a part (**E3186**). The copy is made once every argument
+of the call is evaluated, so a later argument that changes the part is refused as in [any call](/docs/language/ownership-and-borrowing/#exclusivity-no-two-names-reach-one-place),
+and so is a use after the call of a `let` that is lent the part. It is made for a C function that the call names, also with
+`async`: a Maxon function that is lent a part of the foreign value it changes, a method of the foreign type among them, still
+has the part after the change, so it is given a `.clone()`. What a method lends from the foreign value that it is given is such a
+part as well: `c.puts(picker.titleOf(c))` is accepted where `titleOf` only reads `c`, and **E3186** where it takes `c` as
+`mutates`, since the call holds `c` while its arguments are evaluated.
+
+The value that the call is made on may be a variable, a field, an element (`try libs.get(0) otherwise panic("empty")`) or what
+a method lends (`pair.library()`). It is evaluated before the arguments, so where that changes the part, a `let` that was lent
+it before the call is refused. A method that lends with `mutates self` counts as one that changes it: declare the method without
+`mutates self`, or name the part in the call. A binding of a `match` holds the subject until its arm ends, so `c.puts(note)`
+is refused in an arm of `match c.app.note`: match on `c.app.note.clone()`, or pass the `Option` whole where C takes one.
+
 ### Numbers
 
 A number crosses as the C type that its typealias names. The C types are typealiases of the library's `foreign` module,
@@ -814,6 +850,33 @@ All calls of one value run on the main thread of its worker. A foreign function 
 `mutates self` does, so the value takes one call at a time and must be a `var`.
 
 Two values are two workers, two processes: what C holds in its variables in one is not in the other. Nothing is shared.
+
+A function that is lent a foreign value, by a `mutates` parameter or as the `self` of its method, may change it and lend it
+on, and never replaces the whole of it, since a call of C that has not returned may be running in the value's worker. So it
+gives the value to no parameter whose function may replace what it is given, which is **E2013**:
+
+- `exchange`, and a generic function that gives its `mutates` parameter to `exchange`, itself or through others, which the
+  message names;
+- a method of an interface whose `mutates` parameter is a type parameter, as `mutates place T` in an `interface Taker uses T`,
+  since any method may meet it. Declare that parameter with the foreign type, as `mutates maths Maths`, and each method that
+  meets it is held to the rule instead;
+- a method that an extension of an interface adds and that may replace its own `self`, called on the value, or meeting a
+  requirement for the foreign type.
+
+The value is the same place in parentheses, under a cast that changes nothing (`maths as Maths`), as either value of a
+`try` that falls back to another place, and where a method lends its whole receiver back. Generic code is judged without
+the types it is used with, so a place whose type is a type parameter counts as the whole value that lends it:
+`exchange(c.me(), value: v)` over a `T implements Me with E` may replace `c`, since `E` may be `T`. Where the type is
+known, as `Count` in `T implements Me with Count`, the place is a part and is replaced as any.
+
+No method lends the whole `self` of a foreign type to be changed (**E3926**): return a field, or make the change in the
+method. What a method lends only to be read is not replaced through the lend, whichever value it lies in (**E2013**).
+
+A `mutates` parameter of the foreign type itself always takes the value, and so does a generic function that keeps it, as
+`describe` does in [Testing Code That Uses a Library](#testing-code-that-uses-a-library). A closure in generic code that may
+replace what it is lent is refused where the code is used with a foreign type. What a function owns, a `var` of its own or
+what one holds, `exchange` replaces as any value; a function that has to replace a value it is given takes it `consumes` and
+returns the one to use from then on.
 
 A call waits for C as a read of a file does: the green thread that calls is blocked, and the coroutines that it started with
 `async` wait with it, while other green threads, as those of services and parallel loops, run on. Each call crosses to

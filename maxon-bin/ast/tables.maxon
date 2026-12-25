@@ -382,13 +382,15 @@ end 'withoutStart'
 // let is a value the code around the closure only borrows, which the closure borrows too; and one whose convention is
 // mutates is a variable that a mutating closure borrows to change. The check of the bodies gives mutates to every variable that such
 // a closure could change, and the ownership pass, once it has checked the closure's body, let to those that the body only reads.
+// lentParams are its parameters that an instance may bind to a library's type, each judged (ir.requireLentStays).
 export type ClosureInfo
 	export var fn as FuncID
 	export var ty as TypeID
 	export var captures as CaptureList
+	export var lentParams as LentParams
 
 	export static function make(fn FuncID, ty TypeID, consumes captures CaptureList) returns ClosureInfo
-		return ClosureInfo{fn: fn, ty: ty, captures: captures}
+		return ClosureInfo{fn: fn, ty: ty, captures: captures, lentParams: LentParams.create(0)}
 	end 'make'
 end 'ClosureInfo'
 
@@ -952,6 +954,36 @@ export typealias FuncLentFromMap = table.IntMap with LentPositions
 
 export typealias FuncSparedMap = table.IntMap with LentPositions
 
+// LentFate is what a body does with the whole of a value that it is lent to change: it keeps it in its place, or it may
+// replace it, passing it on to the first function of through, that one to the next, of which the last replaces it.
+export union LentFate
+	kept
+	replaced(through StringList)
+
+	// through is by which functions the value may be replaced, or none where it is kept.
+	export function through() returns Option with StringList
+		return match self 'fate'
+			kept gives Option.none
+			replaced(names) gives Option.some(names.clone())
+		end 'fate'
+	end 'through'
+end 'LentFate'
+
+// LentParam is a `mutates` parameter of a function or a closure whose type is a type parameter, and what the body does with
+// it: the receiver at position 0, and the parameter i at i + 1.
+export type LentParam
+	export var position as Count
+	export var fate as LentFate
+
+	export static function make(position Count, consumes fate LentFate) returns LentParam
+		return LentParam{position: position, fate: fate}
+	end 'make'
+end 'LentParam'
+
+export typealias LentParams = Array with LentParam
+
+export typealias FuncLentParamsMap = table.IntMap with LentParams
+
 // ParamGiven is a function-valued parameter of a function, by its place, that the function hands to the method which meets a bound
 // of its type parameters (BoundRole.given).
 export type ParamGiven
@@ -1267,6 +1299,10 @@ export type CallFacts
 	// (check.spareFlags).
 	export var sparedTables as FuncSparedMap
 	export var sparedKeys as FuncSparedMap
+	// lentParams is, for each function whose body the module checked and that has a `mutates` parameter whose type is a type
+	// parameter, what the body does with each of these (check/replacing.maxon), by the function. A parameter that no entry
+	// lists was not judged, so its value may be replaced.
+	export var lentParams as FuncLentParamsMap
 	// partyWaits is whether each function whose body the module checked may wait on another party, by its body and every call it
 	// makes, which the check of a module that calls it reads (check/waits.maxon), by the function. That one parks its thread and waits
 	// on no other party is no fact of the module (Typing.parks): it refuses nothing, and as a fact it would have a first print in a body
@@ -1325,7 +1361,7 @@ export type CallFacts
 	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), sparedTables: FuncSparedMap.new(), sparedKeys: FuncSparedMap.new(), partyWaits: FuncFlagMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedPartyWaits: FuncFlagMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), sparedTables: FuncSparedMap.new(), sparedKeys: FuncSparedMap.new(), lentParams: FuncLentParamsMap.new(), partyWaits: FuncFlagMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedPartyWaits: FuncFlagMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 

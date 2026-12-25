@@ -1,0 +1,222 @@
+// What a C function is lent may be a part of the library value that the call is made on, since C reads a copy made before it
+// starts (ast.isReadBeforeCall). foreignlentparts.tsv holds a call for each kind of value that crosses, with its neighbours, and
+// what the check says of it, by the rule and where Options.refusesForeignLentParts leaves the rule out.
+// foreignlentparts.manual.maxtest compares the two over the programs of tests/. The check is for x64-windows, the one target
+// that calls C, on every host.
+
+// lentSource declares what the statements of foreignlentparts.tsv call: c and d are library values, libs is an array of
+// them and p holds one, which it lends.
+let lentSource = "typealias Tally = int(0 to 1000) implements CInt\n\ntypealias Letters = Array with CUint8\n\ntypealias Four = FixedArray with 4 CUint8\n\ntype Frame\n\texport var left as CInt\n\texport var marks as Four\nend 'Frame'\n\ntypealias Frames = Array with Frame\n\ntype Printed\n\texport var name as String\n\texport var wide as WideText\n\texport var note as Option with String\n\texport var frame as Frame\nend 'Printed'\n\ntype App\n\texport var count as Tally\n\texport var shown as bool\n\texport var title as String\n\texport var wide as WideText\n\texport var note as Option with String\n\texport var letters as Letters\n\texport var frame as Frame\n\texport var frames as Frames\n\texport var printed as Printed\n\texport var maybe as Option with Frame\n\texport var at as ForeignPointer\n\n\texport function name() returns borrowed String\n\t\treturn title\n\tend 'name'\n\n\texport function changed(mutates self) returns Tally\n\t\ttitle = \"\{title\}!\"\n\t\treturn 1\n\tend 'changed'\nend 'App'\n\nforeign type Lib has library \"a.dll\"\n\texport var app as App\n\tforeign function number(n Tally)\n\tforeign function flag(shown bool)\n\tforeign function text(text String, n Tally = 0)\n\tforeign function wide(wide WideText)\n\tforeign function note(note Option with String)\n\tforeign function letters(letters Letters)\n\tforeign function frame(frame Frame)\n\tforeign function frames(frames Frames)\n\tforeign function printed(printed Printed)\n\tforeign function maybe(maybe Option with Frame)\n\tforeign function at(at ForeignPointer)\n\tforeign function changesNumber(mutates n Tally)\n\tforeign function changesFlag(mutates shown bool)\n\tforeign function changesLetters(mutates letters Letters, from Letters)\n\tforeign function changesFrame(mutates frame Frame)\n\tforeign function changesFrames(mutates frames Frames)\n\tforeign function changesAt(mutates at ForeignPointer)\n\tforeign function setsFrame(sets frame Frame)\n\n\tfunction wrapsText(mutates self, text String) throws ForeignError\n\t\ttry self.text(text)\n\tend 'wrapsText'\n\n\tfunction wrapsLetters(mutates self, letters Letters) throws ForeignError\n\t\ttry self.letters(letters)\n\tend 'wrapsLetters'\n\n\tfunction wrapsFrame(mutates self, frame Frame) throws ForeignError\n\t\ttry self.frame(frame)\n\tend 'wrapsFrame'\n\n\tfunction wrapsPrinted(mutates self, printed Printed) throws ForeignError\n\t\ttry self.printed(printed)\n\tend 'wrapsPrinted'\n\n\tfunction wrapsNumber(mutates self, n Tally) throws ForeignError\n\t\ttry self.number(n)\n\tend 'wrapsNumber'\nend 'Lib'\n\ntypealias Libs = Array with Lib\n\ntype Holder\n\texport var lib as Lib\n\n\texport function library() returns borrowed Lib\n\t\treturn lib\n\tend 'library'\n\n\texport function renewed(mutates self) returns borrowed Lib\n\t\tlib.app.title = \"another\"\n\t\treturn lib\n\tend 'renewed'\nend 'Holder'\n\nfunction wrapped(mutates lib Lib, text String) throws ForeignError\n\ttry lib.text(text)\nend 'wrapped'\n"
+
+// LentCall is a row of foreignlentparts.tsv: the statements of a function, and the codes that refuse them by the rule and with
+// the rule left out.
+type LentCall
+	var statements as String
+	var byRule as String
+	var withoutRule as String
+
+	static function of(statements String, byRule String, withoutRule String) returns LentCall
+		return LentCall{statements: statements.clone(), byRule: byRule.clone(), withoutRule: withoutRule.clone()}
+	end 'of'
+
+	// declared is the function called name that makes the call.
+	function declared(name String) returns String
+		return "\nfunction {name}(mutates c Lib, mutates d Lib, mutates libs Libs, mutates p Holder) throws ForeignError\n\t{statements.replace("; ", with: "\n\t")}\nend '{name}'\n"
+	end 'declared'
+end 'LentCall'
+
+typealias LentCalls = Array with LentCall
+
+function lentCalls() returns LentCalls
+	var calls = LentCalls.create(0)
+	for line in readText(FilePath.joinedSpelling(foundTier(checkoutHome().compiler), name: "driver/foreignlentparts.tsv")).lines() 'rows'
+		if line == "" or line.startsWith("#") then continue 'rows'
+		let cells = line.split("\t")
+		if cells.count() != 3 then panic("lent parts: a row of {cells.count()} columns: {line}")
+		calls.push(LentCall.of(cells.get(0), byRule: cells.get(1), withoutRule: cells.get(2)))
+	end 'rows'
+	return calls
+end 'lentCalls'
+
+// foreignCheckOptions are the options of a check for the target that calls C, with the rule of lent parts left out where
+// refusesLentParts says.
+function foreignCheckOptions(mutates process TestProcess, refusesLentParts bool) returns Options
+	var options = process.options(checkoutHome())
+	options.target = targetOrPanic("x64-windows")
+	options.refusesForeignLentParts = refusesLentParts
+	return options
+end 'foreignCheckOptions'
+
+// compiledLent is the program of lentSource and the functions of text, checked and, where errs then holds nothing, lowered.
+function compiledLent(text String, refusesLentParts bool, mutates errs diag.ErrorList) returns CompiledProgram
+	var process = TestProcess.start()
+	let options = foreignCheckOptions(process, refusesLentParts: refusesLentParts)
+	var p = projectFor(options)
+	project.loadSourceInto(p, path: "lent{sourceExtension}", text: "{lentSource}{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", errs: errs)
+	let generated = lowerLoaded(p, options: options, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
+	process.ended()
+	return CompiledProgram.make(p, generated: generated)
+end 'compiledLent'
+
+// expectLentCalls fails for each call that the check refuses with other codes than its row says.
+function expectLentCalls(refusesLentParts bool)
+	let calls = lentCalls()
+	var functions = ""
+	var ends = project.CountList.create(0)
+	for (i, call) in calls.enumerated() 'functions'
+		functions = "{functions}{call.declared("call{i}")}"
+		ends.push("{lentSource}{functions}".lines().count())
+	end 'functions'
+	var errs = diag.ErrorList.create(0)
+	_ = compiledLent(functions, refusesLentParts: refusesLentParts, errs: errs)
+	var faults = ""
+	var start = lentSource.lines().count()
+	for e in errs 'declared'
+		if e.line <= start then faults = "{faults}\n{e.format()}"
+	end 'declared'
+	for (i, call) in calls.enumerated() 'calls'
+		let last = try ends.get(i) otherwise panic("lent parts: a call with no function")
+		var codes = ast.StringList.create(0)
+		for e in errs 'errors'
+			if e.line > start and e.line <= last then codes.push(e.code.clone())
+		end 'errors'
+		start = last
+		let expected = call.withoutRule.clone() if refusesLentParts else call.byRule.clone()
+		let found = "accepted" if codes.count() == 0 else codes.joined(separator: " ")
+		if found != expected then faults = "{faults}\n{call.statements}: {found}, not {expected}"
+	end 'calls'
+	if faults != "" then panic("the calls are not judged as their rows say:{faults}")
+end 'expectLentCalls'
+
+test 'a part of a library value is lent to the C function called on it, and to nothing that keeps or writes it'
+	expectLentCalls(false)
+end 'a part of a library value is lent to the C function called on it, and to nothing that keeps or writes it'
+
+test 'with the rule left out no part of a library value but a number is lent to the C function called on it'
+	expectLentCalls(true)
+end 'with the rule left out no part of a library value but a number is lent to the C function called on it'
+
+// asksC is whether the instruction x of f makes the call that C answers (ir.foreignAsked).
+function asksC(p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr) returns bool
+	if x.op != ir.Opcode.opCall then return false
+	return ["called", "text", "optionalText"].contains(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ir.callCallee(f, x: x)).name)
+end 'asksC'
+
+typealias LentFlags = Array with bool
+
+// flag sets the flag at the place `at`, and is whether it was clear.
+function flag(mutates flags LentFlags, at Count) returns bool
+	let was = table.itemAt(flags, at: at)
+	table.setItemAt(flags, at: at, value: true)
+	return not was
+end 'flag'
+
+function readsFlagged(f ir.IrFunction, x ir.Instr, flags LentFlags) returns bool
+	var reads = ir.RegList.create(0)
+	ir.instrReads(f, x: x, out: reads)
+	for r in reads 'reads'
+		if table.itemAt(flags, at: ir.regIndex(r)) then return true
+	end 'reads'
+	return false
+end 'readsFlagged'
+
+// lentRegisters are the registers of f, a C function of a foreign type, that hold what it is lent or anything made of that.
+function lentRegisters(entry ast.FuncEntry, f ir.IrFunction) returns LentFlags
+	var lent = Array.create(f.regs.count(), zeroed: true) as LentFlags
+	var edges = ir.SuccessorVisitor.new()
+	var changed = true
+	while changed 'fixpoint'
+		changed = false
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k).clone()
+			if x.dst == ir.noReg then continue 'instrs'
+			var isLent = readsFlagged(f, x: x, flags: lent)
+			// The library value itself comes before the parameters.
+			if x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) > 0 then isLent = entry.paramAt(table.predecessor(ir.loadParamParam(x))).conv == ast.Convention.convLet
+			if isLent and flag(lent, at: ir.regIndex(x.dst)) then changed = true
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(edges, f: f, b: b)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.outAt(e))
+				for i in 0 upto f.blockAt(target).paramCount 'params'
+					let given = f.argAt(try edges.argsStartAt(e) + i otherwise panic("lent parts: an edge's arguments past memory"))
+					if table.itemAt(lent, at: ir.regIndex(given)) and flag(lent, at: ir.regIndex(f.blockParam(target, i: i))) then changed = true
+				end 'params'
+			end 'edges'
+		end 'blocks'
+	end 'fixpoint'
+	return lent
+end 'lentRegisters'
+
+// blocksPast are the blocks of f that run after the block from ended.
+function blocksPast(f ir.IrFunction, from Count) returns LentFlags
+	var past = Array.create(f.blocks.count(), zeroed: true) as LentFlags
+	var pending = project.CountList from [from]
+	var edges = ir.SuccessorVisitor.new()
+	while pending.count() > 0 'walk'
+		ir.visitBlock(edges, f: f, b: pending.pop())
+		for next in edges.out 'edges'
+			if flag(past, at: ir.blockIndex(next)) then pending.push(ir.blockIndex(next))
+		end 'edges'
+	end 'walk'
+	return past
+end 'blocksPast'
+
+// LentReads is how many instructions of a C function of a foreign type read what it is lent before C is asked, and how many
+// after.
+type LentReads
+	var before as Count
+	var after as Count
+
+	static function of(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns LentReads
+		let lent = lentRegisters(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl), f: f)
+		var reads = LentReads{before: 0, after: 0}
+		var asks = 0 as Count
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if not asksC(p, ms: ms, f: f, x: f.instrAt(k)) then continue 'instrs'
+				asks = table.successor(asks)
+				reads.count(f, lent: lent, block: b, asked: k)
+			end 'instrs'
+		end 'blocks'
+		if asks != 1 then panic("lent parts: a C function that asks {asks} times")
+		return reads
+	end 'of'
+
+	// count counts the reads of the registers of lent on each side of the instruction asked, which is in block.
+	function count(mutates self, f ir.IrFunction, lent LentFlags, block Count, asked Count)
+		let past = blocksPast(f, from: block)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if not readsFlagged(f, x: f.instrAt(k), flags: lent) then continue 'instrs'
+				if table.itemAt(past, at: b) or (b == block and k > asked) 'after'
+					after = table.successor(after)
+				end 'after' else 'before'
+					before = table.successor(before)
+				end 'before'
+			end 'instrs'
+		end 'blocks'
+	end 'count'
+end 'LentReads'
+
+test 'a call of a C function reads what it is lent before C is asked and never after'
+	var errs = diag.ErrorList.create(0)
+	let compiled = compiledLent("", refusesLentParts: false, errs: errs)
+	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
+	let ms = ast.ModuleState.ofProject()
+	var faults = ""
+	var lending = 0 as Count
+	for functions in compiled.generated.modules 'modules'
+		for f in functions 'functions'
+			if f.blocks.count() == 0 or not ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: f.decl).isCFunction() then continue 'functions'
+			let reads = LentReads.of(compiled.p, ms: ms, f: f)
+			if reads.before > 0 then lending = table.successor(lending)
+			if reads.after > 0 then faults = "{faults}\n{ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: f.decl).name}"
+		end 'functions'
+	end 'modules'
+	if faults != "" then panic("what C is lent is read after C is asked:{faults}")
+	// The C functions of lentSource that are lent something: one for each kind that crosses, and changesLetters.
+	table.assertEqStr("{lending}", expected: "12", label: "the C functions that read what they are lent")
+end 'a call of a C function reads what it is lent before C is asked and never after'

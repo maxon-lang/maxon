@@ -1,0 +1,436 @@
+// A value of a foreign library's type that is lent `mutates` is never replaced whole: a call of the library that waits
+// further up the stack runs in the worker that the value has, and the place would lose it under that call. The value may go
+// on to a parameter of its own type, whose function is held to this too, and to one of a type parameter where the body
+// behind it keeps the value: which bodies may replace it each module finds of its own functions (decideReplaced) and
+// publishes (ast.CallFacts.lentParams). The receiver of a call that changes it is lent as an argument is, at position 0,
+// and the argument of the parameter i at i + 1. Which value an argument may be the whole of wholePlaces alone says.
+//
+// What no call written here decides is judged where the function behind it is known: a closure of generic code at each
+// instance (ir.requireLentStays), and a method that meets a requirement whose parameter has the library's type, or whose
+// receiver is of the type that conforms, at the conformance (refuseReplacingWitnesses). A call through a function value may
+// so take each such parameter for one that keeps its value, and a call of a requirement its receiver.
+
+// WalkedParam is a parameter that the walk judges (ast.LentParam), at position of fn, a function or the closure written at
+// closure. passedBy are the places, among those the walk has met, of the parameters that their bodies pass on to this one.
+type WalkedParam
+	var fn as ast.FuncID
+	var closure as ast.NodeID
+	var position as Count
+	var passedBy as table.Places
+	var fate as ast.LentFate
+
+	static function make(fn ast.FuncID, closure ast.NodeID, position Count) returns WalkedParam
+		return WalkedParam{fn: fn, closure: closure, position: position, passedBy: table.Places.create(0), fate: ast.LentFate.kept}
+	end 'make'
+end 'WalkedParam'
+
+typealias WalkedParams = Array with WalkedParam
+
+// WalkedMethod is a method whose receiver the walk judges, which stands from start to until: a 'self' written there is
+// receiver.
+type WalkedMethod
+	let start as diag.U32
+	let until as diag.U32
+	let receiver as ast.LocalID
+
+	static function make(start diag.U32, until diag.U32, receiver ast.LocalID) returns WalkedMethod
+		return WalkedMethod{start: start, until: until, receiver: receiver}
+	end 'make'
+end 'WalkedMethod'
+
+typealias WalkedMethods = Array with WalkedMethod
+
+// ReplacedWalk is the search for the parameters whose value may be replaced: the parameters met, the place of each by its
+// local and of the first of each function, which the function's others follow, the methods whose receiver is among them, and
+// those found, in the order of the finding.
+type ReplacedWalk
+	var params as WalkedParams
+	var byLocal as table.IntMap with Count
+	var byFunction as table.IntMap with Count
+	var methods as WalkedMethods
+	var found as table.Places
+
+	static function new() returns ReplacedWalk
+		return ReplacedWalk{params: WalkedParams.create(0), byLocal: table.IntMap.new(), byFunction: table.IntMap.new(), methods: WalkedMethods.create(0), found: table.Places.create(0)}
+	end 'new'
+
+	// find notes that the value of the parameter at the place `at` may be replaced, through the functions of through. The first
+	// finding of a parameter stands, which is one of the fewest functions, since the walk goes back from what replaces.
+	function find(mutates self, at Count, consumes through ast.StringList)
+		if table.itemAt(params, at: at).fate.through().isSome() then return
+		(try params.get(at) otherwise panic("check: a lent parameter past those met")).fate = ast.LentFate.replaced(through)
+		found.push(at)
+	end 'find'
+
+	// placeOf is the place of the parameter that f is lent at position, where the walk judges it.
+	function placeOf(f ast.FuncID, position Count) returns Option with Count
+		var slot as Count
+		if not byFunction.find(f as Count, slot: slot) then return Option.none
+		for at in byFunction.valueAt(slot) upto params.count() 'params'
+			let judged = table.itemAt(params, at: at)
+			if judged.fn != f then return Option.none
+			if judged.position == position then return Option.some(at)
+		end 'params'
+		return Option.none
+	end 'placeOf'
+
+	// receiverAt is what a 'self' written at `at` names, and noLocal in a method whose receiver the walk does not judge.
+	function receiverAt(at diag.U32) returns ast.LocalID
+		for method in methods 'methods'
+			if method.start <= at and at < method.until then return method.receiver
+		end 'methods'
+		return ast.noLocal
+	end 'receiverAt'
+end 'ReplacedWalk'
+
+// decideReplaced finds which parameters of the functions of declared and of the module's closures have a value that may be
+// replaced (ast.CallFacts.lentParams, ast.ClosureInfo.lentParams), from each call that a body makes with its parameter
+// whole. It goes back over the calls from those that replace, so each is followed once and a recursion that replaces
+// nothing is found to. It reads the facts of the modules this one names, whose verify has run.
+function decideReplaced(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList)
+	var walk = ReplacedWalk.new()
+	for f in declared 'functions'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		if entry.intrinsic != ast.Intrinsic.intrNone or not entry.hasEnd() then continue 'functions'
+		let first = walk.params.count()
+		if not noteLentParams(o.c, p: p, ms: ms, f: f, closure: 0 as ast.NodeID, walk: walk) then continue 'functions'
+		walk.byFunction.insert(f as Count, value: first)
+		o.c.typing.facts.lentParams.insert(f as Count, value: ast.LentParams.create(0))
+	end 'functions'
+	for slot in o.c.typing.closures.inKeyOrder() 'closures'
+		let node = try o.c.typing.closures.keyAt(slot) as ast.NodeID otherwise panic("check: a closure at no node")
+		_ = noteLentParams(o.c, p: p, ms: ms, f: o.c.typing.closures.valueAt(slot).fn, closure: node, walk: walk)
+	end 'closures'
+	if walk.params.isEmpty() then return
+	for slot in o.c.typing.calls.inKeyOrder() 'calls'
+		let e = ast.nodeOf(o.c.typing.calls.keyAt(slot))
+		let call = share(o.c.typing.calls.valueAt(slot))
+		notePassedOn(o, p: p, ms: ms, e: e, call: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), walk: walk)
+	end 'calls'
+	for slot in o.c.typing.hooks.inKeyOrder() 'hooks'
+		let part = ast.nodeOf(o.c.typing.hooks.keyAt(slot))
+		let call = share(o.c.typing.hooks.valueAt(slot))
+		notePassedOn(o, p: p, ms: ms, e: part, call: call, receiver: part, walk: walk)
+	end 'hooks'
+	var next = 0 as Count
+	while next < walk.found.count() 'back'
+		let at = table.itemAt(walk.found, at: next)
+		next = table.successor(next)
+		let callee = table.itemAt(walk.params, at: at).clone()
+		let through = match callee.fate 'fate'
+			kept gives panic("check: a parameter found to be replaced is kept")
+			replaced(rest) gives passedThrough(funcTitle(p, ms: ms, f: callee.fn), rest: rest)
+		end 'fate'
+		for from in callee.passedBy 'callers'
+			walk.find(from, through: through.clone())
+		end 'callers'
+	end 'back'
+	for param in walk.params 'publish'
+		let judged = ast.LentParam.make(param.position, fate: param.fate.clone())
+		if param.closure == 0 'function'
+			o.c.typing.facts.lentParams.expect(param.fn as Count, what: "lent parameters").push(judged)
+		end 'function' else 'closure'
+			o.c.typing.closures.expect(param.closure as Count, what: "closure").lentParams.push(judged)
+		end 'closure'
+	end 'publish'
+end 'decideReplaced'
+
+// noteLentParams adds each parameter of f that the walk judges, and is whether there is one. A body that was not read binds none, and replaces
+// nothing.
+function noteLentParams(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, closure ast.NodeID, mutates walk ReplacedWalk) returns bool
+	let before = walk.params.count()
+	let unread = closure == 0 and bodyUnread(c, p: p, ms: ms, f: f)
+	if isJudgedAt(p, ms: ms, f: f, position: 0) 'receiver'
+		if not unread 'read'
+			let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+			let local = ast.receiverLocal(p, ms: ms, f: f)
+			walk.byLocal.insert(local as Count, value: walk.params.count())
+			walk.methods.push(WalkedMethod.make(ms.tree().startOf(entry.declNode()), until: entry.endOffset(ms.tree()), receiver: local))
+		end 'read'
+		walk.params.push(WalkedParam.make(f, closure: closure, position: 0))
+	end 'receiver'
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() 'params'
+		if not isJudgedAt(p, ms: ms, f: f, position: i + 1) then continue 'params'
+		let local = ast.noLocal if unread else ast.paramLocal(p, ms: ms, f: f, index: i)
+		// One that its function does not name is passed on nowhere.
+		if local != ast.noLocal then walk.byLocal.insert(local as Count, value: walk.params.count())
+		walk.params.push(WalkedParam.make(f, closure: closure, position: i + 1))
+	end 'params'
+	return walk.params.count() > before
+end 'noteLentParams'
+
+// LentAt is what the function lends at one position to change: a value of the type ty, at the parameter name, or none for
+// the receiver.
+type LentAt
+	let ty as ast.TypeID
+	let name as Option with String
+
+	static function make(ty ast.TypeID, consumes name Option with String) returns LentAt
+		return LentAt{ty: ty, name: name}
+	end 'make'
+
+	// said is how a message names the position.
+	function said() returns String
+		return match name 'name'
+			some(param) gives "its parameter '{param}'"
+			none gives "the value that it is called on"
+		end 'name'
+	end 'said'
+end 'LentAt'
+
+// lentAt is what f is lent at position to change, or none where it only reads it or takes it over, or has no receiver.
+function lentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns Option with LentAt
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if position == 0 'receiver'
+		if not entry.hasReceiver or entry.selfConv != ast.Convention.convMutates then return Option.none
+		return Option.some(LentAt.make(entry.ownerTy, name: Option.none))
+	end 'receiver'
+	let spec = entry.paramAt(table.predecessor(position))
+	if spec.conv != ast.Convention.convMutates then return Option.none
+	return Option.some(LentAt.make(spec.ty, name: Option.some(spec.name.clone())))
+end 'lentAt'
+
+// isJudgedAt is whether the walk judges what f is lent at position.
+function isJudgedAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns bool
+	return match lentAt(p, ms: ms, f: f, position: position) 'lent'
+		some(at) gives isLentAsParam(p, ms: ms, conv: ast.Convention.convMutates, t: at.ty)
+		none gives false
+	end 'lent'
+end 'isJudgedAt'
+
+// isLentAsParam is whether a parameter lends a value to be changed whose type is a type parameter, which may be a library's.
+function isLentAsParam(p ast.Project, ms ast.ModuleState, conv ast.Convention, t ast.TypeID) returns bool
+	return conv == ast.Convention.convMutates and ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.typeParam)
+end 'isLentAsParam'
+
+// notePassedOn follows each parameter that the walk judges into the call of e, made on receiver, that is given it whole.
+function notePassedOn(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, mutates walk ReplacedWalk)
+	// A call of another module's function that is refused for its arguments has none in the order of the parameters.
+	if call.ordered.count() < call.paramSpecs.count() then return
+	for passed in passedLenders(e, call: call, receiver: receiver) 'passed'
+		if passed.conv != ast.Convention.convMutates then continue 'passed'
+		match passed.lender 'lender'
+			written(value) then noteGiven(o, p: p, ms: ms, call: call, position: passed.position, given: value, walk: walk)
+			// A default is made for the call, so nobody lent it.
+			omitted(_, _) then continue 'passed'
+		end 'lender'
+	end 'passed'
+end 'notePassedOn'
+
+// noteGiven follows each parameter that given, what the call is given at position to change, may be the whole of.
+function noteGiven(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, position Count, given ast.NodeID, mutates walk ReplacedWalk)
+	for place in wholePlaces(o, p: p, ms: ms, e: given) 'places'
+		let isSelf = ms.tree().kindOf(place) == ast.NodeKind.selfExpr
+		let local = walk.receiverAt(ms.tree().startOf(place)) if isSelf else outermost(o.c, local: ownName(o, node: place).local)
+		if walk.byLocal.has(local as Count) then followInto(o, p: p, ms: ms, call: call, position: position, from: walk.byLocal.expect(local as Count, what: "lent parameter"), walk: walk)
+	end 'places'
+end 'noteGiven'
+
+// followInto follows the parameter at the place from into the call that is given it whole at position.
+function followInto(o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count, from Count, mutates walk ReplacedWalk)
+	if call.kind.runsItsFunction() 'own'
+		// What the module's own functions do is what the walk is finding, so their facts are not read.
+		let to = walk.placeOf(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()), position: position)
+		if to.isSome() 'judged'
+			(try walk.params.get(to.unwrap()) otherwise panic("check: a lent parameter past those met")).passedBy.push(from)
+			return
+		end 'judged'
+	end 'own'
+	match consumes replacedBy(o.c, p: p, ms: ms, call: call, position: position) 'fate'
+		kept then return
+		replaced(through) then walk.find(from, through: passedThrough(funcTitle(p, ms: ms, f: call.signature()), rest: through))
+	end 'fate'
+end 'followInto'
+
+// passedThrough is through with the function name before it, no longer than a message can take: the last of a longer way,
+// which replaces the value, is kept, and a gap stands for what is left out before it.
+function passedThrough(name String, rest ast.StringList) returns ast.StringList
+	var through = ast.StringList from [name.clone()]
+	for i in 0 upto rest.count() 'rest'
+		if rest.count() < mostNamed or i < mostNamed - 3 or table.successor(i) == rest.count() 'named'
+			through.push(rest.get(i).clone())
+		end 'named' else if i == mostNamed - 3 'gap'
+			through.push(namesLeftOut.clone())
+		end 'gap'
+	end 'rest'
+	return through
+end 'passedThrough'
+
+// mostNamed is the most names that the way to what replaces a value has, the gap among them.
+let mostNamed = 5 as Count
+
+let namesLeftOut = "..."
+
+// replacedBy is what the call does with the whole of what it is lent at position to change, through the functions that its
+// callee passes it on to.
+function replacedBy(c Checker, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count) returns ast.LentFate
+	if call.kind == ast.CallKind.callValue or (call.kind == ast.CallKind.callBound and position == 0) then return ast.LentFate.kept
+	return replacedIn(c, p: p, ms: ms, f: call.signature(), position: position)
+end 'replacedBy'
+
+// replacedIn is replacedBy of the function f. A built-in, a requirement and any other that no body stands behind may replace
+// it, unless what f is lent there has a library's own type.
+function replacedIn(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns ast.LentFate
+	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
+	if entry.intrinsic == ast.Intrinsic.intrNone and libraryLentAt(p, ms: ms, f: origin, position: position).isSome() then return ast.LentFate.kept
+	if entry.module == c.modID then return replacedAt(c.typing.facts, f: origin, position: position)
+	// A built-in's module is none (below 0), and it has no body.
+	if entry.module < 0 or ast.modIndex(entry.module) >= p.moduleCount() then return ast.LentFate.replaced(ast.StringList.create(0))
+	return replacedAt(p.typingAt(ast.modIndex(entry.module)).facts, f: origin, position: position)
+end 'replacedIn'
+
+// replacedAt is what the body of f does with what it is lent at position. One that was not judged there may replace it.
+function replacedAt(facts ast.CallFacts, f ast.FuncID, position Count) returns ast.LentFate
+	var slot as Count
+	if facts.lentParams.find(f as Count, slot: slot) 'judged'
+		for param in facts.lentParams.valueAt(slot) 'params'
+			if param.position == position then return param.fate.clone()
+		end 'params'
+	end 'judged'
+	return ast.LentFate.replaced(ast.StringList.create(0))
+end 'replacedAt'
+
+// wholePlaces are each 'self' and each name of a local, as written, whose whole value the place e may be: through a cast
+// that changes nothing, parentheses and a view, each value that a try gives, and what a call that lends e may lend it from
+// (mayBeWhole). A field, an element and a value made where e stands are the whole of none.
+function wholePlaces(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	addWholePlaces(o, p: p, ms: ms, e: e, out: out)
+	return out
+end 'wholePlaces'
+
+function addWholePlaces(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out ast.NodeIDList)
+	let place = viewedPlace(o, ms: ms, e: placeThrough(o, ms: ms, e: e))
+	if isLentTryOwn(o, ms: ms, e: place) 'lentTry'
+		for tried in triedValues(o, p: p, ms: ms, e: place) 'tried'
+			addWholePlaces(o, p: p, ms: ms, e: tried, out: out)
+		end 'tried'
+		return
+	end 'lentTry'
+	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: place)
+	if call != 0 'lent'
+		for from in lenders(o, p: p, ms: ms, call: call) 'lenders'
+			match from.lender 'lender'
+				written(value) then addLentWhole(o, p: p, ms: ms, part: ownType(o, node: place), e: value, out: out)
+				omitted(_, _) then break
+			end 'lender'
+		end 'lenders'
+		return
+	end 'lent'
+	if ms.tree().kindOf(place) == ast.NodeKind.selfExpr or isLocalName(o, ms: ms, e: place) then out.push(place)
+end 'addWholePlaces'
+
+// addLentWhole is addWholePlaces of e, where a place of the type part that a call lends from it may be the whole of it.
+function addLentWhole(o Ownership, p ast.Project, mutates ms ast.ModuleState, part ast.TypeID, e ast.NodeID, mutates out ast.NodeIDList)
+	if mayBeWhole(p, ms: ms, part: part, of: ownType(o, node: e)) then addWholePlaces(o, p: p, ms: ms, e: e, out: out)
+end 'addLentWhole'
+
+// mayBeWhole is whether a place of the type part that a call lends from a value of the type of may be the whole of that
+// value, where the value may be a library's. No value is a part of one of its own type, and a type parameter may stand for
+// any type, as an associated type of an interface may be the type that implements it.
+function mayBeWhole(p ast.Project, ms ast.ModuleState, part ast.TypeID, of ast.TypeID) returns bool
+	if part == of then return true
+	if not mayBeLibrary(p, ms: ms, t: part) or not mayBeLibrary(p, ms: ms, t: of) then return false
+	if ast.isForeignLibrary(p, ms: ms, t: part) and ast.isForeignLibrary(p, ms: ms, t: of) then return ast.originOf(ms.types, reads: p.types, t: part) == ast.originOf(ms.types, reads: p.types, t: of)
+	return true
+end 'mayBeWhole'
+
+// mayBeLibrary is whether a value of the type t is a library's, or may be one where t is a type parameter.
+function mayBeLibrary(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.isForeignLibrary(p, ms: ms, t: t) or ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.typeParam)
+end 'mayBeLibrary'
+
+// isLocalName is whether e names a local, a captured one among them.
+function isLocalName(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ms.tree().kindOf(e) == ast.NodeKind.nameExpr and ownName(o, node: e).kind == ast.NameKind.nameLocal
+end 'isLocalName'
+
+// outermost is the variable that the local is, through the closures that capture it.
+function outermost(c Checker, local ast.LocalID) returns ast.LocalID
+	var held = local
+	while c.typing.localAt(held as Count).isCapture 'captures'
+		held = capturedFrom(c, inner: held)
+	end 'captures'
+	return held
+end 'outermost'
+
+// requireWholeStays refuses arg, the receiver or an argument that the call may change (at position), where the callee may
+// replace the whole of a value that only its lender may: 'self' as an argument, which is the receiver of the call that is
+// running and no place that can be replaced, and a library's value that is lent `mutates`. A library's 'self' is held to
+// the second alone.
+function requireWholeStays(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, position Count, arg ast.NodeID)
+	// Any other type's receiver is the place that its own method changes.
+	if position == 0 and not mayBeLibrary(p, ms: ms, t: ownType(o, node: arg)) then return
+	let written = placeThrough(o, ms: ms, e: arg)
+	for place in wholePlaces(o, p: p, ms: ms, e: arg) 'places'
+		let local = selfLocalOf(o, p: p, ms: ms) if ms.tree().kindOf(place) == ast.NodeKind.selfExpr else ownName(o, node: place).local
+		if not isMutableLocal(o.c.typing.localAt(local as Count)) then continue 'places'
+		let root = o.c.typing.localAt(outermost(o.c, local: local) as Count).clone()
+		if ast.isForeignLibrary(p, ms: ms, t: root.ty) 'library'
+			if root.isSelf or (root.isParam and root.conv == ast.Convention.convMutates) then requireLibraryStays(o, p: p, ms: ms, call: call, position: position, arg: arg, root: root)
+		end 'library' else if root.isSelf and place == written and position > 0 'ordinary'
+			let param = call.paramSpecAt(table.predecessor(position)).name.clone()
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "'self' cannot be passed to the 'mutates' parameter '{param}', which could replace the whole value; pass a field of it, or call a method on it")
+		end 'ordinary'
+	end 'places'
+end 'requireWholeStays'
+
+// requireLibraryStays is requireWholeStays for arg, which may be the whole of root, a library's value that is lent.
+function requireLibraryStays(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count, arg ast.NodeID, root ast.LocalEntry)
+	let through = replacedBy(o.c, p: p, ms: ms, call: call, position: position).through()
+	if not through.isSome() then return
+	let library = nameOfType(p, ms: ms, t: root.ty)
+	let owner = "'self' is the '{library}' that this method is called on" if root.isSelf else "'{root.name}' is a '{library}' that is lent here"
+	var callee = "'{funcTitle(p, ms: ms, f: call.signature())}'"
+	var advice = ast.lentLibraryText(library)
+	if call.kind == ast.CallKind.callBound 'requirement'
+		callee = "a method that meets the requirement {callee}"
+		advice = "{advice}; no method replaces what a requirement takes as 'mutates {library}'"
+	end 'requirement'
+	var param = Option.none as Option with String
+	if position > 0 then param = Option.some(call.paramSpecAt(table.predecessor(position)).name.clone())
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "{owner}, and {callee} {ast.replacedText(param, through: through.unwrap())}; {advice}")
+end 'requireLibraryStays'
+
+// libraryLentAt is what f is lent at position to change where it is a library's value.
+function libraryLentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns Option with LentAt
+	return match consumes lentAt(p, ms: ms, f: f, position: position) 'lent'
+		some(at) gives Option.some(at) if ast.isForeignLibrary(p, ms: ms, t: at.ty) else Option.none
+		none gives Option.none
+	end 'lent'
+end 'libraryLentAt'
+
+// libraryLentBy is what a call of the requirement sig lends at position to change to the method by which the type own meets
+// it, where it is a library's value: the receiver of a requirement is of the type own.
+function libraryLentBy(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID, position Count) returns Option with LentAt
+	if position > 0 then return libraryLentAt(p, ms: ms, f: sig, position: position)
+	if not lentAt(p, ms: ms, f: sig, position: position).isSome() or not ast.isForeignLibrary(p, ms: ms, t: own) then return Option.none
+	return Option.some(LentAt.make(own, name: Option.none))
+end 'libraryLentBy'
+
+// takesLentLibrary is whether a call of the requirement sig lends the method by which own meets it a library's value to
+// change.
+function takesLentLibrary(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID) returns bool
+	for position in 0 to ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() 'positions'
+		if libraryLentBy(p, ms: ms, sig: sig, own: own, position: position).isSome() then return true
+	end 'positions'
+	return false
+end 'takesLentLibrary'
+
+// refuseReplacingWitnesses refuses each method that meets a requirement which lends it a library's value and may
+// replace it, as one that an extension of an interface adds for every type may, at the conformance: a call of the requirement
+// knows no method.
+function refuseReplacingWitnesses(mutates o Ownership, p ast.Project, ms ast.ModuleState)
+	for met in o.c.pendingRequirements.clone() 'met'
+		for position in 0 to ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.sig).params.count() 'positions'
+			let lending = libraryLentBy(p, ms: ms, sig: met.sig, own: met.own, position: position)
+			if not lending.isSome() then continue 'positions'
+			let through = replacedIn(o.c, p: p, ms: ms, f: met.method, position: position).through()
+			if not through.isSome() then continue 'positions'
+			let lent = lending.unwrap()
+			let by = lentAt(p, ms: ms, f: met.method, position: position).unwrap()
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: met.site), code: diag.errAssignToImmutable, msg: "'{funcTitle(p, ms: ms, f: met.method)}' meets '{funcTitle(p, ms: ms, f: met.sig)}', which only lends {lent.said()}, and {ast.replacedText(by.name, through: through.unwrap())}; {ast.lentLibraryText(nameOfType(p, ms: ms, t: lent.ty))}")
+		end 'positions'
+	end 'met'
+end 'refuseReplacingWitnesses'

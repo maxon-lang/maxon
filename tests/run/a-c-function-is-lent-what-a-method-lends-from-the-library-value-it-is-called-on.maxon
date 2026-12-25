@@ -1,0 +1,98 @@
+// What a `mutates self` method lends from a library value that it is given is a part of that value as one that the call names is: C gets
+// a copy, made before it starts, by a `let`, with `async`, on an element of an array, from a method of the library type itself and through a
+// type parameter. The method changes its own receiver at each call, and the whole value that one lends is read.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> named 7, let 7, async 7, twice 0
+//> in the library's own method 7
+//> through a type parameter 7
+//> whole 5 a title, asked 9
+//> another's 0 or its own 2
+//> an element 11
+typealias Num = int(0 to 1000)
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Crt has library library
+	export var title as String
+	export var count as Num
+	foreign function strlen(text String) returns CSize
+	foreign function strcmp(a String, b String) returns CInt
+
+	function sizeIn(mutates self, mutates p Picker) returns CSize throws ForeignError
+		return try self.strlen(p.titleOf(self))
+	end 'sizeIn'
+
+	function selfOr(mutates self, other Crt) returns borrowed Crt
+		count = 2
+		return self if other.count > 0 else other
+	end 'selfOr'
+end 'Crt'
+
+typealias Crts = Array with Crt
+
+type Picker
+	export var asked as Num
+
+	function counted(mutates self)
+		asked = try asked + 1 otherwise panic("too many")
+	end 'counted'
+
+	function titleOf(mutates self, c Crt) returns borrowed String
+		counted()
+		return c.title
+	end 'titleOf'
+
+	function whole(mutates self, mutates c Crt) returns borrowed Crt
+		counted()
+		c.count = 5
+		return c
+	end 'whole'
+
+	function same(mutates self, v T) uses T returns borrowed T
+		counted()
+		return v
+	end 'same'
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+end 'Picker'
+
+function opened(title String) returns Crt
+	return try Crt.open(title.clone(), count: 0) otherwise panic("open")
+end 'opened'
+
+function lent(mutates c Crt, mutates p Picker) throws ForeignError
+	let named = try c.strlen(p.titleOf(c))
+	let title = p.titleOf(c)
+	let byLet = try c.strlen(title)
+	let started = async c.strlen(p.titleOf(c))
+	let later = try await started
+	print("named {named}, let {byLet}, async {later}, twice {try c.strcmp(p.titleOf(c), b: p.same(c.title))}\n")
+	print("in the library's own method {try c.sizeIn(p)}\n")
+	print("through a type parameter {try c.strlen(p.same(c).title)}\n")
+	print("whole {p.whole(c).count} {p.same(c).title}, asked {p.asked}\n")
+end 'lent'
+
+function main() returns ExitCode
+	var p = Picker.create()
+	var c = opened("a title")
+	try lent(c, p: p) otherwise panic("no answer")
+	var other = opened("another")
+	let anothers = c.selfOr(other).count
+	other.count = 1
+	print("another's {anothers} or its own {c.selfOr(other).count}\n")
+	other.close()
+	c.close()
+	var held = Crts.create(0)
+	held.push(opened("in an array"))
+	print("an element {try held.get(0).strlen(p.titleOf(held.get(0))) otherwise 0}\n")
+	held.pop().close()
+	held.dropEmpty()
+	return 0
+end 'main'
