@@ -12,6 +12,8 @@ end 'a stop timeout is decimal seconds from a millisecond to an hour'
 // The message of a ToldClient that asks for the end of the program and ends the conversation; every other one is a console line.
 let lastMessage = "terminate"
 
+let unendedReason = "the program could not be ended"
+
 // ToldClient sends its messages in turn, and holds the session to what it is to be told, in order.
 type ToldClient implements SessionClient
 	var messages as StringArray
@@ -39,7 +41,8 @@ type ToldClient implements SessionClient
 	end 'started'
 
 	function refused(mutates self, reason String)
-		panic("the scripted session was refused: {reason}")
+		self.told("refused {reason}")
+		isOver = true
 	end 'refused'
 
 	function heard(mutates self, consumes read jsonrpc.ClientRead, state ProgramState)
@@ -108,3 +111,27 @@ test 'what is held of the output goes before a stop'
 	after.push(showing(HostEvent.breakpoint(otherThread, address: spinPc), thread: otherThread, pc: spinPc, sp: otherSp))
 	expectTold(divertedRun(after), written: ["held"], messages: [lastMessage], expected: ["held", "settled stopped", "heard terminate", "answered"])
 end 'what is held of the output goes before a stop'
+
+// sessionExit is the exit code of a client's session over a program whose end the host gives as unended.
+function sessionExit(unended Option with String) returns ExitCode
+	var after = ScriptedEvents.create(0)
+	after.push(ScriptedEvent.make(HostEvent.woken, shows: Option.none))
+	var running = divertedRun(after)
+	running.host.unendedBy = unended.clone()
+	return serveClient(DebugSession.make(running), client: ToldClient.make([lastMessage], expected: ["heard terminate", "answered"]), countsWaits: false)
+end 'sessionExit'
+
+// refusalExit is the exit code of a client's session refused after its program started, whose client is told why.
+function refusalExit(unended Option with String, told String) returns ExitCode
+	var parked = divertedRun(ScriptedEvents.create(0))
+	parked.host.unendedBy = unended.clone()
+	let front = SessionFront.client(ToldClient.make(StringArray.create(0), expected: ["refused {told}"]))
+	return unparked(parked, front: front, reason: "not parked")
+end 'refusalExit'
+
+test 'a session whose program could not be ended exits saying so, above its own code'
+	try Expect.equal(sessionExit(Option.none), expected: 0 as ExitCode, message: "a session over an ended program keeps its code")
+	try Expect.equal(sessionExit(Option.some(unendedReason)), expected: commandline.treeNotEndedExitCode, message: "a session over a program left running")
+	try Expect.equal(refusalExit(Option.none, told: "not parked"), expected: 0 as ExitCode, message: "a refused session over an ended program keeps its code")
+	try Expect.equal(refusalExit(Option.some(unendedReason), told: "not parked; {unendedReason}"), expected: commandline.treeNotEndedExitCode, message: "a refused session over a program left running")
+end 'a session whose program could not be ended exits saying so, above its own code'

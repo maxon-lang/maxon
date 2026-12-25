@@ -61,8 +61,27 @@ typealias TraceCell = Cell with TraceRing
 // ChildStart is the program started as the debugger's traced child, or why it was not.
 union ChildStart
 	started(child ProgramChild)
-	refused(reason String)
+	refused(why LaunchRefusal)
 end 'ChildStart'
+
+// leftRunning is why an end of a tree left part of it running, none where all of it ended.
+function leftRunning(ending TreeEnd) returns Option with String
+	return match ending 'ending'
+		ended gives Option.none
+		survived or
+		#if not bootstrap(true)
+			refused or
+		#endif
+		unconfirmed gives Option.some(ending.displayReason())
+	end 'ending'
+end 'leftRunning'
+
+// refusedRunning refuses a start whose child already runs, which it ends.
+function refusedRunning(mutates child StreamingSubprocess, consumes reason String) returns ChildStart
+	let unended = leftRunning(child.endTree())
+	child.release()
+	return ChildStart.refused(LaunchRefusal.abandoned(reason, unended: unended))
+end 'refusedRunning'
 
 // notAPath is why a launch refuses a spelling that names no file.
 function notAPath(spelling String) returns String
@@ -82,6 +101,8 @@ type ProgramChild
 	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
 	// reap and where the system gave no figure.
 	var billed as Option with Count
+	// unended is why the program or a process of its tree could not be ended, the first such failure, none while there is none.
+	var unended as Option with String
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
 	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, on
@@ -91,7 +112,7 @@ type ProgramChild
 		var directory = WorkingDirectory.inherit
 		if program.workingDirectory.isSome() 'directory'
 			let named = program.workingDirectory.clone().unwrap()
-			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return ChildStart.refused(notAPath(named)))
+			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return ChildStart.refused(LaunchRefusal.unstarted(notAPath(named))))
 		end 'directory'
 		var trace = TraceCell.create("the session's debug stream")
 		match consumes ring 'ring'
@@ -103,26 +124,22 @@ type ProgramChild
 		if trace.isFull() then segment = Option.some(trace.held().name.clone())
 		let environment = environmentOf(program, traceSegment: segment)
 		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
-			return ChildStart.refused("the program cannot be started: {e.displayReason()}")
+			return ChildStart.refused(LaunchRefusal.unstarted("the program cannot be started: {e.displayReason()}"))
 		end 'spawn'
 		let pump = try __ReadyPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
-			_ = child.endTree()
-			child.release()
-			return ChildStart.refused("the program's output cannot be read: {e.name}")
+			return refusedRunning(child, reason: "the program's output cannot be read: {e.name}")
 		end 'pumped'
 		let watched = try child.openProcess() otherwise (e) 'unwatched'
-			_ = child.endTree()
-			child.release()
-			return ChildStart.refused("the program's end cannot be waited for: {e.name}")
+			return refusedRunning(child, reason: "the program's end cannot be waited for: {e.name}")
 		end 'unwatched'
 		let identity = watched.identity()
 		watched.close()
-		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none})
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
 	static function startProgram(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
-		let path = try FilePath.from(program.executable) otherwise return ChildStart.refused(notAPath(program.executable))
+		let path = try FilePath.from(program.executable) otherwise return ChildStart.refused(LaunchRefusal.unstarted(notAPath(program.executable)))
 		return ProgramChild.start(path, program: program, output: output, ring: ring, traced: traced)
 	end 'startProgram'
 
@@ -189,7 +206,7 @@ type ProgramChild
 	function finish(mutates self)
 		ended = true
 		waits.giveUpProgram()
-		_ = child.endTree()
+		self.endTree()
 		self.pumpOutput(false, deadlineNanos: Option.none)
 		child.release()
 	end 'finish'
@@ -317,15 +334,23 @@ type ProgramChild
 		panic("debugger: the wait for a detached program's end ended")
 	end 'awaitOwnEnd'
 
+	// endTree is the one end of the tree of a started program, so that no failure of it is lost.
 	function endTree(mutates self)
-		_ = child.endTree()
+		match consumes leftRunning(child.endTree()) 'left'
+			some(reason) then self.keepUnended(reason)
+			none then break
+		end 'left'
 	end 'endTree'
+
+	function keepUnended(mutates self, consumes reason String)
+		if not unended.isSome() then unended = Option.some(reason)
+	end 'keepUnended'
 
 	// abandon ends what is left of a program whose exit never arrived, and releases the child, once however often it is asked.
 	function abandon(mutates self)
 		if child.released then return
 		waits.giveUpProgram()
-		_ = child.endTree()
+		self.endTree()
 		child.release()
 	end 'abandon'
 end 'ProgramChild'

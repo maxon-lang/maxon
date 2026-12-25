@@ -248,10 +248,10 @@ export function runSession(program ProgramLaunch, host HostKind, consumes reader
 	if traced 'traced'
 		match consumes openTrace(program.executable) 'opened'
 			opened(r) then ring = Option.some(r)
-			refused(reason) then return refusedSession(front, reason: "{program.executable}: {reason}")
+			refused(reason) then return refusedSession(front, refusal: LaunchRefusal.unstarted("{program.executable}: {reason}"))
 		end 'opened'
 	end 'traced'
-	if not Scheduler.pinToMachine() then return refusedSession(front, reason: "no machine to drive the program from")
+	if not Scheduler.pinToMachine() then return refusedSession(front, refusal: LaunchRefusal.unstarted("no machine to drive the program from"))
 	let output = front.output()
 	let code = launchOn(host, program: program, output: output, ring: ring, reader: reader, textRva: textRva, budgetMs: budgetMs, aids: aids, scratches: scratches, front: front)
 	Scheduler.unpinFromMachine()
@@ -297,13 +297,20 @@ export union SessionFront
 	end 'output'
 end 'SessionFront'
 
+// endedCode is a session's exit code over what became of its program: code, unless the program could not be ended.
+function endedCode(unended Option with String, code ExitCode) returns ExitCode
+	return commandline.treeNotEndedExitCode if unended.isSome() else code
+end 'endedCode'
+
 // refusedSession is the end of a session whose program was not launched, or was not parked at its entry: a local front end
 // prints why, and a client is told why and its conversation goes on without a program.
-function refusedSession(consumes front SessionFront, reason String) returns ExitCode
-	return match consumes front 'front'
-		local gives printedRefusal(reason)
-		client(c) gives servedUnlaunched(c, reason: reason)
+function refusedSession(consumes front SessionFront, refusal LaunchRefusal) returns ExitCode
+	let words = refusal.words()
+	let code = match consumes front 'front'
+		local gives printedRefusal(words)
+		client(c) gives servedUnlaunched(c, reason: words)
 	end 'front'
+	return endedCode(refusal.unended, code: code)
 end 'refusedSession'
 
 function printedRefusal(reason String) returns ExitCode
@@ -327,7 +334,7 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 	var engine as DebugEngine with H
 	match consumes launch 'launched'
 		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
-		refused(reason) then return refusedSession(front, reason: "{executable}: {reason}")
+		refused(why) then return refusedSession(front, refusal: LaunchRefusal.abandoned("{executable}: {why.reason}", unended: why.unended.clone()))
 	end 'launched'
 	let entry = codeEntryOf(executable, textRva: textRva)
 	if not entry.isSome() then return unparked(engine, front: front, reason: "{executable}: its headers place no entry in its code, where the debugger parks the program")
@@ -342,10 +349,10 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 end 'drive'
 
 // unparked ends a launched program that the launch could not park at its entry, and refuses the session with why.
-function unparked(consumes engine DebugEngine with H, consumes front SessionFront, reason String) uses H returns ExitCode where H implements DebugHost
+function unparked(consumes engine DebugEngine with H, consumes front SessionFront, consumes reason String) uses H returns ExitCode where H implements DebugHost
 	var e = engine
 	e.terminate()
-	return refusedSession(front, reason: reason)
+	return refusedSession(front, refusal: LaunchRefusal.abandoned(reason, unended: e.host.unended()))
 end 'unparked'
 
 // serveClient answers a client until it ends the session: each message it sends, with the work it asks, and between messages
@@ -376,9 +383,9 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 		end 'asks'
 	end 'messages'
 	let outputFailure = s.outputFailure()
-	closeSession(s, countsWaits: countsWaits)
-	if outputFailure.isSome() then return printedRefusal("reading the program's output failed: {outputFailure.unwrap()}")
-	return c.exitCode()
+	var code = c.exitCode()
+	if outputFailure.isSome() then code = printedRefusal("reading the program's output failed: {outputFailure.unwrap()}")
+	return closeSession(s, countsWaits: countsWaits, code: code)
 end 'serveClient'
 
 // awaitedRead is the client's next message, the output and the settlement that came while it was awaited relayed first.
@@ -415,10 +422,14 @@ function terminated(mutates session DebugSession with H) uses H returns DebugRep
 	return DebugReplies.create(0)
 end 'terminated'
 
-// closeSession ends the program of a session that is over, and writes the waits its host made where they are counted.
-function closeSession(mutates session DebugSession with H, countsWaits bool) uses H where H implements DebugHost
+// closeSession ends the program of a session that is over, writes the waits its host made where they are counted, and gives the
+// session's exit code: code, unless the program could not be ended, which it says.
+function closeSession(mutates session DebugSession with H, countsWaits bool, code ExitCode) uses H returns ExitCode where H implements DebugHost
 	session.engine.terminate()
 	if countsWaits then printError(session.engine.host.waitCounts().line())
+	let unended = session.engine.host.unended()
+	if unended.isSome() then printError("debug: {unended.clone().unwrap()}\n")
+	return endedCode(unended, code: code)
 end 'closeSession'
 
 // answerLocally answers the commands of a batch or a conversation, which the session reads and writes itself.
@@ -460,11 +471,11 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 	let outputBroke = outputFailure.isSome()
 	if outputBroke then printError("debug: reading the program's output failed: {outputFailure.unwrap()}\n")
 	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or outputBroke
-	closeSession(session, countsWaits: countsWaits)
 	var code = sessionFailed if failed else sessionSucceeded
 	if unreadInput.isSome() then code = jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
+	let over = closeSession(session, countsWaits: countsWaits, code: code)
 	match consumes left 'input'
-		ended then return code
-		reading(held) then toolchild.exitReading(held, scratches: scratches, ordered: face.atEnd == AtEndOfInput.ordered, code: code)
+		ended then return over
+		reading(held) then toolchild.exitReading(held, scratches: scratches, ordered: face.atEnd == AtEndOfInput.ordered, code: over)
 	end 'input'
 end 'answerLocally'

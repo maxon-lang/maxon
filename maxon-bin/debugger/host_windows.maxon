@@ -66,12 +66,12 @@ type WindowsHost implements DebugHost
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: output, ring: ring, traced: true) 'start'
 			started(c) then child = c
-			refused(reason) then return WindowsLaunch.refused(reason)
+			refused(why) then return WindowsLaunch.refused(why)
 		end 'start'
 		let port = DebugPort.create()
 		if not port.isReady() 'unready'
 			child.abandon()
-			return WindowsLaunch.refused("the debug port has no pages of its own")
+			return WindowsLaunch.refused(LaunchRefusal.abandoned("the debug port has no pages of its own", unended: child.unended.clone()))
 		end 'unready'
 		let id = child.processId() as Count
 		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), route: ContextRoute.of(reader), suspenderOffset: reader.figureCountNamed(mxdbg.ContextSuspenderOffsetFigureName), savedFlagsOffset: reader.figureCountNamed(mxdbg.ContextSavedFlagsOffsetFigureName), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
@@ -80,8 +80,7 @@ type WindowsHost implements DebugHost
 		while not host.process.isSome() 'created'
 			let event = host.awaited(unasked, ask: HostWait.within(sessionEventWaitMs), started: started)
 			if not arrived(event) 'none'
-				host.abandon()
-				return WindowsLaunch.refused("the program was started and never reported its creation")
+				return abandonedLaunch(host, reason: "the program was started and never reported its creation")
 			end 'none'
 			host.note()
 			_ = host.bookkept(event)
@@ -90,8 +89,7 @@ type WindowsHost implements DebugHost
 		host.child.waits.giveUpBounds()
 		let extent = host.imageExtent()
 		if not extent.isSome() 'unread'
-			host.abandon()
-			return WindowsLaunch.refused("the program's image cannot be read")
+			return abandonedLaunch(host, reason: "the program's image cannot be read")
 		end 'unread'
 		host.imageBytes = extent.unwrap()
 		return WindowsLaunch.launched(host)
@@ -139,6 +137,10 @@ type WindowsHost implements DebugHost
 	function ended() returns bool
 		return child.ended
 	end 'ended'
+
+	function unended() returns Option with String
+		return child.unended.clone()
+	end 'unended'
 
 	function takeOutput(mutates self) returns StringArray
 		return child.takeOutput()
