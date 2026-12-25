@@ -13,12 +13,43 @@ let workText = "function addedKey(sum Count, at Count) returns Count\n\treturn _
 // of code for each of starts, in their order.
 function requireRefusals(name String, source String, starts StringArray, code String = diag.errEntryLeavesKey)
 	var made = TestDirectory.make("runtime-code", of: name)
+	let options = testOptions(made.process.options(project.findHome()))
+	let errs = runtimeTestErrors(made, name: name, source: source, options: options)
+	made.ended()
+	requireFound(errs, name: name, starts: starts, code: code)
+end 'requireRefusals'
+
+// requireRefusalsColdAndWarm is requireRefusals of source compiled with an empty build cache, and again once an accepted test
+// of the runtime has left the runtime's unit there: the second compile takes the runtime from the cache, and lowers the
+// test's module alone.
+function requireRefusalsColdAndWarm(name String, source String, starts StringArray, code String = diag.errEntryLeavesKey)
+	var made = TestDirectory.make("runtime-code", of: name)
+	var options = testOptions(made.process.options(project.findHome()))
+	takeCache(options, dir: made.root.join("cache").path, compiler: compilerIdentity())
+	let cold = runtimeTestErrors(made, name: name, source: source, options: options)
+	let warming = runtimeTestErrors(made, name: "warming", source: mainText, options: options)
+	let metrics = made.root.join("metrics.tsv")
+	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be written")
+	options.metrics = metrics.path.clone()
+	let warm = runtimeTestErrors(made, name: name, source: source, options: options)
+	let lowered = loweredIn(metrics)
+	made.ended()
+	if warming.count() > 0 then panic("the test of the runtime that warms the build cache reports {joinErrors(warming)}")
+	if lowered != 1 then panic("the compile after the warming one lowered {lowered} modules, not the test's one alone: it did not take the runtime from the build cache")
+	requireFound(cold, name: name, starts: starts, code: code)
+	requireFound(warm, name: name, starts: starts, code: code)
+end 'requireRefusalsColdAndWarm'
+
+// runtimeTestErrors are the errors of a compile with options of source, a test of the runtime named name, in made.
+function runtimeTestErrors(made TestDirectory, name String, source String, options Options) returns diag.ErrorList
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
 	writeSource(file, text: source)
-	let options = testOptions(made.process.options(project.findHome()))
 	var errs = diag.ErrorList.create(0)
 	_ = compileRuntimeTest(file, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: options, errs: errs)
-	made.ended()
+	return errs
+end 'runtimeTestErrors'
+
+function requireFound(errs diag.ErrorList, name String, starts StringArray, code String)
 	var found = ast.StringList.create(0)
 	for e in errs 'errors'
 		if e.file.endsWith("{name}{sourceExtension}") then found.push("{e.code}: {e.message}")
@@ -29,7 +60,7 @@ function requireRefusals(name String, source String, starts StringArray, code St
 		let line = try found.get(i as Count) otherwise panic("a refusal past the list")
 		if not line.startsWith("{code}: {start}") then panic("refusal {i} does not start {Strconv.quote(start)}:\n{all}")
 	end 'each'
-end 'requireRefusals'
+end 'requireFound'
 
 // wipesText is how a refusal of the function name, the entry of the symbol, starts where the table says the entry wipes.
 function wipesText(name String, symbol String) returns String
@@ -85,3 +116,9 @@ test 'a wrapper that wipes on every way back, an unwiped entry that reaches a ci
 	let apart = "function cpuHasAes() returns bool\n\treturn keyWork(__Raw.cpuFeaturesAddress()) != 0\nend 'cpuHasAes'\n\n"
 	requireRefusals("accepted", source: "{workText}{early}{answering}{verdict}{exempt}{apart}{mainText}", starts: StringArray.create(0))
 end 'a wrapper that wipes on every way back, an unwiped entry that reaches a cipher instruction and an entry that reaches none are accepted'
+
+test 'a test of the runtime is refused the same whether the compile made the runtime or took it from the build cache'
+	let through = "function cpuHasAes() returns bool\n\tcryptoRequireSpan(__Raw.cpuFeaturesAddress(), at: 0, bytes: 8)\n\treturn true\nend 'cpuHasAes'\n\n"
+	let used = "function main() returns ExitCode\n\treturn 0 if cpuHasAes() else 1\nend 'main'\n"
+	requireRefusalsColdAndWarm("sized-cached", source: "{through}{used}", starts: ["'cpuHasAes' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do (cpuHasAes -> cryptoRequireSpan), and"])
+end 'a test of the runtime is refused the same whether the compile made the runtime or took it from the build cache'

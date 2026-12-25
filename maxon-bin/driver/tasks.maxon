@@ -185,6 +185,10 @@ type ModuleWork
 	var effects as frozen with opt.ModuleEffects
 	// references are the references its lower read in a compile that checks the lint tier (check.ModuleReferences).
 	var references as frozen with check.ModuleReferences
+	// runtimeFacts are the facts of the runtime's functions that the checks of the runtime's code ask (RuntimeFacts), which the
+	// inline of the runtime's module makes of its code, or the entry of one whose code the compile does not make holds, and none
+	// of every other module.
+	var runtimeFacts as frozen with TakenFacts
 	var unit as backend.CodeUnit
 	// reach is how far the module's stages run, which the order decides.
 	var reach as Reach
@@ -265,7 +269,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(Option.none as TakenFacts), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -321,7 +325,7 @@ type ModuleWork
 	// A module checked again for a later target counts as moved until settledLower proves otherwise. Where the check
 	// failed, the check may have only partial facts and modules that name it must check again too.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), runtimeFacts: share(runtimeFacts), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade))
 	end 'product'
 end 'ModuleWork'
 
@@ -458,6 +462,8 @@ type Product
 	var effects as frozen with opt.ModuleEffects
 	// references are the references its lower read in a compile that checks the lint tier (check.ModuleReferences).
 	var references as frozen with check.ModuleReferences
+	// runtimeFacts are ModuleWork's.
+	var runtimeFacts as frozen with TakenFacts
 	var entry as ast.FuncID
 	// tests are the module's tests in a compile of tests, once its check ended.
 	var tests as ast.FuncIDList
@@ -479,14 +485,14 @@ type Product
 	// remade is ModuleWork's.
 	var remade as bool
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade}
 	end 'make'
 
 	// settledAs is this, which a module that a later target's check settles gives the others, with the facts that the audits read of
 	// the module for that target.
 	function settledAs(consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.TopRefList, isMoved bool, isRemade bool) returns Product
-		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, entry: entry, tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade)
+		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, runtimeFacts: share(runtimeFacts), entry: entry, tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade)
 	end 'settledAs'
 
 	function segments() returns Count
@@ -827,6 +833,8 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		holdPlaces(held, path: work.home.path(), what: "basis")
 	end 'basis'
 	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(c, work: work) then work.reach = Reach.whole
+	// A module whose code this compile does not make has its facts of its entry.
+	if stage == Stage.bodies and (work.reach == Reach.loaded or work.reach == Reach.restored) then takeRuntimeFacts(work)
 	if not runs(work.reach, stage: stage) 'beyond'
 		if work.reach == Reach.taken then appendErrors(errs, found: foundBefore(c, m: m, stage: stage))
 		if work.reach == Reach.loaded and stage == Stage.bodies then return Option.some(endLoadedCheck(c, work: work, known: known))
@@ -865,6 +873,16 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	if stage == Stage.lower and c.taker.rechecks() then adoptShapes(c, work: work, known: known, reader: reader)
 	return product
 end 'moduleTask'
+
+// takeRuntimeFacts gives the module of work the facts that the entry found for it holds, or marks the entry failed where its
+// contents are not those it was written with.
+function takeRuntimeFacts(mutates work ModuleWork)
+	verifyFound(work)
+	match consumes loadedRuntimeFacts(work) 'loaded'
+		some(facts) then work.runtimeFacts = freeze(Option.some(facts))
+		none then work.entryFailed = true
+	end 'loaded'
+end 'takeRuntimeFacts'
 
 // adoptShapes has the module's home hold every type that it and its facts name (ast.ModuleHome.adoptShapes), once the last stage of a
 // check of the store ended: the store keeps both past the bodies of the modules that the module reaches.
@@ -1612,6 +1630,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	end 'sanitized' else 'plain'
 		work.code = share(work.inlineSource)
 	end 'plain'
+	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(Option.some(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
 	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
 	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work, reads: view.types))
@@ -1657,13 +1676,14 @@ end 'keyModule'
 // (ModuleWork.doneAgain): a settled module between the two may then give m a digest that a refuted prediction found, beside code
 // and facts of the unconfirmed one as they are, so that no key of m says what m is made from. Nothing is kept of such a module,
 // which the compile done again makes. m's inline waited for the inline of every module that it reaches but one that
-// typealiases alone name, of which it reads neither.
+// typealiases alone name, of which it reads neither. A runtime module whose entry failed counts however far its stages ran,
+// since the check of a test of it reads its facts from that entry.
 function standsOnUnconfirmed(c Compile, p ast.Project, m Count, known Known) returns bool
 	if not doneAgain(known) then return false
 	for d in ast.reachOf(p, m: m, fence: c.compiled) 'reached'
 		if d == m then continue 'reached'
 		let slot = c.compiled.slotOf(d)
-		if known.at(slot).segments() >= segmentsUpTo(Stage.inline) and known.at(slot).doneAgain then return true
+		if (known.at(slot).segments() >= segmentsUpTo(Stage.inline) or p.moduleAt(d).tier.isRuntimeSource()) and known.at(slot).doneAgain then return true
 	end 'reached'
 	return false
 end 'standsOnUnconfirmed'
@@ -1751,10 +1771,10 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	if isRuntimeSource(view, m: m) then work.unit.shellAnchors = view.moduleAt(m).anchors.starts.clone()
 	if c.cache.enabled() and errs.count() == 0 and not work.entryName.isNone() 'keep'
 		if work.found.isSome() 'verify'
-			holdToEntry(work.found, unit: work.unit, setup: c.cache, p: view, own: work.home.module)
+			holdToEntry(work.found, unit: work.unit, runtime: runtimeFactsBytes(work.runtimeFacts.clone()), setup: c.cache, p: view, own: work.home.module)
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, p: view, own: work.home.module, name: work.entryName, summary: work.digests.summary, functions: work.functions, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
+			writeEntry(c.cache, p: view, own: work.home.module, name: work.entryName, summary: work.digests.summary, functions: work.functions, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads(), runtime: runtimeFactsBytes(work.runtimeFacts.clone()))
 			writeLooked(c.cache, first: work.firstName, looked: work.looked)
 		end 'write'
 	end 'keep'
@@ -2247,7 +2267,7 @@ end 'modulesMarked'
 // --emit-ir and reports what only the interpreter runs. A compile that makes code verifies the IR that the emits get (--verify-ir)
 // here, before any emit runs and so before any unit is kept in the cache: units as well as an executable, since the units of
 // the runtime and of a shared library are linked into programs that never see their IR. There too the code of the runtime's
-// tier is held to what the table of its entries says (checkRuntimeCode). It reads the project whole, which holds the modules'
+// tier is held to what the table of its entries says (holdRuntimeTier). It reads the project whole, which holds the modules'
 // homes while it runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the
 // cache holds, made, verified and held so with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
 // (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write ready's reported, the runtime's
@@ -2274,9 +2294,25 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 	for functions in lowered 'refused'
 		reportRefusals(functions, errs: errs)
 	end 'refused'
-	if makesCode(c.goal) then checkRuntimeCode(p, compiled: c.compiled, lowered: lowered, system: c.options.target.system, errs: errs)
+	if makesCode(c.goal) then holdRuntimeTier(c, p: p, known: known, lowered: lowered, errs: errs)
 	return irText
 end 'holdProgram'
+
+// holdRuntimeTier is checkRuntimeCode on the modules of the compile, with the facts known has of the runtime's module where
+// the compile compiles it. A compile that is done again for an entry that failed holds nothing here.
+function holdRuntimeTier(c Compile, p ast.Project, known Known, lowered opt.LoweredLists, mutates errs diag.ErrorList)
+	var runtime = RuntimeFacts.none()
+	for slot in 0 upto c.compiled.count() 'modules'
+		if not p.moduleAt(c.compiled.moduleAt(slot)).tier.isRuntimeSource() then continue 'modules'
+		let taken = thaw(known.at(slot).runtimeFacts)
+		if not taken.isSome() 'untaken'
+			if doneAgain(known) then return
+			panic("driver: the runtime's module has no facts of its functions for the check of its tests")
+		end 'untaken'
+		runtime = taken.unwrap()
+	end 'modules'
+	checkRuntimeCode(p, compiled: c.compiled, lowered: lowered, runtime: runtime, system: c.options.target.system, errs: errs)
+end 'holdRuntimeTier'
 
 // remadeModules are the modules of the compile whose check ran in it: every one that it compiles but those that a later target's check
 // keeps of the first one's.

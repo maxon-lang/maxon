@@ -1,0 +1,87 @@
+// What a check of the runtime's code (checkRuntimeCode) asks of the runtime's functions that a test of the runtime calls:
+// which of them reach what handles a key, and by what way. A compile that takes the runtime from the build cache has none of
+// its code, so its entry there holds these facts, and a test is judged by them whether or not the compile made that code.
+// The check of the arrays that the runtime grows asks the entries' table of such a call instead (calledWords).
+
+// KeyWay is the way from a function to one that handles a key: the calls it takes, and the names of the functions on it.
+type KeyWay
+	var steps as Count
+	var path as String
+
+	static function make(steps Count, consumes path String) returns KeyWay
+		return KeyWay{steps: steps, path: path}
+	end 'make'
+end 'KeyWay'
+
+// RuntimeFacts are the facts of the runtime's functions that have any, by their link names, each of which names its function
+// in every compile: a function they do not name reaches no key.
+type RuntimeFacts
+	var ways as table.StringMap with KeyWay
+
+	static function none() returns RuntimeFacts
+		return RuntimeFacts{ways: table.StringMap.new()}
+	end 'none'
+
+	function add(mutates self, consumes name String, consumes way KeyWay)
+		ways.insert(name, value: way)
+	end 'add'
+
+	// way is the way of the function of the link name name to what handles a key, or none where it has none.
+	function way(name String) returns Option with KeyWay
+		return Option.some((try ways.get(name) otherwise return Option.none).clone())
+	end 'way'
+
+	function store(mutates w table.CacheWriter)
+		w.word64(ways.count() as Word64)
+		for slot in ways.inKeyOrder() 'functions'
+			w.text(ways.keyAt(slot))
+			w.word64(ways.valueAt(slot).steps as Word64)
+			w.text(ways.valueAt(slot).path)
+		end 'functions'
+	end 'store'
+
+	static function cacheLoad(mutates r table.CacheReader) returns RuntimeFacts
+		var loaded = RuntimeFacts.none()
+		for _ in 0 upto r.items() 'functions'
+			let name = r.text()
+			let steps = r.word64() as Count
+			loaded.add(name, way: KeyWay.make(steps, path: r.text()))
+		end 'functions'
+		return loaded
+	end 'cacheLoad'
+end 'RuntimeFacts'
+
+// TakenFacts are a module's RuntimeFacts as a compile has them, or none before it made or read them.
+typealias TakenFacts = Option with RuntimeFacts
+
+// factsOf are the facts of the functions of held, which call functions of the runtime that it does not hold by their facts,
+// outside.
+function factsOf(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.LoweredLists, outside RuntimeFacts) returns RuntimeFacts
+	let paths = keyPaths(p, ms: ms, held: held, lowered: lowered, outside: outside, refusal: sizeRefusalText(p, ms: ms))
+	var facts = RuntimeFacts.none()
+	for node in 0 upto held.code.functions.count() 'nodes'
+		if not paths.toward.has(node) then continue 'nodes'
+		let way = wayFrom(p, ms: ms, held: held, lowered: lowered, paths: paths, from: node)
+		facts.add(nodeLinkName(p, ms: ms, held: held, lowered: lowered, node: node), way: way)
+	end 'nodes'
+	return facts
+end 'factsOf'
+
+// nodeLinkName is the link name of the function at node of held's code.
+function nodeLinkName(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.LoweredLists, node Count) returns String
+	return linkNameOf(p, ms: ms, fid: tierFunction(held.code, lowered: lowered, node: node).decl)
+end 'nodeLinkName'
+
+function linkNameOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns String
+	return ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)
+end 'linkNameOf'
+
+// runtimeModuleFacts are the facts of the runtime's module m, whose code is code.
+function runtimeModuleFacts(p ast.Project, ms ast.ModuleState, m Count, consumes code frozen with ir.IrFunctionList, system ast.TargetSystem) returns RuntimeFacts
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
+	lowered.push(code)
+	var own = TierCode.empty(false)
+	own.add(m, slot: 0, lowered: lowered)
+	return factsOf(p, ms: ms, held: HeldCode.of(p, ms: ms, code: own, system: system), lowered: lowered, outside: RuntimeFacts.none())
+end 'runtimeModuleFacts'

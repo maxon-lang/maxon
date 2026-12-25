@@ -40,42 +40,50 @@ function declOffset(p ast.Project, module Count, ord ast.DeclOrdinal) returns di
 end 'declOffset'
 
 // TierFunction is a function of the runtime's tier that a compile made the code of: the slot of its module's code and its
-// place there, and whether it is a test of the runtime's rather than the runtime's own.
+// place there.
 type TierFunction
 	var slot as Count
 	var at as Count
-	var tests as bool
 
-	static function make(slot Count, at Count, tests bool) returns TierFunction
-		return TierFunction{slot: slot, at: at, tests: tests}
+	static function make(slot Count, at Count) returns TierFunction
+		return TierFunction{slot: slot, at: at}
 	end 'make'
 end 'TierFunction'
 
 typealias TierFunctions = Array with TierFunction
 
-// TierCode are the modules of the runtime's tier that a compile made the code of, their functions, and the place of each
-// function among them by the declaration it is the code of. A module restored from the build cache is none of them, and was
-// held when it was made.
+// TierCode are modules of the runtime's tier that a compile made the code of, their functions, and the place of each function
+// among them, its node, by the declaration it is the code of: the runtime's own module, or those of its tests (tests). A
+// module restored from the build cache is none of them, and was held when it was made.
 type TierCode
 	var modules as project.CountList
 	var functions as TierFunctions
 	var byDecl as table.IntMap with Count
+	var tests as bool
 
-	static function of(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists) returns TierCode
-		var code = TierCode{modules: project.CountList.create(0), functions: TierFunctions.create(0), byDecl: table.IntMap.new()}
+	static function empty(tests bool) returns TierCode
+		return TierCode{modules: project.CountList.create(0), functions: TierFunctions.create(0), byDecl: table.IntMap.new(), tests: tests}
+	end 'empty'
+
+	static function of(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, tests bool) returns TierCode
+		var code = TierCode.empty(tests)
 		for m in 0 upto p.moduleCount() 'modules'
-			if not compiled.compiles(m) or not p.moduleAt(m).tier.isRuntime then continue 'modules'
-			let slot = compiled.slotOf(m)
-			let count = (try lowered.get(slot) otherwise panic("driver: a module with no code list")).count()
-			if count > 0 then code.modules.push(m)
-			for i in 0 upto count 'each'
-				let place = TierFunction.make(slot, at: i, tests: not p.moduleAt(m).tier.isRuntimeSource())
-				code.byDecl.insert(tierCodeAt(lowered, place: place).decl as Count, value: code.functions.count())
-				code.functions.push(place)
-			end 'each'
+			if not compiled.compiles(m) or not p.moduleAt(m).tier.isRuntime or p.moduleAt(m).tier.isRuntimeSource() == tests then continue 'modules'
+			code.add(m, slot: compiled.slotOf(m), lowered: lowered)
 		end 'modules'
 		return code
 	end 'of'
+
+	// add takes the code of module m, which is at slot of lowered.
+	function add(mutates self, m Count, slot Count, lowered opt.LoweredLists)
+		let count = (try lowered.get(slot) otherwise panic("driver: a module with no code list")).count()
+		if count > 0 then modules.push(m)
+		for i in 0 upto count 'each'
+			let place = TierFunction.make(slot, at: i)
+			byDecl.insert(tierCodeAt(lowered, place: place).decl as Count, value: functions.count())
+			functions.push(place)
+		end 'each'
+	end 'add'
 end 'TierCode'
 
 // HeldEntry is an entry's function among the runtime's tier's code: the entry, its declaration and its place in the code.
@@ -99,8 +107,7 @@ type HeldCode
 	var held as HeldEntries
 	var runtimeNodes as table.IntMap with Count
 
-	static function of(p ast.Project, consumes code TierCode, system ast.TargetSystem) returns HeldCode
-		let ms = ast.ModuleState.ofProject()
+	static function of(p ast.Project, ms ast.ModuleState, consumes code TierCode, system ast.TargetSystem) returns HeldCode
 		var runtimeNodes = table.IntMap.new() as table.IntMap with Count
 		var held = HeldEntries.create(0)
 		let wants = ir.rtFunctions(p.builtins)
@@ -124,32 +131,43 @@ type HeldCode
 end 'HeldCode'
 
 // checkRuntimeCode holds the code of the runtime's tier, as it is after every pass, to what the entries' table says of keys
-// (checkRuntimeWipes) and of the arrays an entry grows (checkRuntimeGrowth). lowered is by slot of compiled.
-function checkRuntimeCode(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, system ast.TargetSystem, mutates errs diag.ErrorList)
-	let code = TierCode.of(p, compiled: compiled, lowered: lowered)
-	if code.functions.count() == 0 then return
-	let held = HeldCode.of(p, code: code, system: system)
-	checkRuntimeWipes(p, held: held, lowered: lowered, errs: errs)
-	checkRuntimeGrowth(p, held: held, lowered: lowered, errs: errs)
+// (checkRuntimeWipes) and of the arrays an entry grows (checkRuntimeGrowth): the runtime's own code where the compile made
+// it, and that of its tests. runtime are the facts of the runtime's functions (runtimeModuleFacts), by which the tests are
+// judged whether or not the compile made the runtime's code. lowered is by slot of compiled.
+function checkRuntimeCode(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists, runtime RuntimeFacts, system ast.TargetSystem, mutates errs diag.ErrorList)
+	let ms = ast.ModuleState.ofProject()
+	let own = TierCode.of(p, compiled: compiled, lowered: lowered, tests: false)
+	if own.functions.count() > 0 'made'
+		let held = HeldCode.of(p, ms: ms, code: own, system: system)
+		holdTierCode(p, held: held, facts: runtime, lowered: lowered, errs: errs)
+	end 'made'
+	let tests = TierCode.of(p, compiled: compiled, lowered: lowered, tests: true)
+	if tests.functions.count() == 0 then return
+	let held = HeldCode.of(p, ms: ms, code: tests, system: system)
+	holdTierCode(p, held: held, facts: factsOf(p, ms: ms, held: held, lowered: lowered, outside: runtime), lowered: lowered, errs: errs)
 end 'checkRuntimeCode'
+
+// holdTierCode holds the code of held, whose functions have the facts facts, to the entries' table.
+function holdTierCode(p ast.Project, held HeldCode, facts RuntimeFacts, lowered opt.LoweredLists, mutates errs diag.ErrorList)
+	checkRuntimeWipes(p, held: held, facts: facts, lowered: lowered, errs: errs)
+	checkRuntimeGrowth(p, held: held, lowered: lowered, errs: errs)
+end 'holdTierCode'
 
 // checkRuntimeWipes holds the code of the runtime's tier to what the entries' table says of the keys an entry handles (ir.rtKeyMaterial). The function of an entry's name is the entry's, in the runtime and in a test of
 // it that declares one. A wipes entry's function ends every way back to its caller with the stack wipe of its own depth and
 // floor, and keeps nothing in its own frame, which the wipe does not reach: it holds no vector, and its own code computes in
 // registers, calls functions and wipes. An entry's function that reaches one of the processor's cipher or hash instructions,
 // or the crypto routines' refusal of a wrong size, has a row of one of the two kinds.
-function checkRuntimeWipes(p ast.Project, held HeldCode, lowered opt.LoweredLists, mutates errs diag.ErrorList)
+function checkRuntimeWipes(p ast.Project, held HeldCode, facts RuntimeFacts, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	let ms = ast.ModuleState.ofProject()
 	let floor = ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: stackFloorName)
 	if floor == ast.noFunc then panic("driver: the runtime declares no function '{stackFloorName}', which the check of its wipes reads")
-	let refusal = sizeRefusalText(p, ms: ms)
-	let toward = keyPaths(held.code, lowered: lowered, runtimeNodes: held.runtimeNodes, refusal: refusal)
 	for entry in held.held 'entries'
 		let at = declOffset(p, module: entry.module, ord: entry.ord)
 		let module = p.moduleAt(entry.module).id
 		match ir.rtKeyMaterial(entry.want.entry) 'says'
 			wipes then holdWipe(entry, f: tierFunction(held.code, lowered: lowered, node: entry.node), floor: floor, module: module, at: at, errs: errs)
-			unsaid then holdRow(p, entry: entry, code: held.code, lowered: lowered, toward: toward, module: module, at: at, errs: errs)
+			unsaid then holdRow(entry, way: facts.way(nodeLinkName(p, ms: ms, held: held, lowered: lowered, node: entry.node)), module: module, at: at, errs: errs)
 			unwiped then continue 'entries'
 		end 'says'
 	end 'entries'
@@ -184,10 +202,14 @@ function holdWipe(entry HeldEntry, f ir.IrFunction, floor ast.FuncID, module dia
 	if holdsVector(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles} and holds a vector, which lies in its own frame where its stack wipe does not reach: move every vector operation into a function it calls", module: module, offset: at)
 end 'holdWipe'
 
-// holdRow refuses an entry that the table says nothing of where its function reaches what handles a key (keyPaths).
-function holdRow(p ast.Project, entry HeldEntry, code TierCode, lowered opt.LoweredLists, toward table.IntMap with Count, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
-	if not toward.has(entry.node) then return
-	diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "'{entry.want.name}' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do ({pathText(p, code: code, lowered: lowered, toward: toward, from: entry.node)}), and {entriesTable} has neither a wipes nor an unwiped row of {ir.rtText(entry.want.entry)}: add a wipes row and end it with {wipeCall}, or an unwiped row that says why it does not wipe", module: module, offset: at)
+// holdRow refuses an entry that the table says nothing of where its function has a way to what handles a key (keyPaths).
+function holdRow(entry HeldEntry, consumes way Option with KeyWay, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
+	var path = ""
+	match consumes way 'way'
+		some(found) then path = found.path.clone()
+		none then return
+	end 'way'
+	diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "'{entry.want.name}' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do ({path}), and {entriesTable} has neither a wipes nor an unwiped row of {ir.rtText(entry.want.entry)}: add a wipes row and end it with {wipeCall}, or an unwiped row that says why it does not wipe", module: module, offset: at)
 end 'holdRow'
 
 // tierFunction is the code of the function at node of code.
@@ -273,85 +295,172 @@ function holdsVector(f ir.IrFunction) returns bool
 	return false
 end 'holdsVector'
 
-// keyPaths are, for each node of code that reaches what handles a key through the runtime's calls, the next node on its
-// way there, which is the node itself for one that does: one that runs a cipher or hash instruction of the processor, or
-// that holds the text refusal, which the crypto routines end the program with.
-function keyPaths(code TierCode, lowered opt.LoweredLists, runtimeNodes table.IntMap with Count, refusal String) returns table.IntMap with Count
-	var toward = table.IntMap.new() as table.IntMap with Count
+// KeyPaths are the ways from nodes of the runtime tier's code to what handles a key: toward is the next node on the way of
+// each node that has one, which is the node itself for one where the way ends or leaves the code, and beyond, by a node that
+// calls a function of the runtime outside the code, the way of that function.
+type KeyPaths
+	var toward as table.IntMap with Count
+	var beyond as table.IntMap with KeyWay
+
+	static function none() returns KeyPaths
+		return KeyPaths{toward: table.IntMap.new(), beyond: table.IntMap.new()}
+	end 'none'
+end 'KeyPaths'
+
+// keyPaths are the ways of the nodes of held that reach what handles a key through the runtime's calls: a cipher or hash
+// instruction of the processor, or the text refusal, which the crypto routines end the program with. outside are the facts of
+// the runtime's functions that the code calls and does not hold. The way of each node is one with the fewest calls.
+function keyPaths(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.LoweredLists, outside RuntimeFacts, refusal String) returns KeyPaths
+	var paths = KeyPaths.none()
 	var callers as Array with project.CountList
 	callers = Array.create(0)
-	for _ in 0 upto code.functions.count() 'none'
+	for _ in 0 upto held.code.functions.count() 'none'
 		callers.push(project.CountList.create(0))
 	end 'none'
-	var reached = project.CountList.create(0)
-	for node in 0 upto code.functions.count() 'nodes'
+	// due are the nodes that reach a key, by the calls their way takes, and leaving those that call a function outside the code
+	// that reaches one, by the calls their way through it takes.
+	var due as Array with project.CountList
+	due = Array.create(0)
+	var leaving as Array with project.CountList
+	leaving = Array.create(0)
+	let calls = CallReader.of(p, outside: outside, refusal: refusal)
+	for node in 0 upto held.code.functions.count() 'nodes'
 		var called = project.CountList.create(0)
-		if noteCalls(tierFunction(code, lowered: lowered, node: node), code: code, runtimeNodes: runtimeNodes, refusal: refusal, called: called) 'handles'
-			toward.insert(node, value: node)
-			reached.push(node)
-		end 'handles'
+		var beyond = Option.none as Option with KeyWay
+		if calls.note(p, ms: ms, f: tierFunction(held.code, lowered: lowered, node: node), held: held, called: called, beyond: beyond) 'handles'
+			paths.toward.insert(node, value: node)
+			addDue(due, steps: 0, node: node)
+		end 'handles' else 'calls'
+			match consumes beyond 'beyond'
+				some(way) then noteLeaving(paths, leaving: leaving, node: node, way: way)
+				none then break
+			end 'beyond'
+		end 'calls'
 		for callee in called 'callees'
 			(try callers.get(callee) otherwise panic("driver: a callee past the runtime's code")).push(node)
 		end 'callees'
 	end 'nodes'
-	var at = 0 as Count
-	while at < reached.count() 'walk'
-		let callee = reached.get(at)
-		for caller in try callers.get(callee) otherwise panic("driver: a node past the runtime's callers") 'callers'
-			if toward.has(caller) then continue 'callers'
-			toward.insert(caller, value: callee)
-			reached.push(caller)
-		end 'callers'
-		at = at + 1
+	var steps = 0 as Count
+	while steps < due.count() or steps < leaving.count() 'walk'
+		if steps < leaving.count() 'outside'
+			for node in leaving.get(steps).clone() 'nodes'
+				if paths.toward.has(node) then continue 'nodes'
+				paths.toward.insert(node, value: node)
+				addDue(due, steps: steps, node: node)
+			end 'nodes'
+		end 'outside'
+		if steps < due.count() 'reached'
+			// Its callers reach a key one call further, so the list walked here does not grow as they are added.
+			let reaching = due.get(steps).clone()
+			for callee in reaching 'nodes'
+				for caller in try callers.get(callee) otherwise panic("driver: a node past the runtime's callers") 'callers'
+					if paths.toward.has(caller) then continue 'callers'
+					paths.toward.insert(caller, value: callee)
+					addDue(due, steps: table.successor(steps), node: caller)
+				end 'callers'
+			end 'nodes'
+		end 'reached'
+		steps = table.successor(steps)
 	end 'walk'
-	return toward
+	return paths
 end 'keyPaths'
 
-// noteCalls adds to called the node of each function that f or one of its bodies names, by a call, a value or a witness
-// table, or by a call of a runtime entry that the runtime's source defines, and gives whether one of them handles a key
-// itself (keyPaths).
-function noteCalls(f ir.IrFunction, code TierCode, runtimeNodes table.IntMap with Count, refusal String, mutates called project.CountList) returns bool
-	var handles = false
-	for callee in f.callees 'callees'
-		noteCallee(callee, code: code, called: called)
-	end 'callees'
-	for t in 0 upto f.tables.count() 'tables'
-		for method in f.tables.get(t).methods 'methods'
-			noteCallee(method, code: code, called: called)
-		end 'methods'
-	end 'tables'
-	for k in 0 upto f.instrs.count() 'instrs'
-		let x = f.instrAt(k)
-		if ir.opReach(x.op) == ir.OpReach.cipher or (x.op == ir.Opcode.opStr and ir.strText(f, x: x) == refusal) then handles = true
-		if x.op != ir.Opcode.opCallRuntime then continue 'instrs'
+// noteLeaving notes that node calls a function outside the code whose way is way.
+function noteLeaving(mutates paths KeyPaths, mutates leaving Array with project.CountList, node Count, consumes way KeyWay)
+	addDue(leaving, steps: table.successor(way.steps), node: node)
+	paths.beyond.insert(node, value: way)
+end 'noteLeaving'
+
+function addDue(mutates due Array with project.CountList, steps Count, node Count)
+	while due.count() <= steps 'short'
+		due.push(project.CountList.create(0))
+	end 'short'
+	due.get(steps).push(node)
+end 'addDue'
+
+// CallReader is what keyPaths reads the calls of a function by: the facts of the runtime's functions outside the code, the
+// runtime's module, and the text that the crypto routines end the program with.
+type CallReader
+	var outside as RuntimeFacts
+	var runtime as diag.ModuleID
+	var refusal as String
+
+	static function of(p ast.Project, outside RuntimeFacts, refusal String) returns CallReader
+		return CallReader{outside: outside.clone(), runtime: ast.runtimeSourceModule(p), refusal: refusal.clone()}
+	end 'of'
+
+	// note adds to called the node of each function that f or one of its bodies names, by a call, a value or a witness table,
+	// or by a call of a runtime entry that the runtime's source defines, gives beyond the shortest way of those it names
+	// outside the code, and gives whether one of them handles a key itself (keyPaths).
+	function note(p ast.Project, ms ast.ModuleState, f ir.IrFunction, held HeldCode, mutates called project.CountList, mutates beyond Option with KeyWay) returns bool
+		var handles = false
+		for callee in f.callees 'callees'
+			self.noteCallee(p, ms: ms, callee: callee, code: held.code, called: called, beyond: beyond)
+		end 'callees'
+		for t in 0 upto f.tables.count() 'tables'
+			for method in f.tables.get(t).methods 'methods'
+				self.noteCallee(p, ms: ms, callee: method, code: held.code, called: called, beyond: beyond)
+			end 'methods'
+		end 'tables'
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if ir.opReach(x.op) == ir.OpReach.cipher or (x.op == ir.Opcode.opStr and ir.strText(f, x: x) == refusal) then handles = true
+			if x.op != ir.Opcode.opCallRuntime then continue 'instrs'
+			var slot as Count
+			if held.runtimeNodes.find(ir.callRuntimeSymbol(x).ordinal, slot: slot) 'held'
+				called.push(held.runtimeNodes.valueAt(slot))
+			end 'held' else 'outside'
+				self.noteOutside(ir.rtSymbol(ir.callRuntimeSymbol(x)), beyond: beyond)
+			end 'outside'
+		end 'instrs'
+		for b in 0 upto f.bodies.count() 'bodies'
+			if self.note(p, ms: ms, f: f.bodies.get(b), held: held, called: called, beyond: beyond) then handles = true
+		end 'bodies'
+		return handles
+	end 'note'
+
+	function noteCallee(p ast.Project, ms ast.ModuleState, callee ast.FuncID, code TierCode, mutates called project.CountList, mutates beyond Option with KeyWay)
 		var slot as Count
-		if runtimeNodes.find(ir.callRuntimeSymbol(x).ordinal, slot: slot) then called.push(runtimeNodes.valueAt(slot))
-	end 'instrs'
-	for b in 0 upto f.bodies.count() 'bodies'
-		if noteCalls(f.bodies.get(b), code: code, runtimeNodes: runtimeNodes, refusal: refusal, called: called) then handles = true
-	end 'bodies'
-	return handles
-end 'noteCalls'
+		if code.byDecl.find(callee as Count, slot: slot) 'held'
+			called.push(code.byDecl.valueAt(slot))
+		end 'held' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).module == runtime 'outside'
+			self.noteOutside(linkNameOf(p, ms: ms, fid: callee), beyond: beyond)
+		end 'outside'
+	end 'noteCallee'
 
-function noteCallee(callee ast.FuncID, code TierCode, mutates called project.CountList)
-	var slot as Count
-	if code.byDecl.find(callee as Count, slot: slot) then called.push(code.byDecl.valueAt(slot))
-end 'noteCallee'
+	// noteOutside keeps in beyond the shorter of it and the way of the function outside the code of the link name name.
+	function noteOutside(name String, mutates beyond Option with KeyWay)
+		match consumes outside.way(name) 'way'
+			some(way) then keepShorter(beyond, way: way)
+			none then return
+		end 'way'
+	end 'noteOutside'
+end 'CallReader'
 
-// pathText is the functions on the way from the node from to the one that handles a key (keyPaths).
-function pathText(p ast.Project, code TierCode, lowered opt.LoweredLists, toward table.IntMap with Count, from Count) returns String
+function keepShorter(mutates beyond Option with KeyWay, consumes way KeyWay)
+	if beyond.isSome() 'held'
+		if beyond.clone().unwrap().steps <= way.steps then return
+	end 'held'
+	beyond = Option.some(way)
+end 'keepShorter'
+
+// wayFrom is the way from the node from of held's code to what handles a key, as paths has it.
+function wayFrom(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.LoweredLists, paths KeyPaths, from Count) returns KeyWay
 	var names = ast.StringList.create(0)
 	var node = from
 	while true 'walk'
-		names.push(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: tierFunction(code, lowered: lowered, node: node).decl).name.clone())
+		names.push(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: tierFunction(held.code, lowered: lowered, node: node).decl).name.clone())
 		var slot as Count
-		if not toward.find(node, slot: slot) then panic("driver: a node on no way to what handles a key")
-		let next = toward.valueAt(slot)
+		if not paths.toward.find(node, slot: slot) then panic("driver: a node on no way to what handles a key")
+		let next = paths.toward.valueAt(slot)
 		if next == node then break 'walk'
 		node = next
 	end 'walk'
-	return names.joined(separator: " -> ")
-end 'pathText'
+	var slot as Count
+	if not paths.beyond.find(node, slot: slot) then return KeyWay.make(names.count() - 1, path: names.joined(separator: " -> "))
+	let steps = try names.count() + paths.beyond.valueAt(slot).steps otherwise panic("driver: a way past memory")
+	return KeyWay.make(steps, path: "{names.joined(separator: " -> ")} -> {paths.beyond.valueAt(slot).path}")
+end 'wayFrom'
 
 // noDeclaration stands for a name that the runtime module does not declare, which no declaration's ordinal is.
 let noDeclaration = 65535 as ast.DeclOrdinal

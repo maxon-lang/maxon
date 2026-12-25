@@ -9224,8 +9224,13 @@ that bears an entry's name is the entry's. It refuses with `E3999`:
 
 The table's generator refuses a row of the two kinds that names an unknown entry or one with no `function` row, a second such
 row of an entry, a row that says nothing, and a `wipes` entry that is not missing on every system `StackWipe` is missing on.
-`wasm32-wasi` defines no `rt.stackWipe`, and no entry that wipes is there. A compile that takes the runtime's unit from the
-build cache has nothing to check, since only a compile that passed wrote it.
+`wasm32-wasi` defines no `rt.stackWipe`, and no entry that wipes is there.
+
+A test of the runtime is compiled with the runtime, whose unit may come from the build cache, and gets one verdict with the
+cache and without. The runtime's own code is held to the table where a compile makes it; only a compile that passed keeps its
+unit. The entry of the cache that holds the unit holds also which of the runtime's functions reach, through the runtime's
+calls, those instructions or that text, and by what way (`RuntimeFacts`, `maxon-bin/driver/runtimefacts.maxon`), and a test's
+functions are judged by these facts, which a compile that makes the runtime's code makes from it.
 
 **What an entry grows.** The one box that every empty array may be, `rt.array.empty`, has no room to give and is never written, so
 `collectionMove`, which every growth of the runtime comes through, stops the program at it. Compiled code gives an array a box of
@@ -9239,6 +9244,10 @@ box whose way for the box ends the program. It refuses with `E5902`:
 - a function of the runtime that brings the shared box itself there, as `arrayNew` or `bytesNew` gave it, or another function that
   gives what they do: an array that the runtime fills is made by `arrayWithOwnBox` or `bytesWithOwnBox`. The box is seen where those
   two give it, which `sharesEmptyArrays` (`runtime/arrays.maxon`) decides.
+
+Of a call from a test of the runtime into the runtime the check knows what the table says, the argument that the `grows`
+column names and that `arrayNew` and `bytesNew` may give the shared box, and never what the runtime's code does, which a compile
+that takes the runtime from the build cache does not have.
 
 An array that is read out of memory is not followed. A row may name an argument that the function grows on another system alone, and
 the check stops the compile where it does not see `collectionMove`'s own stop.

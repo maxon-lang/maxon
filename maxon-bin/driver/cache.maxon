@@ -46,7 +46,7 @@ let compilersFolder = "compilers"
 let entryMagic = "maxon module cache entry"
 
 // The format covers the digest stored with a lowered definition as well as the layout of the entry.
-let entryFormat = 16 as Count
+let entryFormat = 17 as Count
 
 // A segment's time on the file system says when a compile last wrote it: a compile that hits a record only in segments
 // older than usedRefreshSeconds copies it forward into its own segment (a file outside the store is written again), so
@@ -963,6 +963,9 @@ type CachedEntry
 	var unit as EntryRun
 	var facts as EntryRun
 	var reads as EntryRun
+	// runtime are the facts of the module's functions that the checks of the runtime's code ask (RuntimeFacts), of which only
+	// the runtime's module has any.
+	var runtime as EntryRun
 
 	// of is the entry that file holds, read without its digest, or none where its contents are not laid out as an entry's.
 	static function of(consumes file SealedFile, checked bool) returns Option with CachedEntry
@@ -973,9 +976,10 @@ type CachedEntry
 		let unit = EntryRun.read(r)
 		let facts = EntryRun.read(r)
 		let reads = EntryRun.read(r)
+		let runtime = EntryRun.read(r)
 		if r.broken or not r.atEnd() then return Option.none
 		held.text = r.takeSource()
-		return Option.some(CachedEntry{summary: summary, functions: functions, file: held, checked: checked, unit: unit, facts: facts, reads: reads})
+		return Option.some(CachedEntry{summary: summary, functions: functions, file: held, checked: checked, unit: unit, facts: facts, reads: reads, runtime: runtime})
 	end 'of'
 
 	// holds is whether the contents are the bytes they were written with: checked as they were read, or now.
@@ -1038,8 +1042,8 @@ function readEntry(setup CacheSetup, name CacheName, check ContentsCheck) return
 	return CachedEntry.of(file, checked: check == ContentsCheck.onRead)
 end 'readEntry'
 
-// writeEntry keeps unit, effects, references and reads, of the module own of p, whose summary is summary, in the cache of setup under name.
-function writeEntry(setup CacheSetup, p ast.Project, own diag.ModuleID, name CacheName, summary table.Digest, functions FunctionTable, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences, reads ast.TargetReads)
+// writeEntry keeps unit, effects, references, reads and runtime, of the module own of p, whose summary is summary, in the cache of setup under name.
+function writeEntry(setup CacheSetup, p ast.Project, own diag.ModuleID, name CacheName, summary table.Digest, functions FunctionTable, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences, reads ast.TargetReads, consumes runtime ByteArray)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	var facts = table.CacheWriter.new()
@@ -1055,6 +1059,7 @@ function writeEntry(setup CacheSetup, p ast.Project, own diag.ModuleID, name Cac
 	contents.run(body.bytes)
 	contents.run(facts.finish())
 	contents.run(held.finish())
+	contents.run(runtime)
 	setup.put(SealedKind.entry, key: name.key, contents: contents.bytes)
 end 'writeEntry'
 
@@ -1086,6 +1091,35 @@ function readsIn(entry CachedEntry) returns Option with ast.TargetReads
 	entry.requireLoaded(r, what: "the reads of its module")
 	return Option.some(reads)
 end 'readsIn'
+
+// runtimeFactsBytes are facts as an entry holds them.
+function runtimeFactsBytes(facts TakenFacts) returns ByteArray
+	var w = table.CacheWriter.new()
+	match facts 'facts'
+		some(made) then made.store(w)
+		none then RuntimeFacts.none().store(w)
+	end 'facts'
+	return w.finish()
+end 'runtimeFactsBytes'
+
+// runtimeFactsIn are the facts of the runtime's functions that entry holds, or none where its contents are not those it was
+// written with.
+function runtimeFactsIn(entry CachedEntry) returns Option with RuntimeFacts
+	if not entry.holds() then return Option.none
+	var r = entry.readerOf(entry.runtime)
+	let facts = RuntimeFacts.cacheLoad(r)
+	entry.requireLoaded(r, what: "the facts of its functions")
+	return Option.some(facts)
+end 'runtimeFactsIn'
+
+// loadedRuntimeFacts are the facts that the entry found for the module of work holds, of a module whose code the compile
+// does not make (Reach.loaded or restored).
+function loadedRuntimeFacts(work ModuleWork) returns Option with RuntimeFacts
+	return match work.found 'f'
+		some(entry) gives runtimeFactsIn(entry)
+		none panic("driver: the runtime facts of an entry that was not found")
+	end 'f'
+end 'loadedRuntimeFacts'
 
 // LintFacts are what a compile that checks the lint tier reads of a module besides its unit: its effect facts and its references.
 type LintFacts
@@ -1137,10 +1171,10 @@ function unitIn(entry CachedEntry, setup CacheSetup, p ast.Project, own diag.Mod
 	return Option.some(unit)
 end 'unitIn'
 
-// holdToEntry holds unit, which the emit of the module own of p made where the compile verifies the cache, to the unit of the
+// holdToEntry holds unit and runtime, the facts' bytes, which the emit of the module own of p made where the compile verifies the cache, to the unit of the
 // entry found under its key, which a compile that verifies the cache checked as it read it (ContentsCheck.onRead): a difference
 // is a fault of the key, which leaves out something the unit is made from.
-function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, p ast.Project, own diag.ModuleID)
+function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, runtime ByteArray, setup CacheSetup, p ast.Project, own diag.ModuleID)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	let made = String.from(body.bytes)
@@ -1151,6 +1185,13 @@ function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup
 	if made != kept 'differs'
 		panic("driver: {p.moduleAt(ast.modIndex(own)).display()} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
 	end 'differs'
+	let keptFacts = match found 'facts'
+		some(entry) gives entry.textOf(entry.runtime)
+		none panic("driver: facts are held to an entry that was not found")
+	end 'facts'
+	if String.from(runtime.clone()) != keptFacts 'otherFacts'
+		panic("driver: {p.moduleAt(ast.modIndex(own)).display()} has other facts of its functions than the build cache's entry under its key, so its key leaves out something they are made from")
+	end 'otherFacts'
 end 'holdToEntry'
 
 // holdErrorsToEntry holds the errors from mark on in errs, which a task of the module of work found, to the entry the order
