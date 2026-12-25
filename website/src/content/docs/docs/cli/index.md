@@ -124,7 +124,7 @@ COMPILER.md): `<file>:<line>: <symbol>: <verdict>` (with no place for a function
 a routine the compiler made), where the verdict is `leaf (hot H of B, cold C of 12)` (the sizes of its hot path and its cold
 blocks and their budgets), `stays a call: hot H over B` or `stays a call: cold C over B` (a leaf's budget, or a body's past
 which no copy is made), `calls <callee>` or `calls through <operation>` (it calls code of the program on its hot path),
-`linked` (a link may replace it), `elevated` (it is above the baseline CPU level) or `a shape no copy may have`. A function
+`linked` (a link may replace it), `elevated` (it is above the baseline CPU level), `lends a buffer of its frame` (a function of the runtime, whose buffer each caller would then hold) or `a shape no copy may have`. A function
 that is no leaf may still be copied where its call makes the copy cheap. The build uses no build cache, the runtime's included, so every module is
 compiled and explained; `--emit-ir` likewise.
 `--verify-ir` checks the IR of every function with the IR verifier (see "The IR" in COMPILER.md) as lowered and again in SSA form, before code is made, and holds
