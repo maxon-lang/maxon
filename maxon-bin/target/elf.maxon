@@ -1,4 +1,4 @@
-// The facts of an ELF64 file that the code generator writes and the debugger reads.
+// The facts of an ELF64 file that the code generator writes and its readers read.
 
 // elfMagic is the identification's first four bytes, read as a little-endian word.
 export let elfMagic = 0x464C457F as Count
@@ -42,38 +42,60 @@ export let elfSegmentWrite = 2 as Count
 
 export let elfSegmentRead = 4 as Count
 
-// ElfLoad is a PT_LOAD program header of an ELF file: where its bytes are in the file and how many, the address they are loaded
-// at, how many bytes the segment takes there, and its flags.
-export type ElfLoad
+// ElfSegment is a program header of an ELF file: its type, where its bytes are in the file and how many, the address they are
+// loaded at, how many bytes the segment takes there, and its flags.
+export type ElfSegment
+	export var kind as Count
 	export var fileOffset as Count
 	export var fileBytes as Count
 	export var address as Count
 	export var memoryBytes as Count
 	export var flags as Count
 
-	static function make(fileOffset Count, fileBytes Count, address Count, memoryBytes Count, flags Count) returns ElfLoad
-		return ElfLoad{fileOffset: fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags}
+	static function make(kind Count, fileOffset Count, fileBytes Count, address Count, memoryBytes Count, flags Count) returns ElfSegment
+		return ElfSegment{kind: kind, fileOffset: fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags}
 	end 'make'
-end 'ElfLoad'
+end 'ElfSegment'
 
-export typealias ElfLoads = Array with ElfLoad
+export typealias ElfSegments = Array with ElfSegment
 
-// ElfCut is an ELF file whose headers run past its end.
-export enum ElfCut implements Error
-	headerPastEnd
-end 'ElfCut'
+// ElfHeaderTable is where the file's header says its program headers are, the size of one and their count.
+type ElfHeaderTable
+	var at as Count
+	var entryBytes as Count
+	var count as Count
+
+	static function make(at Count, entryBytes Count, count Count) returns ElfHeaderTable
+		return ElfHeaderTable{at: at, entryBytes: entryBytes, count: count}
+	end 'make'
+end 'ElfHeaderTable'
+
+// elfArchOf is the processor an ELF machine names, none for one the compiler does not target.
+export function elfArchOf(machine Count) returns Option with ast.TargetArch
+	if machine == elfMachineX64 then return Option.some(ast.TargetArch.x64)
+	if machine == elfMachineArm64 then return Option.some(ast.TargetArch.arm64)
+	return Option.none
+end 'elfArchOf'
+
+// elfProgramHeaders are the program headers of a little-endian ELF64 file, in their order.
+export function elfProgramHeaders(file ByteArray) returns ElfSegments throws FieldError
+	let table = try elfProgramHeaderTable(file)
+	let headers = try tableWithin(wholeFile(file), at: table.at, count: table.count, entryBytes: table.entryBytes, what: "the program headers")
+	var header = headers.start
+	var segments = ElfSegments.create(0)
+	for _ in 0 upto table.count 'headers'
+		segments.push(try elfSegmentAt(file, header: header))
+		header = try pastOffset(header, bytes: table.entryBytes, what: "a program header")
+	end 'headers'
+	return segments
+end 'elfProgramHeaders'
 
 // elfLoads are the PT_LOAD program headers of the ELF file, in their order, as a loader reads them.
-export function elfLoads(file ByteArray) returns ElfLoads throws ElfCut
-	var header = try elfField64(file, at: elfProgramHeadersAt, field: 0)
-	let size = (try file.readWord16(elfProgramHeaderSizeAt) otherwise throw ElfCut.headerPastEnd) as Count
-	let count = (try file.readWord16(elfProgramHeaderCountAt) otherwise throw ElfCut.headerPastEnd) as Count
-	var loads = ElfLoads.create(0)
-	for _ in 0 upto count 'headers'
-		let kind = try elfField32(file, at: header, field: 0)
-		if kind == elfProgramLoad then loads.push(try elfLoadAt(file, header: header))
-		header = try header + size otherwise throw ElfCut.headerPastEnd
-	end 'headers'
+export function elfLoads(file ByteArray) returns ElfSegments throws FieldError
+	var loads = ElfSegments.create(0)
+	for segment in try elfProgramHeaders(file) 'segments'
+		if segment.kind == elfProgramLoad then loads.push(segment.clone())
+	end 'segments'
 	return loads
 end 'elfLoads'
 
@@ -92,33 +114,35 @@ end 'ElfStart'
 
 // elfStart is the ElfStart of an ELF file as Linux's load_elf_binary finds it: the program headers are where the PT_LOAD that
 // holds their bytes of the file maps them, and at 0 where none does, as Linux leaves it.
-export function elfStart(file ByteArray) returns ElfStart throws ElfCut
-	let headers = try elfField64(file, at: elfProgramHeadersAt, field: 0)
+export function elfStart(file ByteArray) returns ElfStart throws FieldError
+	let table = try elfProgramHeaderTable(file)
 	var address = 0 as Count
 	for load in try elfLoads(file) 'loads'
-		if headers >= load.fileOffset and headers - load.fileOffset < load.fileBytes then address = try load.address + (headers - load.fileOffset) otherwise throw ElfCut.headerPastEnd
+		if table.at >= load.fileOffset and table.at - load.fileOffset < load.fileBytes then address = try pastOffset(load.address, bytes: table.at - load.fileOffset, what: "the address of the program headers")
 	end 'loads'
-	let size = (try file.readWord16(elfProgramHeaderSizeAt) otherwise throw ElfCut.headerPastEnd) as Count
-	let count = (try file.readWord16(elfProgramHeaderCountAt) otherwise throw ElfCut.headerPastEnd) as Count
-	return ElfStart.make(address, headerBytes: size, headerCount: count, entry: try elfField64(file, at: elfEntryAt, field: 0))
+	let entry = try readNumber(file, at: elfEntryAt, width: u64FieldBytes, order: ByteOrder.little, what: "the entry")
+	return ElfStart.make(address, headerBytes: table.entryBytes, headerCount: table.count, entry: entry)
 end 'elfStart'
 
-function elfLoadAt(file ByteArray, header Count) returns ElfLoad throws ElfCut
-	let flags = try elfField32(file, at: header, field: elfSegmentFlagsAt)
-	let fileOffset = try elfField64(file, at: header, field: elfSegmentFileOffsetAt)
-	let address = try elfField64(file, at: header, field: elfSegmentAddressAt)
-	let fileBytes = try elfField64(file, at: header, field: elfSegmentFileBytesAt)
-	let memoryBytes = try elfField64(file, at: header, field: elfSegmentMemoryBytesAt)
-	return ElfLoad.make(fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags)
-end 'elfLoadAt'
+function elfProgramHeaderTable(file ByteArray) returns ElfHeaderTable throws FieldError
+	let at = try readNumber(file, at: elfProgramHeadersAt, width: u64FieldBytes, order: ByteOrder.little, what: "the offset of the program headers")
+	let entryBytes = try readNumber(file, at: elfProgramHeaderSizeAt, width: u16FieldBytes, order: ByteOrder.little, what: "the size of a program header")
+	let count = try readNumber(file, at: elfProgramHeaderCountAt, width: u16FieldBytes, order: ByteOrder.little, what: "the count of the program headers")
+	return ElfHeaderTable.make(at, entryBytes: entryBytes, count: count)
+end 'elfProgramHeaderTable'
 
-// elfField32 and elfField64 are the little-endian field of 32 and 64 bits at field past at in the file.
-function elfField32(file ByteArray, at Count, field Count) returns Count throws ElfCut
-	let place = try at + field otherwise throw ElfCut.headerPastEnd
-	return (try file.readWord32(place) otherwise throw ElfCut.headerPastEnd) as Count
-end 'elfField32'
+function elfSegmentAt(file ByteArray, header Count) returns ElfSegment throws FieldError
+	let kind = try elfSegmentField(file, header: header, field: 0, width: u32FieldBytes)
+	let flags = try elfSegmentField(file, header: header, field: elfSegmentFlagsAt, width: u32FieldBytes)
+	let fileOffset = try elfSegmentField(file, header: header, field: elfSegmentFileOffsetAt, width: u64FieldBytes)
+	let address = try elfSegmentField(file, header: header, field: elfSegmentAddressAt, width: u64FieldBytes)
+	let fileBytes = try elfSegmentField(file, header: header, field: elfSegmentFileBytesAt, width: u64FieldBytes)
+	let memoryBytes = try elfSegmentField(file, header: header, field: elfSegmentMemoryBytesAt, width: u64FieldBytes)
+	return ElfSegment.make(kind, fileOffset: fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags)
+end 'elfSegmentAt'
 
-function elfField64(file ByteArray, at Count, field Count) returns Count throws ElfCut
-	let place = try at + field otherwise throw ElfCut.headerPastEnd
-	return (try file.readWord64(place) otherwise throw ElfCut.headerPastEnd) as Count
-end 'elfField64'
+// elfSegmentField is the little-endian field of a width at field past the program header at header.
+function elfSegmentField(file ByteArray, header Count, field Count, width FieldBytes) returns Count throws FieldError
+	let what = "a program header"
+	return try readNumber(file, at: try pastOffset(header, bytes: field, what: what), width: width, order: ByteOrder.little, what: what)
+end 'elfSegmentField'

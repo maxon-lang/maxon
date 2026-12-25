@@ -1,0 +1,41 @@
+// An archive's names: what each member gives, by the form of its file, in one set of images. A static library has an image
+// for each processor its objects are for, an import library one for each DLL too.
+
+// MemberRead is a member whose names are taken, or what the member is that the archive cannot be read with.
+union MemberRead
+	read
+	notALibrary(what String)
+end 'MemberRead'
+
+function archiveLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	var set = ImageSet.new()
+	match try addArchive(file, image: target.wholeFile(file), budget: budget, set: set) 'added'
+		read then return LibraryRead.library(set.finished(LibraryFormat.archive))
+		notALibrary(what) then return LibraryRead.notALibrary(what.clone())
+	end 'added'
+end 'archiveLibrary'
+
+// addArchive adds the images of the archive at a span, the one file or a slice of a universal one.
+function addArchive(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
+	var parts = GnuImportParts.create(0)
+	for member in try archiveMembersOf(file, image: image, budget: budget) 'members'
+		match try addMember(file, image: member.span, budget: budget, set: set, parts: parts) 'added'
+			read then continue 'members'
+			notALibrary(what) then return MemberRead.notALibrary("an archive whose member {member.name} is {what}")
+		end 'added'
+	end 'members'
+	try addGnuImports(file, parts: parts, budget: budget, set: set)
+	return MemberRead.read
+end 'addArchive'
+
+function addMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet, mutates parts GnuImportParts) returns MemberRead throws target.FieldError
+	if image.length >= magicBytes 'magic'
+		let magic = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "a member's magic number")
+		if magic == target.elfMagic then return try elfMember(file, image: image, budget: budget, set: set)
+		if magic == target.mhMagic64 then return try machoMember(file, image: image, budget: budget, set: set)
+		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return MemberRead.notALibrary(bitcodeRefusal)
+		if otherMachoMagics.contains(magic) then return MemberRead.notALibrary("a Mach-O file that is not 64-bit little-endian")
+	end 'magic'
+	if isCoffObject(file, image: image) then return try coffMember(file, image: image, budget: budget, set: set, parts: parts)
+	return MemberRead.notALibrary("in no format of an object that is read")
+end 'addMember'

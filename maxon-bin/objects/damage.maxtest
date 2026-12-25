@@ -1,0 +1,122 @@
+// Damaged copies of the libraries under tests/support/objects: whatever a file holds, reading it ends with names or with a
+// refusal. The damage comes from a fixed seed, so every run reads the same copies.
+
+// Every library that is damaged. The copies are spread evenly over this list.
+let damagedLibraries = [elfX64, elfArm64, elfArm64NoSections, elfVersions, machoArm64, machoUniversal, machoCpp, machoForward, peX64, peX86, importX64, importX86, importGnu, coffArchive, bigCoffArchive, elfArchive, machoArchive, universalArchive, textStub3, textStub4]
+
+let damagedCopies = 4000 as Count
+
+let damageSeed = 1009 as Count
+
+// DamageRandom is the MINSTD generator.
+type DamageRandom
+	var state as Count
+
+	static function seeded(seed Count) returns DamageRandom
+		return DamageRandom{state: seed}
+	end 'seeded'
+
+	function below(mutates self, bound Count) returns Count
+		state = target.product(state, b: 48271) mod 2147483647
+		return try state mod bound otherwise panic("damage test: a choice out of nothing")
+	end 'below'
+end 'DamageRandom'
+
+function cutShort(file ByteArray, mutates random DamageRandom) returns ByteArray
+	var copy = file.clone()
+	copy.truncate(random.below(file.count()))
+	return copy
+end 'cutShort'
+
+let mostChangedBytes = 8 as Count
+
+function bytesChanged(file ByteArray, mutates random DamageRandom) returns ByteArray
+	var copy = file.clone()
+	for _ in 0 upto target.sum(1, b: random.below(mostChangedBytes)) 'changes'
+		try copy.set(random.below(copy.count()), value: try random.below(256) as Byte otherwise panic("damage test: a byte past its range")) otherwise panic("damage test: a change past the file")
+	end 'changes'
+	return copy
+end 'bytesChanged'
+
+// fieldPlace is a place that likely holds a field: an aligned one with a byte that is not zero, where one is met soon.
+function fieldPlace(file ByteArray, width Count, mutates random DamageRandom) returns Count
+	var place = 0 as Count
+	for _ in 0 upto 16 'tries'
+		let chosen = random.below(try file.count() - width otherwise panic("damage test: a file shorter than a field"))
+		place = try chosen - chosen mod 4 otherwise panic("damage test: a place before the file")
+		if (try file.get(place) otherwise panic("damage test: a place past the file")) != 0 then break 'tries'
+	end 'tries'
+	return place
+end 'fieldPlace'
+
+// extremeSet is a copy with one field, a count or an offset among them, set to an extreme, in either byte order.
+function extremeSet(file ByteArray, mutates random DamageRandom) returns ByteArray
+	let widths = [2 as Count, 4, 8]
+	let width = try widths.get(random.below(widths.count())) otherwise panic("damage test: no such width")
+	let extremes = [0 as Count, 1, 0x7FFF, 0xFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, file.count(), target.sum(file.count(), b: 1)]
+	let extreme = try extremes.get(random.below(extremes.count())) otherwise panic("damage test: no such extreme")
+	var value = extreme
+	if random.below(2) == 1 then value = reversed(extreme, width: width)
+	return patched(file, at: fieldPlace(file, width: width, random: random), width: width, value: value)
+end 'extremeSet'
+
+function reversed(value Count, width Count) returns Count
+	var bytes = ByteArray.create(0)
+	pushBig(bytes, value: value, width: width)
+	return target.readLittle(bytes, at: 0, width: width)
+end 'reversed'
+
+// nameBytesOf is how long the names of an answer are together.
+function nameBytesOf(library LibraryFile) returns Count
+	var total = 0 as Count
+	for image in library.images 'images'
+		match image.ownName 'own'
+			some(name) then total = target.sum(total, b: name.byteLength())
+			none then break
+		end 'own'
+		for name in image.names 'names'
+			total = target.sum(total, b: name.byteLength())
+		end 'names'
+		for name in image.reexports 'reexports'
+			total = target.sum(total, b: name.byteLength())
+		end 'reexports'
+	end 'images'
+	return total
+end 'nameBytesOf'
+
+test 'every damaged copy of a library answers or is refused, with names no longer than its file allows'
+	var libraries = DamagedFiles.create(0)
+	for name in damagedLibraries 'libraries'
+		libraries.push(fixture(name))
+	end 'libraries'
+	var random = DamageRandom.seeded(damageSeed)
+	var answered = 0 as Count
+	var refused = 0 as Count
+	var outgrown = 0 as Count
+	for i in 0 upto damagedCopies 'copies'
+		let turn = try i mod libraries.count() otherwise panic("damage test: no library to damage")
+		let library = try libraries.get(turn) otherwise panic("damage test: no such library")
+		var copy = ByteArray.create(0)
+		// Each library in turn takes each kind of damage.
+		let kind = (i / libraries.count()) mod 3
+		if kind == 0 'cut'
+			copy = cutShort(library, random: random)
+		end 'cut' else if kind == 1 'bytes'
+			copy = bytesChanged(library, random: random)
+		end 'bytes' else 'extreme'
+			copy = extremeSet(library, random: random)
+		end 'extreme'
+		var read = try readLibrary(copy) otherwise 'refusal'
+			refused = target.sum(refused, b: 1)
+			continue 'copies'
+		end 'refusal'
+		answered = target.sum(answered, b: 1)
+		if nameBytesOf(read) > target.product(copy.count(), b: nameBytesPerFileByte) then outgrown = target.sum(outgrown, b: 1)
+	end 'copies'
+	Expect.equal(outgrown, expected: 0)
+	Expect.equal(target.sum(answered, b: refused), expected: damagedCopies)
+	// Damage that is refused and damage that is read past both happen, so the copies reach the readers' insides.
+	Expect.equal(answered > 0 and refused > 0, expected: true)
+end 'every damaged copy of a library answers or is refused, with names no longer than its file allows'
+
+typealias DamagedFiles = Array with ByteArray

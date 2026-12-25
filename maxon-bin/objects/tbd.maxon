@@ -1,0 +1,385 @@
+// A text stub's container: the YAML that its files use, and no more of it. Documents start with "---" and hold keys with a
+// text, a list in brackets, over one line or several, or a block of rows, each row a "- " and its keys.
+
+let tbdDocumentStart = "---"
+
+let tbdFileEnd = "..."
+
+let spaceByte = 32 as Byte
+
+let hashByte = 35 as Byte
+
+let singleQuote = 39 as Byte
+
+let doubleQuote = 34 as Byte
+
+let backslashByte = 92 as Byte
+
+let colonByte = 58 as Byte
+
+let commaByte = 44 as Byte
+
+let dashByte = 45 as Byte
+
+let listStartByte = 91 as Byte
+
+let listEndByte = 93 as Byte
+
+// The bytes that start a form of YAML that no text stub uses: a map in braces, an anchor, an alias, a tag, a block text, a
+// directive and the two that YAML keeps.
+let tbdUnreadStarts = "\{\}[]&*!|>%@`#,"
+
+// A row's keys stand this far past its dash.
+let tbdRowIndent = 2 as Count
+
+union TbdValue
+	scalar(text String)
+	list(items ast.StringList)
+	rows(rows TbdRows)
+end 'TbdValue'
+
+type TbdEntry
+	var key as String
+	var value as TbdValue
+	var line as Count
+
+	static function make(consumes key String, consumes value TbdValue, line Count) returns TbdEntry
+		return TbdEntry{key: key, value: value, line: line}
+	end 'make'
+end 'TbdEntry'
+
+typealias TbdEntries = Array with TbdEntry
+
+// TbdRow is one row of a block: its keys.
+type TbdRow
+	var entries as TbdEntries
+	var line as Count
+
+	static function make(consumes entries TbdEntries, line Count) returns TbdRow
+		return TbdRow{entries: entries, line: line}
+	end 'make'
+end 'TbdRow'
+
+typealias TbdRows = Array with TbdRow
+
+// TbdSource is a document: what follows its "---", and its keys.
+type TbdSource
+	var tag as String
+	var line as Count
+	var entries as TbdEntries
+
+	static function make(consumes tag String, line Count, consumes entries TbdEntries) returns TbdSource
+		return TbdSource{tag: tag, line: line, entries: entries}
+	end 'make'
+end 'TbdSource'
+
+typealias TbdSources = Array with TbdSource
+
+// TbdLine is a line that says something: where its text starts, past the indent, and ends, and its number.
+type TbdLine
+	var start as Count
+	var finish as Count
+	var indent as Count
+	var number as Count
+
+	static function make(start Count, finish Count, indent Count, number Count) returns TbdLine
+		return TbdLine{start: start, finish: finish, indent: indent, number: number}
+	end 'make'
+end 'TbdLine'
+
+typealias TbdLines = Array with TbdLine
+
+function tbdFault(what String, line Count) returns LibraryRefusal
+	return LibraryRefusal.damagedText(what.clone(), line: line)
+end 'tbdFault'
+
+// tbdLinesOf are the lines of the file that are neither blank nor a comment.
+function tbdLinesOf(file ByteArray) returns TbdLines throws LibraryRefusal
+	var lines = TbdLines.create(0)
+	var number = 1 as Count
+	var at = 0 as Count
+	let size = file.count()
+	while at < size 'lines'
+		var next = at
+		var finish = at
+		while next < size 'bytes'
+			let b = file.get(next)
+			next = table.successor(next)
+			if b == lineFeedByte then break 'bytes'
+			if b != spaceByte and b != carriageReturnByte then finish = next
+		end 'bytes'
+		var start = at
+		while start < finish and (try file.get(start) otherwise panic("objects: a byte of a line past its end")) == spaceByte 'indent'
+			start = table.successor(start)
+		end 'indent'
+		if start < finish 'said'
+			let first = try file.get(start) otherwise panic("objects: a byte of a line past its end")
+			if first == tabByte then throw tbdFault("a tab in an indent", line: number)
+			let indent = try start - at otherwise panic("objects: a line that starts before itself")
+			if first != hashByte then lines.push(TbdLine.make(start, finish: finish, indent: indent, number: number))
+		end 'said'
+		at = next
+		number = table.successor(number)
+	end 'lines'
+	return lines
+end 'tbdLinesOf'
+
+// tbdText is the text of the file from a place to another.
+function tbdText(file ByteArray, start Count, finish Count) returns String
+	var text = ByteArray.create(0)
+	for i in start upto finish 'bytes'
+		text.push(try file.get(i) otherwise panic("objects: a text past the end of its file"))
+	end 'bytes'
+	return String.from(text)
+end 'tbdText'
+
+function tbdByteAt(file ByteArray, at Count) returns Byte
+	return try file.get(at) otherwise panic("objects: a byte of a line past its end")
+end 'tbdByteAt'
+
+function tbdLineAt(lines TbdLines, at Count) returns TbdLine
+	return (try lines.get(at) otherwise panic("objects: a line past the last one")).clone()
+end 'tbdLineAt'
+
+function isDocumentStart(file ByteArray, line TbdLine) returns bool
+	return line.indent == 0 and tbdText(file, start: line.start, finish: line.finish).startsWith(tbdDocumentStart)
+end 'isDocumentStart'
+
+function isFileEnd(file ByteArray, line TbdLine) returns bool
+	return line.indent == 0 and tbdText(file, start: line.start, finish: line.finish) == tbdFileEnd
+end 'isFileEnd'
+
+// TbdReader reads the lines of a text stub in order.
+type TbdReader
+	var lines as TbdLines
+	var next as Count
+
+	static function make(consumes lines TbdLines) returns TbdReader
+		return TbdReader{lines: lines, next: 0}
+	end 'make'
+
+	function atEnd() returns bool
+		return next >= lines.count()
+	end 'atEnd'
+
+	function peek() returns TbdLine
+		return tbdLineAt(lines, at: next)
+	end 'peek'
+
+	function take(mutates self) returns TbdLine
+		let line = tbdLineAt(lines, at: next)
+		next = table.successor(next)
+		return line
+	end 'take'
+
+	// within is whether a line of the current document is left.
+	function within(file ByteArray) returns bool
+		if self.atEnd() then return false
+		let line = self.peek()
+		return not isDocumentStart(file, line: line) and not isFileEnd(file, line: line)
+	end 'within'
+end 'TbdReader'
+
+function tbdSourcesOf(file ByteArray) returns TbdSources throws LibraryRefusal
+	var reader = TbdReader.make(try tbdLinesOf(file))
+	var sources = TbdSources.create(0)
+	while not reader.atEnd() 'documents'
+		let start = reader.take()
+		if isFileEnd(file, line: start) 'ended'
+			if not reader.atEnd() then throw tbdFault("a line after the end of the file", line: reader.peek().number)
+			break 'documents'
+		end 'ended'
+		if not isDocumentStart(file, line: start) then throw tbdFault("a line before the start of a document", line: start.number)
+		let text = tbdText(file, start: start.start, finish: start.finish)
+		let tag = text.sliceBytes(tbdDocumentStart.byteLength(), endPos: text.byteLength()).clone().trimStart().clone()
+		var entries = TbdEntries.create(0)
+		while reader.within(file) 'entries'
+			entries.push(try tbdTopEntry(file, reader: reader))
+		end 'entries'
+		sources.push(TbdSource.make(tag, line: start.number, entries: entries))
+	end 'documents'
+	return sources
+end 'tbdSourcesOf'
+
+// TbdKey is a key and where its value starts on the line, at the line's end where it has none there.
+type TbdKey
+	var key as String
+	var value as Count
+
+	static function make(consumes key String, value Count) returns TbdKey
+		return TbdKey{key: key, value: value}
+	end 'make'
+end 'TbdKey'
+
+function isKeyByte(b Byte) returns bool
+	if b == dashByte then return true
+	return (b >= 'a' and b <= 'z') or (b >= '0' and b <= '9')
+end 'isKeyByte'
+
+function tbdKeyOf(file ByteArray, start Count, line TbdLine) returns TbdKey throws LibraryRefusal
+	var at = start
+	while at < line.finish and isKeyByte(tbdByteAt(file, at: at)) 'key'
+		at = table.successor(at)
+	end 'key'
+	if at == start or at >= line.finish or tbdByteAt(file, at: at) != colonByte then throw tbdFault("a line that is no key", line: line.number)
+	let key = tbdText(file, start: start, finish: at)
+	var value = table.successor(at)
+	if value < line.finish and tbdByteAt(file, at: value) != spaceByte then throw tbdFault("a key without a space after it", line: line.number)
+	while value < line.finish and tbdByteAt(file, at: value) == spaceByte 'spaces'
+		value = table.successor(value)
+	end 'spaces'
+	return TbdKey.make(key, value: value)
+end 'tbdKeyOf'
+
+function tbdTopEntry(file ByteArray, mutates reader TbdReader) returns TbdEntry throws LibraryRefusal
+	let line = reader.take()
+	if line.indent != 0 then throw tbdFault("an indented line where a key is expected", line: line.number)
+	let key = try tbdKeyOf(file, start: line.start, line: line)
+	if key.value < line.finish then return TbdEntry.make(key.key.clone(), value: try tbdValueOf(file, start: key.value, line: line, reader: reader), line: line.number)
+	var rows = TbdRows.create(0)
+	while reader.within(file) and reader.peek().indent > 0 'rows'
+		rows.push(try tbdRowOf(file, reader: reader))
+	end 'rows'
+	if rows.isEmpty() then throw tbdFault("a key without a value", line: line.number)
+	return TbdEntry.make(key.key.clone(), value: TbdValue.rows(rows), line: line.number)
+end 'tbdTopEntry'
+
+function startsRow(file ByteArray, line TbdLine) returns bool
+	if tbdByteAt(file, at: line.start) != dashByte then return false
+	let after = table.successor(line.start)
+	return after < line.finish and tbdByteAt(file, at: after) == spaceByte
+end 'startsRow'
+
+function tbdRowOf(file ByteArray, mutates reader TbdReader) returns TbdRow throws LibraryRefusal
+	let first = reader.take()
+	if not startsRow(file, line: first) then throw tbdFault("a line of a block that starts no row", line: first.number)
+	var keyAt = table.successor(table.successor(first.start))
+	while keyAt < first.finish and tbdByteAt(file, at: keyAt) == spaceByte 'spaces'
+		keyAt = table.successor(keyAt)
+	end 'spaces'
+	var entries = TbdEntries.create(0)
+	entries.push(try tbdRowEntry(file, start: keyAt, line: first, reader: reader))
+	let column = try first.indent + tbdRowIndent otherwise panic("objects: an indent past the range of a count")
+	while reader.within(file) and reader.peek().indent == column 'keys'
+		let line = reader.take()
+		entries.push(try tbdRowEntry(file, start: line.start, line: line, reader: reader))
+	end 'keys'
+	return TbdRow.make(entries, line: first.number)
+end 'tbdRowOf'
+
+function tbdRowEntry(file ByteArray, start Count, line TbdLine, mutates reader TbdReader) returns TbdEntry throws LibraryRefusal
+	let key = try tbdKeyOf(file, start: start, line: line)
+	if key.value >= line.finish then throw tbdFault("a key of a row without a value", line: line.number)
+	return TbdEntry.make(key.key.clone(), value: try tbdValueOf(file, start: key.value, line: line, reader: reader), line: line.number)
+end 'tbdRowEntry'
+
+// tbdValueOf is the value that starts at a place of a line, a list taking the lines up to its end.
+function tbdValueOf(file ByteArray, start Count, line TbdLine, mutates reader TbdReader) returns TbdValue throws LibraryRefusal
+	if tbdByteAt(file, at: start) == listStartByte then return TbdValue.list(try tbdListOf(file, start: start, line: line, reader: reader))
+	let scalar = try tbdScalarOf(file, start: start, line: line, inList: false)
+	if scalar.next != line.finish then throw tbdFault("text after a value", line: line.number)
+	return TbdValue.scalar(scalar.text.clone())
+end 'tbdValueOf'
+
+// TbdScalar is a text and the place past it on its line.
+type TbdScalar
+	var text as String
+	var next as Count
+
+	static function make(consumes text String, next Count) returns TbdScalar
+		return TbdScalar{text: text, next: next}
+	end 'make'
+end 'TbdScalar'
+
+// tbdScalarOf is the text, quoted or plain, that starts at a place of a line. A plain one ends with its line, in a list at a
+// comma or the list's end.
+function tbdScalarOf(file ByteArray, start Count, line TbdLine, inList bool) returns TbdScalar throws LibraryRefusal
+	let first = tbdByteAt(file, at: start)
+	if first == singleQuote or first == doubleQuote then return try tbdQuotedOf(file, start: start, line: line)
+	if tbdUnreadStarts.toByteArray().contains(first) then throw tbdFault("YAML that a text stub does not use", line: line.number)
+	var at = start
+	var finish = start
+	while at < line.finish 'bytes'
+		let b = tbdByteAt(file, at: at)
+		if inList and (b == commaByte or b == listEndByte) then break 'bytes'
+		if b == hashByte and at > start and tbdByteAt(file, at: at - 1) == spaceByte then throw tbdFault("a comment after a value", line: line.number)
+		at = table.successor(at)
+		if b != spaceByte then finish = at
+	end 'bytes'
+	if finish == start then throw tbdFault("an empty value", line: line.number)
+	return TbdScalar.make(tbdText(file, start: start, finish: finish), next: at)
+end 'tbdScalarOf'
+
+// A single-quoted text writes its quote twice; a double-quoted one escapes its quote and a backslash, and no more.
+function tbdQuotedOf(file ByteArray, start Count, line TbdLine) returns TbdScalar throws LibraryRefusal
+	let quote = tbdByteAt(file, at: start)
+	var text = ByteArray.create(0)
+	var at = table.successor(start)
+	while at < line.finish 'bytes'
+		var b = tbdByteAt(file, at: at)
+		at = table.successor(at)
+		if quote == singleQuote and b == quote 'single'
+			if at >= line.finish or tbdByteAt(file, at: at) != quote then return TbdScalar.make(String.from(text), next: at)
+			at = table.successor(at)
+		end 'single' else if quote == doubleQuote and b == quote 'double'
+			return TbdScalar.make(String.from(text), next: at)
+		end 'double' else if quote == doubleQuote and b == backslashByte 'escaped'
+			if at >= line.finish then break 'bytes'
+			b = tbdByteAt(file, at: at)
+			at = table.successor(at)
+			if b != quote and b != backslashByte then throw tbdFault("an escape that a text stub does not use", line: line.number)
+		end 'escaped'
+		text.push(b)
+	end 'bytes'
+	throw tbdFault("a quoted text without its end", line: line.number)
+end 'tbdQuotedOf'
+
+// TbdCursor is a place in a list: the line that it is on and the byte of it.
+type TbdCursor
+	var line as TbdLine
+	var at as Count
+
+	static function make(consumes line TbdLine, at Count) returns TbdCursor
+		return TbdCursor{line: line, at: at}
+	end 'make'
+
+	// advance moves to the next byte that is no space, on a later line where this one has no more.
+	function advance(mutates self, file ByteArray, mutates reader TbdReader) throws LibraryRefusal
+		while true 'spaces'
+			while at < line.finish and tbdByteAt(file, at: at) == spaceByte 'along'
+				at = table.successor(at)
+			end 'along'
+			if at < line.finish then return
+			if not reader.within(file) then throw tbdFault("a list without its end", line: line.number)
+			line = reader.take()
+			at = line.start
+		end 'spaces'
+	end 'advance'
+end 'TbdCursor'
+
+function tbdListOf(file ByteArray, start Count, line TbdLine, mutates reader TbdReader) returns ast.StringList throws LibraryRefusal
+	var items = ast.StringList.create(0)
+	var cursor = TbdCursor.make(line.clone(), at: table.successor(start))
+	try cursor.advance(file, reader: reader)
+	while tbdByteAt(file, at: cursor.at) != listEndByte 'items'
+		// Some of Apple's stubs hold a list of clients with an empty item.
+		if tbdByteAt(file, at: cursor.at) == commaByte 'empty'
+			cursor.at = table.successor(cursor.at)
+			try cursor.advance(file, reader: reader)
+			continue 'items'
+		end 'empty'
+		let item = try tbdScalarOf(file, start: cursor.at, line: cursor.line, inList: true)
+		items.push(item.text.clone())
+		cursor.at = item.next
+		try cursor.advance(file, reader: reader)
+		let after = tbdByteAt(file, at: cursor.at)
+		if after == commaByte 'more'
+			cursor.at = table.successor(cursor.at)
+			try cursor.advance(file, reader: reader)
+		end 'more' else if after != listEndByte 'unparted'
+			throw tbdFault("items of a list without a comma between them", line: cursor.line.number)
+		end 'unparted'
+	end 'items'
+	if table.successor(cursor.at) != cursor.line.finish then throw tbdFault("text after a list", line: cursor.line.number)
+	return items
+end 'tbdListOf'

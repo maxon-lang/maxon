@@ -1,0 +1,79 @@
+// A Windows DLL's names: those of its export directory. An export by number alone has no name there.
+
+let peExportHeaderBytes = 40 as Count
+
+let peExportOwnNameAt = 12 as Count
+
+let peExportAddressCountAt = 20 as Count
+
+let peExportNameCountAt = 24 as Count
+
+let peExportAddressesAt = 28 as Count
+
+let peExportNamesAt = 32 as Count
+
+let peExportOrdinalsAt = 36 as Count
+
+let peExportAddressBytes = 4 as Count
+
+let peExportNamePointerBytes = 4 as Count
+
+let peExportOrdinalBytes = 2 as Count
+
+function peLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	var image as PeImage
+	match consumes try peImageOf(file) 'headers'
+		some(read) then image = read
+		none then return LibraryRead.notALibrary("a DOS program, without the header of a Windows one")
+	end 'headers'
+	if (image.header.characteristics and peCharacteristicDll) == 0 then return LibraryRead.notALibrary("a Windows executable")
+	let clr = try peDirectoryOf(file, image: image, index: peClrDirectory)
+	if clr.address != 0 then return LibraryRead.notALibrary("a .NET library, whose functions are no C functions")
+	var names = NameList.new()
+	var ownName = Option.none as Option with String
+	let exports = try peDirectoryOf(file, image: image, index: peExportDirectory)
+	if exports.address != 0 'exported'
+		let header = try target.spanWithin(try peSpanAt(file, image: image, address: exports.address, what: "the export directory"), at: 0, length: peExportHeaderBytes, what: "the export directory")
+		ownName = Option.some(try peString(file, image: image, address: try peExportField(file, header: header, at: peExportOwnNameAt), budget: budget))
+		try peExportNames(file, image: image, exports: exports, header: header, budget: budget, names: names)
+	end 'exported'
+	let answer = LibraryImage.make(coffProcessorOf(image.header.machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0))
+	return LibraryRead.library(LibraryFile.thin(LibraryFormat.pe, image: answer))
+end 'peLibrary'
+
+function peExportField(file ByteArray, header target.FileSpan, at Count) returns Count throws target.FieldError
+	return try littleWithin(file, span: header, at: at, width: target.u32FieldBytes, what: "a field of the export directory")
+end 'peExportField'
+
+function peString(file ByteArray, image PeImage, address Count, mutates budget NameBudget) returns String throws target.FieldError
+	let text = try peSpanAt(file, image: image, address: address, what: "a name")
+	return try stringTableName(file, strings: text, at: 0, budget: budget)
+end 'peString'
+
+// peExportTable is a table of the export directory, whose address a field of it gives; a table of none has no address.
+function peExportTable(file ByteArray, image PeImage, address Count, count Count, entryBytes Count, what String) returns target.FileSpan throws target.FieldError
+	let held = try peSpanAt(file, image: image, address: address, what: what)
+	return try target.tableWithin(held, at: 0, count: count, entryBytes: entryBytes, what: what)
+end 'peExportTable'
+
+// peExportNames adds the names of the name table that give a function. Each gives an entry of the address table by its
+// ordinal: the address of a function, or inside the export directory the text that forwards to another DLL's. An entry of zero
+// is unused, which GetProcAddress does not give, and an address outside the code is a variable's.
+function peExportNames(file ByteArray, image PeImage, exports PeDirectory, header target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+	let nameCount = try peExportField(file, header: header, at: peExportNameCountAt)
+	if nameCount == 0 then return
+	let addressCount = try peExportField(file, header: header, at: peExportAddressCountAt)
+	let addresses = try peExportTable(file, image: image, address: try peExportField(file, header: header, at: peExportAddressesAt), count: addressCount, entryBytes: peExportAddressBytes, what: "the export address table")
+	let pointers = try peExportTable(file, image: image, address: try peExportField(file, header: header, at: peExportNamesAt), count: nameCount, entryBytes: peExportNamePointerBytes, what: "the export name table")
+	let ordinals = try peExportTable(file, image: image, address: try peExportField(file, header: header, at: peExportOrdinalsAt), count: nameCount, entryBytes: peExportOrdinalBytes, what: "the export ordinal table")
+	for i in 0 upto nameCount 'names'
+		let pointer = try target.entryWithin(pointers, index: i, entryBytes: peExportNamePointerBytes, what: "an export's name")
+		let ordinal = try target.entryWithin(ordinals, index: i, entryBytes: peExportOrdinalBytes, what: "an export's ordinal")
+		let index = try littleWithin(file, span: ordinal, at: 0, width: target.u16FieldBytes, what: "an export's ordinal")
+		if index >= addresses.length / peExportAddressBytes then throw target.FieldError.impossible("an export's ordinal past the address table", at: ordinal.start)
+		let entry = try target.entryWithin(addresses, index: index, entryBytes: peExportAddressBytes, what: "an export's address")
+		let address = try peExportField(file, header: entry, at: 0)
+		if address == 0 or not (exports.holds(address) or peIsCodeAt(image, address: address)) then continue 'names'
+		names.add(try peString(file, image: image, address: try peExportField(file, header: pointer, at: 0), budget: budget))
+	end 'names'
+end 'peExportNames'

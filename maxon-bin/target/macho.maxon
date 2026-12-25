@@ -6,7 +6,7 @@ export let mhMagic64 = 0xFEEDFACF as Count
 export let mhExecute = 2 as Count
 
 // The processor of the image: CPU_TYPE_X86_64 and CPU_TYPE_ARM64.
-export let machoCpuX64 = 0x01000007 as Count
+let machoCpuX64 = 0x01000007 as Count
 
 export let machoCpuArm64 = 0x0100000C as Count
 
@@ -32,7 +32,7 @@ export let machoUuidBytes = 16 as Count
 export let machoNameFieldBytes = 16 as Count
 
 // The fields of a load command and of a segment's, by their offset in it.
-export let lcSizeField = 4 as Count
+let lcSizeField = 4 as Count
 
 export let lcDataOffsetField = 8 as Count
 
@@ -55,7 +55,7 @@ export let sectSizeField = 40 as Count
 
 export let sectOffsetField = 48 as Count
 
-export let mhNcmdsField = 16 as Count
+let mhNcmdsField = 16 as Count
 
 export let uuidField = 8 as Count
 
@@ -84,21 +84,32 @@ function isMachO64(file ByteArray) returns bool
 	return file.count() >= machHeaderSize and readLittle(file, at: 0, width: machoU32Bytes) == mhMagic64
 end 'isMachO64'
 
-// machoCommandsIn reads the load commands of a file, none for one that is no 64-bit Mach-O or whose commands are cut short or
-// run past its end: a file that is input, which machoCommandsOf asserts is the compiler's own.
-function machoCommandsIn(file ByteArray) returns Option with MachOCommands
-	if not isMachO64(file) then return Option.none
-	var out = MachOCommands.create(0)
-	var at = machHeaderSize
-	for _ in 0 upto readLittle(file, at: mhNcmdsField, width: machoU32Bytes) 'commands'
-		if sum(at, b: lcHeaderBytes) > file.count() then return Option.none
-		let size = readLittle(file, at: sum(at, b: lcSizeField), width: machoU32Bytes)
-		if size < lcHeaderBytes or sum(at, b: size) > file.count() then return Option.none
-		out.push(MachOCommand.make(readLittle(file, at: at, width: machoU32Bytes), start: at, size: size))
-		at = sum(at, b: size)
+// machoArchOf is the processor a Mach-O cputype names, none for one the compiler does not target.
+export function machoArchOf(cpuType Count) returns Option with ast.TargetArch
+	if cpuType == machoCpuX64 then return Option.some(ast.TargetArch.x64)
+	if cpuType == machoCpuArm64 then return Option.some(ast.TargetArch.arm64)
+	return Option.none
+end 'machoArchOf'
+
+// machoLoadCommands reads the load commands of the little-endian 64-bit Mach-O image at a span of the file, each of which
+// must lie in the span.
+export function machoLoadCommands(file ByteArray, image FileSpan) returns MachOCommands throws FieldError
+	let count = try readNumber(file, at: try pastOffset(image.start, bytes: mhNcmdsField, what: "the count of the load commands"), width: u32FieldBytes, order: ByteOrder.little, what: "the count of the load commands")
+	// The count is held to the bytes left, each command being a header at least.
+	let held = try tableWithin(image, at: machHeaderSize, count: count, entryBytes: lcHeaderBytes, what: "the load commands")
+	var commands = MachOCommands.create(0)
+	var into = machHeaderSize
+	for _ in 0 upto held.length / lcHeaderBytes 'commands'
+		let header = try spanWithin(image, at: into, length: lcHeaderBytes, what: "a load command")
+		let size = try readNumber(file, at: try pastOffset(header.start, bytes: lcSizeField, what: "a load command"), width: u32FieldBytes, order: ByteOrder.little, what: "the size of a load command")
+		if size < lcHeaderBytes then throw FieldError.impossible("the size of a load command", at: header.start)
+		let whole = try spanWithin(image, at: into, length: size, what: "a load command")
+		let kind = try readNumber(file, at: whole.start, width: u32FieldBytes, order: ByteOrder.little, what: "the kind of a load command")
+		commands.push(MachOCommand.make(kind, start: whole.start, size: size))
+		into = try pastOffset(into, bytes: size, what: "a load command")
 	end 'commands'
-	return Option.some(out)
-end 'machoCommandsIn'
+	return commands
+end 'machoLoadCommands'
 
 // machoCommandsEnd is where the load commands end in the file.
 function machoCommandsEnd(commands MachOCommands) returns Count
@@ -112,14 +123,11 @@ end 'machoCommandsEnd'
 // machoCommandsOf reads the load commands of a file that buildMachOImage laid out.
 export function machoCommandsOf(file ByteArray) returns MachOCommands
 	if not isMachO64(file) then panic("macho: not a 64-bit Mach-O file")
-	return match consumes machoCommandsIn(file) 'commands'
-		some(commands) gives commands
-		none gives panic("macho: a load command is cut short or runs past the file")
-	end 'commands'
+	return try machoLoadCommands(file, image: wholeFile(file)) otherwise panic("macho: a load command is cut short or runs past the file")
 end 'machoCommandsOf'
 
 // machoFindCommand is the first load command of the kind, none where the file has none.
-function machoFindCommand(commands MachOCommands, kind Count) returns Option with MachOCommand
+export function machoFindCommand(commands MachOCommands, kind Count) returns Option with MachOCommand
 	for i in 0 upto commands.count() 'commands'
 		if commands.get(i).kind == kind then return Option.some(commands.get(i).clone())
 	end 'commands'

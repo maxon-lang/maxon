@@ -1,0 +1,124 @@
+// An archive's containers: its members, each with its name and its bytes. GNU's, BSD's and COFF's archives differ in where a
+// name too long for a header is kept, and each has symbol maps, which are not members of the library.
+
+let archiveMagic = "!<arch>\n"
+
+let thinArchiveMagic = "!<thin>\n"
+
+let archiveMagicBytes = 8 as Count
+
+let memberHeaderBytes = 60 as Count
+
+let memberNameBytes = 16 as Count
+
+let memberSizeAt = 48 as Count
+
+let memberSizeBytes = 10 as Count
+
+let memberEndAt = 58 as Count
+
+// The two bytes that end a member's header, "`\n" read as a little-endian word.
+let memberEndMark = 0x0A60 as Count
+
+// The members that are no members of the library: the table of long names, the symbol maps of GNU and COFF, and COFF's own
+// further maps.
+let longNamesMember = "//"
+
+let symbolMap64Member = "/SYM64/"
+
+let specialMemberPrefix = "/<"
+
+// A BSD member's name that says how many bytes at the member's start hold its name.
+let bsdLongNamePrefix = "#1/"
+
+// The names of BSD's symbol maps.
+let bsdSymbolMapPrefix = "__.SYMDEF"
+
+// ArchiveMember is a member of an archive: its name and the bytes that are its file.
+type ArchiveMember
+	var name as String
+	var span as target.FileSpan
+
+	static function make(consumes name String, consumes span target.FileSpan) returns ArchiveMember
+		return ArchiveMember{name: name, span: span}
+	end 'make'
+end 'ArchiveMember'
+
+typealias ArchiveMembers = Array with ArchiveMember
+
+function isArchive(file ByteArray, image target.FileSpan) returns bool
+	return startsAt(file, span: image, at: 0, prefix: archiveMagic)
+end 'isArchive'
+
+// memberNumber is a number of a member's header, decimal digits that spaces pad.
+function memberNumber(file ByteArray, header target.FileSpan, at Count, length Count, what String) returns Count throws target.FieldError
+	let field = try fixedText(file, field: try target.spanWithin(header, at: at, length: length, what: what))
+	return try decimalNumber(field.trimEnd().clone(), what: what, at: header.start)
+end 'memberNumber'
+
+// archiveMembersOf are the members of the archive at a span, without its symbol maps and its table of long names. Their names
+// are taken from the budget.
+function archiveMembersOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ArchiveMembers throws target.FieldError
+	var members = ArchiveMembers.create(0)
+	var longNames = Option.none as Option with target.FileSpan
+	var at = archiveMagicBytes
+	while at < image.length 'members'
+		let header = try target.spanWithin(image, at: at, length: memberHeaderBytes, what: "a member's header")
+		if (try littleWithin(file, span: header, at: memberEndAt, width: target.u16FieldBytes, what: "the end of a member's header")) != memberEndMark then throw target.FieldError.impossible("the end of a member's header", at: header.start)
+		let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "a member's size that is no number")
+		let data = try target.spanWithin(image, at: try target.pastOffset(at, bytes: memberHeaderBytes, what: "a member"), length: size, what: "a member")
+		let field = try fixedText(file, field: try target.spanWithin(header, at: 0, length: memberNameBytes, what: "a member's name"))
+		let written = field.trimEnd().clone()
+		at = try at + memberHeaderBytes + size + size mod 2 otherwise panic("objects: an archive past the range of a count")
+		if written == longNamesMember 'table'
+			longNames = Option.some(data.clone())
+			continue 'members'
+		end 'table'
+		match consumes try archiveMemberOf(file, written: written, header: header, data: data, longNames: longNames, budget: budget) 'member'
+			some(member) then members.push(member)
+			none then continue 'members'
+		end 'member'
+	end 'members'
+	return members
+end 'archiveMembersOf'
+
+// archiveMemberOf is the member that a header names, none for a symbol map.
+function archiveMemberOf(file ByteArray, written String, header target.FileSpan, data target.FileSpan, longNames Option with target.FileSpan, mutates budget NameBudget) returns Option with ArchiveMember throws target.FieldError
+	var name = written.clone()
+	var bytes = data.clone()
+	if written.startsWith("/") 'slashed'
+		if written.byteLength() == 1 or written == symbolMap64Member or written.startsWith(specialMemberPrefix) then return Option.none
+		let offset = try decimalNumber(withoutFirstByte(written), what: "the offset of a long name", at: header.start)
+		name = try longName(file, longNames: longNames, offset: offset, header: header)
+	end 'slashed' else if written.startsWith(bsdLongNamePrefix) 'bsd'
+		let length = try decimalNumber(written.sliceBytes(bsdLongNamePrefix.byteLength(), endPos: written.byteLength()).clone(), what: "the length of a long name", at: header.start)
+		name = try fixedText(file, field: try target.spanWithin(data, at: 0, length: length, what: "a long name"))
+		bytes = try spanFrom(data, at: length, what: "a member with a long name")
+	end 'bsd' else if written.endsWith("/") 'gnu'
+		name = written.sliceBytes(0, endPos: written.byteLength() - 1).clone()
+	end 'gnu'
+	if name.startsWith(bsdSymbolMapPrefix) then return Option.none
+	try budget.charge(name, at: header.start)
+	return Option.some(ArchiveMember.make(name, span: bytes))
+end 'archiveMemberOf'
+
+// longName is the name at an offset into the table of long names, which GNU's form ends with a slash and a line feed and
+// COFF's with a NUL.
+function longName(file ByteArray, longNames Option with target.FileSpan, offset Count, header target.FileSpan) returns String throws target.FieldError
+	var table as target.FileSpan
+	match longNames 'table'
+		some(found) then table = found.clone()
+		none then throw target.FieldError.impossible("a long name in an archive without a table of them", at: header.start)
+	end 'table'
+	let rest = try spanFrom(table, at: offset, what: "a long name")
+	var text = ByteArray.create(0)
+	for i in rest.start upto rest.finish() 'bytes'
+		let b = try file.get(i) otherwise throw target.FieldError.pastEnd("a long name", at: i)
+		if b == 0 or b == lineFeedByte 'end'
+			if not text.isEmpty() and text.last() == '/' then text.truncate(text.count() - 1)
+			return String.from(text)
+		end 'end'
+		text.push(b)
+	end 'bytes'
+	throw target.FieldError.unended("a long name", at: rest.start)
+end 'longName'

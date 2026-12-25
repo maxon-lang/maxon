@@ -1,0 +1,135 @@
+// A PE image's containers: its headers, the directories of its optional header and its sections, by which the addresses
+// that the directories give are found in the file.
+
+let peHeaderOffsetAt = 60 as Count
+
+let peSignature = 0x00004550 as Count
+
+let peOptionalMagic32 = 0x10B as Count
+
+let peOptionalMagic64 = 0x20B as Count
+
+// Where each form of the optional header keeps the count of its directories, after which they start.
+let peDirectoryCountAt32 = 92 as Count
+
+let peDirectoryCountAt64 = 108 as Count
+
+let peDirectoryBytes = 8 as Count
+
+let peExportDirectory = 0 as Count
+
+let peClrDirectory = 14 as Count
+
+// IMAGE_FILE_DLL.
+let peCharacteristicDll = 0x2000 as Count
+
+// Windows reads no more directories than these, whatever the header counts.
+let peMostDirectories = 16 as Count
+
+// Where both forms of the optional header keep the size of the headers, which are loaded at address zero.
+let peHeaderBytesAt = 60 as Count
+
+// PeDirectory is an entry of the optional header: the address and the size of a table of the image, both zero for none.
+type PeDirectory
+	var address as Count
+	var size as Count
+
+	static function make(address Count, size Count) returns PeDirectory
+		return PeDirectory{address: address, size: size}
+	end 'make'
+
+	function holds(at Count) returns bool
+		let into = try at - address otherwise return false
+		return into < size
+	end 'holds'
+end 'PeDirectory'
+
+// PeImage is what the headers of a PE file say.
+type PeImage
+	var header as CoffHeader
+	var directories as target.FileSpan
+	var sections as CoffSections
+
+	static function make(consumes header CoffHeader, consumes directories target.FileSpan, consumes sections CoffSections) returns PeImage
+		return PeImage{header: header, directories: directories, sections: sections}
+	end 'make'
+end 'PeImage'
+
+// peImageOf reads the headers of a file that starts as a DOS program does, none where no PE header follows.
+function peImageOf(file ByteArray) returns Option with PeImage throws target.FieldError
+	let whole = target.wholeFile(file)
+	let what = "the PE header"
+	let at = try littleWithin(file, span: whole, at: peHeaderOffsetAt, width: target.u32FieldBytes, what: "the offset of the PE header")
+	let signature = try target.spanWithin(whole, at: at, length: target.peSignatureSize, what: what)
+	if (try littleWithin(file, span: signature, at: 0, width: target.u32FieldBytes, what: what)) != peSignature then return Option.none
+	let coffStart = signature.finish()
+	let coff = try spanFrom(whole, at: coffStart, what: "the COFF header")
+	let header = try coffHeaderOf(file, at: coff)
+	let optional = try target.spanWithin(coff, at: coffHeaderBytes, length: header.optionalBytes, what: "the optional header")
+	let magic = try littleWithin(file, span: optional, at: 0, width: target.u16FieldBytes, what: "the magic number of the optional header")
+	if magic != peOptionalMagic32 and magic != peOptionalMagic64 then throw target.FieldError.impossible("the magic number of the optional header", at: optional.start)
+	let countAt = peDirectoryCountAt32 if magic == peOptionalMagic32 else peDirectoryCountAt64
+	var count = try littleWithin(file, span: optional, at: countAt, width: target.u32FieldBytes, what: "the count of the directories")
+	if count > peMostDirectories then count = peMostDirectories
+	let directories = try target.tableWithin(optional, at: try target.pastOffset(countAt, bytes: 4, what: what), count: count, entryBytes: peDirectoryBytes, what: "the directories")
+	let headerBytes = try littleWithin(file, span: optional, at: peHeaderBytesAt, width: target.u32FieldBytes, what: "the size of the headers")
+	// The headers are loaded at address zero from the start of the file: a section, to a search by address.
+	var sections = CoffSections.create(0)
+	sections.push(CoffSection.make(optional, address: 0, virtualSize: headerBytes, rawAt: 0, rawBytes: headerBytes, characteristics: 0))
+	for section in try coffSectionsOf(file, image: coff, header: header) 'sections'
+		sections.push(section.clone())
+	end 'sections'
+	try holdPeSectionOrder(sections)
+	return Option.some(PeImage.make(header, directories: directories, sections: sections))
+end 'peImageOf'
+
+// peDirectoryOf is a directory of the image, empty where the header has too few for it.
+function peDirectoryOf(file ByteArray, image PeImage, index Count) returns PeDirectory throws target.FieldError
+	if index >= image.directories.length / peDirectoryBytes then return PeDirectory.make(0, size: 0)
+	let what = "a directory"
+	let entry = try target.entryWithin(image.directories, index: index, entryBytes: peDirectoryBytes, what: what)
+	let address = try littleWithin(file, span: entry, at: 0, width: target.u32FieldBytes, what: what)
+	let size = try littleWithin(file, span: entry, at: 4, width: target.u32FieldBytes, what: what)
+	return PeDirectory.make(address, size: size)
+end 'peDirectoryOf'
+
+// holdPeSectionOrder holds the sections to the order of their addresses, as Windows does: an address is searched for by it.
+function holdPeSectionOrder(sections CoffSections) throws target.FieldError
+	var last = 0 as Count
+	for section in sections 'sections'
+		if section.address < last then throw target.FieldError.impossible("the order of the sections", at: section.header.start)
+		last = section.address
+	end 'sections'
+end 'holdPeSectionOrder'
+
+// peSectionFrom is the last section that starts at or before an address, the only one that can hold it.
+function peSectionFrom(image PeImage, address Count) returns CoffSection
+	var low = 0 as Count
+	var high = image.sections.count()
+	while low < high 'halves'
+		let middle = try (low + high) / 2 otherwise panic("objects: a count of sections past the range of a count")
+		let section = try image.sections.get(middle) otherwise panic("objects: a section past the last one")
+		if section.address <= address 'above'
+			low = table.successor(middle)
+		end 'above' else 'below'
+			high = middle
+		end 'below'
+	end 'halves'
+	let found = try low - 1 otherwise panic("objects: an address before the headers, which are at zero")
+	return (try image.sections.get(found) otherwise panic("objects: a section past the last one")).clone()
+end 'peSectionFrom'
+
+// peIsCodeAt is whether the image can run what is at an address.
+function peIsCodeAt(image PeImage, address Count) returns bool
+	let section = peSectionFrom(image, address: address)
+	return section.executes() and section.reaches(address)
+end 'peIsCodeAt'
+
+// peSpanAt are the bytes of the file that are loaded at an address and after it, to the end of the section that holds them.
+function peSpanAt(file ByteArray, image PeImage, address Count, what String) returns target.FileSpan throws target.FieldError
+	let section = peSectionFrom(image, address: address)
+	let into = try address - section.address otherwise panic("objects: a section that starts past the address it was found for")
+	if into >= section.rawBytes then throw target.FieldError.impossible("an address that no section holds in the file", at: address)
+	let raw = try target.spanWithin(target.wholeFile(file), at: section.rawAt, length: section.rawBytes, what: "a section's bytes")
+	return try spanFrom(raw, at: into, what: what)
+end 'peSpanAt'

@@ -1,0 +1,350 @@
+// What a library's file says of itself, one answer for every format. The file is input from outside: whatever it holds, the
+// answer is a list, a refusal or a place where it is damaged.
+
+enum LibraryFormat
+	elf
+	macho
+	pe
+	archive
+	tbd
+end 'LibraryFormat'
+
+// LibraryProcessor is the processor that code is for: one the compiler targets, or the name of another.
+union LibraryProcessor
+	targeted(arch ast.TargetArch)
+	other(called String)
+
+	function name() returns String
+		return match self 'processor'
+			targeted(arch) gives ast.archName(arch)
+			other(called) gives called.clone()
+		end 'processor'
+	end 'name'
+end 'LibraryProcessor'
+
+// LibrarySystem is the system that code is built for, in the same two ways.
+union LibrarySystem
+	targeted(system ast.TargetSystem)
+	other(called String)
+
+	function name() returns String
+		return match self 'system'
+			targeted(system) gives ast.systemName(system)
+			other(called) gives called.clone()
+		end 'system'
+	end 'name'
+end 'LibrarySystem'
+
+// LibraryImage is what a file says of one library for one processor and system: the name the library gives itself, each name
+// it exports once, in order, and the libraries that it re-exports and the file does not hold. A file of more than one library,
+// as a universal file or an import library of two DLLs, has an image for each. In an archive an image with a name of its own is
+// what an import library says of that DLL, and one without is what the archive's objects define.
+type LibraryImage
+	var processor as LibraryProcessor
+	var system as LibrarySystem
+	var ownName as Option with String
+	var names as ast.StringList
+	var reexports as ast.StringList
+
+	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String, consumes names ast.StringList, consumes reexports ast.StringList) returns LibraryImage
+		return LibraryImage{processor: processor, system: system, ownName: ownName, names: names, reexports: reexports}
+	end 'make'
+end 'LibraryImage'
+
+typealias LibraryImages = Array with LibraryImage
+
+typealias LibraryProcessors = Array with LibraryProcessor
+
+// LibraryFile is a library's file: its format, every processor it holds code for, and the images whose names are read.
+type LibraryFile
+	var format as LibraryFormat
+	var processors as LibraryProcessors
+	var images as LibraryImages
+
+	static function make(format LibraryFormat, consumes processors LibraryProcessors, consumes images LibraryImages) returns LibraryFile
+		return LibraryFile{format: format, processors: processors, images: images}
+	end 'make'
+
+	static function thin(format LibraryFormat, consumes image LibraryImage) returns LibraryFile
+		var processors = LibraryProcessors.create(0)
+		processors.push(image.processor.clone())
+		var images = LibraryImages.create(0)
+		images.push(image)
+		return LibraryFile.make(format, processors: processors, images: images)
+	end 'thin'
+end 'LibraryFile'
+
+// LibraryRefusal is why a file answers with no names: it is something else than a library that is read, said as what follows
+// "it is", or it is damaged, at an offset of a binary file or at a line of a text one.
+union LibraryRefusal implements Error
+	notALibrary(what String)
+	damaged(fault target.FieldError)
+	damagedText(what String, line Count)
+
+	function describe() returns String
+		return match self 'refusal'
+			notALibrary(what) gives "it is {what}"
+			damaged(fault) gives "it is damaged: {fault.describe()}"
+			damagedText(what, line) gives "it is damaged: at line {line}: {what}"
+		end 'refusal'
+	end 'describe'
+end 'LibraryRefusal'
+
+union LibraryRead
+	library(file LibraryFile)
+	notALibrary(what String)
+end 'LibraryRead'
+
+union ImageRead
+	image(read LibraryImage)
+	notALibrary(what String)
+end 'ImageRead'
+
+// An export trie shares the start of names and many symbols may name one string, so a small file can spell names far longer
+// than itself: the names of a file together may be this many times its size.
+let nameBytesPerFileByte = 16 as Count
+
+// NameBudget is how many more bytes of names a file may give.
+type NameBudget
+	var left as Count
+
+	static function forFile(bytes Count) returns NameBudget
+		return NameBudget{left: try bytes * nameBytesPerFileByte otherwise panic("objects: a file too long to hold in memory")}
+	end 'forFile'
+
+	// charge takes a name read at a place of the file, with the NUL that ends it.
+	function charge(mutates self, name String, at Count) throws target.FieldError
+		let length = name.byteLength()
+		if length >= left then throw target.FieldError.impossible("a name that makes the file's names longer than the file allows", at: at)
+		left = left - length - 1
+	end 'charge'
+end 'NameBudget'
+
+// stringTableName is the name at an offset into the span that holds a file's names, taken from the budget.
+function stringTableName(file ByteArray, strings target.FileSpan, at Count, mutates budget NameBudget) returns String throws target.FieldError
+	let what = "a name"
+	let place = try target.pastOffset(strings.start, bytes: at, what: what)
+	let name = try target.readText(file, at: place, bound: strings.finish(), what: what)
+	try budget.charge(name, at: place)
+	return name
+end 'stringTableName'
+
+// withoutFirstByte is a text after the one byte that marks it, as a prefix that a compiler or a format puts before it.
+function withoutFirstByte(text String) returns String
+	return text.sliceBytes(1, endPos: text.byteLength()).clone()
+end 'withoutFirstByte'
+
+// fixedText is the text of a field of a fixed width, which a NUL ends where the text is shorter.
+function fixedText(file ByteArray, field target.FileSpan) returns String throws target.FieldError
+	var text = ByteArray.create(0)
+	for i in field.start upto field.finish() 'bytes'
+		let b = try file.get(i) otherwise throw target.FieldError.pastEnd("a text of a fixed width", at: i)
+		if b == 0 then break 'bytes'
+		text.push(b)
+	end 'bytes'
+	return String.from(text)
+end 'fixedText'
+
+// spanFrom are the bytes of a span from an offset to its end.
+function spanFrom(outer target.FileSpan, at Count, what String) returns target.FileSpan throws target.FieldError
+	let rest = try outer.length - at otherwise throw target.FieldError.pastEnd(what.clone(), at: outer.finish())
+	return try target.spanWithin(outer, at: at, length: rest, what: what)
+end 'spanFrom'
+
+// decimalNumber is the number that a field of a header writes in decimal digits.
+function decimalNumber(text String, what String, at Count) returns Count throws target.FieldError
+	let digits = text.toByteArray()
+	if digits.isEmpty() then throw target.FieldError.impossible(what.clone(), at: at)
+	var value = 0 as Count
+	for digit in digits 'digits'
+		if digit < '0' or digit > '9' then throw target.FieldError.impossible(what.clone(), at: at)
+		value = try value * 10 + (digit - '0') as Count otherwise throw target.FieldError.impossible(what.clone(), at: at)
+	end 'digits'
+	return value
+end 'decimalNumber'
+
+// startsAt is whether the bytes of a span from an offset on start with a text.
+function startsAt(file ByteArray, span target.FileSpan, at Count, prefix String) returns bool
+	var place = try span.start + at otherwise return false
+	for wanted in prefix.toByteArray() 'bytes'
+		if place >= span.finish() then return false
+		let b = try file.get(place) otherwise return false
+		if b != wanted then return false
+		place = table.successor(place)
+	end 'bytes'
+	return true
+end 'startsAt'
+
+// littleWithin is a little-endian field of a span of the file.
+function littleWithin(file ByteArray, span target.FileSpan, at Count, width target.FieldBytes, what String) returns Count throws target.FieldError
+	return try target.readWithin(file, span: span, at: at, width: width, order: target.ByteOrder.little, what: what)
+end 'littleWithin'
+
+// NameList is the names of one image, each once however often the file gives it.
+type NameList
+	var seen as table.StringMap with bool
+	var names as ast.StringList
+
+	static function new() returns NameList
+		return NameList{seen: table.StringMap.new(), names: ast.StringList.create(0)}
+	end 'new'
+
+	function add(mutates self, name String)
+		if seen.has(name) then return
+		seen.insert(name.clone(), value: true)
+		names.push(name.clone())
+	end 'add'
+
+	function sorted() returns ast.StringList
+		var listed = names.clone()
+		listed.sort()
+		return listed
+	end 'sorted'
+end 'NameList'
+
+// ImageDraft is an image whose names are being gathered.
+type ImageDraft
+	var processor as LibraryProcessor
+	var system as LibrarySystem
+	var ownName as Option with String
+	var names as NameList
+	var reexports as NameList
+
+	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String) returns ImageDraft
+		return ImageDraft{processor: processor, system: system, ownName: ownName, names: NameList.new(), reexports: NameList.new()}
+	end 'make'
+end 'ImageDraft'
+
+typealias ImageDrafts = Array with ImageDraft
+
+function gatherName(mutates draft ImageDraft, name String)
+	draft.names.add(name)
+end 'gatherName'
+
+function gatherReexport(mutates draft ImageDraft, name String)
+	draft.reexports.add(name)
+end 'gatherReexport'
+
+// ImageSet gathers the images of a file that says of more than one library, one for each processor, system and own name, in
+// the order that the file first names them, and the processors that it holds code for.
+type ImageSet
+	var places as table.StringMap with Count
+	var drafts as ImageDrafts
+	var processorNames as table.StringMap with bool
+	var processors as LibraryProcessors
+
+	static function new() returns ImageSet
+		return ImageSet{places: table.StringMap.new(), drafts: ImageDrafts.create(0), processorNames: table.StringMap.new(), processors: LibraryProcessors.create(0)}
+	end 'new'
+
+	function holdsCodeFor(mutates self, processor LibraryProcessor)
+		let name = processor.name()
+		if processorNames.has(name) then return
+		processorNames.insert(name, value: true)
+		processors.push(processor.clone())
+	end 'holdsCodeFor'
+
+	// draftAt is the place of the image of a processor, a system and an own name, which its first use makes.
+	function draftAt(mutates self, processor LibraryProcessor, system LibrarySystem, ownName Option with String) returns Count
+		self.holdsCodeFor(processor)
+		var key = "{processor.name()}/{system.name()}"
+		match ownName 'own'
+			some(name) then key = "{key}/{name}"
+			none then break
+		end 'own'
+		if places.has(key) then return try places.get(key) otherwise panic("objects: an image of the set that the map does not give")
+		let place = drafts.count()
+		places.insert(key, value: place)
+		drafts.push(ImageDraft.make(processor.clone(), system: system.clone(), ownName: ownName.clone()))
+		return place
+	end 'draftAt'
+
+	function addName(mutates self, at Count, name String)
+		gatherName(try drafts.get(at) otherwise panic("objects: a name for an image that is not there"), name: name)
+	end 'addName'
+
+	function addReexport(mutates self, at Count, name String)
+		gatherReexport(try drafts.get(at) otherwise panic("objects: a library for an image that is not there"), name: name)
+	end 'addReexport'
+
+	// finished is the file that the set makes, of a format.
+	function finished(format LibraryFormat) returns LibraryFile
+		var images = LibraryImages.create(0)
+		for draft in drafts 'drafts'
+			images.push(LibraryImage.make(draft.processor.clone(), system: draft.system.clone(), ownName: draft.ownName.clone(), names: draft.names.sorted(), reexports: draft.reexports.sorted()))
+		end 'drafts'
+		return LibraryFile.make(format, processors: processors.clone(), images: images)
+	end 'finished'
+end 'ImageSet'
+
+let magicBytes = 4 as Count
+
+// The first word of LLVM bitcode, bare and in its wrapper.
+let bitcodeMagic = 0xDEC04342 as Count
+
+let bitcodeWrapperMagic = 0x0B17C0DE as Count
+
+let bitcodeRefusal = "LLVM bitcode, an object for link-time optimisation"
+
+// readLibrary is what a library's file says of itself, by the format its first bytes show.
+function readLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal
+	var budget = NameBudget.forFile(file.count())
+	if isTextStub(file) then return try textStubLibrary(file)
+	var read = try formatOf(file, budget: budget) otherwise (fault) 'damaged'
+		throw LibraryRefusal.damaged(fault)
+	end 'damaged'
+	match consumes read 'read'
+		library(answer) then return answer
+		notALibrary(what) then throw LibraryRefusal.notALibrary(what)
+	end 'read'
+end 'readLibrary'
+
+function formatOf(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	let whole = target.wholeFile(file)
+	if isArchive(file, image: whole) then return try archiveLibrary(file, budget: budget)
+	if startsAt(file, span: whole, at: 0, prefix: thinArchiveMagic) then return LibraryRead.notALibrary("a thin archive, which holds no members but names their files")
+	if file.count() >= magicBytes 'magic'
+		let magic = try littleWithin(file, span: whole, at: 0, width: target.u32FieldBytes, what: "the magic number")
+		if magic == target.elfMagic then return try elfLibrary(file, budget: budget)
+		if magic == target.mhMagic64 then return try thinMachoLibrary(file, budget: budget)
+		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return LibraryRead.notALibrary(bitcodeRefusal)
+		if otherMachoMagics.contains(magic) then return LibraryRead.notALibrary("a Mach-O file that is not 64-bit little-endian")
+		let big = try target.readNumber(file, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the magic number")
+		if big == fatMagic or big == fatMagic64 then return try universalLibrary(file, wide: big == fatMagic64, budget: budget)
+		if (magic and 0xFFFF) == target.peDosMagic then return try peLibrary(file, budget: budget)
+		if isCoffObject(file, image: whole) then return LibraryRead.notALibrary("a COFF object file")
+	end 'magic'
+	if isLinkerScript(file) then return LibraryRead.notALibrary("a linker script, which names the libraries in its place")
+	return LibraryRead.notALibrary("in no format of a library that is known")
+end 'formatOf'
+
+// linkerScriptProbe bounds the bytes that a linker script is recognised by.
+let linkerScriptProbe = 4096 as Count
+
+let firstPrintable = 0x20 as Byte
+
+let lastPrintable = 0x7E as Byte
+
+// The control bytes that text holds: tab, line feed and carriage return.
+let tabByte = 9 as Byte
+
+let lineFeedByte = 10 as Byte
+
+let carriageReturnByte = 13 as Byte
+
+function isTextByte(b Byte) returns bool
+	if b == tabByte or b == lineFeedByte or b == carriageReturnByte then return true
+	return b >= firstPrintable and b <= lastPrintable
+end 'isTextByte'
+
+// isLinkerScript is whether the file starts as text that holds a command of GNU ld's scripts, as glibc's libc.so is.
+function isLinkerScript(file ByteArray) returns bool
+	var text = ByteArray.create(0)
+	for b in file 'bytes'
+		if text.count() == linkerScriptProbe then break 'bytes'
+		if not isTextByte(b) then return false
+		text.push(b)
+	end 'bytes'
+	let script = String.from(text)
+	return script.contains("GNU ld script") or script.contains("GROUP (") or script.contains("INPUT (") or script.contains("OUTPUT_FORMAT(")
+end 'isLinkerScript'

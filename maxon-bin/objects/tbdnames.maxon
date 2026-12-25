@@ -1,0 +1,290 @@
+// A text stub's names, of versions 3 and 4: for each processor and system of its first library, what that library exports and
+// re-exports, with what the libraries that it re-exports and that the file holds too export. Those the file does not hold are
+// named.
+
+let tbdTagVersion3 = "!tapi-tbd-v3"
+
+let tbdTagVersion4 = "!tapi-tbd"
+
+// The keys of a document and of a row of its exports, by version.
+let tbdKeys3 = ["archs", "uuids", "platform", "flags", "install-name", "current-version", "compatibility-version", "swift-version", "swift-abi-version", "objc-constraint", "parent-umbrella", "exports", "undefineds"]
+
+let tbdKeys4 = ["tbd-version", "targets", "uuids", "flags", "install-name", "current-version", "compatibility-version", "swift-abi-version", "parent-umbrella", "allowable-clients", "reexported-libraries", "exports", "reexports", "undefineds", "rpaths"]
+
+let tbdExportKeys3 = ["archs", "allowable-clients", "re-exports", "symbols", "objc-classes", "objc-eh-types", "objc-ivars", "weak-def-symbols", "thread-local-symbols"]
+
+let tbdExportKeys4 = ["targets", "symbols", "objc-classes", "objc-eh-types", "objc-ivars", "weak-symbols", "thread-local-symbols"]
+
+let tbdLibraryKeys4 = ["targets", "libraries"]
+
+// The keys of a row that name symbols of C that may be functions: a thread's variable is none.
+let tbdSymbolKeys = ["symbols", "weak-symbols", "weak-def-symbols"]
+
+// The platform of a version 3 stub that is of macOS and of Mac Catalyst at once.
+let tbdZippered = "zippered"
+
+// The stub of a system library names about ten targets; each is an image, which gathers the names again.
+let tbdMostTargets = 64 as Count
+
+// TbdTarget is a processor and a system that a stub is for.
+type TbdTarget
+	var processor as LibraryProcessor
+	var system as LibrarySystem
+
+	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem) returns TbdTarget
+		return TbdTarget{processor: processor, system: system}
+	end 'make'
+
+	function key() returns String
+		return "{processor.name()}/{system.name()}"
+	end 'key'
+end 'TbdTarget'
+
+typealias TbdTargets = Array with TbdTarget
+
+// TbdSection is what a row says for its targets: the names that a library exports and the libraries that it re-exports.
+type TbdSection
+	var targets as TbdTargetSet
+	var names as NameList
+	var libraries as ast.StringList
+
+	static function make(consumes targets TbdTargetSet) returns TbdSection
+		return TbdSection{targets: targets, names: NameList.new(), libraries: ast.StringList.create(0)}
+	end 'make'
+end 'TbdSection'
+
+typealias TbdSections = Array with TbdSection
+
+// TbdTargetSet is targets, each once, in the order that they are named.
+type TbdTargetSet
+	var seen as table.StringMap with bool
+	var targets as TbdTargets
+
+	static function new() returns TbdTargetSet
+		return TbdTargetSet{seen: table.StringMap.new(), targets: TbdTargets.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes target TbdTarget)
+		let key = target.key()
+		if seen.has(key) then return
+		seen.insert(key, value: true)
+		targets.push(target)
+	end 'add'
+
+	function has(target TbdTarget) returns bool
+		return seen.has(target.key())
+	end 'has'
+end 'TbdTargetSet'
+
+type TbdDocument
+	var installName as String
+	var targets as TbdTargetSet
+	var sections as TbdSections
+
+	static function make(consumes installName String, consumes targets TbdTargetSet, consumes sections TbdSections) returns TbdDocument
+		return TbdDocument{installName: installName, targets: targets, sections: sections}
+	end 'make'
+end 'TbdDocument'
+
+typealias TbdDocuments = Array with TbdDocument
+
+typealias TbdKeyed = table.StringMap with TbdEntry
+
+// tbdKeyed are the entries by their keys, each a key that the place allows, and only once.
+function tbdKeyed(entries TbdEntries, allowed ast.StringList) returns TbdKeyed throws LibraryRefusal
+	var keyed = table.StringMap.new() as TbdKeyed
+	for entry in entries 'entries'
+		if not allowed.contains(entry.key) then throw tbdFault("a key that is not read here, \"{entry.key}\"", line: entry.line)
+		if keyed.has(entry.key) then throw tbdFault("a key a second time, \"{entry.key}\"", line: entry.line)
+		keyed.insert(entry.key.clone(), value: entry.clone())
+	end 'entries'
+	return keyed
+end 'tbdKeyed'
+
+function tbdNeeded(keyed TbdKeyed, key String, line Count) returns TbdEntry throws LibraryRefusal
+	if not keyed.has(key) then throw tbdFault("a key that is missing, \"{key}\"", line: line)
+	return (try keyed.get(key) otherwise panic("objects: a key that the map has and does not give")).clone()
+end 'tbdNeeded'
+
+function tbdScalarValue(entry TbdEntry) returns String throws LibraryRefusal
+	match entry.value 'value'
+		scalar(text) then return text.clone()
+		list then throw tbdFault("a list where a text is expected", line: entry.line)
+		rows then throw tbdFault("a block where a text is expected", line: entry.line)
+	end 'value'
+end 'tbdScalarValue'
+
+function tbdListValue(entry TbdEntry) returns ast.StringList throws LibraryRefusal
+	match entry.value 'value'
+		list(items) then return items.clone()
+		scalar then throw tbdFault("a text where a list is expected", line: entry.line)
+		rows then throw tbdFault("a block where a list is expected", line: entry.line)
+	end 'value'
+end 'tbdListValue'
+
+function tbdRowsValue(entry TbdEntry) returns TbdRows throws LibraryRefusal
+	match entry.value 'value'
+		rows(rows) then return rows.clone()
+		scalar then throw tbdFault("a text where a block is expected", line: entry.line)
+		list then throw tbdFault("a list where a block is expected", line: entry.line)
+	end 'value'
+end 'tbdRowsValue'
+
+function tbdProcessor(arch String) returns LibraryProcessor
+	if arch == "x86_64" or arch == "x86_64h" then return LibraryProcessor.targeted(ast.TargetArch.x64)
+	// A link for arm64 takes what a stub says for arm64e, which is all that a system's stub may say.
+	if arch == "arm64" or arch.startsWith("arm64e") then return LibraryProcessor.targeted(ast.TargetArch.arm64)
+	return LibraryProcessor.other(arch.clone())
+end 'tbdProcessor'
+
+function tbdSystem(platform String) returns LibrarySystem
+	if platform == "macos" or platform == "macosx" then return LibrarySystem.targeted(ast.TargetSystem.macos)
+	if platform == "ios" then return LibrarySystem.other(machoPlatformName(platformIos))
+	if platform == "tvos" then return LibrarySystem.other(machoPlatformName(platformTvos))
+	if platform == "watchos" then return LibrarySystem.other(machoPlatformName(platformWatchos))
+	if platform == "maccatalyst" or platform == "iosmac" then return LibrarySystem.other(machoPlatformName(platformMacCatalyst))
+	if platform == "ios-simulator" then return LibrarySystem.other(machoPlatformName(platformIosSimulator))
+	return LibrarySystem.other(platform.clone())
+end 'tbdSystem'
+
+// tbdTargets4 are the targets of a list of version 4, each a processor, a dash and a platform.
+function tbdTargets4(entry TbdEntry) returns TbdTargetSet throws LibraryRefusal
+	var targets = TbdTargetSet.new()
+	for written in try tbdListValue(entry) 'targets'
+		let parts = written.split("-")
+		let arch = try parts.get(0) otherwise panic("objects: a split without its first part")
+		if parts.count() < 2 then throw tbdFault("a target without a platform, \"{written}\"", line: entry.line)
+		let platform = written.sliceBytes(arch.byteLength() + 1, endPos: written.byteLength()).clone()
+		targets.add(TbdTarget.make(tbdProcessor(arch), system: tbdSystem(platform)))
+	end 'targets'
+	return targets
+end 'tbdTargets4'
+
+// tbdTargets3 are the targets of a list of processors of version 3, each of the document's platform.
+function tbdTargets3(entry TbdEntry, platform String) returns TbdTargetSet throws LibraryRefusal
+	var targets = TbdTargetSet.new()
+	for arch in try tbdListValue(entry) 'archs'
+		if platform == tbdZippered 'both'
+			targets.add(TbdTarget.make(tbdProcessor(arch), system: tbdSystem("macosx")))
+			targets.add(TbdTarget.make(tbdProcessor(arch), system: tbdSystem("maccatalyst")))
+		end 'both' else 'one'
+			targets.add(TbdTarget.make(tbdProcessor(arch), system: tbdSystem(platform)))
+		end 'one'
+	end 'archs'
+	return targets
+end 'tbdTargets3'
+
+// tbdSectionNames adds what a row names: the C names of its symbols.
+function tbdSectionNames(keyed TbdKeyed, line Count, mutates section TbdSection) throws LibraryRefusal
+	for key in tbdSymbolKeys 'keys'
+		if not keyed.has(key) then continue 'keys'
+		for symbol in try tbdListValue(try tbdNeeded(keyed, key: key, line: line)) 'symbols'
+			addMachoName(symbol, names: section.names)
+		end 'symbols'
+	end 'keys'
+end 'tbdSectionNames'
+
+function tbdDocument3(source TbdSource) returns TbdDocument throws LibraryRefusal
+	let keyed = try tbdKeyed(source.entries, allowed: tbdKeys3)
+	let platform = try tbdScalarValue(try tbdNeeded(keyed, key: "platform", line: source.line))
+	let installName = try tbdScalarValue(try tbdNeeded(keyed, key: "install-name", line: source.line))
+	let targets = try tbdTargets3(try tbdNeeded(keyed, key: "archs", line: source.line), platform: platform)
+	var sections = TbdSections.create(0)
+	if keyed.has("exports") 'exports'
+		for row in try tbdRowsValue(try tbdNeeded(keyed, key: "exports", line: source.line)) 'rows'
+			let fields = try tbdKeyed(row.entries, allowed: tbdExportKeys3)
+			var section = TbdSection.make(try tbdTargets3(try tbdNeeded(fields, key: "archs", line: row.line), platform: platform))
+			try tbdSectionNames(fields, line: row.line, section: section)
+			if fields.has("re-exports") then section.libraries = try tbdListValue(try tbdNeeded(fields, key: "re-exports", line: row.line))
+			sections.push(section)
+		end 'rows'
+	end 'exports'
+	return TbdDocument.make(installName, targets: targets, sections: sections)
+end 'tbdDocument3'
+
+function tbdDocument4(source TbdSource) returns TbdDocument throws LibraryRefusal
+	let keyed = try tbdKeyed(source.entries, allowed: tbdKeys4)
+	let version = try tbdNeeded(keyed, key: "tbd-version", line: source.line)
+	if (try tbdScalarValue(version)) != "4" then throw tbdFault("a version of the format that the tag does not say", line: version.line)
+	let installName = try tbdScalarValue(try tbdNeeded(keyed, key: "install-name", line: source.line))
+	let targets = try tbdTargets4(try tbdNeeded(keyed, key: "targets", line: source.line))
+	var sections = TbdSections.create(0)
+	for key in ["exports", "reexports"] 'exporting'
+		if not keyed.has(key) then continue 'exporting'
+		for row in try tbdRowsValue(try tbdNeeded(keyed, key: key, line: source.line)) 'rows'
+			let fields = try tbdKeyed(row.entries, allowed: tbdExportKeys4)
+			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)))
+			try tbdSectionNames(fields, line: row.line, section: section)
+			sections.push(section)
+		end 'rows'
+	end 'exporting'
+	if keyed.has("reexported-libraries") 'libraries'
+		for row in try tbdRowsValue(try tbdNeeded(keyed, key: "reexported-libraries", line: source.line)) 'rows'
+			let fields = try tbdKeyed(row.entries, allowed: tbdLibraryKeys4)
+			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)))
+			section.libraries = try tbdListValue(try tbdNeeded(fields, key: "libraries", line: row.line))
+			sections.push(section)
+		end 'rows'
+	end 'libraries'
+	return TbdDocument.make(installName, targets: targets, sections: sections)
+end 'tbdDocument4'
+
+function tbdDocumentOf(source TbdSource) returns TbdDocument throws LibraryRefusal
+	if source.tag == tbdTagVersion4 then return try tbdDocument4(source)
+	if source.tag == tbdTagVersion3 then return try tbdDocument3(source)
+	throw LibraryRefusal.notALibrary("a text stub of a version that is not read, where 3 and 4 are")
+end 'tbdDocumentOf'
+
+function isTextStub(file ByteArray) returns bool
+	return startsAt(file, span: target.wholeFile(file), at: 0, prefix: tbdDocumentStart)
+end 'isTextStub'
+
+function textStubLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal
+	var documents = TbdDocuments.create(0)
+	var places = table.StringMap.new() as table.StringMap with Count
+	for source in try tbdSourcesOf(file) 'sources'
+		let document = try tbdDocumentOf(source)
+		if not places.has(document.installName) then places.insert(document.installName.clone(), value: documents.count())
+		documents.push(document)
+	end 'sources'
+	let first = try documents.get(0) otherwise throw tbdFault("a text stub without a document", line: 1)
+	if first.targets.targets.count() > tbdMostTargets then throw tbdFault("more targets than a stub has", line: 1)
+	var set = ImageSet.new()
+	for target in first.targets.targets 'targets'
+		let at = set.draftAt(target.processor, system: target.system, ownName: Option.some(first.installName.clone()))
+		addTbdImage(documents, places: places, target: target, set: set, at: at)
+	end 'targets'
+	return set.finished(LibraryFormat.tbd)
+end 'textStubLibrary'
+
+typealias TbdPlaces = Array with Count
+
+// addTbdImage adds what the first document and the documents that it re-exports, each once, say for a target.
+function addTbdImage(documents TbdDocuments, places table.StringMap with Count, target TbdTarget, mutates set ImageSet, at Count)
+	var taken = table.IntMap.new() as table.IntMap with bool
+	taken.insert(0, value: true)
+	var waiting = TbdPlaces.create(0)
+	waiting.push(0)
+	while not waiting.isEmpty() 'documents'
+		let place = waiting.pop()
+		let document = try documents.get(place) otherwise panic("objects: a document past the last one")
+		for section in document.sections 'sections'
+			if not section.targets.has(target) then continue 'sections'
+			for name in section.names.names 'names'
+				set.addName(at, name: name)
+			end 'names'
+			for library in section.libraries 'libraries'
+				if not places.has(library) 'elsewhere'
+					set.addReexport(at, name: library)
+					continue 'libraries'
+				end 'elsewhere'
+				let held = try places.get(library) otherwise panic("objects: a document that the map has and does not give")
+				if taken.has(held) then continue 'libraries'
+				let heldDocument = try documents.get(held) otherwise panic("objects: a document past the last one")
+				if not heldDocument.targets.has(target) then continue 'libraries'
+				taken.insert(held, value: true)
+				waiting.push(held)
+			end 'libraries'
+		end 'sections'
+	end 'documents'
+end 'addTbdImage'

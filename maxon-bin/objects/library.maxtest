@@ -1,0 +1,846 @@
+// What the readers answer of the libraries under tests/support/objects, and of files that are not one or are damaged. A test
+// starts in its file's folder, whatever the host, so the libraries are reached from there.
+
+let elfX64 = "libtotal-elf-x64.so"
+
+let elfArm64 = "libtotal-elf-arm64.so"
+
+let elfArm64NoSections = "libtotal-elf-arm64-no-sections.so"
+
+let machoArm64 = "libtotal-macho-arm64.dylib"
+
+let machoUniversal = "libtotal-macho-universal.dylib"
+
+let machoCpp = "librow-cpp-macho-arm64.dylib"
+
+let machoForward = "libforward-macho-arm64.dylib"
+
+let elfVersions = "libtotal-elf-arm64-versions.so"
+
+let peX64 = "total.dll"
+
+let peX86 = "total32.dll"
+
+let importX64 = "total.lib"
+
+let importX86 = "total32.lib"
+
+let importGnu = "libtotal_gnu.dll.a"
+
+let coffArchive = "members.lib"
+
+let bigCoffArchive = "total_big.lib"
+
+let elfArchive = "libtotal-elf.a"
+
+let machoArchive = "libtotal-macho-arm64.a"
+
+let universalArchive = "libtotal-macho-universal.a"
+
+let textStub3 = "libtotal-v3.tbd"
+
+let textStub4 = "libtotal-v4.tbd"
+
+// The names of the archives that hold total_unix.c, the hidden function among them, and the member with the long name.
+let archiveNames = "from_long_member total total_hidden total_of_every_row total_weak"
+
+// The names of the source that every libtotal is made from, without its static and hidden functions.
+let totalNames = "total total_of_every_row total_weak"
+
+function fixture(name String) returns ByteArray
+	return try File.readBinary(FilePath.init("../../tests/support/objects/{name}")) otherwise panic("objects test: the library {name} cannot be read")
+end 'fixture'
+
+function imageText(image LibraryImage) returns String
+	let ownName = match image.ownName 'own'
+		some(name) gives name.clone()
+		none gives "-"
+	end 'own'
+	var text = "{image.processor.name()}/{image.system.name()} {ownName}: {image.names.joined(separator: " ")}"
+	if not image.reexports.isEmpty() then text = "{text} + {image.reexports.joined(separator: " ")}"
+	return text
+end 'imageText'
+
+// answerOf is what a file answers, as one line: its format, its processors and each image, or why it is refused.
+function answerOf(file ByteArray) returns String
+	var library = try readLibrary(file) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	var processors = ast.StringList.create(0)
+	for processor in library.processors 'processors'
+		processors.push(processor.name())
+	end 'processors'
+	var images = ast.StringList.create(0)
+	for image in library.images 'images'
+		images.push(imageText(image))
+	end 'images'
+	return "{library.format} for {processors.joined(separator: " ")} | {images.joined(separator: " | ")}"
+end 'answerOf'
+
+function expectAnswer(library String, expected String) throws TestFailure
+	try Expect.equal(answerOf(fixture(library)), expected: expected)
+end 'expectAnswer'
+
+test 'an ELF library of x64, whose symbols a System V hash table counts'
+	try expectAnswer(elfX64, expected: "elf for x64 | x64/Linux libtotal-elf-x64.so: {totalNames}")
+end 'an ELF library of x64, whose symbols a System V hash table counts'
+
+test 'an ELF library of arm64, whose symbols a GNU hash table counts'
+	try expectAnswer(elfArm64, expected: "elf for arm64 | arm64/Linux libtotal-elf-arm64.so: {totalNames}")
+end 'an ELF library of arm64, whose symbols a GNU hash table counts'
+
+test 'an ELF library without section headers answers as with them'
+	try expectAnswer(elfArm64NoSections, expected: "elf for arm64 | arm64/Linux libtotal-elf-arm64.so: {totalNames}")
+end 'an ELF library without section headers answers as with them'
+
+test 'a Mach-O library'
+	try expectAnswer(machoArm64, expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames}")
+end 'a Mach-O library'
+
+test 'a universal Mach-O library answers for each processor'
+	let image = "macOS @rpath/libtotal-macho-universal.dylib: {totalNames}"
+	Expect.equal(answerOf(fixture(machoUniversal)), expected: "macho for x64 arm64 | x64/{image} | arm64/{image}")
+end 'a universal Mach-O library answers for each processor'
+
+test 'a universal header of 64-bit offsets reads as one of 32-bit'
+	let narrow = fixture(machoUniversal)
+	Expect.equal(answerOf(widened(narrow)), expected: answerOf(narrow))
+end 'a universal header of 64-bit offsets reads as one of 32-bit'
+
+test 'a C++ function keeps its mangled name'
+	try expectAnswer(machoCpp, expected: "macho for arm64 | arm64/macOS @rpath/librow-cpp-macho-arm64.dylib: _Z5totalii total_of_every_row")
+end 'a C++ function keeps its mangled name'
+
+test 'a re-exported symbol is a name, and a re-exported library is named'
+	try expectAnswer(machoForward, expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib")
+end 'a re-exported symbol is a name, and a re-exported library is named'
+
+test 'a Mach-O library without an export trie answers by its symbol table'
+	Expect.equal(answerOf(withoutTrie(fixture(machoArm64))), expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames}")
+	Expect.equal(answerOf(withoutTrie(fixture(machoForward))), expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib")
+end 'a Mach-O library without an export trie answers by its symbol table'
+
+test 'the sections of an ELF file, none where it has no section headers'
+	let file = fixture(elfX64)
+	var table = try elfSectionsOf(file, image: target.wholeFile(file)) otherwise panic("objects test: the sections are not read")
+	var names = ast.StringList.create(0)
+	for section in table.sections 'sections'
+		names.push(try elfSectionName(file, image: target.wholeFile(file), table: table, section: section) otherwise panic("objects test: a section has no name"))
+	end 'sections'
+	Expect.equal(names.contains(".dynsym") and names.contains(".dynstr") and names.contains(".text"), expected: true)
+	let strippedFile = fixture(elfArm64NoSections)
+	var stripped = try elfSectionsOf(strippedFile, image: target.wholeFile(strippedFile)) otherwise panic("objects test: a file without sections is not read")
+	Expect.equal(stripped.sections.count(), expected: 0)
+end 'the sections of an ELF file, none where it has no section headers'
+
+test 'an ELF name is one that dlsym gives the address of a function for'
+	// total_old_only is under a hidden version, TOTAL_1.0, TOTAL_2.0 and total_at_zero are constants, total_table and
+	// total_per_thread are variables, and total_untyped is code of no type.
+	try expectAnswer(elfVersions, expected: "elf for arm64 | arm64/Linux libtotal-elf-arm64-versions.so: total_both total_default total_untyped")
+end 'an ELF name is one that dlsym gives the address of a function for'
+
+test 'a Mach-O export of a thread\'s variable, or of a constant, is no name'
+	Expect.equal(answerOf(dylibOfTrie(trieOfKinds())), expected: "macho for arm64 | arm64/macOS -: call")
+end 'a Mach-O export of a thread\'s variable, or of a constant, is no name'
+
+test 'a Mach-O common symbol, or an absolute one, is no name'
+	let library = dylibOfKinds()
+	Expect.equal(answerOf(library), expected: "macho for arm64 | arm64/macOS -: here")
+	let object = patched(library, at: machoFileTypeAt, width: 4, value: machoTypeObject)
+	Expect.equal(answerOf(archiveOf(object)), expected: "archive for arm64 | arm64/macOS -: here")
+end 'a Mach-O common symbol, or an absolute one, is no name'
+
+test 'an import of a variable or a constant is no name'
+	let file = fixture(importX64)
+	let kindsAt = try placeOf(file, old: namedInDll("total.dll")) - 2 otherwise panic("objects test: a member without its header")
+	for kind in [1, 2] 'kinds'
+		let kinds = try target.readNumber(file, at: kindsAt, width: target.u16FieldBytes, order: target.ByteOrder.little, what: "the kinds") otherwise panic("objects test: no kinds")
+		Expect.equal(answerOf(patched(file, at: kindsAt, width: 2, value: target.sum(kinds, b: kind))), expected: "archive for x64 | x64/Windows total.dll: ?scale@@YAHH@Z total")
+	end 'kinds'
+end 'an import of a variable or a constant is no name'
+
+test 'a DLL of many sections gives the names that lead to a function'
+	let names = ["forwarded", "kept", "unused", "variable"]
+	let targets = [PeTarget.forwarder, PeTarget.code, PeTarget.unused, PeTarget.data]
+	let expected = "pe for x64 | x64/Windows crafted.dll: forwarded kept"
+	let library = craftedDll(200, names: names, targets: targets, inHeaders: false)
+	Expect.equal(answerOf(library), expected: expected)
+	Expect.equal(answerOf(craftedDll(3, names: names, targets: targets, inHeaders: true)), expected: expected)
+	// More directories than Windows reads.
+	Expect.equal(answerOf(patched(library, at: craftedOptionalAt + peDirectoryCountAt64, width: 4, value: 0x1000)), expected: expected)
+	let third = craftedSectionsAt + 2 * target.peSectionHeaderSize
+	Expect.equal(answerOf(patched(library, at: third + coffSectionAddressAt, width: 4, value: 0)), expected: "it is damaged: at offset {third}, not as a file can have it: the order of the sections")
+end 'a DLL of many sections gives the names that lead to a function'
+
+test 'a DLL of the most sections and as many names is read in a short time'
+	var names = ast.StringList.create(0)
+	var targets = PeTargets.create(0)
+	for _ in 0 upto mostSections 'names'
+		names.push("kept")
+		targets.push(PeTarget.code)
+	end 'names'
+	let library = craftedDll(mostSections, names: names, targets: targets, inHeaders: false)
+	let start = Clock.nowMs()
+	Expect.equal(answerOf(library), expected: "pe for x64 | x64/Windows crafted.dll: kept")
+	// A search through the sections one by one would take thousands of millions of steps.
+	Expect.equal(Clock.elapsedMs(start) < shortTimeMs, expected: true)
+end 'a DLL of the most sections and as many names is read in a short time'
+
+test 'a DLL of either width gives the names that it exports'
+	try expectAnswer(peX64, expected: "pe for x64 | x64/Windows total.dll: ?scale@@YAHH@Z total total_of_every_row")
+	try expectAnswer(peX86, expected: "pe for x86 | x86/Windows total32.dll: total total_of_every_row")
+end 'a DLL of either width gives the names that it exports'
+
+test 'an import library gives the names of the DLL that it names'
+	try expectAnswer(importX64, expected: "archive for x64 | x64/Windows total.dll: ?scale@@YAHH@Z total total_of_every_row")
+	try expectAnswer(importX86, expected: "archive for x86 | x86/Windows total32.dll: total total_of_every_row")
+	try expectAnswer(importGnu, expected: "archive for x64 | x64/Windows total_gnu.dll: total total_of_every_row")
+end 'an import library gives the names of the DLL that it names'
+
+test 'an import library of two DLLs gives an image of each'
+	let renamed = replaced(fixture(importX64), old: namedInDll("total.dll"), new: namedInDll("other.dll"))
+	Expect.equal(answerOf(renamed), expected: "archive for x64 | x64/Windows total.dll: ?scale@@YAHH@Z total | x64/Windows other.dll: total_of_every_row")
+end 'an import library of two DLLs gives an image of each'
+
+test 'an archive gives what its objects define, in each format of an object'
+	try expectAnswer(coffArchive, expected: "archive for x64 | x64/Windows -: from_long_member total total_of_every_row")
+	try expectAnswer(bigCoffArchive, expected: "archive for x64 | x64/Windows -: total total_of_every_row")
+	try expectAnswer(elfArchive, expected: "archive for x64 | x64/Linux -: {archiveNames}")
+	try expectAnswer(machoArchive, expected: "archive for arm64 | arm64/macOS -: {archiveNames}")
+	try expectAnswer(universalArchive, expected: "archive for x64 arm64 | x64/macOS -: {archiveNames} | arm64/macOS -: {archiveNames}")
+end 'an archive gives what its objects define, in each format of an object'
+
+test 'a universal archive passes over its slices of 32 bits'
+	// The first slice's entry, made one for x86, whose cputype is 7, big-endian.
+	let narrowed = patched(fixture(universalArchive), at: fatHeaderBytes, width: 4, value: 0x07000000)
+	Expect.equal(answerOf(narrowed), expected: "archive for x86 arm64 | arm64/macOS -: {archiveNames}")
+end 'a universal archive passes over its slices of 32 bits'
+
+test 'the members of an archive have their long names'
+	for library in [coffArchive, elfArchive, machoArchive] 'libraries'
+		let file = fixture(library)
+		var budget = NameBudget.forFile(file.count())
+		let members = try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("objects test: the members are not read")
+		var names = ast.StringList.create(0)
+		for member in members 'members'
+			names.push(member.name.clone())
+		end 'members'
+		Expect.equal(names.joined(separator: " ").contains("a_member_with_a_long_name.o"), expected: true)
+	end 'libraries'
+end 'the members of an archive have their long names'
+
+test 'a text stub of version 4 gives each target what its library and the ones inside export'
+	let both = "it's_total total"
+	let rest = "total_inside total_of_every_row"
+	let x64 = "x64/macOS /usr/lib/libtotal.dylib: {both} {rest} total_of_x64_only total_over_lines total_quoted total_weak + /usr/lib/libelsewhere.dylib"
+	let arm64 = "arm64/macOS /usr/lib/libtotal.dylib: {both} total_again {rest} total_over_lines total_quoted total_weak + /usr/lib/libelsewhere.dylib"
+	let ios = "arm64/iOS /usr/lib/libtotal.dylib: total total_of_every_row total_over_lines total_quoted total_weak"
+	try expectAnswer(textStub4, expected: "tbd for x64 arm64 | {x64} | {arm64} | {ios}")
+end 'a text stub of version 4 gives each target what its library and the ones inside export'
+
+test 'a text stub of version 3'
+	let x64 = "x64/macOS /usr/lib/libtotal.dylib: total total_of_every_row total_of_x64_only total_weak + /usr/lib/libelsewhere.dylib"
+	let arm64 = "arm64/macOS /usr/lib/libtotal.dylib: total total_of_every_row total_weak + /usr/lib/libelsewhere.dylib"
+	try expectAnswer(textStub3, expected: "tbd for x64 arm64 | {x64} | {arm64}")
+end 'a text stub of version 3'
+
+test 'a text stub that is not of the YAML that is read is damaged at its line'
+	var cut = fixture(textStub4)
+	cut.truncate(lineStart(cut, line: 16))
+	Expect.equal(answerOf(cut), expected: "it is damaged: at line 15: a list without its end")
+	Expect.equal(answerOf(stub("--- !tapi-tbd\ntbd-version: 4\ntargets: \{ x \}\n")), expected: "it is damaged: at line 3: YAML that a text stub does not use")
+	Expect.equal(answerOf(stub("--- !tapi-tbd\ntbd-version: 4\nsymbols: [ _total ]\n")), expected: "it is damaged: at line 3: a key that is not read here, \"symbols\"")
+	Expect.equal(answerOf(stub("--- !tapi-tbd\ntbd-version: 4\nx\n")), expected: "it is damaged: at line 3: a line that is no key")
+	Expect.equal(answerOf(stub("--- !tapi-tbd-v2\narchs: [ x86_64 ]\n")), expected: "it is a text stub of a version that is not read, where 3 and 4 are")
+end 'a text stub that is not of the YAML that is read is damaged at its line'
+
+test 'a Windows file that is no library of C functions is refused by name'
+	let file = fixture(peX64)
+	let coff = peCoffAt(file)
+	let characteristicsAt = target.sum(coff, b: coffCharacteristicsAt)
+	let characteristics = try target.readNumber(file, at: characteristicsAt, width: target.u16FieldBytes, order: target.ByteOrder.little, what: "the characteristics") otherwise panic("objects test: no characteristics")
+	Expect.equal(answerOf(patched(file, at: characteristicsAt, width: 2, value: characteristics and 0xDFFF)), expected: "it is a Windows executable")
+	Expect.equal(answerOf(patched(file, at: target.sum(coff, b: clrEntryAt), width: 4, value: 0x1000)), expected: "it is a .NET library, whose functions are no C functions")
+	Expect.equal(answerOf(patched(file, at: try coff - 4 otherwise panic("objects test: a header before the file"), width: 4, value: 0)), expected: "it is a DOS program, without the header of a Windows one")
+end 'a Windows file that is no library of C functions is refused by name'
+
+test 'an export directory whose counts are extreme is damaged'
+	let file = fixture(peX64)
+	let exports = exportHeaderAt(file)
+	let names = answerOf(patched(file, at: target.sum(exports, b: peExportNameCountAt), width: 4, value: 0xFFFFFFFF))
+	Expect.equal(names.contains("past the end of what holds it: the export name table"), expected: true)
+	let addresses = answerOf(patched(file, at: target.sum(exports, b: peExportAddressCountAt), width: 4, value: 0xFFFFFFFF))
+	Expect.equal(addresses.contains("past the end of what holds it: the export address table"), expected: true)
+	let fewer = answerOf(patched(file, at: target.sum(exports, b: peExportAddressCountAt), width: 4, value: 1))
+	Expect.equal(fewer.contains("an export's ordinal past the address table"), expected: true)
+end 'an export directory whose counts are extreme is damaged'
+
+test 'an archive whose member has no size, or one past the end, is damaged'
+	let file = fixture(coffArchive)
+	let sizeAt = target.sum(archiveMagicBytes, b: memberSizeAt)
+	Expect.equal(answerOf(written(file, at: sizeAt, text: "999999999 ")), expected: "it is damaged: at offset 68, past the end of what holds it: a member")
+	Expect.equal(answerOf(written(file, at: sizeAt, text: "12x       ")), expected: "it is damaged: at offset 8, not as a file can have it: a member's size that is no number")
+end 'an archive whose member has no size, or one past the end, is damaged'
+
+test 'an archive that cannot give its names is refused by name'
+	Expect.equal(answerOf("!<thin>\n".toByteArray()), expected: "it is a thin archive, which holds no members but names their files")
+	var bitcode = ByteArray.create(0)
+	target.pushU32(bitcode, v: bitcodeMagic)
+	Expect.equal(answerOf(archiveOf(bitcode)), expected: "it is an archive whose member x.o is LLVM bitcode, an object for link-time optimisation")
+	Expect.equal(answerOf(archiveOf(linkTimeObjectOfMsvc())), expected: "it is an archive whose member x.o is an object that MSVC compiled for link-time code generation (/GL)")
+	Expect.equal(answerOf(archiveOf(coffWithLongSection(".gnu.lto_.decls"))), expected: "it is an archive whose member x.o is an object that GCC compiled for link-time optimisation")
+	let elf = replaced(fixture(elfArchive), old: ".note.GNU-stack".toByteArray(), new: ".gnu.lto_.decls".toByteArray())
+	Expect.equal(answerOf(elf), expected: "it is an archive whose member total_unix.o is an object that GCC compiled for link-time optimisation")
+	Expect.equal(answerOf(archiveOf("total".toByteArray())), expected: "it is an archive whose member x.o is in no format of an object that is read")
+	Expect.equal(answerOf(coffWithLongSection(".text")), expected: "it is a COFF object file")
+end 'an archive that cannot give its names is refused by name'
+
+test 'a file that is no library is refused by name'
+	Expect.equal(answerOf("/* GNU ld script\n   Use the shared library. */\nOUTPUT_FORMAT(elf64-x86-64)\nGROUP ( /lib/libc.so.6 )\n".toByteArray()), expected: "it is a linker script, which names the libraries in its place")
+	var bitcode = ByteArray.create(0)
+	target.pushU32(bitcode, v: bitcodeMagic)
+	target.pushU32(bitcode, v: 0)
+	Expect.equal(answerOf(bitcode), expected: "it is LLVM bitcode, an object for link-time optimisation")
+	Expect.equal(answerOf(patched(bitcode, at: 0, width: 4, value: bitcodeWrapperMagic)), expected: "it is LLVM bitcode, an object for link-time optimisation")
+	Expect.equal(answerOf("total".toByteArray()), expected: "it is in no format of a library that is known")
+	Expect.equal(answerOf(ByteArray.create(0)), expected: "it is in no format of a library that is known")
+end 'a file that is no library is refused by name'
+
+test 'an ELF file that is no library is refused by name'
+	let file = fixture(elfX64)
+	Expect.equal(answerOf(patched(file, at: elfTypeAt, width: 2, value: elfTypeObject)), expected: "it is an ELF object file")
+	Expect.equal(answerOf(patched(file, at: elfTypeAt, width: 2, value: elfTypeExecutable)), expected: "it is an ELF executable")
+	Expect.equal(answerOf(patched(file, at: elfTypeAt, width: 2, value: elfTypeCore)), expected: "it is an ELF core dump")
+	Expect.equal(answerOf(patched(file, at: elfClassAt, width: 1, value: elfClass32)), expected: "it is a 32-bit ELF file for x64")
+	Expect.equal(answerOf(patched(file, at: elfDataAt, width: 1, value: elfDataBig)), expected: "it is a big-endian ELF file for ELF machine 15872")
+	Expect.equal(answerOf(asPositionIndependentExecutable(file)), expected: "it is a position-independent ELF executable")
+	Expect.equal(answerOf(patched(file, at: elfTypeAt, width: 2, value: 0)), expected: "it is an ELF file of type 0")
+	Expect.equal(answerOf(withoutDynamicTable(file)), expected: "it is an ELF file without a dynamic table")
+end 'an ELF file that is no library is refused by name'
+
+test 'a Mach-O file that is no library is refused by name'
+	let file = fixture(machoArm64)
+	Expect.equal(answerOf(patched(file, at: machoFileTypeAt, width: 4, value: machoTypeObject)), expected: "it is a Mach-O object file")
+	Expect.equal(answerOf(patched(file, at: machoFileTypeAt, width: 4, value: machoTypeExecutable)), expected: "it is a Mach-O executable")
+	Expect.equal(answerOf(patched(file, at: 0, width: 4, value: machoMagic32)), expected: "it is a Mach-O file that is not 64-bit little-endian")
+	// MH_DYLINKER, which a program does not link with.
+	Expect.equal(answerOf(patched(file, at: machoFileTypeAt, width: 4, value: 7)), expected: "it is a Mach-O file of type 7")
+	let universal = fixture(machoUniversal)
+	Expect.equal(answerOf(withSliceMagics(universal, value: 0)), expected: "it is a universal file with a slice that is no Mach-O file")
+	Expect.equal(answerOf(withSliceMagics(universal, value: machoMagic32)), expected: "it is a universal file without a 64-bit library")
+	var javaClass = ByteArray.create(0)
+	for b in [0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52] 'bytes'
+		javaClass.push(b as Byte)
+	end 'bytes'
+	Expect.equal(answerOf(javaClass), expected: "it is a Java class file, or a universal file with more slices than one can have")
+end 'a Mach-O file that is no library is refused by name'
+
+test 'a damaged file is refused with its place'
+	var cut = fixture(elfX64)
+	cut.truncate(100)
+	Expect.equal(answerOf(cut), expected: "it is damaged: at offset 64, past the end of what holds it: the program headers")
+end 'a damaged file is refused with its place'
+
+test 'an export trie that points into itself ends'
+	// A root that is no name and has one edge, "a", back to the root.
+	let answer = answerOf(dylibOfTrie(trieBytes([0, 1, 0x61, 0, 0])))
+	Expect.equal(answer, expected: "it is damaged: at offset 48, not as a file can have it: a second way to a node of the export trie")
+end 'an export trie that points into itself ends'
+
+test 'names that outgrow the file are refused, from a symbol table and from an export trie'
+	let tooLong = "a name that makes the file's names longer than the file allows"
+	Expect.equal(answerOf(dylibOfOneName(100, length: 1000)).contains(tooLong), expected: true)
+	Expect.equal(answerOf(dylibOfTrie(forkedTrie(1000, names: 200))).contains(tooLong), expected: true)
+end 'names that outgrow the file are refused, from a symbol table and from an export trie'
+
+// patched is a copy of a file with one field written.
+function patched(file ByteArray, at Count, width Count, value Count) returns ByteArray
+	var copy = file.clone()
+	target.writeLittle(copy, at: at, width: width, value: value)
+	return copy
+end 'patched'
+
+// The tag of the dynamic table that the x64 library has and that the loader alone reads, so that it can be made another.
+let elfTagPltGot = 3 as Count
+
+function asPositionIndependentExecutable(file ByteArray) returns ByteArray
+	let segments = try target.elfProgramHeaders(file) otherwise panic("objects test: the program headers are not read")
+	for segment in segments 'segments'
+		if segment.kind != elfProgramDynamic then continue 'segments'
+		let entries = try elfDynamicOf(file, segment: segment) otherwise panic("objects test: the dynamic table is not read")
+		let entry = entries.expect(elfTagPltGot, what: "the entry to make the flags of").clone()
+		let tagged = patched(file, at: try entry.at - elfDynamicValueAt otherwise panic("objects test: a tag before the file"), width: 8, value: elfTagFlags1)
+		return patched(tagged, at: entry.at, width: 8, value: elfFlagPositionIndependentExecutable)
+	end 'segments'
+	panic("objects test: the library has no dynamic table")
+end 'asPositionIndependentExecutable'
+
+// PT_NULL, a program header that a reader passes over.
+let elfProgramNull = 0 as Count
+
+function withoutDynamicTable(file ByteArray) returns ByteArray
+	let segments = try target.elfProgramHeaders(file) otherwise panic("objects test: the program headers are not read")
+	var header = try target.readNumber(file, at: 32, width: target.u64FieldBytes, order: target.ByteOrder.little, what: "the program headers") otherwise panic("objects test: no program headers")
+	for segment in segments 'segments'
+		if segment.kind == elfProgramDynamic then return patched(file, at: header, width: 4, value: elfProgramNull)
+		header = target.sum(header, b: elfProgramHeaderBytes)
+	end 'segments'
+	panic("objects test: the library has no dynamic table")
+end 'withoutDynamicTable'
+
+// withSliceMagics is a universal file whose slices each start with another word.
+function withSliceMagics(file ByteArray, value Count) returns ByteArray
+	let count = try machoSliceCount(file) otherwise panic("objects test: the slices are not counted")
+	let slices = try machoSlicesOf(file, count: count, wide: false) otherwise panic("objects test: the slices are not read")
+	var copy = file.clone()
+	for slice in slices 'slices'
+		copy = patched(copy, at: slice.span.start, width: 4, value: value)
+	end 'slices'
+	return copy
+end 'withSliceMagics'
+
+// A command no reader knows.
+let unknownCommand = 0x7FFF0000 as Count
+
+function withoutTrie(file ByteArray) returns ByteArray
+	let commands = try target.machoLoadCommands(file, image: target.wholeFile(file)) otherwise panic("objects test: the load commands are not read")
+	for command in commands 'commands'
+		if command.kind == lcDyldExportsTrie then return patched(file, at: command.start, width: 4, value: unknownCommand)
+	end 'commands'
+	panic("objects test: the library has no export trie")
+end 'withoutTrie'
+
+// widened is a universal file with its header written again in 64-bit offsets, in the room before its first slice.
+function widened(file ByteArray) returns ByteArray
+	let count = try machoSliceCount(file) otherwise panic("objects test: the slices are not counted")
+	let slices = try machoSlicesOf(file, count: count, wide: false) otherwise panic("objects test: the slices are not read")
+	var header = ByteArray.create(0)
+	pushBig(header, value: fatMagic64, width: 4)
+	pushBig(header, value: count, width: 4)
+	for slice in slices 'slices'
+		pushBig(header, value: slice.cpuType, width: 4)
+		pushBig(header, value: 0, width: 4)
+		pushBig(header, value: slice.span.start, width: 8)
+		pushBig(header, value: slice.span.length, width: 8)
+		pushBig(header, value: 0, width: 8)
+	end 'slices'
+	var copy = file.clone()
+	for i in 0 upto header.count() 'bytes'
+		try copy.set(i, value: header.get(i)) otherwise panic("objects test: a file shorter than its header")
+	end 'bytes'
+	return copy
+end 'widened'
+
+function pushBig(mutates bytes ByteArray, value Count, width Count)
+	for i in 0 upto width 'bytes'
+		let shift = try (width - 1 - i) * 8 otherwise panic("objects test: a shift past a word")
+		let shifted = value shr shift
+		bytes.push((shifted and 0xFF) as Byte)
+	end 'bytes'
+end 'pushBig'
+
+let fixtureCpuArm64 = 0x0100000C as Count
+
+// dylib is a Mach-O library of arm64 with one load command, followed by what that command names.
+function dylib(command ByteArray, contents ByteArray) returns ByteArray
+	var file = ByteArray.create(0)
+	for word in [target.mhMagic64, fixtureCpuArm64, 0, machoTypeDylib, 1, command.count(), 0, 0] 'header'
+		target.pushU32(file, v: word)
+	end 'header'
+	file.append(command.clone())
+	file.append(contents.clone())
+	return file
+end 'dylib'
+
+let trieCommandBytes = 16 as Count
+
+function dylibOfTrie(trie ByteArray) returns ByteArray
+	var command = ByteArray.create(0)
+	for word in [lcDyldExportsTrie, trieCommandBytes, target.sum(target.machHeaderSize, b: trieCommandBytes), trie.count()] 'words'
+		target.pushU32(command, v: word)
+	end 'words'
+	return dylib(command, contents: trie)
+end 'dylibOfTrie'
+
+function trieBytes(values ByteList) returns ByteArray
+	var trie = ByteArray.create(0)
+	for value in values 'values'
+		trie.push(value)
+	end 'values'
+	return trie
+end 'trieBytes'
+
+typealias ByteList = Array with Byte
+
+// pushUleb appends a number in the form of the trie's offsets, in a fixed count of bytes, so that a node's offset is known
+// before the nodes before it are written.
+function pushPaddedUleb(mutates bytes ByteArray, value Count)
+	let low = value mod 128
+	let middle = (value / 128) mod 128
+	let high = (value / 16384) mod 128
+	bytes.push(continued(low))
+	bytes.push(continued(middle))
+	bytes.push(high as Byte)
+end 'pushPaddedUleb'
+
+function continued(group Count) returns Byte
+	return try target.sum(group, b: 128) as Byte otherwise panic("objects test: a group past a byte")
+end 'continued'
+
+// forkedTrie spells names that share a long start: a root with one edge of that start, to a node with an edge of one byte to
+// a leaf for each name.
+function forkedTrie(prefix Count, names Count) returns ByteArray
+	var trie = ByteArray.create(0)
+	trie.push(0)
+	trie.push(1)
+	trie.push(0x5F)
+	for _ in 1 upto prefix 'letters'
+		trie.push(0x61)
+	end 'letters'
+	trie.push(0)
+	pushPaddedUleb(trie, value: target.sum(trie.count(), b: 3))
+	// The fork: no terminal, then each edge as its byte, a NUL and the offset of its leaf.
+	trie.push(0)
+	trie.push(try names as Byte otherwise panic("objects test: more edges than a node can have"))
+	let leavesAt = target.sum(trie.count(), b: target.product(names, b: 5))
+	for i in 0 upto names 'edges'
+		trie.push(try target.sum(1, b: i) as Byte otherwise panic("objects test: an edge past a byte"))
+		trie.push(0)
+		pushPaddedUleb(trie, value: target.sum(leavesAt, b: target.product(i, b: 3)))
+	end 'edges'
+	for _ in 0 upto names 'leaves'
+		// A terminal of one byte, then no child.
+		trie.push(1)
+		trie.push(0)
+		trie.push(0)
+	end 'leaves'
+	return trie
+end 'forkedTrie'
+
+let symtabCommandBytes = 24 as Count
+
+// dylibOfOneName is a library whose symbol table gives one long name again and again.
+function dylibOfOneName(symbols Count, length Count) returns ByteArray
+	let symbolsAt = target.sum(target.machHeaderSize, b: symtabCommandBytes)
+	let stringsAt = target.sum(symbolsAt, b: target.product(symbols, b: machoSymbolBytes))
+	var command = ByteArray.create(0)
+	for word in [lcSymtab, symtabCommandBytes, symbolsAt, symbols, stringsAt, target.sum(length, b: 1)] 'words'
+		target.pushU32(command, v: word)
+	end 'words'
+	var contents = ByteArray.create(0)
+	for _ in 0 upto symbols 'symbols'
+		target.pushU32(contents, v: 0)
+		// An external symbol of a section.
+		target.pushU8(contents, v: 0x0F)
+		target.pushU8(contents, v: 1)
+		target.pushU16(contents, v: 0)
+		target.pushU64(contents, v: 0)
+	end 'symbols'
+	contents.push(0x5F)
+	for _ in 1 upto length 'letters'
+		contents.push(0x61)
+	end 'letters'
+	contents.push(0)
+	return dylib(command, contents: contents)
+end 'dylibOfOneName'
+
+function stub(text String) returns ByteArray
+	return text.toByteArray()
+end 'stub'
+
+// lineStart is where a line of a text file starts, counted from 1.
+function lineStart(file ByteArray, line Count) returns Count
+	var seen = 1 as Count
+	for i in 0 upto file.count() 'bytes'
+		if seen == line then return i
+		if file.get(i) == lineFeedByte then seen = table.successor(seen)
+	end 'bytes'
+	panic("objects test: a file with fewer lines")
+end 'lineStart'
+
+// written is a copy of a file with a text written over its bytes.
+function written(file ByteArray, at Count, text String) returns ByteArray
+	var copy = file.clone()
+	var place = at
+	for b in text.toByteArray() 'bytes'
+		try copy.set(place, value: b) otherwise panic("objects test: a text past the end of the file")
+		place = table.successor(place)
+	end 'bytes'
+	return copy
+end 'written'
+
+// placeOf is where the first run of some bytes starts in a file.
+function placeOf(file ByteArray, old ByteArray) returns Count
+	for start in 0 upto file.count() 'places'
+		var matches = true
+		for i in 0 upto old.count() 'bytes'
+			let b = try file.get(target.sum(start, b: i)) otherwise 0
+			if b != old.get(i) then matches = false
+		end 'bytes'
+		if matches then return start
+	end 'places'
+	panic("objects test: the bytes looked for are not in the file")
+end 'placeOf'
+
+// replaced is a copy of a file with the first run of some bytes written over by others as long.
+function replaced(file ByteArray, old ByteArray, new ByteArray) returns ByteArray
+	let start = placeOf(file, old: old)
+	var copy = file.clone()
+	for i in 0 upto new.count() 'writing'
+		try copy.set(target.sum(start, b: i), value: new.get(i)) otherwise panic("objects test: a text past the end of the file")
+	end 'writing'
+	return copy
+end 'replaced'
+
+// namedInDll is what a member of total.lib that imports total_of_every_row writes of its DLL: the symbol, then the DLL.
+function namedInDll(dll String) returns ByteArray
+	var bytes = "total_of_every_row".toByteArray()
+	bytes.push(0)
+	bytes.append(dll.toByteArray())
+	return bytes
+end 'namedInDll'
+
+// peCoffAt is where the COFF header of a PE file starts, after its signature.
+function peCoffAt(file ByteArray) returns Count
+	let at = try target.readNumber(file, at: peHeaderOffsetAt, width: target.u32FieldBytes, order: target.ByteOrder.little, what: "the PE header") otherwise panic("objects test: no PE header")
+	return target.sum(at, b: target.peSignatureSize)
+end 'peCoffAt'
+
+// The entry of the CLR header in the directories of a PE32+ file, from the start of the COFF header.
+let clrEntryAt = coffHeaderBytes + peDirectoryCountAt64 + 4 + peClrDirectory * peDirectoryBytes
+
+// exportHeaderAt is where the export directory of a DLL is in its file.
+function exportHeaderAt(file ByteArray) returns Count
+	var image as PeImage
+	match consumes try peImageOf(file) otherwise panic("objects test: the headers are not read") 'headers'
+		some(read) then image = read
+		none then panic("objects test: no PE image")
+	end 'headers'
+	let directory = try peDirectoryOf(file, image: image, index: peExportDirectory) otherwise panic("objects test: no export directory")
+	let span = try peSpanAt(file, image: image, address: directory.address, what: "the export directory") otherwise panic("objects test: the export directory is not in the file")
+	return span.start
+end 'exportHeaderAt'
+
+// archiveOf is an archive of one member, x.o.
+function archiveOf(data ByteArray) returns ByteArray
+	var file = archiveMagic.toByteArray()
+	for field in ["x.o/            ", "0           ", "0     ", "0     ", "644     "] 'fields'
+		file.append(field.toByteArray())
+	end 'fields'
+	var size = "{data.count()}"
+	while size.byteLength() < memberSizeBytes 'padded'
+		size = "{size} "
+	end 'padded'
+	file.append(size.toByteArray())
+	file.append("`\n".toByteArray())
+	file.append(data.clone())
+	if data.count() mod 2 == 1 then file.append("\n".toByteArray())
+	return file
+end 'archiveOf'
+
+// linkTimeObjectOfMsvc is the header that an object of /GL starts with.
+function linkTimeObjectOfMsvc() returns ByteArray
+	var bytes = ByteArray.create(0)
+	target.pushU32(bytes, v: anonymousMark)
+	target.pushU16(bytes, v: 1)
+	target.pushU16(bytes, v: target.peMachineX64)
+	target.pushU32(bytes, v: 0)
+	target.pushU64(bytes, v: linkTimeClassLow)
+	target.pushU64(bytes, v: linkTimeClassHigh)
+	target.pushU32(bytes, v: 0)
+	return bytes
+end 'linkTimeObjectOfMsvc'
+
+// coffWithLongSection is a COFF object of x64 with one section, whose name is in the string table.
+function coffWithLongSection(name String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	target.pushU16(bytes, v: target.peMachineX64)
+	target.pushU16(bytes, v: 1)
+	target.pushU32(bytes, v: 0)
+	target.pushU32(bytes, v: target.sum(coffHeaderBytes, b: target.peSectionHeaderSize))
+	target.pushU32(bytes, v: 0)
+	target.pushU32(bytes, v: 0)
+	bytes.append("/4".toByteArray())
+	bytes.resize(target.sum(coffHeaderBytes, b: target.peSectionHeaderSize))
+	target.pushU32(bytes, v: target.sum(name.byteLength(), b: 5))
+	bytes.append(name.toByteArray())
+	bytes.push(0)
+	return bytes
+end 'coffWithLongSection'
+
+// trieOfKinds is a root with an edge to a leaf for a symbol of each kind: a function, a thread's variable and a constant.
+function trieOfKinds() returns ByteArray
+	let labels = ["_call", "_thread", "_fixed"]
+	// The kinds as a terminal's flags say them, and each one's value.
+	let flags = [0, 1, 2]
+	let values = [1, 1, 5]
+	// The root has no terminal, then its edges: each its letters, a NUL and the leaf's offset.
+	var leafAt = 2 as Count
+	for label in labels 'sizes'
+		leafAt = target.sum(leafAt, b: target.sum(label.byteLength(), b: 2))
+	end 'sizes'
+	var trie = trieBytes([0, 3])
+	for label in labels 'edges'
+		trie.append(label.toByteArray())
+		trie.push(0)
+		trie.push(try leafAt as Byte otherwise panic("objects test: a leaf past a byte"))
+		leafAt = target.sum(leafAt, b: trieLeafBytes)
+	end 'edges'
+	for i in 0 upto labels.count() 'leaves'
+		// A terminal of two bytes, its flags and its value, then no child.
+		let flag = try flags.get(i) otherwise panic("objects test: a leaf without flags")
+		let value = try values.get(i) otherwise panic("objects test: a leaf without a value")
+		trie.push(2)
+		trie.push(flag as Byte)
+		trie.push(value as Byte)
+		trie.push(0)
+	end 'leaves'
+	return trie
+end 'trieOfKinds'
+
+let trieLeafBytes = 4 as Count
+
+// dylibOfKinds is a library without an export trie whose symbol table holds a function, two absolute symbols, of value zero
+// and of another, and a common one.
+function dylibOfKinds() returns ByteArray
+	let names = ["_here", "_zero", "_fixed", "_common"]
+	// External ones: of a section, absolute, absolute, and undefined with the size of a common one.
+	let types = [0x0F, 0x03, 0x03, 0x01]
+	let values = [0, 0, 5, 8]
+	var strings = ByteArray.create(0)
+	var symbols = ByteArray.create(0)
+	for i in 0 upto names.count() 'symbols'
+		target.pushU32(symbols, v: strings.count())
+		target.pushU8(symbols, v: try types.get(i) otherwise panic("objects test: a symbol without a type"))
+		target.pushU8(symbols, v: 1)
+		target.pushU16(symbols, v: 0)
+		target.pushU64(symbols, v: try values.get(i) otherwise panic("objects test: a symbol without a value"))
+		strings.append(names.get(i).toByteArray())
+		strings.push(0)
+	end 'symbols'
+	let symbolsAt = target.sum(target.machHeaderSize, b: symtabCommandBytes)
+	let stringsAt = target.sum(symbolsAt, b: symbols.count())
+	var command = ByteArray.create(0)
+	for word in [lcSymtab, symtabCommandBytes, symbolsAt, names.count(), stringsAt, strings.count()] 'words'
+		target.pushU32(command, v: word)
+	end 'words'
+	symbols.append(strings)
+	return dylib(command, contents: symbols)
+end 'dylibOfKinds'
+
+// PeTarget is where an export of a crafted DLL leads, in the order of its address table: into its code, to another DLL's
+// name, into data, or nowhere.
+enum PeTarget
+	code
+	forwarder
+	data
+	unused
+end 'PeTarget'
+
+typealias PeTargets = Array with PeTarget
+
+let peTargetCount = 4 as Count
+
+let mostSections = 65535 as Count
+
+let shortTimeMs = 2000 as DurationMs
+
+let craftedCoffAt = 68 as Count
+
+let craftedOptionalAt = craftedCoffAt + coffHeaderBytes
+
+let craftedOptionalBytes = 240 as Count
+
+let craftedSectionsAt = craftedOptionalAt + craftedOptionalBytes
+
+let craftedPage = 0x1000 as Count
+
+// craftedDll is a PE32+ DLL of a count of sections, of which the first holds code and the last the export directory with its
+// tables and texts, unless the headers hold those.
+function craftedDll(sectionCount Count, names ast.StringList, targets PeTargets, inHeaders bool) returns ByteArray
+	let dataAt = target.sum(craftedSectionsAt, b: target.product(sectionCount, b: target.peSectionHeaderSize))
+	// The sections are loaded after the headers, which may hold the export directory and are longer than any such.
+	let pages = (target.sum(dataAt, b: target.product(names.count(), b: 16)) / craftedPage) + 1
+	let codeAt = target.product(pages, b: craftedPage)
+	let lastAt = target.sum(codeAt, b: target.product(try sectionCount - 1 otherwise panic("objects test: a DLL without a section"), b: craftedPage))
+	let exportsAt = dataAt if inHeaders else lastAt
+	let exports = craftedExports(exportsAt, codeAt: codeAt, names: names, targets: targets)
+	var file = ByteArray.create(0)
+	file.resize(craftedSectionsAt)
+	target.writeLittle(file, at: 0, width: 2, value: 0x5A4D)
+	target.writeLittle(file, at: peHeaderOffsetAt, width: 4, value: craftedCoffAt - 4)
+	target.writeLittle(file, at: craftedCoffAt - 4, width: 4, value: peSignature)
+	target.writeLittle(file, at: craftedCoffAt, width: 2, value: target.peMachineX64)
+	target.writeLittle(file, at: craftedCoffAt + coffSectionCountAt, width: 2, value: sectionCount)
+	target.writeLittle(file, at: craftedCoffAt + coffOptionalSizeAt, width: 2, value: craftedOptionalBytes)
+	target.writeLittle(file, at: craftedCoffAt + coffCharacteristicsAt, width: 2, value: peCharacteristicDll)
+	target.writeLittle(file, at: craftedOptionalAt, width: 2, value: peOptionalMagic64)
+	let headerBytes = target.sum(dataAt, b: exports.count()) if inHeaders else dataAt
+	target.writeLittle(file, at: craftedOptionalAt + peHeaderBytesAt, width: 4, value: headerBytes)
+	target.writeLittle(file, at: craftedOptionalAt + peDirectoryCountAt64, width: 4, value: peMostDirectories)
+	target.writeLittle(file, at: craftedOptionalAt + peDirectoryCountAt64 + 4, width: 4, value: exportsAt)
+	target.writeLittle(file, at: craftedOptionalAt + peDirectoryCountAt64 + 8, width: 4, value: exports.count())
+	for i in 0 upto sectionCount 'sections'
+		let holdsExports = not inHeaders and table.successor(i) == sectionCount
+		for _ in 0 upto 2 'name'
+			target.pushU32(file, v: 0)
+		end 'name'
+		target.pushU32(file, v: craftedPage)
+		target.pushU32(file, v: target.sum(codeAt, b: target.product(i, b: craftedPage)))
+		target.pushU32(file, v: exports.count() if holdsExports else 0)
+		target.pushU32(file, v: dataAt if holdsExports else 0)
+		for _ in 0 upto 3 'relocations'
+			target.pushU32(file, v: 0)
+		end 'relocations'
+		// Code that is run and read, else data that is read.
+		target.pushU32(file, v: 0x60000020 if i == 0 else 0x40000040)
+	end 'sections'
+	file.append(exports)
+	return file
+end 'craftedDll'
+
+// craftedExports is an export directory loaded at an address, with its tables and its texts after it.
+function craftedExports(at Count, codeAt Count, names ast.StringList, targets PeTargets) returns ByteArray
+	let addressesAt = target.sum(at, b: peExportHeaderBytes)
+	let pointersAt = target.sum(addressesAt, b: target.product(peTargetCount, b: peExportAddressBytes))
+	let ordinalsAt = target.sum(pointersAt, b: target.product(names.count(), b: peExportNamePointerBytes))
+	let textsAt = target.sum(ordinalsAt, b: target.product(names.count(), b: peExportOrdinalBytes))
+	var texts = "crafted.dll".toByteArray()
+	texts.push(0)
+	let forwardAt = target.sum(textsAt, b: texts.count())
+	texts.append("other.work".toByteArray())
+	texts.push(0)
+	var pointers = ByteArray.create(0)
+	for name in names 'names'
+		target.pushU32(pointers, v: target.sum(textsAt, b: texts.count()))
+		texts.append(name.toByteArray())
+		texts.push(0)
+	end 'names'
+	var table = ByteArray.create(0)
+	table.resize(peExportHeaderBytes)
+	target.writeLittle(table, at: peExportOwnNameAt, width: 4, value: textsAt)
+	target.writeLittle(table, at: peExportAddressCountAt, width: 4, value: peTargetCount)
+	target.writeLittle(table, at: peExportNameCountAt, width: 4, value: names.count())
+	target.writeLittle(table, at: peExportAddressesAt, width: 4, value: addressesAt)
+	target.writeLittle(table, at: peExportNamesAt, width: 4, value: pointersAt)
+	target.writeLittle(table, at: peExportOrdinalsAt, width: 4, value: ordinalsAt)
+	// The second section, of data.
+	for address in [codeAt, forwardAt, target.sum(codeAt, b: craftedPage), 0] 'addresses'
+		target.pushU32(table, v: address)
+	end 'addresses'
+	table.append(pointers)
+	for leads in targets 'ordinals'
+		target.pushU16(table, v: peOrdinalOf(leads))
+	end 'ordinals'
+	table.append(texts)
+	return table
+end 'craftedExports'
+
+function peOrdinalOf(leads PeTarget) returns Count
+	match leads 'target'
+		code then return 0
+		forwarder then return 1
+		data then return 2
+		unused then return 3
+	end 'target'
+end 'peOrdinalOf'

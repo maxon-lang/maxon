@@ -1,0 +1,364 @@
+// A Mach-O library's names: what its export trie spells, else the external symbols of its symbol table.
+
+// The types of a Mach-O file that a program loads as a library: a dylib, a bundle and a stub of a dylib.
+let machoTypeObject = 1 as Count
+
+let machoTypeExecutable = 2 as Count
+
+let machoTypeDylib = 6 as Count
+
+let machoTypeBundle = 8 as Count
+
+let machoTypeStub = 9 as Count
+
+// The load commands that are read, beside target's.
+let lcSymtab = 0x2 as Count
+
+let lcIdDylib = 0xD as Count
+
+let lcReexportDylib = 0x8000001F as Count
+
+let lcDyldInfo = 0x22 as Count
+
+let lcDyldInfoOnly = 0x80000022 as Count
+
+let lcDyldExportsTrie = 0x80000033 as Count
+
+let lcBuildVersion = 0x32 as Count
+
+let lcVersionMinMacos = 0x24 as Count
+
+let lcVersionMinIos = 0x25 as Count
+
+let lcVersionMinTvos = 0x2F as Count
+
+let lcVersionMinWatchos = 0x30 as Count
+
+// Where each of those commands keeps what is read of it.
+let dylibNameAt = 8 as Count
+
+let dyldInfoExportAt = 40 as Count
+
+let linkeditDataAt = 8 as Count
+
+let buildPlatformAt = 8 as Count
+
+let symtabSymbolsAt = 8 as Count
+
+let symtabCountAt = 12 as Count
+
+let symtabStringsAt = 16 as Count
+
+let symtabStringBytesAt = 20 as Count
+
+// The platforms of LC_BUILD_VERSION.
+let platformMacos = 1 as Count
+
+let platformIos = 2 as Count
+
+let platformTvos = 3 as Count
+
+let platformWatchos = 4 as Count
+
+let platformMacCatalyst = 6 as Count
+
+let platformIosSimulator = 7 as Count
+
+// An entry of a 64-bit symbol table, and the bits of its type: a debugger's entry, external, private to its image, and the
+// kind, whose zero is undefined.
+let machoSymbolBytes = 16 as Count
+
+let machoSymbolTypeAt = 4 as Count
+
+let machoSymbolStab = 0xE0 as Count
+
+let machoSymbolExternal = 0x01 as Count
+
+let machoSymbolPrivate = 0x10 as Count
+
+let machoSymbolKind = 0x0E as Count
+
+let machoSymbolAbsolute = 0x02 as Count
+
+// The flags of a terminal of the export trie: the kind of what is exported, and whether another library's symbol is.
+let machoExportKindMask = 3 as Count
+
+// The kind that may be a function: the others are a thread's variable and a constant.
+let machoExportRegular = 0 as Count
+
+let machoExportReexported = 8 as Count
+
+// machoProcessorOf is the processor a cputype names, with the name of one the compiler does not target.
+function machoProcessorOf(cpuType Count) returns LibraryProcessor
+	match target.machoArchOf(cpuType) 'arch'
+		some(arch) then return LibraryProcessor.targeted(arch)
+		none then break
+	end 'arch'
+	if cpuType == 7 then return LibraryProcessor.other("x86")
+	if cpuType == 12 then return LibraryProcessor.other("arm")
+	if cpuType == 18 then return LibraryProcessor.other("powerpc")
+	if cpuType == 0x0200000C then return LibraryProcessor.other("arm64_32")
+	if cpuType == 0x01000012 then return LibraryProcessor.other("powerpc64")
+	return LibraryProcessor.other("Mach-O processor {cpuType}")
+end 'machoProcessorOf'
+
+function machoPlatformName(platform Count) returns String
+	if platform == platformIos then return "iOS"
+	if platform == platformTvos then return "tvOS"
+	if platform == platformWatchos then return "watchOS"
+	if platform == platformMacCatalyst then return "Mac Catalyst"
+	if platform == platformIosSimulator then return "the iOS simulator"
+	return "Apple platform {platform}"
+end 'machoPlatformName'
+
+function thinMachoLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	var read = try machoImage(file, image: target.wholeFile(file), budget: budget)
+	match consumes read 'read'
+		image(answer) then return LibraryRead.library(LibraryFile.thin(LibraryFormat.macho, image: answer))
+		notALibrary(what) then return LibraryRead.notALibrary(what)
+	end 'read'
+end 'thinMachoLibrary'
+
+// A universal file holds the library of each processor, or the archive of each.
+function universalLibrary(file ByteArray, wide bool, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	let count = try machoSliceCount(file)
+	if count > universalMostSlices then return LibraryRead.notALibrary("a Java class file, or a universal file with more slices than one can have")
+	var processors = LibraryProcessors.create(0)
+	var images = LibraryImages.create(0)
+	var archives = ImageSet.new()
+	var archived = false
+	for slice in try machoSlicesOf(file, count: count, wide: wide) 'slices'
+		if isArchive(file, image: slice.span) 'archive'
+			// The objects of a slice for 32 bits are not read, as a library of one is not.
+			if (slice.cpuType and machoCpuAbi64) == 0 'narrow'
+				archives.holdsCodeFor(machoProcessorOf(slice.cpuType))
+				continue 'slices'
+			end 'narrow'
+			match try addArchive(file, image: slice.span, budget: budget, set: archives) 'added'
+				read then archived = true
+				notALibrary(what) then return LibraryRead.notALibrary(what.clone())
+			end 'added'
+			continue 'slices'
+		end 'archive'
+		processors.push(machoProcessorOf(slice.cpuType))
+		let magicSpan = try target.spanWithin(slice.span, at: 0, length: magicBytes, what: "a slice's magic number")
+		let magic = try target.readNumber(file, at: magicSpan.start, width: target.u32FieldBytes, order: target.ByteOrder.little, what: "a slice's magic number")
+		if otherMachoMagics.contains(magic) then continue 'slices'
+		if magic != target.mhMagic64 then return LibraryRead.notALibrary("a universal file with a slice that is no Mach-O file")
+		var read = try machoImage(file, image: slice.span, budget: budget)
+		match consumes read 'read'
+			image(answer) then images.push(answer)
+			notALibrary(what) then return LibraryRead.notALibrary(what)
+		end 'read'
+	end 'slices'
+	if archived 'archives'
+		if not processors.isEmpty() then return LibraryRead.notALibrary("a universal file of both libraries and archives")
+		return LibraryRead.library(archives.finished(LibraryFormat.archive))
+	end 'archives'
+	if images.isEmpty() then return LibraryRead.notALibrary("a universal file without a 64-bit library")
+	return LibraryRead.library(LibraryFile.make(LibraryFormat.macho, processors: processors, images: images))
+end 'universalLibrary'
+
+// machoImage is what the thin file at a span of the file says of itself.
+function machoImage(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ImageRead throws target.FieldError
+	let header = try machoHeaderOf(file, image: image)
+	if header.fileType == machoTypeObject then return ImageRead.notALibrary("a Mach-O object file")
+	if header.fileType == machoTypeExecutable then return ImageRead.notALibrary("a Mach-O executable")
+	if header.fileType != machoTypeDylib and header.fileType != machoTypeBundle and header.fileType != machoTypeStub then return ImageRead.notALibrary("a Mach-O file of type {header.fileType}")
+	let commands = try target.machoLoadCommands(file, image: image)
+	var ownName = Option.none as Option with String
+	var reexports = ast.StringList.create(0)
+	for command in commands 'commands'
+		if command.kind == lcIdDylib 'own'
+			ownName = Option.some(try machoDylibName(file, command: command, budget: budget))
+		end 'own' else if command.kind == lcReexportDylib 'reexport'
+			reexports.push(try machoDylibName(file, command: command, budget: budget))
+		end 'reexport'
+	end 'commands'
+	var names = NameList.new()
+	match consumes try machoExportTrie(file, image: image, commands: commands) 'trie'
+		some(trie) then try machoTrieNames(file, trie: trie, budget: budget, names: names)
+		none then try machoSymbolNames(file, image: image, commands: commands, scope: MachoSymbolScope.exported, budget: budget, names: names)
+	end 'trie'
+	return ImageRead.image(LibraryImage.make(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: ownName, names: names.sorted(), reexports: reexports))
+end 'machoImage'
+
+// machoMember adds the names that an object of an archive defines, those private to a linked image too.
+function machoMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
+	let header = try machoHeaderOf(file, image: image)
+	if header.fileType != machoTypeObject then return MemberRead.notALibrary("a Mach-O file that is no object")
+	let commands = try target.machoLoadCommands(file, image: image)
+	let at = set.draftAt(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: Option.none as Option with String)
+	var names = NameList.new()
+	try machoSymbolNames(file, image: image, commands: commands, scope: MachoSymbolScope.linkable, budget: budget, names: names)
+	for name in names.sorted() 'names'
+		set.addName(at, name: name)
+	end 'names'
+	return MemberRead.read
+end 'machoMember'
+
+// machoCommandField is a 32-bit field of a load command, which must hold it.
+function machoCommandField(file ByteArray, command target.MachOCommand, at Count) returns Count throws target.FieldError
+	let body = try target.spanWithin(target.wholeFile(file), at: command.start, length: command.size, what: "a load command")
+	return try littleWithin(file, span: body, at: at, width: target.u32FieldBytes, what: "a field of a load command")
+end 'machoCommandField'
+
+function machoDylibName(file ByteArray, command target.MachOCommand, mutates budget NameBudget) returns String throws target.FieldError
+	let body = try target.spanWithin(target.wholeFile(file), at: command.start, length: command.size, what: "a load command")
+	return try stringTableName(file, strings: body, at: try machoCommandField(file, command: command, at: dylibNameAt), budget: budget)
+end 'machoDylibName'
+
+// machoSystemOf is the system that the image is built for: macOS where a command says so or none names another.
+function machoSystemOf(file ByteArray, commands target.MachOCommands) returns LibrarySystem throws target.FieldError
+	var otherPlatform = Option.none as Option with Count
+	for command in commands 'commands'
+		var platform = 0 as Count
+		if command.kind == lcBuildVersion 'build'
+			platform = try machoCommandField(file, command: command, at: buildPlatformAt)
+		end 'build' else if command.kind == lcVersionMinMacos 'macos'
+			platform = platformMacos
+		end 'macos' else if command.kind == lcVersionMinIos 'ios'
+			platform = platformIos
+		end 'ios' else if command.kind == lcVersionMinTvos 'tvos'
+			platform = platformTvos
+		end 'tvos' else if command.kind == lcVersionMinWatchos 'watchos'
+			platform = platformWatchos
+		end 'watchos' else 'unrelated'
+			continue 'commands'
+		end 'unrelated'
+		if platform == platformMacos then return LibrarySystem.targeted(ast.TargetSystem.macos)
+		otherPlatform = Option.some(platform)
+	end 'commands'
+	match otherPlatform 'other'
+		some(platform) then return LibrarySystem.other(machoPlatformName(platform))
+		none then return LibrarySystem.targeted(ast.TargetSystem.macos)
+	end 'other'
+end 'machoSystemOf'
+
+// machoExportTrie is where the image's export trie is, by either command that holds one, none for an image with neither.
+function machoExportTrie(file ByteArray, image target.FileSpan, commands target.MachOCommands) returns Option with target.FileSpan throws target.FieldError
+	var found = Option.none as Option with target.FileSpan
+	for command in commands 'commands'
+		var fieldsAt = 0 as Count
+		if command.kind == lcDyldExportsTrie 'trie'
+			fieldsAt = linkeditDataAt
+		end 'trie' else if (command.kind == lcDyldInfo or command.kind == lcDyldInfoOnly) and not found.isSome() 'info'
+			fieldsAt = dyldInfoExportAt
+		end 'info' else 'unrelated'
+			continue 'commands'
+		end 'unrelated'
+		let offset = try machoCommandField(file, command: command, at: fieldsAt)
+		let size = try machoCommandField(file, command: command, at: try target.pastOffset(fieldsAt, bytes: 4, what: "a field of a load command"))
+		found = Option.some(try target.spanWithin(image, at: offset, length: size, what: "the export trie"))
+	end 'commands'
+	return found
+end 'machoExportTrie'
+
+// TrieStep is a node of the export trie still to be read: where it is, how much of the name so far its parent spells, and
+// the letters of the edge that leads to it.
+type TrieStep
+	var node as Count
+	var parentLength as Count
+	var label as String
+
+	static function make(node Count, parentLength Count, consumes label String) returns TrieStep
+		return TrieStep{node: node, parentLength: parentLength, label: label}
+	end 'make'
+end 'TrieStep'
+
+typealias TrieSteps = Array with TrieStep
+
+// machoTrieNames adds the names that the export trie spells: a node with a terminal ends one. Each node is read once, and
+// the edges' letters with the NUL of each are together no longer than the trie, which also bounds how many edges wait to be
+// read, so that a damaged one ends.
+function machoTrieNames(file ByteArray, trie target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+	if trie.length == 0 then return
+	var reached = ByteArray.create(0)
+	reached.resize(trie.length)
+	var name = ByteArray.create(0)
+	var edgeBytes = 0 as Count
+	var steps = TrieSteps.create(0)
+	steps.push(TrieStep.make(0, parentLength: 0, label: ""))
+	while not steps.isEmpty() 'nodes'
+		let step = steps.pop()
+		let at = try target.pastOffset(trie.start, bytes: step.node, what: "a node of the export trie")
+		let seen = try reached.get(step.node) otherwise throw target.FieldError.pastEnd("a node of the export trie", at: at)
+		if seen != 0 then throw target.FieldError.impossible("a second way to a node of the export trie", at: at)
+		try reached.set(step.node, value: 1) otherwise panic("objects: a node past the trie after it was read")
+		name.truncate(step.parentLength)
+		name.append(step.label.toByteArray())
+		let terminal = try target.readUleb(file, at: at, bound: trie.finish(), what: "a terminal's size in the export trie")
+		let exported = terminal.value > 0 and (try isMachoTrieFunction(file, flagsAt: terminal.next, bound: trie.finish()))
+		if exported 'exported'
+			let spelled = String.from(name)
+			try budget.charge(spelled, at: at)
+			addMachoName(spelled, names: names)
+		end 'exported'
+		let childrenAt = try target.pastOffset(terminal.next, bytes: terminal.value, what: "the children of a node of the export trie")
+		if childrenAt >= trie.finish() then throw target.FieldError.pastEnd("the children of a node of the export trie", at: at)
+		let children = try target.readNumber(file, at: childrenAt, width: target.u8FieldBytes, order: target.ByteOrder.little, what: "the child count of a node of the export trie")
+		var edge = try target.pastOffset(childrenAt, bytes: 1, what: "an edge of the export trie")
+		for _ in 0 upto children 'edges'
+			let label = try target.readText(file, at: edge, bound: trie.finish(), what: "an edge of the export trie")
+			edgeBytes = try edgeBytes + label.byteLength() + 1 otherwise panic("objects: edges past the range of a count")
+			if edgeBytes > trie.length then throw target.FieldError.impossible("edges that together are longer than the export trie", at: edge)
+			let afterLabel = try target.pastOffset(edge, bytes: label.byteLength() + 1, what: "an edge of the export trie")
+			let child = try target.readUleb(file, at: afterLabel, bound: trie.finish(), what: "a child's offset in the export trie")
+			steps.push(TrieStep.make(child.value, parentLength: name.count(), label: label))
+			edge = child.next
+		end 'edges'
+	end 'nodes'
+end 'machoTrieNames'
+
+// isMachoTrieFunction is whether a terminal's export is one that may be a function.
+function isMachoTrieFunction(file ByteArray, flagsAt Count, bound Count) returns bool throws target.FieldError
+	let flags = try target.readUleb(file, at: flagsAt, bound: bound, what: "a terminal's flags in the export trie")
+	return (flags.value and machoExportReexported) != 0 or (flags.value and machoExportKindMask) == machoExportRegular
+end 'isMachoTrieFunction'
+
+// MachoSymbolScope is which external symbols are names: those that a loaded library exports, or all that a link with an
+// object finds, the private ones among them.
+enum MachoSymbolScope
+	exported
+	linkable
+end 'MachoSymbolScope'
+
+// machoSymbolNames adds the names of the external symbols that the symbol table defines.
+function machoSymbolNames(file ByteArray, image target.FileSpan, commands target.MachOCommands, scope MachoSymbolScope, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+	let found = target.machoFindCommand(commands, kind: lcSymtab)
+	// An object may define nothing and hold no table.
+	if not found.isSome() and scope == MachoSymbolScope.linkable then return
+	var symtab as target.MachOCommand
+	match found 'found'
+		some(command) then symtab = command.clone()
+		none then throw target.FieldError.impossible("a library with neither an export trie nor a symbol table", at: image.start)
+	end 'found'
+	let count = try machoCommandField(file, command: symtab, at: symtabCountAt)
+	let table = try target.tableWithin(image, at: try machoCommandField(file, command: symtab, at: symtabSymbolsAt), count: count, entryBytes: machoSymbolBytes, what: "the symbol table")
+	let strings = try target.spanWithin(image, at: try machoCommandField(file, command: symtab, at: symtabStringsAt), length: try machoCommandField(file, command: symtab, at: symtabStringBytesAt), what: "the string table")
+	for i in 0 upto count 'symbols'
+		let symbol = try target.entryWithin(table, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
+		let named = try isNamedMachoSymbol(file, symbol: symbol, scope: scope)
+		if not named then continue 'symbols'
+		let nameAt = try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name")
+		addMachoName(try stringTableName(file, strings: strings, at: nameAt, budget: budget), names: names)
+	end 'symbols'
+end 'machoSymbolNames'
+
+function isNamedMachoSymbol(file ByteArray, symbol target.FileSpan, scope MachoSymbolScope) returns bool throws target.FieldError
+	let kind = try littleWithin(file, span: symbol, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: "a symbol's type")
+	if (kind and machoSymbolStab) != 0 or (kind and machoSymbolExternal) == 0 then return false
+	// An undefined symbol with a value is a common one, which is a variable, and an absolute one is a constant.
+	if (kind and machoSymbolKind) == 0 or (kind and machoSymbolKind) == machoSymbolAbsolute then return false
+	match scope 'scope'
+		exported then return (kind and machoSymbolPrivate) == 0
+		linkable then return true
+	end 'scope'
+end 'isNamedMachoSymbol'
+
+// addMachoName adds the C name of a Mach-O symbol: the symbol after its underscore. The loader puts one before the name that
+// C asks for, so a symbol without one, as the linker's own directives are, is no name C can ask for.
+function addMachoName(symbol String, mutates names NameList)
+	if not symbol.startsWith("_") or symbol.byteLength() == 1 then return
+	names.add(withoutFirstByte(symbol))
+end 'addMachoName'

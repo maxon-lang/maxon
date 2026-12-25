@@ -1,0 +1,192 @@
+// ELF's containers: the file's identification, its sections and its dynamic table. The program headers are target's.
+
+// The identification's bytes after the magic number, then the type and the machine, where both classes keep them.
+let elfClassAt = 4 as Count
+
+let elfDataAt = 5 as Count
+
+let elfOsAbiAt = 7 as Count
+
+let elfTypeAt = 16 as Count
+
+enum ElfClass
+	bits32
+	bits64
+end 'ElfClass'
+
+let elfClass32 = 1 as Count
+
+let elfClass64 = 2 as Count
+
+let elfDataLittle = 1 as Count
+
+let elfDataBig = 2 as Count
+
+// ElfIdentity is what an ELF file of either class and byte order says it is.
+type ElfIdentity
+	var class as ElfClass
+	var order as target.ByteOrder
+	var osAbi as Count
+	var kind as Count
+	var machine as Count
+
+	static function make(class ElfClass, order target.ByteOrder, osAbi Count, kind Count, machine Count) returns ElfIdentity
+		return ElfIdentity{class: class, order: order, osAbi: osAbi, kind: kind, machine: machine}
+	end 'make'
+end 'ElfIdentity'
+
+function elfIdentityOf(file ByteArray, image target.FileSpan) returns ElfIdentity throws target.FieldError
+	var class = ElfClass.bits64
+	let narrow = try elfChoiceAt(file, image: image, at: elfClassAt, plain: elfClass64, chosen: elfClass32, what: "the class of the ELF file")
+	if narrow then class = ElfClass.bits32
+	var order = target.ByteOrder.little
+	let reversed = try elfChoiceAt(file, image: image, at: elfDataAt, plain: elfDataLittle, chosen: elfDataBig, what: "the byte order of the ELF file")
+	if reversed then order = target.ByteOrder.big
+	let osAbi = try target.readWithin(file, span: image, at: elfOsAbiAt, width: target.u8FieldBytes, order: order, what: "the system of the ELF file")
+	let kind = try target.readWithin(file, span: image, at: elfTypeAt, width: target.u16FieldBytes, order: order, what: "the type of the ELF file")
+	let machine = try target.readWithin(file, span: image, at: target.elfMachineAt, width: target.u16FieldBytes, order: order, what: "the machine of the ELF file")
+	return ElfIdentity.make(class, order: order, osAbi: osAbi, kind: kind, machine: machine)
+end 'elfIdentityOf'
+
+// elfChoiceAt reads a byte that says one of two things, and answers whether it says the one chosen.
+function elfChoiceAt(file ByteArray, image target.FileSpan, at Count, plain Count, chosen Count, what String) returns bool throws target.FieldError
+	let said = try littleWithin(file, span: image, at: at, width: target.u8FieldBytes, what: what)
+	if said != plain and said != chosen then throw target.FieldError.impossible(what.clone(), at: try target.pastOffset(image.start, bytes: at, what: what))
+	return said == chosen
+end 'elfChoiceAt'
+
+// The fields of the header of a little-endian ELF64 file that find its sections, and a section header's.
+let elfSectionHeadersAt = 40 as Count
+
+let elfSectionHeaderSizeAt = 58 as Count
+
+let elfSectionHeaderCountAt = 60 as Count
+
+let elfSectionNamesAt = 62 as Count
+
+let elfSectionHeaderBytes = 64 as Count
+
+let elfSectionKindAt = 4 as Count
+
+let elfSectionAddressAt = 16 as Count
+
+let elfSectionOffsetAt = 24 as Count
+
+let elfSectionSizeAt = 32 as Count
+
+let elfSectionLinkAt = 40 as Count
+
+let elfSectionEntryBytesAt = 56 as Count
+
+// A section count and a name section's index too large for the header's fields are in the first section header's size and link.
+let elfExtendedIndex = 0xFFFF as Count
+
+// ElfSection is a section header: where its name stands in the names' section, its type, the address and the bytes of the
+// file it takes, the section it links to and the size of its entries.
+type ElfSection
+	var nameAt as Count
+	var kind as Count
+	var address as Count
+	var offset as Count
+	var size as Count
+	var link as Count
+	var entryBytes as Count
+
+	static function make(nameAt Count, kind Count, address Count, offset Count, size Count, link Count, entryBytes Count) returns ElfSection
+		return ElfSection{nameAt: nameAt, kind: kind, address: address, offset: offset, size: size, link: link, entryBytes: entryBytes}
+	end 'make'
+end 'ElfSection'
+
+typealias ElfSections = Array with ElfSection
+
+// ElfSectionTable is a file's sections, none for a file without section headers, and the index of the one that holds their
+// names.
+type ElfSectionTable
+	var sections as ElfSections
+	var names as Count
+
+	static function make(consumes sections ElfSections, names Count) returns ElfSectionTable
+		return ElfSectionTable{sections: sections, names: names}
+	end 'make'
+end 'ElfSectionTable'
+
+// elfSectionsOf are the section headers of the little-endian ELF64 file at a span, whose offsets are from its start.
+function elfSectionsOf(file ByteArray, image target.FileSpan) returns ElfSectionTable throws target.FieldError
+	let start = try littleWithin(file, span: image, at: elfSectionHeadersAt, width: target.u64FieldBytes, what: "the offset of the section headers")
+	var sections = ElfSections.create(0)
+	if start == 0 then return ElfSectionTable.make(sections, names: 0)
+	let entryBytes = try littleWithin(file, span: image, at: elfSectionHeaderSizeAt, width: target.u16FieldBytes, what: "the size of a section header")
+	if entryBytes != elfSectionHeaderBytes then throw target.FieldError.impossible("the size of a section header", at: try target.pastOffset(image.start, bytes: elfSectionHeaderSizeAt, what: "the size of a section header"))
+	var count = try littleWithin(file, span: image, at: elfSectionHeaderCountAt, width: target.u16FieldBytes, what: "the count of the sections")
+	var names = try littleWithin(file, span: image, at: elfSectionNamesAt, width: target.u16FieldBytes, what: "the index of the section names")
+	if count == 0 or names == elfExtendedIndex 'extended'
+		let first = try elfSectionAt(file, header: try target.spanWithin(image, at: start, length: entryBytes, what: "the first section header"))
+		if count == 0 then count = first.size
+		if names == elfExtendedIndex then names = first.link
+	end 'extended'
+	let table = try target.tableWithin(image, at: start, count: count, entryBytes: entryBytes, what: "the section headers")
+	for i in 0 upto count 'sections'
+		let header = try target.entryWithin(table, index: i, entryBytes: entryBytes, what: "a section header")
+		sections.push(try elfSectionAt(file, header: header))
+	end 'sections'
+	return ElfSectionTable.make(sections, names: names)
+end 'elfSectionsOf'
+
+// elfSectionBytes are the bytes of the image that a section takes in it.
+function elfSectionBytes(file ByteArray, image target.FileSpan, table ElfSectionTable, index Count, what String) returns target.FileSpan throws target.FieldError
+	let section = try table.sections.get(index) otherwise throw target.FieldError.impossible(what.clone(), at: image.start)
+	return try target.spanWithin(image, at: section.offset, length: section.size, what: what)
+end 'elfSectionBytes'
+
+// elfSectionName is the name of a section of the table.
+function elfSectionName(file ByteArray, image target.FileSpan, table ElfSectionTable, section ElfSection) returns String throws target.FieldError
+	let text = try elfSectionBytes(file, image: image, table: table, index: table.names, what: "the section names")
+	return try target.readText(file, at: try target.pastOffset(text.start, bytes: section.nameAt, what: "a section's name"), bound: text.finish(), what: "a section's name")
+end 'elfSectionName'
+
+function elfSectionAt(file ByteArray, header target.FileSpan) returns ElfSection throws target.FieldError
+	let what = "a section header"
+	let nameAt = try littleWithin(file, span: header, at: 0, width: target.u32FieldBytes, what: what)
+	let kind = try littleWithin(file, span: header, at: elfSectionKindAt, width: target.u32FieldBytes, what: what)
+	let address = try littleWithin(file, span: header, at: elfSectionAddressAt, width: target.u64FieldBytes, what: what)
+	let offset = try littleWithin(file, span: header, at: elfSectionOffsetAt, width: target.u64FieldBytes, what: what)
+	let size = try littleWithin(file, span: header, at: elfSectionSizeAt, width: target.u64FieldBytes, what: what)
+	let link = try littleWithin(file, span: header, at: elfSectionLinkAt, width: target.u32FieldBytes, what: what)
+	let entryBytes = try littleWithin(file, span: header, at: elfSectionEntryBytesAt, width: target.u64FieldBytes, what: what)
+	return ElfSection.make(nameAt, kind: kind, address: address, offset: offset, size: size, link: link, entryBytes: entryBytes)
+end 'elfSectionAt'
+
+// ElfDynamicEntry is what an entry of the dynamic table gives for its tag, and the place of that value in the file.
+type ElfDynamicEntry
+	var value as Count
+	var at as Count
+
+	static function make(value Count, at Count) returns ElfDynamicEntry
+		return ElfDynamicEntry{value: value, at: at}
+	end 'make'
+end 'ElfDynamicEntry'
+
+typealias ElfDynamicEntries = table.IntMap with ElfDynamicEntry
+
+let elfDynamicEntryBytes = 16 as Count
+
+let elfDynamicValueAt = 8 as Count
+
+let elfDynamicEnd = 0 as Count
+
+// elfDynamicOf are the entries of the dynamic table that a segment holds, up to the one that ends it, by their tags. A later
+// entry of a tag replaces an earlier one, as in the loader.
+function elfDynamicOf(file ByteArray, segment target.ElfSegment) returns ElfDynamicEntries throws target.FieldError
+	let table = try target.spanWithin(target.wholeFile(file), at: segment.fileOffset, length: segment.fileBytes, what: "the dynamic table")
+	var entries = table.IntMap.new() as ElfDynamicEntries
+	var into = 0 as Count
+	while into < table.length 'entries'
+		let entry = try target.spanWithin(table, at: into, length: elfDynamicEntryBytes, what: "an entry of the dynamic table")
+		let tag = try littleWithin(file, span: entry, at: 0, width: target.u64FieldBytes, what: "a tag of the dynamic table")
+		if tag == elfDynamicEnd then return entries
+		let value = try littleWithin(file, span: entry, at: elfDynamicValueAt, width: target.u64FieldBytes, what: "a value of the dynamic table")
+		entries.insert(tag, value: ElfDynamicEntry.make(value, at: try target.pastOffset(entry.start, bytes: elfDynamicValueAt, what: "a value of the dynamic table")))
+		into = try into + elfDynamicEntryBytes otherwise panic("objects: a dynamic table past the range of a count")
+	end 'entries'
+	throw target.FieldError.unended("the dynamic table", at: table.start)
+end 'elfDynamicOf'

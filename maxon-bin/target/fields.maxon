@@ -1,0 +1,145 @@
+// The checked reads of a file's fields, by which a file from outside is read: each names what it reads, and throws with the
+// place where the file does not hold it.
+
+export enum ByteOrder
+	little
+	big
+end 'ByteOrder'
+
+// FieldError is a field that a file does not hold, or holds as it cannot be: what was being read and where in the file.
+export union FieldError implements Error
+	pastEnd(what String, at Count)
+	unended(what String, at Count)
+	impossible(what String, at Count)
+
+	export function describe() returns String
+		return match self 'fault'
+			pastEnd(what, at) gives "at offset {at}, past the end of what holds it: {what}"
+			unended(what, at) gives "at offset {at}, with no end: {what}"
+			impossible(what, at) gives "at offset {at}, not as a file can have it: {what}"
+		end 'fault'
+	end 'describe'
+end 'FieldError'
+
+// pastOffset is the place some bytes past another, as a file's header names it.
+export function pastOffset(at Count, bytes Count, what String) returns Count throws FieldError
+	return try at + bytes otherwise throw FieldError.pastEnd(what.clone(), at: at)
+end 'pastOffset'
+
+export typealias FieldBytes = int(1 to 8)
+
+export let u8FieldBytes = 1 as FieldBytes
+
+export let u16FieldBytes = 2 as FieldBytes
+
+export let u32FieldBytes = 4 as FieldBytes
+
+export let u64FieldBytes = 8 as FieldBytes
+
+// readNumber is the unsigned number that width bytes at an offset hold in a byte order.
+export function readNumber(file ByteArray, at Count, width FieldBytes, order ByteOrder, what String) returns Count throws FieldError
+	var value = 0 as Count
+	for i in 0 upto width as Count 'bytes'
+		let significance = match order 'order'
+			little gives try width - 1 - i otherwise panic("target: a byte past its field's width")
+			big gives i
+		end 'order'
+		let place = try pastOffset(at, bytes: significance, what: what)
+		let b = try file.get(place) otherwise throw FieldError.pastEnd(what.clone(), at: at)
+		value = (try value shl bitsPerByte otherwise panic("target: a field past 64 bits")) or (b as Count)
+	end 'bytes'
+	return value
+end 'readNumber'
+
+// FileSpan is a run of a file's bytes, which the file holds.
+export type FileSpan
+	export let start as Count
+	export let length as Count
+
+	static function make(start Count, length Count) returns FileSpan
+		return FileSpan{start: start, length: length}
+	end 'make'
+
+	export function finish() returns Count
+		return try start + length otherwise panic("target: a span past the range of a count")
+	end 'finish'
+end 'FileSpan'
+
+export function wholeFile(file ByteArray) returns FileSpan
+	return FileSpan.make(0, length: file.count())
+end 'wholeFile'
+
+// spanWithin is the length bytes at an offset into outer, which must hold them.
+export function spanWithin(outer FileSpan, at Count, length Count, what String) returns FileSpan throws FieldError
+	let start = try pastOffset(outer.start, bytes: at, what: what)
+	let room = try outer.length - at otherwise throw FieldError.pastEnd(what.clone(), at: start)
+	if length > room then throw FieldError.pastEnd(what.clone(), at: start)
+	return FileSpan.make(start, length: length)
+end 'spanWithin'
+
+// tableWithin is the span of count entries at an offset into outer: how a count is held to the bytes that are left.
+export function tableWithin(outer FileSpan, at Count, count Count, entryBytes Count, what String) returns FileSpan throws FieldError
+	let length = try count * entryBytes otherwise throw FieldError.pastEnd(what.clone(), at: try pastOffset(outer.start, bytes: at, what: what))
+	return try spanWithin(outer, at: at, length: length, what: what)
+end 'tableWithin'
+
+// entryWithin is one entry of a table of entries of one size.
+export function entryWithin(table FileSpan, index Count, entryBytes Count, what String) returns FileSpan throws FieldError
+	let at = try index * entryBytes otherwise throw FieldError.pastEnd(what.clone(), at: table.start)
+	return try spanWithin(table, at: at, length: entryBytes, what: what)
+end 'entryWithin'
+
+// readWithin is the number at an offset into a span, which must hold all of it: a field of a header or a command.
+export function readWithin(file ByteArray, span FileSpan, at Count, width FieldBytes, order ByteOrder, what String) returns Count throws FieldError
+	let field = try spanWithin(span, at: at, length: width as Count, what: what)
+	return try readNumber(file, at: field.start, width: width, order: order, what: what)
+end 'readWithin'
+
+// readText is the text that starts at an offset of the file and ends at a NUL before bound.
+export function readText(file ByteArray, at Count, bound Count, what String) returns String throws FieldError
+	var i = at
+	var text = ByteArray.create(0)
+	while i < bound 'bytes'
+		let b = try file.get(i) otherwise throw FieldError.pastEnd(what.clone(), at: at)
+		if b == 0 then return String.from(text)
+		text.push(b)
+		i = table.successor(i)
+	end 'bytes'
+	throw FieldError.unended(what.clone(), at: at)
+end 'readText'
+
+// Uleb is a ULEB128 number and the offset past it.
+export type Uleb
+	export let value as Count
+	export let next as Count
+
+	static function make(value Count, next Count) returns Uleb
+		return Uleb{value: value, next: next}
+	end 'make'
+end 'Uleb'
+
+let ulebGroupBits = 7 as Count
+
+let ulebGroupMask = 0x7F as Count
+
+let ulebMoreBit = 0x80 as Count
+
+// ulebLastShift is the shift of the group that holds the 64th bit, and no bit past it.
+let ulebLastShift = 63 as Count
+
+// readUleb is the ULEB128 number at an offset of the file, which ends before bound. Zero groups past the 64th bit are padding.
+export function readUleb(file ByteArray, at Count, bound Count, what String) returns Uleb throws FieldError
+	var value = 0 as Count
+	var shift = 0 as Count
+	var i = at
+	while i < bound 'groups'
+		let b = (try file.get(i) otherwise throw FieldError.pastEnd(what.clone(), at: at)) as Count
+		let group = b and ulebGroupMask
+		i = table.successor(i)
+		if (shift == ulebLastShift and group > 1) or (shift > ulebLastShift and group != 0) then throw FieldError.impossible(what.clone(), at: at)
+		if shift <= ulebLastShift then value = value or (try group shl shift otherwise panic("target: a ULEB group past 64 bits"))
+		if (b and ulebMoreBit) == 0 then return Uleb.make(value, next: i)
+		shift = try shift + ulebGroupBits otherwise throw FieldError.impossible(what.clone(), at: at)
+	end 'groups'
+	throw FieldError.unended(what.clone(), at: at)
+end 'readUleb'

@@ -1,0 +1,91 @@
+// Mach-O's containers: a thin file's header and a universal file's slices. The load commands are target's.
+
+// The magic numbers of a 64-bit universal header and of the other one, read big-endian.
+let fatMagic = 0xCAFEBABE as Count
+
+let fatMagic64 = 0xCAFEBABF as Count
+
+// A thin file of 32 bits, and each width's magic as the other byte order reads it.
+let machoMagic32 = 0xFEEDFACE as Count
+
+let machoMagic32Reversed = 0xCEFAEDFE as Count
+
+let machoMagic64Reversed = 0xCFFAEDFE as Count
+
+// The bit of a cputype that says its pointers are of 64 bits.
+let machoCpuAbi64 = 0x01000000 as Count
+
+// The first words, read little-endian, of the Mach-O files that are not 64-bit little-endian.
+let otherMachoMagics = [machoMagic32, machoMagic32Reversed, machoMagic64Reversed]
+
+let machoCpuTypeAt = 4 as Count
+
+let machoFileTypeAt = 12 as Count
+
+// MachoHeader is what the header of a 64-bit little-endian Mach-O file says it is.
+type MachoHeader
+	var cpuType as Count
+	var fileType as Count
+
+	static function make(cpuType Count, fileType Count) returns MachoHeader
+		return MachoHeader{cpuType: cpuType, fileType: fileType}
+	end 'make'
+end 'MachoHeader'
+
+function machoHeaderOf(file ByteArray, image target.FileSpan) returns MachoHeader throws target.FieldError
+	let header = try target.spanWithin(image, at: 0, length: target.machHeaderSize, what: "the Mach-O header")
+	let cpuType = try littleWithin(file, span: header, at: machoCpuTypeAt, width: target.u32FieldBytes, what: "the processor of the Mach-O file")
+	let fileType = try littleWithin(file, span: header, at: machoFileTypeAt, width: target.u32FieldBytes, what: "the type of the Mach-O file")
+	return MachoHeader.make(cpuType, fileType: fileType)
+end 'machoHeaderOf'
+
+// MachoSlice is one processor's file inside a universal file.
+type MachoSlice
+	var cpuType as Count
+	var span as target.FileSpan
+
+	static function make(cpuType Count, consumes span target.FileSpan) returns MachoSlice
+		return MachoSlice{cpuType: cpuType, span: span}
+	end 'make'
+end 'MachoSlice'
+
+typealias MachoSlices = Array with MachoSlice
+
+let fatCountAt = 4 as Count
+
+let fatHeaderBytes = 8 as Count
+
+// An entry of a universal header, of 32-bit and of 64-bit offsets: the processor, then where its slice is and how long.
+let fatEntryBytes = 20 as Count
+
+let fatEntryBytes64 = 32 as Count
+
+let fatOffsetAt = 8 as Count
+
+let fatSizeAt = 12 as Count
+
+let fatSizeAt64 = 16 as Count
+
+// universalMostSlices bounds a universal file's slices. A Java class file starts with the same magic number and has its
+// version where the count is, which is above this.
+let universalMostSlices = 42 as Count
+
+function machoSliceCount(file ByteArray) returns Count throws target.FieldError
+	return try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slice count of the universal file")
+end 'machoSliceCount'
+
+function machoSlicesOf(file ByteArray, count Count, wide bool) returns MachoSlices throws target.FieldError
+	let entryBytes = fatEntryBytes64 if wide else fatEntryBytes
+	let offsetWidth = target.u64FieldBytes if wide else target.u32FieldBytes
+	let whole = target.wholeFile(file)
+	let table = try target.tableWithin(whole, at: fatHeaderBytes, count: count, entryBytes: entryBytes, what: "the slices of the universal file")
+	var slices = MachoSlices.create(0)
+	for i in 0 upto count 'slices'
+		let entry = try target.entryWithin(table, index: i, entryBytes: entryBytes, what: "a slice's entry")
+		let cpuType = try target.readWithin(file, span: entry, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a slice's processor")
+		let offset = try target.readWithin(file, span: entry, at: fatOffsetAt, width: offsetWidth, order: target.ByteOrder.big, what: "a slice's offset")
+		let size = try target.readWithin(file, span: entry, at: fatSizeAt64 if wide else fatSizeAt, width: offsetWidth, order: target.ByteOrder.big, what: "a slice's size")
+		slices.push(MachoSlice.make(cpuType, span: try target.spanWithin(whole, at: offset, length: size, what: "a slice")))
+	end 'slices'
+	return slices
+end 'machoSlicesOf'
