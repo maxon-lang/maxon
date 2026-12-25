@@ -1599,6 +1599,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 02:14:50 | dd9d6955 | A file is sent beside sends that no one reads on client Windows, and two cases of a loaded runner hold what they mean | 443537 | 8386 | 7720 | 7821 | 21062436 | 1731.1 | 1820.0 | eric-pc x64-windows | Cached +22.3% since cf5def37, Lint +69.4% since f6d02133 | 5482 | 101386 | 0.9 | 1.5 | 0.8 | 32171 | — | 211648504762 (index 93.858328, 8ccf941b) |
 | 2026-12-25 02:24:35 | 05f1e844 | The emit of one module runs in shares over idle processors | 444202 | 8464 | 7221 | 7207 | 21096548 | 1753.4 | 1840.1 | eric-pc x64-windows | Lint +74.1% since f6d02133 | 4409 | 101386 | 1.5 | 1.9 | 1.6 | 33095 | — | 212723722014 (index 94.350418, dd9d6955) |
 | 2026-12-25 02:49:42 | c94e1cb9 | A debug session on Windows waits once, for its program, its client and its output, and looks for nothing | 444502 | 8364 | 7175 | 7185 | 21106532 | 1754.1 | 1841.1 | eric-pc x64-windows | Lint +69.6% since f6d02133 | 4419 | 101537 | 2.3 | 0.6 | 1.3 | 32258 | — | 213043732249 (index 94.414308, per 1000 lines) |
+| 2026-12-25 02:55:03 | 76910838 | A TransmitFile that its deadline ends leaves the file's position where it was | 444502 | 8354 | 7341 | 7175 | 21106532 | 1773.1 | 1861.8 | eric-pc x64-windows | Lint +70.1% since f6d02133 | 4441 | 101542 | 0.9 | 1.0 | 0.9 | 32363 | — | 213087821948 (index 94.363051, c94e1cb9) |
 
 ## Accepted rises
 
@@ -2357,6 +2358,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 02:14:50 | dd9d6955 | eric-pc x64-windows | 6 | 73203966 | 11228.7 | 14578 | 1165.6 | 1.999 | 2.23 | 1.88 | — | 51021732 | 2.000 |
 | 2026-12-25 02:24:35 | 05f1e844 | eric-pc x64-windows | 6 | 73242242 | 11230.7 | 14500 | 1163.3 | 1.999 | 2.23 | 1.86 | — | 51023048 | 2.000 |
 | 2026-12-25 02:49:42 | c94e1cb9 | eric-pc x64-windows | 6 | 73261616 | 11231.6 | 14531 | 1162.1 | 1.999 | 2.25 | 1.85 | — | 51024325 | 2.000 |
+| 2026-12-25 02:55:03 | 76910838 | eric-pc x64-windows | 6 | 73261939 | 11231.7 | 15093 | 1168.3 | 1.999 | 2.48 | 1.94 | — | 51024325 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
