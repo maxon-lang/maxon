@@ -77,8 +77,8 @@ report what felt awkward, what was missing, and what worked.
 
 An idea starts in [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), and one taken
 up becomes an issue. The [Maxon Backlog](https://github.com/orgs/maxon-lang/projects/3) holds what is
-proposed and not yet decided, and the [Maxon Roadmap](https://github.com/orgs/maxon-lang/projects/4) is the
-decided direction. A design is an issue labelled `design` on the Roadmap, and it binds every change as a
+proposed and not yet decided, and the [Maxon Plan](https://github.com/orgs/maxon-lang/projects/4) is the
+decided direction. A design is an issue labelled `design` on the Plan, and it binds every change as a
 specification does: a pull request that contradicts one starts as a comment on that issue. A release is a
 milestone, and an issue that is `Ready` with no assignee is free to take; comment on it before you start.
 
