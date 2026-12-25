@@ -1,0 +1,29 @@
+// What a foreign library started on Linux ends with the worker, whatever sessions it made: the children of a worker that itself called setsid,
+// and a process that called it after its parent had ended, as a daemon does. The run's reaper has them all below it.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+// model-gap: files
+//> the child of a worker that leads its session: there true, after the close false
+//> a daemon in a session of its own: there true, after the close false
+
+function main() returns ExitCode
+	let leader = clibrary()
+	if (resultOf(leader, name: "setsid", words: 0) and lowHalfMask) != workerPid(leader) then panic("the worker leads no session")
+	print("the child of a worker that leads its session: {leftBy(leader, command: "sleep 600")}\n")
+	print("a daemon in a session of its own: {leftBy(clibrary(), command: "setsid sleep 600")}\n")
+	return 0
+end 'main'
+
+// leftBy closes a worker whose library left a command running, and says whether that was there before and after.
+function leftBy(worker Count, command String) returns String
+	let left = leftByLibrary(worker, command: command)
+	let before = isThere(left)
+	foreignClose(worker)
+	return "there {before}, after the close {isThere(left)}"
+end 'leftBy'
+
+function isThere(pid Count) returns bool
+	return not noSuchProcess(signalProcess(pid, signal: noSignal))
+end 'isThere'
