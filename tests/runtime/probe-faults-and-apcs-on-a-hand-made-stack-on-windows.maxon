@@ -87,6 +87,21 @@ let probeSwitchBackPair = 288 as Count
 
 let probeApcs = 10000 as Count
 
+// How many batches c-one and c-pair queue, and how many turns of its spin the body takes, once a batch has run, before the
+// next one is queued: a few thousand instructions, so that the APC has been continued from and the stack is back.
+let probeBatches = 1000 as Count
+
+let probeGoneOnTurns = 1000 as Count
+
+// Turns the queuing thread waits for a batch before it gives up.
+let probeWaitTurns = 100000000 as Count
+
+let probeBeatWord = 304 as Count
+
+let probeBatchWord = 312 as Count
+
+let probeUndeliveredWord = 320 as Count
+
 let probeSpecialUserApc = 1 as Count
 
 let probeQueueUserApc2 = 1 as Count
@@ -143,7 +158,7 @@ function main() returns ExitCode
 	greenYield()
 	let args = CommandLine.args()
 	if args.count() < 2 'usage'
-		print("usage: probe <info|a|b|bsp|c|c-sleep|e|f|g|depth> [map|private|low|control] [256|928|4096|6144]\n")
+		print("usage: probe <info|a|b|bsp|c|c-sleep|c-one|c-pair|e|f|g|depth> [map|private|low|control] [256|928|4096|6144]\n")
 		return 9
 	end 'usage'
 	let what = args.get(1)
@@ -173,7 +188,11 @@ function main() returns ExitCode
 	var number = probeCaseNil
 	if what == "b" then number = probeCaseBelow
 	if what == "bsp" then number = probeCaseOverflow
-	if what == "c" or what == "c-sleep" then number = probeCaseApc
+	if what == "c" or what == "c-sleep" or what == "c-one" or what == "c-pair" then number = probeCaseApc
+	var batch = 0 as Count
+	if what == "c-one" then batch = 1
+	if what == "c-pair" then batch = 2
+	__Raw.storeWord(record, offset: probeBatchWord, value: batch)
 	if what == "e" then number = probeCaseDll
 	if what == "f" then number = probeCaseUnconverted
 	if what == "g" then number = probeCaseBigFrame
@@ -304,7 +323,8 @@ function probeInstallCode(record Count, sleeps bool)
 	if __Raw.callHost2(add, arg1: 1, arg2: probeAt(page, plus: probeFaultCodeAt)) == 0 then panic("cannot add the first handler")
 end 'probeInstallCode'
 
-// probeStartQueuer starts a plain thread that queues probeApcs special user APCs to main's thread once it spins.
+// probeStartQueuer starts a plain thread that queues special user APCs to main's thread once it spins: probeApcs at once, or
+// probeBatches batches of one or two, each once the body has gone on from the one before.
 function probeStartQueuer(record Count)
 	let kernel = libraryLoaded("kernel32.dll")
 	var queue = libraryFunction(kernel, name: "QueueUserAPC2")
@@ -323,7 +343,11 @@ function probeStartQueuer(record Count)
 	__Raw.storeWord(record, offset: probeThreadWord, value: thread)
 	__Raw.storeWord(record, offset: probeQueueFunctionWord, value: queue)
 	__Raw.storeWord(record, offset: probeQueueKindWord, value: kind)
-	__Raw.storeWord(record, offset: probeQueueCountWord, value: probeApcs)
+	let batch = __Raw.loadWord(record, offset: probeBatchWord)
+	var count = probeApcs
+	if batch == 1 then count = probeBatches
+	if batch == 2 then count = __Raw.wrappingAdd(probeBatches, right: probeBatches)
+	__Raw.storeWord(record, offset: probeQueueCountWord, value: count)
 	if kind == probeQueueUserApc2 then print("queueing with QueueUserAPC2\n")
 	if kind == probeQueueNtThreadEx then print("queueing with NtQueueApcThreadEx\n")
 	let context = keep(probeAt(contextBytes, plus: 16))
@@ -342,7 +366,9 @@ function probeQueuer(context Count)
 	let thread = __Raw.loadWord(record, offset: probeThreadWord)
 	let routine = probeAt(__Raw.loadWord(record, offset: probeRoutineWord), plus: probeApcCodeAt)
 	let data = probeAt(record, plus: probeApcRecord)
+	let batch = __Raw.loadWord(record, offset: probeBatchWord)
 	var queued = 0 as Count
+	var inBatch = 0 as Count
 	let kind = __Raw.loadWord(record, offset: probeQueueKindWord)
 	for _ in 0 upto __Raw.loadWord(record, offset: probeQueueCountWord) 'apcs'
 		if kind == probeQueueNone 'direct'
@@ -362,10 +388,36 @@ function probeQueuer(context Count)
 				__Raw.storeWord(record, offset: probeQueueErrorWord, value: status)
 			end 'status'
 		end 'native'
+		inBatch = probeAt(inBatch, plus: 1)
+		if inBatch == batch 'paced'
+			inBatch = 0
+			if not probeAwaitGoneOn(record, run: queued) 'stuck'
+				__Raw.storeWord(record, offset: probeUndeliveredWord, value: 1)
+				break 'apcs'
+			end 'stuck'
+		end 'paced'
 	end 'apcs'
 	__Raw.storeWord(record, offset: probeQueuedWord, value: queued)
 	__Raw.storeRelease(record, offset: probeDoneWord, value: 1)
 end 'probeQueuer'
+
+// probeAwaitGoneOn waits until the routine has run so many times and the body has then taken probeGoneOnTurns turns of its
+// spin, or gives false after probeWaitTurns.
+function probeAwaitGoneOn(record Count, run Count) returns bool
+	var turns = 0 as Count
+	while __Raw.loadAcquire(record, offset: probeApcCount) < run 'running'
+		if turns == probeWaitTurns then return false
+		__Raw.spinPause()
+		turns = probeAt(turns, plus: 1)
+	end 'running'
+	let gone = probeAt(__Raw.loadAcquire(record, offset: probeBeatWord), plus: probeGoneOnTurns)
+	while __Raw.loadAcquire(record, offset: probeBeatWord) < gone 'going'
+		if turns == probeWaitTurns then return false
+		__Raw.spinPause()
+		turns = probeAt(turns, plus: 1)
+	end 'going'
+	return true
+end 'probeAwaitGoneOn'
 
 // probeRunOnHandStack switches main's green thread to the hand-made stack, runs probeBody there and switches back. Its switch
 // record takes the worker's TEB bounds, and the green thread's own switch record says, while it is there, that its stack is
@@ -428,6 +480,7 @@ function probeBody(record Count)
 	if number == probeCaseApc 'apc'
 		__Raw.storeRelease(record, offset: probeSpinningWord, value: 1)
 		while __Raw.loadAcquire(record, offset: probeDoneWord) == 0 'queuing'
+			__Raw.storeRelease(record, offset: probeBeatWord, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: probeBeatWord), right: 1))
 			__Raw.spinPause()
 		end 'queuing'
 		var turns = 0 as Count
@@ -468,17 +521,19 @@ function probeAbove(address Count, over Count) returns String
 	return "{__Raw.wrappingSub(over, right: address)} bytes below"
 end 'probeAbove'
 
-// probeReport prints what the case wrote, for a case that comes back.
+// probeReport prints what the case wrote, for a case that comes back. The depths are of the hand-made stack alone.
 function probeReport(record Count)
+	let switched = __Raw.loadWord(record, offset: probeSwitchedWord) != 0
 	let view = __Raw.loadWord(record, offset: probeViewWord)
 	let bottom = probeAt(view, plus: probeFillBytes)
 	let sp = __Raw.loadWord(record, offset: probeBodySpWord)
-	print("body's stack pointer is {probeAbove(sp, over: bottom)} the stack's bottom\n")
-	if __Raw.loadWord(record, offset: probeSwitchedWord) == 0 then return
+	if switched then print("body's stack pointer is {probeAbove(sp, over: bottom)} the stack's bottom\n")
 	if __Raw.loadWord(record, offset: probeCaseWord) != probeCaseApc then return
+	if __Raw.loadWord(record, offset: probeUndeliveredWord) != 0 then print("a batch was not seen to run: the queuing stopped there\n")
 	if __Raw.loadWord(record, offset: probeQueueKindWord) == probeQueueNone then return
-	let min = __Raw.loadWord(record, offset: probeApcMinSp)
 	print("APCs queued {__Raw.loadWord(record, offset: probeQueuedWord)}, run {__Raw.loadWord(record, offset: probeApcCount)}, last queue error {__Raw.loadWord(record, offset: probeQueueErrorWord)}, deepest nesting {__Raw.loadWord(record, offset: probeApcMaxDepth)}\n")
+	if not switched then return
+	let min = __Raw.loadWord(record, offset: probeApcMinSp)
 	if __Raw.loadWord(record, offset: probeApcCount) > 0 'ran'
 		print("routine's entry stack pointer, lowest: {probeAbove(probeAt(min, plus: 8), over: sp)} the body's\n")
 	end 'ran'
@@ -505,6 +560,10 @@ function probeReadDepth()
 	let bottom = probeAt(view, plus: probeFillBytes)
 	let bodySp = __Raw.loadWord(record, offset: probeBodySpWord)
 	let count = __Raw.loadWord(record, offset: probeFaultCount)
+	if bodySp < view or bodySp > probeAt(view, plus: probeRecordInView) 'elsewhere'
+		print("the run did not use the hand-made stack; the first vectored handler ran {count} times, the APC routine {__Raw.loadWord(record, offset: probeApcCount)}\n")
+		return
+	end 'elsewhere'
 	print("body's stack pointer is {probeAbove(bodySp, over: bottom)} the stack's bottom; the first vectored handler ran {count} times\n")
 	var from = bodySp
 	if count > 0 'fault'
