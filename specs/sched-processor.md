@@ -53,10 +53,11 @@ the thread that is EXECUTING:
 - **The running green thread.** Two Ms run two different green threads at the same instant, so a single word would
   answer whichever wrote last. The thread executing inside a kernel call belongs to the M blocked there, not to the
   processor a handoff can take away.
-- **The scratch stack a green thread's kernel calls run on.** One global region is safe only while one M runs at a
-  time: two Ms inside kernel calls would write the same region, as silent interleaved corruption rather than a
-  fault. It is one region per OS thread that runs Maxon code. ⛔ **A per-P region would make the invariant *"an M
-  can only reach its own P"*, and that is exactly the sentence P migration falsifies.**
+- **The stack a green thread's calls into a library run on.** It is the OS thread's own stack, below what the thread
+  left there when it took up the green thread. One region for every thread is safe only while one M runs at a time:
+  two Ms inside such calls would write the same region, as silent interleaved corruption rather than a fault. ⛔ **A
+  region per P would make the invariant *"an M can only reach its own P"*, and that is exactly the sentence P
+  migration falsifies.**
 
 ### A started coroutine is PUBLISHED LAST, and that ordering is load-bearing
 
@@ -123,13 +124,10 @@ end 'main'
 ```
 
 <!-- test: sched-processor.a-green-thread-kernel-call-round-trips-its-processor-stack -->
-**THE PER-M SYSCALL STACK, END TO END.** A green thread's `sleep` is a Win32 call, which the syscall
-shim runs on a scratch stack instead of the thread's own 2 KB one — and that scratch stack is reached
-through a struct field rather than a global, `M->systemStackSP`. ⚠ The case's NAME says *processor* while
-the stack is the M's; what it exercises is the shim's whole chain. The shim must find this thread's M, switch RSP to its stack, repoint the TIB,
-call, restore the TIB from the green thread and switch back; a wrong offset anywhere in that chain
-corrupts the return path rather than producing a wrong number, so the assertion is that the thread
-returns AT ALL with its own value intact.
+**A GREEN THREAD'S `sleep`, END TO END.** A `sleep` parks the green thread: its thread leaves the green thread's small
+stack for its own, and a later switch takes the green thread's up again, on the same thread or another. A wrong stack
+pointer anywhere on that way corrupts the return path rather than producing a wrong number, so the assertion is that
+each thread returns AT ALL with its own value intact.
 ```maxon
 function napper(n Integer) returns Integer
 	sleep(2)

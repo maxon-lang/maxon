@@ -95,8 +95,8 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
 Some Go defaults above are small: spawn-many and coroutine-churn finish in tens of milliseconds, and
 thread-ring's `1000` is a smoke value. The harness therefore always passes explicit sizes, chosen so
 each Go run takes roughly 0.2 to 2 s on the reference host (Intel Core i7-8700, 6C/12T, 16 GB) at
-`P = 1` and `P = 12`. The memory ceiling of that host bounds spawn-many and coroutine-churn: a parked Maxon
-service or coroutine costs about 3.4 KB, 2 KB of it stack, so a million of either asks for 3.4 GB.
+`P = 1` and `P = 12`. The memory ceiling of that host bounds coroutine-churn: a parked Maxon coroutine costs about
+3.4 KB, 2 KB of it stack, so a million asks for 3.4 GB.
 
 | Workload | Arguments the harness passes |
 |---|---|

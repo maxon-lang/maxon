@@ -395,12 +395,12 @@ goroutine's is. Where it differs from Go, and why:
   on Linux the word that a door reads the thread's context from is the C library's there.
 - **No stack maps, no garbage collector.** There is nothing to scan, so a stop needs no safe point beyond the code being
   the program's.
-- **Preemption is asynchronous only.** maxon's guard-word checks in prologues are not ported, nor Go's cooperative
-  stackguard requests: a green thread is stopped from outside (`SuspendThread` and `SetThreadContext` on Windows, SIGURG on
+- **Preemption is asynchronous only.** A function's check at its entry is for the room of its stack alone: maxon's and
+  Go's requests to stop through the guard word that such a check reads are not ported. A green thread is stopped from outside (`SuspendThread` and `SetThreadContext` on Windows, SIGURG on
   Linux) in the program's code, never in the runtime's, a drop or copy routine, the stub or a DLL, and never while a test of
   the runtime holds every green thread unstopped (`testHoldNoPreempt`, which the stopped thread reads).
 - **An ask that lands in the runtime is taken as the runtime returns to the program.** Go leaves such an ask to the next call's
-  prologue, whose stack guard `preemptone` has poisoned; no prologue looks here. `stopAtReturn` (`green.maxon`) changes the
+  prologue, whose stack guard `preemptone` has poisoned; no prologue looks for an ask here. `stopAtReturn` (`green.maxon`) changes the
   nearest return into the program's code, found by the link's map of the code (`codeRowAt`, Go's `findfunc`), to
   `rt.returnPreempt`, which goes on in `rt.asyncPreempt` (docs/COMPILER.md, "A stop at a return"). A green thread keeps its processor no
   longer than the slice and one entry of the runtime; a long entry runs to its end. An ask is also looked at where a message starts
@@ -423,7 +423,7 @@ goroutine's is. Where it differs from Go, and why:
   come no faster than 15.6 ms apart, and on macOS on a critical kqueue timer, without which xnu's timer coalescing could
   stretch a 10 ms sleep up to ~100 ms. A stop is taken only with at least `asyncPreemptStackBytes` (an ABI table row, which the
   link holds `rt.asyncPreempt`'s frame with its switch to the worker's stack to) between the stack pointer, or the
-  one a changed return leaves, and the guard (`stopHasRoom`, Go's `isAsyncSafePoint` test of `asyncPreemptStack`). On Windows
+  one a changed return leaves, and the low end of the stack (`stopHasRoom`, Go's `isAsyncSafePoint` test of `asyncPreemptStack`). On Windows
   the monitor redirects a thread only where `GetThreadContext` reports it outside the kernel's exception and system-call
   handling (`redirectable`, Go's `preemptM`), and changes a return of one in a system call by the record of the call alone
   (`followable`).

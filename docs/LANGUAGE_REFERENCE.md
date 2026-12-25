@@ -8038,8 +8038,9 @@ another OS thread between that call and the report.
 
 ### The Scheduler
 
-- **Green threads.** Every green thread has a fixed stack with a guard page; a stack never moves. A recursion past it
-  stops the program with `panic: stack overflow`.
+- **Green threads.** Every green thread has a stack of its own, which starts small, grows as its calls need and is given
+  back when the green thread ends ([Stacks](#stacks)). A recursion that passes the most stops the program with
+  `panic: stack overflow`.
 - **Services.** An idle service holds its state and a few words, and no green thread or stack: each message takes a
   green thread from its processor's pool only while it runs.
 - **Parallelism.** By default the scheduler runs one processor for each processor available to the process (its
@@ -9267,7 +9268,7 @@ stepped by one atomic add.
 | Uninitialized memory | A field must be given in its struct literal (**E3086**), and a variable assigned before it is read (**E3902**) |
 | Writing through read-only data | Compile error (**E2013**, **E3197**) |
 | Forgotten cleanup | A value with a destructor must be ended or moved on (**E3919**) |
-| Stack overflow | A guard page on every stack; the program stops with `panic: stack overflow` |
+| Stack overflow | A stack grows no further than its most; past it the program stops with `panic: stack overflow` |
 
 ### Values and Records
 
@@ -9332,9 +9333,16 @@ union with an absent case, such as the library's `Option`.
 
 ### Stacks
 
-Each green thread takes a stack from a pool when it first runs: a 256 MB reserve that the system commits a page at a
-time, with a guard page below it. Stacks never move, since a borrow may be an address in a frame. The main thread's
-stack has the same size. Running past a stack's end stops the program with `panic: stack overflow`.
+Each green thread has a stack of its own: each coroutine that `async` starts, each part of a parallel loop that another
+processor takes, each message that a service handles, and `main` itself where the program starts any of these or waits
+for something. A stack starts small, grows as the calls need, up to 256 MiB, and shrinks again as a green thread waits
+with most of it unused. What a call lends from its frame lies beside the stack and never moves, so a stack that moves
+changes nothing that the program computes. A waiting green thread costs a few kilobytes, so memory alone bounds how many
+there are: hundreds of thousands can wait at once. Nothing is to be set.
+
+A recursion can be millions of calls deep. One that passes the most stops the program with `panic: stack overflow`, a
+stack trace and exit code 2 ([Panic](#panic)), and so does one whose calls lend one another more than 256 MiB of values.
+In a program that neither starts a green thread nor waits, `main` runs on its thread's own stack, which is 256 MiB too.
 
 ### Returning Memory to the Operating System
 

@@ -31,7 +31,7 @@ the arm64 imm12 displacement handling covers one target's, and the walk covers t
 `X64Backend.encodeStackProbe`.
 
 **THE THRESHOLD IS "MORE THAN ONE PAGE", AND THE EVIDENCE THAT FIXES IT IS A CASE THAT PASSES.**
-An emitted PE's optional header has `SizeOfStackReserve` = 1,048,576 (1 MB) and
+An emitted PE's optional header has `SizeOfStackReserve` = 268,435,456 (256 MiB) and
 `SizeOfStackCommit` = **4096 — exactly one page**. A thread therefore starts with ONE committed
 page and a guard page directly below it, and the guard services exactly ONE page of growth per
 fault. So the question a frame has to answer is not "how big am I" but **"do I LAND ON the guard
@@ -51,28 +51,13 @@ reaches `rsp - 4096`, which is inside the guard page for every possible rsp — 
 **strictly greater than 4096**, and a frame of exactly one page emits no walk at all. The case
 below pins the other side of that line: 4104 bytes, the smallest frame that must walk.
 
-⛔⛔ **AND THE WALK MAY NOT TOUCH ONE BYTE BELOW THE FRAME BASE — A SEPARATE OBLIGATION FROM COVERING
-EVERY PAGE, AND THE ONE A GREEN THREAD COLLECTS ON.** A green thread's stack is an exact `mmap`'d region.
-Its prologue guard projects `rsp - frameBytes - margin` against a guard word the grower placed
-(`GtRuntime.gtStackGuardHeight`), so the room below a frame's base is the margin and nothing more — where
-an OS-grown stack has pages and pages. A walk that TOUCHED and then compared would overshoot the base by
-`4096 - (frameBytes mod 4096)` bytes, up to a whole page, and on a green thread that write lands off the
-bottom of the stack.
-
-⚠ **THE COMPILER ITSELF IS SUCH A PROGRAM.** The called-once inliner splices every function `main` alone
-calls into it, which carries the compiler's own `main` to a frame over 12 KB, opened on a green thread a
-few KB above the lowest page of its stack — legal, and what the guard reserves. A touch-then-compare walk's
-last touch lands BELOW that page, and `maxon version` SIGSEGVs on x64-linux, printing nothing at all.
-⇒ **the walk COMPARES FIRST**: it stops
-when the next touch would be at or below the base, lands on the base, and touches THAT. Every page is still
-covered — consecutive touches are one page apart and the base is less than a page below the last of them.
-
-⚠ **x64-windows CANNOT SHOW THIS AND IS NOT EVIDENCE ABOUT IT.** That lane reserves
-`GtWindowsExceptionDispatchBytes` — two pages — under the guard word for the OS's exception dispatch, so a
-page of overshoot fits inside a reservation that exists for an unrelated reason. **x64-linux is the lane
-where this case's overshoot is a fault**, so a green result on another lane is not evidence that the walk
-stops at the base. arm64's prologue probes a frame over one page the same way, comparing before each
-touch (`specs/stack-guard-pages.md`).
+⛔ **AND THE WALK MAY NOT TOUCH ONE BYTE BELOW THE FRAME BASE — A SEPARATE OBLIGATION FROM COVERING
+EVERY PAGE, AND THE ONE A GREEN THREAD COLLECTS ON.** A green thread's stack is memory of the heap with no
+guard under it: the check at a function's entry asks for the frame and no more, beside the room under the
+stack's limit. A walk that overshot the base by `4096 - (frameBytes mod 4096)` bytes, up to a whole page,
+could write past the low end of that stack. ⇒ the walk touches each page on the way down and last the base
+itself: every page is covered, consecutive touches being one page apart and the base less than a page below
+the last of them. arm64's prologue probes a frame over one page the same way (`specs/stack-guard-pages.md`).
 
 ⚠ **The cure the sibling ceilings took is not available here.** `wide-field-offsets.md`'s
 struct-field displacement is a compile-time constant at instruction selection, so the ISel
@@ -8924,10 +8909,9 @@ end 'main'
 
 <!-- test: a-walking-frame-on-a-green-threads-stack -->
 `wide` reserves the SAME 4104-byte frame as the case above and opens it on a GREEN THREAD's stack rather
-than the process's: 64 spawns in turn, each on a seed stack the grower has to enlarge before the frame
-clears the guard word, each answering `138591`. The room below that frame base is the guard margin and
-nothing else, so a walk that overshot the base by the frame's 4088-byte remainder would write off the
-bottom of the stack and SIGSEGV.
+than the process's: 64 spawns in turn, each on a first stack that has to grow before the frame passes its
+entry check, each answering `138591`. The check asks for the frame and no more, so a walk that overshot
+the base by the frame's 4088-byte remainder would write below what was asked for.
 
 ⚠ **ONE SPAWN IS NOT THE GATE, AND THAT IS WHY THERE ARE 64.** Whether the page under a given green
 thread's stack happens to be mapped is the allocator's business: where it is, the overshoot silently

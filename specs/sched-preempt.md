@@ -12,7 +12,7 @@ category: system
 Go does not let one goroutine keep a processor indefinitely. Its monitor thread notices a goroutine that has run
 for 10 ms without passing through the scheduler and asks it to stop: it poisons the goroutine's stack guard, so the
 next function prologue's check fails and the goroutine yields (`vendor/go/src/runtime/proc.go`, `retake` and
-`preemptone`). A CPU-bound green thread here is asked too, but no prologue checks: its thread is signalled, or on
+`preemptone`). A CPU-bound green thread here is asked too, but no prologue looks for the ask: its thread is signalled, or on
 Windows suspended, and it is stopped at any instruction of user or standard-library code. It is never stopped in the
 runtime's code: one found there stops as that call returns to the program, so a green thread keeps its processor no longer
 than the time slice and one call into the runtime, and a long call runs to its end. A wait's return, the start of a service's
