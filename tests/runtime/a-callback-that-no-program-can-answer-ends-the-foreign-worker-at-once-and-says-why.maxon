@@ -1,4 +1,4 @@
-// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one after which C
+// What ends the worker of a foreign library around a callback, and what the call says then. A callback on another thread than the one that serves, one after which C
 // jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
@@ -16,7 +16,7 @@
 // model-gap: files
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
-//> a thread of C's: protocol broken, then ended
+//> another thread than the one that serves: protocol broken, then ended
 //> a jump over a callback, the call in it, 0 bytes above: protocol broken, the call around it: ended, then ended
 //> a jump over a callback, the call in it, 8 bytes above: protocol broken, the call around it: ended, then ended
 //> a return with another depth: protocol broken, then ended
@@ -123,7 +123,7 @@
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
-		if kind == kindThread then startsThread()
+		if kind == kindThread then callsElsewhere(served)
 		if kind == kindThreadEnds then endsThread()
 		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
 		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
@@ -157,7 +157,14 @@
 		return wordAt(area, offset: givenResult)
 	end 'interruptedResult'
 
-	// callsLate is what C calls where no call of the program's runs, or on a thread of its own: it calls the first slot.
+	// callsElsewhere is a callback on another thread than the one that serves, which the worker's record says. On a thread that C made the entry
+	// that a slot has comes first (the case of what leaves a callback has one on Windows).
+	function callsElsewhere(served Count)
+		__Raw.storeWord(served, offset: servedThread, value: __Raw.wrappingAdd(wordAt(served, offset: servedThread), right: 1))
+		_ = callsLate()
+	end 'callsElsewhere'
+
+	// callsLate is what C calls where no call of the program's runs: it calls the first slot.
 	function callsLate() returns Count
 		return handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
 	end 'callsLate'
@@ -175,11 +182,6 @@
 	end 'errorsKept'
 
 	#if os(Windows)
-		function startsThread()
-			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: __Raw.codeAddress("callsLate"), arg4: 0, arg5: 0, arg6: 0)
-			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
-		end 'startsThread'
-
 		// endsThread ends the thread that serves, and starts one that sleeps past the test's deadline.
 		function endsThread()
 			let kernel = libraryLoaded("kernel32.dll")
@@ -221,12 +223,6 @@
 	#endif
 
 	#if os(Linux)
-		// startsThread starts a thread as C does, and waits for the end of the worker.
-		function startsThread()
-			threadStarted(__Raw.codeAddress("callsLate"))
-			_ = yieldsOn()
-		end 'startsThread'
-
 		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
 		function endsThread()
 			threadStarted(__Raw.codeAddress("yieldsOn"))
@@ -393,7 +389,7 @@
 
 	function harness() returns ExitCode
 		tells("answered: ", kind: kindCalls)
-		tells("a thread of C's: ", kind: kindThread)
+		tells("another thread than the one that serves: ", kind: kindThread)
 		tells("", kind: kindJumps)
 		tells("", kind: kindJumps, word: wordBytes)
 		tells("a return with another depth: ", kind: kindDepth)

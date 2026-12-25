@@ -64,6 +64,10 @@ let freezeRounds = 5 as Count
 // noSignalContext is the signal's context of a dump that no signal asked for, the monitor's on Windows.
 let noSignalContext = 0 as Count
 
+// noListingFrame is the dump's frame record for a list that starts at its caller (failingStart), which a dump has none of: it
+// lists a stack from a signal's registers or not at all.
+let noListingFrame = 0 as Count
+
 // schedDumpOffset holds unset, or what froze the world: the context of the thread that lists the stacks of the fatal door
 // (fatalTraceback), or the dump, a word with the bit set beside the context of the thread that writes it, none for a thread that is
 // not the runtime's.
@@ -111,10 +115,21 @@ end 'dumpAsked'
 // startpanic_m an M does that fails while it dies (m.dying). The door calls it through the link's record (fatalListing), with the word
 // callCode1 passes, and takes no word back.
 function fatalTraceback(registers Count) returns Count
+	// A thread that fails before it has the scheduler has no green thread to list.
+	if __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset) == noScheduler then return fatalTracebackAlone(registers)
+	#if os(Windows) or os(Linux) or os(macOS)
+		return __Raw.onWorkerStack(__Raw.codeAddress("listFatally"), arg1: registers)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'fatalTraceback'
+
+// listFatally is fatalTraceback on the worker's stack, given the frame record of fatalTraceback, whose callers it lists first
+// where no registers say where the failure is, or those of the call for which a green thread left its full stack.
+function listFatally(registers Count, caller Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	// A thread that fails before it has the scheduler has no green thread to list.
-	if scheduler == noScheduler then return fatalTracebackAlone(registers)
 	let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context)
 	if held != unset 'dumping'
 		if frozeWorld(held, context: context) 'writerFailed'
@@ -126,9 +141,11 @@ function fatalTraceback(registers Count) returns Count
 		end 'ending'
 	end 'dumping'
 	freezeWorld(scheduler, writer: context)
-	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: registers, own: __Raw.framePointer(), now: monotonicNanos())
+	let full = registers == fullStack
+	let own = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if full else caller
+	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: noRegisters if full else registers, own: own, now: monotonicNanos())
 	return 0
-end 'fatalTraceback'
+end 'listFatally'
 
 // freezeStop is the stop of a thread at a freeze, Go's gcstopm while freezetheworld's stopwait is set, which never ends: the thread
 // parks on its note for good, holding what it holds, so the world the dump reads no longer moves. Nothing wakes the note of a thread
@@ -340,7 +357,7 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
 	let stopped = writer != noThread and signalContext != noSignalContext
-	dumpTraces(line, scheduler: scheduler, registers: signalContext if stopped else noFailingStack, own: __Raw.framePointer(), now: now)
+	dumpTraces(line, scheduler: scheduler, registers: signalContext if stopped else noFailingStack, own: noListingFrame, now: now)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says. ExitProcess
 	// meets no suspended thread: the writer on Windows is the monitor, which alone suspends threads.
@@ -371,10 +388,11 @@ end 'dumpTraces'
 // the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
 // another thread names it too, which then runs it (dumpGreenStack). A thread
 // on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
+// One that came as the records of a stack that moves were changed (stackMoved) finds none that leads to it, and lists no failing stack.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
 	var switched = noGreen
-	if registers != noFailingStack 'failing'
+	if registers != noFailingStack and __Raw.loadWord(__Raw.threadContext(), offset: contextMovingOffset) != stackChanges 'failing'
 		var first as Count
 		var fp as Count
 		var low as Count
@@ -614,7 +632,7 @@ end 'dumpGreenState'
 // it runs, whether it waits with no processor, spins or is in a blocking call, the green thread pinned to it, and whether one has finished
 // so, whose thread runs no other.
 function dumpThread(line Count, scheduler Count, thread Count)
-	let block = threadBlockSwitch(thread)
+	let block = threadBlock(thread)
 	var at = dumpDecimal(line, at: dumpText(line, at: 0, text: "thread "), n: __Raw.loadWord(block, offset: threadBlockMachineOffset))
 	at = dumpHex(line, at: dumpText(line, at: at, text: " at "), n: thread)
 	at = dumpProcOf(line, at: dumpText(line, at: at, text: ": processor "), scheduler: scheduler, proc: __Raw.loadAcquire(thread, offset: contextProcOffset))

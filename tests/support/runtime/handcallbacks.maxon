@@ -18,6 +18,13 @@
 	// As much as the record of an entry has, by which the worker tells frames that lie over each other (hasLeftCallback).
 	let handFrameBytes = foreignFrameBytes
 
+	// C's frames lie on a stack, each later one below those that wait. An object of a function of the runtime's lies in the area of its stack,
+	// which goes the other way, so the frames that stand for C's are taken from pages of the worker's, from the end down. The last word of the
+	// page that has the worker's record is the test's: where the last frame taken lies, 0 before the first.
+	let handStackBytes = 65536 as Count
+
+	let handStackPlace = 4088 as Count
+
 	// The area of a callback: the word of the result, how many words C gave, and the words.
 	let givenResult = 0 as Count
 
@@ -93,8 +100,14 @@
 
 	// handCalled is C's call of a callback by its address, with count words at an address.
 	export function handCalled(address Count, words Count, count Count) returns Count
-		let frame = __Raw.frameBuffer(handFrameBytes)
-		return handCalledIn(address, frame: frame, words: words, count: count)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		var top = wordAt(served, offset: handStackPlace)
+		if top == 0 then top = __Raw.wrappingAdd(servedPages(handStackBytes), right: handStackBytes)
+		let frame = __Raw.wrappingSub(top, right: handFrameBytes)
+		__Raw.storeWord(served, offset: handStackPlace, value: frame)
+		let result = handCalledIn(address, frame: frame, words: words, count: count)
+		__Raw.storeWord(served, offset: handStackPlace, value: top)
+		return result
 	end 'handCalled'
 
 	// handCalledIn is handCalled with a frame at an address, which a jump of C's would have left too high. It keeps the errors of C before anything

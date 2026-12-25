@@ -3,7 +3,7 @@
 // spins and made to resume in rt.asyncPreempt, by SuspendThread and SetThreadContext on Windows and by the preemption
 // signal, whose handler rewrites the signal's context, on Linux and macOS. The stop is the runtime's resumeAt, which writes
 // the resume address below the stopped stack pointer and leaves that where it was, but on Windows. The stub switches to the stack of the
-// thread's block, as to a scheduler's, where a loop of the test's holds the slot to that address, acknowledges the stop by clearing the
+// thread's own switch record, as to a scheduler's, where a loop of the test's holds the slot to that address, acknowledges the stop by clearing the
 // context's pending preemption, which ends the spin, and switches back.
 //> switched 1000 times, sum 500500
 //> preemptible: the test's code yes, the runtime's alloc no
@@ -13,10 +13,13 @@ let testRounds = 1000 as Count
 
 let testStackBytes = 1048576 as Count
 
+// testAreaBytes is the one block of the area of a stack of the test's, which no code on it needs more than.
+let testAreaBytes = 4096 as Count
+
 // The record the two stacks share: the green stack's count and sum, and the two pairs of switch records that
 // rt.stackSwitch takes, main's then the green stack's to go on the green stack, and the reverse to come back. The pairs
-// are the test's own, not the thread context's, which the runtime's park of main's green thread writes: the monitor may
-// stop main between a write of the context's pair and the switch, and the switch would then take the park's records.
+// are the test's own, not the thread context's, which the runtime's park of main's green thread writes. The record on main's side is
+// its green thread's own, whose area main's frames lie in, so nothing may stop main meanwhile (testHoldNoPreempt).
 let testCountOffset = 0 as Count
 
 let testSumOffset = 8 as Count
@@ -65,9 +68,11 @@ end 'testWrite'
 
 // testSwitching switches to the green stack and back testRounds times; each time on it, the green stack counts and adds.
 function testSwitching()
+	sleepMs(0)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
 	let record = alloc(testRecordBytes)
-	let mainSwitch = alloc(switchBytes)
-	let greenSwitch = alloc(switchBytes)
+	let mainSwitch = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+	let greenSwitch = keep(switchBytes)
 	__Raw.storeWord(record, offset: testToGreenOffset, value: mainSwitch)
 	__Raw.storeWord(record, offset: __Raw.wrappingAdd(testToGreenOffset, right: wordBytes), value: greenSwitch)
 	__Raw.storeWord(record, offset: testToMainOffset, value: greenSwitch)
@@ -79,13 +84,12 @@ function testSwitching()
 			panic("the green stack did not run once for each switch to it")
 		end 'count'
 	end 'rounds'
+	testHoldsChange(schedulerOfThread(), clear: testHoldNoPreempt, add: 0)
 	testWrite("switched ")
 	testWrite(itoa(__Raw.loadWord(record, offset: testCountOffset), unsigned: true))
 	testWrite(" times, sum ")
 	testWrite(itoa(__Raw.loadWord(record, offset: testSumOffset), unsigned: true))
 	testWrite("\n")
-	free(greenSwitch)
-	free(mainSwitch)
 	free(record)
 end 'testSwitching'
 
@@ -101,10 +105,10 @@ end 'testGreenBody'
 
 // testSwitch leaves the running stack for the one of the second switch record of a pair, saving it into the first.
 function testSwitch(pair Count)
-	_ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: pair)
+	_ = __Raw.stackSwitch(pair)
 end 'testSwitch'
 
-// testStart has a switch record go on a stack of its own, where rt.greenStart calls the code with the word.
+// testStart has a switch record go on a stack of its own with an area, where rt.greenStart calls the code with the word.
 function testStart(record Count, code Count, word Count)
 	let low = testStack()
 	let top = __Raw.wrappingAdd(low, right: testStackBytes)
@@ -116,6 +120,9 @@ function testStart(record Count, code Count, word Count)
 	__Raw.storeWord(record, offset: switchStackBaseOffset, value: top)
 	__Raw.storeWord(record, offset: switchStackLimitOffset, value: low)
 	__Raw.storeWord(record, offset: switchStackLowOffset, value: low)
+	let area = keep(testAreaBytes)
+	__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: area)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(area, right: testAreaBytes))
 end 'testStart'
 
 // testStack is the lowest address of testStackBytes of committed memory, which the process keeps.
@@ -140,14 +147,13 @@ end 'testYesNo'
 // preemption of that thread's context. The thread holds no processor and runs no green thread, so the monitor, which may
 // stop main's green thread whenever it has run long enough, never stops it, and the stop that the test makes is the only one it sees.
 // While it spins its context names a record of the test's as a green thread's, whose switch record is all that the stub needs of it, and
-// its block is of the test's too.
+// its own switch record starts code of the test's.
 function testStopping()
 	let spinner = keep(__Raw.wrappingAdd(contextBytes, right: testStopBytes))
 	let stop = __Raw.wrappingAdd(spinner, right: contextBytes)
 	__Raw.storeWord(spinner, offset: contextStartCodeOffset, value: __Raw.codeAddress("testSpinner"))
-	let block = keep(threadBlockBytes)
-	testStart(block, code: __Raw.codeAddress("testPreempted"), word: spinner)
-	__Raw.storeWord(spinner, offset: contextSchedSwitchOffset, value: block)
+	testStart(threadSwitch(spinner), code: __Raw.codeAddress("testPreempted"), word: spinner)
+	__Raw.storeWord(spinner, offset: contextBlockOffset, value: keep(threadBlockBytes))
 	__Raw.storeWord(stop, offset: testGreenOffset, value: keep(greenBytes))
 	__Raw.storeWord(spinner, offset: contextSignalPendingOffset, value: testPending)
 	#if os(Linux) or os(macOS)
@@ -223,7 +229,7 @@ function testStop(stop Count, pc Count, sp Count)
 	if __Raw.loadWord(sp, offset: 0) != resumedWith then panic("the stop moved the stack pointer, which only Windows' does, to the resume slot")
 end 'testStop'
 
-// testPreempted runs on the stack of the thread's block, as execute does, from the switch that rt.asyncPreempt makes with every register
+// testPreempted runs on the stack of the thread's switch record, as execute does, from the switch that rt.asyncPreempt makes with every register
 // saved: it holds the switch to the intent that says so, and the slot to the address that the stop found the thread at, which nothing on
 // the thread wrote, acknowledges the stop, and switches back, never to be switched to again.
 function testPreempted(context Count)
@@ -233,8 +239,8 @@ function testPreempted(context Count)
 	let stoppedAt = __Raw.loadWord(stop, offset: testStoppedAtOffset)
 	if __Raw.loadWord(slot, offset: 0) != stoppedAt then panic("rt.asyncPreempt ran with its resume slot not holding the address the stop found the thread at")
 	__Raw.storeWord(context, offset: contextSignalPendingOffset, value: 0)
-	switchStacks(context, from: threadBlockSwitch(context), onto: __Raw.wrappingAdd(__Raw.loadWord(stop, offset: testGreenOffset), right: greenSwitchOffset))
-	panic("the stack of the block was switched to again")
+	switchStacks(context, from: threadSwitch(context), onto: __Raw.wrappingAdd(__Raw.loadWord(stop, offset: testGreenOffset), right: greenSwitchOffset))
+	panic("the stack of the thread's switch record was switched to again")
 end 'testPreempted'
 
 #if os(Linux) or os(macOS)

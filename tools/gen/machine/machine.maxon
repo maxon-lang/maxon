@@ -176,14 +176,16 @@ function columnOf(i Count, f isa.Form, n isa.Named) returns Count
 	if i == 14 then return flag(n.names(isa.NamedRole.kernel, given: f.name))
 	if i == 15 then return flag(n.names(isa.NamedRole.xorGeneral, given: f.name) or n.names(isa.NamedRole.xorVector, given: f.name) or n.names(isa.NamedRole.xorVectorVex, given: f.name) or n.names(isa.NamedRole.xorVectorWide, given: f.name))
 	if i == 16 then return flag(f.vexTwin.isSome())
+	if i == 17 then return f.addressOperands
+	if i == 18 then return f.stackOperands
 	return f.vectorOperands
 end 'columnOf'
 
-let columnNames = ["machineOperandCount", "definesOperand", "reusesOperand", "commutesOperands", "isCall", "isReturn", "hasPatchField", "rematerializable", "setsFlags", "readsFlags", "writesMemory", "isJump", "isTrap", "isTableJump", "isKernelCall", "isExclusiveOr", "hasVexTwin", "vectorOperands"]
+let columnNames = ["machineOperandCount", "definesOperand", "reusesOperand", "commutesOperands", "isCall", "isReturn", "hasPatchField", "rematerializable", "setsFlags", "readsFlags", "writesMemory", "isJump", "isTrap", "isTableJump", "isKernelCall", "isExclusiveOr", "hasVexTwin", "addressOperands", "stackOperands", "vectorOperands"]
 
-let columnTypes = ["Count", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "Count"]
+let columnTypes = ["Count", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "bool", "Count", "Count", "Count"]
 
-let columnDocs = ["how many register operands a machine instruction of a form has", "whether operand a of a form is a definition, and the others uses", "whether the definition of a form must be given the register of its use b, a two-address form's", "whether a two-address form gives the same result with its two uses swapped", "whether a form is a call, which clobbers what its convention does not keep", "whether a form returns, which reads the convention's result registers", "whether the last field of a form is one a reference patches", "whether a form makes its result from its immediate alone", "whether a form writes the flags", "whether a form reads the flags", "whether a form writes memory", "whether a form goes along an edge unconditionally", "whether a form stops the program", "whether a form jumps through a register to the edges of the table before it in its block", "whether a form is the call of the system call convention", "whether a form is the exclusive or of two registers of a class, which sets its definition to 0 when both uses name its register", "whether a form has a twin in the VEX encoding, which a function at level avx2 has in its place", "the register operands of a form, in machine order, that are vector registers, a bit each from bit 0 for a"]
+let columnDocs = ["how many register operands a machine instruction of a form has", "whether operand a of a form is a definition, and the others uses", "whether the definition of a form must be given the register of its use b, a two-address form's", "whether a two-address form gives the same result with its two uses swapped", "whether a form is a call, which clobbers what its convention does not keep", "whether a form returns, which reads the convention's result registers", "whether the last field of a form is one a reference patches", "whether a form makes its result from its immediate alone", "whether a form writes the flags", "whether a form reads the flags", "whether a form writes memory", "whether a form goes along an edge unconditionally", "whether a form stops the program", "whether a form jumps through a register to the edges of the table before it in its block", "whether a form is the call of the system call convention", "whether a form is the exclusive or of two registers of a class, which sets its definition to 0 when both uses name its register", "whether a form has a twin in the VEX encoding, which a function at level avx2 has in its place", "the register operands of a form, in machine order, that a memory form takes the address it reaches from, a bit each from bit 0 for a", "the register operands of a form, in machine order, in which the number of the stack pointer names it, a bit each from bit 0 for a", "the register operands of a form, in machine order, that are vector registers, a bit each from bit 0 for a"]
 
 typealias Counts = Array with Count
 
@@ -233,14 +235,15 @@ function twinFunction(consumes b String, forms MachineForms, wide bool) returns 
 	return "{w}\t\tdefault panic(\"backend: a form with no VEX twin\")\n\tend 'form'\nend 'vexTwin'\n\n"
 end 'twinFunction'
 
-let maskNames = ["fixedUses", "fixedDefs", "clobbers"]
+let maskNames = ["fixedUses", "fixedDefs", "clobbers", "addressRegisters"]
 
-let maskDocs = ["the registers a form reads that no operand names", "the registers a form writes a result to that no operand names", "the registers a form leaves holding nothing, besides a call's"]
+let maskDocs = ["the registers a form reads that no operand names", "the registers a form writes a result to that no operand names", "the registers a form leaves holding nothing, besides a call's", "the registers of fixedUses that hold an address that a form reads or writes memory from"]
 
 function maskOf(i Count, f isa.Form) returns isa.RegMask
 	if i == 0 then return f.fixedUses
 	if i == 1 then return f.fixedDefs
-	return f.clobbers
+	if i == 2 then return f.clobbers
+	return f.addressRegisters
 end 'maskOf'
 
 typealias Masks = Array with isa.RegMask
@@ -252,6 +255,43 @@ function indexOf(masks Masks, m isa.RegMask) returns Count
 	end 'masks'
 	panic("machine: a mask that is not listed")
 end 'indexOf'
+
+// valueFunction is the function name of type ty that gives each form its value of values, which are in the order of the forms.
+function valueFunction(consumes b String, forms MachineForms, past Count, name String, doc String, ty String, values Masks) returns String throws MachineError
+	var distinct = Masks.create(0)
+	distinct.push(0)
+	var chosen = Counts.create(0)
+	for v in values 'values'
+		if not distinct.contains(v) then distinct.push(v)
+		chosen.push(indexOf(distinct, m: v))
+	end 'values'
+	let table = try digits(forms, past: past, name: name, values: chosen)
+	var w = "{b}// {name} is {doc}.\nfunction {name}(form FormID) returns {ty}\n"
+	w = "{w}\treturn match formDigit(\"{table}\", form: form) 'value'\n"
+	for (i, v) in distinct.enumerated() 'cases'
+		w = "{w}\t\t{i} gives 0x{v:X}\n"
+	end 'cases'
+	return "{w}\t\tdefault panic(\"backend: a form table of {name} holds no value\")\n\tend 'value'\nend '{name}'\n\n"
+end 'valueFunction'
+
+// effectFunction is the enum AddressEffect and the function that gives each form its own.
+function effectFunction(consumes b String, forms MachineForms, past Count) returns String throws MachineError
+	var chosen = Counts.create(0)
+	for f in forms 'forms'
+		chosen.push(f.form.addressEffect.ordinal)
+	end 'forms'
+	let table = try digits(forms, past: past, name: "addressEffectOf", values: chosen)
+	var cases = ""
+	var arms = ""
+	for effect in isa.AddressEffect.allCases 'cases'
+		cases = "{cases}\t{effect.name}\n"
+		arms = "{arms}\t\t{effect.ordinal} gives AddressEffect.{effect.name}\n"
+	end 'cases'
+	var w = "{b}// AddressEffect is what the result of a form is where a register it reads holds an address into the stack (the address cell of\n"
+	w = "{w}// the instruction tables, whose headers say what each is).\nenum AddressEffect\n{cases}end 'AddressEffect'\n\n"
+	w = "{w}// addressEffectOf is the address effect of a form.\nfunction addressEffectOf(form FormID) returns AddressEffect\n"
+	return "{w}\treturn match formDigit(\"{table}\", form: form) 'effect'\n{arms}\t\tdefault panic(\"backend: a form table of address effects holds none\")\n\tend 'effect'\nend 'addressEffectOf'\n\n"
+end 'effectFunction'
 
 // generate is the Maxon file of what the machine IR asks of every target, from the instruction tables of the repository at root.
 function generate(root String, targets target.MachineTargets, bare StringArray) returns String throws MachineError
@@ -298,24 +338,17 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets, b
 	b = twinFunction(b, forms: forms, wide: true)
 	for (c, name) in maskNames.enumerated() 'masks'
 		var masks = Masks.create(0)
-		masks.push(0)
-		for f in forms 'distinct'
-			let m = maskOf(c as Count, f: f.form)
-			if not masks.contains(m) then masks.push(m)
-		end 'distinct'
-		var values = Counts.create(0)
 		for f in forms 'forms'
-			values.push(indexOf(masks, m: maskOf(c as Count, f: f.form)))
+			masks.push(maskOf(c as Count, f: f.form))
 		end 'forms'
-		let table = try digits(forms, past: past, name: name, values: values)
-		let doc = try maskDocs.get(c) otherwise panic("machine: a mask with no doc")
-		b = "{b}// {name} is {doc}.\nfunction {name}(form FormID) returns RegMask\n"
-		b = "{b}\treturn match formDigit(\"{table}\", form: form) 'mask'\n"
-		for (i, m) in masks.enumerated() 'cases'
-			b = "{b}\t\t{i} gives 0x{m:X}\n"
-		end 'cases'
-		b = "{b}\t\tdefault panic(\"backend: a form table of {name} holds no mask\")\n\tend 'mask'\nend '{name}'\n\n"
+		b = try valueFunction(b, forms: forms, past: past, name: name, doc: try maskDocs.get(c) otherwise panic("machine: a mask with no doc"), ty: "RegMask", values: masks)
 	end 'masks'
+	var units = Masks.create(0)
+	for f in forms 'units'
+		units.push(f.form.addressUnit as isa.RegMask)
+	end 'units'
+	b = try valueFunction(b, forms: forms, past: past, name: "addressUnit", doc: "how many bytes a memory form reaches from the address its operands give, or how many a unit of the immediate is\n// that an adding or a subtracting form offsets an address by, and 0 for any other", ty: "Count", values: units)
+	b = try effectFunction(b, forms: forms, past: past)
 	b = "{b}// classForm is the form of a class of a pair, one form for each.\n"
 	b = "{b}function classForm(class RegClass, general FormID, vector FormID) returns FormID\n\treturn match class 'class'\n\t\tgpr gives general\n\t\txmm gives vector\n\tend 'class'\nend 'classForm'\n\n"
 	b = archStart(b, name: "jumpForm", doc: "the form of an architecture that goes along an edge unconditionally", params: "", ty: "FormID")

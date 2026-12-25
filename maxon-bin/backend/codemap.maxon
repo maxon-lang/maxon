@@ -36,7 +36,7 @@ export union CodeWalk
 		return self.row(0) == other.row(0)
 	end 'equals'
 
-	function isProgram() returns bool
+	export function isProgram() returns bool
 		return match self 'walk'
 			program gives true
 			leaf(_, _) gives false
@@ -44,6 +44,15 @@ export union CodeWalk
 			opaque gives false
 		end 'walk'
 	end 'isProgram'
+
+	export function isLeaf() returns bool
+		return match self 'walk'
+			leaf(_, _) gives true
+			program or
+			framed or
+			opaque gives false
+		end 'walk'
+	end 'isLeaf'
 
 	// isRowOfItsOwn is whether the code is a row apart from code of its kind before and after it: a leaf's pushes count from the
 	// function's first byte.
@@ -63,35 +72,58 @@ function codeRow(kind Count, pushes Count, prologue Count, start Count) returns 
 	return kind or (pushes shl codeRowPushesShift) or (prologue shl codeRowPrologueShift) or high
 end 'codeRow'
 
-// CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row. The link
+// checkWalk is what an entry check is to a stop outside program code: the function has pushed nothing and written nothing over its return
+// yet, whatever its body is.
+function checkWalk() returns CodeWalk
+	return CodeWalk.leaf(0, prologue: 0)
+end 'checkWalk'
+
+// CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row, and an
+// entry check that the link keeps as a row of its own where its function is no program code. The link
 // puts it after the data of every unit, and only when live code names it, so a program with no green thread has none. Where the code
 // starts is how far below the map it is, since the code comes before the data in every image and the distance is the same wherever the
 // image is loaded.
 type CodeMap
 	var wanted as bool
 	var rows as project.CountList
+	// last is what the last row says of its code, but where it starts.
+	var last as Option with Count
 
 	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
-		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0)}
+		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0), last: Option.none}
 		if not wanted then return map
-		var runs = Option.none as Option with CodeWalk
 		for u in 0 upto links.count() 'units'
 			for s in 0 upto links.get(u).liveCode.count() 'sections'
 				if not links.get(u).liveCodeAt(s) then continue 'sections'
-				let walk = links.get(u).sectionAt(s).walk.clone()
-				let at = target.sum(links.get(u).codeBase, b: links.get(u).codeAtAt(s))
-				if map.rows.count() == 0 and at != 0 then panic("link: code before the first section")
-				let goesOn = match runs 'run'
-					some(before) gives before.equals(walk) and not walk.isRowOfItsOwn()
-					none gives false
-				end 'run'
-				if not goesOn then map.rows.push(walk.row(at))
-				runs = Option.some(walk)
+				let l = links.get(u)
+				let walk = l.sectionAt(s).walk.clone()
+				// A function that asks and calls nothing has nothing under it, and a leaf's row has its pushes where the bit lies.
+				let asks = l.sectionAt(s).asksDepth and not walk.isLeaf()
+				if not l.hasCheck(s) or l.cutAt(s) or walk.isProgram() 'whole'
+					map.add(walk, at: l.placedStart(s), asks: asks)
+					continue 'sections'
+				end 'whole'
+				map.add(checkWalk(), at: l.placedStart(s), asks: false)
+				map.add(walk, at: l.placed(s, offset: l.bodyStart(s)), asks: asks)
 			end 'sections'
 		end 'units'
 		map.rows.push(codeRow(codeOutside, pushes: 0, prologue: 0, start: codeBytes))
 		return map
 	end 'of'
+
+	// add adds the row of code of walk that starts at at in the code, of a function that asks for its whole depth where asks says so,
+	// where it does not go on with the row before it.
+	function add(mutates self, consumes walk CodeWalk, at Count, asks bool)
+		if rows.count() == 0 and at != 0 then panic("link: code before the first section")
+		let flags = codeRowAsks if asks else 0
+		let said = walk.row(0) or flags
+		let goesOn = match last 'last'
+			some(before) gives before == said and not walk.isRowOfItsOwn()
+			none gives false
+		end 'last'
+		if not goesOn then rows.push(walk.row(at) or flags)
+		last = Option.some(said)
+	end 'add'
 
 	// bytes is the room the map takes in the data: none when no code names it.
 	function bytes() returns Count

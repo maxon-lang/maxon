@@ -197,27 +197,55 @@ function heapProfileSampleAlloc(heap Count, box Count, bytes Count)
 	heapProfileSample(heap, box: box, bytes: bytes)
 end 'heapProfileSampleAlloc'
 
-// heapProfileSample is Go's profilealloc: it draws the gap to the next sample and charges the box to its bucket. A heap's first
-// sample joins it to the process's profile and draws its first gap, which the box is held to as any other: the gaps are
-// memoryless, so a thread's first box is no likelier to be sampled than any. Before the profile's start nothing is sampled.
-// `maxon heap` knows a build given --heap-profile by this function's name in its sidecar (the driver's heapStackTaker).
+// The words of a sample that heapProfileSample hands to the worker's stack.
+let sampleHeapOffset = 0 as Count
+
+let sampleBoxOffset = 8 as Count
+
+let sampleBytesOffset = 16 as Count
+
+let sampleWordsBytes = 24 as Count
+
+// heapProfileSample is Go's profilealloc, which it does on the worker's stack (chargeSample), as Go's mallocgc takes a sample's
+// stack and charges it there. `maxon heap` knows a build given --heap-profile by this function's name in its sidecar (the driver's
+// heapStackTaker).
 function heapProfileSample(heap Count, box Count, bytes Count)
+	let sample = __Raw.frameBuffer(sampleWordsBytes)
+	__Raw.storeWord(sample, offset: sampleHeapOffset, value: heap)
+	__Raw.storeWord(sample, offset: sampleBoxOffset, value: box)
+	__Raw.storeWord(sample, offset: sampleBytesOffset, value: bytes)
+	#if os(Windows) or os(Linux) or os(macOS)
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("chargeSample"), arg1: sample)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'heapProfileSample'
+
+// chargeSample draws the gap to the next sample and charges the box to the bucket of the stack above caller, the frame record of
+// heapProfileSample. A heap's first sample joins it to the process's profile and draws its first gap, which the box is held to as
+// any other: the gaps are memoryless, so a thread's first box is no likelier to be sampled than any. Before the profile's start
+// nothing is sampled.
+function chargeSample(sample Count, caller Count) returns Count
+	let heap = __Raw.loadWord(sample, offset: sampleHeapOffset)
+	let bytes = __Raw.loadWord(sample, offset: sampleBytesOffset)
 	var profile = __Raw.loadWord(heap, offset: heapProfileOffset)
 	if profile == noHeapProfile 'join'
 		profile = processHeapProfile()
-		if profile == noHeapProfile then return
+		if profile == noHeapProfile then return 0
 		joinHeapProfile(heap, profile: profile)
 		let countdown = __Raw.loadWord(heap, offset: heapProfileCountdownOffset)
 		if bytes < countdown 'short'
 			__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: __Raw.wrappingSub(countdown, right: bytes))
-			return
+			return 0
 		end 'short'
 	end 'join'
 	__Raw.storeWord(heap, offset: heapProfileCountdownOffset, value: nextSampleGap(heap, rate: __Raw.loadWord(profile, offset: profileRateOffset)))
 	let stack = __Raw.loadWord(heap, offset: heapProfileStackOffset)
-	let found = runningFrames(__Raw.framePointer(), into: stack, most: mxheapMostFrames)
-	chargeSampled(profile, box: box, bytes: bytes, stack: stack, found: found)
-end 'heapProfileSample'
+	let found = runningFrames(caller, into: stack, most: mxheapMostFrames)
+	chargeSampled(profile, box: __Raw.loadWord(sample, offset: sampleBoxOffset), bytes: bytes, stack: stack, found: found)
+	return 0
+end 'chargeSample'
 
 // joinHeapProfile gives a heap the process's profile, the room its thread walks a stack into, and its random numbers, seeded
 // by its address, and draws its first gap.

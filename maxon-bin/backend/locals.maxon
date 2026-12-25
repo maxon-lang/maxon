@@ -76,16 +76,18 @@ export type DebugFrame
 	export var size as Count
 	export var params as Count
 	export var prologue as Count
+	// areaBase is where the frame keeps the address of the function's area, from the frame pointer, or 0 for a function with none.
+	export var areaBase as mxdbg.MxdbgRecordFigure
 
-	static function make(start Count, size Count, params Count, prologue Count) returns DebugFrame
-		return DebugFrame{start: start, size: size, params: params, prologue: prologue}
+	static function make(start Count, size Count, params Count, prologue Count, areaBase mxdbg.MxdbgRecordFigure = 0) returns DebugFrame
+		return DebugFrame{start: start, size: size, params: params, prologue: prologue, areaBase: areaBase}
 	end 'make'
 end 'DebugFrame'
 
 export typealias DebugFrameList = Array with DebugFrame
 
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
-// displacement from the frame pointer for the whole function. A parameter's word that selection takes into a register has
+// place of the frame or the area for the whole function (placeAs). A parameter's word that selection takes into a register has
 // the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
 // noValue. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
@@ -230,6 +232,61 @@ function followCopies(mutates named MNamedList, dead DeadCode)
 		if r != noMReg and isVirtual(r) and vregIndex(r) < dead.alias.count() then named.get(i).reg = dead.root(r)
 	end 'named'
 end 'followCopies'
+
+// nameHomes says of each named word that lies in the area where it does so, and of each that is the address of an object of the
+// frame or the area that it is that address, which holds wherever the word's value does, with or without a register that has it.
+function nameHomes(mutates named MNamedList, homes FrameHomes, fn MirFunction)
+	for i in 0 upto named.count() 'named'
+		let word = named.get(i).clone()
+		if word.reg == noMReg 'framed'
+			let moved = areaPlaceOf(fn, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame"))
+			if moved.isSome() then named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved.unwrap() as FullRangeInt otherwise panic("backend: an area past memory"))
+			continue 'named'
+		end 'framed'
+		let address = homes.addressIn(word.reg)
+		if not address.isSome() then continue 'named'
+		let place = address.unwrap()
+		let disp = placeAs(mxdbg.MxdbgLocKind.areaAddress, disp: homes.areaOffset(place)) if homes.facts.inArea(place.object) else placeAs(mxdbg.MxdbgLocKind.frameAddress, disp: place.disp as FullRangeInt)
+		named.set(i, value: MNamed.inFrame(word.binding, disp: disp, word: word.word, value: word.value))
+	end 'named'
+end 'nameHomes'
+
+// placesApart is how far apart the places of two kinds are as one number (placeAs), more than twice the reach of a frame's.
+let placesApart = 4398046511104 as FullRangeInt
+
+// placeAs is a place of the frame or the area as one number: the displacement of a word from the frame pointer is itself, and that of
+// another kind lies placesApart further for each kind before it.
+function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeInt
+	let kinds = match kind 'kind'
+		stackSlot gives 0
+		areaSlot gives 1
+		frameAddress gives 2
+		areaAddress gives 3
+		register or
+		optimizedOut or
+		constant or
+		constantAddress gives panic("backend: a place outside the frame and the area")
+	end 'kind'
+	return try kinds * placesApart + disp otherwise panic("backend: a place past the frame's")
+end 'placeAs'
+
+// placeKind and placeFigure are the kind and the displacement that placeAs was given.
+function placeKind(place FullRangeInt) returns mxdbg.MxdbgLocKind
+	if place < placesApart / 2 then return mxdbg.MxdbgLocKind.stackSlot
+	if place < placesApart / 2 + placesApart then return mxdbg.MxdbgLocKind.areaSlot
+	if place < placesApart / 2 + 2 * placesApart then return mxdbg.MxdbgLocKind.frameAddress
+	return mxdbg.MxdbgLocKind.areaAddress
+end 'placeKind'
+
+function placeFigure(place FullRangeInt) returns FullRangeInt
+	return try place - placeAs(placeKind(place), disp: 0) otherwise panic("backend: a place past the frame's")
+end 'placeFigure'
+
+// areaBaseFigure is where the frame of fn keeps the address of its area, from the frame pointer, or 0 for a function with none.
+function areaBaseFigure(fn MirFunction) returns mxdbg.MxdbgRecordFigure
+	if fn.areaBytes == 0 then return 0
+	return try spillFrameDisp(fn.arch, slot: areaBaseSlot(fn)) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a frame past the sidecar's figure")
+end 'areaBaseFigure'
 
 // slotFrameDisp is where the IR's slot of the frame starts from the frame pointer; spillFrameDisp where a word of the slots
 // given by allocation is.
@@ -393,7 +450,7 @@ type LocalHarvest
 		if self.onlyFramed(first, upTo: upTo) 'framed'
 			let ready = frameSetupEndOf(fn, lay: lay)
 			for m in first upto upTo 'members'
-				if ready != notPlaced and ready < functionEnd then words.record(self.memberAt(m).binding, kind: mxdbg.MxdbgLocKind.stackSlot, value: self.memberAt(m).disp, start: ready, stop: functionEnd, def: self.memberAt(m).value)
+				if ready != notPlaced and ready < functionEnd then words.record(self.memberAt(m).binding, kind: placeKind(self.memberAt(m).disp), value: placeFigure(self.memberAt(m).disp), start: ready, stop: functionEnd, def: self.memberAt(m).value)
 			end 'members'
 		end 'framed' else 'placed'
 			for m in first upto upTo 'words'
@@ -609,7 +666,7 @@ type LocalHarvest
 	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
 		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = u.asm.pos()
-		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
+		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function"), areaBase: areaBaseFigure(fn)))
 		var placed = BoolList.create(f.debug.count())
 		var constants = exchange(self.spareConstants, value: LocalConstants.new())
 		constants.reset(f)

@@ -5,15 +5,25 @@
 
 // wasm32-wasi has none of the facilities this file reaches (threads): what follows is compiled for the other systems alone, as the runtime's own files are.
 #if os(Windows) or os(Linux) or os(macOS)
-	// inAFrame is how far into a function of the runtime's with a frame the instruction past those that make its frame record is, on x64 and
-	// on arm64.
+	// inAFrame is how far into the body of a function of the runtime's with a frame the instruction past those that make its frame record
+	// is, on x64 and on arm64.
 	export let inAFrame = 4 as Count
+
+	// bodyOf is where the body of a function of the runtime's with a frame starts, whose code is entered at an address: past its entry check,
+	// which the map of the code has as a leaf's, where the link has left it one.
+	function bodyOf(entry Count) returns Count
+		var at = entry
+		while codeKindAt(at) == codeLeaf 'check'
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'check'
+		return at
+	end 'bodyOf'
 
 	// changeReturn changes the nearest return into the program's code that the chain of frame records from frame out holds, as an ask does
 	// that finds the green thread in a function of the runtime's whose record is at frame, and says whether it did.
 	export function changeReturn(frame Count) returns bool
 		let context = __Raw.threadContext()
-		let instruction = __Raw.wrappingAdd(__Raw.codeAddress("parallelRunUpTo"), right: inAFrame)
+		let instruction = __Raw.wrappingAdd(bodyOf(__Raw.codeAddress("parallelRunUpTo")), right: inAFrame)
 		let link = __Raw.frameBuffer(wordBytes)
 		__Raw.storeWord(link, offset: 0, value: instruction)
 		return stopAtReturn(context, g: __Raw.loadWord(context, offset: contextGreenOffset), instruction: instruction, stackPointer: frame, framePointer: frame, link: link)
@@ -53,8 +63,13 @@
 
 	let asksBytes = 24 as Count
 
-	// askPauseMicros is how long the asking thread leaves between two asks.
+	// askPauseMicros is the least time that the asking thread leaves between two asks.
 	let askPauseMicros = 20 as Count
+
+	// askPauses is how many pauses, each a microsecond longer than the one before, the asking thread leaves in turn. With one pause alone
+	// the asks can fall in step with a loop of the green thread's, where each finds the same instruction: on the machine model, whose
+	// threads run in turn, for good.
+	let askPauses = 17 as Count
 
 	// asksBegun has a thread of the test's ask a green thread to stop again and again, wherever it is, and gives the record that ends
 	// them. Each ask has the test's watches look again, since what it changed is a state of the green thread that nothing tells.
@@ -80,10 +95,13 @@
 	function asking(context Count)
 		let asks = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
+		var longer = 0 as Count
 		while __Raw.loadAcquire(asks, offset: asksEndOffset) == unset 'asks'
 			askToStop(scheduler, g: __Raw.loadWord(asks, offset: asksOfOffset))
 			testStateChanged(scheduler)
-			sleepMicros(context, micros: askPauseMicros)
+			sleepMicros(context, micros: __Raw.wrappingAdd(askPauseMicros, right: longer))
+			longer = __Raw.wrappingAdd(longer, right: 1)
+			if longer == askPauses then longer = 0
 		end 'asks'
 		__Raw.storeRelease(asks, offset: asksUnderWayOffset, value: unset)
 		testStateChanged(scheduler)

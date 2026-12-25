@@ -26,6 +26,7 @@ end 'switchSlotOffset'
 // slots as many as the xmm registers the convention keeps. A register the convention comes to keep, or one it stops
 // keeping, would otherwise be lost across a switch without a word.
 function requireSwitchLayout()
+	requireStackRecordLayout()
 	let kept = x64InternalCalleeSaved()
 	let gprs = maskCount(kept and classMask(x64Arch, class: RegClass.gpr))
 	let xmms = maskCount(kept and classMask(x64Arch, class: RegClass.xmm))
@@ -60,7 +61,8 @@ export let xmmSlotBytes = 16
 
 // emitStackSwitch writes rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the
 // running stack into the first, goes on the stack of the second with its registers, and returns there, on that stack,
-// with the first record. A stack that has not run returns to rt.greenStart.
+// with the first record. The second's stack record, which it starts with, is the one in use from there on. A stack that has not run
+// returns to rt.greenStart.
 function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	requireSwitchLayout()
 	u.beginSection(SectionKind.intrinsic)
@@ -77,6 +79,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchFrom, at: 0, zero: tebBase, scratch: tebScratch, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
+	emitX64SetStackWord(u, system: system, record: switchTo, limit: argWord(), scratch: tebScratch)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchTo, at: 0, zero: tebBase, scratch: tebScratch, saves: false)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
@@ -156,6 +159,7 @@ function emitGreenStart(mutates u CodeUnit)
 	u.asm.mov(argWord(), src: greenStartWord)
 	u.callRegister(greenStartCode)
 	u.asm.ud2()
+	u.setSectionStack(0)
 end 'emitGreenStart'
 
 // greenStartWord and greenStartCode are the registers of a switch record that rt.greenStart passes and calls: the slots
@@ -172,20 +176,38 @@ let wipeCursor = target.X64Register.r10
 
 let wipeZero = target.X64Register.r8
 
+// wipeArea is how much of the area it still has to zero.
+let wipeArea = target.X64Register.r9
+
+// movedWipeBytes is how much further down rt.stackWipe zeroes where MAXON_MOVE_STACKS has moved the area of the stack in use. A run of
+// that mode has every entry check and every take and give of an area come into the runtime, the ones under a function that wipes
+// among them, which a real run has none of, and what they keep of the registers lies below what the function's calls take.
+export let movedWipeBytes = 16384 as Count
+
 // wipeBlockBytes is what one turn of rt.stackWipe's first loop zeroes, by vector stores of a register it zeroed; the
 // words below the last whole block are zeroed one at a time. It is under a page, so the stores go down the stack a page
 // at a time, as the system grows a thread's stack through its guard page.
 export let wipeBlockBytes = 64 as Count
 
-// emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the xmm and general registers the
-// internal convention lets a call change, then the words below its caller's stack pointer down to the higher of the floor and that
-// pointer less the bytes, and returns with the general registers it used itself zeroed too. Its return address, which its call wrote over
+// emitX64ZeroBlock writes a vector register that is zero over the wipeBlockBytes from the address in base.
+function emitX64ZeroBlock(mutates u CodeUnit, base target.X64Register, zeroed target.X64Register)
+	for k in 0 upto wipeBlockBytes / vectorBytes 'block'
+		encodeMovupsBaseDispReg(u.asm.code, base: base, disp: imm32Of(k * vectorBytes), src: zeroed)
+	end 'block'
+end 'emitX64ZeroBlock'
+
+// emitStackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the xmm and general
+// registers the internal convention lets a call change, then the words below its caller's stack pointer down to that pointer less the
+// stack's depth, and movedWipeBytes further in a run of MAXON_MOVE_STACKS, but not past the low end of the stack, which it reads from
+// the record of the stack in use (switchStackLowOffset, under which lies the stack's guard), then as much of the area above its top as the area's depth, and returns with the general registers it
+// used itself zeroed too. A wipe runs on a thread's own stack or a green thread's, whose record is a switch record. Its return address, which its call wrote over
 // the first of those words, stays at the stack pointer, where a walk of a thread stopped here reads it, as Go's secretEraseRegisters
 // leaves its own (runtime/secret_amd64.s). Every system needs the general registers zeroed, since an
 // exception on Windows writes them onto the thread's stack as a signal writes them onto the signal stack.
 //
 // Where the system has signals it then zeroes, if a signal's handler has run on the thread since the last wipe
-// (contextSignalledOffset), the thread's signal stack, where the system saved the registers of the code the signal stopped.
+// (contextSignalledOffset), the thread's signal stack, where the system saved the registers of the code the signal stopped, and the area that the
+// handlers' own frames have their objects in.
 // The word is read only once no register and no word of the stack holds what the calls left, so a
 // signal that comes after the read saves none of it, and one that came before it has set the word. The word is cleared before the
 // stack is zeroed, so a signal that comes meanwhile sets it again and the stack is zeroed once more. The whole signal
@@ -194,9 +216,8 @@ export let wipeBlockBytes = 64 as Count
 function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
-	let floorWord = x64InternalArg(1)
-	if argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero or floorWord == wipeLow or floorWord == wipeCursor or floorWord == wipeZero 'scratch'
-		panic("backend: the wipe's scratch registers hold its arguments")
+	if argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero 'scratch'
+		panic("backend: the wipe's scratch registers hold its argument")
 	end 'scratch'
 	let changed = changedVectors(ast.TargetArch.x64)
 	for n in changed 'vectors'
@@ -204,7 +225,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	end 'vectors'
 	for n in changedGenerals(ast.TargetArch.x64) 'generals'
 		let r = target.x64RegisterOf(n)
-		if r == argWord() or r == floorWord or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
+		if r == argWord() or r == wipeLow or r == wipeCursor or r == wipeZero or r == wipeArea then continue 'generals'
 		u.asm.bitXor(r, src: r)
 	end 'generals'
 	let zeroed = target.x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
@@ -213,13 +234,35 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	let blocksDone = u.asm.newLabel()
 	let loop = u.asm.newLabel()
 	let done = u.asm.newLabel()
+	u.asm.mov(wipeArea, src: argWord())
+	u.asm.shrImm(wipeArea, imm: stackDepthBits)
+	u.asm.shlImm(argWord(), imm: stackDepthBits)
+	u.asm.shrImm(argWord(), imm: stackDepthBits)
 	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
 	u.asm.lea(wipeLow, base: wipeCursor, disp: imm32Of(wordBytes))
 	u.asm.sub(wipeLow, src: argWord())
-	u.asm.cmp(wipeLow, right: floorWord)
+	emitX64LoadStackWord(u, system: system, dst: wipeCursor)
+	// A moved area's record holds an end below its top (runtime's moveArea).
+	let unmoved = u.asm.newLabel()
+	u.asm.load(argWord(), base: wipeCursor, disp: imm32Of(stackRecordAreaEndOffset))
+	u.asm.load(wipeZero, base: wipeCursor, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.cmp(argWord(), right: wipeZero)
+	u.asm.jcc(MCond.aboveEqual, label: unmoved)
+	u.asm.subImm(wipeLow, imm: imm32Of(movedWipeBytes))
+	// And what rt.moreStack kept in the thread's block for the last check, where the thread has one.
+	emitX64LoadBlock(u, system: system, dst: argWord())
+	u.asm.jumpIfZero(argWord(), label: unmoved)
+	for k in 0 upto threadBlockArgumentsBytes / vectorBytes 'kept'
+		encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(threadBlockArgumentsOffset + k * vectorBytes), src: zeroed)
+	end 'kept'
+	u.asm.bind(unmoved)
+	u.asm.load(wipeCursor, base: wipeCursor, disp: imm32Of(switchStackLowOffset))
+	u.asm.addImm(wipeCursor, imm: imm32Of(stackGuardOf(system)))
+	u.asm.cmp(wipeLow, right: wipeCursor)
 	u.asm.jcc(MCond.aboveEqual, label: floorReady)
-	u.asm.mov(wipeLow, src: floorWord)
+	u.asm.mov(wipeLow, src: wipeCursor)
 	u.asm.bind(floorReady)
+	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
 	// One word first: the return address leaves the stack pointer 8 bytes off the alignment that keeps a block in one cache line.
 	u.asm.bitXor(wipeZero, src: wipeZero)
 	emitWipeWord(u, wiped: blocks)
@@ -227,9 +270,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.subImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
 	u.asm.cmp(wipeCursor, right: wipeLow)
 	u.asm.jcc(MCond.below, label: blocksDone)
-	for k in 0 upto wipeBlockBytes / vectorBytes 'block'
-		encodeMovupsBaseDispReg(u.asm.code, base: wipeCursor, disp: imm32Of(k * vectorBytes), src: zeroed)
-	end 'block'
+	emitX64ZeroBlock(u, base: wipeCursor, zeroed: zeroed)
 	u.asm.jmp(blocks)
 	u.asm.bind(blocksDone)
 	u.asm.addImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
@@ -238,13 +279,30 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	emitWipeWord(u, wiped: done)
 	u.asm.jmp(loop)
 	u.asm.bind(done)
+	let areaDone = u.asm.newLabel()
+	u.asm.jumpIfZero(wipeArea, label: areaDone)
+	emitX64LoadStackWord(u, system: system, dst: wipeLow)
+	u.asm.load(wipeLow, base: wipeLow, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.mov(wipeCursor, src: wipeLow)
+	u.asm.add(wipeCursor, src: wipeArea)
+	u.asm.bitXor(wipeArea, src: wipeArea)
+	u.asm.jmp(blocks)
+	u.asm.bind(areaDone)
 	if hasSignals(system) 'signalled'
 		let clean = u.asm.newLabel()
+		let handlers = u.asm.newLabel()
 		emitLoadContext(u, system: system, dst: wipeZero)
 		u.asm.load(wipeCursor, base: wipeZero, disp: imm32Of(contextSignalledOffset))
 		u.asm.jumpIfZero(wipeCursor, label: clean)
 		u.asm.movImm(wipeCursor, imm: 0)
 		u.asm.store(wipeZero, disp: imm32Of(contextSignalledOffset), src: wipeCursor)
+		u.asm.load(wipeLow, base: wipeZero, disp: imm32Of(contextHandlerRecordOffset + stackRecordAreaTopOffset))
+		u.asm.load(wipeCursor, base: wipeZero, disp: imm32Of(contextHandlerRecordOffset + stackRecordAreaEndOffset))
+		u.asm.bind(handlers)
+		u.asm.subImm(wipeCursor, imm: imm32Of(wordBytes))
+		u.asm.store(wipeCursor, disp: 0, src: wipeArea)
+		u.asm.cmp(wipeCursor, right: wipeLow)
+		u.asm.jcc(MCond.above, label: handlers)
 		u.asm.load(wipeLow, base: wipeZero, disp: imm32Of(contextSignalStackOffset))
 		u.asm.lea(wipeCursor, base: wipeLow, disp: faultStackGuarantee)
 		u.asm.jmp(blocks)
@@ -257,6 +315,16 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackWipe'
+
+// stackGuardOf is the guard at the low end of a stack's reserve, the runtime's stackGuardBytes.
+function stackGuardOf(system ast.TargetSystem) returns Count
+	return match system 'system'
+		linux gives linuxPageBytes
+		macos gives macosPageBytes
+		windows gives windowsPageBytes
+		wasi gives panic("backend: wasi has no stack with a guard")
+	end 'system'
+end 'stackGuardOf'
 
 // emitWipeWord zeroes the next word of a wipe, and goes to a label where none is left.
 function emitWipeWord(mutates u CodeUnit, wiped LabelID)
@@ -344,7 +412,7 @@ function emitSwitchAsked(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextGreenOffset))
 	u.asm.lea(askedWord, base: askedWord, disp: imm32Of(greenSwitchOffset))
 	u.asm.store(askedContext, disp: imm32Of(contextSwitchFromOffset), src: askedWord)
-	u.asm.load(askedWord, base: askedContext, disp: imm32Of(contextSchedSwitchOffset))
+	u.asm.lea(askedWord, base: askedContext, disp: imm32Of(contextSwitchOffset))
 	u.asm.store(askedContext, disp: imm32Of(contextSwitchToOffset), src: askedWord)
 	u.asm.movImm(askedWord, imm: intentAsked)
 	u.asm.store(askedContext, disp: imm32Of(contextIntentOffset), src: askedWord)
@@ -384,12 +452,6 @@ function emitPreemptGenerals(mutates u CodeUnit, saves bool) returns Count
 	end 'generals'
 	return at
 end 'emitPreemptGenerals'
-
-// emitX64CallCodeAt calls the code whose address the word at offset of the record in holder names, through rax.
-function emitX64CallCodeAt(mutates u CodeUnit, holder target.X64Register, offset Count)
-	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
-	u.callRegister(target.X64Register.rax)
-end 'emitX64CallCodeAt'
 
 // isFrameKept is whether rt.asyncPreempt stores a register apart from its frame record: every one but the stack pointer and rbp,
 // which the record holds.
@@ -455,8 +517,7 @@ end 'emitLoadContext'
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
 	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
-	emitX64CallCodeAt(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
-	u.asm.ret()
+	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
 end 'emitPreemptHandler'
 
 // ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
@@ -474,18 +535,56 @@ let x64HandlerContext = target.X64Register.rax
 
 let arm64HandlerContext = target.Arm64Register.x9
 
+// x64HandlerRecord holds the stack record that a handler puts in use, and x64HandlerWord a word that it found.
+let x64HandlerRecord = target.X64Register.r11
+
+let x64HandlerWord = target.X64Register.r10
+
+// x64HandlerKeptBytes is what a handler keeps on its stack: the limit's word, a word that aligns the stack for the call, and at
+// x64HandlerWordAt the word for the running stack.
+let x64HandlerKeptBytes = 24 as Count
+
+let x64HandlerWordAt = 16 as Count
+
 // emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
 // rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, the note that the signal came,
-// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext.
+// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext. The stack record in use is the
+// thread's of its handlers from here on, and the word that the handler found and the one of the limit lie on the stack until
+// emitX64SignalHandlerCall gives them back: the stopped code goes on with them, or, inside another handler, that one. Each is kept as it
+// is, since the code may have been stopped between the writes of the two.
 function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
+	let start = u.asm.pos()
 	u.asm.mov(argWord(), src: target.X64Register.rdx)
 	match contextless 'contextless'
 		leave then emitX64LeaveContextless(u)
-		serve then emitX64NoteSignal(u)
+		serve then emitX64ServeContextless(u)
 	end 'contextless'
+	u.asm.subImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
+	_ = describeWrittenFrame(u, start: start, size: x64HandlerKeptBytes)
+	emitX64LoadStackWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
+	u.asm.store(target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt), src: x64HandlerWord)
+	emitX64LoadLimitWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
+	u.asm.store(target.X64Register.rsp, disp: 0, src: x64HandlerWord)
+	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, limit: x64HandlerWord, scratch: x64HandlerWord)
 end 'emitX64SignalHandlerEntry'
+
+// emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
+// the record in holder names, gives the word for the running stack and the limit's back as the handler found them, and returns.
+function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count, contextless ContextlessThread)
+	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
+	u.callRegister(target.X64Register.rax)
+	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt))
+	u.asm.storeFsAt(stackWordDisp, src: x64HandlerWord)
+	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
+	u.asm.storeFsAt(stackLimitDisp, src: x64HandlerWord)
+	match contextless 'contextless'
+		leave then u.asm.addImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
+		serve then u.asm.mov(target.X64Register.rsp, src: x64HandlerReturn)
+	end 'contextless'
+	u.asm.ret()
+end 'emitX64SignalHandlerCall'
 
 // emitX64NoteSignal notes in the thread's context, where the thread has one, that a signal's handler has run on its signal stack
 // (contextSignalledOffset), which every handler that comes back to the code it stopped does: rt.stackWipe reads it. It changes rax.
@@ -503,12 +602,97 @@ function emitX64StoreSignalled(mutates u CodeUnit)
 end 'emitX64StoreSignalled'
 
 // emitX64LeaveContextless returns from a handler on a thread with no context, and on every other notes the signal and goes on with
-// the thread's context in x64HandlerContext.
+// the thread's context in x64HandlerContext and its handlers' stack record in x64HandlerRecord.
 function emitX64LeaveContextless(mutates u CodeUnit)
 	let held = u.asm.newLabel()
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
 	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
 	u.asm.ret()
 	u.asm.bind(held)
-	emitX64StoreSignalled(u)
+	emitX64HeldContext(u)
 end 'emitX64LeaveContextless'
+
+// x64HandlerReturn keeps the stack pointer that a handler which serves every thread was called with, and arm64HandlerReturn on arm64, in a
+// register that the code it calls keeps: the return from the signal gives the stopped code's own back.
+let x64HandlerReturn = target.X64Register.rbx
+
+let arm64HandlerReturn = target.Arm64Register.x19
+
+// madeRecordBytes is the room of a stack record that code makes at the stack pointer for a thread which has none, with an area above it.
+function madeRecordBytes() returns Count
+	return addCounts(stackRecordBytes, b: handlerAreaBytes)
+end 'madeRecordBytes'
+
+// emitX64MadeRecord makes such a record in the room that the stack pointer has taken for it, with no limit, and has its address in record,
+// given a register that holds 0.
+function emitX64MadeRecord(mutates u CodeUnit, zero target.X64Register, record target.X64Register)
+	let sp = target.X64Register.rsp
+	for word in 0 upto stackRecordBytes / wordBytes 'empty'
+		u.asm.store(sp, disp: imm32Of(target.product(word, b: wordBytes)), src: zero)
+	end 'empty'
+	emitX64AreaBlock(u, holder: sp, record: 0, from: stackRecordBytes, bytes: handlerAreaBytes, scratch: record)
+	u.asm.mov(record, src: sp)
+end 'emitX64MadeRecord'
+
+// The words that code which C calls keeps for as long as it runs: the word for the running stack and the limit's after it.
+let fromCKeptBytes = 16
+
+// emitX64EnterFromC starts what code that C calls runs of the runtime's, on whatever thread, with a stack record of its own in use from here on. Every
+// entry from C into compiled code goes through it, or through emitArm64EnterFromC. C may call on a stack that it made, on a signal's, on a
+// thread that it made, in the middle of a take on the record that the thread has in use, and under a function of the program that it was called
+// by. So no entry asks which of them it is: the record is at the stack pointer, has no limit, and has an area of handlerAreaBytes above it. The
+// area grows on a thread that has a context (runtime/areas.maxon, isOwnArea), and what the entry runs gives the last block back at its end
+// (endEntryArea); where a worker's thread has none, the link holds what the entry may run to the first block (rolereach.maxon). The objects of
+// the frames above lie in the area of another record, which nothing touches meanwhile. The words that the thread had are kept at keeps from rbp, for emitX64LeaveToC, which gives them
+// back. It changes rax, r10, r11 and the stack pointer, so it comes once the registers of C's arguments are stored, and what the caller has in its
+// frame it finds from rbp.
+function emitX64EnterFromC(mutates u CodeUnit, system ast.TargetSystem, keeps Imm32)
+	let found = target.X64Register.rax
+	let record = target.X64Register.r11
+	emitX64LoadLimitWord(u, system: system, dst: found)
+	u.asm.store(target.X64Register.rbp, disp: x64KeptLimitAt(keeps), src: found)
+	emitX64LoadStackWord(u, system: system, dst: found)
+	u.asm.store(target.X64Register.rbp, disp: keeps, src: found)
+	u.asm.movImm(found, imm: 0)
+	x64ReserveStack(u.asm.code, bytes: madeRecordBytes(), probes: true)
+	emitX64MadeRecord(u, zero: found, record: record)
+	emitX64SetStackWord(u, system: system, record: record, limit: record, scratch: target.X64Register.r10)
+end 'emitX64EnterFromC'
+
+// emitX64LeaveToC gives the words back that emitX64EnterFromC kept. It changes rax and r10.
+function emitX64LeaveToC(mutates u CodeUnit, system ast.TargetSystem, keeps Imm32)
+	let found = target.X64Register.rax
+	let scratch = target.X64Register.r10
+	u.asm.load(found, base: target.X64Register.rbp, disp: keeps)
+	emitX64StoreStackWord(u, system: system, record: found, scratch: scratch)
+	u.asm.load(found, base: target.X64Register.rbp, disp: x64KeptLimitAt(keeps))
+	emitX64StoreLimitWord(u, system: system, limit: found, scratch: scratch)
+end 'emitX64LeaveToC'
+
+function x64KeptLimitAt(keeps Imm32) returns Imm32
+	return try keeps + imm32Of(wordBytes) otherwise panic("backend: a frame past 2 GiB")
+end 'x64KeptLimitAt'
+
+// emitX64ServeContextless goes on in a handler on every thread. One with no context has no stack record: the handler makes one on the
+// stack that it was called on, with an area above it, and has its address in x64HandlerRecord.
+function emitX64ServeContextless(mutates u CodeUnit)
+	let held = u.asm.newLabel()
+	let placed = u.asm.newLabel()
+	let sp = target.X64Register.rsp
+	u.asm.mov(x64HandlerReturn, src: sp)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
+	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
+	u.asm.lea(sp, base: sp, disp: negatedImm32(madeRecordBytes()))
+	emitX64MadeRecord(u, zero: x64HandlerContext, record: x64HandlerRecord)
+	u.asm.jmp(placed)
+	u.asm.bind(held)
+	emitX64HeldContext(u)
+	u.asm.bind(placed)
+end 'emitX64ServeContextless'
+
+// emitX64HeldContext notes the signal in the context in x64HandlerContext, never 0, and has x64HandlerRecord address the stack record
+// of the thread's handlers.
+function emitX64HeldContext(mutates u CodeUnit)
+	emitX64StoreSignalled(u)
+	u.asm.lea(x64HandlerRecord, base: x64HandlerContext, disp: imm32Of(contextHandlerRecordOffset))
+end 'emitX64HeldContext'

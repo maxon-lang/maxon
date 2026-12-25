@@ -1,0 +1,79 @@
+// A green thread's stack grows between enterBlocking and exitBlocking after the monitor took its processor, while another green thread's
+// stack grows on that very processor: neither takes anything of the processor's for its new stack (stackGrown), and each goes on.
+// with: runtime/watches
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+//> the monitor took the processor: true
+//> the calls in the blocking call add up to 2001000, over 256 KiB: true
+//> the other's calls add up to 2001000, over 256 KiB: true
+
+typealias TestWord = int(0 to 1000)
+
+let testDepth = 2000 as Count
+
+let testGrownBytes = 262144 as Count
+
+let testSchedulerOffset = 0 as Count
+
+let testRetakesOffset = 8 as Count
+
+let testSeenBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldSmallStacks)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let blocker = greenSpawn(__Raw.codeAddress("testBlocker"))
+		greenReady(blocker)
+		_ = greenAwait(blocker)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testBlocker(g Count) returns Count
+		let scheduler = schedulerOfThread()
+		let other = greenSpawn(__Raw.codeAddress("testOther"))
+		let seen = alloc(testSeenBytes)
+		__Raw.storeWord(seen, offset: testSchedulerOffset, value: scheduler)
+		__Raw.storeWord(seen, offset: testRetakesOffset, value: __Raw.loadAcquire(scheduler, offset: schedRetakesOffset))
+		// Queued on this processor, which another thread takes over with it.
+		greenReady(other)
+		enterBlocking()
+		watchOnThread(__Raw.codeAddress("testTaken"), argument: seen)
+		let sum = testDeep(testDepth)
+		exitBlocking()
+		print("the monitor took the processor: {testTaken(seen) == set}\n")
+		free(seen)
+		testSay("the calls in the blocking call", sum: testGrown(g, sum: sum))
+		testSay("the other's calls", sum: greenAwait(other))
+		return 0
+	end 'testBlocker'
+
+	function testOther(g Count) returns Count
+		return testGrown(g, sum: testDeep(testDepth))
+	end 'testOther'
+
+	// testGrown is the sum, or 0 where the stack of the green thread is not as large as the calls that made it take.
+	function testGrown(g Count, sum Count) returns Count
+		return sum if spanBytes(switchedStackSpan(g)) >= testGrownBytes else 0
+	end 'testGrown'
+
+	function testSay(which String, sum Count)
+		print("{which} add up to {sum}, over 256 KiB: {sum != 0}\n")
+	end 'testSay'
+
+	// testTaken is whether the monitor has taken a processor since the words that it is given were written.
+	function testTaken(seen Count) returns Count
+		let retakes = __Raw.loadAcquire(__Raw.loadWord(seen, offset: testSchedulerOffset), offset: schedRetakesOffset)
+		return set if retakes > __Raw.loadWord(seen, offset: testRetakesOffset) else unset
+	end 'testTaken'
+
+	// testDeep adds up the levels of its calls, each of which keeps more words over the one below it than registers do.
+	function testDeep(n Count, a TestWord = 1, b TestWord = 2, c TestWord = 3, d TestWord = 4, e TestWord = 5, f TestWord = 6, h TestWord = 7, i TestWord = 8) returns Count
+		if n == 0 then return 0
+		let below = testDeep(__Raw.wrappingSub(n, right: 1), a: a, b: b, c: c, d: d, e: e, f: f, h: h, i: i)
+		if a + b + c + d + e + f + h + i != 36 then panic("a level's arguments are not what it was given")
+		return __Raw.wrappingAdd(below, right: n)
+	end 'testDeep'
+#endif

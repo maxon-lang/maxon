@@ -48,9 +48,9 @@ Register pools and calling conventions are defined in `maxon-bin/backend/targets
 
 | Role | x64 | arm64 |
 | --- | --- | --- |
-| Allocatable GPRs | 14 (`rax, rcx, rdx, rsi, rdi, r8..r11` caller-saved; `rbx, r12..r15` callee-saved) | 25 (`x0..x14` caller-saved; `x19..x28` callee-saved) |
+| Allocatable GPRs | 14 (`rax, rcx, rdx, rsi, rdi, r8..r11` caller-saved; `rbx, r12..r15` callee-saved) | 24 (`x0..x14` caller-saved; `x19..x27` callee-saved) |
 | Allocatable float/vector | 16 (`xmm0..xmm5` caller-saved; `xmm6..xmm15` callee-saved) | 32 (`d0..d7, d16..d31` caller-saved; `d8..d15` callee-saved) |
-| Never allocated | `rsp`, `rbp` | `x15`, `x16`, `x17`, `x18`, `x29`, `x30`, `sp` |
+| Never allocated | `rsp`, `rbp` | `x15`, `x16`, `x17`, `x18`, `x28`, `x29`, `x30`, `sp` |
 | Internal integer args | `rcx, rdx, rax, r9, rsi, rdi` | `x0..x7` |
 | Internal float args | `xmm0..xmm5` | `d0..d7` |
 | Result / float result / second result / error flag | `r8` / `xmm0` / `r9` / `r10` | `x0` / `d0` / `x1` / `x9` |
@@ -93,6 +93,8 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   value that every hot path stores before reading it, or a parameter still unread that every hot edge of the loop
   reloads for it (`maxon-bin/backend/backedge.maxon`). A call or an inner loop has it in memory; only the back edge would hold it in
   a register.
+  Nor is a register that holds the base of the stack's area (`MKind.areaBase`), which spilling drops and reads again from
+  the frame.
 
 ## Liveness, spilling and rematerialization
 

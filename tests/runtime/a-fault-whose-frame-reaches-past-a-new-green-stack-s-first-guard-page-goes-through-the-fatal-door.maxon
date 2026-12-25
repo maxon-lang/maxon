@@ -5,6 +5,7 @@
 // a few hundred bytes above the end of the stack's committed page, and calls a function whose frame of under a page goes into
 // the guard untouched, which faults at once: its fault's frame reaches more than a page below the committed part on every
 // host, into the guard pages a new stack lays for the host's frame below an untouched one, so the fault goes through the door.
+// with: runtime/frames
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // expect-exit: 2
 // expect-stderr: panic: nil pointer or invalid memory access at rip=0x
@@ -13,9 +14,6 @@
 // testPageBytes is the system's page.
 let testPageBytes = 4096 as Count
 
-// testMarkBytes is the size of the buffer that marks where a frame lies.
-let testMarkBytes = 16 as Count
-
 // testRoom is how far above the end of the committed page main's deepest frame lies at most: more than a frame of descend
 // and of the call below it take before its frame, so no write of theirs touches the guard.
 let testRoom = 512 as Count
@@ -23,10 +21,13 @@ let testRoom = 512 as Count
 // testPadBytes is the frame of the faulting function, under a page, so its prologue touches none of it.
 let testPadBytes = 3584 as Count
 
+// testPadWords picks a word of the pad's first half.
+let testPadWords = 0x7F8 as Count
+
 function main() returns ExitCode
 	greenYield()
 	write(standardOutputStream, text: "a fault's frame reaches past the first guard page\n")
-	let here = __Raw.frameBuffer(testMarkBytes)
+	let here = callersFrame()
 	let floor = testCommittedEnd(here)
 	return 0 if testDescend(floor) == 0 else 1
 end 'main'
@@ -51,7 +52,7 @@ end 'testCommitted'
 
 // testDescend recurses until its frame lies within testRoom of the end of the committed page, and faults there.
 function testDescend(floor Count) returns Count
-	let here = __Raw.frameBuffer(testMarkBytes)
+	let here = callersFrame()
 	if __Raw.wrappingSub(here, right: floor) <= testRoom 'deepest'
 		return __Raw.callCode1(__Raw.codeAddress("testFaultBelow"), arg1: 0)
 	end 'deepest'
@@ -59,8 +60,9 @@ function testDescend(floor Count) returns Count
 end 'testDescend'
 
 // testFaultBelow reads through nowhere, nil, before it writes anything of its frame. It is called by its address, so it is not inlined
-// into testDescend, whose every frame would then be the pad.
+// into testDescend, whose every frame would then be the pad. The pad is only read, at a place that the code does not know, so it is an
+// object that stays in the frame, whole.
 function testFaultBelow(nowhere Count) returns Count
 	let pad = __Raw.frameBuffer(testPadBytes)
-	return __Raw.wrappingAdd(__Raw.loadWord(nowhere, offset: 0), right: pad)
+	return __Raw.loadWord(pad, offset: __Raw.loadWord(nowhere, offset: 0) and testPadWords)
 end 'testFaultBelow'

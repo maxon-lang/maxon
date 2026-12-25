@@ -34,6 +34,21 @@ allocator code.
    grows by a copy and never goes back to the system; links need no spine. The stacks' own words (`centralStacksOffset`) are in the
    page of the central record, a heap's record that no thread owns.
 
+## The locks of the slow paths
+
+The page heap's lock (`pagesLockOffset`) and the central record's (`pagesCentralLockOffset`) are taken by `lockHeap`, or by
+`tryLockHeap` which never waits (`runtime/pages.maxon`), under two rules:
+
+- **No lock under them.** A thread may take one while it holds any other lock of the runtime's, a trim's and a release pass's
+  among them, and takes none while it holds one, the other of the two among them: a lock may be held by a thread that needs a
+  run of pages, so these are the last a thread takes. Every lock of the runtime's ends the program with a fatal error for a
+  thread that holds one of the two (the exit claim alone, the fatal door's, is taken under any).
+- **Never on a green thread's stack**, as Go takes `mheap.lock` on the system stack alone (`mheap.go`): `lockHeap` ends the program
+  with a fatal error there. What takes one of them for code that may be on a green thread (`pageAlloc`, `chunkAlloc`, `pageFree`,
+  `pageExtend`, `newChunk`, `takeCentral`, `giveCentral`, `trimCentral`, `pagesMonitored`, `HeapStats.scavenge()`) goes to its
+  thread's own stack first, through `callOnWorkerStack` (`rt.onWorkerStack`, which calls where it stands on any other stack).
+  The fast paths of `alloc` and `free`, which take neither, stay where they are.
+
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `allocUncountedUnzeroed`, `free`, and `freeUncounted`.
 
@@ -93,7 +108,7 @@ its objects.
   - *Give* (`giveStep`): the claimed pages of up to `trimPages` pages of one arena go back to the page heap, without the central lock.
 
   While pages are claimed, `takeCentral` drops the counted slots of its one batch that touch one, so no slot of a claimed page leaves the
-  record; where none of the batch is left, the caller carves. The lock order is trim, central, pages.
+  record; where none of the batch is left, the caller carves. The trim holds its own lock and at most one of the two others at a time.
 - **Letting a waiter in.** An unlock hands the lock to nobody, so a trim that locked again at once would keep a waiter out hold
   after hold. A thread that finds the central lock held counts its wait, and that it was served once it has the lock
   (`lockCentral`); after each hold the trim stays off the lock while the two counts differ, until one waiter has had it or 100 µs
@@ -141,7 +156,7 @@ them fails. A hold of the page heap's lock examines at most `releasePiecePages` 
 back; a hold may find no piece.
 
 The pieces of a release pass are taken one at a time under the release's lock (`pagesReleaseLockOffset`), which guards the
-pass's place. It comes after the trim's and the central record's locks and before the page heap's: whoever holds it takes no
+pass's place. It comes before the page heap's lock, and no thread that holds that one or the central record's takes it: whoever holds it takes no
 other lock but the page heap's, and no thread that holds the page heap's takes it. A take's release for growth takes the page
 heap's lock alone, as Go's `allocSpan` scavenges, so no take waits for another release's system call; several pieces may then
 be away at once, and `pagesAwayOffset` sums their committed pages.

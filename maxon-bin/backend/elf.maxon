@@ -8,8 +8,9 @@
 // a foreign type calls the system's libraries) also holds what the system's loader reads when it is the one asked to start
 // the file: the read-only segment ends with the tables of the imports, and the data segment with a word for each import, zero
 // in the file, and then the dynamic section, which PT_DYNAMIC names. The loader writes those words alone and jumps to the same
-// entry; the kernel reads none of it. PT_GNU_STACK keeps the loader from making the stacks executable. Where C calls code of the image, the read-only
-// segment has the frames of the code too (frametable.maxon), before the tables, which PT_GNU_EH_FRAME names.
+// entry; the kernel reads none of it. PT_GNU_STACK keeps the loader from making the stacks executable. On x64, PT_TLS has it give each
+// thread of the process the two words of its running stack below its thread pointer (stackrecord.maxon), as Go's linker has g there. Where C calls
+// code of the image, the read-only segment has the frames of the code too (frametable.maxon), before the tables, which PT_GNU_EH_FRAME names.
 
 // elfLoadAddress is where the image is loaded, maxon's: the address of the first byte of the file.
 let elfLoadAddress = 0x400000 as Count
@@ -65,7 +66,7 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let binds = imports.count() > 0
 	let binding = ElfBinding.of(imports)
 	let framed = layout.frames.isSome()
-	let boundHeaderCount = elfImportingHeaderCount if binds else elfStaticHeaderCount
+	let boundHeaderCount = elfImportingHeaders(arch) if binds else elfStaticHeaderCount
 	let headerCount = target.sum(boundHeaderCount, b: 1) if framed else boundHeaderCount
 	let headersSize = target.sum(elfHeaderBytes, b: target.product(elfProgramHeaderBytes, b: headerCount))
 	let codeOffset = target.alignUp(headersSize, alignment: codeBoundary(arch))
@@ -117,6 +118,9 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 		pushProgramHeader(w, kind: target.elfProgramDynamic, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dynamicOffset, address: elfAddress(dynamicOffset), size: dynamic.count(), alignment: wordBytes)
 		// Go's PT_GNU_STACK (cmd/link/internal/ld/elf.go): a header of no bytes whose flags are the stacks' access.
 		pushProgramHeader(w, kind: target.elfProgramGnuStack, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: 0, address: 0, size: 0, alignment: wordBytes)
+		// The program's block of the thread-local data ends at the thread pointer in the ABI of x64 (Drepper's variant II), which glibc and musl
+		// both have. No byte of it is in the file: the words are 0 at first.
+		if hasThreadLocalWords(arch) then pushMappedHeader(w, kind: target.elfProgramTls, flags: target.elfSegmentRead, fileOffset: dataOffset, address: elfAddress(dataOffset), fileBytes: 0, memoryBytes: threadPointerOffset, alignment: threadPointerOffset)
 	end 'binds'
 	if framed then pushProgramHeader(w, kind: target.elfProgramGnuFrames, flags: target.elfSegmentRead, fileOffset: framesOffset, address: elfAddress(framesOffset), size: frames.count(), alignment: elfFramesAlignment)
 	var file = ByteArray.create(target.sum(dataOffset, b: dataLength))
@@ -128,6 +132,15 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	end 'tables'
 	return Image.make(file, format: ast.ImageFormat.elf, base: elfLoadAddress, textRva: codeOffset, constRva: constOffset, dataRva: dataOffset, iatRva: wordsOffset if binds else 0, importSlots: imports.count(), codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset)
 end 'buildElfImage'
+
+// hasThreadLocalWords is whether the words of a thread's running stack lie at its thread pointer: x64's do, and arm64 has a register for them.
+function hasThreadLocalWords(arch ast.TargetArch) returns bool
+	return arch == ast.TargetArch.x64
+end 'hasThreadLocalWords'
+
+function elfImportingHeaders(arch ast.TargetArch) returns Count
+	return table.successor(elfImportingHeaderCount) if hasThreadLocalWords(arch) else elfImportingHeaderCount
+end 'elfImportingHeaders'
 
 // elfAddress is where the byte at an offset of the file is loaded.
 function elfAddress(fileOffset Count) returns Count
@@ -313,15 +326,20 @@ end 'elfMachineOf'
 // pushProgramHeader writes a program header of the type kind for size bytes of the file from fileOffset, which are at
 // address, with as many bytes in memory as in the file.
 function pushProgramHeader(mutates w ByteArray, kind Count, flags Count, fileOffset Count, address Count, size Count, alignment Count)
+	pushMappedHeader(w, kind: kind, flags: flags, fileOffset: fileOffset, address: address, fileBytes: size, memoryBytes: size, alignment: alignment)
+end 'pushProgramHeader'
+
+// pushMappedHeader is pushProgramHeader of bytes that are more in memory than in the file.
+function pushMappedHeader(mutates w ByteArray, kind Count, flags Count, fileOffset Count, address Count, fileBytes Count, memoryBytes Count, alignment Count)
 	target.pushU32(w, v: kind)
 	target.pushU32(w, v: flags)
 	target.pushU64(w, v: fileOffset)
 	target.pushU64(w, v: address)
 	target.pushU64(w, v: address)
-	target.pushU64(w, v: size)
-	target.pushU64(w, v: size)
+	target.pushU64(w, v: fileBytes)
+	target.pushU64(w, v: memoryBytes)
 	target.pushU64(w, v: alignment)
-end 'pushProgramHeader'
+end 'pushMappedHeader'
 
 // elfSegments are the PT_LOAD segments of the ELF image the link made, as a loader maps them.
 function elfSegments(file ByteArray) returns LoadSegments

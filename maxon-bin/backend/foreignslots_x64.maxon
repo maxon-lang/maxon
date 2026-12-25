@@ -12,7 +12,7 @@
 
 // The frame of Win64's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
 // arguments; below it the flags and the registers that Win64 has a callee keep and the internal convention does not, C's two words of
-// float modes, the word of its errors, and the record of its registers at the stack pointer.
+// float modes, the word of its errors, the words of the running stack that it left, and the record of its registers.
 let slotStubReturn = 8
 
 let slotCallerStack = slotStubReturn + 8
@@ -32,7 +32,12 @@ let slotX87Modes = slotSseModes - 4
 
 let slotErrors = slotX87Modes - 8
 
-let slotLocalBytes = 16 as Count
+let slotStackWords = slotErrors - fromCKeptBytes
+
+let slotLocalBytes = 16 + fromCKeptBytes
+
+// slotRecordDisp is where the record of the registers lies from rbp, at the stack pointer until the entry takes more of the stack.
+let slotRecordDisp = slotSavedDisp - foreignFrameBytes - slotLocalBytes
 
 // The state of the flags and of an exception record that the handler reads: EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_TARGET_UNWIND
 // and EXCEPTION_COLLIDED_UNWIND, any of which says that frames are being left, and the bit of a code that says a program raised it and not the system.
@@ -137,8 +142,8 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: slotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
-	emitSlotServed(u, errors: slotErrors)
-	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
+	emitSlotServed(u, system: ast.TargetSystem.windows, errors: slotErrors, keeps: slotStackWords, record: slotRecordDisp)
+	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rbp, disp: slotRecordDisp + foreignFrameResultFloatsOffset)
 	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
 	u.asm.lea(rsp, base: rbp, disp: slotSavedDisp)
 	for register in entryRestores 'restores'
@@ -151,8 +156,10 @@ function emitSlotEntry(mutates u CodeUnit)
 end 'emitSlotEntry'
 
 // emitSlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made at the stack
-// pointer, and leaves the result word in rax. The word at errors of the frame is the entry's own, and holds C's errors meanwhile.
-function emitSlotServed(mutates u CodeUnit, errors Imm32)
+// pointer, at record from rbp, and leaves the result word in rax. The word at errors of the frame is the entry's own, and holds C's errors meanwhile,
+// and the ones at keeps the thread's words of its running stack (emitX64EnterFromC).
+function emitSlotServed(mutates u CodeUnit, system ast.TargetSystem, errors Imm32, keeps Imm32, record Imm32)
+	emitX64EnterFromC(u, system: system, keeps: keeps)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
 	u.asm.store(rbp, disp: errors, src: resultWord())
 	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
@@ -160,11 +167,12 @@ function emitSlotServed(mutates u CodeUnit, errors Imm32)
 	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
 	u.asm.sub(argWord(), src: rax)
 	u.asm.shrImm(argWord(), imm: slotStubShift)
-	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.lea(x64InternalArg(1), base: rbp, disp: record)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
 	u.asm.load(argWord(), base: rbp, disp: errors)
 	u.asm.store(rbp, disp: errors, src: resultWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
+	emitX64LeaveToC(u, system: system, keeps: keeps)
 	u.asm.load(rax, base: rbp, disp: errors)
 end 'emitSlotServed'
 
@@ -195,8 +203,8 @@ function emitSlotHandler(mutates u CodeUnit)
 end 'emitSlotHandler'
 
 // The frame of System V's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's stack arguments; below it C's two
-// words of float modes, the word of its errors and a word that keeps the stack pointer a multiple of 16, and the record of C's registers at the
-// stack pointer.
+// words of float modes, the word of its errors, the thread's two words of its running stack and a word that keeps the stack pointer a multiple of 16,
+// and the record of C's registers.
 let sysVSlotCallerStack = 16
 
 let sysVSlotStackArguments = sysVSlotCallerStack + 8
@@ -207,7 +215,11 @@ let sysVSlotX87Modes = sysVSlotSseModes - 4
 
 let sysVSlotErrors = sysVSlotX87Modes - 8
 
-let sysVSlotLocalBytes = 24 as Count
+let sysVSlotStackWords = sysVSlotErrors - fromCKeptBytes
+
+let sysVSlotLocalBytes = 24 + fromCKeptBytes
+
+let sysVSlotRecordDisp = -(foreignFrameBytes + sysVSlotLocalBytes)
 
 // emitSysVForeignSlots writes the section for x64-linux.
 function emitSysVForeignSlots(mutates u CodeUnit)
@@ -240,11 +252,11 @@ function emitSysVSlotEntry(mutates u CodeUnit)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: sysVSlotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
-	emitSlotServed(u, errors: sysVSlotErrors)
-	u.asm.load(rdx, base: rsp, disp: sysVSlotWord(foreignFrameResultWordsOffset, index: 1))
+	emitSlotServed(u, system: ast.TargetSystem.linux, errors: sysVSlotErrors, keeps: sysVSlotStackWords, record: sysVSlotRecordDisp)
+	u.asm.load(rdx, base: rbp, disp: sysVSlotRecordDisp + sysVSlotWord(foreignFrameResultWordsOffset, index: 1))
 	for index in 0 upto x64StubResultWords(ast.TargetSystem.linux) 'results'
-		let disp = sysVSlotWord(foreignFrameResultFloatsOffset, index: index as Count)
-		u.asm.loadFloatWord(stubResultFloat(ast.TargetSystem.linux, number: index as Count), base: rsp, disp: disp)
+		let disp = sysVSlotRecordDisp + sysVSlotWord(foreignFrameResultFloatsOffset, index: index as Count)
+		u.asm.loadFloatWord(stubResultFloat(ast.TargetSystem.linux, number: index as Count), base: rbp, disp: disp)
 	end 'results'
 	u.asm.loadFloatModes(rbp, sse: sysVSlotSseModes, x87: sysVSlotX87Modes)
 	x64LeaveFrame(u)

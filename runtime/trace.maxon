@@ -63,6 +63,10 @@ let noRegisters = 0 as Count
 // noFailingStack stands for the registers where no stack of the running thread failed: a deadlock is every green thread's.
 let noFailingStack = 1 as Count
 
+// fullStack stands for the registers where the stack that a green thread left for the worker's has no room for a function more: its list
+// starts at that function, as after the fault that a full stack of a thread's own ends in.
+let fullStack = 2 as Count
+
 // dumpLineBytes is the room a line is made in, past the longest line the dump writes; the list of a trace may be longer,
 // and is then written in pieces, each once it is traceLineMost long, which leaves room for any item.
 let dumpLineBytes = 496 as Count
@@ -159,8 +163,14 @@ enum RunningStack
 	neither
 end 'RunningStack'
 
-// runningStack is threadStack of either stack of the running thread, its green thread's or its own. The bounds of the green thread's are
-// its switch record's (switchedStackTop), since the running thread may be off that stack.
+// greenStackHolds is stackHolds of the stack of the green thread g. Its bounds are its switch record's (switchedStackSpan), since
+// the thread that runs it may be off that stack.
+function greenStackHolds(g Count, live Count, sets low Count, sets high Count) returns bool
+	let span = switchedStackSpan(g)
+	return stackHolds(live, guard: spanLow(span), top: spanTop(span), low: low, high: high)
+end 'greenStackHolds'
+
+// runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own.
 //
 // While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
 // it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
@@ -170,8 +180,7 @@ function runningStack(live Count, sets low Count, sets high Count) returns Runni
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g != noGreen 'green'
-		let top = switchedStackTop(g)
-		if stackHolds(live, guard: pooledStackLow(top), top: top, low: low, high: high) then return RunningStack.green
+		if greenStackHolds(g, live: live, low: low, high: high) then return RunningStack.green
 	end 'green'
 	if not threadStack(live, low: low, high: high) then return RunningStack.neither
 	if g == noGreen or not leftGreenStack(context, g: g) then return RunningStack.thread
@@ -193,8 +202,8 @@ end 'leftGreenStack'
 
 // onStackOf is whether an address is of a green thread's stack, its guard among it.
 function onStackOf(g Count, address Count) returns bool
-	let top = switchedStackTop(g)
-	return address >= pooledStackLow(top) and address <= top
+	let span = switchedStackSpan(g)
+	return address >= spanLow(span) and address <= spanTop(span)
 end 'onStackOf'
 
 // workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
@@ -205,15 +214,16 @@ function workerFrame(context Count) returns Count
 	#else
 		let below = workerFrameBelowX64
 	#endif
-	return __Raw.wrappingSub(__Raw.loadWord(threadBlockSwitch(context), offset: switchSpOffset), right: below)
+	return __Raw.wrappingSub(__Raw.loadWord(threadSwitch(context), offset: switchSpOffset), right: below)
 end 'workerFrame'
 
 // failingStart is where the list of a failing stack starts, its first call's place and fp, and gives the lowest address of the stack
 // that is live. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
 // starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
 // after it would write over its frame.
-// On Windows a fault's handler runs on the stack that failed, so own bounds a stack pointer that is broken, and, that stack being
-// committed in one run down from its base, everything from own up may be read, at an overflow too.
+// On Windows a stack is committed in one run down from its base, and a stack pointer that is broken is bounded by the lowest address
+// that may be read. A fault's handler leaves a green thread's stack for the worker's (rt.fault), so there that is the lowest
+// address committed (stackReadLow); on the thread's own stack the handler stays, and it is own, below the fault.
 function failingStart(registers Count, own Count, sets first Count, sets fp Count) returns Count
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if registers == noRegisters 'called'
@@ -226,7 +236,13 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 	fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
 	let sp = stoppedStackPointer(registers)
 	#if os(Windows)
-		if sp < own then return own
+		var readable = own
+		if g != noGreen 'green'
+			var low as Count
+			var high as Count
+			if greenStackHolds(g, live: sp, low: low, high: high) then readable = stackReadLow(g, stack: __Raw.loadWord(g, offset: greenStackOffset))
+		end 'green'
+		if sp < readable then return readable
 	#endif
 	return sp
 end 'failingStart'
@@ -296,11 +312,21 @@ end 'stoppedStackPointer'
 // so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
 // written, so a thread's head stays in the line until the first one is.
 function fatalTracebackAlone(registers Count) returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		return __Raw.onWorkerStack(__Raw.codeAddress("listAlone"), arg1: registers)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'fatalTracebackAlone'
+
+// listAlone is fatalTracebackAlone on the worker's stack, given the frame record of fatalTracebackAlone, whose callers it lists.
+function listAlone(registers Count, caller Count) returns Count
 	var first as Count
 	var fp as Count
 	var low as Count
 	var high as Count
-	_ = threadStack(failingStart(registers, own: __Raw.framePointer(), first: first, fp: fp), low: low, high: high)
+	_ = threadStack(failingStart(registers, own: caller, first: first, fp: fp), low: low, high: high)
 	var line = traceLine(__Raw.frameBuffer(traceListBytes))
 	traceHeader(line)
 	while line != noLine 'lists'
@@ -310,7 +336,7 @@ function fatalTracebackAlone(registers Count) returns Count
 		line = namesLine(line)
 	end 'lists'
 	return 0
-end 'fatalTracebackAlone'
+end 'listAlone'
 
 // traceLine is the line for a list of offsets made in a buffer of traceListBytes.
 function traceLine(buffer Count) returns Count
