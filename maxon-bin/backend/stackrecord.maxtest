@@ -11,13 +11,12 @@ let foundWord = 0x7100
 // newDumpProgram is a program's unit, at its entry, with a scheduler for the main context to name.
 function newDumpProgram() returns CodeUnit
 	var u = newHostProgram()
-	defineGlobals(u, globals: [ir.Rt.rtContextlessRecord] as ir.RtList)
 	u.defineData(dumpScheduler, size: addCounts(schedDumpCodeOffset, b: wordBytes))
 	return u
 end 'newDumpProgram'
 
-// dumpProgram calls rt.dumpHandler on a thread whose slot holds no context, and exits with 0 where the code that it called ran with
-// g.contextlessRecord in use and the word is given back after it.
+// dumpProgram calls rt.dumpHandler on a thread whose slot holds no context, and exits with 0 where the code that it called ran with a
+// record in use that lies on its own stack and has an area right above it, and the word is given back after it.
 function dumpProgram() returns CodeUnit
 	let system = ast.TargetSystem.linux
 	var u = newDumpProgram()
@@ -36,13 +35,24 @@ function dumpProgram() returns CodeUnit
 	u.asm.callSymbol(dumpSymbol())
 	emitX64LoadStackWord(u, system: system, dst: rax)
 	expectHeld(u, held: rax, word: foundWord, fail: fail)
-	expectHeld(u, held: target.X64Register.rbx, word: 1, fail: fail)
+	expectHeld(u, held: target.X64Register.r12, word: 1, fail: fail)
 	endStubProgram(u, fail: fail)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(dumped, instance: false)
 	let left = u.asm.newLabel()
-	expectRecord(u, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord), at: 0, fail: left)
-	u.asm.movImm(target.X64Register.rbx, imm: 1)
+	emitX64LoadStackWord(u, system: system, dst: rax)
+	u.asm.lea(rcx, base: rsp, disp: 2 * wordBytes)
+	u.asm.cmp(rax, right: rcx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.lea(rcx, base: rax, disp: imm32Of(stackRecordBytes))
+	u.asm.load(rdx, base: rax, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.cmp(rcx, right: rdx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.lea(rcx, base: rcx, disp: imm32Of(blockReach(handlerAreaBytes)))
+	u.asm.load(rdx, base: rax, disp: imm32Of(stackRecordAreaEndOffset))
+	u.asm.cmp(rcx, right: rdx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.movImm(target.X64Register.r12, imm: 1)
 	u.asm.bind(left)
 	u.asm.ret()
 	emitX64DumpHandler(u)
@@ -54,7 +64,7 @@ function arm64DumpProgram() returns CodeUnit
 	let system = ast.TargetSystem.linux
 	let x11 = target.Arm64Register.x11
 	let x12 = target.Arm64Register.x12
-	let x19 = target.Arm64Register.x19
+	let x20 = target.Arm64Register.x20
 	var u = newDumpProgram()
 	let fail = u.asm.newLabel()
 	encodeArm64MsrTpidr(u.asm.code, src: arm64ZeroRegister)
@@ -64,19 +74,29 @@ function arm64DumpProgram() returns CodeUnit
 	u.asm.arm64Address(x11, symbol: dumped)
 	u.asm.arm64Store(x12, disp: arm64Disp(schedDumpCodeOffset), src: x11)
 	u.asm.arm64CallSymbol(dumpSymbol())
-	arm64Expect(u, held: x19, word: 1, fail: fail)
+	arm64Expect(u, held: x20, word: 1, fail: fail)
 	arm64EndStubProgram(u, fail: fail)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(dumped, instance: false)
 	let left = u.asm.newLabel()
-	arm64ExpectRecord(u, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord), at: 0, fail: left)
-	u.asm.arm64MovImm(x19, value: 1)
+	u.asm.arm64Mov(x11, src: target.Arm64Register.sp)
+	u.asm.arm64Cmp(arm64StackWord, right: x11)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64AddImm(x11, src: x11, value: arm64Disp(stackRecordBytes))
+	u.asm.arm64Load(x12, base: arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset))
+	u.asm.arm64Cmp(x11, right: x12)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64AddImm(x11, src: x11, value: arm64Disp(blockReach(handlerAreaBytes)))
+	u.asm.arm64Load(x12, base: arm64StackWord, disp: arm64Disp(stackRecordAreaEndOffset))
+	u.asm.arm64Cmp(x11, right: x12)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64MovImm(x20, value: 1)
 	u.asm.bind(left)
 	u.asm.arm64Ret()
 	emitArm64DumpHandler(u, system: system)
 	return u
 end 'arm64DumpProgram'
 
-test 'the handler of a dump runs with g.contextlessRecord in use on a thread that has no context, and gives the word that it found back'
+test 'the handler of a dump has a record and an area on its own stack on a thread that has no context, and gives the word that it found back'
 	runStubProgram(dumpProgram, arm64: arm64DumpProgram, name: "maxon_contextless_dump")
-end 'the handler of a dump runs with g.contextlessRecord in use on a thread that has no context, and gives the word that it found back'
+end 'the handler of a dump has a record and an area on its own stack on a thread that has no context, and gives the word that it found back'
