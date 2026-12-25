@@ -305,7 +305,9 @@ waits that are behind a shared one have it with that one. A wait that is queued 
 
 The runtime knows whose lock keeps a wait out only where the file system gives each file an identity of its own: ext2, ext3, ext4, xfs, btrfs,
 tmpfs, overlayfs and f2fs on Linux, a local APFS or HFS+ volume on macOS, and a local NTFS volume on Windows. On any other (a network share, FUSE,
-9p, FAT, ReFS) every wait is a call into the system: a deadlock over such a file is not reported, and the program hangs.
+9p, FAT, ReFS) every wait is a call into the system: a deadlock over such a file is not reported, and the program hangs. Two cloned
+NTFS volumes that are mounted at once can give two files one identity: while this program holds the lock of one and another process the
+lock of the other, a wait for the second counts as one for a lock that this program holds, and can be reported as a deadlock.
 
 Nor is a deadlock reported in one case on those file systems. A wait that is in the system behind another process's lock stays there when
 this program then gets the lock, as a shared `acquire` can beside a waiting exclusive one, a `tryAcquire` can once the other process lets go,
