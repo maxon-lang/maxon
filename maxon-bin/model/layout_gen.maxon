@@ -87,6 +87,9 @@ let contextHeapOffset = 24 as Count
 // contextGreenOffset is where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler: some thread's names a green thread for as long as its status says that it runs (execute, leaveGreen). Go's is plain; here it is stored with release, ordered with the acquire load of it by who asks the thread's green thread to stop (askHolder): what execute wrote of the green thread before, its ask word among it, comes before that ask, which it would else overwrite.
 let contextGreenOffset = 48 as Count
 
+// contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
+let contextSchedSwitchOffset = 56 as Count
+
 // contextSyscallOffset is where a thread's context holds, while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops, the syscalltick of the processor as the call began (Go's m.syscalltick), from 1, and 0 otherwise.
 let contextSyscallOffset = 88 as Count
 
@@ -114,6 +117,9 @@ let contextInterruptHandlerOffset = 168 as Count
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the context needs no word of its own for it.
 let contextDumpHandlerOffset = 160 as Count
 
+// contextSystemRecordOffset is where a thread's context holds the record of where the thread's code called the system's code that it is in, or left its green thread's stack for the worker's (Go's m.libcallsp and m.libcallpc), a system record, which rt.hostCall and rt.onWorkerStack write before the call where the record's sp is 0 and clear after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A thread whose green thread runs is off that green thread's stack only while the record is held, but for the switch itself. A call that finds the sp not 0, one made in a callback from the system or in a function that runs on the worker's stack, leaves the outer call's record.
+let contextSystemRecordOffset = 192 as Count
+
 // contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
 let contextLocksOffset = 216 as Count
 
@@ -138,6 +144,15 @@ let threadEndGone = 2 as Count
 // contextBytes is the size of a thread's context.
 let contextBytes = 264 as Count
 
+// systemRecordSpOffset is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
+let systemRecordSpOffset = 0 as Count
+
+// systemRecordFpOffset is where a system record holds the frame pointer of the code that made the call.
+let systemRecordFpOffset = 8 as Count
+
+// systemRecordPcOffset is where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no such call.
+let systemRecordPcOffset = 16 as Count
+
 // interruptPendingOffset is where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 let interruptPendingOffset = 0 as Count
 
@@ -152,6 +167,9 @@ let interruptWatchedOffset = 272 as Count
 
 // switchSpOffset is where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
 let switchSpOffset = 0 as Count
+
+// switchRbpOffset is where a switch record holds rbp.
+let switchRbpOffset = 16 as Count
 
 // switchStackBaseOffset is where a switch record holds the top of its stack, the TEB's StackBase on Windows.
 let switchStackBaseOffset = 56 as Count
@@ -287,6 +305,9 @@ let pooledStackLowOffset = 0 as Count
 
 // pooledStackHighOffset is where a pooled stack holds the address past its top, which is its record's.
 let pooledStackHighOffset = 8 as Count
+
+// pooledStackBytes is the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
+let pooledStackBytes = 48 as Count
 
 // heapPagesOffset is where a heap's record holds the process's page heap, its first arena, which every heap's record names.
 let heapPagesOffset = 2176 as Count

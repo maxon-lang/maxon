@@ -1,43 +1,47 @@
-// The door to the worker's stack, Go's asmcgocall: rt.hostCall, which a call of code at an address by the host convention goes through
-// (hostCallsThroughDoor). A green thread's stack is left for the one that its thread had when it switched to the green thread
-// (threadBlock's switch record): the words below the stack pointer kept there are free as long as the green thread runs. Anywhere else,
-// on the thread's own stack or a signal's, in a program without the scheduler and on a thread with no context, the door calls where it
-// stands, so a door used inside another's call never goes back to the kept stack pointer, over the frames of the outer one.
+// The doors to the worker's stack, Go's systemstack and asmcgocall: rt.onWorkerStack, which runs a function of the runtime there, and
+// rt.hostCall, which every call of the system's libraries goes through but those of the worker of a foreign library (foreignstubs.maxon),
+// whose one thread never leaves the stack that the system gave it. A green thread's stack is left for the one that
+// its thread had when it switched to the green thread (threadBlock's switch record): the words below the stack pointer kept there are
+// free as long as the green thread runs. Anywhere else, on the thread's own stack or a signal's, in a program without the scheduler and
+// on a thread with no context, a door calls where it stands, so a door used inside another's call never goes back to the kept stack
+// pointer, over the frames of the outer one.
 //
-// Whether to leave is asked of the stack pointer against the bounds of the green thread's stack, as Go asks whether g is m.curg, and not of
-// whether the thread's context names a green thread: a signal's handler and execute, once a green thread has switched back, run with it
-// named, off its stack. Nothing that a door writes is asked, so the answer holds in code that lands anywhere in a door.
+// Whether to leave is asked of the stack pointer against the bounds of the green thread's stack, and of nothing that a door writes, so
+// the answer holds in code that lands anywhere in a door: a signal's handler, a vectored handler of Windows, a callback of the system.
+// That the thread's context names a green thread does not say it: a signal's handler, and execute once a green thread has switched back,
+// run with it named, off its stack.
 //
-// A door writes the thread's system record (abi.tsv, systemRecord...; Go's m.vdsoSP and m.vdsoPC) before it leaves and clears it after it
-// is back, so a thread off its green thread's stack always has a record of where it left it: the stack pointer, the frame pointer and the
-// return of the code that called the door. sp is the record's owner flag, stored first and cleared last; pc its validity flag, stored last
-// and cleared first, which readers test. Only a door that finds sp 0 writes the record and clears it: one used in a signal's handler
-// leaves the outer one's in place, and stays where it stands, since no code runs on a green thread's stack while the record is held.
+// The bounds come of one word, the stack's end, from which its low end is a fixed way down. A thread names the green thread that it has just
+// parked until it has emptied its word (runtime's leaveGreen), and another thread may run that one to its end by then and give its
+// record another stack: a door in a signal's handler that read both ends could take one of each, and a signal's stack between the two
+// for the green thread's. The word is not emptied before the status says that the green thread waits, for the dump relies on a thread
+// naming each one that runs.
+//
+// A door reads the thread's context, so it is for the threads of the runtime alone. In a process that C's own start-up began, as the
+// worker of a foreign library is on Linux, the thread pointer is libc's, and what it leads to is no context: neither the worker's own
+// code nor the stubs that call C there may use a door, which the link holds (rolereach.maxon).
+//
+// A door writes the thread's system record (abi.tsv, systemRecord...; Go's m.libcallsp and m.libcallpc and its libcCall) before it
+// leaves and clears it after it is back, so a thread off its green thread's stack always has a record of where it left it: the
+// stack pointer, the frame pointer and the return of the code that called the door. sp is the record's owner flag, stored first and
+// cleared last; pc its validity flag, stored last and cleared first, which readers test. Only a door that finds sp 0 writes the record
+// and clears it: one used in a callback of the system or by a function that a door runs leaves the outer one's in place.
 //
 // The door's frame on the worker's stack is a frame record like any other, over the return of the switch that left that stack, so the
-// chain of frame pointers stays within the bounds of the stack that code runs on, up to the thread's start.
-
-// hostCallsThroughDoor is whether a system's calls by the host convention go through rt.hostCall: Linux's, whose one is of the vDSO.
-// Windows and macOS make theirs where they stand, with the record written at each (enterSystem).
-function hostCallsThroughDoor(system ast.TargetSystem) returns bool
-	return match system 'system'
-		linux gives true
-		windows or
-		macos or
-		wasi gives false
-	end 'system'
-end 'hostCallsThroughDoor'
+// chain of rbp stays within the bounds of the stack that code runs on, up to the thread's start, as Windows unwinds it.
 
 // The registers a door works in on x64, each kept by the callee of every convention a door calls by: the context whose record the door
-// writes, or 0; the green thread that the thread runs; the switch record of the worker's stack; and the door's frame on the stack it was
-// called on.
-let doorContext = target.X64Register.rbx
+// writes, or 0; the green thread whose stack it left, or 0; the switch record of the worker's stack; the door's frame on the stack it
+// was called on; and 0, the base the TEB's words are addressed from.
+export let doorContext = target.X64Register.rbx
 
 let doorGreen = target.X64Register.r12
 
 let doorWorker = target.X64Register.r13
 
-let doorFrame = target.X64Register.r14
+export let doorFrame = target.X64Register.r14
+
+let doorZero = target.X64Register.r15
 
 // doorScratch is no argument of a call by any convention, and no result.
 let doorScratch = target.X64Register.r10
@@ -52,48 +56,67 @@ let arm64HostCallCode = target.Arm64Register.x9
 
 let arm64HostCallStackWords = target.Arm64Register.x10
 
-function doorSaves() returns Array with target.X64Register
-	return [doorContext, doorGreen, doorWorker, doorFrame]
+export function doorSaves() returns Array with target.X64Register
+	return [doorContext, doorGreen, doorWorker, doorFrame, doorZero]
 end 'doorSaves'
 
-// hostChangedVectors are the xmm registers, by their numbers among the vector registers, that the internal convention keeps and a callee
-// of the system's host convention may change: System V keeps none. The door saves them, so that its call is one of the internal
-// convention as the allocator sees it.
+// hostChangedVectors are the xmm registers, by their numbers among the vector registers, that the internal convention keeps across a call
+// and a system's host convention does not: none on Windows, and on Linux all that the internal one keeps. rt.hostCall saves them for its
+// caller, and so does a stub that calls C (foreignstubs_x64.maxon).
 function hostChangedVectors(system ast.TargetSystem) returns project.CountList
-	let kept = x64HostCalleeSaved(system)
-	var changed = project.CountList.create(0)
-	for n in switchedVectors() 'vectors'
-		if not maskHas(kept, number: regNumOfCount(target.sum(target.x64FirstVector, b: n))) then changed.push(n)
-	end 'vectors'
-	return changed
+	let host = conventionKeptBy(x64Arch, kind: ConventionKind.host, system: system)
+	var vectors = project.CountList.create(0)
+	for n in switchedVectors() 'kept'
+		if not maskHas(host, number: regNumOfCount(addCounts(n, b: target.x64FirstVector))) then vectors.push(n)
+	end 'kept'
+	return vectors
 end 'hostChangedVectors'
 
-// x64DoorSavedBytes is the room of the registers a door saves, below its frame record: the general ones and then vectors.
-function x64DoorSavedBytes(vectors project.CountList) returns Count
-	return target.sum(target.product(doorSaves().count(), b: wordBytes), b: target.product(vectors.count(), b: xmmSlotBytes))
-end 'x64DoorSavedBytes'
+// x64DoorBelow is what a door takes of the stack it is called on below its frame record: the registers it saves, then the vectors.
+function x64DoorBelow(vectors Count) returns Count
+	return addCounts(target.product(doorSaves().count(), b: wordBytes), b: target.product(vectors, b: xmmSlotBytes))
+end 'x64DoorBelow'
 
-// x64DoorVectorDisp is where the nth of vectors lies from a door's frame pointer.
-function x64DoorVectorDisp(vectors project.CountList, nth Count) returns Imm32
-	return try target.product(nth, b: xmmSlotBytes) as Imm32 - imm32Of(x64DoorSavedBytes(vectors)) otherwise panic("backend: a door's frame past 2 GiB")
+// x64DoorVectorDisp is where, from its frame record, a door saves the nth vector it saves.
+function x64DoorVectorDisp(nth Count) returns Imm32
+	return negatedImm32(x64DoorBelow(table.successor(nth)))
 end 'x64DoorVectorDisp'
+
+// emitWorkerStackDoors writes the doors of an x64 system.
+function emitWorkerStackDoors(mutates u CodeUnit, system ast.TargetSystem)
+	emitX64OnWorkerStack(u, system: system)
+	emitX64HostCall(u, system: system)
+end 'emitWorkerStackDoors'
+
+// emitX64OnWorkerStack writes rt.onWorkerStack: given the address of a function of one word and the word, it runs the function on the
+// worker's stack, by the internal convention, and gives its result.
+function emitX64OnWorkerStack(mutates u CodeUnit, system ast.TargetSystem)
+	let vectors = project.CountList.create(0)
+	emitX64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), system: system, vectors: vectors)
+	u.asm.andImm(rsp, imm: -x64StackAlignment)
+	u.asm.mov(doorScratch, src: argWord())
+	u.asm.mov(argWord(), src: x64InternalArg(1))
+	u.callRegister(doorScratch)
+	emitX64DoorBack(u, system: system, vectors: vectors)
+end 'emitX64OnWorkerStack'
 
 // emitX64HostCall writes rt.hostCall: it calls the code in x64HostCallCode by the host convention, whose argument registers and result
 // registers, the vector ones among them, it leaves as they are. The arguments past the registers it copies from the caller's stack
-// pointer, x64HostCallStackWords of them, to above the shadow space, one push after the other from the last.
+// pointer, x64HostCallStackWords of them, to above the shadow space, one push after the other from the last, so that the pages of the
+// stack are touched in the order in which the system grows it.
 function emitX64HostCall(mutates u CodeUnit, system ast.TargetSystem)
+	let above = imm32Of((x64FrameRecordPushes + 1) * wordBytes)
 	let vectors = hostChangedVectors(system)
 	emitX64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtHostCall), system: system, vectors: vectors)
 	let copies = u.asm.newLabel()
 	let copied = u.asm.newLabel()
 	let next = u.asm.newLabel()
-	let shadow = x64HostShadowBytes(system)
 	u.asm.jumpIfNotZero(x64HostCallStackWords, label: copies)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
 	u.asm.bind(copied)
-	if shadow > 0 then u.asm.subImm(rsp, imm: imm32Of(shadow))
+	if x64HostShadowBytes(system) > 0 then u.asm.subImm(rsp, imm: imm32Of(x64HostShadowBytes(system)))
 	u.callRegister(x64HostCallCode)
-	emitX64DoorBack(u, vectors: vectors)
+	emitX64DoorBack(u, system: system, vectors: vectors)
 	u.asm.bind(copies)
 	u.asm.mov(doorScratch, src: x64HostCallStackWords)
 	u.asm.shlImm(doorScratch, imm: wordShift)
@@ -102,84 +125,107 @@ function emitX64HostCall(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.add(rsp, src: doorScratch)
 	u.asm.add(doorScratch, src: doorFrame)
 	u.asm.bind(next)
-	// The word doorScratch counts to lies past the door's frame record, whose last word is the return address.
-	u.asm.load(doorWorker, base: doorScratch, disp: imm32Of(wordBytes))
-	u.asm.push(doorWorker)
+	u.asm.load(doorZero, base: doorScratch, disp: try above - imm32Of(wordBytes) otherwise panic("backend: a frame record under a word"))
+	u.asm.push(doorZero)
 	u.asm.subImm(doorScratch, imm: imm32Of(wordBytes))
 	u.asm.cmp(doorScratch, right: doorFrame)
 	u.asm.jcc(MCond.notEqual, label: next)
 	u.asm.jmp(copied)
 end 'emitX64HostCall'
 
-// emitX64DoorOut starts a door at symbol, which saves vectors: its frame, the system record, and the way off a green thread's stack. It
-// changes no register that a call of any convention passes a word in, nor those of rt.hostCall's own words. After it the stack pointer has
-// nothing below it.
+// greenStackDepth is how far below its end a green thread's stack has its low end, as the runtime's pooledStackLow has it.
+function greenStackDepth() returns Count
+	return stackReserveBytes - pooledStackBytes
+end 'greenStackDepth'
+
+// emitX64DoorOut starts a door at symbol: its frame, the system record, and the way off a green thread's stack. It changes no register
+// that a call of any convention passes a word in, nor those of rt.hostCall's own words. After it the stack pointer has nothing below it.
+//
+// On Windows the TEB's bounds go with the stack pointer, as rt.stackSwitch moves them: the kernel grows the stack they bound, a DLL's
+// function that takes more than a page probes from the limit they hold, and the dispatch of an exception refuses a frame outside
+// them. Between the load of the stack pointer and that of the bounds nothing is written to either stack.
 function emitX64DoorOut(mutates u CodeUnit, symbol String, system ast.TargetSystem, vectors project.CountList)
-	let saved = x64DoorSavedBytes(vectors)
 	u.beginSection(SectionKind.intrinsic)
 	u.setSectionFramed()
-	u.setSectionStack(target.sum(x64DoorPastFrame(), b: saved))
+	let frame = addCounts((x64FrameRecordPushes + 1) * wordBytes, b: x64DoorBelow(vectors.count()))
+	u.setSectionStack(frame)
 	u.defineCode(symbol)
 	let placed = u.asm.newLabel()
+	let recorded = u.asm.newLabel()
+	let here = u.asm.newLabel()
 	let start = u.asm.pos()
 	x64PushFrameRecord(u)
 	for r in doorSaves() 'saves'
 		u.asm.push(r)
 	end 'saves'
-	let vectorBytes = target.product(vectors.count(), b: xmmSlotBytes)
-	if vectorBytes > 0 then u.asm.subImm(rsp, imm: imm32Of(vectorBytes))
-	_ = describeWrittenFrame(u, start: start, size: target.sum(saved, b: target.product(x64FrameRecordPushes, b: wordBytes)))
+	if vectors.count() > 0 then u.asm.subImm(rsp, imm: imm32Of(target.product(vectors.count(), b: xmmSlotBytes)))
+	_ = describeWrittenFrame(u, start: start, size: try frame - wordBytes otherwise panic("backend: a door's frame below zero"))
 	for (nth, n) in vectors.enumerated() 'vectors'
-		u.asm.storeVector(rbp, disp: x64DoorVectorDisp(vectors, nth: nth as Count), n: n)
+		u.asm.storeVector(rbp, disp: x64DoorVectorDisp(nth as Count), n: n)
 	end 'vectors'
 	u.asm.mov(doorFrame, src: rbp)
 	u.asm.movImm(doorContext, imm: 0)
+	u.asm.movImm(doorGreen, imm: 0)
 	emitLoadContext(u, system: system, dst: doorScratch)
 	u.asm.jumpIfZero(doorScratch, label: placed)
 	u.asm.load(doorWorker, base: doorScratch, disp: systemRecordDisp(systemRecordSpOffset))
-	u.asm.jumpIfNotZero(doorWorker, label: placed)
+	u.asm.jumpIfNotZero(doorWorker, label: recorded)
 	u.asm.mov(doorContext, src: doorScratch)
-	u.asm.lea(doorWorker, base: rbp, disp: imm32Of(x64DoorPastFrame()))
+	u.asm.lea(doorWorker, base: rbp, disp: imm32Of((x64FrameRecordPushes + 1) * wordBytes))
 	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordSpOffset), src: doorWorker)
 	u.asm.load(doorWorker, base: rbp, disp: 0)
 	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordFpOffset), src: doorWorker)
 	u.asm.load(doorWorker, base: rbp, disp: imm32Of(wordBytes))
 	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordPcOffset), src: doorWorker)
+	u.asm.bind(recorded)
 	u.asm.load(doorGreen, base: doorScratch, disp: imm32Of(contextGreenOffset))
 	u.asm.jumpIfZero(doorGreen, label: placed)
-	for (bound, outside) in [(switchStackBaseOffset as Count, MCond.aboveEqual), (switchStackLowOffset as Count, MCond.below)] 'bounds'
-		u.asm.load(doorWorker, base: doorGreen, disp: imm32Of(addCounts(greenSwitchOffset, b: bound)))
-		u.asm.cmp(rbp, right: doorWorker)
-		u.asm.jcc(outside, label: placed)
-	end 'bounds'
+	u.asm.load(doorWorker, base: doorGreen, disp: imm32Of(greenSwitchOffset + switchStackBaseOffset))
+	u.asm.cmp(rbp, right: doorWorker)
+	u.asm.jcc(MCond.aboveEqual, label: here)
+	u.asm.subImm(doorWorker, imm: imm32Of(greenStackDepth()))
+	u.asm.cmp(rbp, right: doorWorker)
+	u.asm.jcc(MCond.below, label: here)
 	u.asm.load(doorWorker, base: doorScratch, disp: imm32Of(contextSchedSwitchOffset))
+	if movesStackBounds(system) 'leave'
+		u.asm.movImm(doorZero, imm: 0)
+		emitX64DoorLimit(u, record: doorGreen, at: greenSwitchOffset)
+	end 'leave'
 	u.asm.load(rsp, base: doorWorker, disp: imm32Of(switchSpOffset))
+	if movesStackBounds(system) then emitWindowsStackBounds(u, record: doorWorker, at: 0, zero: doorZero, scratch: doorScratch, saves: false)
 	u.asm.load(doorScratch, base: doorWorker, disp: imm32Of(switchRbpOffset))
 	u.asm.push(doorScratch)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.jmp(placed)
+	u.asm.bind(here)
+	u.asm.movImm(doorGreen, imm: 0)
 	u.asm.bind(placed)
 end 'emitX64DoorOut'
 
-// x64DoorPastFrame is how far above a door's frame pointer the stack pointer of the code that called it lies: past the frame record.
-function x64DoorPastFrame() returns Count
-	return target.product(table.successor(x64FrameRecordPushes), b: wordBytes)
-end 'x64DoorPastFrame'
-
-// emitX64DoorBack ends a door: back on the stack it was called on, the record cleared where the door wrote it, its registers given back,
-// and the return. It changes no register of a result. The frame pointer goes back before the stack pointer, and the record is cleared
-// after both: whoever finds the thread's stack pointer off the green thread's stack finds the record, and whoever finds it back finds the
-// frame pointer of that stack.
-function emitX64DoorBack(mutates u CodeUnit, vectors project.CountList)
+// emitX64DoorBack ends a door: back on the stack it was called on, with the TEB's bounds of it, the record cleared where the door wrote
+// it, its registers given back, and the return. It changes no register of a result. The record is cleared once the stack pointer is
+// back, so that whoever finds the thread off the stack finds the record. The frame pointer is back first: a walk from the worker's stack
+// goes on by the record whatever the frame pointer is, and one from the green thread's by the frame pointer alone (nextFrameRecord).
+function emitX64DoorBack(mutates u CodeUnit, system ast.TargetSystem, vectors project.CountList)
+	let bounded = u.asm.newLabel()
 	let cleared = u.asm.newLabel()
+	let kept = negatedImm32(x64DoorBelow(vectors.count()))
 	u.asm.mov(rbp, src: doorFrame)
-	u.asm.lea(rsp, base: rbp, disp: negatedImm32(x64DoorSavedBytes(vectors)))
+	u.asm.movImm(doorZero, imm: 0)
+	if movesStackBounds(system) 'bounds'
+		u.asm.jumpIfZero(doorGreen, label: bounded)
+		emitX64DoorLimit(u, record: doorWorker, at: 0)
+		u.asm.lea(rsp, base: doorFrame, disp: kept)
+		emitWindowsStackBounds(u, record: doorGreen, at: greenSwitchOffset, zero: doorZero, scratch: doorScratch, saves: false)
+		u.asm.bind(bounded)
+	end 'bounds'
+	u.asm.lea(rsp, base: doorFrame, disp: kept)
 	u.asm.jumpIfZero(doorContext, label: cleared)
-	u.asm.movImm(doorScratch, imm: 0)
-	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordPcOffset), src: doorScratch)
-	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordSpOffset), src: doorScratch)
+	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordPcOffset), src: doorZero)
+	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordSpOffset), src: doorZero)
 	u.asm.bind(cleared)
 	for (nth, n) in vectors.enumerated() 'vectors'
-		u.asm.loadVector(n, base: rbp, disp: x64DoorVectorDisp(vectors, nth: nth as Count))
+		u.asm.loadVector(n, base: rbp, disp: x64DoorVectorDisp(nth as Count))
 	end 'vectors'
 	for (i, r) in doorSaves().enumerated() 'restores'
 		u.asm.load(r, base: rbp, disp: negatedImm32(target.product(table.successor(i as Count), b: wordBytes)))
@@ -187,6 +233,26 @@ function emitX64DoorBack(mutates u CodeUnit, vectors project.CountList)
 	x64LeaveFrame(u)
 	u.asm.ret()
 end 'emitX64DoorBack'
+
+// emitX64DoorLimit keeps the TEB's StackLimit, which the kernel lowers as it grows the stack, in the switch record at of a record: the
+// other two bounds of a stack never change.
+function emitX64DoorLimit(mutates u CodeUnit, record target.X64Register, at Count)
+	emitSwitchStackBound(u, record: record, slot: addCounts(at, b: switchStackLimitOffset), teb: tebStackLimitOffset, zero: doorZero, scratch: doorScratch, saves: true)
+end 'emitX64DoorLimit'
+
+// callHostImport calls a DLL function through rt.hostCall with the words that the stub put in the convention's registers and stackWords
+// more from its stack pointer up. It changes the registers that Win64 lets a callee change. Only a thread whose slot is the runtime's
+// may make it (after emitTlsStore): before, the slot is another library's.
+function callHostImport(mutates u CodeUnit, host ast.HostImport, stackWords Count)
+	u.asm.loadImport(x64HostCallCode, host: host)
+	callThroughHostCall(u, stackWords: stackWords)
+end 'callHostImport'
+
+// callThroughHostCall calls the code whose address x64HostCallCode holds, as callHostImport does.
+function callThroughHostCall(mutates u CodeUnit, stackWords Count)
+	u.asm.movImm(x64HostCallStackWords, imm: imm32Of(stackWords) as FullRangeInt)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtHostCall))
+end 'callThroughHostCall'
 
 // The registers a door works in on arm64: the context whose record the door writes, or 0, and the door's frame on the stack it was
 // called on, both kept by a callee of either convention, and the ones that hold nothing across a call.
@@ -204,6 +270,21 @@ let arm64DoorWord = target.Arm64Register.x14
 
 // arm64DoorSavedBytes is the room of the two registers a door saves, below its frame record.
 let arm64DoorSavedBytes = 2 * wordBytes
+
+// emitArm64WorkerStackDoors is emitWorkerStackDoors on arm64.
+function emitArm64WorkerStackDoors(mutates u CodeUnit, system ast.TargetSystem)
+	emitArm64OnWorkerStack(u, system: system)
+	emitArm64HostCallDoor(u, system: system)
+end 'emitArm64WorkerStackDoors'
+
+// emitArm64OnWorkerStack is emitX64OnWorkerStack on arm64.
+function emitArm64OnWorkerStack(mutates u CodeUnit, system ast.TargetSystem)
+	emitArm64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), system: system)
+	u.asm.arm64Mov(arm64HostCallCode, src: arm64ArgWord())
+	u.asm.arm64Mov(arm64ArgWord(), src: arm64InternalArg(1))
+	u.arm64CallRegister(arm64HostCallCode)
+	emitArm64DoorBack(u)
+end 'emitArm64OnWorkerStack'
 
 // emitArm64HostCallDoor is emitX64HostCall on arm64, whose host convention has no shadow space: the words past the registers lie from
 // the stack pointer up, for the callee as for the site.
@@ -228,21 +309,23 @@ function emitArm64HostCallDoor(mutates u CodeUnit, system ast.TargetSystem)
 end 'emitArm64HostCallDoor'
 
 // emitArm64DoorOut is emitX64DoorOut on arm64, where the switch that left the worker's stack pushed its return in a pair of words,
-// which the frame record there is made below, of the same return.
+// which the frame record there is a copy of (workerFrameBelowArm64).
 function emitArm64DoorOut(mutates u CodeUnit, symbol String, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.setSectionFramed()
 	u.setSectionStack(arm64FrameRecordBytes + arm64DoorSavedBytes)
 	u.defineCode(symbol)
 	let placed = u.asm.newLabel()
+	let recorded = u.asm.newLabel()
 	arm64EnterFrame(u, below: arm64DoorSavedBytes)
-	arm64StoreTwoAtSp(u, first: arm64DoorContext, second: arm64DoorFrame)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: arm64DoorContext)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(wordBytes), src: arm64DoorFrame)
 	u.asm.arm64Mov(arm64DoorFrame, src: arm64FramePointer)
 	u.asm.arm64MovImm(arm64DoorContext, value: 0)
 	emitArm64LoadContext(u, system: system, dst: arm64DoorThread)
 	u.asm.arm64BranchIfZero(arm64DoorThread, label: placed)
 	u.asm.arm64Load(arm64DoorWord, base: arm64DoorThread, disp: arm64SystemRecordDisp(systemRecordSpOffset))
-	u.asm.arm64BranchIfNotZero(arm64DoorWord, label: placed)
+	u.asm.arm64BranchIfNotZero(arm64DoorWord, label: recorded)
 	u.asm.arm64Mov(arm64DoorContext, src: arm64DoorThread)
 	u.asm.arm64AddImm(arm64DoorWord, src: arm64FramePointer, value: arm64Disp(arm64FrameRecordBytes))
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordSpOffset), src: arm64DoorWord)
@@ -250,34 +333,32 @@ function emitArm64DoorOut(mutates u CodeUnit, symbol String, system ast.TargetSy
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordFpOffset), src: arm64DoorWord)
 	u.asm.arm64Load(arm64DoorWord, base: arm64FramePointer, disp: arm64Disp(wordBytes))
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordPcOffset), src: arm64DoorWord)
+	u.asm.bind(recorded)
 	u.asm.arm64Load(arm64DoorFrom, base: arm64DoorThread, disp: arm64Disp(contextGreenOffset))
 	u.asm.arm64BranchIfZero(arm64DoorFrom, label: placed)
-	for (bound, outside) in [(switchStackBaseOffset as Count, MCond.aboveEqual), (switchStackLowOffset as Count, MCond.below)] 'bounds'
-		u.asm.arm64Load(arm64DoorWord, base: arm64DoorFrom, disp: arm64Disp(addCounts(greenSwitchOffset, b: bound)))
-		u.asm.arm64Cmp(arm64FramePointer, right: arm64DoorWord)
-		u.asm.arm64BranchIf(outside, label: placed)
-	end 'bounds'
+	u.asm.arm64Load(arm64DoorWord, base: arm64DoorFrom, disp: arm64Disp(greenSwitchOffset + switchStackBaseOffset))
+	u.asm.arm64Cmp(arm64FramePointer, right: arm64DoorWord)
+	u.asm.arm64BranchIf(MCond.aboveEqual, label: placed)
+	u.asm.arm64AddImm(arm64DoorWord, src: arm64DoorWord, value: arm64Negated(arm64Disp(greenStackDepth())))
+	u.asm.arm64Cmp(arm64FramePointer, right: arm64DoorWord)
+	u.asm.arm64BranchIf(MCond.below, label: placed)
 	u.asm.arm64Load(arm64DoorFrom, base: arm64DoorThread, disp: arm64Disp(contextSchedSwitchOffset))
 	u.asm.arm64Load(arm64DoorTo, base: arm64DoorFrom, disp: arm64Disp(switchSpOffset))
 	u.asm.arm64Load(arm64DoorWord, base: arm64DoorTo, disp: 0)
 	u.asm.arm64Load(arm64DoorFrom, base: arm64DoorFrom, disp: arm64Disp(switchRbpOffset))
-	u.asm.arm64AddImm(arm64DoorTo, src: arm64DoorTo, value: arm64Negated(arm64Disp(arm64FrameRecordBytes)))
+	u.asm.arm64AddImm(arm64DoorTo, src: arm64DoorTo, value: arm64Negated(arm64Disp(workerFrameBelowArm64)))
 	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64DoorTo)
-	arm64StoreTwoAtSp(u, first: arm64DoorFrom, second: arm64DoorWord)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: arm64DoorFrom)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(wordBytes), src: arm64DoorWord)
 	u.asm.arm64Mov(arm64FramePointer, src: arm64DoorTo)
 	u.asm.bind(placed)
 end 'emitArm64DoorOut'
 
-function arm64StoreTwoAtSp(mutates u CodeUnit, first target.Arm64Register, second target.Arm64Register)
-	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: first)
-	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(wordBytes), src: second)
-end 'arm64StoreTwoAtSp'
-
 // emitArm64DoorBack is emitX64DoorBack on arm64.
 function emitArm64DoorBack(mutates u CodeUnit)
 	let cleared = u.asm.newLabel()
-	u.asm.arm64AddImm(arm64DoorThread, src: arm64DoorFrame, value: arm64Negated(arm64Disp(arm64DoorSavedBytes)))
 	u.asm.arm64Mov(arm64FramePointer, src: arm64DoorFrame)
+	u.asm.arm64AddImm(arm64DoorThread, src: arm64DoorFrame, value: arm64Negated(arm64Disp(arm64DoorSavedBytes)))
 	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64DoorThread)
 	u.asm.arm64BranchIfZero(arm64DoorContext, label: cleared)
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordPcOffset), src: arm64ZeroRegister)
@@ -288,6 +369,10 @@ function emitArm64DoorBack(mutates u CodeUnit)
 	arm64LeaveFrame(u)
 	u.asm.arm64Ret()
 end 'emitArm64DoorBack'
+
+function systemRecordDisp(field Count) returns Imm32
+	return imm32Of(addCounts(contextSystemRecordOffset, b: field))
+end 'systemRecordDisp'
 
 function arm64SystemRecordDisp(field Count) returns FullRangeInt
 	return arm64Disp(addCounts(contextSystemRecordOffset, b: field))
