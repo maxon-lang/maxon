@@ -1,0 +1,49 @@
+// On Windows a fault's handler runs on the stack that failed, below what the system's dispatch of the exception took there, and
+// leaves a green thread's stack for the worker's before it claims the exit and lists the calls: nothing is written a page below
+// the faulting frame. main, on a green thread, takes away the access to the page that starts that far below its frame, and faults.
+// A write there on the way would fault inside the fatal door, which ends the listing before the second green thread's line.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+// expect-stderr: , id 1: 0x
+// expect-stderr: , id 2
+
+let testPageBytes = 4096 as Count
+
+// testFarInPage is how far into its page the faulting frame record lies at least, so that the protected page starts this far
+// below it at least and a page at most.
+let testFarInPage = 3968 as Count
+
+// PAGE_NOACCESS of VirtualProtectEx.
+let testNoAccess = 1 as Count
+
+// GetCurrentProcess's pseudo-handle.
+let testOwnProcess = 0xFFFFFFFFFFFFFFFF as Count
+
+let testSleepMs = 100000 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	let second = greenSpawn(__Raw.codeAddress("sleeping"))
+	greenReady(second)
+	_ = __Raw.callCode1(__Raw.codeAddress("descending"), arg1: 0)
+	return 1
+end 'main'
+
+function sleeping(g Count) returns Count
+	sleepMs(testSleepMs)
+	return g
+end 'sleeping'
+
+// descending calls itself until its frame record lies testFarInPage into its page, protects the page below that one and faults.
+function descending(calls Count) returns Count
+	let frame = __Raw.framePointer()
+	let within = frame and (testPageBytes - 1)
+	if within < testFarInPage then return __Raw.wrappingAdd(descending(__Raw.wrappingAdd(calls, right: 1)), right: 1)
+	let protected = __Raw.wrappingSub(__Raw.wrappingSub(frame, right: within), right: testPageBytes)
+	// The write commits the page, which the system grows the stack by from above.
+	__Raw.storeWord(protected, offset: testPageBytes - wordBytes, value: 0)
+	let old = __Raw.frameBuffer(wordBytes)
+	if __Raw.callImport5("VirtualProtectEx", arg1: testOwnProcess, arg2: protected, arg3: testPageBytes, arg4: testNoAccess, arg5: old) == 0 then return calls
+	return __Raw.loadWord(0, offset: 0)
+end 'descending'

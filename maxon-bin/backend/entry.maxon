@@ -711,33 +711,86 @@ function emitStackGuarantee(mutates u CodeUnit)
 	callHostImport(u, host: ast.HostImport.setThreadStackGuarantee, stackWords: 0)
 end 'emitStackGuarantee'
 
+// The frame of a vectored handler on the stack that the exception was taken on: what it hands to the routine that goes on for it
+// on the worker's stack. The system's dispatch has taken much of a small stack's room below the fault already, so a handler takes
+// little more there and leaves the stack before it claims the exit and lists the calls. The size keeps rsp 16-byte aligned at the
+// call of the door, since a handler is entered 8 bytes off.
+let handlerPointersSlot = 0
+
+let handlerOpeningSlot = 8
+
+let handlerFrameSize = 24
+
+// faultExitSymbol and lastFaultExitSymbol are the routines that go on for the two handlers on the worker's stack.
+let faultExitSymbol = "rt.faultExit"
+
+let lastFaultExitSymbol = "rt.lastFaultExit"
+
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
-// For a fault it converts it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error and ends the
-// program through the fatal door (emitFaultExit), as maxon's does; up to the end of the line it calls nothing but the exit claim
-// and kernel32 and allocates nothing, so the line is written when the heap or the stack is what failed. Every other exception
-// goes on to the system, and so does a fault of the faulting code outside the program's code (target.WindowsFault). It then
-// writes rt.lastFault (emitLastFaultHandler).
+// For a fault it converts it leaves for the worker's stack (emitLeaveForWorker), where it writes `panic: <what> at
+// rip=0x<address> diag_base=0x<code start>` to standard error and ends the program through the fatal door (emitFaultExit), as
+// maxon's does; up to the end of the line it calls nothing but the exit claim and kernel32 and allocates nothing, so the line is
+// written when the heap or the stack is what failed. Every other exception goes on to the system, and so does a fault of the
+// faulting code outside the program's code (target.WindowsFault). It then writes rt.lastFault (emitLastFaultHandler) and the
+// routines that both leave for.
 function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let leave = u.asm.newLabel()
-	emitWindowsHandlerStart(u)
+	u.asm.subImm(rsp, imm: handlerFrameSize)
+	u.asm.load(rax, base: rcx, disp: exceptionRecordOffset)
+	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
+	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
 	emitWindowsFaultArms(u, anywhere: true, report: report)
 	emitInProgramCode(u, outside: leave)
-	u.asm.load(rdx, base: rsp, disp: faultCodeSlot)
 	emitWindowsFaultArms(u, anywhere: false, report: report)
 	u.asm.bind(leave)
-	u.asm.addImm(rsp, imm: windowsFaultFrameSize)
+	u.asm.addImm(rsp, imm: handlerFrameSize)
 	u.asm.movImm(rax, imm: continueSearch)
 	u.asm.ret()
 	u.asm.bind(report)
-	emitFaultExit(u, system: ast.TargetSystem.windows, whereLine: false)
+	emitLeaveForWorker(u, exit: faultExitSymbol)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(lastFaultSymbol)
 	emitLastFaultHandler(u)
+	emitWindowsFaultExit(u, symbol: faultExitSymbol, lastChance: false)
+	emitWindowsFaultExit(u, symbol: lastFaultExitSymbol, lastChance: true)
 end 'emitFaultHandler'
 
-// emitWindowsHandlerStart starts a vectored handler (Win64 ABI: the EXCEPTION_POINTERS in rcx): its frame, the fault's registers,
-// the faulting address, and the exception code at faultCodeSlot and in rdx.
+// emitLeaveForWorker keeps in a handler's frame the EXCEPTION_POINTERS in rcx and the word in rax, the panic line's opening where
+// the routine takes one, and goes on in the routine exit through rt.onWorkerStack, which never comes back to the handler. rbp is
+// made the faulting code's, so that the door's system record holds a frame of the stack it leaves.
+function emitLeaveForWorker(mutates u CodeUnit, exit String)
+	u.asm.store(rsp, disp: handlerPointersSlot, src: rcx)
+	u.asm.store(rsp, disp: handlerOpeningSlot, src: rax)
+	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
+	u.asm.load(rbp, base: r11, disp: imm32Of(windowsContextRbpOffset))
+	u.asm.leaSymbol(argWord(), symbol: exit)
+	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
+end 'emitLeaveForWorker'
+
+// emitWindowsFaultExit writes the routine that rt.onWorkerStack runs for a vectored handler, given the handler's frame: a frame
+// record, then the handler's frame of the fault (emitWindowsHandlerStart) and the way through the fatal door (emitFaultExit).
+// lastChance is rt.lastFault's, whose line is made here, with the where line after it.
+function emitWindowsFaultExit(mutates u CodeUnit, symbol String, lastChance bool)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(symbol)
+	x64PushFrameRecord(u)
+	// With the frame record, the word that aligns rsp as at a handler's entry, which the handler's frame is made for.
+	u.asm.subImm(rsp, imm: wordBytes)
+	u.asm.load(r10, base: argWord(), disp: handlerOpeningSlot)
+	u.asm.load(rcx, base: argWord(), disp: handlerPointersSlot)
+	emitWindowsHandlerStart(u)
+	if lastChance 'made'
+		emitRoomLine(u, system: ast.TargetSystem.windows, closing: unconvertedClosing())
+	end 'made' else 'given'
+		u.asm.mov(rax, src: r10)
+	end 'given'
+	emitFaultExit(u, system: ast.TargetSystem.windows, whereLine: lastChance)
+end 'emitWindowsFaultExit'
+
+// emitWindowsHandlerStart makes the frame of a fault from the EXCEPTION_POINTERS in rcx: the fault's registers, the faulting
+// address, and the exception code at faultCodeSlot and in rdx.
 function emitWindowsHandlerStart(mutates u CodeUnit)
 	u.asm.subImm(rsp, imm: windowsFaultFrameSize)
 	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
@@ -757,10 +810,9 @@ function emitWindowsFaultArms(mutates u CodeUnit, anywhere bool, report LabelID)
 	end 'faults'
 end 'emitWindowsFaultArms'
 
-// emitInProgramCode goes to outside unless the faulting address is in the program's code, Go's isgoexception's test of
+// emitInProgramCode goes to outside unless the faulting address, in r11, is in the program's code, Go's isgoexception's test of
 // [text, etext): from rt.codeStart up to rt.codeEnd.
 function emitInProgramCode(mutates u CodeUnit, outside LabelID)
-	u.asm.load(r11, base: rsp, disp: faultAddressSlot)
 	u.asm.leaSymbol(r10, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
 	u.asm.cmp(r11, right: r10)
 	u.asm.jcc(MCond.below, label: outside)
@@ -772,11 +824,10 @@ end 'emitInProgramCode'
 // emitLastFaultHandler writes rt.lastFault, the vectored continue handler the system calls after every other, Go's
 // lastcontinuehandler: an exception that no handler took ends the program through the fatal door with
 // `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<code start>` and the where line (emitWhereLine). It is the
-// top-level filter too (emitFaultHandlerSetup).
+// top-level filter too (emitFaultHandlerSetup). The routine it leaves for writes the lines (emitWindowsFaultExit).
 function emitLastFaultHandler(mutates u CodeUnit)
-	emitWindowsHandlerStart(u)
-	emitRoomLine(u, system: ast.TargetSystem.windows, closing: unconvertedClosing())
-	emitFaultExit(u, system: ast.TargetSystem.windows, whereLine: true)
+	u.asm.subImm(rsp, imm: handlerFrameSize)
+	emitLeaveForWorker(u, exit: lastFaultExitSymbol)
 end 'emitLastFaultHandler'
 
 // emitRoomLine builds, counted in the handler's room, a fatal error line up to its faulting address (RoomLine). rax holds its
