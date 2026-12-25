@@ -1,7 +1,9 @@
 // The library of the support file dylibs is one that macOS loads: dyld finds each of its functions by name, with the code that
 // arm64_callees has for it, and those that take words alone give what their C does. So are its other shapes: it loads the libraries that
-// it needs or is refused without them, it is refused without a signature, and one with a wrong hash of a page ends the program that
-// loads it. The number of each argument's part is its place, so each sum is that of the squares of 1 to 14.
+// it needs or is refused without them, and codesign finds the signature good, wrong or not there, as the library was written. macOS refuses
+// a library without a signature, and ends the program that loads one with a wrong hash of a page, where System Integrity Protection is on;
+// where it is off, as on many a machine of a CI, the system's version decides, so either is right there. The number of each argument's part
+// is its place, so each sum is that of the squares of 1 to 14.
 // with: arm64_callees
 // with: dylibs
 // with: runtime/members
@@ -13,12 +15,17 @@
 //> records by address: 1015
 //> with a library that it needs: 200
 //> without it: refused
-//> without a signature: refused
-//> with a wrong hash of a page: killed by the signal 9
+//> codesign of a good one: valid
+//> codesign without a signature: not signed
+//> codesign with a wrong hash of a page: invalid
+//> without a signature: refused where the system holds it to one
+//> with a wrong hash of a page: killed by the signal 9 where the system holds it to one
 
 let loadNow = 2 as Count
 
 let loadDeadlineMs = 8000 as Count
+
+let toolDeadlineMs = 20000 as Count
 
 let wrongPath = "./wrong.dylib"
 
@@ -94,8 +101,45 @@ function endOfLoad() returns String
 	let kind = subprocessResultStatusKind(result)
 	let code = subprocessResultStatusCode(result)
 	subprocessResultRelease(result)
-	return "killed by the signal {code}" if kind == resultSignalled else "the status kind {kind} and the code {code}"
+	if kind == resultSignalled then return "killed by the signal {code}"
+	return loadedAll if code == 0 else "the status kind {kind} and the code {code}"
 end 'endOfLoad'
+
+let loadedAll = "loaded"
+
+// told is what one of the system's tools writes, on both streams, when it is run with an argument and, if there is one, a second.
+function told(tool String, argument String, second String = "") returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: tool)
+	token(argv, text: argument)
+	var argc = 2 as Count
+	if stringLength(second) != 0 'second'
+		token(argv, text: second)
+		argc = 3
+	end 'second'
+	let result = runCollected(runStarted(argv, argc: argc, output: spawnOutputCollect, flags: 0), ms: toolDeadlineMs)
+	let said = "{takenText(subprocessResultStdout(result))}{takenText(subprocessResultStderr(result))}"
+	subprocessResultRelease(result)
+	return said
+end 'told'
+
+function holds(text String, part String) returns bool
+	return stringFind(text, needle: part, from: 0) != 0
+end 'holds'
+
+function signatureOf(path String) returns String
+	let said = told("/usr/bin/codesign", argument: "--verify", second: path)
+	if stringLength(said) == 0 then return "valid"
+	if holds(said, part: "not signed at all") then return "not signed"
+	return "invalid" if holds(said, part: "invalid signature") else said
+end 'signatureOf'
+
+// asHeld is what the system did with a library whose signature is not good: the answer of one that holds libraries to theirs, or, where the
+// system does not say that it does, a library that was loaded.
+function asHeld(outcome String, held String, loose String, enforced bool) returns String
+	if streq(outcome, right: held) or not enforced and streq(outcome, right: loose) then return "{held} where the system holds it to one"
+	return "{outcome}, where the system says that it holds libraries to their signature: {enforced}"
+end 'asHeld'
 
 function main() returns ExitCode
 	if streq(ownArgument(1), right: wrongPath) 'loader'
@@ -125,8 +169,12 @@ function main() returns ExitCode
 	print("records by address: {byAddress}\n")
 	print("with a library that it needs: {outcomeOf(loaded("./needs.dylib"))}\n")
 	print("without it: {outcomeOf(loaded("./lacks.dylib"))}\n")
-	print("without a signature: {outcomeOf(loaded("./unsigned.dylib"))}\n")
-	print("with a wrong hash of a page: {endOfLoad()}\n")
+	print("codesign of a good one: {signatureOf("./which.dylib")}\n")
+	print("codesign without a signature: {signatureOf("./unsigned.dylib")}\n")
+	print("codesign with a wrong hash of a page: {signatureOf(wrongPath)}\n")
+	let enforced = holds(told("/usr/bin/csrutil", argument: "status"), part: "status: enabled.")
+	print("without a signature: {asHeld(outcomeOf(loaded("./unsigned.dylib")), held: "refused", loose: "202", enforced: enforced)}\n")
+	print("with a wrong hash of a page: {asHeld(endOfLoad(), held: "killed by the signal 9", loose: loadedAll, enforced: enforced)}\n")
 	for path in ["./which.dylib", "./needed.dylib", "./needs.dylib", "./lacks.dylib", "./unsigned.dylib", wrongPath] 'files'
 		removed(path)
 	end 'files'
