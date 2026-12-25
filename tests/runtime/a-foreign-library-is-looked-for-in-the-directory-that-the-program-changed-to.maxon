@@ -1,46 +1,64 @@
 // A foreign library's worker has the current directory that the program had when the worker was opened (runtime/foreign.maxon): one opened
-// after the program changed it finds the copy of a DLL in the new directory, and one opened before it still finds the copy in the
-// old one. No library call changes the directory of the process, so the test asks Windows itself.
-// Windows alone has the worker.
+// after the program changed it finds the copy of a library in the new directory, and one opened before it still finds the copy in the
+// old one. Windows looks for a bare name in the current directory; Linux takes a name from there only where it is a path. No library call
+// changes the directory of the process, so the test asks the system itself.
 // with: runtime/foreigners
+// with: runtime/members
+// with: runtime/sharedwriting
 // with: dlls
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_c
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
 //> before the change: 1
 //> after the change: 2
 //> a worker opened before the change, a load after it: 1
 //> left behind: no
 
-#if os(Windows)
+#if os(Windows) or os(Linux)
 	let copyIndex = 0 as Count
 
-	let libraryName = "mx-moved.dll"
+	#if os(Windows)
+		let libraryName = "mx-moved.dll"
 
-	// placed writes a file of a DLL in a new directory.
+		function copyImage(number DllNumber) returns ByteArray
+			return dllOf(number)
+		end 'copyImage'
+
+		function moveTo(directory String)
+			let kernelName = wideOf("kernel32.dll")
+			let kernel = libraryFrom(kernelName, places: loadLibrarySearchSystem32)
+			freeUncounted(kernelName)
+			let wide = wideOf(directory)
+			if __Raw.callHost1(libraryFunction(kernel, name: "SetCurrentDirectoryW"), arg1: wide) == 0 then panic("the directory was not changed")
+			freeUncounted(wide)
+		end 'moveTo'
+	#else
+		let libraryName = "./mx-moved.so"
+
+		function copyImage(number SoNumber) returns ByteArray
+			return soOf(number)
+		end 'copyImage'
+
+		function moveTo(directory String)
+			let path = cStringOf(directory)
+			if __Raw.syscall1(linuxSysChdir, arg1: path) != 0 then panic("the directory was not changed")
+			freeUncounted(path)
+		end 'moveTo'
+	#endif
+
+	// placed writes a file of a library in a new directory.
 	function placed(directory String, image ByteArray)
 		if not osCreateDirectory(directory) then panic("{directory} was not made")
-		let room = allocUncounted(image.count())
-		for (i, b) in image.enumerated() 'bytes'
-			__Raw.storeByte(room, offset: i as Count, value: b)
-		end 'bytes'
-		let refused = writeFile("{directory}\\{libraryName}", data: room, length: image.count(), executable: false)
-		freeUncounted(room)
-		if refused != 0 then panic("the DLL was not written: {refused}")
+		imageWritten("{directory}/{libraryName}", image: image)
 	end 'placed'
 
 	function removed(directory String)
 		var unset = 0 as Count
-		osDelete("{directory}\\{libraryName}", errorAddress: __Raw.addressOf(unset))
+		osDelete("{directory}/{libraryName}", errorAddress: __Raw.addressOf(unset))
 		osDeleteDirectory(directory, errorAddress: __Raw.addressOf(unset))
 	end 'removed'
-
-	function moveTo(directory String)
-		let kernelName = wideOf("kernel32.dll")
-		let kernel = libraryFrom(kernelName, places: loadLibrarySearchSystem32)
-		freeUncounted(kernelName)
-		let wide = wideOf(directory)
-		if __Raw.callHost1(libraryFunction(kernel, name: "SetCurrentDirectoryW"), arg1: wide) == 0 then panic("the directory was not changed")
-		freeUncounted(wide)
-	end 'moveTo'
 
 	// copyOf is the number of the copy that a worker loads.
 	function copyOf(worker Count) returns Count
@@ -55,12 +73,12 @@
 	function harness() returns ExitCode
 		var unset = 0 as Count
 		let started = osCurrentPath(__Raw.addressOf(unset))
-		let base = "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-foreign-moved-{itoa(osProcessId(), unsigned: true)}"
-		let first = "{base}\\first"
-		let second = "{base}\\second"
+		let base = "{osTemporaryPath(__Raw.addressOf(unset))}/maxon-foreign-moved-{itoa(osProcessId(), unsigned: true)}"
+		let first = "{base}/first"
+		let second = "{base}/second"
 		if not osCreateDirectory(base) then panic("no directory to work in")
-		placed(first, image: dllOf(1))
-		placed(second, image: dllOf(2))
+		placed(first, image: copyImage(1))
+		placed(second, image: copyImage(2))
 		moveTo(first)
 		print("before the change: {copyOf(foreignOpen())}\n")
 		let earlier = foreignOpen()
@@ -76,7 +94,7 @@
 	end 'harness'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's alone")
+		panic("this target has no foreign library's worker")
 	end 'harness'
 #endif
 

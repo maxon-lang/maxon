@@ -9,18 +9,18 @@ enum ForeignFailure
 	pointerOfAnother
 end 'ForeignFailure'
 
-// ForeignCall is a call of C that is being lowered: the word of its worker, the name of the C function, the module that declares it, the
+// ForeignCall is a call of C that is being lowered: the word of its worker, the name of the C function, the scope that declares it, the
 // address of its request's area, the number of its worker, which is noReg where no pointer crosses, and the block of each failure,
 // noBlock for one that nothing meets yet.
 type ForeignCall
 	var worker as Reg
 	var cName as Reg
-	var from as diag.ModuleID
+	var from as ast.ForeignScope
 	var area as Reg
 	var number as Reg
 	var failures as BlockIDList
 
-	static function make(worker Reg, cName Reg, from diag.ModuleID) returns ForeignCall
+	static function make(worker Reg, cName Reg, consumes from ast.ForeignScope) returns ForeignCall
 		return ForeignCall{worker: worker, cName: cName, from: from, area: noReg, number: noReg, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
 	end 'make'
 
@@ -188,7 +188,7 @@ end 'givenValue'
 // copiesWhole is whether an array's buffer has elements of the type t with the very bytes that C has for them, so that all of them cross in
 // one copy: a byte, a word that C has as eight bytes, or a record of such words. An element that holds a pointer never does,
 // since the program keeps the number of its worker too.
-function copiesWhole(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID) returns bool
+function copiesWhole(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns bool
 	let value = ast.valueInC(p, ms: ms, from: from, t: t)
 	if plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: t) != value.size then return false
 	if value.size == packedBytes then return (try value.leaves.get(0) otherwise panic("ir: a value of C with no leaf")).cType == ast.CType.uint8
@@ -199,9 +199,9 @@ function copiesWhole(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t as
 end 'copiesWhole'
 
 // mayBeOutside is whether some bytes that C can write are no value of the type t.
-function mayBeOutside(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID) returns bool
+function mayBeOutside(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns bool
 	match ast.foreignShape(p, ms: ms, from: from, t: t) 'shape'
-		scalar(cType) then return not ast.spansCType(p, ms: ms, t: t, cType: cType)
+		scalar(cType) then return not ast.spansCType(p, ms: ms, from: from, t: t, cType: cType)
 		address then return false
 		text(_, _) then panic("ir: a text that C writes")
 		repeated(element, _, _) then return mayBeOutside(p, ms: ms, from: from, t: element)
@@ -209,7 +209,7 @@ function mayBeOutside(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t a
 	end 'shape'
 end 'mayBeOutside'
 
-function anyMayBeOutside(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, fields Count) returns bool
+function anyMayBeOutside(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID, fields Count) returns bool
 	for i in 0 upto fields 'fields'
 		if mayBeOutside(p, ms: ms, from: from, t: partType(p, ms: ms, t: t, index: i)) then return true
 	end 'fields'

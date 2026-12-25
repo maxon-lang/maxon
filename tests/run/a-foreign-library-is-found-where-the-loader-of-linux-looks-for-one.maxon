@@ -1,0 +1,145 @@
+// What `dlopen`'s search for the library of a foreign type does that no other system's does; where each system's loader looks, and what an
+// open says of a library that is nowhere or is none, the case of the system's search pins. A library beside the program's own file is found
+// however the program was started, through PATH and through a symbolic link too, and one in LD_LIBRARY_PATH comes before it.
+// A library that needs a second library beside itself finds it where it says so itself, by a runpath of $ORIGIN, and else where
+// LD_LIBRARY_PATH names its directory: the loader does not look there otherwise. The loader's text then names the needed one.
+// Each copy of a library returns a number of its own, and the program under test is a copy of this one in a directory of its own, started
+// in a directory that has another copy of the library.
+// with: foreigners
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: executable
+//> started by a relative path: 2
+//> started through PATH: 2
+//> in LD_LIBRARY_PATH too, which comes first: 3
+//> started through a symbolic link: 2
+//> one that needs the one beside it, with its own $ORIGIN: 107
+//> the same without one: libraryNotFound(lib/mx-which.so), the loader names libmx-needed.so: true, as a file that is not there: true
+//> the same, in LD_LIBRARY_PATH: 107
+//> left behind: 0
+
+foreign type Bare has library "mx-which.so"
+	foreign function which_copy() returns CInt
+end 'Bare'
+
+foreign type Relative has library "lib/mx-which.so"
+	foreign function which_copy() returns CInt
+end 'Relative'
+
+foreign type Links has library "libc.so.6"
+	foreign function symlink(target String, path String) returns CInt
+end 'Links'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let programName = "program"
+
+let libraryName = "mx-which.so"
+
+let needed = "libmx-needed.so"
+
+let failed = -1
+
+let barePart = "bare"
+
+let relativePart = "relative"
+
+// why is what an open that failed gave, with whether the loader's text has a name in it and says that a file is not there.
+function why(e ForeignOpenError, names String) returns String
+	return match e 'error'
+		libraryNotFound(name, reason) gives "libraryNotFound({name}), the loader names {names}: {reason.contains(names)}, as a file that is not there: {reason.contains("No such file or directory")}"
+		symbolNotFound(name) gives "symbolNotFound({name})"
+		workerNotStarted(reason) gives "workerNotStarted({reason})"
+	end 'error'
+end 'why'
+
+function bare(names String) returns String
+	var c = try Bare.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'bare'
+
+function relative(names String) returns String
+	var c = try Relative.open() otherwise (e) 'failed'
+		return why(e, names: names)
+	end 'failed'
+	let n = try c.which_copy() otherwise failed
+	c.close()
+	return "{n}"
+end 'relative'
+
+// asPart is what the program under test does: the open that its first argument names, of which a failure is asked whether it names the
+// second, with LD_LIBRARY_PATH set by the program itself to the third where there is one.
+function asPart(args StringArray) returns String
+	let part = try args.get(1) otherwise panic("no part was named")
+	let names = try args.get(2) otherwise panic("no name was given")
+	if args.count() > 3 'libraries'
+		try Process.setEnvironmentVariable("LD_LIBRARY_PATH", value: args.get(3)) otherwise panic("LD_LIBRARY_PATH was not set")
+	end 'libraries'
+	if part == relativePart then return relative(names)
+	return bare(names)
+end 'asPart'
+
+function ran(program FilePath, inside FilePath, arguments StringArray) returns String
+	let out = try MxSubprocess.run(Executable.path(program.clone()), arguments: arguments.clone(), deadline: childDeadlineMs, workingDirectory: WorkingDirectory.at(inside.clone())) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "{out.stdout}{out.stderr}"
+end 'ran'
+
+// shelled has /bin/sh start the program under test for the bare name, by a script whose $1 is where to start it and whose $2 is the
+// program's directory.
+function shelled(script String, inside FilePath, home FilePath) returns String
+	let shell = try FilePath.from("/bin/sh") otherwise panic("no shell")
+	return ran(shell, inside: inside, arguments: ["-c", script.clone(), "sh", inside.path.clone(), home.path.clone()])
+end 'shelled'
+
+function linked(target FilePath, path FilePath)
+	var links = try Links.open() otherwise panic("the C library did not open")
+	if (try links.symlink(target.path, path: path.path) otherwise failed) != 0 then panic("the link {path.path} was not made")
+	links.close()
+end 'linked'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		print("{asPart(args)}")
+		return 0
+	end 'part'
+	let top = try Directory.createTemporary("mx-loader-search-*") otherwise panic("no directory to work in")
+	let home = top.join("home")
+	let here = top.join("here")
+	let libraries = top.join("libraries")
+	let elsewhere = top.join("elsewhere")
+	let program = home.join(programName)
+	let found = [barePart, libraryName] as StringArray
+	let preferred = [barePart, libraryName, libraries.path.clone()] as StringArray
+	programCopied(home, name: programName)
+	writtenLibrary(here, name: libraryName, image: soOf(1))
+	writtenLibrary(libraries, name: libraryName, image: soOf(3))
+	writtenLibrary(home, name: libraryName, image: soOf(2))
+	print("started by a relative path: {shelled("cd \"$1\" && exec ../home/program bare mx-which.so", inside: here, home: home)}\n")
+	print("started through PATH: {shelled("cd \"$1\" && PATH=\"$2:$PATH\" && exec program bare mx-which.so", inside: here, home: home)}\n")
+	print("in LD_LIBRARY_PATH too, which comes first: {ran(program, inside: here, arguments: preferred)}\n")
+	writtenLibrary(elsewhere, name: libraryName, image: soOf(5))
+	linked(program, path: elsewhere.join(programName))
+	print("started through a symbolic link: {ran(elsewhere.join(programName), inside: elsewhere, arguments: found)}\n")
+	// Each of these has a library in the directory lib below the one that the program is started in.
+	let withOrigin = top.join("with-origin")
+	let without = top.join("without")
+	writtenLibrary(withOrigin.join("lib"), name: libraryName, image: soNeeding(needed, besideItself: true))
+	writtenLibrary(withOrigin.join("lib"), name: needed, image: soOf(7))
+	writtenLibrary(without.join("lib"), name: libraryName, image: soNeeding(needed, besideItself: false))
+	writtenLibrary(without.join("lib"), name: needed, image: soOf(7))
+	let needs = [relativePart, needed] as StringArray
+	print("one that needs the one beside it, with its own $ORIGIN: {ran(program, inside: withOrigin, arguments: needs)}\n")
+	print("the same without one: {ran(program, inside: without, arguments: needs)}\n")
+	print("the same, in LD_LIBRARY_PATH: {ran(program, inside: without, arguments: [relativePart.clone(), needed.clone(), without.join("lib").path.clone()])}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

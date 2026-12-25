@@ -1,0 +1,91 @@
+// The one list of the targets whose programs may declare a foreign type (ast.foreignTargets): every known target takes the type or refuses
+// it as the list says, the texts that name the targets agree with it, and so do the tables of the runtime and the widths of the library.
+
+let listedType = "foreign type Maths has library \"m\"\n\tforeign function cos(x CDouble) returns CDouble\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// callingTargets are the targets of the list in words.
+function callingTargets() returns String
+	return table.joinedWords(ast.targetNames(ast.foreignTargets()))
+end 'callingTargets'
+
+test 'a foreign type is refused once on each known target that is not of the list, and the refusal names those that are'
+	for target in ast.knownTargets() 'targets'
+		let refusal = "E3104 'Maths' is a foreign type, whose calls into a C library run only on {callingTargets()}, not on {target.name()}: declare it inside '#if {ast.directiveCondition(ast.foreignTargets())}'"
+		let expected = "" if ast.targetIndex(ast.foreignTargets(), target: target).isSome() else refusal
+		table.assertEqStr(errorsOf("listed", main: listedType, store: "", target: target), expected: expected, label: "the errors on {target.name()}")
+	end 'targets'
+end 'a foreign type is refused once on each known target that is not of the list, and the refusal names those that are'
+
+test 'the description of E3104 names the targets of the list and the condition that holds on them'
+	let described = diag.describeCode(diag.errTargetUnsupported).unwrap()
+	let wanted = "A `foreign type` is declared for a target other than {callingTargets()}, whose programs call into C libraries: declare it inside `#if {ast.directiveCondition(ast.foreignTargets())}`."
+	if not described.contains(wanted) then panic("the row of E3104 in codes.tsv is to hold: {wanted}")
+end 'the description of E3104 names the targets of the list and the condition that holds on them'
+
+test 'the runtime has every entry of a foreign worker on the systems of the list and none on the others'
+	var entries = 0 as Count
+	for target in ast.knownTargets() 'targets'
+		let calls = ast.targetIndex(ast.foreignTargets(), target: target).isSome()
+		if ast.intrinsicRunsOn(ast.Intrinsic.intrRawForeignWorkersAddress, system: target.system) != calls then panic("foreignWorkersAddress is lowered on {target.name()}, or not, against the list")
+		for entry in ir.Rt.allCases 'entries'
+			if entry == ir.Rt.rtNone then continue 'entries'
+			if not ir.rtText(entry).startsWith("rt.foreign.") and entry != ir.Rt.rtServeForeign then continue 'entries'
+			entries = entries + 1
+			if ir.entryMissingOn(entry, system: target.system) == calls then panic("the runtime of {target.name()} has {ir.rtText(entry)}, or not, against the list")
+		end 'entries'
+	end 'targets'
+	if entries < 100 then panic("the table has {entries} entries of a foreign worker")
+end 'the runtime has every entry of a foreign worker on the systems of the list and none on the others'
+
+let widthsSource = "typealias Longs = Array with CLong\n\ntype Pair\n\tvar tag as CUint8\n\tvar long as CLong\n\tvar next as CUint8\n\tvar unsigned as CUlong\nend 'Pair'\n\nforeign type Maths has library \"m\"\n\tforeign function fixed(a CInt32, b CUint32, c CInt64, d CUint64)\n\tforeign function named(a CInt, b CUint, c CLong, d CUlong, e CSize) returns CLong\n\tforeign function held(consumes p Pair) returns Pair\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+function boundsOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+	return "{entry.minVal.toString()} to {entry.maxVal.toString()}"
+end 'boundsOf'
+
+// Two tables say how wide C's `long` is on a target: the library's CLong, by which the program counts, and the compiler's, by which the
+// number crosses.
+test 'the range of each integer alias of the library is that of the C type that it crosses as on every target of the list'
+	for target in ast.foreignTargets() 'targets'
+		var errs = diag.ErrorList.create(0)
+		let p = declaredForeign(widthsSource, target: target, errs: errs)
+		if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
+		let ms = ast.ModuleState.ofProject()
+		var reads = ast.TargetReads.none()
+		let fixed = mathsMethod(p, ms: ms, name: "fixed")
+		let named = mathsMethod(p, ms: ms, name: "named")
+		let fixedValues = ast.foreignSignature(p, ms: ms, f: fixed, reads: reads).args.clone()
+		for (i, value) in ast.foreignSignature(p, ms: ms, f: named, reads: reads).args.enumerated() 'named'
+			let alias = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named).paramAt(i as Count)
+			var alike = 0 as Count
+			for (j, crossed) in fixedValues.enumerated() 'fixed'
+				if crossed.scalarType() != value.scalarType() then continue 'fixed'
+				alike = alike + 1
+				table.assertEqStr(boundsOf(p, ms: ms, t: alias.ty), expected: boundsOf(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fixed).paramAt(j as Count).ty), label: "the range of the parameter '{alias.name}' of 'named' on {target.name()}")
+			end 'fixed'
+			if alike != 1 then panic("the parameter '{alias.name}' of 'named' crosses as {value.scalarType().name} on {target.name()}")
+		end 'named'
+	end 'targets'
+end 'the range of each integer alias of the library is that of the C type that it crosses as on every target of the list'
+
+test 'a long of C has 32 bits on Windows and 64 on Linux, by itself and in a record, whatever the host is'
+	let narrow = "[16/4 0:uint8 4:int32 8:uint8 12:uint32]"
+	let wide = "[32/8 0:uint8 8:int64 16:uint8 24:uint64]"
+	for target in ast.foreignTargets() 'targets'
+		let isWide = target.system == ast.TargetSystem.linux
+		let record = wide.clone() if isWide else narrow.clone()
+		let words = "int32 uint32 int64 uint64 uint64 -> int64" if isWide else "int32 uint32 int32 uint32 uint64 -> int32"
+		table.assertEqStr(signaturesOf(widthsSource, names: ["named", "held"], target: target), expected: "named: {words}\nheld: {record} -> {record}", label: "the signatures on {target.name()}")
+	end 'targets'
+end 'a long of C has 32 bits on Windows and 64 on Linux, by itself and in a record, whatever the host is'
+
+let wideResultSource = "foreign type Maths has library \"m\"\n\tforeign function name() returns WideText\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'a wide text that C would give is to be written into an array of numbers as wide as the wide characters of the target'
+	for target in ast.foreignTargets() 'targets'
+		let unit = "CUint16" if target.system == ast.TargetSystem.windows else "CUint32"
+		let expected = "E3934 the result of 'name', of the type 'WideText', does not cross to C: C would give an address of a text of its own: return a 'ForeignPointer', or pass an 'Array with {unit}' as 'mutates' for C to fill"
+		table.assertEqStr(errorsOf("wide", main: wideResultSource, store: "", target: target), expected: expected, label: "the errors on {target.name()}")
+	end 'targets'
+end 'a wide text that C would give is to be written into an array of numbers as wide as the wide characters of the target'

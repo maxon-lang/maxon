@@ -25,14 +25,12 @@
 
 let functionIndex = 0 as Count
 
-// pidfd_getfd(pidfd, fd, flags): a copy of a descriptor of another process.
-let sysPidfdGetfd = 438 as Count
-
 let segmentationSignal = 11 as Count
 
 let terminationSignal = 15 as Count
 
 function main() returns ExitCode
+	leaveNoCore()
 	print("raise(SIGSEGV): {deadly("raise", first: segmentationSignal)}\n")
 	print("abort: {deadly("abort", first: 0)}\n")
 	print("exit(7): {deadly("exit", first: 7)}\n")
@@ -76,24 +74,6 @@ function closedByLibrary() returns String
 	return endings(worker, first: status)
 end 'closedByLibrary'
 
-// workerSocket is the number of the worker's end of the socket pair, the one socket that the worker has.
-function workerSocket(worker Count) returns Count
-	for fd in 3 upto 64 'descriptors'
-		if says(linkText("/proc/{workerPid(worker)}/fd/{fd}"), part: "socket:") then return fd as Count
-	end 'descriptors'
-	panic("the worker has no socket")
-end 'workerSocket'
-
-function linkText(path String) returns String
-	let cPath = cStringOf(path)
-	let room = allocUncounted(linuxPathBytes)
-	let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: room, arg4: linuxPathBytes)
-	let text = stringOfBytes(room, length: 0 if failed(length) else length)
-	freeUncounted(room)
-	freeUncounted(cPath)
-	return text
-end 'linkText'
-
 // startsClean is whether a process that the library starts has neither the socket nor the section.
 function startsClean() returns bool
 	let worker = clibrary()
@@ -125,13 +105,7 @@ end 'holds'
 function forged() returns String
 	let worker = clibrary()
 	known(worker, index: functionIndex, name: "pause", words: 0)
-	let pid = workerPid(worker)
-	let process = pidfdOpened(pid)
-	let socket = __Raw.syscall3(sysPidfdGetfd, arg1: process, arg2: workerSocket(worker), arg3: 0)
-	closeFd(process)
-	if failed(socket) then panic("the worker's end of the socket was not given: {errnoOf(socket)}")
-	if foreignWakeSent(socket) != 1 then panic("the wake was not sent")
-	closeFd(socket)
+	wokenFromItsEnd(worker)
 	let status = callOfWords(worker, index: functionIndex, words: 0)
 	let gone = isReaped(waitOf(wordAt(worker, offset: foreignRun)))
 	return "{endings(worker, first: status)}; the worker has ended: {gone}"

@@ -55,37 +55,61 @@ public typealias CFloat = float(f32.min to f32.max)
 /// C's `double`.
 public typealias CDouble = float(f64.min to f64.max)
 
-/// The code a worker process ends with, as the system reports it.
+/// The code a worker process ends with, as the system reports it: on Windows the exit code of the process, and on Linux
+/// the number of the signal that ended it or the code that it gave to `exit`.
 public typealias WorkerExitCode = int(0 to u32.max)
 
-let utf16LowByte = 0xFF
+// The bytes of a `wchar_t`: two on Windows and four elsewhere.
+#if os(Windows)
+	let wideUnitBytes = 2
+#else
+	let wideUnitBytes = 4
+#endif
 
-let utf16HighByteShift = 8
+typealias WideUnit = int(0 to u32.max)
 
-/// A text as C takes a `const wchar_t *`: UTF-16 with a terminator. A value of this type goes to C, as a
-/// parameter of a foreign function or a field of a record that C is given; it is never a result.
+let lowByte = 0xFF
+
+let bitsPerByte = 8
+
+/// A text as C takes a `const wchar_t *`, with a terminator: UTF-16 on Windows and UTF-32 on Linux, as wide as the
+/// system's `wchar_t`. A value of this type goes to C, as a parameter of a foreign function or a field of a record that
+/// C is given; it is never a result.
 public type WideText
 	let units as ByteArray
 
-	/// `text` as UTF-16. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of `text` makes
-	/// the call that lends the value throw `ForeignError.textHoldsZero`.
+	/// `text` as `wchar_t`s of the system. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of
+	/// `text` makes the call that lends the value throw `ForeignError.textHoldsZero`.
 	public static function from(text String) returns WideText
 		var units = ByteArray.create(0)
-		for unit in text.utf16() 'units'
-			units.push((unit and utf16LowByte) as Byte)
-			units.push(((unit shr utf16HighByteShift) and utf16LowByte) as Byte)
-		end 'units'
-		units.push(0)
-		units.push(0)
+		#if os(Windows)
+			for unit in text.utf16() 'units'
+				pushWideUnit(units, unit: unit as WideUnit)
+			end 'units'
+		#else
+			for codepoint in text.codepoints() 'codepoints'
+				pushWideUnit(units, unit: codepoint as WideUnit)
+			end 'codepoints'
+		#endif
+		pushWideUnit(units, unit: 0)
 		return Self{units: units}
 	end 'from'
 end 'WideText'
 
+// pushWideUnit adds the bytes of a `wchar_t`, the lowest first, as every processor with a worker holds them.
+function pushWideUnit(mutates units ByteArray, unit WideUnit)
+	for i in 0 upto wideUnitBytes 'bytes'
+		units.push(((unit shr (i * bitsPerByte)) and lowByte) as Byte)
+	end 'bytes'
+end 'pushWideUnit'
+
 /// What a call of a foreign function fails with. Every such call can fail with it.
 public union ForeignError implements Error
-	/// The worker died of a fault during the call.
+	/// The worker died of a fault during the call, or answered it as no worker does and was ended for that. The code is
+	/// the exception's on Windows and the signal's number on Linux, where such an answer gives 9.
 	crashed(code WorkerExitCode)
-	/// The library ended the worker during the call, by `exit` or the system's own end of a process.
+	/// The library ended the worker during the call, by `exit` or the system's own end of a process. On Linux the code is
+	/// 0 to 255.
 	exited(code WorkerExitCode)
 	/// The worker had already died, so no call was made.
 	ended
@@ -106,12 +130,13 @@ end 'ForeignError'
 
 /// What the `open` of a foreign type fails with.
 public union ForeignOpenError implements Error
-	/// A library of the type could not be loaded.
+	/// A library of the type could not be loaded. The reason is the loader's text on Linux and the system's error code on
+	/// Windows, or says what is wrong with the name.
 	libraryNotFound(name String, reason String)
 	/// No library of the type has a function of this name.
 	symbolNotFound(name String)
 	/// No worker process could be started, or it died while it loaded a library or looked up a function. The reason
-	/// says how, and which library it was loading.
+	/// says how, and names the library that it was loading.
 	workerNotStarted(reason String)
 end 'ForeignOpenError'
 
@@ -119,12 +144,22 @@ end 'ForeignOpenError'
 public type ForeignLastError
 	/// The C runtime's `errno`, cleared before the call.
 	public let errno as CInt
-	/// What `GetLastError` answered right after the call.
-	public let windowsError as CUint32
+	#if os(Windows)
+		/// What `GetLastError` answered right after the call. It exists on Windows alone.
+		public let windowsError as CUint32
 
-	/// The two double words as the worker holds them: C's `errno` is signed.
-	static function of(errno CUint32, windowsError CUint32) returns Self
-		let signed = errno as FullRangeInt
-		return Self{errno: signed as CInt if signed <= i32.max else signed - u32.max - 1, windowsError: windowsError}
-	end 'of'
+		static function of(errno CUint32, windowsError CUint32) returns Self
+			return Self{errno: signedErrno(errno), windowsError: windowsError}
+		end 'of'
+	#else
+		static function of(errno CUint32) returns Self
+			return Self{errno: signedErrno(errno)}
+		end 'of'
+	#endif
 end 'ForeignLastError'
+
+// signedErrno is C's signed `errno` of the double word that the worker holds it in.
+function signedErrno(errno CUint32) returns CInt
+	let signed = errno as FullRangeInt
+	return signed as CInt if signed <= i32.max else signed - u32.max - 1
+end 'signedErrno'

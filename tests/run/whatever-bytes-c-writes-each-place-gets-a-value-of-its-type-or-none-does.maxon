@@ -6,12 +6,29 @@
 // since the program reads what C wrote once.
 // with: foreigners
 // with: dlls
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> 2000 calls gave what the bytes say: 0 wrong
 //> some gave values and some failed: true true
 //> while C writes on: 5000 calls, 0 wrong
 //> left behind: 0
+
+#if os(Windows)
+	let writesName = "mx-writes.dll"
+
+	let leavesName = "mx-leaves.dll"
+
+	let leavesLibraries = [leavesName, "kernel32.dll", "ucrtbase.dll"]
+#else
+	let writesName = "mx-writes.so"
+
+	let leavesName = "mx-leaves.so"
+
+	let leavesLibraries = [leavesName, "libc.so.6"]
+#endif
 
 typealias RandomBits = bits(64)
 
@@ -59,16 +76,18 @@ type Row
 	end 'shown'
 end 'Row'
 
-foreign type Writes has library "mx-writes.dll"
+foreign type Writes has library writesName
 	foreign function which_copy(from Bytes, mutates n Few, mutates row Row, mutates list Fews, sets stream Option with Stream) returns Few
 end 'Writes'
 
-foreign type Leaves has library ["mx-leaves.dll", "kernel32.dll", "ucrtbase.dll"]
+foreign type Leaves has library leavesLibraries
 	foreign function which_copy(mutates n Few, name String, createThread ForeignPointer) returns CInt
 	// Its number and its text lie where those of which_copy did.
 	foreign function memcpy(mutates n Few, from String, bytes CSize)
-	foreign function GetModuleHandleA(name String) returns ForeignPointer
-	foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+	#if os(Windows)
+		foreign function GetModuleHandleA(name String) returns ForeignPointer
+		foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+	#endif
 end 'Leaves'
 
 // Patterns are the bits that a place can get.
@@ -90,27 +109,56 @@ function drawn(state RandomBits) returns RandomBits
 	return next xor (next shl 17)
 end 'drawn'
 
-// writesEach is the code of a function that copies what it is given to its places: rcx has the bytes, rdx, r8, r9 and [rsp + 0x28] the places.
-function writesEach() returns ByteArray
-	// mov eax, [rcx]; mov [rdx], eax; mov rax, [rcx + 8]; mov [r8], rax; mov rax, [rcx + 16]; mov [r8 + 8], rax
-	var code = [0x8B, 0x01, 0x89, 0x02, 0x48, 0x8B, 0x41, 8, 0x49, 0x89, 0x00, 0x48, 0x8B, 0x41, 16, 0x49, 0x89, 0x40, 8] as ByteArray
-	// mov rax, [rcx + 24]; mov [r8 + 16], rax; mov rax, [rcx + 32]; mov [r9], rax; mov eax, [rcx + 40]; mov [r9 + 8], eax
-	code.append([0x48, 0x8B, 0x41, 24, 0x49, 0x89, 0x40, 16, 0x48, 0x8B, 0x41, 32, 0x49, 0x89, 0x01, 0x8B, 0x41, 40, 0x41, 0x89, 0x41, 8])
-	// mov rdx, [rsp + 0x28]; mov rax, [rcx + 48]; mov [rdx], rax; mov eax, [rcx + 56]; ret
-	code.append([0x48, 0x8B, 0x54, 0x24, 0x28, 0x48, 0x8B, 0x41, 48, 0x48, 0x89, 0x02, 0x8B, 0x41, 56, 0xC3])
-	return code
-end 'writesEach'
+#if os(Windows)
+	// writesEach is the code of a function that copies what it is given to its places: rcx has the bytes, rdx, r8, r9 and [rsp + 0x28] the places.
+	function writesEach() returns ByteArray
+		// mov eax, [rcx]; mov [rdx], eax; mov rax, [rcx + 8]; mov [r8], rax; mov rax, [rcx + 16]; mov [r8 + 8], rax
+		var code = [0x8B, 0x01, 0x89, 0x02, 0x48, 0x8B, 0x41, 8, 0x49, 0x89, 0x00, 0x48, 0x8B, 0x41, 16, 0x49, 0x89, 0x40, 8] as ByteArray
+		// mov rax, [rcx + 24]; mov [r8 + 16], rax; mov rax, [rcx + 32]; mov [r9], rax; mov eax, [rcx + 40]; mov [r9 + 8], eax
+		code.append([0x48, 0x8B, 0x41, 24, 0x49, 0x89, 0x40, 16, 0x48, 0x8B, 0x41, 32, 0x49, 0x89, 0x01, 0x8B, 0x41, 40, 0x41, 0x89, 0x41, 8])
+		// mov rdx, [rsp + 0x28]; mov rax, [rcx + 48]; mov [rdx], rax; mov eax, [rcx + 56]; ret
+		code.append([0x48, 0x8B, 0x54, 0x24, 0x28, 0x48, 0x8B, 0x41, 48, 0x48, 0x89, 0x02, 0x8B, 0x41, 56, 0xC3])
+		return code
+	end 'writesEach'
 
-// leavesThread is the code of a function that starts a thread at its last two lines, with rcx, the place of a number, for its argument.
-function leavesThread() returns ByteArray
-	// sub rsp, 0x38; mov r9, rcx; mov rax, r8; lea r8, [thread]; xor ecx, ecx; xor edx, edx
-	var code = [0x48, 0x83, 0xEC, 0x38, 0x49, 0x89, 0xC9, 0x4C, 0x89, 0xC0, 0x4C, 0x8D, 0x05, 0x1F, 0, 0, 0, 0x31, 0xC9, 0x31, 0xD2] as ByteArray
-	// mov qword [rsp + 0x20], 0; mov qword [rsp + 0x28], 0; call rax; xor eax, eax; add rsp, 0x38; ret
-	code.append([0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0, 0x48, 0xC7, 0x44, 0x24, 0x28, 0, 0, 0, 0, 0xFF, 0xD0, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x38, 0xC3])
-	// thread: mov dword [rcx], 12; mov dword [rcx], 999999; jmp thread
-	code.append([0xC7, 0x01, 12, 0, 0, 0, 0xC7, 0x01, 0x3F, 0x42, 0x0F, 0x00, 0xEB, 0xF2])
-	return code
-end 'leavesThread'
+	// leavesThread is the code of a function that starts a thread at its last two lines, with rcx, the place of a number, for its argument.
+	function leavesThread() returns ByteArray
+		// sub rsp, 0x38; mov r9, rcx; mov rax, r8; lea r8, [thread]; xor ecx, ecx; xor edx, edx
+		var code = [0x48, 0x83, 0xEC, 0x38, 0x49, 0x89, 0xC9, 0x4C, 0x89, 0xC0, 0x4C, 0x8D, 0x05, 0x1F, 0, 0, 0, 0x31, 0xC9, 0x31, 0xD2] as ByteArray
+		// mov qword [rsp + 0x20], 0; mov qword [rsp + 0x28], 0; call rax; xor eax, eax; add rsp, 0x38; ret
+		code.append([0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0, 0x48, 0xC7, 0x44, 0x24, 0x28, 0, 0, 0, 0, 0xFF, 0xD0, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x38, 0xC3])
+		// thread: mov dword [rcx], 12; mov dword [rcx], 999999; jmp thread
+		code.append([0xC7, 0x01, 12, 0, 0, 0, 0xC7, 0x01, 0x3F, 0x42, 0x0F, 0x00, 0xEB, 0xF2])
+		return code
+	end 'leavesThread'
+
+	function writesImage() returns ByteArray
+		return dllRunning(writesEach())
+	end 'writesImage'
+
+	function leavesImage() returns ByteArray
+		return dllRunning(leavesThread())
+	end 'leavesImage'
+
+	// threadStarter is what the library that leaves a thread gets to start it with.
+	function threadStarter(mutates c Leaves) returns ForeignPointer
+		let kernel = try c.GetModuleHandleA("kernel32.dll") otherwise panic("no kernel32")
+		return try c.GetProcAddress(kernel, name: "CreateThread") otherwise panic("no CreateThread")
+	end 'threadStarter'
+#else
+	function writesImage() returns ByteArray
+		return soRunning("mx_writes_each")
+	end 'writesImage'
+
+	function leavesImage() returns ByteArray
+		return soRunning("mx_leaves_thread")
+	end 'leavesImage'
+
+	// The library of Linux starts its thread itself and reads nothing through this.
+	function threadStarter(mutates c Leaves) returns ForeignPointer
+		return ForeignPointer.none
+	end 'threadStarter'
+#endif
 
 let fews = [10, 13, 20] as Patterns
 
@@ -267,8 +315,7 @@ end 'askedAgain'
 
 function whileWritten()
 	var c = try Leaves.open() otherwise panic("a worker did not start")
-	let kernel = try c.GetModuleHandleA("kernel32.dll") otherwise panic("no kernel32")
-	let createThread = try c.GetProcAddress(kernel, name: "CreateThread") otherwise panic("no CreateThread")
+	let createThread = threadStarter(c)
 	var n = 15 as Few
 	// The thread may have written its number outside the range by now.
 	_ = try c.which_copy(n, name: "a text", createThread: createThread) otherwise 0
@@ -283,9 +330,9 @@ end 'whileWritten'
 
 function main() returns ExitCode
 	let top = try Directory.createTemporary("mx-foreign-writes-*") otherwise panic("no directory to work in")
-	try File.writeBinary(top.join("mx-writes.dll"), content: dllRunning(writesEach())) otherwise panic("the DLL was not written")
-	try File.writeBinary(top.join("mx-leaves.dll"), content: dllRunning(leavesThread())) otherwise panic("the DLL was not written")
-	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	writtenLibrary(top, name: writesName, image: writesImage())
+	writtenLibrary(top, name: leavesName, image: leavesImage())
+	searchedIn(top)
 	randomly()
 	whileWritten()
 	print("left behind: {Directory.removeTree(top).count()}\n")

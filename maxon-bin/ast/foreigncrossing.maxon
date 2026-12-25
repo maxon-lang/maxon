@@ -1,6 +1,46 @@
 // What of a Maxon value crosses to C, and as what: the one decision for a parameter, a result, a field, an element and what a
 // pointer points at. The check says the refusal, and the stubs and the marshalling ask for the layout.
 
+// ForeignScope is what a module that declares C functions sees of C, on the target that the program is for: the fields of records
+// that the module may name, and the widths that a system gives C's own types.
+export type ForeignScope
+	export var module as diag.ModuleID
+	var longIsWide as bool
+	var wideTextIsUtf32 as bool
+
+	// of reads the target for the module whose record reads is.
+	export static function of(p Project, module diag.ModuleID, mutates reads TargetReads) returns ForeignScope
+		let longIsWide = p.targetAnswerBy(reads, test: function(target Target) gives hasWideLong(target.system))
+		let wideTextIsUtf32 = p.targetAnswerBy(reads, test: function(target Target) gives hasUtf32WideText(target.system))
+		return ForeignScope{module: module, longIsWide: longIsWide, wideTextIsUtf32: wideTextIsUtf32}
+	end 'of'
+
+	// wideUnit is the alias of 'foreign' that has the width of a `wchar_t` and no sign.
+	export function wideUnit() returns String
+		return ForeignScalar.CUint32.name if wideTextIsUtf32 else ForeignScalar.CUint16.name
+	end 'wideUnit'
+end 'ForeignScope'
+
+// hasWideLong is whether C's `long` has 64 bits on the system and not 32, as the library's CLong and CUlong have it.
+function hasWideLong(system TargetSystem) returns bool
+	return match system 'system'
+		linux or
+		macos gives true
+		windows or
+		wasi gives false
+	end 'system'
+end 'hasWideLong'
+
+// hasUtf32WideText is whether a `wchar_t` has 32 bits on the system and not 16, as the library's WideText writes it.
+function hasUtf32WideText(system TargetSystem) returns bool
+	return match system 'system'
+		linux or
+		macos or
+		wasi gives true
+		windows gives false
+	end 'system'
+end 'hasUtf32WideText'
+
 // ForeignScalar is a C scalar alias of the library's module 'foreign', named by its case.
 enum ForeignScalar
 	CInt8
@@ -19,20 +59,19 @@ enum ForeignScalar
 	CFloat
 	CDouble
 
-	// cType is the C type of the alias on x64-windows, the one target that calls C, where `long` has 32 bits.
-	export function cType() returns CType
+	function cType(scope ForeignScope) returns CType
 		return match self 'scalar'
 			CInt8 gives CType.int8
 			CInt16 gives CType.int16
 			CInt32 or
-			CInt or
-			CLong gives CType.int32
+			CInt gives CType.int32
+			CLong gives CType.int64 if scope.longIsWide else CType.int32
 			CInt64 gives CType.int64
 			CUint8 gives CType.uint8
 			CUint16 gives CType.uint16
 			CUint32 or
-			CUint or
-			CUlong gives CType.uint32
+			CUint gives CType.uint32
+			CUlong gives CType.uint64 if scope.longIsWide else CType.uint32
 			CUint64 or
 			CSize gives CType.uint64
 			CFloat gives CType.float32
@@ -177,15 +216,15 @@ type ForeignText
 	end 'make'
 end 'ForeignText'
 
-// CrossingWalk is what a walk over the parts of one value knows of all of them: the module that declares the C function, whether a
-// record may hold a text, and the records around the part.
+// CrossingWalk is what a walk over the parts of one value knows of all of them: the scope of the C function, whether a record may hold
+// a text, and the records around the part.
 type CrossingWalk
-	var from as diag.ModuleID
+	var from as ForeignScope
 	var texts as FieldTexts
 	var within as TypeIDList
 
-	static function of(from diag.ModuleID, texts FieldTexts) returns CrossingWalk
-		return CrossingWalk{from: from, texts: texts, within: TypeIDList.create(0)}
+	static function of(from ForeignScope, texts FieldTexts) returns CrossingWalk
+		return CrossingWalk{from: from.clone(), texts: texts, within: TypeIDList.create(0)}
 	end 'of'
 end 'CrossingWalk'
 
@@ -199,12 +238,12 @@ end 'FieldTexts'
 
 // scalarCType is the C type of t where t is a scalar alias of 'foreign' or a subtype of one, by its declaration and never by
 // its range.
-function scalarCType(p Project, ms ModuleState, t TypeID) returns Option with CType
+function scalarCType(p Project, ms ModuleState, from ForeignScope, t TypeID) returns Option with CType
 	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
 	if isForeignPointerAddress(p, ms: ms, t: t) then return Option.some(CType.pointer)
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = foreignScalarType(p, ms: ms, scalar: scalar)
-		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar.cType())
+		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar.cType(from))
 	end 'scalars'
 	return Option.none
 end 'scalarCType'
@@ -261,8 +300,8 @@ function textOf(p Project, ms ModuleState, t TypeID) returns Option with Foreign
 	return Option.none
 end 'textOf'
 
-// foreignParameter is how the parameter param of a C function that the module from declares crosses.
-export function foreignParameter(p Project, ms ModuleState, from diag.ModuleID, param ParamSpec) returns ForeignCrossing
+// foreignParameter is how the parameter param of a C function of the scope from crosses.
+export function foreignParameter(p Project, ms ModuleState, from ForeignScope, param ParamSpec) returns ForeignCrossing
 	let t = param.ty
 	let place = "the parameter '{param.name}'"
 	if t == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: t)
@@ -311,8 +350,8 @@ function recordByValue(value CValue, place String, t TypeID, past ForeignFaultKi
 	return refusedAt(place, kind: past, t: t) if value.size > maxBytesByValue else ForeignCrossing.byValue(value.clone())
 end 'recordByValue'
 
-// valueInC is a value of the type t, which crosses, as C lays it out for the module from.
-export function valueInC(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns CValue
+// valueInC is a value of the type t, which crosses, as C lays it out for the scope from.
+export function valueInC(p Project, ms ModuleState, from ForeignScope, t TypeID) returns CValue
 	var walk = CrossingWalk.of(from, texts: FieldTexts.cross)
 	return match consumes laidOut(p, ms: ms, t: t, place: "", walk: walk) 'value'
 		laid(value) gives value
@@ -320,9 +359,9 @@ export function valueInC(p Project, ms ModuleState, from diag.ModuleID, t TypeID
 	end 'value'
 end 'valueInC'
 
-// foreignShape is what a value of the type t, which crosses, is made of, laid out for the module from.
-export function foreignShape(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns ForeignShape
-	match scalarCType(p, ms: ms, t: t) 'scalar'
+// foreignShape is what a value of the type t, which crosses, is made of, laid out for the scope from.
+export function foreignShape(p Project, ms ModuleState, from ForeignScope, t TypeID) returns ForeignShape
+	match scalarCType(p, ms: ms, from: from, t: t) 'scalar'
 		some(cType) then return ForeignShape.address if cType == CType.pointer else ForeignShape.scalar(cType)
 		none then break
 	end 'scalar'
@@ -348,16 +387,16 @@ export function heldCrossing(p Project, ms ModuleState, t TypeID) returns TypeID
 end 'heldCrossing'
 
 // spansCType is whether the number type t, whose alias crosses as cType, has every number of it, so that no word of C's is outside t.
-export function spansCType(p Project, ms ModuleState, t TypeID, cType CType) returns bool
+export function spansCType(p Project, ms ModuleState, from ForeignScope, t TypeID, cType CType) returns bool
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = foreignScalarType(p, ms: ms, scalar: scalar)
-		if scalar.cType() == cType and alias != noType then return holdsNumbersOf(p, ms: ms, wide: t, t: alias)
+		if scalar.cType(from) == cType and alias != noType then return holdsNumbersOf(p, ms: ms, wide: t, t: alias)
 	end 'scalars'
 	return cType == CType.byteBool
 end 'spansCType'
 
 // foreignArray is how param, an Array, crosses: the address of its elements, which C reads or changes in their places.
-function foreignArray(p Project, ms ModuleState, from diag.ModuleID, param ParamSpec, place String) returns ForeignCrossing
+function foreignArray(p Project, ms ModuleState, from ForeignScope, param ParamSpec, place String) returns ForeignCrossing
 	if param.conv == Convention.convSets then return refusedAt(place, kind: ForeignFaultKind.arraySet, t: param.ty)
 	if param.conv == Convention.convConsumes then return refusedAt(place, kind: ForeignFaultKind.arrayMoved, t: param.ty)
 	var walk = CrossingWalk.of(from, texts: FieldTexts.inElement)
@@ -367,9 +406,8 @@ function foreignArray(p Project, ms ModuleState, from diag.ModuleID, param Param
 	end 'element'
 end 'foreignArray'
 
-// foreignResult is how the result of the C function name, of the type t, that the module from declares crosses, or none where it
-// gives nothing.
-export function foreignResult(p Project, ms ModuleState, from diag.ModuleID, name String, t TypeID) returns Option with ForeignCrossing
+// foreignResult is how the result of the C function name of the scope from, of the type t, crosses, or none where it gives nothing.
+export function foreignResult(p Project, ms ModuleState, from ForeignScope, name String, t TypeID) returns Option with ForeignCrossing
 	if t == p.builtins.voidTy then return Option.none
 	let place = "the result of '{name}'"
 	if t == noType then return Option.some(refusedAt(place, kind: ForeignFaultKind.refusedType, t: t))
@@ -411,7 +449,7 @@ end 'isPlainRecord'
 // laidOut is a value of the type t at place as C lays it out.
 function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk) returns LaidOut
 	if t == noType then return faultAt(place, kind: ForeignFaultKind.refusedType, t: t)
-	match scalarCType(p, ms: ms, t: t) 'scalar'
+	match scalarCType(p, ms: ms, from: walk.from, t: t) 'scalar'
 		some(cType) then return LaidOut.laid(CValue.scalar(cType))
 		none then break
 	end 'scalar'
@@ -466,7 +504,7 @@ function placeFields(p Project, ms ModuleState, t TypeID, place String, mutates 
 	for i in 0 upto entry.fields.count() 'fields'
 		let field = "the field '{entry.fieldAt(i).name}' of {place}"
 		let ty = entry.fieldAt(i).ty
-		match consumes hiddenField(p, record: t, entry: entry, index: i, from: walk.from, field: field, place: place) 'hidden'
+		match consumes hiddenField(p, record: t, entry: entry, index: i, from: walk.from.module, field: field, place: place) 'hidden'
 			some(fault) then return Option.some(fault)
 			none then break
 		end 'hidden'
@@ -503,13 +541,14 @@ end 'hiddenField'
 
 // foreignSignature is what crosses for the parameters and for the result of f, a C function of a foreign type that checked
 // clean.
-export function foreignSignature(p Project, ms ModuleState, f FuncID) returns ForeignSignature
+export function foreignSignature(p Project, ms ModuleState, f FuncID, mutates reads TargetReads) returns ForeignSignature
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	let from = ForeignScope.of(p, module: entry.module, reads: reads)
 	var args = CValues.create(0)
 	for param in entry.params 'params'
-		args.push(foreignParameter(p, ms: ms, from: entry.module, param: param).passed())
+		args.push(foreignParameter(p, ms: ms, from: from, param: param).passed())
 	end 'params'
-	return match foreignResult(p, ms: ms, from: entry.module, name: entry.name, t: entry.retTy) 'result'
+	return match foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy) 'result'
 		some(crossing) gives ForeignSignature.make(args, result: Option.some(crossing.passed()))
 		none gives ForeignSignature.make(args, result: Option.none)
 	end 'result'

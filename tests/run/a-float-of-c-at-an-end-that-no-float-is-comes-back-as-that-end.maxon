@@ -4,7 +4,7 @@
 // in a result, a number that C changes or sets, a field, one of a fixed array, an element and a record that C returns. A -0.0 is the
 // 0.0 that it equals.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> sent and given back: 0.3; 0.3; 0.7; 0.1000000001; 0.7; -0.3
 //> a result: 0.3 outOfRange(powf) 0.29999998211860657 -0.0 0.0 outOfRange(powf) outOfRange(powf) outOfRange(powf) outOfRange(powf)
@@ -14,7 +14,7 @@
 //> a field set: 0.3 [0.3 0.3] outOfRange(memcpy)
 //> an element: 0.3 0.29999998211860657 0.3; outOfRange(memcpy) and 0.25 0.25 0.25
 //> a field of an element: 0.3 [0.3 0.3]; outOfRange(memcpy) and 0.25 [0.25 0.25]
-//> a record returned: 0.3 0.29999998211860657; outOfRange(_FCbuild)
+//> a record returned: 0.3 0.29999998211860657; outOfRange(the record)
 //> a lower end: 0.7 outOfRange(memcpy) and 0.8 0.7000000476837158
 //> a lower end of a result: 0.7 outOfRange(powf) 0.7000000476837158
 //> a lower end of an element: 0.7 0.7000000476837158 0.7; outOfRange(memcpy) and 0.8 0.8 0.8
@@ -23,6 +23,17 @@
 //> an end inside its float: -0.3 -0.10000000149011612
 //> an end that is nearest to zero: true true
 //> the largest float: 340282346638528860000000000000000000000.0 outOfRange(memcpy) and 0.25
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll"]
+
+	// The function of C that returns a record of two floats.
+	let recordBuilder = "_FCbuild"
+#else
+	let libraries = ["libm.so.6", "libc.so.6"]
+
+	let recordBuilder = "cprojf"
+#endif
 
 typealias Third = float(0.0 to 0.3) implements CFloat
 
@@ -72,58 +83,73 @@ type Returned
 	export var second as Third
 end 'Returned'
 
-foreign type Numbers has library "ucrtbase.dll"
+// Parts is C's `float _Complex` as C lays it out, with no range of its own.
+type Parts
+	export var real as CFloat
+	export var imaginary as CFloat
+
+	static function of(real CFloat, imaginary CFloat) returns Self
+		return Self{real: real, imaginary: imaginary}
+	end 'of'
+end 'Parts'
+
+foreign type Numbers has library libraries
 	foreign function memcpy(mutates to Third, from Bits, bytes CSize)
 	foreign function powf(x CFloat, y CFloat) returns Third
-	foreign function _FCbuild(re CFloat, im CFloat) returns Returned
+	#if os(Windows)
+		foreign function _FCbuild(re CFloat, im CFloat) returns Returned
+	#else
+		// The projection of a complex number whose parts are finite is that number.
+		foreign function cprojf(consumes z Parts) returns Returned
+	#endif
 end 'Numbers'
 
-foreign type SetsNumbers has library "ucrtbase.dll"
+foreign type SetsNumbers has library libraries
 	foreign function memcpy(sets to Third, from Bits, bytes CSize)
 end 'SetsNumbers'
 
-foreign type Records has library "ucrtbase.dll"
+foreign type Records has library libraries
 	foreign function memcpy(mutates to Inner, from Bits, bytes CSize)
 end 'Records'
 
-foreign type SetsRecords has library "ucrtbase.dll"
+foreign type SetsRecords has library libraries
 	foreign function memcpy(sets to Inner, from Bits, bytes CSize)
 end 'SetsRecords'
 
-foreign type Elements has library "ucrtbase.dll"
+foreign type Elements has library libraries
 	foreign function memcpy(mutates to Thirds, from Bits, bytes CSize)
 end 'Elements'
 
-foreign type RecordElements has library "ucrtbase.dll"
+foreign type RecordElements has library libraries
 	foreign function memcpy(mutates to Inners, from Bits, bytes CSize)
 end 'RecordElements'
 
-foreign type Lower has library "ucrtbase.dll"
+foreign type Lower has library libraries
 	foreign function memcpy(mutates to Seventh, from Bits, bytes CSize)
 	foreign function powf(x CFloat, y CFloat) returns Seventh
 end 'Lower'
 
-foreign type LowerElements has library "ucrtbase.dll"
+foreign type LowerElements has library libraries
 	foreign function memcpy(mutates to Sevenths, from Bits, bytes CSize)
 end 'LowerElements'
 
-foreign type PastAbove has library "ucrtbase.dll"
+foreign type PastAbove has library libraries
 	foreign function memcpy(mutates to Above, from Bits, bytes CSize)
 end 'PastAbove'
 
-foreign type PastBelow has library "ucrtbase.dll"
+foreign type PastBelow has library libraries
 	foreign function memcpy(mutates to Below, from Bits, bytes CSize)
 end 'PastBelow'
 
-foreign type Signed has library "ucrtbase.dll"
+foreign type Signed has library libraries
 	foreign function memcpy(mutates to Negative, from Bits, bytes CSize)
 end 'Signed'
 
-foreign type Zeroes has library "ucrtbase.dll"
+foreign type Zeroes has library libraries
 	foreign function memcpy(mutates to Least, from Bits, bytes CSize)
 end 'Zeroes'
 
-foreign type Largest has library "ucrtbase.dll"
+foreign type Largest has library libraries
 	foreign function memcpy(mutates to Most, from Bits, bytes CSize)
 end 'Largest'
 
@@ -347,9 +373,17 @@ function recordElements()
 	print("a field of an element: {texts.joined("; ")}\n")
 end 'recordElements'
 
+function built(mutates c Numbers, first CFloat, second CFloat) returns Returned throws ForeignError
+	#if os(Windows)
+		return try c._FCbuild(first, im: second)
+	#else
+		return try c.cprojf(Parts.of(first, imaginary: second))
+	#endif
+end 'built'
+
 function returned(mutates c Numbers, first CFloat, second CFloat) returns String
-	let given = try c._FCbuild(first, im: second) otherwise (e) 'failed'
-		return callText(e)
+	let given = try built(c, first: first, second: second) otherwise (e) 'failed'
+		return asExpected(callText(e), expected: "outOfRange({recordBuilder})", word: "outOfRange(the record)")
 	end 'failed'
 	return "{given.first} {given.second}"
 end 'returned'

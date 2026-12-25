@@ -2,7 +2,10 @@
 // left above them in the register. Each type here leaves out the first and the last value of its C type: those two fail the call with
 // outOfRange, and the ones beside them come back. C's rotations of a 64-bit word by 0 give their argument back in the whole register.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> int8_t: outOfRange(_rotl64) -127 126 outOfRange(_rotl64)
 //> uint8_t: outOfRange(_rotr64) 1 254 outOfRange(_rotr64)
@@ -12,6 +15,13 @@
 //> uint32_t: outOfRange(_rotr64) 1 4294967294 outOfRange(_rotr64)
 //> int64_t: outOfRange(_rotl64) -9223372036854775807 9223372036854775806 outOfRange(_rotl64)
 //> uint64_t: outOfRange(_rotr64) 1 18446744073709551614 outOfRange(_rotr64)
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	// No library of Linux has the rotations, which the one that the test writes does.
+	let library = recordedLibraryName
+#endif
 
 typealias Signed8 = int(-127 to 126) implements CInt8
 
@@ -38,7 +48,7 @@ let above16 = 0x5AA55AA55AA50000 as CUint64
 
 let above32 = 0x5AA55AA500000000 as CUint64
 
-foreign type Eight has library "ucrtbase.dll"
+foreign type Eight has library library
 	foreign function _rotl64(word CUint64, by CInt) returns Signed8
 	foreign function _rotr64(word CUint64, by CInt) returns Unsigned8
 
@@ -57,7 +67,7 @@ foreign type Eight has library "ucrtbase.dll"
 	end 'unsigned'
 end 'Eight'
 
-foreign type Sixteen has library "ucrtbase.dll"
+foreign type Sixteen has library library
 	foreign function _rotl64(word CUint64, by CInt) returns Signed16
 	foreign function _rotr64(word CUint64, by CInt) returns Unsigned16
 
@@ -76,7 +86,7 @@ foreign type Sixteen has library "ucrtbase.dll"
 	end 'unsigned'
 end 'Sixteen'
 
-foreign type ThirtyTwo has library "ucrtbase.dll"
+foreign type ThirtyTwo has library library
 	foreign function _rotl64(word CUint64, by CInt) returns Signed32
 	foreign function _rotr64(word CUint64, by CInt) returns Unsigned32
 
@@ -95,7 +105,7 @@ foreign type ThirtyTwo has library "ucrtbase.dll"
 	end 'unsigned'
 end 'ThirtyTwo'
 
-foreign type SixtyFour has library "ucrtbase.dll"
+foreign type SixtyFour has library library
 	foreign function _rotl64(word CUint64, by CInt) returns Signed64
 	foreign function _rotr64(word CUint64, by CInt) returns Unsigned64
 
@@ -115,6 +125,9 @@ foreign type SixtyFour has library "ucrtbase.dll"
 end 'SixtyFour'
 
 function main() returns ExitCode
+	#if os(Linux)
+		let recorded = recordedLibraryPlaced()
+	#endif
 	var eight = try Eight.open() otherwise panic("a worker did not start")
 	print("int8_t: {eight.signed(above8 + 0x80)} {eight.signed(above8 + 0x81)} {eight.signed(above8 + 0x7E)} {eight.signed(above8 + 0x7F)}\n")
 	print("uint8_t: {eight.unsigned(above8)} {eight.unsigned(above8 + 1)} {eight.unsigned(above8 + 0xFE)} {eight.unsigned(above8 + 0xFF)}\n")
@@ -131,5 +144,8 @@ function main() returns ExitCode
 	print("int64_t: {sixtyFour.signed(0x8000000000000000)} {sixtyFour.signed(0x8000000000000001)} {sixtyFour.signed(0x7FFFFFFFFFFFFFFE)} {sixtyFour.signed(0x7FFFFFFFFFFFFFFF)}\n")
 	print("uint64_t: {sixtyFour.unsigned(0)} {sixtyFour.unsigned(1)} {sixtyFour.unsigned(0xFFFFFFFFFFFFFFFE)} {sixtyFour.unsigned(0xFFFFFFFFFFFFFFFF)}\n")
 	sixtyFour.close()
+	#if os(Linux)
+		recordedLibraryRemoved(recorded)
+	#endif
 	return 0
 end 'main'

@@ -1,7 +1,7 @@
 // What each parameter and the result of a C function of a foreign type cross as, which the lowering of its call asks of the
-// checked entry. The check is for x64-windows, the one target that calls C, on every host.
+// checked entry. The check is for each target that calls C (ast.foreignTargets), on every host.
 
-let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function fixedWidths(a CInt8, b CInt16, c CInt32, d CInt64, e CUint8, f CUint16, g CUint32, h CUint64) returns CSize\n\tforeign function namedWidths(a CInt, b CUint, c CLong, d CUlong, e CSize, f CFloat, g CDouble, h Fd) returns CLong\n\tforeign function lent(a bool, b String, c WideText) returns Option with String\n\tforeign function flag(a Fd) returns bool\n\tforeign function word() returns String\n\tforeign function silent()\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function fixedWidths(a CInt8, b CInt16, c CInt32, d CInt64, e CUint8, f CUint16, g CUint32, h CUint64) returns CSize\n\tforeign function namedWidths(a CInt, b CUint, c CSize, d CFloat, e CDouble, f Fd) returns CInt\n\tforeign function lent(a bool, b String, c WideText) returns Option with String\n\tforeign function flag(a Fd) returns bool\n\tforeign function word() returns String\n\tforeign function silent()\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 // recordSource has a record with narrow fields between wide ones, and one that holds it, fixed arrays and pointers.
 let recordSource = "foreign pointer Database\n\ntypealias Count16 = int(0 to 100) implements CUint16\n\ntypealias Row = FixedArray with 3 Count16\n\ntypealias Cells = FixedArray with 2 Cell\n\ntypealias CellList = Array with Cell\n\ntypealias Numbers = Array with Count16\n\ntypealias MaybeText = Option with String\n\ntypealias MaybeCell = Option with Cell\n\ntypealias MaybeDatabase = Option with Database\n\ntype Cell\n\tvar x as CUint8\n\tvar y as CUint32\nend 'Cell'\n\ntype Mixed\n\tvar a as CUint8\n\tvar b as CInt64\n\tvar c as bool\n\tvar d as CFloat\n\tvar e as Count16\n\tvar f as CDouble\nend 'Mixed'\n\ntype Outer\n\tvar tag as CUint8\n\tvar inner as Mixed\n\tvar row as Row\n\tvar cells as Cells\n\tvar user as ForeignPointer\nend 'Outer'\n\ntype Tiny\n\tvar only as CInt16\nend 'Tiny'\n\ntype Titled\n\tvar tag as CUint8\n\tvar title as String\n\tvar wide as WideText\n\tvar note as MaybeText\nend 'Titled'\n\nforeign type Maths has library \"a.dll\"\n\tforeign function moved(consumes m Mixed, consumes o Outer, consumes t Titled) returns Outer\n\tforeign function small(consumes t Tiny) returns Tiny\n\tforeign function lent(m Mixed, t Titled, c MaybeCell, xs CellList, ns Numbers)\n\tforeign function changed(mutates m Mixed, mutates xs CellList, mutates n Count16, mutates b bool, mutates p ForeignPointer, sets c Cell, sets d CDouble)\n\tforeign function pointers(a Database, consumes b Database, c MaybeDatabase, sets d Database, sets e MaybeDatabase, f ForeignPointer) returns MaybeDatabase\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -9,11 +9,11 @@ let recordSource = "foreign pointer Database\n\ntypealias Count16 = int(0 to 100
 // callbackSource gives a foreign function a parameter of a function type, which the check refuses.
 let callbackSource = "typealias Callback = function(CInt) returns CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function call(f Callback)\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
-// declaredForeign is the project of source, declared for x64-windows, with the errors of that in errs.
-function declaredForeign(source String, mutates errs diag.ErrorList) returns ast.Project
+// declaredForeign is the project of source, declared for target, with the errors of that in errs.
+function declaredForeign(source String, target ast.Target, mutates errs diag.ErrorList) returns ast.Project
 	var process = TestProcess.start()
 	var options = process.options(checkoutHome())
-	options.target = targetOrPanic("x64-windows")
+	options.target = target.clone()
 	var p = projectFor(options)
 	project.loadSourceInto(p, path: "foreign{sourceExtension}", text: source, errs: errs)
 	_ = declareFront(p, options: options, errs: errs)
@@ -35,16 +35,17 @@ function mathsMethod(p ast.Project, ms ast.ModuleState, name String) returns ast
 	end 'found'
 end 'mathsMethod'
 
-// signaturesOf is the signature of each C function of source's type Maths that names holds, a line each.
-function signaturesOf(source String, names StringArray) returns String
+// signaturesOf is the signature of each C function of source's type Maths that names holds, a line each, on target.
+function signaturesOf(source String, names StringArray, target ast.Target) returns String
 	var errs = diag.ErrorList.create(0)
-	let p = declaredForeign(source, errs: errs)
+	let p = declaredForeign(source, target: target, errs: errs)
 	if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
 	let ms = ast.ModuleState.ofProject()
 	var lines = ast.StringList.create(0)
+	var reads = ast.TargetReads.none()
 	for name in names 'names'
 		let method = mathsMethod(p, ms: ms, name: name)
-		lines.push("{name}: {spelledSignature(ast.foreignSignature(p, ms: ms, f: method))}")
+		lines.push("{name}: {spelledSignature(ast.foreignSignature(p, ms: ms, f: method, reads: reads))}")
 	end 'names'
 	return lines.joined(separator: "\n")
 end 'signaturesOf'
@@ -72,9 +73,11 @@ function spelledValue(value ast.CValue) returns String
 	return "[{value.size}/{value.alignment} {leaves.joined(separator: " ")}]"
 end 'spelledValue'
 
+// expectSignatures holds the signatures to being the expected ones on every target that calls C.
 function expectSignatures(source String, names StringArray, expected ast.StringList)
-	let got = signaturesOf(source, names: names)
-	if got != expected.joined(separator: "\n") then panic("the signatures are:\n{got}")
+	for target in ast.foreignTargets() 'targets'
+		table.assertEqStr(signaturesOf(source, names: names, target: target), expected: expected.joined(separator: "\n"), label: "the signatures on {target.name()}")
+	end 'targets'
 end 'expectSignatures'
 
 // The offsets are those that a C compiler gives the same `struct` on every target of 64 bits.
@@ -94,7 +97,7 @@ end 'a record crosses in the layout of C'
 test 'each C type of a foreign function crosses as the C type of its alias, a subtype as its alias does'
 	var expected = ast.StringList.create(0)
 	expected.push("fixedWidths: int8 int16 int32 int64 uint8 uint16 uint32 uint64 -> uint64")
-	expected.push("namedWidths: int32 uint32 int32 uint32 uint64 float32 float64 int32 -> int32")
+	expected.push("namedWidths: int32 uint32 uint64 float32 float64 int32 -> int32")
 	expected.push("lent: byteBool pointer pointer -> pointer")
 	expected.push("flag: int32 -> byteBool")
 	expected.push("word:  -> pointer")
@@ -108,18 +111,22 @@ end 'expectOtherKind'
 
 // A callback is a crossing of its own, which the check refuses as a value of a kind that does not cross.
 test 'a parameter of a function type crosses as a callback, which is refused'
-	var errs = diag.ErrorList.create(0)
-	let p = declaredForeign(callbackSource, errs: errs)
-	if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
-	let ms = ast.ModuleState.ofProject()
-	let param = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: mathsMethod(p, ms: ms, name: "call")).params.get(0) otherwise panic("call has no parameter")
-	match ast.foreignParameter(p, ms: ms, from: p.rootModule, param: param) 'crossing'
-		callback(fault) then expectOtherKind(fault)
-		byValue or
-		address or
-		elements or
-		text or
-		pointer or
-		refused then panic("a parameter of a function type crosses as no callback")
-	end 'crossing'
+	for target in ast.foreignTargets() 'targets'
+		var errs = diag.ErrorList.create(0)
+		let p = declaredForeign(callbackSource, target: target, errs: errs)
+		if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
+		let ms = ast.ModuleState.ofProject()
+		let param = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: mathsMethod(p, ms: ms, name: "call")).params.get(0) otherwise panic("call has no parameter")
+		var reads = ast.TargetReads.none()
+		let from = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
+		match ast.foreignParameter(p, ms: ms, from: from, param: param) 'crossing'
+			callback(fault) then expectOtherKind(fault)
+			byValue or
+			address or
+			elements or
+			text or
+			pointer or
+			refused then panic("a parameter of a function type crosses as no callback on {target.name()}")
+		end 'crossing'
+	end 'targets'
 end 'a parameter of a function type crosses as a callback, which is refused'

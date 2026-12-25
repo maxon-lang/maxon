@@ -1,0 +1,127 @@
+// A record that goes to C by its address, lent, changed or set, and an array of records, have C's layout there, which clang gave the
+// functions of the test's library: a byte, a long after it, a record of a bool and a float, a record of two bools, a float, an array of
+// shorts, a double and a byte, with their padding. Each function weighs or changes every field by its place among them, so a field at the
+// wrong offset gives a wrong number, and the case works out what is due from that. None of a lent record is C's null.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> lent: as due
+//> none lent: -1
+//> changed: as due
+//> set: as due
+//> marks: as due
+//> their weights after: as due
+//> no marks: 0 0
+//> left behind: 0
+
+typealias Long = int(-1000000000000000 to 1000000000000000) implements CInt64
+
+typealias Shorts = FixedArray with 3 CInt16
+
+type Mark
+	export var on as bool
+	export var weight as CFloat
+
+	static function of(on bool, weight CFloat) returns Self
+		return Self{on: on, weight: weight}
+	end 'of'
+
+	function shown() returns String
+		return "{on} {weight}"
+	end 'shown'
+end 'Mark'
+
+type Flags
+	export var first as bool
+	export var second as bool
+
+	static function of(first bool, second bool) returns Self
+		return Self{first: first, second: second}
+	end 'of'
+end 'Flags'
+
+type Row
+	export var narrow as CUint8
+	export var wide as Long
+	export var first as Mark
+	export var flags as Flags
+	export var weight as CFloat
+	export var shorts as Shorts
+	export var half as CDouble
+	export var last as CUint8
+
+	static function given() returns Self
+		return Self{narrow: 11, wide: 5000000000, first: Mark.of(true, weight: 13.0), flags: Flags.of(true, second: false), weight: 17.0, shorts: Shorts from [-19, 23, -29], half: 31.0, last: 37}
+	end 'given'
+
+	function shown() returns String
+		return "{narrow} {wide} {first.shown()} {flags.first} {flags.second} {weight} {shorts.listed()} {half} {last}"
+	end 'shown'
+end 'Row'
+
+typealias MaybeRow = Option with Row
+
+typealias Marks = Array with Mark
+
+foreign type Rows has library libraryOfCName
+	foreign function mx_weighs_row(row MaybeRow) returns Long
+	foreign function mx_turns_row(mutates row Row, by CInt32)
+	foreign function mx_sets_row(sets row Row, n CInt32)
+	foreign function mx_turns_marks(mutates marks Marks, count CSize) returns Long
+end 'Rows'
+
+function lent(mutates c Rows)
+	let sum = try c.mx_weighs_row(MaybeRow.some(Row.given())) otherwise panic("mx_weighs_row")
+	let due = 11 + 2 * 5000000000 + 3 * 1 + 4 * 13 + 5 * 1 + 6 * 0 + 7 * 17 + 8 * -19 + 9 * 23 + 10 * -29 + 11 * 31 + 12 * 37
+	print("lent: {asDue("{sum}", due: "{due}")}\n")
+	let none = try c.mx_weighs_row(MaybeRow.none) otherwise panic("mx_weighs_row of none")
+	print("none lent: {none}\n")
+end 'lent'
+
+function changed(mutates c Rows)
+	var row = Row.given()
+	try c.mx_turns_row(row, by: 3) otherwise panic("mx_turns_row")
+	let due = "{11 + 3} {5000000000 + 2 * 3} {false} {13 + 3 * 3}.0 {false} {true} {17 + 4 * 3}.0 {-19 + 5 * 3} {23 + 6 * 3} {-29 + 7 * 3} {31 + 8 * 3}.0 {37 + 9 * 3}"
+	print("changed: {asDue(row.shown(), due: due)}\n")
+end 'changed'
+
+function set(mutates c Rows)
+	var row as Row
+	try c.mx_sets_row(row, n: 7) otherwise panic("mx_sets_row")
+	let due = "{7} {-2 * 7} {true} {3 * 7}.0 {false} {true} {-4 * 7}.0 {5 * 7} {-6 * 7} {7 * 7} {-8 * 7}.0 {9 * 7}"
+	print("set: {asDue(row.shown(), due: due)}\n")
+end 'set'
+
+function weighed(marks Marks) returns String
+	var text = ""
+	for mark in marks 'marks'
+		text = "{text}[{mark.shown()}]"
+	end 'marks'
+	return text
+end 'weighed'
+
+function marked(mutates c Rows)
+	var marks = [Mark.of(true, weight: 10.0), Mark.of(false, weight: 20.0), Mark.of(true, weight: 30.0)] as Marks
+	let sum = try c.mx_turns_marks(marks, count: 3) otherwise panic("mx_turns_marks")
+	// The sum is of each weight that is on, by its place from 1; then each mark is turned and its weight grows by its place from 0.
+	print("marks: {asDue("{sum}", due: "{1 * 10 + 3 * 30}")}\n")
+	print("their weights after: {asDue(weighed(marks), due: "[false 10.0][true {20 + 1}.0][false {30 + 2}.0]")}\n")
+	var empty = Marks.create(0)
+	let nothing = try c.mx_turns_marks(empty, count: 0) otherwise panic("mx_turns_marks of nothing")
+	print("no marks: {nothing} {empty.count()}\n")
+end 'marked'
+
+function main() returns ExitCode
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	var c = try Rows.open() otherwise panic("a worker did not start")
+	lent(c)
+	changed(c)
+	set(c)
+	marked(c)
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

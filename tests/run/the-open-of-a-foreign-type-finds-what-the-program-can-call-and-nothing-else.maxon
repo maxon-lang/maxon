@@ -2,14 +2,29 @@
 // where the program can call it: directly, only from a function value, or only through an interface that it implements. A function that nothing
 // calls is not looked for, so its absence is no failure. The fields of the type are given to the open.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
-//> no library: libraryNotFound(mx-no-such-library.dll, os error 126)
+//> no library: named, with the system's reason
 //> a called function: symbolNotFound(mx_called)
 //> a function value: symbolNotFound(mx_valued)
 //> a requirement: symbolNotFound(mx_required)
 //> one that nothing calls: opened, abs 4
 //> the second library: 5 of first and 2
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let missingLibrary = "mx-no-such-library.dll"
+
+	// The library that has no function of the second one, which is named second.
+	let namedLibraries = ["kernel32.dll", "ucrtbase.dll"]
+#else
+	let library = "libc.so.6"
+
+	let missingLibrary = "libmx-no-such-library.so"
+
+	let namedLibraries = ["libc.so.6", "libm.so.6"]
+#endif
 
 typealias Taken = int(0 to 100)
 
@@ -17,35 +32,69 @@ interface Counts
 	function mx_required(mutates self, n CInt) returns CInt throws ForeignError
 end 'Counts'
 
-foreign type NoLibrary has library ["ucrtbase.dll", "mx-no-such-library.dll"]
+foreign type NoLibrary has library [library, missingLibrary]
 	foreign function abs(n CInt) returns CInt
 end 'NoLibrary'
 
-foreign type Called has library "ucrtbase.dll"
+foreign type Called has library library
 	foreign function mx_called(n CInt) returns CInt
 end 'Called'
 
-foreign type Valued has library "ucrtbase.dll"
+foreign type Valued has library library
 	foreign function mx_valued(n CInt) returns CInt
 end 'Valued'
 
-foreign type Required has library "ucrtbase.dll"
+foreign type Required has library library
 	foreign function mx_required(n CInt) returns CInt
 end 'Required'
 
 extension Required implements Counts
 end 'Required'
 
-foreign type Uncalled has library "ucrtbase.dll"
+foreign type Uncalled has library library
 	foreign function mx_uncalled(n CInt) returns CInt
 	foreign function abs(n CInt) returns CInt
 end 'Uncalled'
 
-foreign type Named has library ["kernel32.dll", "ucrtbase.dll"]
+foreign type Named has library namedLibraries
 	export let name as String
 	export var taken as Taken
-	foreign function labs(n CLong) returns CLong
+	#if os(Windows)
+		foreign function labs(n CLong) returns CLong
+	#else
+		// A function of libm, which the C library's own needs not.
+		foreign function lround(x CDouble) returns CLong
+	#endif
 end 'Named'
+
+// five is what the function of the second library gives.
+function five(mutates c Named) returns CLong
+	#if os(Windows)
+		return try c.labs(-5) otherwise 0
+	#else
+		return try c.lround(4.75) otherwise 0
+	#endif
+end 'five'
+
+// notFound is whether an open failed for the library that is not there, by its name and with the reason that the system gives.
+function notFound(e ForeignOpenError) returns String
+	return match e 'error'
+		libraryNotFound(name, reason) gives missingText(name, reason: reason)
+		symbolNotFound or
+		workerNotStarted gives openText(e)
+	end 'error'
+end 'notFound'
+
+function missingText(name String, reason String) returns String
+	#if os(Windows)
+		// ERROR_MOD_NOT_FOUND.
+		let said = reason == "os error 126"
+	#else
+		// glibc and musl word their loaders' texts apart, and both name the file and the system's error.
+		let said = reason.contains(name) and reason.contains("No such file or directory")
+	#endif
+	return "named, with the system's reason" if said and name == missingLibrary else "{name}, {reason}"
+end 'missingText'
 
 typealias Asking = function(mutates Valued, CInt) returns CInt
 
@@ -67,7 +116,7 @@ end 'valued'
 
 function noLibrary() returns String
 	var c = try NoLibrary.open() otherwise (e) 'failed'
-		return openText(e)
+		return notFound(e)
 	end 'failed'
 	let n = try c.abs(1) otherwise 0
 	c.close()
@@ -105,7 +154,7 @@ function named(name String) returns String
 	var c = try Named.open(name.clone(), taken: 1) otherwise (e) 'failed'
 		return openText(e)
 	end 'failed'
-	let n = try c.labs(-5) otherwise 0
+	let n = five(c)
 	c.taken = try c.taken + 1 otherwise panic("a count of 1 has a next")
 	let text = "{n} of {c.name} and {c.taken}"
 	c.close()

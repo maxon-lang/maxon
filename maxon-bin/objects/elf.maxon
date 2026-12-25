@@ -168,25 +168,25 @@ end 'ElfDynamicEntry'
 
 typealias ElfDynamicEntries = table.IntMap with ElfDynamicEntry
 
-let elfDynamicEntryBytes = 16 as Count
+typealias ElfDynamicList = Array with ElfDynamicEntry
 
 let elfDynamicValueAt = 8 as Count
 
-let elfDynamicEnd = 0 as Count
-
 // elfDynamicOf are the entries of the dynamic table that a segment holds, up to the one that ends it, by their tags. A later
-// entry of a tag replaces an earlier one, as in the loader.
-function elfDynamicOf(file ByteArray, segment target.ElfSegment) returns ElfDynamicEntries throws target.FieldError
+// entry of a tag replaces an earlier one, as in the loader. DT_NEEDED alone has one for each library, and needed is given each.
+function elfDynamicOf(file ByteArray, segment target.ElfSegment, mutates needed ElfDynamicList) returns ElfDynamicEntries throws target.FieldError
 	let table = try target.spanWithin(target.wholeFile(file), at: segment.fileOffset, length: segment.fileBytes, what: "the dynamic table")
 	var entries = table.IntMap.new() as ElfDynamicEntries
 	var into = 0 as Count
 	while into < table.length 'entries'
-		let entry = try target.spanWithin(table, at: into, length: elfDynamicEntryBytes, what: "an entry of the dynamic table")
+		let entry = try target.spanWithin(table, at: into, length: target.elfDynamicEntryBytes, what: "an entry of the dynamic table")
 		let tag = try littleWithin(file, span: entry, at: 0, width: target.u64FieldBytes, what: "a tag of the dynamic table")
-		if tag == elfDynamicEnd then return entries
+		if tag == target.elfDynamicNull then return entries
 		let value = try littleWithin(file, span: entry, at: elfDynamicValueAt, width: target.u64FieldBytes, what: "a value of the dynamic table")
-		entries.insert(tag, value: ElfDynamicEntry.make(value, at: try target.pastOffset(entry.start, bytes: elfDynamicValueAt, what: "a value of the dynamic table")))
-		into = try into + elfDynamicEntryBytes otherwise panic("objects: a dynamic table past the range of a count")
+		let given = ElfDynamicEntry.make(value, at: try target.pastOffset(entry.start, bytes: elfDynamicValueAt, what: "a value of the dynamic table"))
+		if tag == target.elfDynamicNeeded then needed.push(given.clone())
+		entries.insert(tag, value: given)
+		into = try into + target.elfDynamicEntryBytes otherwise panic("objects: a dynamic table past the range of a count")
 	end 'entries'
 	throw target.FieldError.unended("the dynamic table", at: table.start)
 end 'elfDynamicOf'

@@ -356,8 +356,16 @@ Each `foreign function` of each foreign type of the program's own modules is loo
 in the libraries that its type names, in their order. The first library that has it answers. Where a library that would be
 asked first was not read, the function is `not checked`, though a later one has it. A foreign type in a file of tests is not
 checked: the program is read as `maxon check` reads it without `--tests`. Foreign types are for
-[x64-windows](/docs/language/foreign-libraries/#targets-of-a-foreign-type), so the check of a program that declares one is for that
-target; on another host, `--target=x64-windows` with `--library=` reads the DLL from a file.
+[Windows and Linux](/docs/language/foreign-libraries/#targets-of-a-foreign-type), so a program that declares one is refused for any other
+target (E3104); on another host than the program's, `--target=` with `--library=` reads the library from a file.
+
+**The libraries behind a declared one** are looked up with it, as the program's `open` finds their functions through it: what an
+ELF library needs (`DT_NEEDED`), and what a Mach-O library or a `.tbd` re-exports, a Mach-O library what it loads too, but
+for an upward or a delayed-init dependency; and what those in turn re-export or need, breadth first, each once. A function
+found in any of them is the declared library's. A function that none of the libraries read has, where one behind them was
+not read, is `not checked`, and its line names each that was not; it is reported missing only where all of them were read.
+Unlike a declared library that was not read, such a one does not hold up the libraries that come after it in
+the clause. A DLL's forwarders are names of its own.
 
 **Which file is read** for a declared library, the first of these that applies:
 
@@ -365,21 +373,27 @@ target; on another host, `--target=x64-windows` with `--library=` reads the DLL 
    `SONAME`, a Mach-O install name or the last name of one), is the declared name, letter case aside for a Windows target. An
    import library (`sqlite3.lib`, `libsqlite3.dll.a`) answers for the DLLs it names. A file for the target's system and
    processor answers, whatever else fits; two such files are an error that names both, and that library is not checked. A
-   library that a file re-exports takes its `--library=` file by the same rule. A `--library=` file that fits no declared
-   library is an error, and so is one that is not there, cannot be read or is damaged, whether or not another answers.
+   library that a file re-exports or needs takes its `--library=` file by the same rule. A `--library=` file that fits no
+   library asked for is an error, and so is one that is not there, cannot be read or is damaged, whether or not another answers.
 2. A declared name that is a path is read as it is, from the working directory.
 3. A plain name is looked for beside the source file that declares the type and then, for the host's own target alone, where
    the system looks: on Windows the system directory, the Windows directory, the working directory and `PATH`; on Linux
    `LD_LIBRARY_PATH`, then `/lib`, `/usr/lib`, `/usr/local/lib`, `lib64` beside each and the directory of the target's triplet
    in each; on macOS `/usr/local/lib` and `/usr/lib`.
 
+A needed library that no `--library=` names is looked for beside the library that needs it and then, for the host's own target
+alone, in those places of the system; on Linux one of another processor or word size is passed over, as the loader passes it.
+A needed name that is a path, and a Mach-O install name that is an absolute one, are read for the host's own target alone,
+and a Mach-O name that starts with `@loader_path/`, `@rpath/` or `@executable_path/` is read from beside the library that
+needs it. A library's runpath is not read.
+
 For a Windows target a declared name or path whose last part has no extension is given `.dll`, and one that ends in a dot is
 opened without the dot, as Windows' `LoadLibraryExW` takes them: `C:\v1.2\sqlite3` is read as `C:\v1.2\sqlite3.dll`.
 macOS keeps its system libraries in no file: name the SDK's `.tbd` with `--library=`.
 
 The read formats are PE (`.dll`), ELF (`.so`), Mach-O (`.dylib`, universal ones included), `.tbd`, and archives (`.lib`,
-`.a`) for the DLLs that their import members name. A library that a Mach-O file or a `.tbd` re-exports is named under it in
-the report, and read where it is at hand. A file is refused, with what it is, where it is for another processor or system
+`.a`) for the DLLs that their import members name. A library behind a declared one is named under it in the report, with
+`needs` or `re-exports`. A file is refused, with what it is, where it is for another processor or system
 than the target's, is a directory, is empty or no ordinary file (a FIFO or a device, which is not opened), is a linker script,
 a .NET assembly, an object for link-time optimisation or a thin archive, or is damaged. Only functions are looked up, save in
 a `.tbd`, which does not tell a variable from a function (a thread's variable aside): there a variable declared as a function
@@ -400,14 +414,15 @@ leading underscore added or taken off, or with `@<bytes>` after it, and a C++ fu
 no more than a third of the name's length.
 
 `--json` prints one document: `target`, and `types`, each with `name`, `file`, `line`, `col`, `libraries` and `functions`. A
-library has its `name`, the `file` read where one was, the `reason` where none was, and `reexports` (each a `name` with its
-`file` or `reason`) where it re-exports libraries. A function has its `name`, `file`, `line`, `col` and `status`: `found`
-with the `library` that has it, `notChecked` with the `library` that was not read or re-exports one that was not, or `missing`
+library has its `name`, the `file` read where one was, the `reason` where none was, and `reexports` and `needs` (each entry a
+`name` with its `file` or `reason`) for the libraries behind it that it or one of them re-exports or needs. A function has
+its `name`, `file`, `line`, `col` and `status`: `found`
+with the `library` that has it, `notChecked` with the `library` that was not read or has one behind it that was not, or `missing`
 with `nearest`, each a `name` and a `kind`, `export` or `c++` (the C++ symbol).
 
-Exit 0 when every library was read and every function found. Exit 1 for a missing function, a library that was not read, a
-`--library=` file that is not read or fits no declared library, two that answer for one library, an error of the program, and a
-program with no foreign type.
+Exit 0 when every declared library was read and every function found. Exit 1 for a function that is missing or `not
+checked`, a declared library that was not read, a `--library=` file that is not read or fits no library asked for, two that
+answer for one library, an error of the program, and a program with no foreign type.
 
 ## The language server
 

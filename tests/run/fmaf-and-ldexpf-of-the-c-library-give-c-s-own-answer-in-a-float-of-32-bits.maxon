@@ -1,0 +1,37 @@
+// fmaf and ldexpf of the C library give C's own answer in a float of 32 bits: the product and the sum are rounded once, and the least
+// float there is has nothing below it. Windows' C runtime has no ldexpf to call.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> fmaf rounds the product and the sum once: true
+//> ldexpf down to the least float: true, and below it: 0.0
+
+foreign type Maths has library "libm.so.6"
+	foreign function fmaf(x CFloat, y CFloat, z CFloat) returns CFloat
+	foreign function ldexpf(x CFloat, exponent CInt) returns CFloat
+end 'Maths'
+
+// The least float of 32 bits is 2 to the power of minus this.
+let leastExponent = 149
+
+function asks(mutates maths Maths) throws ForeignError
+	// 1 + 2^-12, whose square is 1 + 2^-11 + 2^-24: a float holds no 2^-24 beside 1, so a product rounded before the sum loses it.
+	let near = 1.000244140625
+	let fused = try maths.fmaf(near, y: near, z: -1.0)
+	print("fmaf rounds the product and the sum once: {fused as CDouble == 0.00048828125 + 0.000000059604644775390625}\n")
+	var least = 1.0 as CDouble
+	for _ in 0 upto leastExponent 'halvings'
+		least = least / 2.0
+	end 'halvings'
+	let at = try maths.ldexpf(1.0, exponent: 0 - leastExponent)
+	print("ldexpf down to the least float: {at as CDouble == least}, and below it: {try maths.ldexpf(1.0, exponent: -150)}\n")
+end 'asks'
+
+function main() returns ExitCode
+	var maths = try Maths.open() otherwise panic("the library is there")
+	try asks(maths) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	maths.close()
+	return 0
+end 'main'

@@ -1,51 +1,125 @@
-// The call during which a foreign library's worker dies says how: a crash, with the code of the exception that nothing took, or an exit,
-// with the exit code, as one table sorts them (foreignEndingOf). Every later request gets foreignEnded, and the close gives everything
-// back all the same. An exception is dispatched past the program's own frames below C's to the end of the thread's (framesDescribed),
-// where a filter that the test set is asked, and one that C has a handler for reaches it. A reply that no worker writes ends the
-// worker, which has ended when the call returns, and a start that the system refuses gives foreignNotStarted: this program is in a job of one process by then.
-// Windows alone has the worker.
+// The call during which a foreign library's worker dies says how: a crash, with the code of the exception that nothing took on Windows and
+// the number of the signal on Linux, or an exit, with the exit code, as one table of each system sorts them (foreignEndingOf). Every later
+// request gets foreignEnded, and the close gives everything back all the same. A filter that the test set on Windows, or a handler on
+// Linux, is asked about the death that nothing else takes, and an exception or a signal that C has a handler for reaches that one. A reply
+// that no worker writes ends the worker, which has ended when the call returns, and a start that the system refuses gives
+// foreignNotStarted. "as due" is the code that this system gives, which its part spells.
+// On Windows an exception is dispatched past the program's own frames below C's to the end of the thread's (framesDescribed), where the
+// filter is asked, and the program is in a job of one process as the start is refused.
+// with: runtime/denials
 // with: runtime/foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
 //> the codes of the table are sorted as it says: true
-//> strlen(8): crashed 3221225477, then ended
-//> an exception of C++: crashed 3765269347, then ended
-//> a breakpoint: crashed 2147483651, then ended
-//> abort: crashed 3221226505, then ended
+//> strlen(8): as due, then ended
+//> an end that the library raises itself: as due, then ended
+//> a breakpoint: as due, then ended
+//> abort: as due, then ended
 //> exit(7): exited 7, then ended
 //> exit(0): exited 0, then ended
-//> an exception that C takes itself: true
-//> a filter that ends the process by abort: crashed 3221226505
-//> a reply that no worker writes: crashed 3221225534, then ended; its worker has ended: true
+//> an end that C takes itself: true
+//> a filter or handler that ends the process by abort: as due
+//> a reply that no worker writes: as due, then ended; its worker has ended: true
 //> a load, a look up and a begin after the death: ended, ended, ended
 //> every handle was given back: true
 //> a worker that the system refuses to start: not started with an error, then not started
 
-#if os(Windows)
+#if os(Windows) or os(Linux)
 	let functionIndex = 0 as Count
 
 	let filterIndex = 1 as Count
+
+	// How many workers the handles are counted over.
+	let handleRounds = 8 as Count
+
+	// ends calls a function that ends the worker, its first word given and the others 0, twice, and gives what the two calls said, the
+	// first as due where it is what this system is to give.
+	function ends(library String, name String, words Count, first Count, due String = "") returns String
+		let worker = workerOf(library)
+		known(worker, index: functionIndex, name: name, words: words)
+		let deadly = endingName(worker, status: callOfWords(worker, index: functionIndex, words: words, first: first))
+		let later = endingName(worker, status: callOfWords(worker, index: functionIndex, words: words, first: first))
+		foreignClose(worker)
+		return "{said(deadly, due: due)}, then {later}"
+	end 'ends'
+
+	// afterDeath has a worker of C's library exit and says what a load, a look up and a begin give after it.
+	function afterDeath() returns String
+		let worker = workerOf(cLibrary)
+		known(worker, index: functionIndex, name: "exit", words: 1)
+		_ = callOfWords(worker, index: functionIndex, words: 1, first: 1)
+		let load = endingName(worker, status: foreignLoad(worker, library: otherLibrary))
+		let lookUp = endingName(worker, status: lookUpNamed(worker, index: 1, name: "strlen", stub: stubOf(1)))
+		let begin = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
+		foreignClose(worker)
+		return "{load}, {lookUp}, {begin}"
+	end 'afterDeath'
+
+	// startedOrNot is what a worker that the system refuses gives, once it does.
+	function startedOrNot() returns String
+		let worker = foreignOpen()
+		let first = endingName(worker, status: foreignLoad(worker, library: cLibrary))
+		let reason = " with an error" if foreignDetail(worker) != 0 else " with no error"
+		let later = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
+		foreignClose(worker)
+		return "{first}{reason}, then {later}"
+	end 'startedOrNot'
+
+	// endedAndClosed has one worker crash and another fail a look up, and closes both.
+	function endedAndClosed()
+		_ = ends(cLibrary, name: "strlen", words: 1, first: 8)
+		let worker = workerOf(cLibrary)
+		if lookUpNamed(worker, index: functionIndex, name: "noSuchFunction", stub: stubOf(0)) != foreignNotFound then panic("a function that is not there was found")
+		foreignClose(worker)
+	end 'endedAndClosed'
+
+	function harness() returns ExitCode
+		leaveNoCore()
+		print("the codes of the table are sorted as it says: {sorted()}\n")
+		print("strlen(8): {ends(cLibrary, name: "strlen", words: 1, first: 8, due: badAddressDue)}\n")
+		print("an end that the library raises itself: {raisedEnd()}\n")
+		print("a breakpoint: {breakpoint()}\n")
+		print("abort: {ends(cLibrary, name: "abort", words: 0, first: 0, due: abortDue)}\n")
+		print("exit(7): {ends(cLibrary, name: "exit", words: 1, first: 7)}\n")
+		print("exit(0): {ends(cLibrary, name: "exit", words: 1, first: 0)}\n")
+		print("an end that C takes itself: {takesItself()}\n")
+		print("a filter or handler that ends the process by abort: {said(filterAsked(), due: abortDue)}\n")
+		print("a reply that no worker writes: {forged()}\n")
+		print("a load, a look up and a begin after the death: {afterDeath()}\n")
+		print("every handle was given back: {handlesGivenBack()}\n")
+		print("a worker that the system refuses to start: {refusedStart()}\n")
+		return 0
+	end 'harness'
+#endif
+
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+
+	let otherLibrary = "kernel32.dll"
 
 	let accessViolation = 0xC0000005 as Count
 
 	let cppException = 0xE06D7363 as Count
 
-	// How many workers the handles are counted over.
-	let handleRounds = 8 as Count
+	// An access violation, abort's fail fast, and the codes that are this case's alone.
+	let badAddressDue = "crashed 3221225477"
+
+	let abortDue = "crashed 3221226505"
 
 	// What no request has as its number.
 	let forgedNumber = 0xFFFFFFFFFFFFFFFF as Count
 
 	let stubRestMs = 60000 as Count
 
-	// ends calls a function that ends the worker, its first word given and the others 0, twice, and gives what the two calls said.
-	function ends(library String, name String, words Count, first Count) returns String
-		let worker = workerOf(library)
-		known(worker, index: functionIndex, name: name, words: words)
-		let deadly = endingName(worker, status: callOfWords(worker, index: functionIndex, words: words, first: first))
-		let later = endingName(worker, status: callOfWords(worker, index: functionIndex, words: words, first: first))
-		foreignClose(worker)
-		return "{deadly}, then {later}"
-	end 'ends'
+	// An exception of C++, which nothing here takes.
+	function raisedEnd() returns String
+		return ends("kernel32.dll", name: "RaiseException", words: 4, first: cppException, due: "crashed 3765269347")
+	end 'raisedEnd'
+
+	function breakpoint() returns String
+		return ends("kernel32.dll", name: "DebugBreak", words: 0, first: 0, due: "crashed 2147483651")
+	end 'breakpoint'
 
 	// sorted is whether the first and the last code of each range of the table, and those beside them, are what the table says.
 	function sorted() returns bool
@@ -102,19 +176,8 @@
 		let later = endingName(worker, status: callOfWords(worker, index: functionIndex, words: 1))
 		foreignClose(worker)
 		closeHandle(process)
-		return "{malformed}, then {later}; its worker has ended: {gone}"
+		return "{said(malformed, due: "crashed 3221225534")}, then {later}; its worker has ended: {gone}"
 	end 'forged'
-
-	function afterDeath() returns String
-		let worker = workerOf("ucrtbase.dll")
-		known(worker, index: functionIndex, name: "exit", words: 1)
-		_ = callOfWords(worker, index: functionIndex, words: 1, first: 1)
-		let load = endingName(worker, status: foreignLoad(worker, library: "kernel32.dll"))
-		let lookUp = endingName(worker, status: lookUpNamed(worker, index: 1, name: "strlen", stub: stubOf(1)))
-		let begin = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
-		foreignClose(worker)
-		return "{load}, {lookUp}, {begin}"
-	end 'afterDeath'
 
 	function handlesOpen() returns Count
 		var count = 0 as Count
@@ -126,10 +189,7 @@
 	function handlesGivenBack() returns bool
 		let before = handlesOpen()
 		for _ in 0 upto handleRounds 'rounds'
-			_ = ends("ucrtbase.dll", name: "strlen", words: 1, first: 8)
-			let worker = workerOf("ucrtbase.dll")
-			if lookUpNamed(worker, index: functionIndex, name: "noSuchFunction", stub: stubOf(0)) != foreignNotFound then panic("a function that is not there was found")
-			foreignClose(worker)
+			endedAndClosed()
 		end 'rounds'
 		// The runtime may open or close one of its own meanwhile, as an idle thread's end does; one that a worker kept would be many.
 		return handlesOpen() < __Raw.wrappingAdd(before, right: handleRounds)
@@ -138,33 +198,114 @@
 	// refusedStart puts this process in a job that holds one process, so that the system refuses every start, and opens a worker.
 	function refusedStart() returns String
 		joinJobOfOne()
-		let worker = foreignOpen()
-		let first = endingName(worker, status: foreignLoad(worker, library: "ucrtbase.dll"))
-		let reason = " with an error" if foreignDetail(worker) != 0 else " with no error"
-		let later = endingName(worker, status: foreignBegin(worker, arguments: 1, places: 0))
-		foreignClose(worker)
-		return "{first}{reason}, then {later}"
+		return startedOrNot()
 	end 'refusedStart'
+#endif
 
+#if os(Linux)
+	let cLibrary = "libc.so.6"
+
+	let otherLibrary = "libm.so.6"
+
+	let badAddressDue = "crashed 11"
+
+	let abortDue = "crashed 6"
+
+	let trapSignal = 5 as Count
+
+	let segmentationSignal = 11 as Count
+
+	let userSignal = 10 as Count
+
+	// The index of dlsym, by which the address of a function of C's is found.
+	let symbolIndex = 2 as Count
+
+	function raisedEnd() returns String
+		return ends(cLibrary, name: "raise", words: 1, first: userSignal, due: "crashed {userSignal}")
+	end 'raisedEnd'
+
+	function breakpoint() returns String
+		return ends(cLibrary, name: "raise", words: 1, first: trapSignal, due: "crashed {trapSignal}")
+	end 'breakpoint'
+
+	// sorted is whether a wait status of a signal is a crash, one of a core dumped too, and one of an exit is an exit.
+	function sorted() returns bool
+		let signalled = foreignEndingOf(1) == foreignCrashed and foreignEndingOf(segmentationSignal) == foreignCrashed and foreignEndingOf(64) == foreignCrashed
+		let dumped = foreignEndingOf(0x80 + segmentationSignal) == foreignCrashed
+		return signalled and dumped and foreignEndingOf(0) == foreignExited and foreignEndingOf(1 * 256) == foreignExited and foreignEndingOf(255 * 256) == foreignExited
+	end 'sorted'
+
+	// workerWithDlsym is a worker of C's library whose function at symbolIndex is dlsym.
+	function workerWithDlsym() returns Count
+		let worker = clibrary()
+		// glibc before 2.34 has dlsym in this library alone, a name that musl takes for itself.
+		done(worker, status: foreignLoad(worker, library: "libdl.so.2"), step: "the load of libdl.so.2")
+		known(worker, index: symbolIndex, name: "dlsym", words: 2)
+		return worker
+	end 'workerWithDlsym'
+
+	// handled has C's signal call the function of a name for a signal.
+	function handled(worker Count, signal Count, by String)
+		// From a handle of 0 on, RTLD_DEFAULT.
+		let handler = wordAfter(worker, index: symbolIndex, leads: true, word: 0, text: by)
+		_ = resultOf(worker, name: "signal", words: 2, first: signal, second: handler)
+	end 'handled'
+
+	// takesItself raises a signal whose handler returns, and says whether the call did.
+	function takesItself() returns bool
+		let worker = workerWithDlsym()
+		handled(worker, signal: userSignal, by: "getpid")
+		let returned = (resultOf(worker, name: "raise", words: 1, first: userSignal) and lowHalfMask) == 0
+		foreignClose(worker)
+		return returned
+	end 'takesItself'
+
+	// filterAsked sets abort as the handler of the signal of a bad address, reads one and says how the worker ended.
+	function filterAsked() returns String
+		let worker = workerWithDlsym()
+		handled(worker, signal: segmentationSignal, by: "abort")
+		known(worker, index: functionIndex, name: "strlen", words: 1)
+		let ending = endingName(worker, status: callOfWords(worker, index: functionIndex, words: 1, first: 8))
+		foreignClose(worker)
+		return ending
+	end 'filterAsked'
+
+	// forged sends the program a wake from the worker's end before a call that never returns.
+	function forged() returns String
+		let worker = clibrary()
+		known(worker, index: functionIndex, name: "pause", words: 0)
+		wokenFromItsEnd(worker)
+		let malformed = endingName(worker, status: callOfWords(worker, index: functionIndex, words: 0))
+		let gone = isReaped(waitOf(wordAt(worker, offset: foreignRun)))
+		let later = endingName(worker, status: callOfWords(worker, index: functionIndex, words: 0))
+		foreignClose(worker)
+		return "{said(malformed, due: "crashed {foreignReplyMalformed}")}, then {later}; its worker has ended: {gone}"
+	end 'forged'
+
+	// handlesGivenBack is whether the program holds as much after workers that crashed, that were closed and that failed a look up as
+	// before.
+	function handlesGivenBack() returns bool
+		endedAndClosed()
+		let before = Held.now()
+		for _ in 0 upto handleRounds 'rounds'
+			endedAndClosed()
+		end 'rounds'
+		return streq(Held.now().since(before), right: "0 descriptors, 0 sections, 0 children")
+	end 'handlesGivenBack'
+
+	// refusedStart has the system refuse this OS thread the pipe of a start, and opens a worker.
+	function refusedStart() returns String
+		let pin = schedPinToken()
+		callRefused(linuxSysPipe2, errno: errnoTooManyFiles)
+		let told = startedOrNot()
+		schedUnpinToken(pin)
+		return told
+	end 'refusedStart'
+#endif
+
+#if not (os(Windows) or os(Linux))
 	function harness() returns ExitCode
-		print("the codes of the table are sorted as it says: {sorted()}\n")
-		print("strlen(8): {ends("ucrtbase.dll", name: "strlen", words: 1, first: 8)}\n")
-		print("an exception of C++: {ends("kernel32.dll", name: "RaiseException", words: 4, first: cppException)}\n")
-		print("a breakpoint: {ends("kernel32.dll", name: "DebugBreak", words: 0, first: 0)}\n")
-		print("abort: {ends("ucrtbase.dll", name: "abort", words: 0, first: 0)}\n")
-		print("exit(7): {ends("ucrtbase.dll", name: "exit", words: 1, first: 7)}\n")
-		print("exit(0): {ends("ucrtbase.dll", name: "exit", words: 1, first: 0)}\n")
-		print("an exception that C takes itself: {takesItself()}\n")
-		print("a filter that ends the process by abort: {filterAsked()}\n")
-		print("a reply that no worker writes: {forged()}\n")
-		print("a load, a look up and a begin after the death: {afterDeath()}\n")
-		print("every handle was given back: {handlesGivenBack()}\n")
-		print("a worker that the system refuses to start: {refusedStart()}\n")
-		return 0
-	end 'harness'
-#else
-	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's alone")
+		panic("a foreign library's worker is Windows's and Linux's alone")
 	end 'harness'
 #endif
 

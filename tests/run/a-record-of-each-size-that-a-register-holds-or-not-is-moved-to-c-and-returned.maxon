@@ -1,8 +1,13 @@
-// A record moved to C and one that C returns, of each size that Win64 passes in a register (1, 2, 4 and 8 bytes) and of sizes that it passes by
-// the address of a copy: the test's DLL has a function for each, which gives the record's bytes back with 1 added to each of them.
+// A record moved to C and one that C returns, of each size that a target passes in registers and of each that it passes otherwise: Win64
+// has a register for 1, 2, 4 and 8 bytes and takes the address of a copy for the rest; System V and AAPCS64 take one or two registers for
+// up to 16 bytes and memory past that. The test's library has a function for each, which gives the record's bytes back with 1 added to
+// each of them.
 // with: dlls
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> 1: 2
 //> 2: 2 3
@@ -14,6 +19,40 @@
 //> 24: 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25
 //> left behind: 0
 
+#if os(Windows)
+	let movesOneName = "mx-moves-1.dll"
+
+	let movesTwoName = "mx-moves-2.dll"
+
+	let movesThreeName = "mx-moves-3.dll"
+
+	let movesFourName = "mx-moves-4.dll"
+
+	let movesEightName = "mx-moves-8.dll"
+
+	let movesTwelveName = "mx-moves-12.dll"
+
+	let movesSixteenName = "mx-moves-16.dll"
+
+	let movesTwentyFourName = "mx-moves-24.dll"
+#else
+	let movesOneName = "mx-moves-1.so"
+
+	let movesTwoName = "mx-moves-2.so"
+
+	let movesThreeName = "mx-moves-3.so"
+
+	let movesFourName = "mx-moves-4.so"
+
+	let movesEightName = "mx-moves-8.so"
+
+	let movesTwelveName = "mx-moves-12.so"
+
+	let movesSixteenName = "mx-moves-16.so"
+
+	let movesTwentyFourName = "mx-moves-24.so"
+#endif
+
 typealias OneBytes = FixedArray with 1 CUint8
 
 type One
@@ -24,7 +63,7 @@ type One
 	end 'counted'
 end 'One'
 
-foreign type MovesOne has library "mx-moves-1.dll"
+foreign type MovesOne has library movesOneName
 	foreign function which_copy(consumes record One) returns One
 end 'MovesOne'
 
@@ -38,7 +77,7 @@ type Two
 	end 'counted'
 end 'Two'
 
-foreign type MovesTwo has library "mx-moves-2.dll"
+foreign type MovesTwo has library movesTwoName
 	foreign function which_copy(consumes record Two) returns Two
 end 'MovesTwo'
 
@@ -52,7 +91,7 @@ type Three
 	end 'counted'
 end 'Three'
 
-foreign type MovesThree has library "mx-moves-3.dll"
+foreign type MovesThree has library movesThreeName
 	foreign function which_copy(consumes record Three) returns Three
 end 'MovesThree'
 
@@ -66,7 +105,7 @@ type Four
 	end 'counted'
 end 'Four'
 
-foreign type MovesFour has library "mx-moves-4.dll"
+foreign type MovesFour has library movesFourName
 	foreign function which_copy(consumes record Four) returns Four
 end 'MovesFour'
 
@@ -80,7 +119,7 @@ type Eight
 	end 'counted'
 end 'Eight'
 
-foreign type MovesEight has library "mx-moves-8.dll"
+foreign type MovesEight has library movesEightName
 	foreign function which_copy(consumes record Eight) returns Eight
 end 'MovesEight'
 
@@ -94,7 +133,7 @@ type Twelve
 	end 'counted'
 end 'Twelve'
 
-foreign type MovesTwelve has library "mx-moves-12.dll"
+foreign type MovesTwelve has library movesTwelveName
 	foreign function which_copy(consumes record Twelve) returns Twelve
 end 'MovesTwelve'
 
@@ -108,7 +147,7 @@ type Sixteen
 	end 'counted'
 end 'Sixteen'
 
-foreign type MovesSixteen has library "mx-moves-16.dll"
+foreign type MovesSixteen has library movesSixteenName
 	foreign function which_copy(consumes record Sixteen) returns Sixteen
 end 'MovesSixteen'
 
@@ -122,28 +161,41 @@ type TwentyFour
 	end 'counted'
 end 'TwentyFour'
 
-foreign type MovesTwentyFour has library "mx-moves-24.dll"
+foreign type MovesTwentyFour has library movesTwentyFourName
 	foreign function which_copy(consumes record TwentyFour) returns TwentyFour
 end 'MovesTwentyFour'
 
-// movesInRegister is the code of the DLL's function for a record that a register holds.
-function movesInRegister() returns ByteArray
-	// mov rax, rcx; mov rdx, 0x0101010101010101; add rax, rdx; ret
-	return [0x48, 0x89, 0xC8, 0x48, 0xBA, 1, 1, 1, 1, 1, 1, 1, 1, 0x48, 0x01, 0xD0, 0xC3]
-end 'movesInRegister'
+#if os(Windows)
+	// movesInRegister is the code of the DLL's function for a record that a register holds.
+	function movesInRegister() returns ByteArray
+		// mov rax, rcx; mov rdx, 0x0101010101010101; add rax, rdx; ret
+		return [0x48, 0x89, 0xC8, 0x48, 0xBA, 1, 1, 1, 1, 1, 1, 1, 1, 0x48, 0x01, 0xD0, 0xC3]
+	end 'movesInRegister'
 
-// movesInMemory is its code for one of so many bytes that no register holds, whose address is in rdx, and rcx has the result's place.
-function movesInMemory(size Byte) returns ByteArray
-	// xor eax, eax; again: mov r8b, [rdx + rax]; inc r8b; mov [rcx + rax], r8b
-	var code = [0x31, 0xC0, 0x44, 0x8A, 0x04, 0x02, 0x41, 0xFE, 0xC0, 0x44, 0x88, 0x04, 0x01] as ByteArray
-	// inc rax; cmp rax, size; jb again; mov rax, rcx; ret
-	code.append([0x48, 0xFF, 0xC0, 0x48, 0x83, 0xF8, size, 0x72, 0xEC, 0x48, 0x89, 0xC8, 0xC3])
-	return code
-end 'movesInMemory'
+	// movesInMemory is its code for one of so many bytes that no register holds, whose address is in rdx, and rcx has the result's place.
+	function movesInMemory(size Byte) returns ByteArray
+		// xor eax, eax; again: mov r8b, [rdx + rax]; inc r8b; mov [rcx + rax], r8b
+		var code = [0x31, 0xC0, 0x44, 0x8A, 0x04, 0x02, 0x41, 0xFE, 0xC0, 0x44, 0x88, 0x04, 0x01] as ByteArray
+		// inc rax; cmp rax, size; jb again; mov rax, rcx; ret
+		code.append([0x48, 0xFF, 0xC0, 0x48, 0x83, 0xF8, size, 0x72, 0xEC, 0x48, 0x89, 0xC8, 0xC3])
+		return code
+	end 'movesInMemory'
 
-function placed(top FilePath, size Byte, code ByteArray)
-	try File.writeBinary(top.join("mx-moves-{size}.dll"), content: dllRunning(code)) otherwise panic("the DLL was not written")
-end 'placed'
+	function placeLibraries(top FilePath)
+		for size in [1, 2, 4, 8] as ByteArray 'registers'
+			writtenLibrary(top, name: "mx-moves-{size}.dll", image: dllRunning(movesInRegister()))
+		end 'registers'
+		for size in [3, 12, 16, 24] as ByteArray 'memory'
+			writtenLibrary(top, name: "mx-moves-{size}.dll", image: dllRunning(movesInMemory(size)))
+		end 'memory'
+	end 'placeLibraries'
+#else
+	function placeLibraries(top FilePath)
+		for size in [1, 2, 3, 4, 8, 12, 16, 24] as ByteArray 'sizes'
+			writtenLibrary(top, name: "mx-moves-{size}.so", image: soRunning("mx_moves_{size}"))
+		end 'sizes'
+	end 'placeLibraries'
+#endif
 
 function movesOne()
 	var c = try MovesOne.open() otherwise panic("a worker did not start")
@@ -203,13 +255,8 @@ end 'movesTwentyFour'
 
 function main() returns ExitCode
 	let top = try Directory.createTemporary("mx-foreign-moves-*") otherwise panic("no directory to work in")
-	for size in [1, 2, 4, 8] as ByteArray 'registers'
-		placed(top, size: size, code: movesInRegister())
-	end 'registers'
-	for size in [3, 12, 16, 24] as ByteArray 'memory'
-		placed(top, size: size, code: movesInMemory(size))
-	end 'memory'
-	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	placeLibraries(top)
+	searchedIn(top)
 	movesOne()
 	movesTwo()
 	movesThree()

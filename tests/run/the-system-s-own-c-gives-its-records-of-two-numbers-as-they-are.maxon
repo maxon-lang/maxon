@@ -1,0 +1,108 @@
+// C's division, which gives a record of two whole numbers, and its complex numbers, records of two floats or two doubles, cross between the
+// program and the libraries of the system, whose own compiler made each function: ucrtbase on Windows, libc and libm on Linux. So each
+// convention's way with such a record is held to code that no part of this repository wrote. What is due is worked out from what C says
+// these functions give.
+// with: foreigners
+// with: library_search
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> div: as due
+//> ldiv: as due
+//> lldiv: as due
+//> cabs: as due
+//> conj: as due
+//> cexp: as due
+//> cabsf: as due
+//> conjf: as due
+//> csqrtf: as due
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll"]
+#else
+	let libraries = ["libc.so.6", "libm.so.6"]
+#endif
+
+type Divided
+	export var quot as CInt
+	export var rem as CInt
+end 'Divided'
+
+type LongDivided
+	export var quot as CLong
+	export var rem as CLong
+end 'LongDivided'
+
+type LongLongDivided
+	export var quot as CInt64
+	export var rem as CInt64
+end 'LongLongDivided'
+
+type Complex
+	export var re as CDouble
+	export var im as CDouble
+
+	static function of(re CDouble, im CDouble) returns Self
+		return Self{re: re, im: im}
+	end 'of'
+end 'Complex'
+
+type NarrowComplex
+	export var re as CFloat
+	export var im as CFloat
+
+	static function of(re CFloat, im CFloat) returns Self
+		return Self{re: re, im: im}
+	end 'of'
+end 'NarrowComplex'
+
+foreign type System has library libraries
+	foreign function div(numerator CInt, denominator CInt) returns Divided
+	foreign function ldiv(numerator CLong, denominator CLong) returns LongDivided
+	foreign function lldiv(numerator CInt64, denominator CInt64) returns LongLongDivided
+	foreign function cabs(consumes z Complex) returns CDouble
+	foreign function conj(consumes z Complex) returns Complex
+	foreign function cexp(consumes z Complex) returns Complex
+	foreign function exp(x CDouble) returns CDouble
+	foreign function cabsf(consumes z NarrowComplex) returns CFloat
+	foreign function conjf(consumes z NarrowComplex) returns NarrowComplex
+	foreign function csqrtf(consumes z NarrowComplex) returns NarrowComplex
+end 'System'
+
+// divisions holds each quotient to C's, cut toward zero, and each remainder to what the quotient leaves.
+function divisions(mutates c System)
+	let divided = try c.div(-1000003, denominator: 17) otherwise panic("div")
+	print("div: {asDue("{divided.quot} {divided.rem}", due: "-58823 {-1000003 + 58823 * 17}")}\n")
+	let long = try c.ldiv(2000000011, denominator: -19) otherwise panic("ldiv")
+	print("ldiv: {asDue("{long.quot} {long.rem}", due: "-105263158 {2000000011 - 105263158 * 19}")}\n")
+	let longLong = try c.lldiv(-9000000000000000001, denominator: -23) otherwise panic("lldiv")
+	print("lldiv: {asDue("{longLong.quot} {longLong.rem}", due: "391304347826086956 {-9000000000000000001 + 391304347826086956 * 23}")}\n")
+end 'divisions'
+
+function complexes(mutates c System)
+	let size = try c.cabs(Complex.of(3.0, im: -4.0)) otherwise panic("cabs")
+	print("cabs: {asDue("{size}", due: "5.0")}\n")
+	let other = try c.conj(Complex.of(2.5, im: -7.25)) otherwise panic("conj")
+	print("conj: {asDue("{other.re} {other.im}", due: "2.5 7.25")}\n")
+	let power = try c.cexp(Complex.of(1.0, im: 0.0)) otherwise panic("cexp")
+	let base = try c.exp(1.0) otherwise panic("exp")
+	print("cexp: {asDue("{power.re} {power.im}", due: "{base} 0.0")}\n")
+end 'complexes'
+
+function narrowComplexes(mutates c System)
+	let size = try c.cabsf(NarrowComplex.of(-6.0, im: 8.0)) otherwise panic("cabsf")
+	print("cabsf: {asDue("{size}", due: "10.0")}\n")
+	let other = try c.conjf(NarrowComplex.of(1.5, im: 3.5)) otherwise panic("conjf")
+	print("conjf: {asDue("{other.re} {other.im}", due: "1.5 -3.5")}\n")
+	// (2 + i) times itself is 3 + 4i.
+	let root = try c.csqrtf(NarrowComplex.of(3.0, im: 4.0)) otherwise panic("csqrtf")
+	print("csqrtf: {asDue("{root.re} {root.im}", due: "2.0 1.0")}\n")
+end 'narrowComplexes'
+
+function main() returns ExitCode
+	var c = try System.open() otherwise panic("a worker did not start")
+	divisions(c)
+	complexes(c)
+	narrowComplexes(c)
+	c.close()
+	return 0
+end 'main'

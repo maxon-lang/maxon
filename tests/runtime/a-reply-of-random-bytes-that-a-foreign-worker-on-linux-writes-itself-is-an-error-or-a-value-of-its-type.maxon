@@ -1,0 +1,190 @@
+// A library that answers for its foreign worker with random words, in the worker's own section and through the worker's own socket, gives
+// the program's calls nothing but errors and values of their declared types: about 2,000 calls of functions with numbers, bools, texts,
+// records, arrays and pointers, from a seed that the program prints. The word by which the program says that it sleeps is random too.
+// A reply that is none ends the worker, which the call after it says, and the next worker answers from the next seed. The library
+// (mx_answers_randomly) is told where the words of the section are, so that its bytes hold nothing of the layout. It writes one reply in
+// thirty-two with another number than the request's, so that workers end. The Windows part of this is the case whose replies the test
+// writes itself, which also holds each value to its reply.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/sharedwriting
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_c
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the seed of the first worker's replies: 11400714819323198485
+//> 2000 calls gave an error or a value of their types: true
+//> each way that a reply can end a call was met: true
+//> every worker that a reply ended said so to the call after it: true
+
+#if os(Linux)
+	typealias Score = int(-1 to 1000) implements CInt
+
+	typealias Numbers = Array with CInt16
+
+	typealias Places = Array with CUint64
+
+	foreign pointer Stream
+
+	type Pair
+		export var first as CInt
+		export var second as Score
+
+		static function of(first CInt, second Score) returns Self
+			return Self{first: first, second: second}
+		end 'of'
+	end 'Pair'
+
+	// The worker runs the first two. It runs none of the others, which the library answers by itself: each has the name of a function
+	// of the library, so that it is found, and a declaration that says how its reply is read.
+	foreign type Answering has library "libmx-recorded.so"
+		foreign function mx_worker_number(commandLine String, fromEnd CInt) returns CInt
+		foreign function mx_answers_randomly(text String, socket CInt, seed CUint64, at Places) returns CInt
+		foreign function mx_int32_of(n CInt64) returns Score
+		foreign function mx_int8_of(n CInt64) returns CInt8
+		foreign function mx_is_odd(n CInt64) returns bool
+		foreign function _strdup(text String) returns String
+		foreign function GetCurrentDirectoryA(size CUint32, text String) returns Option with String
+		foreign function mx_counter_open(first CInt) returns Stream
+		foreign function mx_turned_ints2(v Pair, by CInt) returns Pair
+		foreign function mx_weighs_narrow(mutates pair Pair, mutates list Numbers, sets n CInt) returns CUint16
+	end 'Answering'
+
+	let calls = 2000 as Count
+
+	let functions = 8 as Count
+
+	let firstSeed = 0x9E3779B97F4A7C15 as Count
+
+	// WayOut is how a call ended: in a way that no reply may give, or in one of the ways that there are.
+	enum WayOut
+		wrong
+		value
+		crash
+		outOfRange
+		null
+		tooLarge
+	end 'WayOut'
+
+	// The bit of each way out but wrong.
+	let everyWayOut = 0x3E as Count
+
+	function bitOf(way WayOut) returns Count
+		return ((1 as RandomBits) shl (way.rawValue as Count)) as Count
+	end 'bitOf'
+
+	// sectionWords is where the words of the section are that the library reads and writes, in its order, then what says that the worker
+	// sleeps (the word for the request after number 0, more by one for each number after it), and what the word of a side holds that is
+	// awake or woken.
+	function sectionWords() returns Places
+		return [foreignNumberOffset as CUint64, foreignReplyNumberOffset as CUint64, foreignStatusOffset as CUint64, foreignResultOffset as CUint64, foreignKindOffset as CUint64, foreignKindClose as CUint64, foreignAreaEndOffset as CUint64, foreignAreaOffset as CUint64, foreignReplyErrorOffset as CUint64, foreignReplyErrnoOffset as CUint64, foreignTextBytesOffset as CUint64, foreignProgramSleepOffset as CUint64, foreignWorkerSleepOffset as CUint64, foreignAsleepFor(1) as CUint64, 1, foreignSideAwake as CUint64, foreignSideWoken as CUint64] as Places
+	end 'sectionWords'
+
+	function wayOf(e ForeignError) returns WayOut
+		match e 'error'
+			crashed(code) then return crashedWay(e, code: code as Count)
+			outOfRange(_) then return WayOut.outOfRange
+			nullPointer(_) then return WayOut.null
+			tooLarge(_) then return WayOut.tooLarge
+			exited(_) then return wrongly(e)
+			pointerOfAnother(_) then return wrongly(e)
+			ended or
+			textHoldsZero then return wrongly(e)
+		end 'error'
+	end 'wayOf'
+
+	// crashedWay is the way of a crash, which a reply that is none is, and nothing else here.
+	function crashedWay(e ForeignError, code Count) returns WayOut
+		return WayOut.crash if code == foreignReplyMalformed else wrongly(e)
+	end 'crashedWay'
+
+	function wrongly(e ForeignError) returns WayOut
+		print("a call gave {callText(e)}\n")
+		return WayOut.wrong
+	end 'wrongly'
+
+	function armed(mutates c Answering, seed Count) returns WayOut
+		let socket = try c.mx_worker_number("/proc/self/cmdline", fromEnd: (foreignTokenCount - 1 - foreignSocketIndex) as CInt) otherwise panic("the worker's socket was not read")
+		_ = try c.mx_answers_randomly("here", socket: socket, seed: seed as CUint64, at: sectionWords()) otherwise (e) 'failed'
+			return wayOf(e)
+		end 'failed'
+		return WayOut.value
+	end 'armed'
+
+	function asked(mutates c Answering, which Count) returns WayOut
+		try asks(c, which: which) otherwise (e) 'failed'
+			return wayOf(e)
+		end 'failed'
+		return WayOut.value
+	end 'asked'
+
+	// asks calls the function at which, whose value is of its type as it comes: one outside it is an error of the call.
+	function asks(mutates c Answering, which Count) throws ForeignError
+		if which == 0 then _ = try c.mx_int32_of(1)
+		if which == 1 then _ = try c.mx_int8_of(1)
+		if which == 2 then _ = try c.mx_is_odd(1)
+		if which == 3 then _ = try c._strdup("a name")
+		if which == 4 then _ = try c.GetCurrentDirectoryA(1, text: "a name")
+		if which == 5 'stream'
+			let stream = try c.mx_counter_open(1)
+			stream.abandon()
+		end 'stream'
+		if which == 6 then _ = try c.mx_turned_ints2(Pair.of(5, second: 6), by: 1)
+		if which == 7 'places'
+			var pair = Pair.of(-5, second: 6)
+			var list = [7, -8] as Numbers
+			var n as CInt
+			_ = try c.mx_weighs_narrow(pair, list: list, n: n)
+		end 'places'
+	end 'asks'
+
+	// endedSaid is whether the call after the one that ended a worker says that it has ended.
+	function endedSaid(mutates c Answering) returns bool
+		try asks(c, which: 0) otherwise (e) 'failed'
+			return streq(callText(e), right: "ended")
+		end 'failed'
+		return false
+	end 'endedSaid'
+
+	function harness() returns ExitCode
+		let directory = libraryWritten("maxon-foreign-random")
+		if not osSetEnvironmentVariable("LD_LIBRARY_PATH", value: directory) then panic("the directory of the library was not said")
+		print("the seed of the first worker's replies: {firstSeed}\n")
+		var seed = firstSeed
+		var made = 0 as Count
+		var met = 0 as Count
+		var told = true
+		while made < calls 'workers'
+			var c = try Answering.open() otherwise (e) 'refused'
+				panic("the open: {openText(e)}")
+			end 'refused'
+			var way = armed(c, seed: seed)
+			made = made + 1
+			met = met or bitOf(way)
+			while way != WayOut.crash and way != WayOut.wrong and made < calls 'calls'
+				way = asked(c, which: made mod functions)
+				made = made + 1
+				met = met or bitOf(way)
+			end 'calls'
+			if way == WayOut.crash then told = endedSaid(c) and told
+			c.close()
+			seed = __Raw.wrappingAdd(seed, right: 1)
+		end 'workers'
+		print("{made} calls gave an error or a value of their types: {(met and bitOf(WayOut.wrong)) == 0}\n")
+		print("each way that a reply can end a call was met: {(met and everyWayOut) == everyWayOut}\n")
+		print("every worker that a reply ended said so to the call after it: {told}\n")
+		libraryRemoved(directory)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("the library is Linux's")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

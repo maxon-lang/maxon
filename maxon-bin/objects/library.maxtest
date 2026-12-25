@@ -51,6 +51,9 @@ let archiveNames = "from_long_member total total_hidden total_of_every_row total
 // The names of the source that every libtotal is made from, without its static and hidden functions.
 let totalNames = "total total_of_every_row total_weak"
 
+// What every checked-in dylib needs.
+let needsSystem = "needs /usr/lib/libSystem.B.dylib"
+
 function fixture(name String) returns ByteArray
 	return try File.readBinary(FilePath.init("../../tests/support/objects/{name}")) otherwise panic("objects test: the library {name} cannot be read")
 end 'fixture'
@@ -62,6 +65,7 @@ function imageText(image LibraryImage) returns String
 	end 'own'
 	var text = "{image.processor.name()}/{image.system.name()} {ownName}: {image.names.joined(separator: " ")}"
 	if not image.reexports.isEmpty() then text = "{text} + {image.reexports.joined(separator: " ")}"
+	if not image.needs.isEmpty() then text = "{text} needs {image.needs.joined(separator: " ")}"
 	return text
 end 'imageText'
 
@@ -98,11 +102,11 @@ test 'an ELF library without section headers answers as with them'
 end 'an ELF library without section headers answers as with them'
 
 test 'a Mach-O library'
-	try expectAnswer(machoArm64, expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames}")
+	try expectAnswer(machoArm64, expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames} {needsSystem}")
 end 'a Mach-O library'
 
 test 'a universal Mach-O library answers for each processor'
-	let image = "macOS @rpath/libtotal-macho-universal.dylib: {totalNames}"
+	let image = "macOS @rpath/libtotal-macho-universal.dylib: {totalNames} {needsSystem}"
 	Expect.equal(answerOf(fixture(machoUniversal)), expected: "macho for x64 arm64 | x64/{image} | arm64/{image}")
 end 'a universal Mach-O library answers for each processor'
 
@@ -112,20 +116,20 @@ test 'a universal header of 64-bit offsets reads as one of 32-bit'
 end 'a universal header of 64-bit offsets reads as one of 32-bit'
 
 test 'a C++ function keeps its mangled name'
-	try expectAnswer(machoCpp, expected: "macho for arm64 | arm64/macOS @rpath/librow-cpp-macho-arm64.dylib: _Z5totalii total_of_every_row")
+	try expectAnswer(machoCpp, expected: "macho for arm64 | arm64/macOS @rpath/librow-cpp-macho-arm64.dylib: _Z5totalii total_of_every_row {needsSystem}")
 end 'a C++ function keeps its mangled name'
 
 test 'a re-exported symbol is a name, and a re-exported library is named'
-	try expectAnswer(machoForward, expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib")
+	try expectAnswer(machoForward, expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib needs @rpath/libtotal-macho-arm64.dylib /usr/lib/libSystem.B.dylib")
 end 'a re-exported symbol is a name, and a re-exported library is named'
 
 test 'a Mach-O library without an export trie answers by its symbol table'
-	Expect.equal(answerOf(withoutTrie(fixture(machoArm64))), expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames}")
-	Expect.equal(answerOf(withoutTrie(fixture(machoForward))), expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib")
+	Expect.equal(answerOf(withoutTrie(fixture(machoArm64))), expected: "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64.dylib: {totalNames} {needsSystem}")
+	Expect.equal(answerOf(withoutTrie(fixture(machoForward))), expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib needs @rpath/libtotal-macho-arm64.dylib /usr/lib/libSystem.B.dylib")
 end 'a Mach-O library without an export trie answers by its symbol table'
 
 test 'a Mach-O variable is no name, and a function in a section that the source names is one'
-	let library = "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64-data.dylib: total total_in_env"
+	let library = "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64-data.dylib: total total_in_env {needsSystem}"
 	try expectAnswer(machoData, expected: library)
 	Expect.equal(answerOf(withoutTrie(fixture(machoData))), expected: library)
 	try expectAnswer(machoDataArchive, expected: "archive for arm64 | arm64/macOS -: total total_in_env")
@@ -556,8 +560,9 @@ let elfTagPltGot = 3 as Count
 function asPositionIndependentExecutable(file ByteArray) returns ByteArray
 	let segments = try target.elfProgramHeaders(file) otherwise panic("objects test: the program headers are not read")
 	for segment in segments 'segments'
-		if segment.kind != elfProgramDynamic then continue 'segments'
-		let entries = try elfDynamicOf(file, segment: segment) otherwise panic("objects test: the dynamic table is not read")
+		if segment.kind != target.elfProgramDynamic then continue 'segments'
+		var needed = ElfDynamicList.create(0)
+		let entries = try elfDynamicOf(file, segment: segment, needed: needed) otherwise panic("objects test: the dynamic table is not read")
 		let entry = entries.expect(elfTagPltGot, what: "the entry to make the flags of").clone()
 		let tagged = patched(file, at: try entry.at - elfDynamicValueAt otherwise panic("objects test: a tag before the file"), width: 8, value: elfTagFlags1)
 		return patched(tagged, at: entry.at, width: 8, value: elfFlagPositionIndependentExecutable)
@@ -572,7 +577,7 @@ function withoutDynamicTable(file ByteArray) returns ByteArray
 	let segments = try target.elfProgramHeaders(file) otherwise panic("objects test: the program headers are not read")
 	var header = try target.readNumber(file, at: 32, width: target.u64FieldBytes, order: target.ByteOrder.little, what: "the program headers") otherwise panic("objects test: no program headers")
 	for segment in segments 'segments'
-		if segment.kind == elfProgramDynamic then return patched(file, at: header, width: 4, value: elfProgramNull)
+		if segment.kind == target.elfProgramDynamic then return patched(file, at: header, width: 4, value: elfProgramNull)
 		header = target.sum(header, b: elfProgramHeaderBytes)
 	end 'segments'
 	panic("objects test: the library has no dynamic table")

@@ -3,7 +3,10 @@
 // result, in an array and in a record. The function tells the bits that arrived, and that C still has the mode that it set.
 // with: foreigners
 // with: dlls
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> to the nearest: 3dcccccd 3dcccccd 3dcccccd, 0.10000000149011612 0.10000000149011612 0.10000000149011612
 //> to the nearest: 3f333333 3f333333 3f333333, 0.699999988079071 0.699999988079071 0.699999988079071
@@ -42,33 +45,62 @@ type Weight
 	end 'of'
 end 'Weight'
 
+#if os(Windows)
+	let modesName = "mx-modes.dll"
+#else
+	let modesName = "mx-modes.so"
+#endif
+
 // The function leaves the mode on, where it is not 0, and gives x back.
-foreign type Modes has library "mx-modes.dll"
+foreign type Modes has library modesName
 	foreign function which_copy(mode CUint32, x CFloat, mutates seen Seen, mutates list Floats, mutates weight Weight) returns CFloat
 end 'Modes'
 
-// Of the word that says how a thread of x64 computes with floats (MXCSR): every exception masked, and rounding to the nearest; the
-// two bits of the rounding; and the bits that have it give 0 for a denormal and take one as 0.
-let nearest = 0x1F80 as CUint32
+#if arch(arm64)
+	// Of the word that says how a thread of arm64 computes with floats (FPCR): rounding to the nearest, which is what a thread starts with
+	// and so is the first that is asked for, as a word of 0 sets nothing; the two bits of the rounding (RMode); and the bit that has it
+	// give 0 for a denormal and take one as 0 (FZ).
+	let nearest = 0 as CUint32
 
-let towardZero = 0x7F80 as CUint32
+	let towardZero = 0xC00000 as CUint32
 
-let upward = 0x5F80 as CUint32
+	let upward = 0x400000 as CUint32
 
-let denormalsAsZero = 0x9FC0 as CUint32
+	let denormalsAsZero = 0x1000000 as CUint32
+#else
+	// Of the word that says how a thread of x64 computes with floats (MXCSR): every exception masked, and rounding to the nearest; the
+	// two bits of the rounding; and the bits that have it give 0 for a denormal and take one as 0.
+	let nearest = 0x1F80 as CUint32
 
-// leavesMode is the code of the function, which clang made of this C:
-//   seen->mode = _mm_getcsr() & 0xFFC0; seen->argument = bits of x; seen->element = bits of list[0]; seen->field = bits of weight->value;
-//   if (mode) _mm_setcsr(mode); return x;
-function leavesMode() returns ByteArray
-	// push rax; movaps xmm0, xmm1; mov rax, [rsp + 0x30]; mov [rsp], ecx; stmxcsr [rsp + 4]; mov ecx, 0xFFC0
-	var code = [0x50, 0x0F, 0x28, 0xC1, 0x48, 0x8B, 0x44, 0x24, 0x30, 0x89, 0x0C, 0x24, 0x0F, 0xAE, 0x5C, 0x24, 0x04, 0xB9, 0xC0, 0xFF, 0x00, 0x00] as ByteArray
-	// and ecx, [rsp + 4]; mov [r8], ecx; movss [r8 + 4], xmm1; mov ecx, [r9]; mov [r8 + 8], ecx; mov eax, [rax + 4]
-	code.append([0x23, 0x4C, 0x24, 0x04, 0x41, 0x89, 0x08, 0xF3, 0x41, 0x0F, 0x11, 0x48, 0x04, 0x41, 0x8B, 0x09, 0x41, 0x89, 0x48, 0x08, 0x8B, 0x40, 0x04])
-	// mov [r8 + 12], eax; cmp dword [rsp], 0; je end; ldmxcsr [rsp]; end: pop rax; ret
-	code.append([0x41, 0x89, 0x40, 0x0C, 0x83, 0x3C, 0x24, 0x00, 0x74, 0x04, 0x0F, 0xAE, 0x14, 0x24, 0x58, 0xC3])
-	return code
-end 'leavesMode'
+	let towardZero = 0x7F80 as CUint32
+
+	let upward = 0x5F80 as CUint32
+
+	let denormalsAsZero = 0x9FC0 as CUint32
+#endif
+
+#if os(Windows)
+	// leavesMode is the code of the function, which clang made of this C:
+	//   seen->mode = _mm_getcsr() & 0xFFC0; seen->argument = bits of x; seen->element = bits of list[0]; seen->field = bits of weight->value;
+	//   if (mode) _mm_setcsr(mode); return x;
+	function leavesMode() returns ByteArray
+		// push rax; movaps xmm0, xmm1; mov rax, [rsp + 0x30]; mov [rsp], ecx; stmxcsr [rsp + 4]; mov ecx, 0xFFC0
+		var code = [0x50, 0x0F, 0x28, 0xC1, 0x48, 0x8B, 0x44, 0x24, 0x30, 0x89, 0x0C, 0x24, 0x0F, 0xAE, 0x5C, 0x24, 0x04, 0xB9, 0xC0, 0xFF, 0x00, 0x00] as ByteArray
+		// and ecx, [rsp + 4]; mov [r8], ecx; movss [r8 + 4], xmm1; mov ecx, [r9]; mov [r8 + 8], ecx; mov eax, [rax + 4]
+		code.append([0x23, 0x4C, 0x24, 0x04, 0x41, 0x89, 0x08, 0xF3, 0x41, 0x0F, 0x11, 0x48, 0x04, 0x41, 0x8B, 0x09, 0x41, 0x89, 0x48, 0x08, 0x8B, 0x40, 0x04])
+		// mov [r8 + 12], eax; cmp dword [rsp], 0; je end; ldmxcsr [rsp]; end: pop rax; ret
+		code.append([0x41, 0x89, 0x40, 0x0C, 0x83, 0x3C, 0x24, 0x00, 0x74, 0x04, 0x0F, 0xAE, 0x14, 0x24, 0x58, 0xC3])
+		return code
+	end 'leavesMode'
+
+	function libraryImage() returns ByteArray
+		return dllRunning(leavesMode())
+	end 'libraryImage'
+#else
+	function libraryImage() returns ByteArray
+		return soRunning("mx_leaves_float_mode")
+	end 'libraryImage'
+#endif
 
 function crossesIn(mutates c Modes, name String, mode CUint32) throws ForeignError
 	var seen = Seen.nothing()
@@ -92,9 +124,7 @@ function crosses(mutates c Modes) throws ForeignError
 end 'crosses'
 
 function main() returns ExitCode
-	let top = try Directory.createTemporary("mx-foreign-modes-*") otherwise panic("no directory to work in")
-	try File.writeBinary(top.join("mx-modes.dll"), content: dllRunning(leavesMode())) otherwise panic("the DLL was not written")
-	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	let top = libraryPlaced(modesName, image: libraryImage())
 	var c = try Modes.open() otherwise panic("a worker did not start")
 	try crosses(c) otherwise (e) 'failed'
 		print("{callText(e)}\n")

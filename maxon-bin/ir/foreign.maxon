@@ -18,11 +18,11 @@ export type ForeignFunctionRow
 end 'ForeignFunctionRow'
 
 // foreignFunctionRow is the row of the function fn, or none where fn is no C function of a foreign type.
-export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Option with ForeignFunctionRow
+export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates targetReads ast.TargetReads) returns Option with ForeignFunctionRow
 	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isCFunction() then return Option.none
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let owner = foreignTypeKey(p, ms: ms, t: entry.ownerTy)
-	return Option.some(ForeignFunctionRow.make(owner, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn)))
+	return Option.some(ForeignFunctionRow.make(owner, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads)))
 end 'foreignFunctionRow'
 
 // foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
@@ -280,12 +280,13 @@ end 'enterForeign'
 // that fails changes nothing.
 function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
-	let result = ast.foreignResult(p, ms: ms, from: entry.module, name: entry.name, t: entry.retTy)
+	let from = ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads())
+	let result = ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy)
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
 	enterForeign(l, worker: worker)
 	let cName = strReg(l, value: entry.name)
-	var call = ForeignCall.make(worker, cName: cName, from: entry.module)
-	var arguments = foreignArguments(l, p: p, ms: ms, entry: entry)
+	var call = ForeignCall.make(worker, cName: cName, from: from)
+	var arguments = foreignArguments(l, p: p, ms: ms, from: call.from, entry: entry)
 	let resultBytes = resultBlockBytes(result)
 	beginForeign(l, p: p, ms: ms, call: call, arguments: arguments, result: result, resultBytes: resultBytes)
 	// What comes back lies together, so that one copy takes it.
@@ -325,14 +326,14 @@ end 'lowerForeignCall'
 
 // foreignArguments are the arguments of the C function entry. What it consumes gets its owner here, before anything of the call can fail,
 // so that the value ends however the call does.
-function foreignArguments(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns ForeignArguments
+function foreignArguments(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, from ast.ForeignScope, entry ast.FuncEntry) returns ForeignArguments
 	var arguments = ForeignArguments.create(0)
 	for (i, param) in entry.params.enumerated() 'params'
 		// A receiver comes before the parameters.
 		let index = table.successor(i as Count)
 		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
 		let given = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot))
-		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: entry.module, param: param), given: given, at: argumentAt(l, index: i as Count)))
+		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: from, param: param), given: given, at: argumentAt(l, index: i as Count)))
 	end 'params'
 	return arguments
 end 'foreignArguments'

@@ -1,0 +1,109 @@
+// C's `long` has 32 bits on Windows and 64 on Linux. A number past its ends comes back from C as the end that the target gives it, a type
+// that leaves an end out fails the call there, and an array and a record of them cross as C lays them out.
+// with: foreigners
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the least: true
+//> the most: true
+//> the most without a sign: true
+//> the most of a type that leaves it out: outOfRange(atol)
+//> the one below it: true
+//> of an array: true true true, and 9
+//> of a record: true 7 true
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let least = i32.min
+
+	let most = i32.max
+
+	let mostUnsigned = u32.max
+
+	let longBytes = 4
+
+	typealias BelowMost = int(-2147483648 to 2147483646) implements CLong
+#else
+	let library = "libc.so.6"
+
+	let least = i64.min
+
+	let most = i64.max
+
+	let mostUnsigned = u64.max
+
+	let longBytes = 8
+
+	typealias BelowMost = int(-9223372036854775808 to 9223372036854775806) implements CLong
+#endif
+
+let pastEveryEnd = "99999999999999999999999"
+
+typealias CLongs = Array with CLong
+
+// Three is three `long`s with a narrower number between them.
+type Three
+	var first as CLong
+	var second as CInt8
+	var third as CLong
+
+	static function of(first CLong, second CInt8, third CLong) returns Self
+		return Self{first: first, second: second, third: third}
+	end 'of'
+end 'Three'
+
+foreign type Numbers has library library
+	foreign function strtol(text String, rest ForeignPointer, base CInt) returns CLong
+	foreign function strtoul(text String, rest ForeignPointer, base CInt) returns CUlong
+	foreign function atol(text String) returns BelowMost
+end 'Numbers'
+
+foreign type Arrays has library library
+	foreign function memcpy(mutates to CLongs, from CLongs, bytes CSize)
+end 'Arrays'
+
+foreign type Records has library library
+	foreign function memcpy(mutates to CLongs, from Three, bytes CSize)
+end 'Records'
+
+function belowMostText(mutates numbers Numbers, text String) returns String
+	let given = try numbers.atol(text) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'belowMostText'
+
+function longAt(longs CLongs, index Count) returns CLong
+	return try longs.get(index) otherwise panic("the array has the element")
+end 'longAt'
+
+function printParsed()
+	var numbers = try Numbers.open() otherwise panic("the library is there")
+	let low = try numbers.strtol("-{pastEveryEnd}", rest: ForeignPointer.none, base: 10) otherwise 0
+	print("the least: {low == least}\n")
+	let high = try numbers.strtol(pastEveryEnd, rest: ForeignPointer.none, base: 10) otherwise 0
+	print("the most: {high == most}\n")
+	let unsigned = try numbers.strtoul(pastEveryEnd, rest: ForeignPointer.none, base: 10) otherwise 0
+	print("the most without a sign: {unsigned == mostUnsigned}\n")
+	print("the most of a type that leaves it out: {belowMostText(numbers, text: "{most}")}\n")
+	print("the one below it: {belowMostText(numbers, text: "{most - 1}") == "{most - 1}"}\n")
+	numbers.close()
+end 'printParsed'
+
+function printCopied()
+	var arrays = try Arrays.open() otherwise panic("the library is there")
+	var to = [1, 2, 3, 9] as CLongs
+	try arrays.memcpy(to, from: [least, 7, most], bytes: 3 * longBytes) otherwise panic("the copy is made")
+	print("of an array: {longAt(to, index: 0) == least} {longAt(to, index: 1) == 7} {longAt(to, index: 2) == most}, and {longAt(to, index: 3)}\n")
+	arrays.close()
+	var records = try Records.open() otherwise panic("the library is there")
+	try records.memcpy(to, from: Three.of(least, second: 7, third: most), bytes: 3 * longBytes) otherwise panic("the copy is made")
+	print("of a record: {longAt(to, index: 0) == least} {longAt(to, index: 1) and 0xFF} {longAt(to, index: 2) == most}\n")
+	records.close()
+end 'printCopied'
+
+function main() returns ExitCode
+	printParsed()
+	printCopied()
+	return 0
+end 'main'

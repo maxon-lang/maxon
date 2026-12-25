@@ -1,0 +1,62 @@
+// A program that is started with standard input closed, with input and error closed, and with all three closed opens a foreign type and
+// calls C as any other does: nothing that its worker is given takes the place of a standard stream. The program is started again by
+// /bin/sh, which closes the streams, since no library call starts a child with a stream closed; where there is no stream to write to, the
+// exit code alone tells the answer.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignProgram
+//> input closed: exit 0
+//> input and error closed: exit 0
+//> all three closed: exit 0
+
+typealias Real = float(f64.min to f64.max) implements CDouble
+
+foreign type Maths has library "libm.so.6"
+	foreign function cos(x Real) returns Real
+end 'Maths'
+
+let childDeadlineMs = 8000 as WaitDeadlineMs
+
+let askPart = "ask"
+
+// The exit codes of the program under test beside 0, the answer of C.
+let unopened = 3 as ExitCode
+
+let uncalled = 4 as ExitCode
+
+let wrongAnswer = 5 as ExitCode
+
+// asks is what the program under test does.
+function asks() returns ExitCode
+	var c = try Maths.open() otherwise (e) 'failed'
+		print("the open: {openText(e)}\n")
+		return unopened
+	end 'failed'
+	let one = try c.cos(0.0) otherwise (e) 'failed'
+		print("the call: {callText(e)}\n")
+		c.close()
+		return uncalled
+	end 'failed'
+	c.close()
+	return 0 if one == 1.0 else wrongAnswer
+end 'asks'
+
+// startedWith has the shell close what the redirections name and start the program under test, and says what it wrote and how it ended.
+function startedWith(redirections String, program String) returns String
+	let shell = try FilePath.from("/bin/sh") otherwise panic("no shell")
+	let out = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "exec \"$0\" {askPart} {redirections}", program.clone()], deadline: childDeadlineMs) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	let code = out.status.exitCode()
+	let ended = "exit {code.unwrap()}" if code.isSome() else "ended by no exit"
+	return "{out.stdout}{out.stderr}{ended}"
+end 'startedWith'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return asks()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	print("input closed: {startedWith("<&-", program: own.path)}\n")
+	print("input and error closed: {startedWith("<&- 2>&-", program: own.path)}\n")
+	print("all three closed: {startedWith("<&- >&- 2>&-", program: own.path)}\n")
+	return 0
+end 'main'

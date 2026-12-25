@@ -1,5 +1,5 @@
-// Programs that use every kind of value that crosses to C, which the check accepts whole. The check is for x64-windows, the one
-// target that calls C, on every host.
+// Programs that use every kind of value that crosses to C, which the check accepts whole on each target that calls C
+// (ast.foreignTargets), on every host.
 
 // conventionSource has a C function for each convention with each kind that it takes.
 let conventionSource = "foreign pointer Database\n\ntypealias Status = int(0 to 10000) implements CInt\n\ntypealias Year = int(1601 to 30827) implements CUint16\n\ntypealias Volume = float(0.0 to 1.0) implements CFloat\n\ntypealias Bytes = Array with CUint8\n\ntypealias Years = Array with Year\n\ntypealias Addresses = Array with ForeignPointer\n\ntypealias Name = FixedArray with 32 CUint8\n\ntypealias Spans = FixedArray with 2 Span\n\ntypealias SpanArray = Array with Span\n\ntypealias MaybeDatabase = Option with Database\n\ntypealias MaybeSpan = Option with Span\n\ntypealias MaybeText = Option with String\n\ntypealias MaybeWide = Option with WideText\n\ntype Span\n\tvar first as Year\n\tvar closed as bool\n\tvar volume as Volume\nend 'Span'\n\ntype Record\n\tvar name as Name\n\tvar spans as Spans\n\tvar user as ForeignPointer\nend 'Record'\n\ntype Texts\n\tvar title as String\n\tvar note as MaybeText\n\tvar wide as WideText\n\tvar span as Span\nend 'Texts'\n\nforeign type Lib has library \"a.dll\"\n\tforeign function lent(n Year, b bool, r Record, t Texts, m MaybeSpan, xs Years, rs SpanArray, ps Addresses, s String, ms MaybeText, w WideText, mw MaybeWide, p ForeignPointer, d Database, md MaybeDatabase) returns Year\n\tforeign function changed(mutates n Year, mutates b bool, mutates r Record, mutates xs Years, mutates rs SpanArray, mutates bytes Bytes, mutates p ForeignPointer) returns bool\n\tforeign function set(sets n Year, sets b bool, sets r Record, sets p ForeignPointer, sets d Database, sets md MaybeDatabase) returns Record\n\tforeign function moved(consumes r Record, consumes t Texts, consumes d Database, consumes md MaybeDatabase) returns ForeignPointer\n\tforeign function database() returns Database\n\tforeign function maybeDatabase() returns MaybeDatabase\n\tforeign function text() returns String\n\tforeign function maybeText() returns MaybeText\nend 'Lib'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -17,13 +17,14 @@ let leavingModule = "function use(mutates library store.Sqlite) throws ForeignEr
 
 let namingModule = "function use(statement store.Statement) returns bool\n\treturn statement == statement\nend 'use'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
-// windowsErrors are the errors that a user is shown, a line each, of the check of the project of main and, unless it is empty, the module store.
-function windowsErrors(use String, main String, store String) returns String
+// errorsOf are the errors that a user is shown, a line each, of the check for target of the project of main and, unless it is empty, the
+// module store.
+function errorsOf(use String, main String, store String, target ast.Target) returns String
 	var made = TestDirectory.make(use, of: "foreign")
 	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: main)
 	if store != "" then writeTestFile(FilePath.joinedSpelling(made.madeBelow("store"), name: "store{sourceExtension}"), text: store)
 	var options = made.process.options(checkoutHome())
-	options.target = targetOrPanic("x64-windows")
+	options.target = target.clone()
 	var errs = diag.ErrorList.create(0)
 	match consumes project.loadProject(made.path, home: options.home.clone(), target: options.target.clone(), errs: errs) 'loaded'
 		some(loaded) then checkInto(loaded, options: options, errs: errs)
@@ -35,7 +36,14 @@ function windowsErrors(use String, main String, store String) returns String
 	end 'errors'
 	made.ended()
 	return lines.joined(separator: "\n")
-end 'windowsErrors'
+end 'errorsOf'
+
+// requireErrors holds the project to the errors expected on every target that calls C.
+function requireErrors(use String, main String, store String, expected String)
+	for target in ast.foreignTargets() 'targets'
+		table.assertEqStr(errorsOf(use, main: main, store: store, target: target), expected: expected, label: "the errors of {use} on {target.name()}")
+	end 'targets'
+end 'requireErrors'
 
 function checkInto(consumes loaded ast.Project, options Options, mutates errs diag.ErrorList)
 	var p = loaded
@@ -43,15 +51,15 @@ function checkInto(consumes loaded ast.Project, options Options, mutates errs di
 end 'checkInto'
 
 test 'each kind crosses under the conventions that C has a form for'
-	table.assertEqStr(windowsErrors("conventions", main: conventionSource, store: ""), expected: "", label: "the errors")
+	requireErrors("conventions", main: conventionSource, store: "", expected: "")
 end 'each kind crosses under the conventions that C has a form for'
 
 test 'a foreign pointer that is ended once is accepted wherever it is held'
-	table.assertEqStr(windowsErrors("ownership", main: ownershipSource, store: ""), expected: "", label: "the errors")
+	requireErrors("ownership", main: ownershipSource, store: "", expected: "")
 end 'a foreign pointer that is ended once is accepted wherever it is held'
 
 test 'a foreign pointer that is exported is ended in another module, which is told what it can call'
-	table.assertEqStr(windowsErrors("using", main: usingModule, store: libraryModule), expected: "", label: "the errors of the use")
-	table.assertEqStr(windowsErrors("leaving", main: leavingModule, store: libraryModule), expected: "E3919 'db' still holds its value when its scope ends, which drops it, but 'Database' cannot be dropped ('Database' has a destructor); end it with a C function that consumes it, 'closed' of 'Sqlite', or with 'abandon()' where C ends it by itself, or move it on", label: "the errors of a pointer left over")
-	table.assertEqStr(windowsErrors("naming", main: namingModule, store: libraryModule), expected: "E3008 'Statement' is not exported from module store: mark it 'export' to use it from the project root", label: "the errors of the pointer that is not exported")
+	requireErrors("using", main: usingModule, store: libraryModule, expected: "")
+	requireErrors("leaving", main: leavingModule, store: libraryModule, expected: "E3919 'db' still holds its value when its scope ends, which drops it, but 'Database' cannot be dropped ('Database' has a destructor); end it with a C function that consumes it, 'closed' of 'Sqlite', or with 'abandon()' where C ends it by itself, or move it on")
+	requireErrors("naming", main: namingModule, store: libraryModule, expected: "E3008 'Statement' is not exported from module store: mark it 'export' to use it from the project root")
 end 'a foreign pointer that is exported is ended in another module, which is told what it can call'

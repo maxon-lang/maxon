@@ -1,10 +1,15 @@
 // Each error that ends a call of C beside every kind of argument: the number and the array that C may change have the values that they had
 // before, though C wrote them, the places that it sets have none, and the pointer that the call consumes has ended. No box is left of
-// what the call was given or what was built of its answer, on any way out. The function of the test's DLL writes 99 through both pointers,
-// the numbers that it is given to the two places and into its result, null for the file at the result 11, and crashes at 12.
+// what the call was given or what was built of its answer, on any way out. The function of the test's library writes 99 through both
+// pointers, the numbers that it is given to the two places and into its result, null for the file at the result 11, and crashes at 12: by
+// an illegal instruction on Windows, and by a write to an address that no process has on Linux.
 // with: foreigners
+// with: core_limit
 // with: dlls
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// with: sharedobjects
+// with: recorded_c
+// with: library_search
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> a call that returns: 15 15, then 99 and 99 5, 0 boxes left
 //> a number that C sets outside its range: outOfRange(which_copy), then 7 and 5 5, 0 boxes left
@@ -14,9 +19,30 @@
 //> a file of another value: pointerOfAnother(which_copy), then 7 and 5 5, 0 boxes left
 //> an array that is too large: tooLarge(which_copy), then 7 and 134217728 elements, 0 boxes left
 //> a call after them: 15 15, then 99 and 99 5, 0 boxes left
-//> a crash: crashed(3221225501), then 7 and 5 5, 0 boxes left
+//> a crash: crashed as due, then 7 and 5 5, 0 boxes left
 //> a worker that has ended: ended, then 7 and 5 5, 0 boxes left
 //> left behind: 0
+
+#if os(Windows)
+	let besideName = "mx-beside.dll"
+
+	let besideLibraries = [besideName, "ucrtbase.dll"]
+
+	// A file that every call can open, which keeps nothing.
+	let emptyFile = "NUL"
+
+	// What the worker's process ends with for an illegal instruction.
+	let crashOfC = "crashed(3221225501)"
+#else
+	let besideName = "mx-beside.so"
+
+	let besideLibraries = [besideName, "libc.so.6"]
+
+	let emptyFile = "/dev/null"
+
+	// What the worker's process ends with for a bad address: the signal's number.
+	let crashOfC = "crashed(11)"
+#endif
 
 foreign pointer Stream
 
@@ -27,7 +53,7 @@ typealias Small = int(0 to 100) implements CInt64
 
 typealias Smalls = Array with Small
 
-foreign type Beside has library ["mx-beside.dll", "ucrtbase.dll"]
+foreign type Beside has library besideLibraries
 	foreign function which_copy(answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, sets chosen Few, sets next Stream, consumes file Stream, name String) returns Few
 	foreign function fopen(name String, mode String) returns Stream
 end 'Beside'
@@ -36,16 +62,26 @@ let tooMany = 134217728
 
 let rounds = 40
 
-// writesAll is the code of the DLL's function.
-function writesAll() returns ByteArray
-	// mov dword [r8], 99; mov dword [r9], 99; mov rax, [rsp + 0x28]; mov [rax], ecx
-	var code = [0x41, 0xC7, 0x00, 99, 0, 0, 0, 0x41, 0xC7, 0x01, 99, 0, 0, 0, 0x48, 0x8B, 0x44, 0x24, 0x28, 0x89, 0x08] as ByteArray
-	// mov rax, [rsp + 0x30]; mov r10, [rsp + 0x38]; xor r11d, r11d; cmp edx, 11; cmove r10, r11; mov [rax], r10
-	code.append([0x48, 0x8B, 0x44, 0x24, 0x30, 0x4C, 0x8B, 0x54, 0x24, 0x38, 0x45, 0x31, 0xDB, 0x83, 0xFA, 11, 0x4D, 0x0F, 0x44, 0xD3, 0x4C, 0x89, 0x10])
-	// cmp edx, 12; jne past; ud2; past: mov eax, edx; ret
-	code.append([0x83, 0xFA, 12, 0x75, 0x02, 0x0F, 0x0B, 0x89, 0xD0, 0xC3])
-	return code
-end 'writesAll'
+#if os(Windows)
+	// writesAll is the code of the DLL's function.
+	function writesAll() returns ByteArray
+		// mov dword [r8], 99; mov dword [r9], 99; mov rax, [rsp + 0x28]; mov [rax], ecx
+		var code = [0x41, 0xC7, 0x00, 99, 0, 0, 0, 0x41, 0xC7, 0x01, 99, 0, 0, 0, 0x48, 0x8B, 0x44, 0x24, 0x28, 0x89, 0x08] as ByteArray
+		// mov rax, [rsp + 0x30]; mov r10, [rsp + 0x38]; xor r11d, r11d; cmp edx, 11; cmove r10, r11; mov [rax], r10
+		code.append([0x48, 0x8B, 0x44, 0x24, 0x30, 0x4C, 0x8B, 0x54, 0x24, 0x38, 0x45, 0x31, 0xDB, 0x83, 0xFA, 11, 0x4D, 0x0F, 0x44, 0xD3, 0x4C, 0x89, 0x10])
+		// cmp edx, 12; jne past; ud2; past: mov eax, edx; ret
+		code.append([0x83, 0xFA, 12, 0x75, 0x02, 0x0F, 0x0B, 0x89, 0xD0, 0xC3])
+		return code
+	end 'writesAll'
+
+	function libraryImage() returns ByteArray
+		return dllRunning(writesAll())
+	end 'libraryImage'
+#else
+	function libraryImage() returns ByteArray
+		return soRunning("mx_writes_all")
+	end 'libraryImage'
+#endif
 
 function opened() returns Beside
 	return try Beside.open() otherwise (e) 'failed'
@@ -54,7 +90,7 @@ function opened() returns Beside
 end 'opened'
 
 function nul(mutates c Beside) returns Stream
-	return try c.fopen("NUL", mode: "r") otherwise panic("NUL was not opened")
+	return try c.fopen(emptyFile, mode: "r") otherwise panic("{emptyFile} was not opened")
 end 'nul'
 
 // called makes the call and tells how it ended.
@@ -123,13 +159,14 @@ function crash(mutates c Beside, title String, consumes file Stream, result CInt
 	let before = HeapStats.allocationsLive()
 	let how = round(c, answer: 15, result: result, file: file, name: "a name")
 	let after = HeapStats.allocationsLive()
-	tell(title, how: how, left: try after - before otherwise panic("fewer boxes than before"))
+	tell(title, how: how.replace(crashOfC, with: "crashed as due"), left: try after - before otherwise panic("fewer boxes than before"))
 end 'crash'
 
 function main() returns ExitCode
+	leaveNoCore()
 	let top = try Directory.createTemporary("mx-foreign-beside-*") otherwise panic("no directory to work in")
-	try File.writeBinary(top.join("mx-beside.dll"), content: dllRunning(writesAll())) otherwise panic("the DLL was not written")
-	try Process.setEnvironmentVariable("PATH", value: top.path) otherwise panic("PATH was not set")
+	writtenLibrary(top, name: besideName, image: libraryImage())
+	searchedIn(top)
 	var c = opened()
 	var other = opened()
 	several(c, title: "a call that returns", answer: 15, result: 15, name: "a name")

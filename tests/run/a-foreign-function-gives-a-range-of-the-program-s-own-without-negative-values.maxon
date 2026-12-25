@@ -1,7 +1,7 @@
 // A range of the program's own without negative values that implements CInt crosses to C as an int: a result inside it is the value, and one
 // past either end, a negative one among them, fails the call with outOfRange.
 // with: foreigners
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> abs: 0 7 100 outOfRange(abs)
 //> atoi: 0 100 outOfRange(atoi) outOfRange(atoi)
@@ -9,11 +9,30 @@
 
 typealias Volume = int(0 to 100) implements CInt
 
-foreign type C has library "ucrtbase.dll"
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+// takes is a function of C that is given a value of the range and gives it back: one of an int, which a long is on Windows.
+foreign type C has library library
 	foreign function abs(n CInt) returns Volume
 	foreign function atoi(text String) returns Volume
-	foreign function labs(n Volume) returns CInt
+	#if os(Windows)
+		foreign function labs(n Volume) returns CInt
+	#else
+		foreign function toupper(n Volume) returns CInt
+	#endif
 end 'C'
+
+function takes(mutates c C, n Volume) returns CInt
+	#if os(Windows)
+		return try c.labs(n) otherwise 0
+	#else
+		return try c.toupper(n) otherwise 0
+	#endif
+end 'takes'
 
 function magnitude(mutates c C, n CInt) returns String
 	let given = try c.abs(n) otherwise (e) 'failed'
@@ -33,8 +52,7 @@ function main() returns ExitCode
 	var c = try C.open() otherwise panic("a worker did not start")
 	print("abs: {magnitude(c, n: 0)} {magnitude(c, n: -7)} {magnitude(c, n: -100)} {magnitude(c, n: -101)}\n")
 	print("atoi: {number(c, text: "0")} {number(c, text: "100")} {number(c, text: "101")} {number(c, text: "-1")}\n")
-	let given = try c.labs(42) otherwise 0
-	print("given: {given}\n")
+	print("given: {takes(c, n: 42)}\n")
 	c.close()
 	return 0
 end 'main'
