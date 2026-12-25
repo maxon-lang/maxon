@@ -1593,6 +1593,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 01:40:40 | e0b66f8e | Every built-in row says whether it waits | 442236 | 8412 | 7720 | 7625 | 20860580 | 1721.2 | 1809.5 | eric-pc x64-windows | Cached +22.7% since cf5def37, Lint +68.7% since f6d02133 | 5487 | 101297 | 1.7 | 1.6 | 0.4 | 31954 | — | 210251327262 (index 93.948524, 40708ec9) |
 | 2026-12-25 01:43:28 | 74f62fbe | A function that throws takes sets parameters, and E3924 is retired | 442541 | 8448 | 7796 | 7783 | 20883300 | 1720.5 | 1811.8 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +70.6% since f6d02133 | 5525 | 101297 | 4.5 | 1.2 | 0.9 | 32323 | — | 210551860545 (index 94.013584, e0b66f8e) |
 | 2026-12-25 01:47:44 | 9dd0b276 | fuzz: a seed's program of arrays that start empty, in each holder, grown by each built-in | 443499 | 8805 | 7951 | 7863 | 21060580 | 1727.9 | 1817.6 | eric-pc x64-windows | Cached +22.5% since cf5def37, Lint +69.8% since f6d02133 | 5489 | 101316 | 3.8 | 1.3 | 0.3 | 32236 | — | 211793979302 (index 93.945009, 74f62fbe) |
+| 2026-12-25 01:54:18 | 20c3247c | The code map's test knows that rt.hostCall has a frame, and a hello world links nothing of the vDSO's | 443499 | 8356 | 7742 | 7955 | 21060580 | 1727.5 | 1815.4 | eric-pc x64-windows | Cached +22.9% since cf5def37, Lint +69.9% since f6d02133 | 5505 | 101318 | 4.3 | 1.7 | 0.3 | 32259 | — | 211692069652 (index 93.885868, 9dd0b276) |
 
 ## Accepted rises
 
@@ -2345,6 +2346,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 01:40:40 | e0b66f8e | eric-pc x64-windows | 6 | 73137342 | 11224.8 | 14531 | 1167.7 | 1.999 | 2.07 | 1.84 | — | 50980838 | 2.000 |
 | 2026-12-25 01:43:28 | 74f62fbe | eric-pc x64-windows | 6 | 73185334 | 11226.3 | 14421 | 1166.5 | 1.999 | 2.03 | 1.83 | — | 51021701 | 2.000 |
 | 2026-12-25 01:47:44 | 9dd0b276 | eric-pc x64-windows | 6 | 73190728 | 11227.7 | 14593 | 1164.7 | 1.999 | 2.16 | 1.86 | — | 51021701 | 2.000 |
+| 2026-12-25 01:54:18 | 20c3247c | eric-pc x64-windows | 6 | 73190728 | 11227.7 | 15312 | 1163.2 | 1.999 | 2.00 | 1.86 | — | 51021701 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
