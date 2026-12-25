@@ -720,7 +720,10 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		if keeps then noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	end 'box'
 	noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
-	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireCapturesStay(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) 'closure'
+		requireCapturesStay(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+		requireLentStays(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	end 'closure'
 	if p.typingAt(ast.modIndex(module)).startCrossings.has(site as Count) then requireStartCrossings(p, ms: ms, module: module, start: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
 	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
 	if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then return
@@ -1175,6 +1178,26 @@ function requireCapturesStay(p ast.Project, mutates ms ast.ModuleState, module d
 		end 'refusal'
 	end 'captures'
 end 'requireCapturesStay'
+
+// requireLentStays refuses, in an instance of generic code, the closure at site where it may replace the whole of what it
+// is lent at a `mutates` parameter (ast.ClosureInfo.lentParams) and that is a library's value at the instance's type
+// arguments: a call of it, as a function value, knows no body. The check judged every other call that is given such a value
+// (check.requireWholeStays).
+function requireLentStays(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, found InstanceSet, mutates errs diag.ErrorList)
+	let info = p.typingAt(ast.modIndex(module)).closures.expect(site as Count, what: "closure").clone()
+	for param in info.lentParams 'params'
+		let through = param.fate.through()
+		if not through.isSome() then continue 'params'
+		let index = table.predecessor(param.position)
+		let written = ast.funcParamType(ms.types, reads: p.types, t: info.ty, index: index)
+		let t = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
+		if not ast.isForeignLibrary(p, ms: ms, t: t) then continue 'params'
+		let node = p.moduleAt(ast.modIndex(module)).tree.listAt(ast.closureExprParamsRef(p.moduleAt(ast.modIndex(module)).tree, id: site), index: index) as ast.NodeID
+		let library = ast.typeName(ms.types, reads: p.types, t: t)
+		let what = "this closure is lent a '{library}' there and {ast.replacedText(Option.some(ast.closureParamName(p.moduleAt(ast.modIndex(module)).tree, id: node).clone()), through: through.unwrap())}; {ast.lentLibraryText(library)}"
+		pushInstanceError(p, module: module, site: node, code: diag.errAssignToImmutable, message: "{what}{bindingText(p, ms: ms, of: RefusedFor.replacing, t: written, found: found)}", errs: errs)
+	end 'params'
+end 'requireLentStays'
 
 // requireStartCrossings refuses, in an instance of generic code, the async call at start where it gives its coroutine a value that may not
 // leave the green thread at the instance's type arguments, the first of them as the check does (check.requireStartable), which judged

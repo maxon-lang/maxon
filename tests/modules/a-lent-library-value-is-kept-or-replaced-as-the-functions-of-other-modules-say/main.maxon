@@ -1,0 +1,41 @@
+// Whether a function of another module may replace the whole value that it is lent is read of its body and of every body behind
+// it, whichever module each is in: a foreign library's value that is lent goes to `mid.show`, and not to `mid.pass`, nor to a
+// method that an extension of `lib.Source` adds, by a call or through the requirement that the method meets.
+foreign type Libc has library "ucrtbase.dll"
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+function kept(mutates c Libc, consumes other Libc) returns Libc
+	return mid.show(c, by: other)
+end 'kept'
+
+function replaced(mutates c Libc, consumes other Libc) returns Libc
+	return mid.pass(c, by: other)
+end 'replaced'
+
+interface Taker
+	function take(mutates place Libc, consumes by Libc) returns Libc
+end 'Taker'
+
+type Both implements lib.Source with Libc, Taker
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function count() returns lib.Tally
+		return 0
+	end 'count'
+end 'Both'
+
+function taken(mutates c Libc, consumes other Libc) returns Libc
+	return Both.make().take(c, by: other)
+end 'taken'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 13:18 containing 'c' is a 'Libc' that is lent here, and 'pass' may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// expect-error: E2013 at 20:6 containing 'Source.take' meets 'Taker.take', which only lends its parameter 'place', and may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// expect-error: E2013 at 31:26 containing 'c' is a 'Libc' that is lent here, and 'Source.take' may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// unsupported-targets: arm64-macos, wasm32-wasi

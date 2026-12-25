@@ -1,0 +1,136 @@
+// What a C function is lent is copied once every argument of the call is there. Until then the part of the library value that an
+// earlier argument lends is held, so no later argument changes it: by a call, by one that may fail, by one whose coroutine
+// is awaited. And the copy is the call's alone: what else reads the part after the call, or while the promise of an `async` call
+// stands, meets the change as beside any other call.
+// expect-error: E3186 at 62:46 containing 'self' is borrowed by the argument 'self.app.title'
+// expect-error: E3186 at 63:41 containing 'self' is borrowed by the argument 'self.app.title'
+// expect-error: E3186 at 64:46 containing 'self' is borrowed by the argument 'self'
+// expect-error: E3186 at 65:41 containing 'self.app' is borrowed by the argument 'self.app.title'
+// expect-error: E3186 at 74:41 containing 'c.app' is borrowed by the argument 'c'
+// expect-error: E3186 at 75:48 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E3186 at 76:40 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E3186 at 77:43 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E3186 at 78:60 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E3186 at 79:53 containing 'c.app' is borrowed by the argument 'c'
+// expect-error: E3186 at 85:37 containing 'c.app' is lent to 'title', and 'title' is passed to this call as well
+// expect-error: E3186 at 90:10 containing 'c.app' is lent to 'title', which is still used at line 91
+// expect-error: E3186 at 93:12 containing 'c.app.title' is lent to 'trimmed', which is still used at line 93
+// expect-error: E3186 at 98:10 containing 'c.app' is lent to 'whole', which is still used at line 99
+// expect-error: E3186 at 105:10 containing 'c.app' is lent to 'title', and 'title' is borrowed by 'reads', which lives until its scope ends
+// expect-error: E3186 at 111:11 containing 'c' is borrowed by the enclosing loop over 'c.app.letters', which lends its elements while the body runs
+// expect-error: E3102 at 117:2 containing use of moved value 'c'
+// expect-error: E3186 at 120:21 containing 'c.app' is lent to 'title', which is still used at line 121
+// expect-error: E3943 at 124:10 containing 'c' is lent to the coroutine of the `async` call at 123:15, which reads it until that promise is awaited
+// expect-error: E3212 at 129:9 containing the promise of this `async` call is tied to the mutable data it was given
+typealias Letters = Array with CUint8
+
+typealias Crts = Array with Crt
+
+type App
+	export var title as String
+	export var letters as Letters
+
+	static function make() returns Self
+		return Self{title: "title", letters: [72, 105, 0]}
+	end 'make'
+
+	export function name() returns borrowed String
+		return title
+	end 'name'
+
+	export function changed(mutates self) returns CSize
+		title = "{title}!"
+		return 1
+	end 'changed'
+end 'App'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var app as App
+	foreign function strlen(text String) returns CSize
+	foreign function strnlen(text String, most CSize) returns CSize
+
+	export function changed(mutates self) returns CSize
+		return app.changed()
+	end 'changed'
+
+	export function renewed(mutates self) returns borrowed String
+		app.title = "{app.title}!"
+		return app.title
+	end 'renewed'
+
+	export function own(mutates self) throws ForeignError
+		_ = try self.strnlen(self.app.title, most: self.changed())
+		_ = try self.strnlen(app.title, most: changed())
+		_ = try self.strnlen(self.renewed(), most: self.changed())
+		_ = try self.strnlen(app.title, most: app.changed())
+	end 'own'
+end 'Crt'
+
+function changing(mutates c Crt) returns CSize
+	return c.changed()
+end 'changing'
+
+function laterArguments(mutates c Crt) throws ForeignError
+	_ = try c.strnlen(c.app.title, most: c.app.changed())
+	_ = try c.strnlen(c.app.title, most: changing(c))
+	_ = try c.strnlen(c.app.name(), most: c.changed())
+	_ = try c.strnlen(c.app.title, most: try c.strlen("x") otherwise 0)
+	_ = try c.strnlen(c.app.title, most: await async changing(c))
+	let promise = async c.strnlen(c.app.title, most: c.app.changed())
+	_ = try await promise
+end 'laterArguments'
+
+function ofAnother(mutates c Crt, mutates d Crt) throws ForeignError
+	let title = c.app.name()
+	_ = try d.strnlen(title, most: try c.strlen("x") otherwise 0)
+end 'ofAnother'
+
+function readAfter(mutates c Crt) throws ForeignError
+	let title = c.app.name()
+	_ = try c.strlen(title)
+	print("{title}")
+	let trimmed = c.app.title.trim()
+	while try c.strlen(trimmed) > 0 'again'
+		print("again")
+	end 'again'
+	let whole = c.app.name()
+	let part = whole.trim()
+	_ = try c.strlen(part)
+	print("{whole}")
+end 'readAfter'
+
+function readByAFunctionValue(mutates c Crt) throws ForeignError
+	let title = c.app.name()
+	let reads = function() gives title.byteLength()
+	_ = try c.strlen(title)
+	print("{reads()}")
+end 'readByAFunctionValue'
+
+function readByALoop(mutates c Crt) throws ForeignError
+	for letter in c.app.letters 'each'
+		_ = try c.strnlen(c.app.title, most: letter as CSize)
+	end 'each'
+end 'readByALoop'
+
+function whileThePromiseStands(mutates c Crt) throws ForeignError
+	let promise = async c.strlen(c.app.title)
+	c.app.title = "other"
+	_ = try await promise
+	let title = c.app.name()
+	let second = async c.strlen(title)
+	print("{title}")
+	_ = try await second
+	let length = async c.app.title.byteLength()
+	_ = try c.strlen(c.app.title)
+	_ = await length
+end 'whileThePromiseStands'
+
+function thePromiseGoesNowhere(mutates c Crt) returns Promise with (CSize, ForeignError)
+	return async c.strlen(c.app.title)
+end 'thePromiseGoesNowhere'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: arm64-macos, wasm32-wasi

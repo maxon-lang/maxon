@@ -1,0 +1,101 @@
+// Only a C function that a call names reads what it is lent before it starts. A Maxon function that is lent a part of the library
+// value it changes still has the part after the change, so a method of the library's type, a function that calls C, a
+// requirement that such a method meets, a function value and a closure are refused, each `async` form too; and what a C
+// function changes, sets or consumes is no copy.
+// expect-error: E3186 at 59:31 containing 'self' and 'self.app.title' overlap
+// expect-error: E3186 at 78:30 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 79:26 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 80:27 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 81:33 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 82:17 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 84:17 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 85:38 containing 'c' and 'c.app.title' overlap
+// expect-error: E3186 at 87:10 containing 'c.app.title' is lent to 'title', and 'title' is passed to this call as well
+// expect-error: E3186 at 91:22 containing 'c' and 'c.app.letters' overlap
+// expect-error: E3186 at 92:31 containing 'letters' and 'letters' overlap, and 'letters' is passed mutates
+// expect-error: E3186 at 93:22 containing 'c' and 'c.app.letters' overlap
+// expect-error: E3186 at 93:43 containing 'c.app.letters' and 'c.app.letters' overlap, and 'c.app.letters' is passed mutates
+// expect-error: E3186 at 94:21 containing 'c' and 'c.app.frame' overlap
+// expect-error: E3904 at 94:21 containing the 'sets' parameter 'to' initialises its argument
+typealias Letters = Array with CUint8
+
+typealias Named = function(mutates Crt, String) returns CSize
+
+type Frame
+	export var left as CInt
+	export var right as CInt
+
+	static function make(left CInt, right CInt) returns Self
+		return Self{left: left, right: right}
+	end 'make'
+end 'Frame'
+
+type App
+	export var title as String
+	export var letters as Letters
+	export var frame as Frame
+
+	static function make() returns Self
+		return Self{title: "title", letters: [72, 105, 0], frame: Frame.make(1, right: 2)}
+	end 'make'
+end 'App'
+
+interface Measuring
+	function measured(mutates self, text String) returns CSize throws ForeignError
+end 'Measuring'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var app as App
+	foreign function strlen(text String) returns CSize
+	foreign function memcpy(sets to Frame, from Letters, bytes CSize)
+	foreign function memmove(mutates to Letters, from Letters, bytes CSize)
+
+	export function wrapped(mutates self, text String) returns CSize throws ForeignError
+		app.title = "other"
+		return try self.strlen(text)
+	end 'wrapped'
+
+	export function own(mutates self) returns CSize throws ForeignError
+		return try self.wrapped(app.title)
+	end 'own'
+end 'Crt'
+
+extension Crt implements Measuring
+	function measured(mutates self, text String) returns CSize throws ForeignError
+		return try self.strlen(text)
+	end 'measured'
+end 'Crt'
+
+function wrap(mutates c Crt, text String) returns CSize throws ForeignError
+	return try c.strlen(text)
+end 'wrap'
+
+function generic(mutates c T, text String) uses T returns CSize throws ForeignError where T implements Measuring
+	return try c.measured(text)
+end 'generic'
+
+function wrappers(mutates c Crt, f Named) throws ForeignError
+	_ = try wrap(c, text: c.app.title)
+	_ = try c.wrapped(c.app.title)
+	_ = try c.measured(c.app.title)
+	_ = try generic(c, text: c.app.title)
+	_ = f(c, c.app.title)
+	let g = function(mutates x Crt, text String) returns CSize gives try x.strlen(text) otherwise 0
+	_ = g(c, c.app.title)
+	_ = try await async c.wrapped(c.app.title)
+	let title = c.app.title.trim()
+	_ = try c.wrapped(title)
+end 'wrappers'
+
+function written(mutates c Crt, mutates letters Letters) throws ForeignError
+	try c.memmove(c.app.letters, from: letters, bytes: 1)
+	try c.memmove(letters, from: letters, bytes: 1)
+	try c.memmove(c.app.letters, from: c.app.letters, bytes: 1)
+	try c.memcpy(c.app.frame, from: c.app.letters, bytes: 1)
+end 'written'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: arm64-macos, wasm32-wasi

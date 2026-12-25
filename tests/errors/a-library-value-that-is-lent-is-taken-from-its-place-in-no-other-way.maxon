@@ -1,0 +1,124 @@
+// What a function does with a foreign library's value that it is lent `mutates`, besides passing it on, leaves the value in
+// its place: it is not assigned, closed, moved, taken apart, given its first value again or assigned as a type parameter; what holds it
+// is not replaced while a call has the value, by the code around the call, by a closure that it is given or by a coroutine
+// beside it; and `exchange` and a generic function are no function values to hand to a call.
+typealias Tally = int(0 to 1000)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+function renew(mutates place T, consumes by T) uses T returns T
+	return exchange(place, value: by)
+end 'renew'
+
+function assign(mutates place T, consumes by T) uses T where T implements Droppable
+	place = by
+end 'assign'
+
+function open(sets fresh Libc)
+	fresh = try Libc.open(0) otherwise panic("no library")
+end 'open'
+
+function finish(consumes c Libc)
+	c.close()
+end 'finish'
+
+type Holder
+	export var libc as Libc
+
+	static function of(consumes libc Libc) returns Self
+		return Self{libc: libc}
+	end 'of'
+end 'Holder'
+
+typealias Swap = function(mutates Libc, consumes Libc) returns Libc
+
+typealias Give = function(consumes Libc) returns Libc mutates captures
+
+function lend(mutates c Libc, mutates to Give, consumes other Libc) returns Libc
+	c.clicks = 1
+	return to(other)
+end 'lend'
+
+function lendBoth(mutates c Libc, mutates holder Holder)
+	c.clicks = holder.libc.clicks
+end 'lendBoth'
+
+function closed(mutates c Libc)
+	c.close()
+end 'closed'
+
+function moved(mutates c Libc)
+	finish(c)
+end 'moved'
+
+function bound(mutates c Libc)
+	var kept = c
+	kept.clicks = 1
+	kept.close()
+end 'bound'
+
+function swapped(mutates c Libc, mutates d Libc)
+	(c, d) = (d, c)
+end 'swapped'
+
+function setAgain(mutates c Libc)
+	open(c)
+end 'setAgain'
+
+function assignedAsParameter(mutates c Libc, consumes other Libc)
+	assign(c, by: other)
+end 'assignedAsParameter'
+
+function valueOfGeneric() returns Swap
+	return renew
+end 'valueOfGeneric'
+
+function valueOfBuiltIn() returns Swap
+	return exchange
+end 'valueOfBuiltIn'
+
+function heldByTheCall(consumes holder Holder, consumes other Libc) returns Holder
+	var mine = holder
+	let old = lend(mine.libc, to: function(consumes by Libc) gives exchange(mine.libc, value: by), other: other)
+	old.close()
+	return mine
+end 'heldByTheCall'
+
+function lentTwice(mutates holder Holder)
+	lendBoth(holder.libc, holder: holder)
+end 'lentTwice'
+
+function besideACoroutine(consumes one Libc, consumes other Libc) returns Libc
+	var mine = one
+	let work = async touch(mine)
+	let old = exchange(mine, value: other)
+	await work
+	old.close()
+	return mine
+end 'besideACoroutine'
+
+function touch(mutates c Libc)
+	c.clicks = 2
+end 'touch'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3900 at 50:2 containing 'c' is borrowed, not owned, so it cannot be moved into a destructor
+// expect-error: E3900 at 54:9 containing 'c' is borrowed, not owned, so it cannot be moved into parameter 'c'
+// expect-error: E3900 at 58:13 containing 'c' is borrowed, not owned, so it cannot be moved into variable 'kept'
+// expect-error: E3900 at 64:12 containing 'd' is borrowed, not owned, so it cannot be moved into field '0'
+// expect-error: E3900 at 64:15 containing 'c' is borrowed, not owned, so it cannot be moved into field '1'
+// expect-error: E3904 at 68:7 containing 'c' already has a value, but the 'sets' parameter 'fresh' initialises its argument
+// expect-error: E3017 at 72:2 containing the type argument 'Libc' for 'T' must be Droppable, but 'Libc' has a destructor: end it with 'close()', which ends its worker
+// expect-error: E2004 at 76:9 containing Undefined variable 'renew': 'renew' is generic or built in, so it is not a value of one function type
+// expect-error: E2004 at 80:9 containing Undefined variable 'exchange': 'exchange' is generic or built in, so it is not a value of one function type
+// expect-error: E3186 at 85:32 containing 'mine.libc' is passed mutates to this call, and the closure passed to this call changes 'mine.libc', which overlaps it, so the callee would reach one place through two names
+// expect-error: E3102 at 85:79 containing 'mine.libc' is passed at two arguments of this call, and a value that cannot be copied has one name
+// expect-error: E3186 at 91:32 containing 'holder.libc' and 'holder' overlap, and 'holder.libc' is passed mutates, so the callee would reach one place through two names
+// expect-error: E3102 at 97:21 containing use of moved value 'mine': it is lent to the coroutine of the `async` call at 96:13 until that promise is awaited or cancelled, so await or cancel it before this use
+// unsupported-targets: arm64-macos, wasm32-wasi

@@ -1,0 +1,59 @@
+// A requirement whose `mutates` parameter has a foreign library's own type is called with a value that is lent, whichever
+// method meets it, so a method that an extension of an interface adds and that may replace the value meets none, and one
+// that keeps it does.
+typealias Tally = int(0 to 1000)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+interface Source uses E
+	function count() returns Tally
+end 'Source'
+
+function renew(mutates place T, consumes by T) uses T returns T
+	return exchange(place, value: by)
+end 'renew'
+
+extension Source
+	function take(mutates place E, consumes by E) returns E
+		return renew(place, by: by)
+	end 'take'
+
+	function look(mutates place E, consumes by E) returns E
+		return by
+	end 'look'
+end 'Source'
+
+interface Taker
+	function take(mutates place Libc, consumes by Libc) returns Libc
+end 'Taker'
+
+interface Looker
+	function look(mutates place Libc, consumes by Libc) returns Libc
+end 'Looker'
+
+type Both implements Source with Libc, Taker, Looker
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function count() returns Tally
+		return 0
+	end 'count'
+end 'Both'
+
+function callback(mutates c Libc, consumes other Libc) returns Libc
+	let looker = Both.make() as Looker
+	let same = looker.look(c, by: other)
+	let taker = Both.make() as Taker
+	return taker.take(c, by: same)
+end 'callback'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 37:6 containing 'Source.take' meets 'Taker.take', which only lends its parameter 'place', and may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// unsupported-targets: arm64-macos, wasm32-wasi

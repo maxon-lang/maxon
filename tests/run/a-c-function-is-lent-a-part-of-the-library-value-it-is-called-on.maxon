@@ -1,0 +1,203 @@
+// What a C function is lent is copied into the call before C starts, so it may be a part of the library value that the call is
+// made on: a text of either kind, a number, an address, an array of numbers or of records, a record, an Option of a
+// record, and an element of an array. The part is named in the call, by a variable that is lent it, by a
+// method that lends it or inside a method of the library's type, and the call is made at once or by a coroutine, on a variable, on
+// an element of an array or on what a method lends.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+// with: foreigners
+//> texts 5 4 2
+//> frame 1 0 0 0 2 0 0 0 65 66 67 0 0 0 0 0 0 0 0 0 0 0 0 0
+//> frames 3 0 0 0 4 0 0 0 65 66 67 0 5 0 0 0 6 0 0 0 65 66 67 0
+//> element 5 0 0 0 6 0 0 0 65 66 67 0 5 0 0 0 6 0 0 0 65 66 67 0
+//> option 0, number 0
+//> lent 5 5 5 5
+//> coroutine 5 5 5
+//> kept title 2
+//> element 5 5 5 5 5 5
+//> method 5 5 5 5
+typealias Letters = Array with CUint8
+
+typealias Frames = Array with Frame
+
+typealias Crts = Array with Crt
+
+typealias Four = FixedArray with 4 CUint8
+
+typealias Tally = int(0 to 1000000) implements CInt
+
+let roomBytes = 24 as CSize
+
+let frameBytes = 12 as CSize
+
+type Frame
+	export var left as CInt
+	export var right as CInt
+	export var marks as Four
+
+	static function make(left CInt, right CInt) returns Self
+		return Self{left: left, right: right, marks: Four from [65, 66, 67, 0]}
+	end 'make'
+end 'Frame'
+
+type App
+	export var title as String
+	export var wide as WideText
+	export var letters as Letters
+	export var frame as Frame
+	export var frames as Frames
+	export var maybe as Option with Frame
+	export var count as Tally
+	export var at as ForeignPointer
+
+	static function make() returns Self
+		return Self{title: "title", wide: WideText.from("wide"), letters: [72, 105, 0], frame: Frame.make(1, right: 2), frames: [Frame.make(3, right: 4), Frame.make(5, right: 6)], maybe: Option.some(Frame.make(8, right: 9)), count: 0, at: ForeignPointer.none}
+	end 'make'
+
+	export function name() returns borrowed String
+		return title
+	end 'name'
+end 'App'
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Crt has library library
+	export var app as App
+	foreign function strlen(text String) returns CSize
+	foreign function wcslen(text WideText) returns CSize
+	foreign function strnlen(text Letters, most CSize) returns CSize
+	foreign function memcpy(mutates to Letters, from Frame, bytes CSize)
+	foreign function memmove(mutates to Letters, from Frames, bytes CSize)
+	foreign function abs(n CInt) returns CInt
+	foreign function memcmp(a Option with Frame, b Option with Frame, bytes CSize) returns CInt
+	foreign function memset(at ForeignPointer, byte CInt, bytes CSize)
+
+	export function ownLength(mutates self) returns CSize throws ForeignError
+		return try self.strlen(app.title)
+	end 'ownLength'
+end 'Crt'
+
+function opened() returns Crt
+	return try Crt.open(App.make()) otherwise panic("the library does not open")
+end 'opened'
+
+type Shelf
+	var crts as Crts
+	var lib as Crt
+
+	static function make() returns Self
+		var crts = Crts.create(0)
+		crts.push(opened())
+		crts.push(opened())
+		return Self{crts: crts, lib: opened()}
+	end 'make'
+
+	function first() returns borrowed Crt
+		return lib
+	end 'first'
+
+	function ended(destructs self)
+		lib.close()
+		while crts.count() > 0 'end'
+			crts.pop().close()
+		end 'end'
+		crts.dropEmpty()
+	end 'ended'
+end 'Shelf'
+
+function show(name String, letters Letters)
+	print(name)
+	for letter in letters 'each'
+		print(" {letter}")
+	end 'each'
+	print("\n")
+end 'show'
+
+function crossesEachKind(mutates c Crt) throws ForeignError
+	print("texts {try c.strlen(c.app.title)} {try c.wcslen(c.app.wide)} {try c.strnlen(c.app.letters, most: 10)}\n")
+	var out = Letters.create(0)
+	for _ in 0 upto roomBytes 'room'
+		out.push(0)
+	end 'room'
+	try c.memcpy(out, from: c.app.frame, bytes: frameBytes)
+	show("frame", letters: out)
+	try c.memmove(out, from: c.app.frames, bytes: roomBytes)
+	show("frames", letters: out)
+	try c.memcpy(out, from: try c.app.frames.get(1) otherwise panic("no frame"), bytes: frameBytes)
+	show("element", letters: out)
+	print("option {try c.memcmp(c.app.maybe, b: c.app.maybe, bytes: frameBytes)}, number {try c.abs(c.app.count)}\n")
+	try c.memset(c.app.at, byte: 0, bytes: 0)
+end 'crossesEachKind'
+
+function crossesByAnotherName(mutates c Crt) throws ForeignError
+	let direct = try c.strlen(c.app.name())
+	let title = c.app.name()
+	let byVariable = try c.strlen(title)
+	let trimmed = c.app.title.trim()
+	let byView = try c.strlen(trimmed)
+	print("lent {direct} {byVariable} {byView} {try c.ownLength()}\n")
+	let started = async c.strlen(c.app.title)
+	let first = try await started
+	let lent = c.app.name()
+	let second = async c.strlen(lent)
+	print("coroutine {first} {try await second} {try await async c.strlen(c.app.title)}\n")
+	let dropped = async c.strlen(c.app.title)
+	dropped.cancel()
+	print("kept {c.app.title} {c.app.frames.count()}\n")
+end 'crossesByAnotherName'
+
+function crossesFromALentLibrary(mutates s Shelf) throws ForeignError
+	if s.crts.count() < 2 then return
+	let direct = try s.crts.get(0).strlen(s.crts.get(0).app.title)
+	let title = s.crts.get(0).app.name()
+	let byVariable = try s.crts.get(0).strlen(title)
+	let trimmed = s.crts.get(0).app.title.trim()
+	let byView = try s.crts.get(0).strlen(trimmed)
+	let another = s.crts.get(1).app.name()
+	let ofAnother = try s.crts.get(0).strlen(another)
+	let lent = s.crts.get(0).app.name()
+	let started = async s.crts.get(0).strlen(lent)
+	print("element {direct} {byVariable} {byView} {ofAnother} {try await started}")
+	var laps = 0 as CSize
+	for _ in 0 upto 2 'laps'
+		let anew = s.crts.get(0).app.name()
+		laps = try s.crts.get(0).strlen(anew)
+	end 'laps'
+	print(" {laps}\n")
+	let ofMethod = try s.first().strlen(s.lib.app.title)
+	let name = s.lib.app.name()
+	let byName = try s.first().strlen(name)
+	let throughMethod = s.first().app.title.trim()
+	let byBoth = try s.first().strlen(throughMethod)
+	let sent = s.lib.app.name()
+	let second = async s.first().strlen(sent)
+	print("method {ofMethod} {byName} {byBoth} {try await second}\n")
+end 'crossesFromALentLibrary'
+
+function main() returns ExitCode
+	var c = try Crt.open(App.make()) otherwise (error) 'failed'
+		print("{openText(error)}\n")
+		return 1
+	end 'failed'
+	var code = 0 as ExitCode
+	try crossesEachKind(c) otherwise (error) 'failed'
+		print("{callText(error)}\n")
+		code = 1
+	end 'failed'
+	try crossesByAnotherName(c) otherwise (error) 'failed'
+		print("{callText(error)}\n")
+		code = 1
+	end 'failed'
+	c.close()
+	var shelf = Shelf.make()
+	try crossesFromALentLibrary(shelf) otherwise (error) 'failed'
+		print("{callText(error)}\n")
+		code = 1
+	end 'failed'
+	shelf.ended()
+	return code
+end 'main'

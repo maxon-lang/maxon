@@ -1,0 +1,104 @@
+// A `mutates self` method that lends a place in a library value that it is given, a part or the whole, lends it only to be read, and the
+// result borrows that value. So a call of C on it while the lend is used is refused, but where C is lent the place itself, and so is
+// the change of the value by a later argument. Nothing replaces the value through the lend: not one that is lent here, and not one that the
+// function owns.
+// expect-error: E3186 at 62:10 containing 'c' is lent to 'title', which is still used at line 63
+// expect-error: E3186 at 65:10 containing 'c' is lent to 'whole', which is still used at line 66
+// expect-error: E3186 at 71:48 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs
+// expect-error: E3186 at 72:30 containing 'c' is borrowed by the argument 'c', which the enclosing call holds while this runs
+// expect-error: E3186 at 78:2 containing 'c' is lent to 'title', which is still used at line 79
+// expect-error: E2013 at 83:12 containing 'whole' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 87:20 containing 'c' is a 'Crt' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 92:13 containing 'same' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 97:20 containing 'same' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+typealias Num = int(0 to 1000)
+
+type App
+	export var title as String
+end 'App'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var app as App
+	export var count as Num
+	foreign function abs(x CInt) returns CInt
+	foreign function strlen(text String) returns CSize
+	foreign function strnlen(text String, most CSize) returns CSize
+end 'Crt'
+
+type Picker
+	var at as Num
+
+	function titleOf(mutates self, c Crt) returns borrowed String
+		at = 1
+		return c.app.title
+	end 'titleOf'
+
+	function retitled(mutates self, mutates c Crt) returns borrowed String
+		at = 2
+		c.app.title = "{c.app.title}!"
+		return c.app.title
+	end 'retitled'
+
+	function whole(mutates self, mutates c Crt) returns borrowed Crt
+		c.count = 3
+		return c
+	end 'whole'
+
+	function same(mutates self, v T) uses T returns borrowed T
+		at = 4
+		return v
+	end 'same'
+end 'Picker'
+
+function changed(mutates c Crt) returns CSize
+	c.app.title = "other"
+	return 9
+end 'changed'
+
+function whileItLives(mutates c Crt, mutates p Picker) throws ForeignError
+	let read = p.titleOf(c)
+	_ = try c.strlen(read)
+	let title = p.titleOf(c)
+	_ = try c.strlen(title)
+	print("{title}")
+	let whole = p.whole(c)
+	_ = try c.abs(1)
+	print("{whole.count}")
+end 'whileItLives'
+
+function asItIsEvaluated(mutates c Crt, mutates p Picker) throws ForeignError
+	_ = try c.strlen(p.titleOf(c))
+	_ = try c.strnlen(p.titleOf(c), most: changed(c))
+	_ = try c.strlen(p.retitled(c))
+end 'asItIsEvaluated'
+
+function closed(consumes c Crt, consumes p Picker)
+	var picker = p
+	let title = picker.titleOf(c)
+	c.close()
+	print("{title}")
+end 'closed'
+
+function called(mutates c Crt, mutates p Picker) throws ForeignError
+	_ = try p.whole(c).abs(1)
+end 'called'
+
+function lentHere(mutates c Crt, mutates p Picker, consumes other Crt) returns Crt
+	return exchange(p.whole(c), value: other)
+end 'lentHere'
+
+function owned(consumes c Crt, mutates p Picker, consumes other Crt) returns Crt
+	var mine = c
+	exchange(p.same(mine), value: other).close()
+	return mine
+end 'owned'
+
+function inGeneric(mutates place T, consumes by T, mutates p Picker) uses T returns T
+	return exchange(p.same(place), value: by)
+end 'inGeneric'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: arm64-macos, wasm32-wasi

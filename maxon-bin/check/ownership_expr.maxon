@@ -99,10 +99,11 @@ end 'readSelf'
 // first in the source. It gives the refusal's message.
 function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact) returns String
 	let holder = o.c.typing.localAt(l as Count).name.clone()
-	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
+	var line = "{lineOf(o, p: p, ms: ms, site: site)}"
 	var advice as String
 	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changed, hold: LetHold.make("", ends: HoldEnd.lastUse), advice: advice)
 	let around = fact.aroundLoop and (site <= fact.site or inPassOf(o, p: p, ms: ms, source: fact.site))
+	if not around and line == "{lineOf(o, p: p, ms: ms, site: fact.site)}" then line = "{line}, after this change"
 	let msg = diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder, line: line, advice: advice) if around else diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice)
 	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: msg.clone(), fix: fix)
 	return msg
@@ -2127,11 +2128,13 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			dest = OwnDest.make(OwnDestKind.destAwait, name: cancelDoor)
 			noteStartEnded(o, p: p, ms: ms, at: e, promise: receiver, s: out)
 		end 'cancel'
+		if call.selfConv == ast.Convention.convMutates then requireWholeStays(o, p: p, ms: ms, call: call, position: 0, arg: receiver)
 		out = argument(o, p: p, ms: ms, e: receiver, conv: ast.Convention.convConsumes if table.hasArg(owned, place: ast.subjectPlace(call), wide: o.c.typing.asyncWide) else call.selfConv, dest: dest, s: out)
 		if n > 0 'more'
 			hold(o, p: p, ms: ms, place: receiver, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(call.selfConv))
 		end 'more'
 	end 'receiver'
+	let changedByCall = o.stale.count()
 	for (k, i) in order.enumerated() 'args'
 		let arg = call.orderedAt(i)
 		let conv = ast.Convention.convConsumes if table.hasArg(owned, place: i, wide: o.c.typing.asyncWide) else call.paramSpecAt(i).conv
@@ -2143,7 +2146,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		let name = call.paramSpecAt(i).name.clone()
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: name.clone())
 		dest.asked = true
-		if conv == ast.Convention.convMutates then requireNotReceiver(o, p: p, ms: ms, arg: arg, param: name)
+		if conv == ast.Convention.convMutates then requireWholeStays(o, p: p, ms: ms, call: call, position: table.successor(i), arg: arg)
 		if conv == ast.Convention.convConsumes and call.intrinsic != ast.Intrinsic.intrNone 'handedOn'
 			noteHandedOn(o, p: p, ms: ms, e: arg)
 		end 'handedOn'
@@ -2175,6 +2178,12 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if o.stale.count() > staleMark 'stale'
 		var passed = call.ordered.clone()
 		if receiver != 0 then passed.push(receiver)
+		if changedByCall > staleMark 'ownChange'
+			// The call makes these changes itself, once it has its arguments. What evaluating the receiver changes is stale by now: a
+			// receiver that may be changed is a place, which runs no code, or what calls lend, each stale as its call returns.
+			out = applyStale(o, p: p, ms: ms, mark: changedByCall, args: passed, s: out)
+			passed = reachedByCallee(o, p: p, ms: ms, call: call, receiver: receiver)
+		end 'ownChange'
 		out = applyStale(o, p: p, ms: ms, mark: staleMark, args: passed, s: out)
 	end 'stale'
 	if lazy 'lazy'
@@ -2307,29 +2316,6 @@ function withChanges(mutates o Ownership, consumes s OwnState) returns OwnState
 	if not out.dead then out.changed.append(met)
 	return out
 end 'withChanges'
-
-// requireNotReceiver refuses 'self' as a mutates argument. A mutates parameter may be assigned as a whole, which replaces
-// the caller's value, and 'self' is the receiver of the call that is running, not a place that can be replaced.
-function requireNotReceiver(mutates o Ownership, p ast.Project, ms ast.ModuleState, arg ast.NodeID, param String)
-	let written = placeThrough(o, ms: ms, e: arg)
-	let k = ms.tree().kindOf(written)
-	var receiver = ast.noLocal
-	if k == ast.NodeKind.selfExpr 'self'
-		receiver = selfLocalOf(o, p: p, ms: ms)
-	end 'self' else if k == ast.NodeKind.nameExpr and isCapturedReceiver(o, e: written) 'captured'
-		receiver = ownName(o, node: written).local
-	end 'captured'
-	if receiver == ast.noLocal then return
-	if isMutableLocal(o.c.typing.localAt(receiver as Count)) 'mutable'
-		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "'self' cannot be passed to the 'mutates' parameter '{param}', which could replace the whole value; pass a field of it, or call a method on it")
-	end 'mutable'
-end 'requireNotReceiver'
-
-// isCapturedReceiver is whether a name is the receiver that a mutating closure captured to change.
-function isCapturedReceiver(o Ownership, e ast.NodeID) returns bool
-	let name = ownName(o, node: e)
-	return name.kind == ast.NameKind.nameLocal and o.c.typing.localAt(name.local as Count).isSelf
-end 'isCapturedReceiver'
 
 // consumePart moves the part at of the parts of a literal, or of a case's payload, into its field, and where more parts
 // are computed after it holds it while they are (holdPart). A part whose move was refused is not held, since what is wrong
@@ -2628,6 +2614,21 @@ function takeBackReadsOfSetsArguments(mutates o Ownership, p ast.Project, ms ast
 	end 'captures'
 end 'takeBackReadsOfSetsArguments'
 
+// readsFirst is whether the argument at index of the call is read into it before the callee starts (ast.isReadBeforeCall).
+// That is after every argument is evaluated, so it says nothing of what one of them changes meanwhile (hold).
+function readsFirst(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, index Count) returns bool
+	return not p.refusesForeignLentParts and ast.isReadBeforeCall(p, ms: ms, f: call.signature(), index: index, reads: o.c.reads)
+end 'readsFirst'
+
+// reachedByCallee are what the callee of the call reaches as it runs: receiver and every argument but those read first (readsFirst).
+function reachedByCallee(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID) returns ast.NodeIDList
+	var reached = ast.NodeIDList from [receiver]
+	for (i, arg) in call.ordered.enumerated() 'args'
+		if not readsFirst(o, p: p, ms: ms, call: call, index: i as Count) then reached.push(arg)
+	end 'args'
+	return reached
+end 'reachedByCallee'
+
 // requireExclusive is the law of exclusivity for one call: an argument passed mutates, consumes or sets must not overlap
 // any other argument, receiver included, because the callee would then reach one place through two names.
 function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID)
@@ -2661,7 +2662,7 @@ end 'requireExclusive'
 // gatherAccesses makes Ownership.accesses the places that the call is given.
 function gatherAccesses(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID)
 	o.accesses.truncate(0)
-	if receiver != 0 then addAccess(o, p: p, ms: ms, e: receiver, conv: call.selfConv)
+	if receiver != 0 then addAccess(o, p: p, ms: ms, e: receiver, conv: call.selfConv, receiver: true)
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 'given'
 			var conv = call.paramSpecAt(i).conv
@@ -2669,7 +2670,8 @@ function gatherAccesses(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 				// The callee gets a copy and reaches the place through no name: the argument only reads it, as a let does.
 				conv = ast.Convention.convLet
 			end 'copied'
-			addAccess(o, p: p, ms: ms, e: call.ordered.get(i), conv: conv)
+			let first = readsFirst(o, p: p, ms: ms, call: call, index: i)
+			addAccess(o, p: p, ms: ms, e: call.ordered.get(i), conv: conv, readFirst: first)
 		end 'given'
 	end 'args'
 end 'gatherAccesses'
@@ -2736,7 +2738,7 @@ function functionText(tree ast.Tree, e ast.NodeID, written bool, closure String)
 	return "the function value" if tree.kindOf(ast.through(tree, e: e)) == ast.NodeKind.matchExpr else "'{exprText(tree, e: e)}'"
 end 'functionText'
 
-function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention)
+function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, receiver bool = false, readFirst bool = false)
 	var reads = Marks.create(0)
 	let lent = markedLentPaths(o, p: p, ms: ms, e: e, reads: reads)
 	let scalar = lent.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
@@ -2744,6 +2746,8 @@ function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		let read = try reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")
 		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: ast.Convention.convLet if read else conv)
 		access.scalar = scalar
+		access.receiver = receiver
+		access.readFirst = readFirst
 		access.held = not ast.isStorage(ms.tree(), typing: o.c.typing, node: e)
 		o.accesses.push(access)
 	end 'each'

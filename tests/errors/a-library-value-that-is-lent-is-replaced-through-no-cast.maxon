@@ -1,0 +1,59 @@
+// A cast that changes nothing is the place it casts, in parentheses and around a place that a call lends too, so a foreign
+// library's value that is lent, and the `self` of its type, is replaced through none: by `exchange`, by a generic function, in
+// generic code and in a closure.
+typealias Tally = int(0 to 1000)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+
+	export function me() returns borrowed Libc
+		return self
+	end 'me'
+
+	function renewed(mutates self, consumes by Libc) returns Libc
+		return exchange((self as Libc), value: by)
+	end 'renewed'
+end 'Libc'
+
+function renew(mutates place T, consumes by T) uses T returns T
+	return exchange(((place) as T), value: by)
+end 'renew'
+
+function plain(mutates c Libc, consumes other Libc) returns Libc
+	return exchange(c as Libc, value: other)
+end 'plain'
+
+function parenthesised(mutates c Libc, consumes other Libc) returns Libc
+	return exchange(((c) as Libc), value: other)
+end 'parenthesised'
+
+function nested(mutates c Libc, consumes other Libc) returns Libc
+	return exchange((c.me() as Libc).me() as Libc, value: other)
+end 'nested'
+
+function throughGeneric(mutates c Libc, consumes other Libc) returns Libc
+	return renew(c as Libc, by: other)
+end 'throughGeneric'
+
+typealias Give = function(consumes Libc) returns Libc mutates captures
+
+function give(mutates to Give, consumes other Libc) returns Libc
+	return to(other)
+end 'give'
+
+function inClosure(mutates c Libc, consumes other Libc) returns Libc
+	return give(function(consumes by Libc) gives exchange(c as Libc, value: by), other: other)
+end 'inClosure'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 15:25 containing 'self' is the 'Libc' that this method is called on, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 24:20 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 28:23 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 32:40 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 36:17 containing 'c' is a 'Libc' that is lent here, and 'renew' may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 46:58 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// unsupported-targets: arm64-macos, wasm32-wasi
