@@ -2886,24 +2886,17 @@
   head and body leave together with neither copied behind the other, and the rest as the socket takes it (on Windows a send of either
   kind asks for at most 512 KB, since Windows takes a send that does not wait whole however large it is, so that a peer that stops reading
   would never park the sender and its write deadline would never apply); `sendFile(reader, deadlineMs:)` sends
-  what a `File.openRead` reader holds unread and then the file from its position by `sendfile` on Linux and macOS and `TransmitFile` on
-  a server version of Windows, a slice at a time, each under its own write deadline, and closes the file. macOS's `sendfile` sends from an offset and does not
-  move the file's position, so the runtime reads the position (`lseek`) and moves it on by what was sent, which on a socket that does not
-  wait may be part of a slice before it fails with EAGAIN. On Windows a `TransmitFile` call is of at most 256 KB, made with an OVERLAPPED
-  whose event a wait completion packet ties to the completion port, so the green thread parks on that event's entry until
-  the peer has taken the bytes (a call without an OVERLAPPED blocks the thread, and a call cannot be cancelled in the middle
-  without resetting the connection), and the file's position is read and set by the runtime to what was sent, since the call's own
-  read of the file moves it even where the call is then cancelled; the call's wait ends at the socket's write deadline
-  (`sendFileUntil`, which the socket's transfer gives the deadline, where the other systems' `sendFileCall` waits in the transfer), which cancels the
-  call (`CancelIoEx`, which resets the connection),
-  waits for it to end, and, where the cancel ended it, sets the socket's timed-out flag as any send's deadline does (a call that
-  had completed keeps its count); a send made past the deadline starts no call. On the loopback of a server version a call whose bytes
-  the peer's system holds, unread, completes once the peer reads them, or else only 1 to 2.5 s later, as Go's does, so a deadline
-  sooner than that ends the send of even a small file and takes back what had arrived. A client version of Windows runs two `TransmitFile`
-  calls at a time for the whole system and keeps every other waiting, so there the runtime asks which version it is (`transmitsUnlimited`,
-  by `RtlGetVersion`, as Go's `SupportUnlimitedTransmitFile`) and sends the file by reads of at most 256 KB and sends of what they
-  read (`sendFileCopied`), whose deadline leaves the connection open. The end of the file is no slice: a deadline that passes once the
-  whole file has gone ends no send. The interpreter sends
+  what a `File.openRead` reader holds unread and then the file from its position, by `sendfile` on Linux and macOS and by reads
+  and sends on Windows, a slice at a time, each under its own write deadline, and closes the file. macOS's `sendfile` sends from an
+  offset and does not move the file's position, so the runtime reads the position (`lseek`) and moves it on by what was sent, which
+  on a socket that does not wait may be part of a slice before it fails with EAGAIN. On Windows a call reads at most 256 KB at the
+  file's position and gives them to one send, moves the position on by what the send took and frees what it read, so no send that
+  waits holds a slice (`sendFileCall`). On every system a deadline that passes ends the send with `timedOut`, and leaves the
+  connection open and the file's position just past what went. Go calls `TransmitFile` on a server version of Windows; the runtime does
+  not, on any version: a `TransmitFile` that a deadline cancels resets the connection, on the loopback of a server version one
+  whose bytes the peer's system holds, unread, completes only once the peer reads them, or else 1 to 2.5 s later, so that a shorter
+  deadline ends the send of even a small file and takes back what had arrived, and a client version runs two of them at a time for
+  the whole system. The end of the file is no slice: a deadline that passes once the whole file has gone ends no send. The interpreter sends
   the file's bytes from the handle's position on its loopback as `sendFrom` sends a buffer's, a count drawn from 1 up to what the peer has
   room for, and moves the position past it (`maxon-bin/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
   word (the record plus 1, beside a green thread's address), set by one compare-exchange and no system call, since the
@@ -3378,7 +3371,7 @@
   `\Device\Afd` (`IOCTL_AFD_POLL` on the runtime's completion port, `runtime/windows_poll.maxon`), the interface under Winsock that
   libuv, mio and wepoll use, instead of keeping an overlapped read of no bytes on each socket. The interface is stable from Windows
   Vista on, and an armed idle socket costs about 1.1 KB of nonpaged pool for it, against about 0.5 KB for a zero-byte read
-  (`runtime/README.md`, "The readiness of a socket on Windows"). The runtime loads `ws2_32.dll` and `mswsock.dll` at the first socket and finds
+  (`runtime/README.md`, "The readiness of a socket on Windows"). The runtime loads `ws2_32.dll` at the first socket and finds
   its functions by name, since a program imports from kernel32 alone. A connected or accepted socket's keepalive (15 s, 15 s,
   9 probes) is set by `TCP_KEEPIDLE`, `TCP_KEEPINTVL` and `TCP_KEEPCNT`, which Windows 10 version 1709 has (1703 for the count),
   so on an earlier Windows the keepalive stays as the system has it.

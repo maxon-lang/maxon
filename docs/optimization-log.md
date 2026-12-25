@@ -1582,6 +1582,19 @@ Measured on a quiet x64 Linux host of 4 processors over the seeds 0 to 1999, non
   harnesses; with the 13 of the table the first seeds that find them by the scheduler's state are 68, 172, 1 and 16.
 - **The corpus** runs `green-preempt-runtime`, which waits for the model's time to pass, in 11 s where it took 0.8 s at 1000 ns a step.
 
+**2026-12-24 — a file send on Windows Server: a read and a send in place of `TransmitFile`.** The cost of record. Host: CI's Windows runner
+(Windows Server 2025, 4 processors). A 1 GB file, read once before, sent on the loopback to another process that reads all the time.
+The sending process's processor time is read before and after the send (`GetProcessTimes`), 5 runs of each in turn, median (range):
+
+| 1 GB sent by | elapsed | processor, user and kernel | user | kernel |
+|---|---:|---:|---:|---:|
+| reads and sends | 450 ms (429 to 542) | 437 ms (421 to 453) | 31 ms | 406 ms |
+| `TransmitFile` | 594 ms (586 to 750) | 296 ms (249 to 436) | 31 ms | 265 ms |
+
+- The copy takes about 1.5 times the processor time of `TransmitFile`, 0.14 ms more for each MB, and is sooner by about a quarter.
+- A send whose peer reads nothing holds no slice while it waits: what the send did not take is read again. With 400 such sends
+  parked on a client Windows the process held 10 MB of private memory, and 113 MB where each send kept its 256 KB slice.
+
 ## Bugs this uncovered
 
 Removing the dummy exposed a leak it had been half-hiding, and the leak in turn exposed a hole in the

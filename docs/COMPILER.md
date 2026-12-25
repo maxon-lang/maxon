@@ -8955,8 +8955,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   the kqueue refuses, its exit having begun, holds its event from the start, and a wait whose process is in its exit parks for slices,
   since the exit is reported once and before the process has ended), and on Windows a wait completion packet (`NtCreateWaitCompletionPacket` and its two siblings, found
   once as the event queue is made, the calls the wait timer uses) that ties the process's handle to the completion port, keyed by the entry.
-  On Windows any object that can be waited on has an entry so (`eventObjectNew`): a debugger's debug object, the event of a debug
-  stream's doorbell and that of a `TransmitFile`. It is tied anew before each park (`eventObjectTied`), which first drops what an
+  On Windows any object that can be waited on has an entry so (`eventObjectNew`): a debugger's debug object and the event of a debug
+  stream's doorbell. It is tied anew before each park (`eventObjectTied`), which first drops what an
   earlier tie brought, and an object that is signalled as it is tied ends the wait at once. A wait
   (`eventWait`) ends at an event, at its deadline (a timer of the same heap, which a wait whose event came first takes
   off it, so a wait allocates nothing), at an eviction (`eventEvict`, which `eventForget` does before it waits out the

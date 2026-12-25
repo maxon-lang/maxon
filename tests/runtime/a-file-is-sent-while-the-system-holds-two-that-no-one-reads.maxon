@@ -1,22 +1,23 @@
 // A client version of Windows runs two TransmitFile calls at a time for the whole system and keeps every other waiting for one of them
-// to end, so two peers that stop reading, of any program, would hold every other file that is sent until its deadline. There a file is
-// sent by reads and sends, as Go's TCPConn.ReadFrom does (net/sendfile_windows.go). The program holds two calls that cannot end, each on
-// a connection filled until it takes no more, and sends a file on a third. The copy is sent on every version by name too: what it
-// moves the file's position by, its answer at the end of the file, and a deadline that has passed, which leaves the position.
+// to end. A file is sent by reads and sends, so two such calls of any program, whose peers have stopped reading, hold no file's send.
+// The program holds two calls that cannot end, each on a connection filled until it takes no more, and sends a file on a third. It
+// then sends the last bytes of a file past a deadline, with the file locked so that its read is refused, with neither, and at the end
+// of the file past a deadline: each send that does not go leaves the file's position.
 // with: runtime/fills
 // with: runtime/members
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> two sends of a file are pending
 //> a file beside them: 4096 bytes, timed out: false
-//> a copy past its deadline: expired: true, 4096 bytes left
-//> a copy: 4096 bytes, then 0 at the end though the deadline has passed
+//> a send past its deadline: timed out: true, 4096 bytes left
+//> a send of a file that does not read: refused: true, timed out: false, 4096 bytes left
+//> a send: 4096 bytes, then timed out at the end past a deadline: true
 //> the peer read 8192 bytes
 
 let connectWithinMs = 5000 as Count
 
 let heldBytes = 4096 as Count
 
-// askedBytes is what a copy is asked for of a file that holds fewer from its position.
+// askedBytes is what a send is asked for of a file that holds fewer from its position.
 let askedBytes = 65536 as Count
 
 // boundMs is the write deadline of the file beside the pending ones, which only a wait for one of them reaches.
@@ -25,6 +26,11 @@ let boundMs = 5000 as Count
 let passedDeadlineMs = 1 as Count
 
 let pastItNanos = (20 as Count) * nanosPerMilli
+
+// TransmitFile's flag that completes the call once the transport has the data (TF_WRITE_BEHIND), and the OVERLAPPED's event.
+let transmitWriteBehind = 4 as Count
+
+let overlappedEventOffset = 24 as Count
 
 // The connection that a held call sends on: the end that sends, the end that reads nothing, and the call's OVERLAPPED.
 let heldFromOffset = 0 as Count
@@ -58,7 +64,7 @@ function testCoordinator(g Count) returns Count
 	socketSetWriteDeadline(from, ms: boundMs)
 	let sent = socketSendFile(from, file: file, count: heldBytes, errorAddress: __Raw.addressOf(error))
 	testWrite("a file beside them: {sent} bytes, timed out: {socketTimedOut(from)}\n")
-	copies(from, path: path)
+	lastBytes(from, path: path)
 	var read = 0 as Count
 	socketClose(from, errorAddress: __Raw.addressOf(error))
 	while true 'draining'
@@ -82,28 +88,42 @@ function testCoordinator(g Count) returns Count
 	return 0
 end 'testCoordinator'
 
-// copies sends the last bytes of a file by sendFileCopied: past a deadline, then with none, then at the end of the file past one again.
-function copies(from Count, path Count)
+// lastBytes sends the last bytes of a file: past a deadline, then with the file locked, then whole, then at the end past a deadline.
+function lastBytes(from Count, path Count)
 	var error = 0 as Count
 	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the open of the file to copy")
+	testCheck(error, what: "the open of the file to send")
 	let handle = __Raw.loadWord(file, offset: fileHandleOffset)
 	let size = fileSize(file, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the size of the file to copy")
+	testCheck(error, what: "the size of the file to send")
 	if not fileMoved(handle, to: __Raw.wrappingSub(size, right: heldBytes)) then panic("the file has no such position")
 	socketSetWriteDeadline(from, ms: passedDeadlineMs)
 	greenSleep(pastItNanos)
-	let refused = sendFileCopied(from, file: handle, count: askedBytes)
-	let left = __Raw.wrappingSub(size, right: filePosition(file, errorAddress: __Raw.addressOf(error)))
-	testCheck(error, what: "the position of the file to copy")
-	testWrite("a copy past its deadline: expired: {refused == transferExpired}, {left} bytes left\n")
+	_ = socketSendFile(from, file: file, count: askedBytes, errorAddress: __Raw.addressOf(error))
+	testWrite("a send past its deadline: timed out: {error != 0 and socketTimedOut(from)}, {bytesLeft(file, size: size)} bytes left\n")
 	socketSetWriteDeadline(from, ms: 0)
-	let sent = sendFileCopied(from, file: handle, count: askedBytes)
+	let locking = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the open of the file to lock")
+	if lockFileHandle(__Raw.loadWord(locking, offset: fileHandleOffset), exclusive: true, wait: false) != 0 then panic("the file is not locked")
+	_ = socketSendFile(from, file: file, count: askedBytes, errorAddress: __Raw.addressOf(error))
+	testWrite("a send of a file that does not read: refused: {error != 0}, timed out: {socketTimedOut(from)}, {bytesLeft(file, size: size)} bytes left\n")
+	fileClose(locking, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the close of the lock")
+	let sent = socketSendFile(from, file: file, count: askedBytes, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the send of the last bytes")
 	socketSetWriteDeadline(from, ms: passedDeadlineMs)
 	greenSleep(pastItNanos)
-	testWrite("a copy: {sent} bytes, then {sendFileCopied(from, file: handle, count: askedBytes)} at the end though the deadline has passed\n")
+	_ = socketSendFile(from, file: file, count: askedBytes, errorAddress: __Raw.addressOf(error))
+	testWrite("a send: {sent} bytes, then timed out at the end past a deadline: {error != 0 and socketTimedOut(from)}\n")
 	fileClose(file, errorAddress: __Raw.addressOf(error))
-end 'copies'
+end 'lastBytes'
+
+function bytesLeft(file Count, size Count) returns Count
+	var error = 0 as Count
+	let position = filePosition(file, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the position of the file")
+	return __Raw.wrappingSub(size, right: position)
+end 'bytesLeft'
 
 // newConnection is a record of a new connection to the listener.
 function newConnection(listener Count, address Count) returns Count
@@ -124,10 +144,11 @@ function heldCall(listener Count, address Count, file Count) returns Count
 	let pair = newConnection(listener, address: address)
 	let from = __Raw.loadWord(pair, offset: heldFromOffset)
 	_ = connectionFilled(from)
+	let transmitFile = libraryFunction(libraryLoad("mswsock.dll"), name: "TransmitFile")
 	let overlapped = allocUncounted(overlappedBytes)
 	__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName))
 	__Raw.storeWord(pair, offset: heldOverlappedOffset, value: overlapped)
-	let started = boolResult(__Raw.callHost7(winsockFunction(transmitFileSlot), arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: __Raw.loadWord(file, offset: fileHandleOffset), arg3: heldBytes, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind))
+	let started = boolResult(__Raw.callHost7(transmitFile, arg1: __Raw.loadWord(from, offset: socketFdOffset), arg2: __Raw.loadWord(file, offset: fileHandleOffset), arg3: heldBytes, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind))
 	if errnoOf(started) != wsaIoPending then panic("a file's send on a filled connection is not pending")
 	return pair
 end 'heldCall'

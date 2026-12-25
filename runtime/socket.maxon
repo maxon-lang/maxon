@@ -561,13 +561,7 @@ end 'armedWordOf'
 		while true 'attempt'
 			var result = 0 as Count
 			if call == fileCall 'file'
-				#if os(Windows)
-					// A file send that is pending is not made again but waits in the call, which the deadline ends.
-					result = sendFileUntil(fd, file: aside, count: length, deadline: __Raw.loadWord(socket, offset: deadlineOffset))
-					if result == transferExpired then return socketRefused(socket, status: eventExpired)
-				#else
-					result = sendFileCall(fd, file: aside, count: length)
-				#endif
+				result = sendFileCall(fd, file: aside, count: length)
 			end 'file' else 'unwaiting'
 				result = socketSystemCall(fd, call: call, mode: mode, buffer: buffer, length: length, aside: aside)
 			end 'unwaiting'
@@ -582,7 +576,7 @@ end 'armedWordOf'
 		panic("socketTransferBy's loop left without a return")
 	end 'socketTransferBy'
 
-	// socketSystemCall is one of the calls of a transfer other than a file's, which never waits: its count or -errno. It is in the
+	// socketSystemCall is one of the calls of a transfer, which never waits: its count or -errno. A file's is sendFileCall. It is in the
 	// blocking bracket, as Go's syscall package brackets every call, because a program may make it again and again without parking
 	// (readAvailable in a loop): the runtime's code, where the call spends most of its time, is never stopped, so the bracket
 	// lets the monitor take the processor once it has held it for a slice (retake), and its exit takes an ask that came meanwhile.
@@ -598,7 +592,7 @@ end 'armedWordOf'
 		end 'send' else if call == plainCall 'plain'
 			result = socketCall(fd, mode: mode, buffer: buffer, length: length)
 		end 'plain' else 'other'
-			panic("a file's send is not a call that never waits")
+			panic("a file's send goes by sendFileCall")
 		end 'other'
 		exitBlocking()
 		return result
@@ -638,10 +632,9 @@ end 'armedWordOf'
 	// pairBuffers is the count of a pair's io vector.
 	let pairBuffers = 2 as Count
 
-	// socketSendFile sends up to count bytes of an open file from its position, which it moves on, on a connected socket, by the
-	// system's sendfile, with no copy into the process but where Windows limits it (transmitsUnlimited), and gives the count it took,
-	// which may be fewer, 0 at the end of the file, parking only while the socket takes none, until the socket's write deadline. A
-	// file the system cannot send from fails sendFailed.
+	// socketSendFile sends up to count bytes of an open file from its position, which it moves on by what it sent, on a connected
+	// socket (sendFileCall), and gives the count, which may be fewer, 0 at the end of the file, parking only while the socket takes
+	// none, until the socket's write deadline. A file the system cannot send from fails sendFailed.
 	function socketSendFile(socket Count, file Count, count Count, errorAddress Count) returns Count
 		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
 		let asked = callBytes(count)
@@ -650,11 +643,6 @@ end 'armedWordOf'
 			return 0
 		end 'nothing'
 		let fileFd = __Raw.loadWord(file, offset: fileHandleOffset)
-		#if os(Windows)
-			if __Raw.loadWord(winsockTable(), offset: transmitsUnlimitedOffset) == unset 'limited'
-				return transferOutcome(sendFileCopied(socket, file: fileFd, count: asked), asked: asked, failure: socketSendFailed, errorAddress: errorAddress)
-			end 'limited'
-		#endif
 		let sent = socketTransferBy(socket, mode: eventWrite, call: fileCall, buffer: 0, length: asked, aside: fileFd)
 		return transferOutcome(sent, asked: asked, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendFile'

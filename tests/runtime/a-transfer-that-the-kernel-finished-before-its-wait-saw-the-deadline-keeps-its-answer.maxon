@@ -1,24 +1,17 @@
 // A transfer that the kernel finished keeps its answer though its wait looks only once its deadline has passed, since its bytes have
-// gone: an overlapped read of a pipe and a TransmitFile. The program holds each between its issue and its wait
-// (testHoldPendingTransfer), has the kernel finish it there, lets the deadline pass and lets it go: the cancel of the wait that
-// expired finds nothing to cancel, and the operation's result is the answer, as Go's execIO reads it after its cancel.
-// with: runtime/fills
+// gone: an overlapped read of a pipe. The program holds it between its issue and its wait (testHoldPendingTransfer), has the kernel
+// finish it there, lets the deadline pass and lets it go: the cancel of the wait that expired finds nothing to cancel, and the
+// operation's result is the answer, as Go's execIO reads it after its cancel.
 // with: runtime/members
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> a pipe read finished before its wait saw the deadline: 4 bytes: ping
-//> a file send finished before its wait saw the deadline: 4096 bytes, not timed out
 
 // deadlineNanos is long enough for the held call to be issued before it, and pastItNanos sleeps past it.
 let deadlineNanos = (500 as Count) * nanosPerMilli
 
 let pastItNanos = (700 as Count) * nanosPerMilli
 
-let connectWithinMs = 5000 as Count
-
 let readRoom = 65536 as Count
-
-// askedBytes is how much of the file, the running executable, the send asks for.
-let askedBytes = 4096 as Count
 
 // The record of a held call.
 let heldEntryOffset = 0 as Count
@@ -27,11 +20,7 @@ let heldBufferOffset = 8 as Count
 
 let heldDeadlineOffset = 16 as Count
 
-let heldSocketOffset = 24 as Count
-
-let heldFileOffset = 32 as Count
-
-let heldRecordBytes = 40 as Count
+let heldRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
@@ -42,7 +31,6 @@ end 'main'
 
 function testCoordinator(g Count) returns Count
 	testPipeRead()
-	testFileSend()
 	return 0
 end 'testCoordinator'
 
@@ -83,65 +71,6 @@ function heldRead(g Count) returns Count
 	let held = greenArgument(g, index: 0)
 	return eventTransfer(__Raw.loadWord(held, offset: heldEntryOffset), mode: eventRead, buffer: __Raw.loadWord(held, offset: heldBufferOffset), length: readRoom, deadline: __Raw.loadWord(held, offset: heldDeadlineOffset))
 end 'heldRead'
-
-// testFileSend fills a connection until it takes no more, so that the TransmitFile cannot finish until the peer reads, holds it
-// there, reads all of it at the peer, which finishes it, and lets the write deadline pass before its wait looks.
-function testFileSend()
-	var error = 0 as Count
-	let address = loopbackAddress()
-	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the listen")
-	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
-	let client = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the connect")
-	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the accept")
-	let filled = connectionFilled(client)
-	let path = osExecutablePathBytes()
-	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
-	testCheck(error, what: "the open of the program's own file")
-	let held = alloc(heldRecordBytes)
-	__Raw.storeWord(held, offset: heldSocketOffset, value: client)
-	__Raw.storeWord(held, offset: heldFileOffset, value: file)
-	__Raw.storeWord(held, offset: heldDeadlineOffset, value: eventDeadline(deadlineNanos))
-	let sending = startHeld(__Raw.codeAddress("heldSendFile"), argument: held, holds: testHoldPendingTransfer, step: "the file send")
-	let wanted = __Raw.wrappingAdd(filled, right: askedBytes)
-	var read = 0 as Count
-	while read < wanted 'draining'
-		let part = bytesWithOwnBox()
-		bytesReserve(part, count: readRoom)
-		let got = socketReadAppending(accepted, buffer: part, most: readRoom, errorAddress: __Raw.addressOf(error))
-		testCheck(error, what: "a read at the peer")
-		if got == 0 then panic("the connection ended after {read} of {wanted} bytes")
-		read = __Raw.wrappingAdd(read, right: got)
-		dropBytes(part)
-	end 'draining'
-	greenSleep(pastItNanos)
-	letHeldGo()
-	let sent = greenAwait(sending)
-	let outcome = "timed out" if sent == transferExpired else "{sent} bytes, not timed out"
-	testWrite("a file send finished before its wait saw the deadline: {outcome}\n")
-	fileClose(file, errorAddress: __Raw.addressOf(error))
-	socketClose(accepted, errorAddress: __Raw.addressOf(error))
-	socketClose(client, errorAddress: __Raw.addressOf(error))
-	socketClose(listener, errorAddress: __Raw.addressOf(error))
-	dropBytes(path)
-	dropBytes(address)
-	free(held)
-end 'testFileSend'
-
-// heldSendFile sends by TransmitFile on every version of Windows: a client version's socketSendFile makes no such call
-// (transmitsUnlimited).
-function heldSendFile(g Count) returns Count
-	let held = greenArgument(g, index: 0)
-	let fd = __Raw.loadWord(__Raw.loadWord(held, offset: heldSocketOffset), offset: socketFdOffset)
-	let file = __Raw.loadWord(__Raw.loadWord(held, offset: heldFileOffset), offset: fileHandleOffset)
-	return sendFileUntil(fd, file: file, count: askedBytes, deadline: __Raw.loadWord(held, offset: heldDeadlineOffset))
-end 'heldSendFile'
-
-function testCheck(error Count, what String)
-	if error != 0 then panic("{what} failed")
-end 'testCheck'
 
 function testWrite(text String)
 	write(standardOutputStream, text: text)

@@ -774,6 +774,10 @@ release's version as its heading when the release is cut.
 - `TcpClient.sendFile` leaves the connection the write deadline it had before the call: the one `setWriteDeadline` set, passed
   or not, or none. 0.7.0 left the deadline of the file's last slice, which bounded what was sent after it.
   Fix: call `setWriteDeadline` after a `sendFile` to bound the sends that follow it.
+- On Windows a `TcpClient.sendFile` whose write deadline passes leaves the connection open, as on Linux and macOS: what had
+  gone stays gone, and what is sent next follows it. 0.7.0 reset the connection there.
+  Fix: `close` the connection after a `sendFile` that threw `timedOut`, where the peer is not to take the part of the file as
+  the whole of an answer.
 - A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
   and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
   Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
