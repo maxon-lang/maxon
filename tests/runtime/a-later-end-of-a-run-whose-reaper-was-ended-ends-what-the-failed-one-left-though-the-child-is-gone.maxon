@@ -1,0 +1,73 @@
+// An end that finds the reaper of a Linux run ended from outside walks the tree from the run's child down. One that the system refuses
+// its kills leaves the child and the grandchild running; the child then ends by itself, and nothing links the grandchild to the run any
+// more: a listing below the child finds none. The next end ends it all the same, by the identity that the failed end kept of it, and
+// answers that the tree ended; a run that is let go after a failed end alone gives back what that end kept and leaves the tree running.
+// A test of the runtime has every kill refused (testRefuseKill).
+// with: runtime/ends
+// with: runtime/leaving
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the end whose kills are refused says so: true, the grandchild has ended: false
+//> the next end, once the child has ended by itself, ended the tree: true, the grandchild has ended: true
+//> the end before the release is refused: true, the grandchild runs after the release: true
+
+let childLine = "child"
+
+let grandchildLine = "grandchild"
+
+let treeScript = "\"$0\" await \"$1\" grandchild & exec \"$0\" await \"$1\" child"
+
+#if os(Linux)
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		let rendezvous = rendezvousOpen()
+		var run = scriptRun(treeScript, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+		var one = memberMet(rendezvous, step: "the tree")
+		var other = memberMet(rendezvous, step: "the tree")
+		var child = memberThatSaid(childLine, one: one, other: other)
+		var grandchild = memberThatSaid(grandchildLine, one: one, other: other)
+		var process = opened(memberPid(grandchild))
+		reaperEnded(run)
+		refuseKill()
+		print("the end whose kills are refused says so: {subprocessEndTree(run) == endTreeRefused}, the grandchild has ended: {openHasEnded(process)}\n")
+		takeKills()
+		memberLetEnd(child)
+		print("the next end, once the child has ended by itself, ended the tree: {subprocessEndTree(run) == 0}, the grandchild has ended: {openHasEnded(process)}\n")
+		memberLetGo(grandchild)
+		osProcessClose(process)
+		subprocessReleaseHandle(run)
+		run = scriptRun(treeScript, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+		one = memberMet(rendezvous, step: "the second tree")
+		other = memberMet(rendezvous, step: "the second tree")
+		child = memberThatSaid(childLine, one: one, other: other)
+		grandchild = memberThatSaid(grandchildLine, one: one, other: other)
+		process = opened(memberPid(grandchild))
+		reaperEnded(run)
+		refuseKill()
+		let refused = subprocessEndTree(run) == endTreeRefused
+		takeKills()
+		subprocessReleaseHandle(run)
+		print("the end before the release is refused: {refused}, the grandchild runs after the release: {not openHasEnded(process)}\n")
+		osProcessClose(process)
+		memberLetEnd(child)
+		memberLetEnd(grandchild)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'main'
+
+	// reaperEnded ends the reaper of a run from outside the run.
+	function reaperEnded(run Count)
+		let pid = wordAt(runWaitOf(run), offset: waitReaperOffset)
+		let reaper = opened(pid)
+		if failed(signalProcess(pid, signal: killSignal)) then panic("the reaper {pid} took no kill")
+		if osProcessWait(reaper, ms: memberWithinMs) != processWaitEnded then panic("the reaper {pid} did not end")
+		osProcessClose(reaper)
+	end 'reaperEnded'
+#else
+	function main() returns ExitCode
+		return 0
+	end 'main'
+#endif

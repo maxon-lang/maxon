@@ -157,9 +157,8 @@
 	// (settleRun), what ended the run before its child and its output did (waitCutOffset), what the child ended with (its wait status, or on Windows its
 	// exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
 	// tree stands (endClaim), whether part of it was still running after that, whether a look at the child has taken its status
-	// (isReaped), how many of
-	// the processes of the tree that a Windows end of it (endTree) found were still running after its bound (on macOS, whether the end saw
-	// a process outside the child's group still running then), the dump grace in milliseconds
+	// (isReaped), what the last end of the tree (endTree) says of what still ran after its bound (on Windows how many processes, on macOS
+	// whether the end was not complete, on Linux that of an end from the child down), the dump grace in milliseconds
 	// (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
 	// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what an end of the child's run left
 	// (runEndedTree), what the end of the tree at the child's exit left (exitEnd: the room and the length of its report, its verdict and
@@ -240,7 +239,11 @@
 	// 0 for none (treeNotEnded).
 	let waitRefusedOffset = waitInputOffset + inputRecordBytes
 
-	let waitBytes = (waitRefusedOffset + wordBytes) as Count
+	// The processes that the last end of the run's tree left running, held for the next end of it (foundKept), 0 for none, as on Windows,
+	// where the run's job holds them.
+	let waitRemainedOffset = (waitRefusedOffset + wordBytes) as Count
+
+	let waitBytes = (waitRemainedOffset + wordBytes) as Count
 
 	// A usage is what the reap of a child measured of it, five words: which of its figures the system gave (the bits of usageHasMemory,
 	// usageHasTimes and usageHasCommit), then the child's peak memory in bytes, its user CPU time and its system CPU time in
@@ -829,22 +832,26 @@
 	end 'startHelper'
 
 	// The states of the end of a child's tree (waitKilledOffset), read and written under the end's mutex (waitEndLockOffset): not made;
-	// made; and closed, an attached run whose wait has given its result, after which what an end reads is let go.
+	// made, with nothing of the tree left running; closed, an attached run whose wait has given its result, after which what an end reads
+	// is let go; and incomplete, made with part of the tree left running, which the next that asks for an end makes again (endAttempted).
 	let endNotMade = 0 as Count
 
 	let endMade = 1 as Count
 
 	let endClosed = 2 as Count
 
+	let endIncomplete = 3 as Count
+
 	// What an end of the child's run (subprocessEndRunTree) left in its wait (waitRunEndedOffset): unset for none, the tree ended, or
-	// part of it still running after the end. No wait resets it, since a later wait of a streaming child answers it.
+	// part of it still running after the end, until a later end takes that part (endJudged). No wait resets it, since a later wait of a
+	// streaming child answers it.
 	let runEndedTree = 1 as Count
 
 	let runEndedSurvived = 2 as Count
 
 	// endClaim makes the caller the one green thread that ends the child's tree or reads what its end left, parked until no other is, and
-	// gives the state it took the end in, endNotMade or endMade; or gives endClosed, and takes nothing, once the attached run's wait has
-	// given its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once
+	// gives the state it took the end in, endNotMade, endMade or endIncomplete; or gives endClosed, and takes nothing, once the attached
+	// run's wait has given its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once
 	// from green threads of their own; the caller gives the end back with the state it leaves it in (endGiven). No cancel ends the wait.
 	function endClaim(wait Count) returns Count
 		mutexLock(wait, offset: waitEndLockOffset)
@@ -859,21 +866,41 @@
 		mutexUnlock(wait, offset: waitEndLockOffset)
 	end 'endGiven'
 
-	// endRun is the end that a run's deadline makes once it has said so in the wait (deadlineEnd): it asks a child with a dump grace for
-	// its dump and ends the child's tree, where no end has been made, and ends the tree again where the end made was the one at the
+	// endAttempted ends the tree of a child whose end the caller holds (endClaim) in the state endNotMade or endIncomplete, and gives the
+	// error of a kill of the whole tree that the system refused, or 0. An end that left part of the tree running is made again whole, its
+	// bound its own, since what outlived its kill may take the next one; only the ask for a dump, which has had its grace, is not. It
+	// signals no process by an id that the run no longer holds: the host's own hold on the tree is what an end goes by (endTree), however
+	// many went before it. Go's Process.Kill sends its signal at each call likewise until the process is done (os/exec_unix.go pidSignal);
+	// Go ends no tree.
+	function endAttempted(wait Count, state Count) returns Count
+		if state == endNotMade then askedForDump(wait)
+		routeEnded(wait)
+		return endTree(wait, names: false)
+	end 'endAttempted'
+
+	// endJudged is the state that the caller, who holds the end (endClaim), gives it back in once an end has been made: endMade where the
+	// tree has ended (endComplete), and else endIncomplete. The end that takes what an end of the child's run left ended the run's tree.
+	function endJudged(wait Count) returns Count
+		if not endComplete(wait) then return endIncomplete
+		if __Raw.loadAcquire(wait, offset: waitRunEndedOffset) == runEndedSurvived then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
+		return endMade
+	end 'endJudged'
+
+	// endRun is the end that a run's deadline makes once it has said so in the wait (deadlineEnd), and says whether the tree has ended. It
+	// is made where none has been or the last left part of the tree running (endAttempted), and where the end made was the one at the
 	// child's exit (exitEndMade): a run that reaches its deadline after that end was held by a process the end did not end.
-	function endRun(wait Count)
+	function endRun(wait Count) returns bool
 		let state = endClaim(wait)
 		if state == endClosed then panic("a deadline ends the tree of a run whose wait has given its result")
-		if state == endNotMade 'unmade'
+		if state != endMade 'owed'
 			forestallExitEnd(wait)
-			askedForDump(wait)
-			routeEnded(wait)
-			_ = endTree(wait, names: false)
-		end 'unmade' else if exitEndMade(wait) 'exited'
+			_ = endAttempted(wait, state: state)
+		end 'owed' else if exitEndMade(wait) 'exited'
 			_ = endTree(wait, names: false)
 		end 'exited'
-		endGiven(wait, state: endMade)
+		let judged = endJudged(wait)
+		endGiven(wait, state: judged)
+		return judged == endMade
 	end 'endRun'
 
 	// What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
@@ -936,14 +963,16 @@
 		let state = endClaim(wait)
 		if state == endClosed then panic("the end at a child's exit comes after its run's wait has given its result")
 		if state == endNotMade and exitEndAsked(wait) 'unmade'
+			var after = endMade
 			if wordAt(wait, offset: waitLeftVerdictOffset) == leftAwaited and treeAwaited(wait) 'ended'
 				let none = foundNew(osProcessId(), record: noMember)
 				noteLeft(wait, found: none, verdict: leftEnded, unended: 0)
 				freeUncounted(none)
 			end 'ended' else 'ending'
 				_ = endTree(wait, names: true)
+				if wordAt(wait, offset: waitLeftVerdictOffset) != leftEnded then after = endIncomplete
 			end 'ending'
-			endGiven(wait, state: endMade)
+			endGiven(wait, state: after)
 			return
 		end 'unmade'
 		endGiven(wait, state: state)
@@ -1687,14 +1716,15 @@
 	// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay.
 	function deadlineEnd(wait Count, afterExit bool)
 		__Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if afterExit else cutBeforeExit)
+		var complete as bool
 		if afterExit 'exited'
 			settleOutputs(wait, endedBy: streamEndedAtDeadline)
-			endRun(wait)
+			complete = endRun(wait)
 		end 'exited' else 'running'
-			endRun(wait)
+			complete = endRun(wait)
 			settleOutputs(wait, endedBy: streamEndedPlain)
 		end 'running'
-		if endComplete(wait) 'complete'
+		if complete 'complete'
 			__Raw.storeRelease(wait, offset: waitSurvivedOffset, value: unset)
 		end 'complete' else 'survived'
 			outlivedNoted(wait)

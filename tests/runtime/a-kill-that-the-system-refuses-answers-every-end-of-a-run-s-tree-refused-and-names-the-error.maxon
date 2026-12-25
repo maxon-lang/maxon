@@ -5,6 +5,7 @@
 // that no kill of the group of the run's anchor reaches it. Each runs until this test lets it go.
 // unsupported-targets: wasm32-wasi
 // model-gap: files
+// with: runtime/leaving
 // with: runtime/members
 // deadline-ms: 60000
 //> endTree: the system refused the signal that would end the process tree: os error 5
@@ -12,13 +13,6 @@
 //> a wait that its deadline ended: the tree did not end: os error 5
 //> a wait that a RunEnd ended: the tree did not end: os error 5
 //> a collected run that its deadline ended: the tree did not end: os error 5
-
-let perlPath = "/usr/bin/perl"
-
-// perl's setpgrp(0, 0) is setpgid(0, 0), and its exec keeps the id.
-let leaveGroup = "setpgrp(0, 0); exec @ARGV"
-
-let leftLine = "left"
 
 let waitMs = 100 as WaitDeadlineMs
 
@@ -32,19 +26,19 @@ function main() returns ExitCode
 	var first = leavingChild(rendezvous)
 	let firstMember = heldMember(rendezvous, line: leftLine, step: "endTree")
 	print("endTree: {first.endTree().displayReason()}\n")
-	lettingKills(firstMember)
+	letGoOnceKillsTake(firstMember)
 	first.release()
 	refuseKill()
 	var second = leavingChild(rendezvous)
 	let secondMember = heldMember(rendezvous, line: leftLine, step: "endAtDeadline")
 	print("endAtDeadline: {second.endAtDeadline().displayReason()}\n")
-	lettingKills(secondMember)
+	letGoOnceKillsTake(secondMember)
 	second.release()
 	refuseKill()
 	var third = leavingChild(rendezvous)
 	let thirdMember = heldMember(rendezvous, line: leftLine, step: "a wait's deadline")
 	print("a wait that its deadline ended: {waitSaid(third, deadline: WaitDeadline.within(waitMs))}\n")
-	lettingKills(thirdMember)
+	letGoOnceKillsTake(thirdMember)
 	third.release()
 	refuseKill()
 	var fourth = leavingChild(rendezvous)
@@ -54,51 +48,22 @@ function main() returns ExitCode
 	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	_ = await ending
 	print("a wait that a RunEnd ended: {waitSaid(fourth, deadline: WaitDeadline.none)}\n")
-	lettingKills(fourthMember)
+	letGoOnceKillsTake(fourthMember)
 	fourth.release()
 	runEnd.stop()
 	refuseKill()
 	let collected = collectedSaid(rendezvous)
 	print("a collected run that its deadline ended: {collected}\n")
-	lettingKills(heldMember(rendezvous, line: leftLine, step: "a collected run"))
+	letGoOnceKillsTake(heldMember(rendezvous, line: leftLine, step: "a collected run"))
 	rendezvousClose(rendezvous)
 	return 0
 end 'main'
 
-// leavingArguments has this program, once it has left its group where the host has groups, say that it has and be held until the test
-// lets it go.
-function leavingArguments(rendezvous Count) returns StringArray
-	#if os(Windows)
-		return [awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
-	#else
-		return ["-e".clone(), leaveGroup.clone(), ownPath(), awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
-	#endif
-end 'leavingArguments'
-
-function leavingProgram() returns FilePath
-	#if os(Windows)
-		return try FilePath.from(ownPath()) otherwise panic("this program's path is none")
-	#else
-		return try FilePath.from(perlPath) otherwise panic("perl's path is none")
-	#endif
-end 'leavingProgram'
-
-function leavingChild(rendezvous Count) returns StreamingSubprocess
-	let child = try StreamingSubprocess.spawn(Executable.path(leavingProgram()), arguments: leavingArguments(rendezvous)) otherwise panic("the child did not start")
-	return child
-end 'leavingChild'
-
-// refuseKill arms the refusal of kills, with the bound of an end shortened: the two holds lie in two words.
-function refuseKill()
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
-	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseKill)
-end 'refuseKill'
-
-// lettingKills takes the refusal away and lets the child that an end left running go.
-function lettingKills(member Count)
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+// letGoOnceKillsTake takes the refusal away and lets the child that an end left running go.
+function letGoOnceKillsTake(member Count)
+	takeKills()
 	memberLetGo(member)
-end 'lettingKills'
+end 'letGoOnceKillsTake'
 
 function waitSaid(child StreamingSubprocess, deadline WaitDeadline) returns String
 	let status = try child.wait(deadline) otherwise (e) 'thrown'

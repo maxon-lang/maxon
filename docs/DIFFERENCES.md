@@ -2581,8 +2581,9 @@
   the end of the child's run: a collect of the child after it answers as a deadline's would (`timedOut`, or
   `treeNotEnded` where part of the tree still ran after the end), and every wait of a streaming child after it answers -6, or -7
   where part of the tree still ran, which the library reports as `timeout` and `treeNotEnded` with the time the wait took where a
-  deadline's carry its bound; one that finds the end made already, by the caller's `subprocessEndTree` or a deadline, leaves the
-  run's answer to that end. The library's `RunEnd` service is what makes it (`docs/STDLIB_REFERENCE.md`). **The tree on Windows is what the run's outer job
+  deadline's carry its bound; one that finds the tree ended already, by the caller's `subprocessEndTree` or a deadline, leaves the
+  run's answer to that end, and where an end left part of the tree running, whichever is asked for next makes it again and answers
+  what that one came to. The library's `RunEnd` service is what makes it (`docs/STDLIB_REFERENCE.md`). **The tree on Windows is what the run's outer job
   holds**: the child is created, through the job list of its start, in a job that lets nothing leave it, which ends its members when this program's one
   handle of it closes, and in a job inside that one that allows breakaway (the two jobs that the tracking of descendants puts a program in, `Process.endDescendants`), and Windows climbs a
   breakaway (`CREATE_BREAKAWAY_FROM_JOB`: a detached start, msys's fork) only up to the first job that forbids it, so a process
@@ -2678,7 +2679,8 @@
   **A process that leaves its group is outside the tree**, as macOS has no subreaper and every name the kernel keeps for a process
   past its parent's end (its group, its session, its parent unique id) is one the process can leave by its own act: one that leads
   a group or a session of its own (`setsid`, `setpgid`, a detach made inside the tree, the child of a nested Maxon run, which leads
-  a group of its own) is left running by every end and reported by none. **A group's id is used only while it is held**, Go's rule that `os.Process.Signal` sends nothing after
+  a group of its own) is left running by every end and reported by none, but the child that this program started itself, which an
+  end of its run and an end of the descendants reach whatever group it is in while this program is its parent. **A group's id is used only while it is held**, Go's rule that `os.Process.Signal` sends nothing after
   `Wait` extended from a process to its group: a run's group is signalled (`kill(-g)`) or listed (`kern.proc.pgrp`) only while its
   anchor lives, so no signal reaches a process that took the id. An anchor (`runtime/macos_anchor.maxon`) is the program's image
   started again with the reserved first argument (the control byte 0x01, then `maxon-anchor`; a program given it that starts no child,
