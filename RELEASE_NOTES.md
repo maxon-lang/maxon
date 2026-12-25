@@ -74,6 +74,11 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A `try` block whose only operations that can fail stand where no path reaches, after a call of a function that never
+  returns or after an `if` and `else` or a `match` whose branches all return, covers nothing that can fail: `E3944`. An
+  access there that no `try` covers, `E3057` before, needs none.
+  Fix: run `maxon fix`, which removes the `try` and its handler.
+
 - A left shift between two integer constants now gives `E3005` if the result loses bits beyond 64 bits.
   This includes `3 shl 63` and `1 shl 64`. The count itself has no upper bound, so `0 shl 64` still gives 0.
   Fix: to discard high bits, declare `typealias Word = bits(64)` and use a pattern on the left, as in

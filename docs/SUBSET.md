@@ -44,7 +44,9 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   such statement, at the statement that follows it; a call of a function that never returns does not count.
   Code after an `if`/`else` or `match` whose every branch returns or panics is allowed and type-checked, but never compiled
   (`ast.Live`): its calls make no instance of a generic. A `break` or `continue` inside a branch does not end the code after
-  the `if` or `match`, since a `break` can leave a `match`.
+  the `if` or `match`, since a `break` can leave a `match`. No statement that no path reaches in this way, after a call of
+  a function that never returns included, is judged by the range analysis: an access there needs no `try`, and a `try`
+  block whose only operations that can fail stand there covers nothing (`E3944`).
 - A block's label may not be the label of a block that encloses it, or the name of the function, method or type that holds
   it (`E2081`, at the inner label): an `end` names the innermost one, so a repeat leaves it ambiguous. Blocks that do not
   enclose one another share a label.
