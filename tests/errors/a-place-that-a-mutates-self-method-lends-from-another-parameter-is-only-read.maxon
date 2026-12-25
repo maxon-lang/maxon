@@ -1,0 +1,112 @@
+// A 'mutates self' method that may return a place in another parameter lends what it returns only to be read, on every return,
+// so a change through it is E2013. The result borrows what the returns lie in: the argument, which may not be changed or moved
+// while it is used, and the receiver only where another return lies in 'self'.
+typealias Num = int(0 to 1000)
+
+typealias Names = Array with String
+
+type Cell
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+type Picker
+	export var at as Num
+	export var own as Cell
+	export var names as Names
+
+	static function make() returns Self
+		return Self{at: 0, own: Cell.make(0), names: ["own"]}
+	end 'make'
+
+	function next(mutates self)
+		self.at = try self.at + 1 otherwise 0
+	end 'next'
+
+	function pick(mutates self, cells Cells) returns borrowed Cell
+		self.next()
+		return try cells.get(0) otherwise panic("empty")
+	end 'pick'
+
+	function name(mutates self, from Names) returns borrowed String
+		self.next()
+		return try from.get(0) otherwise panic("empty")
+	end 'name'
+
+	function given(mutates self, mutates cell Cell) returns borrowed Cell
+		cell.n = 1
+		return cell
+	end 'given'
+
+	function either(mutates self, cell Cell) returns borrowed Cell
+		self.next()
+		if self.at > 5 then return self.own
+		return cell
+	end 'either'
+
+	function madeHere(mutates self, cell Cell) returns borrowed Cell
+		self.next()
+		if self.at > 5 then return cell
+		return Cell.make(3)
+	end 'madeHere'
+
+	function ofALocal(mutates self, cell Cell) returns borrowed Cell
+		let mine = Cell.make(self.at)
+		return cell if self.at > 5 else mine
+	end 'ofALocal'
+end 'Picker'
+
+function bump(mutates cell Cell)
+	cell.n = 2
+end 'bump'
+
+function take(consumes names Names) returns Count
+	return names.count()
+end 'take'
+
+function madeNames() returns Names
+	return ["made"]
+end 'madeNames'
+
+function main() returns ExitCode
+	var p = Picker.make()
+	var cells = [Cell.make(1), Cell.make(2)] as Cells
+	var cell = Cell.make(4)
+	p.pick(cells).n = 5
+	bump(p.pick(cells))
+	p.given(cell).n = 6
+	p.either(cell).n = 7
+	let picked = p.pick(cells)
+	cells.push(Cell.make(3))
+	print("{picked.n}\n")
+	let both = p.either(cell)
+	p.next()
+	print("{both.n}\n")
+	let again = p.either(cell)
+	cell.n = 8
+	print("{again.n}\n")
+	let names = ["ann"] as Names
+	let moved = p.name(names)
+	print("{take(names)}\n")
+	print("{moved}\n")
+	let made = p.name(madeNames())
+	print("{made} {p.name(p.names)}\n")
+	return 0
+end 'main'
+
+// expect-error: E3926 at 55:15 containing 'madeHere' returns a borrowed place, and this is a value made here, which nothing owns once it returns
+// expect-error: E3926 at 60:35 containing 'mine' lies in the local 'mine', which ends when 'ofALocal' returns
+// expect-error: E2013 at 80:2 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 81:9 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 82:2 containing 'given' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 83:2 containing 'either' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E3186 at 85:2 containing 'cells' is lent to 'picked'
+// expect-error: E3186 at 88:2 containing 'p' is lent to 'both'
+// expect-error: E3186 at 91:2 containing 'cell' is lent to 'again'
+// expect-error: E3186 at 95:15 containing 'names' is lent to 'moved'
+// expect-error: E3927 at 97:20 containing 'made' is bound to what 'name' lends from this value, which ends with the statement, so 'made' would outlive it

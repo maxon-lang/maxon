@@ -2,48 +2,143 @@
 // what a call passes that some return of the function may give a place of. The walk of the return laws finds them
 // (ReturnedWalk), run before the ownership pass of any function, and a return that it cannot follow lies in every position.
 
-// LentFound is what the walk of one return finds: the positions the place may lie in, and every where it lies in what the
-// walk cannot follow, which is every position.
+// LentFound is what the walk of one return finds: the positions the place may lie in, every where it lies in what the walk
+// cannot follow, which is every position, and apart where it may lie in no position and still be returned: a String literal,
+// a scalar's value, the default of an argument left out.
 type LentFound
 	var positions as ast.LentPositions
 	var every as bool
+	var apart as bool
 
 	static function new() returns LentFound
-		return LentFound{positions: ast.LentPositions.create(0), every: false}
+		return LentFound{positions: ast.LentPositions.create(0), every: false, apart: false}
 	end 'new'
 end 'LentFound'
 
-// decideLentPlaces records what the borrowed result of each function of declared lies in: the least sets that hold what
-// every return of walked, the functions whose bodies are sound, finds, so a function of no such body keeps an empty one.
-// They grow until a pass adds nothing, since a return lies where the functions it calls say, so the order of the
-// declarations changes nothing. It reads the facts of the modules this one names, whose verify has run. A function whose
-// set holds every position that lends keeps none, which says the same.
-function decideLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, walked BoolIntMap)
-	for f in declared 'candidates'
+// decideLent decides what each function of declared that returns a borrowed place lends, which every later pass of the
+// module, and of those that name it, reads: which `mutates self` methods lend only to be read (decideReading), and what the
+// result of every function that lends to be read lies in (decideLentPlaces). walked are the functions whose bodies are sound.
+function decideLent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, walked ast.FuncIDList)
+	var lending = ast.FuncIDList.create(0)
+	for f in declared 'declared'
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-		if entry.result != ast.ResultConv.resultBorrowed or ast.lendsToChange(entry.result, selfConv: entry.selfConv) or entry.intrinsic != ast.Intrinsic.intrNone or not entry.hasEnd() then continue 'candidates'
-		if lendingPositions(p, ms: ms, f: f).count() > 0 then o.c.typing.facts.lentFrom.insert(f as Count, value: ast.LentPositions.create(0))
-	end 'candidates'
-	if o.c.typing.facts.lentFrom.isEmpty() then return
+		if entry.result != ast.ResultConv.resultBorrowed or entry.intrinsic != ast.Intrinsic.intrNone or not entry.hasEnd() then continue 'declared'
+		if lendingPositions(p, ms: ms, f: f).count() > 0 then lending.push(f)
+	end 'declared'
+	if lending.isEmpty() then return
+	var isWalked = BoolIntMap.new()
+	for f in walked 'walked'
+		isWalked.insert(f as Count, value: true)
+	end 'walked'
+	var isFollowed = BoolIntMap.new()
+	for f in lending 'followed'
+		if isWalked.has(f as Count) then isFollowed.insert(f as Count, value: true)
+	end 'followed'
 	var returned = LentReturnList.create(0)
-	for r in o.c.lentReturns 'returns'
-		if walked.has(r.fn as Count) and o.c.typing.facts.lentFrom.has(r.fn as Count) then returned.push(LentReturn.make(r.fn, value: r.value))
+	for r in c.lentReturns 'returns'
+		if isFollowed.has(r.fn as Count) then returned.push(LentReturn.make(r.fn, value: r.value))
 	end 'returns'
+	let modID = c.modID
+	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
+	var o = Ownership.make(checker, errs: diag.ErrorList.create(0))
+	lending = decideReading(o, p: p, ms: ms, lending: lending, returned: returned)
+	decideLentPlaces(o, p: p, ms: ms, lending: lending, returned: returned)
+	o.fn = ast.noFunc
+	c = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
+end 'decideLent'
+
+// decideReading is the functions of lending without the methods that lend to be changed (ast.lendsToChange). A method that is
+// declared to lend so (ast.declaresLendToChange) lends to be read where some return may give what lies outside self
+// (liesOutsideSelf). The places of the module's functions grow from none meanwhile, as in decideLentPlaces, so that a call of
+// a method not decided yet says where its place lies and nothing of whether it may be changed.
+function decideReading(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.FuncIDList, returned LentReturnList) returns ast.FuncIDList
+	var asked = BoolIntMap.new()
+	for f in lending 'asked'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		if ast.declaresLendToChange(entry.result, selfConv: entry.selfConv) then asked.insert(f as Count, value: true)
+	end 'asked'
+	if asked.isEmpty() then return lending.clone()
+	openLentPlaces(o, lending: lending)
+	var reading = BoolIntMap.new()
 	var grew = true
 	while grew 'passes'
 		grew = false
 		for r in returned 'each'
+			if not asked.has(r.fn as Count) 'read'
+				if growLentPlaces(o, p: p, ms: ms, r: r) then grew = true
+				continue 'each'
+			end 'read'
 			o.fn = r.fn
-			var walk = ReturnedWalk.make(returnWalk(o, p: p, ms: ms, value: r.value), judges: false)
-			followReturned(o, p: p, ms: ms, e: r.value, walk: walk)
-			if noteLent(o, p: p, ms: ms, f: r.fn, found: walk.found) then grew = true
+			for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: r.value) 'values'
+				var walk = summaryWalk(o, p: p, ms: ms, value: given.value, traces: true)
+				followReturnedValue(o, p: p, ms: ms, e: given.value, walk: walk)
+				if liesOutsideSelf(o, p: p, ms: ms, e: given.value, found: walk.found) then reading.insert(r.fn as Count, value: true)
+				if notePositions(o, f: r.fn, positions: walk.found.positions) then grew = true
+			end 'values'
 		end 'each'
 	end 'passes'
-	o.fn = ast.noFunc
-	for f in declared 'canonical'
+	var read = ast.FuncIDList.create(0)
+	for f in lending 'decided'
+		if not asked.has(f as Count) or reading.has(f as Count) then read.push(f)
+		_ = o.c.typing.facts.lentFrom.remove(f as Count)
+	end 'decided'
+	return read
+end 'decideReading'
+
+// liesOutsideSelf is whether what the walk of the returned value e found may lie outside self: in another position, or in none.
+// A scalar that the walk finds made in the function is a value, which a method that lends to be read may give; any other value
+// made there no function may return, so it decides nothing.
+function liesOutsideSelf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, found LentFound) returns bool
+	if found.apart then return true
+	for position in found.positions 'positions'
+		if position != 0 then return true
+	end 'positions'
+	return found.every and not ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: e))
+end 'liesOutsideSelf'
+
+// openLentPlaces records of each function of lending that its result lies in nothing yet.
+function openLentPlaces(mutates o Ownership, lending ast.FuncIDList)
+	for f in lending 'open'
+		o.c.typing.facts.lentFrom.insert(f as Count, value: ast.LentPositions.create(0))
+	end 'open'
+end 'openLentPlaces'
+
+// summaryWalk starts the walk of value for the summary, which reads what a return gives whether or not the function lends it
+// to be changed.
+function summaryWalk(o Ownership, p ast.Project, ms ast.ModuleState, value ast.NodeID, traces bool) returns ReturnedWalk
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	return ReturnedWalk.make(LentWalk.make(fnName, changing: false, value: value), judges: false, traces: traces)
+end 'summaryWalk'
+
+// decideLentPlaces records what the borrowed result of each function of lending, those that lend to be read, lies in: the
+// least sets that hold what every one of returned, the returns of the functions whose bodies are sound, finds, so a function
+// of no such body keeps an empty one. They grow until a pass adds nothing, since a return lies where the functions it calls
+// say, so the order of the declarations changes nothing. It reads the facts of the modules this one names, whose verify has
+// run. A function whose set holds every position that lends keeps none, which says the same, but for a method declared to lend
+// to be changed, whose set says that it does not (ast.lendsToChange).
+function decideLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.FuncIDList, returned LentReturnList)
+	openLentPlaces(o, lending: lending)
+	var grew = true
+	while grew 'passes'
+		grew = false
+		for r in returned 'each'
+			if o.c.typing.facts.lentFrom.has(r.fn as Count) and growLentPlaces(o, p: p, ms: ms, r: r) then grew = true
+		end 'each'
+	end 'passes'
+	for f in lending 'canonical'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		if ast.declaresLendToChange(entry.result, selfConv: entry.selfConv) then continue 'canonical'
 		if holdsEveryLender(o, p: p, ms: ms, f: f) then _ = o.c.typing.facts.lentFrom.remove(f as Count)
 	end 'canonical'
 end 'decideLentPlaces'
+
+// growLentPlaces adds what the return r finds to the positions of its function, and is whether that grew them.
+function growLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, r LentReturn) returns bool
+	o.fn = r.fn
+	var walk = summaryWalk(o, p: p, ms: ms, value: r.value, traces: false)
+	followReturned(o, p: p, ms: ms, e: r.value, walk: walk)
+	return notePositions(o, f: r.fn, positions: lendingPositions(p, ms: ms, f: r.fn) if walk.found.every else walk.found.positions.clone())
+end 'growLentPlaces'
 
 // lendingPositions are the positions of what a call of the function f passes that may lend at some instance of it
 // (lendsFor), ascending: the types are the declared ones, and lendersOf asks again of what the call passes.
@@ -62,20 +157,18 @@ function lendingPositions(p ast.Project, mutates ms ast.ModuleState, f ast.FuncI
 	return out
 end 'lendingPositions'
 
-// noteLent adds what a return of f found to the positions of f, and is whether that grew them.
-function noteLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, found LentFound) returns bool
+// notePositions adds positions to those of f, and is whether that grew them.
+function notePositions(mutates o Ownership, f ast.FuncID, positions ast.LentPositions) returns bool
 	var held = o.c.typing.facts.lentFrom.expect(f as Count, what: "lent positions").clone()
 	let before = held.count()
-	var added = found.positions.clone()
-	if found.every then added = lendingPositions(p, ms: ms, f: f)
-	for position in added 'positions'
+	for position in positions 'positions'
 		if not held.contains(position) then held.push(position)
 	end 'positions'
 	if held.count() == before then return false
 	held.sort()
 	o.c.typing.facts.lentFrom.insert(f as Count, value: held)
 	return true
-end 'noteLent'
+end 'notePositions'
 
 // holdsEveryLender is whether f has positions recorded that hold every one that may lend (lendingPositions).
 function holdsEveryLender(o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns bool

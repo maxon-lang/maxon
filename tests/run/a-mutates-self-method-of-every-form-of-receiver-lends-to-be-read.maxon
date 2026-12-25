@@ -1,0 +1,147 @@
+// A 'mutates self' method that lends only to be read gives the value where it lends, whatever form its receiver is held in: a
+// union held as a word or as its payload, a String, a record, and a cursor whose 'current' gives a literal. One that returns
+// 'self' whole on a return gives it to be read too, a 'let' field and a converted number of it among them. A scalar that a record
+// of the method's own gives at its address leaves as its value.
+typealias Num = int(0 to 1000)
+
+typealias Wide = int(0 to 5000)
+
+typealias Texts = Array with String
+
+union Slot
+	word(text String)
+	list(texts Texts)
+	number(n Num)
+	empty
+
+	function pick(mutates self, other Slot, own bool) returns borrowed Slot
+		if own then return self
+		return other
+	end 'pick'
+
+	function textOr(mutates self, other String) returns borrowed String
+		return match self 'slot'
+			word(text) gives text
+			list(_) gives other
+			number(_) gives other
+			empty gives other
+		end 'slot'
+	end 'textOr'
+
+	function shown() returns String
+		return match self 'slot'
+			word(text) gives "word {text}"
+			list(texts) gives "list of {texts.count()}"
+			number(n) gives "number {n}"
+			empty gives "empty"
+		end 'slot'
+	end 'shown'
+end 'Slot'
+
+extension String
+	function longer(mutates self, other String) returns borrowed String
+		if other.byteLength() > self.byteLength() 'other'
+			return other
+		end 'other'
+		return self
+	end 'longer'
+end 'String'
+
+type Counted
+	export var part as ArrayView with String
+	export var n as Num
+
+	static function make(part ArrayView with String) returns Self
+		return Self{part: part, n: 9}
+	end 'make'
+
+	function count(mutates self) returns borrowed Num
+		return self.n
+	end 'count'
+end 'Counted'
+
+type Held
+	export let fixed as Texts
+	export var n as Num
+
+	static function make() returns Self
+		return Self{fixed: ["fixed"], n: 3}
+	end 'make'
+
+	function fixedOr(mutates self, other Texts, own bool) returns borrowed Texts
+		self.n = 4
+		return self.fixed if own else other
+	end 'fixedOr'
+
+	function counted(mutates self) returns borrowed Num
+		var own = Counted.make(try self.fixed.slice(0, endIndex: 1) otherwise panic("range"))
+		return own.count()
+	end 'counted'
+
+	function wide(mutates self, other Wide) returns borrowed Wide
+		self.n = 5
+		if other > 100 then return other
+		return self.n
+	end 'wide'
+end 'Held'
+
+type Words
+	var left as Num
+
+	static function make(left Num) returns Self
+		return Self{left: left}
+	end 'make'
+
+	function createIterator() returns Words
+		return Words.make(self.left)
+	end 'createIterator'
+
+	function current(mutates self) returns borrowed String
+		self.left = try self.left - 1 otherwise 0
+		return "literal"
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.left == 0 then throw IterationError.exhausted
+	end 'advance'
+end 'Words'
+
+function main() returns ExitCode
+	let text = "a text made at run time, {textCount()}"
+	let other = Slot.word(text.clone())
+	var slot = Slot.list(["a", "b"])
+	print("{slot.pick(other, own: true).shown()}\n")
+	let given = slot.pick(other, own: false)
+	print("{slot.shown()}, {given.shown()}\n")
+	slot = Slot.word("own {text.byteLength()}")
+	print("{slot.textOr(text)}\n")
+	var short = "ab"
+	let long = short.longer(text)
+	print("{long}\n")
+	var own = "a long text that this function has made for itself {text.byteLength()}"
+	print("{own.longer("no")}\n")
+	var held = Held.make()
+	let others = ["x", "y"] as Texts
+	print("{held.fixedOr(others, own: true).count()} {held.n}\n")
+	print("{held.fixedOr(others, own: false).count()} {held.wide(0)} {held.wide(4000)}\n")
+	print("{held.counted()}\n")
+	for word in Words.make(2) 'words'
+		print("{word}\n")
+	end 'words'
+	return 0
+end 'main'
+
+function textCount() returns Num
+	return 12
+end 'textCount'
+
+//> list of 2
+//> list of 2, word a text made at run time, 12
+//> own 27
+//> a text made at run time, 12
+//> a long text that this function has made for itself 27
+//> 1 4
+//> 2 5 4000
+//> 9
+//> literal
+//> literal

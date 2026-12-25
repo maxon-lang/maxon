@@ -736,8 +736,8 @@ error E3926: specs/lent-match-bindings/error.what-lies-in-a-frozen-payload-is-le
 ```
 
 <!-- test: error.a-subject-in-a-parameter-is-lent-to-be-changed -->
-### A subject in a parameter, lent to be changed
-A `mutates self` method lends a place in `self` alone.
+### A subject in a parameter, changed through its lend
+A `mutates self` method lends a place in `self` alone to be changed, and one in another parameter to be read.
 
 ```maxon
 type Rec
@@ -772,11 +772,12 @@ function main() returns ExitCode
 	var holder = Holder.make()
 	var other = Holder.make()
 	print("{holder.lentFrom(other)}\n")
+	_ = exchange(holder.lentFrom(other), value: "changed")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:24:34: 'r' is part of the subject of its 'match': 'lentFrom' lends a place to be changed, which lies in 'self', and 'other.held' lies in 'other'; return a place in 'self', or declare 'returns T' to give a value
+error E2013: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:34:22: 'lentFrom' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = lentFrom(...).clone()'
 ```
 
 <!-- test: error.the-subject-is-changed-in-the-arm-before-the-return -->
@@ -1113,7 +1114,8 @@ error E3926: specs/lent-match-bindings/error.a-view-that-carries-what-a-binding-
 
 <!-- test: error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed -->
 ### A plain binding of a subject that cannot be lent to be changed
-Writing `mutates` before the binding would not help, so the message is what stands in the way of the subject.
+Writing `mutates` before the binding would not help, so the message is what stands in the way of the subject. One in
+another parameter is lent to be read, which a plain binding does, so only the change of it is refused.
 
 ```maxon
 type Box
@@ -1172,14 +1174,16 @@ end 'Holder'
 function main() returns ExitCode
 	var holder = Holder.make()
 	print("{holder.fromLetField()}\n")
+	let other = Boxed.some(Box.make())
+	_ = exchange(holder.fromParameter(other), value: "changed")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:28:26: 'b' is part of the subject of its 'match': 'fromParameter' lends a place to be changed, which lies in 'self', and 'other' lies in 'other'; return a place in 'self', or declare 'returns T' to give a value
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:35:26: 'b' is part of the subject of its 'match': 'fromLetField' lends a place to be changed, and 'self.fixed' lies in the let field 'fixed', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:42:26: 'b' is part of the subject of its 'match': 'fromValue' returns a borrowed place, and that subject is a value made here, which nothing owns once it returns; return a place in 'self', or declare 'returns T' to give a value
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:49:26: 'b' is part of the subject of its 'match': 'fromFallback' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value
+error E2013: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:59:22: 'fromParameter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = fromParameter(...).clone()'
 ```
 
 <!-- test: error.a-frozen-payload-itself-is-lent-to-be-changed -->

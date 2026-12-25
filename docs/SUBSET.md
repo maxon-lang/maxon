@@ -891,9 +891,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   lends one, and by one that gives a value only where the requirement's receiver is `let` and the value is a scalar that
   is not a float, the one kind whose borrow and value are the same word (`check.borrowIsValue`; `E3016` for any other: a call
   through the requirement would own nothing it could drop, and a view, which is no scalar, is written to an area it does not
-  give). A `mutates self` requirement lends a place to be changed, which a value
-  has none of, so only a method that lends one meets it; declare the method `returns borrowed`, or the requirement
-  without `borrowed`. A call through it, on a value of a type parameter or of the interface, is a
+  give). A `mutates self` requirement lends a place in `self` to be changed: a call through it is held to the signature alone
+  (`ast.declaresLendToChange`). A value has no such place, so only a method that lends one meets it; declare the method
+  `returns borrowed`, or the requirement without `borrowed`. A `mutates self` method whose body lends only to be read (below)
+  does not meet it either, which is `E3016` at the conformance, once the bodies are checked
+  (`check.verifyLendRequirements`). A call through it, on a value of a type parameter or of the interface, is a
   projection as a direct call is (`check.requirementCall` gives every such call the requirement's result), so it borrows
   the receiver and the lent arguments for as long as the caller uses the place. A send of it through an interface's handle
   lends nothing: the reply is a value of the sender's own (see "Interface handles"). A requirement that lends may throw, as a
@@ -967,16 +969,16 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
   call through a type parameter loads the value at the address where the requirement gives the value, and an interface
   value's table holds a stub that does (`ast.loadStub`).
-- **A `mutates self` method lends a place to be changed** (`ast.lendsToChange`), as Hylo's `inout` accessor does: `function
+- **A `mutates self` method whose every `return` gives a place in `self` lends it to be changed** (`ast.lendsToChange`), as
+  Hylo's `inout` accessor does: `function
   first(mutates self) returns borrowed Cell` gives a place that the caller assigns through (`p.first().n = 10`), passes to
   a `mutates` parameter (`bump(p.first().n)`), calls a `mutates self` method on, and reads as the form above lets it. The
-  place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, a place reached through a `let`
+  place lies in `self` alone (`check.requireLentToChange`): a place reached through a `let`
   field, the contents of a frozen value and a place that another method lends only to be read are `E3926`, while a lend of
-  a place that another `mutates self` method lends is one (`h.inner().first().n = 7`), and so is an element of a
+  a place that another such method lends is one (`h.inner().first().n = 7`), and so is an element of a
   collection that lies in `self` (`self.cells.get(0)`). A `let` field or frozen contents selected from a place that
-  another method lends are refused the same way. A place lent to be changed is changed at its address, so a String
-  literal, a cast of a
-  function value, a copy of a reference, and a try that gives a value on a failure are none (`E3926`), returned alone or
+  another method lends are refused the same way. A place lent to be changed is changed at its address, so a cast of a
+  function value, a copy of a reference, and a try that gives a value on a failure, both from `self`, are none (`E3926`), returned alone or
   by a branch of a conditional or a `match`; a try that leaves on a failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
   widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. A tuple that
@@ -994,6 +996,20 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   value, with no place of the caller's behind it, and lending it to be changed is not supported (`E9000`, at the
   return): `check` reports it for a type that is not generic, and a build for each instance of a generic type that is not
   held in place.
+- **A `mutates self` method that gives, on some `return`, what does not lie in `self` lends only to be read**, on every
+  `return`, as a method with a `let` receiver that reaches a `let` field on one does. `mutates self` says that the call
+  changes the receiver, and the body says what it lends: `function choose(mutates self, items Array with T) uses T returns
+  borrowed T` draws from `self` and gives an element of `items`. Such a `return` gives a place in another parameter, whatever its
+  convention, or a value that lies in nothing and that a method lending to be read may give: a String literal or a
+  scalar's value, a cast of a number among them. The method is then under the laws of the first form: a `let` field, frozen
+  contents, a converted place and a tuple written in a `return` are lent to be read, each value is given where it lends, and
+  a change through the lend is `E2013`. The result borrows what the returns lie in (`ast.lendsFrom`), and the receiver only
+  where one of them lies in `self`: `choose` may be called again while an element that it gave is used, and a change of
+  `items` meanwhile is `E3186`. The checker decides it of the module's methods together (`check.decideReading`), before the
+  passes that follow values, since one may give what another lends: a call of a method that is not decided says where its
+  place lies alone. It publishes with the module's facts the positions of each method that lends to be read, whatever they
+  are, and of none that lends to be changed (`ast.CallFacts.lentFrom`), so a body that starts or stops lending so has the
+  modules that call it checked and lowered again.
 - **A place of a byte-sized type that a call lends by address is one byte wide** (`ir.lentInByte`): of a type that an array
   packs into a byte (a byte range, an enum of at most 256 cases; `holding` for an element answers `heldPacked`), wherever
   the place lies. A packed element is lent as the address of its byte, `rt.bytes.elem` as a word's is `rt.array.elem`: the

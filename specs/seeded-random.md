@@ -29,6 +29,7 @@ and in every release. It can be worked out from what it gives, so it is never fo
 | `source.below(bound)` | a `RandomDraw` in `0 upto bound`, each value as likely |
 | `source.between(low, high: high)` | a `RandomInteger` from `low` to `high`, both included; a panic where `low` is above `high` |
 | `source.fraction()` | a multiple of 2^-53 in `[0, 1)` |
+| `source.choose(items)` | an element lent to be read, each as likely; `ArrayError.indexOutOfBounds` and no draw for an empty array |
 | `source.shuffle(items)` | the elements of an array in a random order, none copied |
 
 An element of any type is lent by `items.get` at the index that `source.below(count)` gives.
@@ -347,6 +348,145 @@ end 'main'
 4599589407457241028
 4588074606841797648
 4595166726256305564
+```
+
+<!-- test: seeded-random.choose-gives-the-pinned-elements -->
+Eight elements of ten, and the word after them.
+```maxon
+typealias Names = Array with String
+
+function main() returns ExitCode
+	var random = SeededRandom.create(42)
+	let names = ["ant", "bee", "cat", "dog", "eel", "fox", "gnu", "hen", "ibis", "jay"] as Names
+	for _ in 0 upto 8 'each'
+		print("{try random.choose(names) otherwise panic("ten names")} ")
+	end 'each'
+	print("next {random.draw()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+dog bee dog ant bee ibis cat ant next 13286178221859410550
+```
+
+<!-- test: seeded-random.choose-reaches-every-element-about-equally -->
+50,000 choices among five: each is expected 10,000 times with a standard deviation of 89, and each is within six of them.
+```maxon
+typealias Place = int(0 to 4)
+
+typealias Places = Array with Place
+
+typealias ChoiceTally = int(0 to 50000)
+
+typealias Tallies = Array with ChoiceTally
+
+function main() returns ExitCode
+	var random = SeededRandom.create(123)
+	let places = [0, 1, 2, 3, 4] as Places
+	var tallies = Tallies.create(0)
+	tallies.resize(5)
+	for _ in 0 upto 50000 'eachChoice'
+		let chosen = try random.choose(places) otherwise panic("five places")
+		let tally = try tallies.get(chosen as ElementIndex) otherwise panic("a tally for each place")
+		try tallies.set(chosen as ElementIndex, value: try tally + 1 otherwise panic("more choices than were made")) otherwise panic("a tally for each place")
+	end 'eachChoice'
+	for tally in tallies 'eachPlace'
+		if tally < 9463 or tally > 10537 'far'
+			print("a place came {tally} times\n")
+			return 1
+		end 'far'
+	end 'eachPlace'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: seeded-random.choose-from-an-empty-array-throws-and-draws-nothing -->
+The error is the one `get` throws, and the next draw is the seed's first.
+```maxon
+typealias Names = Array with String
+
+function main() returns ExitCode
+	var random = SeededRandom.create(42)
+	let none = Names.create(0)
+	let chosen = try random.choose(none) otherwise (error) 'empty'
+		print("{error.name} next {random.draw()}\n")
+		return 0
+	end 'empty'
+	print("chose {chosen}\n")
+	return 1
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+indexOutOfBounds next 7046028031539883035
+```
+
+<!-- test: seeded-random.choose-lends-an-element-that-cannot-be-copied-while-the-source-draws-on -->
+The element is the array's and not the source's, so the source may draw while it is read. A type parameter bounded by the
+interface lends as the type does.
+```maxon
+typealias CardRank = int(0 to 20)
+
+type Card is noncopyable
+	export var rank as CardRank
+
+	static function create(rank CardRank) returns Card
+		return Self{rank: rank}
+	end 'create'
+end 'Card'
+
+typealias Deck = Array with Card
+
+function show(deck Deck, mutates source R) uses R where R implements RandomSource
+	let card = try source.choose(deck) otherwise panic("a deck of five")
+	let other = try source.choose(deck) otherwise panic("a deck of five")
+	let drawn = source.below(10)
+	print("{card.rank} {other.rank} {drawn}\n")
+end 'show'
+
+function main() returns ExitCode
+	var deck = Deck.create(0)
+	for rank in 10 upto 15 'eachRank'
+		deck.push(Card.create(rank as CardRank))
+	end 'eachRank'
+	var random = SeededRandom.create(42)
+	show(deck, source: random)
+	let card = try random.choose(deck) otherwise panic("a deck of five")
+	print("{random.below(10)} {card.rank}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+11 10 3
+1 10
+```
+
+<!-- test: seeded-random.an-array-is-not-changed-while-a-chosen-element-is-read -->
+```maxon
+typealias Names = Array with String
+
+function main() returns ExitCode
+	var names = ["ant", "bee"] as Names
+	var random = SeededRandom.create(42)
+	let chosen = try random.choose(names) otherwise panic("two names")
+	names.push("cat")
+	print("{chosen}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: <fragment>:8:2: 'names' is lent to 'chosen', which is still used at line 9, so 'names' cannot be changed or moved here; copy what 'chosen' is bound to with '.clone()', or change it after the last use of 'chosen'
 ```
 
 <!-- test: seeded-random.an-element-that-cannot-be-copied-is-lent-at-a-drawn-index -->

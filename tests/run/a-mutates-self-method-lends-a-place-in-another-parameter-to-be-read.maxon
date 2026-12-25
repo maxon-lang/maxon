@@ -1,0 +1,143 @@
+// A 'mutates self' method that returns a place in another parameter lends it to be read, and the result borrows that parameter and
+// not the receiver: through an extension of an interface, called on the type, on a type parameter and on the interface's value,
+// a second call changes the receiver while the element of the first is used. One that returns a place in 'self' on another
+// return borrows both, and one that gives a String literal or a scalar's value borrows nothing for it.
+typealias Num = int(0 to 1000000)
+
+typealias Names = Array with String
+
+typealias Nums = Array with Num
+
+typealias Weight = float(0.0 to 100.0)
+
+typealias Weights = Array with Weight
+
+type Cell
+	export var n as Num
+	export var tag as String
+
+	static function make(n Num, tag String) returns Self
+		return Self{n: n, tag: tag.clone()}
+	end 'make'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+interface Source
+	function next(mutates self) returns Num
+end 'Source'
+
+extension Source
+	function choose(mutates self, items Array with T) uses T returns borrowed T throws ArrayError
+		let at = try self.next() as Count mod items.count() otherwise 0
+		return try items.get(at)
+	end 'choose'
+
+	function chooseTwice(mutates self, items Array with T) uses T returns borrowed T throws ArrayError
+		_ = try self.choose(items)
+		return try self.choose(items)
+	end 'chooseTwice'
+end 'Source'
+
+type Counter implements Source
+	var at as Num
+	export var last as String
+
+	static function make() returns Self
+		return Self{at: 0, last: "none yet"}
+	end 'make'
+
+	function next(mutates self) returns Num
+		self.at = try self.at + 1 otherwise 0
+		return try self.at - 1 otherwise 0
+	end 'next'
+
+	function lastOr(mutates self, other Names) returns borrowed String
+		if self.next() mod 2 == 0 then return self.last
+		return try other.get(0) otherwise panic("empty")
+	end 'lastOr'
+
+	function word(mutates self) returns borrowed String
+		return self.last if self.next() > 100 else "a literal"
+	end 'word'
+
+	function nextTwice(mutates self) returns borrowed Num
+		return try self.next() * 2 otherwise 0
+	end 'nextTwice'
+
+	function partOf(mutates self, mutates cell Cell) returns borrowed String
+		cell.n = self.next()
+		return cell.tag
+	end 'partOf'
+
+	function both(mutates self, a Cell, b Cell) returns borrowed (String, String)
+		_ = self.next()
+		return (a.tag, b.tag)
+	end 'both'
+
+	function sliced(mutates self, names Names) returns borrowed ArrayView with String
+		return try names.slice(0, endIndex: self.next() + 1) otherwise panic("range")
+	end 'sliced'
+end 'Counter'
+
+function byParameter(mutates source S, items Names) uses S returns borrowed String where S implements Source
+	let first = try source.choose(items) otherwise panic("empty")
+	let second = try source.choose(items) otherwise panic("empty")
+	print("{first} {second}\n")
+	return first
+end 'byParameter'
+
+function byInterface(mutates source Source, items Names)
+	let first = try source.choose(items) otherwise panic("empty")
+	let second = try source.chooseTwice(items) otherwise panic("empty")
+	print("{first} {second}\n")
+end 'byInterface'
+
+function givenAway(consumes c Counter) returns Num
+	return c.at
+end 'givenAway'
+
+function main() returns ExitCode
+	let names = ["ann", "bob", "cy"] as Names
+	var c = Counter.make()
+	let first = try c.choose(names) otherwise panic("empty")
+	let second = try c.choose(names) otherwise panic("empty")
+	c.last = "changed"
+	print("{first} {second} {c.last}\n")
+	print("{byParameter(c, items: names)}\n")
+	var boxed = Counter.make() as Source
+	byInterface(boxed, items: names)
+	print("{try c.choose([4, 5, 6] as Nums) otherwise 0} {try c.choose([1.5, 2.5] as Weights) otherwise 0.0}\n")
+	var cells = [Cell.make(1, tag: "one"), Cell.make(2, tag: "two")] as Cells
+	let cell = try c.choose(cells) otherwise panic("empty")
+	let other = try c.choose(cells) otherwise panic("empty")
+	print("{cell.tag} {other.tag} {cell.n}\n")
+	print("{c.lastOr(names)}\n")
+	print("{c.lastOr(names)}\n")
+	print("{c.word()}\n")
+	print("{c.nextTwice()}\n")
+	var lone = Cell.make(7, tag: "seven")
+	print("{c.partOf(lone)} {lone.n}\n")
+	let pair = c.both(lone, b: lone)
+	_ = c.next()
+	print("{pair.0} {pair.1}\n")
+	var few = Counter.make()
+	print("{few.sliced(names).count()}\n")
+	print("{givenAway(c)} {first}\n")
+	return 0
+end 'main'
+
+//> ann bob changed
+//> cy ann
+//> cy
+//> ann cy
+//> 5 2.5
+//> one two 1
+//> changed
+//> ann
+//> a literal
+//> 22
+//> seven 12
+//> seven seven
+//> 1
+//> 15 ann

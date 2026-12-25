@@ -552,7 +552,8 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	// A method of its own that lends no place in self to be written (ast.lendsByAddress) lends none as a 'mutates self' method
 	// either (requireLentToChange), so only a requirement, which has no body, may be told to be one.
 	if cursor then fix = "declare '{name}(mutates self)', which lends the cursor of a 'var' or a 'mutates' parameter to be changed, or {ownCursor}" if info.kind == ast.CallKind.callBound else ownCursor
-	fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' returns a borrowed place to be read, so what it gives cannot be {what}; {fix}")
+	let since = ", since a return of it gives what does not lie in its 'self'" if ast.declaresLendToChange(info.result, selfConv: info.selfConv) else ""
+	fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' returns a borrowed place to be read{since}, so what it gives cannot be {what}; {fix}")
 	return true
 end 'changesProjection'
 
@@ -588,7 +589,7 @@ end 'lendingPlace'
 // receiver is a place the caller may change (lendsWritably).
 function requireLentReceiverChangeable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, s OwnState)
 	var link = call
-	while not ast.lendsToChange(ownCall(o, node: link).result, selfConv: ownCall(o, node: link).selfConv) 'byAddress'
+	while not callLendsToChange(o.c, p: p, ms: ms, info: ownCall(o, node: link)) 'byAddress'
 		let receiver = ast.callReceiver(ms.tree(), e: link, kind: ownCall(o, node: link).kind)
 		link = projectionOf(o, ms: ms, e: receiver)
 		if link == 0 'place'
@@ -610,7 +611,7 @@ end 'requireLentReceiverChangeable'
 // has to the receiver; any other lend is read-only.
 function lendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
 	let info = sharedCall(o, node: call)
-	if ast.lendsToChange(info.result, selfConv: info.selfConv) then return true
+	if callLendsToChange(o.c, p: p, ms: ms, info: info) then return true
 	if not lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) then return false
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	return receiver != 0 and mayChangeReceiver(o, p: p, ms: ms, receiver: receiver)

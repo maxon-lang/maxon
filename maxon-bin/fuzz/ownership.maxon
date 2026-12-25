@@ -138,6 +138,7 @@ function drawnDoors() returns OwnershipDoors
 	for _ in 0 upto manyShapesWeight - 1 'more'
 		out.push(OwnershipDoor.returnedWords)
 		out.push(OwnershipDoor.functionHeld)
+		out.push(OwnershipDoor.lentParameter)
 		out.push(OwnershipDoor.walkedRead)
 	end 'more'
 	return out
@@ -272,7 +273,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		returnedCursor gives "A value that holds a borrow and owns nothing, as a cursor or a view, is what it borrows. A scalar lent to be changed by a record that owns nothing: its address lies in the record, so the record is not what it borrows. A scalar given to be read is its value"
 		returnedTupleItem gives "A view is returned by its words, whatever made it or holds it, so what it borrows is what the caller must lend. Take a view that is returned as a `let`: one that the function takes `consumes` is refused where it is returned"
 		returnedWords gives "A value put in a box, to be the interface that is returned, is the place that the value is, and a scalar is its value. A view that a function takes `consumes` or `destructs`, or that a record or a tuple it takes holds, is returned too, and borrows for the caller what the argument borrowed; a generic method that returns as borrowed the self it consumes is refused (E3926)"
-		lentParameter gives "The place lies in the parameters, self among them, that some return of the callee may give a place of ..., so the result borrows those of the arguments given to its let and mutates parameters, the receiver among them, for as long as the caller uses it ...; of the default of an argument the call leaves out: What the default makes lives as long as an argument written there would ...: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement (bound, returned ...) only where a binding keeps it ..., and is E3927 or E3926 otherwise"
+		lentParameter gives "The place lies in the parameters, self among them, that some return of the callee may give a place of ..., so the result borrows those of the arguments given to its let and mutates parameters, the receiver among them, for as long as the caller uses it ...; of the default of an argument the call leaves out: What the default makes lives as long as an argument written there would ...: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement (bound, returned ...) only where a binding keeps it ..., and is E3927 or E3926 otherwise; and of a 'mutates self' method: one that returns a place in another parameter on any return lends only to be read, and its result borrows what its returns lie in, the receiver only where one lies in 'self'"
 		heldPart gives "Wherever lowering evaluates an operand to a borrow of a managed place, then evaluates the next, then uses the borrow, the place stays borrowed through the next ...: each part of an interpolated string that is joined from what it reads. A later part that moves or changes the place is refused (E3186), whichever part it is"
 		heldOperand gives "the left operand of a string comparison while the right is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186): a.get(0) == wipe(a)"
 		heldArgument gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated ... so a call nested there that changes an overlapping place is refused too (E3186)"
@@ -1484,6 +1485,34 @@ function secondArgumentText(second SecondArgument) returns String
 	end 'second'
 end 'secondArgumentText'
 
+// LentBy is what a lentParameter case calls: a function, a method that changes its receiver before it returns the parameter, or
+// one that returns a String of its receiver instead, on the path every run takes, and the parameter on another.
+enum LentBy
+	function
+	method
+	receiver
+end 'LentBy'
+
+function lentByText(by LentBy) returns String
+	return match by 'by'
+		function gives "by a function"
+		method gives "by a method that changes its receiver"
+		receiver gives "by a method that returns its receiver's own"
+	end 'by'
+end 'lentByText'
+
+// lentOwner is the type of the receiver of a lentParameter case, with the method helper on it: its body counts the call and
+// runs the lines of body, or returns the receiver's own String before them where own.
+function lentOwner(name String, helper String, parameters String, own bool, body StringList) returns StringList
+	var fields = ["{kwVar} calls {kwAs} Tag", "{kwVar} own {kwAs} String"]
+	fields.append(makeMethod("{kwConsumes} own String", fields: "calls: 0, own: own"))
+	var lines = ["{kwSelf}.calls = 1"]
+	if own then lines.push("{kwIf} {kwSelf}.calls == 1 {kwThen} {kwReturn} {kwSelf}.own")
+	lines.append(body.clone())
+	fields.append(member(block("{kwFunction} {helper}({kwMutates} {kwSelf}, {parameters}) {kwReturns} {kwBorrowed} String", label: helper, body: lines)))
+	return block("{kwType} {name}", label: name, body: fields)
+end 'lentOwner'
+
 // lentValue is a value of a parameter of the function of a lentParameter case, its String made at run time: the String, or
 // for a shape that takes an element of a view the array of it.
 function lentArgument(shape LentShape, what String, from String = "pick") returns String
@@ -1492,10 +1521,10 @@ function lentArgument(shape LentShape, what String, from String = "pick") return
 	return text
 end 'lentArgument'
 
-// lentHelpers declares helper(a, b), which returns a, or b where second, as shape gives it, on the path every run takes, and
-// the function it gives it through where the shape has one. That function returns its second parameter where crossed, and is
+// lentHelpers declares helper(a, b), a function or a method of owner as by says, which returns a, or b where second, as shape
+// gives it, on the path every run takes but for a method that returns its receiver's own, and the function it gives it through where the shape has one. That function returns its second parameter where crossed, and is
 // declared before helper where first.
-function lentHelpers(shape LentShape, helper String, second bool, crossed bool, first bool) returns Blocks
+function lentHelpers(shape LentShape, helper String, by LentBy, owner String, second bool, crossed bool, first bool) returns Blocks
 	let returned = "b" if second else "a"
 	let other = "a" if second else "b"
 	let typeName = "Texts" if shape == LentShape.viewElement else "String"
@@ -1515,7 +1544,8 @@ function lentHelpers(shape LentShape, helper String, second bool, crossed bool, 
 		triedPlace gives ["{kwReturn} {tried(passed, fallback: quoted("none"))}"]
 		viewElement gives [empty, "{kwLet} v = {slice(returned, count: 1)}", "{kwReturn} {tried("v.get(0)", fallback: panicking("empty"))}"]
 	end 'body'
-	let outer = block("{kwFunction} {helper}(a {typeName}, b {typeName} = {lentArgument(shape, what: "default", from: "5")}) {lent}", label: helper, body: body)
+	let parameters = "a {typeName}, b {typeName} = {lentArgument(shape, what: "default", from: "5")}"
+	let outer = block("{kwFunction} {helper}({parameters}) {lent}", label: helper, body: body) if by == LentBy.function else lentOwner(owner, helper: helper, parameters: parameters, own: by == LentBy.receiver, body: body)
 	var inner = Blocks.create(0)
 	match shape 'inner'
 		direct or
@@ -1534,29 +1564,41 @@ end 'lentHelpers'
 // lentParameterCase calls a function of two parameters that returns one of them as a borrowed place, the second argument left
 // to its default, made in the call or a variable, and binds the result to a let or reads it in the call's own statement. The
 // second argument lends exactly where the function returns it: a bound result of one that ends with the statement is E3927,
-// and of a variable replaced before the result is read again E3186. Calmed, the result is a copy.
-function lentParameterCase(d CaseDraw, helper String, calm bool) returns CaseText
+// and of a variable replaced before the result is read again E3186. Called by a method that changes its receiver, the same
+// holds, and a second call and a change of the receiver go between, which break nothing where the method returns the parameter
+// alone. Where it may return the receiver's own too, the change of the receiver is the conflict. Calmed, the result is a copy.
+function lentParameterCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	let shape = chosen(rng, from: LentShape.allCases)
-	let second = chosen(rng, from: SecondArgument.allCases)
+	let by = chosen(rng, from: LentBy.allCases)
+	// What the default or a temporary leaves is the parameter's to break, and this method returns the receiver's own.
+	let second = SecondArgument.variable if by == LentBy.receiver else chosen(rng, from: SecondArgument.allCases)
+	let owner = "Lent{number}"
 	let returnsSecond = rng.chance(halfTheTime)
 	let bound = rng.chance(writtenPercent)
 	let crossed = rng.chance(halfTheTime)
 	let nextFirst = rng.chance(halfTheTime)
 	let held = second == SecondArgument.variable
+	let named = helper.clone() if by == LentBy.function else "o.{helper}"
 	let call = match second 'call'
-		omitted gives "{helper}(s)"
-		temporary gives "{helper}(s, b: {lentArgument(shape, what: "temporary")})"
-		variable gives "{helper}(s, b: t)"
+		omitted gives "{named}(s)"
+		temporary gives "{named}(s, b: {lentArgument(shape, what: "temporary")})"
+		variable gives "{named}(s, b: t)"
 	end 'call'
 	var body = ["{kwLet} s = {lentArgument(shape, what: "lender")}"]
-	if held then body.push("{introducer(d.changes)} t = {lentArgument(shape, what: "held")}")
-	let change = onlyIf(held and d.changes, line: "t = {lentArgument(shape, what: "changed")}")
+	if by != LentBy.function then body.push("{kwVar} o = {owner}.make({made("own")})")
+	let ownChanged = "o.own = {made("changed")}"
+	if held then body.push("{introducer(d.changes and by != LentBy.receiver)} t = {lentArgument(shape, what: "held")}")
+	let change = onlyIf(held and d.changes, line: ownChanged.clone() if by == LentBy.receiver else "t = {lentArgument(shape, what: "changed")}")
 	if not bound 'statement'
 		body.push(readText(call))
 		body.append(change)
 	end 'statement' else 'kept'
 		body.push("{kwLet} r = {copiedIf(call, calm: calm)}")
+		if by == LentBy.method 'again'
+			body.push(readText("o.{helper}(s, b: s)"))
+			body.push(ownChanged)
+		end 'again'
 		if held 'variable'
 			body.push(readText("r"))
 			body.append(arranged(d, conflict: change, read: [readText("r")]))
@@ -1568,12 +1610,12 @@ function lentParameterCase(d CaseDraw, helper String, calm bool) returns CaseTex
 			body.append(arranged(reading, conflict: [readText("other")], read: [readText("r")]))
 		end 'ended'
 	end 'kept'
-	var facts = "returns {"b" if returnsSecond else "a"} {lentShapeText(shape)}, b {secondArgumentText(second)}, {"bound to a let" if bound else "read in the call's statement"}"
-	if held then facts = "{facts}{writtenText(d.changes, what: "change of the var")}"
+	var facts = "returns {"b" if returnsSecond else "a"} {lentShapeText(shape)} {lentByText(by)}, b {secondArgumentText(second)}, {"bound to a let" if bound else "read in the call's statement"}"
+	if held then facts = "{facts}{writtenText(d.changes, what: "change of the {"receiver" if by == LentBy.receiver else "var"}")}"
 	if held and bound then facts = "{facts}{writtenText(d.readsAfter, what: "read after it")}"
 	var out = CaseText.make(body, facts: facts)
-	out.helpers = lentHelpers(shape, helper: helper, second: returnsSecond, crossed: crossed, first: nextFirst)
-	let lends = returnsSecond and bound
+	out.helpers = lentHelpers(shape, helper: helper, by: by, owner: owner, second: returnsSecond, crossed: crossed, first: nextFirst)
+	let lends = bound and (returnsSecond or by == LentBy.receiver)
 	if held 'replaced'
 		out.judged(lends and d.changes and d.readsAfter, broken: lends and d.straightRead(), code: diag.errExclusivity, shown: staleKinds())
 	end 'replaced' else 'dropped'
@@ -1957,7 +1999,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		returnedCursor gives returnedCursorCase(d, helper: helper, number: number, calm: calm)
 		returnedTupleItem gives returnedTupleItemCase(d, helper: helper, number: number, calm: calm)
 		returnedWords gives returnedWordsCase(d, helper: helper, number: number, calm: calm)
-		lentParameter gives lentParameterCase(d, helper: helper, calm: calm)
+		lentParameter gives lentParameterCase(d, helper: helper, number: number, calm: calm)
 		heldPart or
 		heldOperand or
 		heldArgument or

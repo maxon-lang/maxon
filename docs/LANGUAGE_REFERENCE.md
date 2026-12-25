@@ -8455,10 +8455,49 @@ depth, or the result of another such call. A place in a value that the function 
 parameter itself, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent
 (below). A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may
 change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
-`mutates self` method lends a place to be changed. A place in any other parameter is lent only to be read, whatever the
-parameter's convention, so what lends a place to be changed is a method of the type that holds the place. A string
-literal, a tuple literal, a cast and a `try` that gives a value on a failure give what is only read, so a `mutates self`
-method returns none of them (**E3926**).
+`mutates self` method whose every `return` lies in `self` lends a place to be changed. A place in any other parameter is
+lent only to be read, whatever the parameter's convention, so what lends a place to be changed is a method of the type that
+holds the place. A tuple literal over places of `self`, a cast of a function in `self` and a `try` that gives a value in
+`self` on a failure give what is only read, so a method that lends a place to be changed returns none of them (**E3926**).
+
+`mutates self` says that the call changes the receiver, not that it lends from it. A `mutates self` method that returns, on
+any `return`, a place in another parameter, or a string literal or a scalar's value, which lies in no place, lends what it
+returns only to be read, on every `return`: a change through it is **E2013**. Its result borrows what its `return`s lie in,
+so one that returns only places in a parameter may be called again while what it gave is used, and a change of the
+argument meanwhile is **E3186**; one that returns a place in `self` too borrows both.
+
+```maxon
+typealias Names = Array with String
+
+typealias Turn = int(0 to 1000)
+
+type Picker
+	var turn as Turn
+
+	static function create() returns Self
+		return Self{turn: 0}
+	end 'create'
+
+	function next(mutates self, names Names) returns borrowed String throws ArrayError
+		let at = try self.turn as Count mod names.count() otherwise 0
+		self.turn = try self.turn + 1 otherwise 0
+		return try names.get(at)
+	end 'next'
+end 'Picker'
+
+function main() returns ExitCode
+	let names = ["ann", "bob"] as Names
+	var picker = Picker.create()
+	let first = try picker.next(names) otherwise panic("empty")
+	let second = try picker.next(names) otherwise panic("empty") // changes picker while first is used
+	print("{first} {second}\n") // ann bob
+	return 0
+end 'main'
+```
+
+A call through an interface or a type parameter is held to the requirement's signature alone, so a requirement that takes
+`mutates self` and `returns borrowed` lends a place in `self` to be changed. A method that lends only to be read does not
+meet it: **E3016** at the conformance.
 
 Where the function lends no place to be changed, it may also return two kinds of value that lie in no place the caller
 lent:
@@ -8630,17 +8669,18 @@ element of an array it holds, a member of a tuple it holds, a union's or an `Opt
 the program writes and for a place a method lends. A lend gives its caller the access it would have to the place if it
 named the place itself:
 
-- A `mutates self` method lends a place to be changed, so it returns no place reached through a `let` field: **E3926**
+- A `mutates self` method that lends a place to be changed returns no place reached through a `let` field: **E3926**
   at the returned value. Declare the field `var`, or lend the place from a method with a read-only receiver, which
   lends it to be read.
 - A `let` field selected from a place that a call lends is read-only, as the same selection from a variable is:
-  **E2013** at the change (`h.first().letField = v`, `bump(h.first().letField)`), and **E3926** where a `mutates self`
-  method returns it.
+  **E2013** at the change (`h.first().letField = v`, `bump(h.first().letField)`), and **E3926** where a method that lends
+  to be changed returns it.
 - A method with a read-only receiver that returns a place reached through a `let` field on any `return` lends what it
-  returns only to be read, on whatever receiver it is called: a change through it is **E2013**.
+  returns only to be read, on whatever receiver it is called: a change through it is **E2013**. So does a `mutates self`
+  method that lends only to be read, which may return such a place.
 
 The contents of a [frozen value](#frozen-values) selected from a lent place are frozen as well: a change of them is
-**E3197**, and a `mutates self` method that returns them is **E3926**.
+**E3197**, and a `mutates self` method that lends to be changed and returns them is **E3926**.
 
 The caller's place borrows only what the function may return a place of, which the compiler reads from the function's
 body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary, or change while the result is used.
@@ -8655,7 +8695,7 @@ it, whatever the body does.
 A tuple is lent as any other value is: one that lies in `self` is changed where it lies, whole or item by item, and so is
 one that an instance of a generic type binds to its type parameter. A tuple that the `return` writes, as
 `return (name, count)` does, lends its items to be read only: a change through it is **E2013**, and a `mutates self`
-method that returns one is **E3926**.
+method that returns one of places in `self` alone is **E3926**.
 
 ```maxon
 typealias Amount = int(0 to 100)
@@ -8691,7 +8731,8 @@ typealias, a subtype as its parent) gives the converted value, to be read only (
 A cast that converts nothing of a record, a tuple or a container is the place itself, under the type that the cast names, and
 a method that returns one (`return row as Row`, `return names as Tags`) lends it as it lends the place. A cast of a number or
 of a function, to its own type too, makes a value, so a change through the lend cannot leave the range of the place: it is lent
-only to be read, and is **E3926** in a `mutates self` method.
+only to be read. A `mutates self` method that returns a cast of a number so lends only to be read, and one that returns a cast
+of a function in `self` is **E3926**.
 
 A method that returns what another such method lends is changed through where that one is, whatever order the two, their
 types and their modules are declared in. A call that a method makes of itself, directly or through others, decides nothing:

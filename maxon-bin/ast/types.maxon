@@ -5226,11 +5226,24 @@ export function awaitedLend(typing Typing, at NodeID) returns NodeID
 	return typing.awaitedLends.getOr(at as Count, fallback: 0 as NodeID)
 end 'awaitedLend'
 
-// lendsToChange is whether a function of a result convention and a receiver convention lends a place that the caller may
-// change, whatever its body: one that returns a borrowed place and takes `mutates self`, as Hylo's inout accessor does. One
-// that takes self as a let may lend such a place too, with its caller's access to the receiver (lendsByAddress).
-export function lendsToChange(result ResultConv, selfConv Convention) returns bool
+// declaresLendToChange is whether a declaration of a result convention and a receiver convention lends a place in self that the
+// caller may change, as Hylo's inout accessor does: it returns a borrowed place and takes `mutates self`. It decides alone where
+// no body does, for a requirement, which a call through a bound or an interface value is held to, and for a built-in.
+export function declaresLendToChange(result ResultConv, selfConv Convention) returns bool
 	return result == ResultConv.resultBorrowed and selfConv == Convention.convMutates
+end 'declaresLendToChange'
+
+// lendsToChange is whether the function f lends a place that the caller may change: it is declared so (declaresLendToChange),
+// and what each return of its body gives lies in self. A method so declared whose body gives, on some return, a place in
+// another parameter, or a value that lies in nothing, lends what it returns only to be read, on every return, and the check
+// records where that lies (CallFacts.lentFrom), which it does of no method that lends to be changed. A method that takes self
+// as a let may lend a place to change too, with its caller's access to the receiver (lendsByAddress).
+// typing is the typing of the module module, for the check of that module, whose typing is not the project's yet.
+export function lendsToChange(p Project, typing Typing, module diag.ModuleID, ft FuncSlot, funcReads FuncTable, f FuncID) returns bool
+	if f == noFunc then return false
+	let entry = funcEntry(ft, funcReads: funcReads, f: f)
+	if not declaresLendToChange(entry.result, selfConv: entry.selfConv) then return false
+	return lentRecordOf(p, typing: typing, module: module, ft: ft, funcReads: funcReads, f: f, position: 0 as Count) == LentRecord.none
 end 'lendsToChange'
 
 // lendsByAddress is whether a call of the function f is given the address of the place it lends rather than the value
@@ -5243,7 +5256,7 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	if f == noFunc then return false
 	let entry = funcEntry(ft, funcReads: funcReads, f: f)
 	if entry.result != ResultConv.resultBorrowed then return false
-	if lendsToChange(entry.result, selfConv: entry.selfConv) or entry.lendsPlace then return true
+	if entry.lendsPlace or lendsToChange(p, typing: typing, module: module, ft: ft, funcReads: funcReads, f: f) then return true
 	let origin = funcOrigin(ft, funcReads: funcReads, f: f)
 	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
 	if home == module then return typing.facts.lendsPlace.has(origin as Count)
@@ -5258,19 +5271,31 @@ end 'lendsByAddress'
 // typing is the typing of the module module, for the check of that module, whose typing is not the project's yet.
 export function lendsFrom(p Project, typing Typing, module diag.ModuleID, ft FuncSlot, funcReads FuncTable, call CallInfo, position Count) returns bool
 	if not call.kind.runsItsFunction() then return true
-	let origin = funcOrigin(ft, funcReads: funcReads, f: call.fn)
-	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
-	if home == module then return lentFromOf(typing.facts, f: origin, position: position)
-	// A built-in's module is none (below 0), and it has no body.
-	if home < 0 or modIndex(home) >= p.moduleCount() then return true
-	return lentFromOf(p.typingAt(modIndex(home)).facts, f: origin, position: position)
+	return lentRecordOf(p, typing: typing, module: module, ft: ft, funcReads: funcReads, f: call.fn, position: position) != LentRecord.lacks
 end 'lendsFrom'
 
-function lentFromOf(facts CallFacts, f FuncID, position Count) returns bool
+// LentRecord is what the check recorded of whether what a function lends may lie in a position of its calls
+// (CallFacts.lentFrom): nothing of the function, or a set that holds the position or lacks it.
+enum LentRecord
+	none
+	holds
+	lacks
+end 'LentRecord'
+
+function lentRecordOf(p Project, typing Typing, module diag.ModuleID, ft FuncSlot, funcReads FuncTable, f FuncID, position Count) returns LentRecord
+	let origin = funcOrigin(ft, funcReads: funcReads, f: f)
+	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
+	if home == module then return lentRecordIn(typing.facts, f: origin, position: position)
+	// A built-in's module is none (below 0), and it has no body.
+	if home < 0 or modIndex(home) >= p.moduleCount() then return LentRecord.none
+	return lentRecordIn(p.typingAt(modIndex(home)).facts, f: origin, position: position)
+end 'lentRecordOf'
+
+function lentRecordIn(facts CallFacts, f FuncID, position Count) returns LentRecord
 	var slot as Count
-	if not facts.lentFrom.find(f as Count, slot: slot) then return true
-	return facts.lentFrom.valueAt(slot).contains(position)
-end 'lentFromOf'
+	if not facts.lentFrom.find(f as Count, slot: slot) then return LentRecord.none
+	return LentRecord.holds if facts.lentFrom.valueAt(slot).contains(position) else LentRecord.lacks
+end 'lentRecordIn'
 
 // lendsAsView is whether a value of the type have, given to a let parameter of the type want, is lent as a view of the whole
 // array: have is an `Array with T` or a `FixedArray` of T, whose box is an array's, and want an `ArrayView with T` of the same

@@ -1,0 +1,100 @@
+// A 'mutates self' requirement that 'returns borrowed' lends a place in 'self' to be changed, and a call through it is held to
+// that alone, so a method whose body gives, on some return, a place in another parameter or a String literal does not meet it
+// (E3016 at the conformance): the type's own method, one an extension declares the conformance with, and one an extension of
+// an interface adds. One that gives a place in 'self' on every return meets it, and is changed through it.
+typealias Num = int(0 to 1000)
+
+type Cell
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Cell'
+
+interface Slots
+	function slot(mutates self, other Cell) returns borrowed Cell
+end 'Slots'
+
+interface Named
+	function name(mutates self) returns borrowed String
+end 'Named'
+
+type Fits implements Slots
+	var own as Cell
+
+	static function make() returns Self
+		return Self{own: Cell.make(1)}
+	end 'make'
+
+	function slot(mutates self, other Cell) returns borrowed Cell
+		self.own.n = other.n
+		return self.own
+	end 'slot'
+end 'Fits'
+
+type Foreign implements Slots
+	var own as Cell
+
+	static function make() returns Self
+		return Self{own: Cell.make(1)}
+	end 'make'
+
+	function slot(mutates self, other Cell) returns borrowed Cell
+		if other.n > 5 then return self.own
+		return other
+	end 'slot'
+end 'Foreign'
+
+type Later
+	var own as Cell
+
+	static function make() returns Self
+		return Self{own: Cell.make(1)}
+	end 'make'
+
+	function slot(mutates self, other Cell) returns borrowed Cell
+		self.own.n = 2
+		return other
+	end 'slot'
+end 'Later'
+
+extension Later implements Slots
+end 'Later'
+
+interface Reset
+	function reset(mutates self)
+end 'Reset'
+
+extension Reset
+	function name(mutates self) returns borrowed String
+		self.reset()
+		return "reset"
+	end 'name'
+end 'Reset'
+
+type Added implements Reset, Named
+	var own as Cell
+
+	static function make() returns Self
+		return Self{own: Cell.make(1)}
+	end 'make'
+
+	function reset(mutates self)
+		self.own.n = 0
+	end 'reset'
+end 'Added'
+
+function changed(mutates s Slots, by Cell)
+	s.slot(by).n = 9
+end 'changed'
+
+function main() returns ExitCode
+	var fits = Fits.make() as Slots
+	changed(fits, by: Cell.make(3))
+	return 0
+end 'main'
+
+// expect-error: E3016 at 36:6 containing 'Foreign.slot' cannot meet 'Slots.slot'
+// expect-error: E3016 at 62:11 containing 'Later.slot' cannot meet 'Slots.slot'
+// expect-error: E3016 at 76:6 containing 'Reset.name' cannot meet 'Named.name'

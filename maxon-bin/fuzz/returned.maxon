@@ -388,16 +388,32 @@ type PayloadCase
 	end 'emptied'
 end 'PayloadCase'
 
+// PayloadUse is how the function of a case lends the place that it returns.
+enum PayloadUse
+	read = "lent to be read"
+	value = "lent as its value by a method that changes its receiver"
+	changed = "lent to be changed"
+
+	// of is the use of spot, a place in subject, by a method that takes 'mutates self' where changed: a scalar of a union that ends
+	// with the method lies in no place of its receiver, so its value is what the caller is given.
+	static function of(spot PayloadSpot, subject PayloadSubject, changed bool) returns PayloadUse
+		if not changed then return PayloadUse.read
+		return PayloadUse.value if spot.scalar() and outlived(subject) else PayloadUse.changed
+	end 'of'
+end 'PayloadUse'
+
 // payloadReturnedCase returns what a match binds, or a place inside it, as borrowed: E3926 where the union ends with the
 // function, unless a scalar is read out of it, which leaves as its value, or where the payload itself is lent to be changed
 // and the union has no place of it. The caller reads what it was lent after the stack and the freed heap are written over, and
-// writes through a lend to be changed. A scalar may be read after the union it came from is emptied. Calmed, the function
+// writes through a lend to be changed. A scalar may be read after the union it came from is emptied. One of a union that ends
+// with a method that changes its receiver is lent as its value, to be read, so nothing writes through it. Calmed, the function
 // returns a copy.
 function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
 	let c = PayloadCase.draw(rng, number: number, calm: calm)
 	let spot = c.spot.clone()
 	let receiver = c.receiver()
+	let use = PayloadUse.of(spot, subject: c.subject, changed: c.changed)
 	let emptied = not c.changed and spot.scalar() and receiver != "" and d.changes
 	var body = StringList.create(0)
 	if receiver != "" 'held'
@@ -411,7 +427,7 @@ function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseTe
 	if emptied then body.push(c.emptied())
 	body.push("overwrite()")
 	body.push("mustRead({shownValue(returned, e: "r")}, want: {shownValue(returned, e: spot.of("wanted"))})")
-	if c.changed 'write'
+	if use == PayloadUse.changed 'write'
 		let written = payloadValue(returned, what: "written", from: "900")
 		if calm 'copy'
 			body.push("{kwVar} w = {c.call()}")
@@ -422,12 +438,10 @@ function payloadReturnedCase(d CaseDraw, number Count, calm bool) returns CaseTe
 			body.push("mustRead({receiver}.now(), want: {shownValue(returned, e: written)})")
 		end 'lent'
 	end 'write'
-	let use = "lent to be changed" if c.changed else "lent to be read"
 	let after = ", the union emptied after the read" if emptied else ""
-	var out = CaseText.make(body, facts: "{c.form.rawValue} {c.subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use}{after}")
+	var out = CaseText.make(body, facts: "{c.form.rawValue} {c.subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use.rawValue}{after}")
 	out.helpers = c.declarations()
-	// Lent to be changed, a scalar is the address of its place, which ends with the union.
-	let ruled = (outlived(c.subject) and (c.changed or not spot.scalar())) or c.itselfLost()
+	let ruled = (outlived(c.subject) and not spot.scalar()) or (c.itselfLost() and use == PayloadUse.changed)
 	// A tagged word's payload lent to be changed is an address that the callee never takes.
 	let shown = movedKinds() if c.itselfLost() and c.form == PayloadForm.tagged else staleKinds()
 	out.judged(ruled, broken: ruled, code: diag.errBorrowedReturn, shown: shown)
@@ -1039,8 +1053,8 @@ function countedOf(name String, base String) returns String
 end 'countedOf'
 
 // returnedCursorCase returns what a cursor or a record of a view gives: E3926 or E3927 where what it borrows ends with the
-// function or the statement. A scalar that a record gives by its address lies in the record, so E3926 where the record is
-// the function's own, and E3186 where the record is passed to be changed beside it. A caller that changes what a cursor
+// function or the statement. A scalar that a record gives by its address lies in the record, so E3186 where the record is
+// passed to be changed beside it; of a record of the function's own it leaves as its value. A caller that changes what a cursor
 // borrows is E3186. Calmed, the function returns a copy.
 function returnedCursorCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
@@ -1117,7 +1131,8 @@ function scalarCaller(opening StringList, copied StringList, lent String, after 
 	return CaseText.make(calls, facts: facts.clone())
 end 'scalarCaller'
 
-// changedScalarCase writes through a scalar lent to be changed, which a record of the method's own gives where not sound.
+// changedScalarCase writes through a scalar that a method which changes its receiver lends out of it. Where not sound, a record
+// of the method's own gives the scalar, which lies in nothing of the receiver, so the caller is given its value and reads it.
 function changedScalarCase(sound bool, helper String, number Count, calm bool) returns CaseText
 	let counted = "Own{number}Counted"
 	let holder = "Own{number}Holder"
@@ -1134,10 +1149,11 @@ function changedScalarCase(sound bool, helper String, number Count, calm bool) r
 	let counter = block("{kwFunction} counter({kwMutates} {kwSelf}) {kwReturns} {returned}", label: "counter", body: body)
 	helpers.push(recordOf("{kwType} {holder}", name: holder, fields: fields, parameters: "pick Tag", initial: "names: textsOf(pick), n: pick", method: counter))
 	let copied = ["{kwVar} w = h.counter()", "overwritten(w, value: 7 {kwAs} Tag)", printed("w")]
-	let facts = "a scalar of a record lent to be changed, {"of its own field" if sound else "of a record of its own"}"
-	var out = scalarCaller(["{kwVar} h = {holder}.make(pick)"], copied: copied, lent: "overwritten(h.counter(), value: 7 {kwAs} Tag)", after: "h.n", calm: calm, facts: facts)
+	let facts = "a scalar of a record lent to be changed, {"of its own field" if sound else "of a record of its own, whose value is read"}"
+	let used = "overwritten(h.counter(), value: 7 {kwAs} Tag)" if sound else printed("h.counter()")
+	var out = scalarCaller(["{kwVar} h = {holder}.make(pick)"], copied: copied, lent: used, after: "h.n", calm: calm, facts: facts)
 	out.helpers = helpers
-	out.judged(not sound, broken: not sound, code: diag.errBorrowedReturn, shown: freedKinds())
+	out.judged(false, broken: false, code: diag.errBorrowedReturn, shown: freedKinds())
 	return out
 end 'changedScalarCase'
 

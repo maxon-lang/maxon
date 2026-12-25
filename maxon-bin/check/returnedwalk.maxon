@@ -6,31 +6,36 @@
 // through what it stands for (standingOf), and through what the pass has it hold (heldBy) only where it stands for itself.
 
 // ReturnedWalk is a walk of one returned value: law is what a refusal says of where the walk is, found what the summary has
-// noted, and followed the locals the walk has gone through. judges is whether it is the law's.
+// noted, and followed the locals the walk has gone through. judges is whether it is the law's. traces is whether it goes
+// through a scalar to the place that the scalar is read from, as decideReading asks.
 type ReturnedWalk
 	export var law as LentWalk
 	export var found as LentFound
 	export var followed as Followed
 	export let judges as bool
+	export let traces as bool
 
-	static function make(consumes law LentWalk, judges bool) returns Self
-		return Self{law: law, found: LentFound.new(), followed: Followed.new(), judges: judges}
+	static function make(consumes law LentWalk, judges bool, traces bool = false) returns Self
+		return Self{law: law, found: LentFound.new(), followed: Followed.new(), judges: judges, traces: traces}
 	end 'make'
 end 'ReturnedWalk'
 
 // followReturned follows what a return of the operand e gives: each value it may give, a tuple item by item (followItem).
 function followReturned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
 	for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: e) 'values'
-		let value = given.value
-		if ms.tree().kindOf(value) != ast.NodeKind.tupleExpr 'place'
-			followPlace(o, p: p, ms: ms, e: value, walk: walk)
-			continue 'values'
-		end 'place'
-		for item in partsOf(o, literal: value) 'items'
-			followItem(o, p: p, ms: ms, e: item, walk: walk)
-		end 'items'
+		followReturnedValue(o, p: p, ms: ms, e: given.value, walk: walk)
 	end 'values'
 end 'followReturned'
+
+function followReturnedValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
+	if ms.tree().kindOf(e) != ast.NodeKind.tupleExpr 'place'
+		followPlace(o, p: p, ms: ms, e: e, walk: walk)
+		return
+	end 'place'
+	for item in partsOf(o, literal: e) 'items'
+		followItem(o, p: p, ms: ms, e: item, walk: walk)
+	end 'items'
+end 'followReturnedValue'
 
 // partsOf are the parts of the record or tuple literal, 0 for a field that it leaves to its default.
 function partsOf(o Ownership, literal ast.NodeID) returns ast.NodeIDList
@@ -59,7 +64,7 @@ end 'followItem'
 function followPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
 	if walk.law.changing 'changing'
 		if refusesForm(o, p: p, ms: ms, e: e, walk: walk.law) then return
-	end 'changing' else if leavesAsValue(o, p: p, ms: ms, e: e) 'scalar'
+	end 'changing' else if not walk.traces and leavesAsValue(o, p: p, ms: ms, e: e) 'scalar'
 		return
 	end 'scalar'
 	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: e))
@@ -100,15 +105,29 @@ function followLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if walk.law.changing and refusesLendToChange(o, p: p, ms: ms, e: e, call: call, site: site, walk: walk) then return
 	let result = ownType(o, node: call)
 	let info = sharedCall(o, node: call)
+	if walk.traces and givesScalar(o, p: p, ms: ms, info: info, result: result) 'value'
+		walk.found.apart = true
+		return
+	end 'value'
 	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: result) and lendsAtAddress(o.c, p: p, ms: ms, info: info)
+	// A scalar traced past givesScalar is given at its address, which lies in the lender itself.
+	let inPlace = walk.traces and not ast.lendsPlace(ms.types, reads: p.types, t: result)
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
-		let view = words or standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
+		let view = words or not inPlace and standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
 		match lender.lender 'lender'
 			written(value) then followGiven(o, p: p, ms: ms, e: value, view: view, site: site, walk: walk)
 			omitted(at, place) then meetDefault(o, p: p, ms: ms, site: at, place: place, view: view, walk: walk)
 		end 'lender'
 	end 'lenders'
 end 'followLent'
+
+// givesScalar is whether the call of info, whose result is of the type result, gives a scalar and not the place it is read from. A
+// method of the module that decideReading has not decided yet is followed to what it lends from.
+function givesScalar(o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID) returns bool
+	if ast.lendsPlace(ms.types, reads: p.types, t: result) or lendsAtAddress(o.c, p: p, ms: ms, info: info) then return false
+	let own = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).module == o.c.modID
+	return not own or not ast.declaresLendToChange(info.result, selfConv: info.selfConv)
+end 'givesScalar'
 
 // followGiven follows e, which a call or a local is given: its place, or, where view says that it stands for that, what it
 // borrows.
@@ -133,7 +152,9 @@ function followValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let lasts = outlivesStatement(o, p: p, ms: ms, e: e) if walk.law.borrowedAt.isSome() else isStaticString(ms, e: e)
 	if not lasts 'made'
 		meetMadeValue(o, p: p, site: site, fallback: fallback, walk: walk)
-	end 'made' else if walk.law.changing 'readOnly'
+	end 'made' else if not walk.judges 'noted'
+		walk.found.apart = true
+	end 'noted' else if walk.law.changing 'readOnly'
 		refuseReturn(o, p: p, walk: walk.law, site: site, code: walk.law.code, msg: "'{walk.law.fnName}' lends a place to be changed, and a String literal is only read; return a place in 'self', or declare 'returns T' to give a value")
 	end 'readOnly'
 end 'followValue'
@@ -284,7 +305,9 @@ function followMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		followParts(o, p: p, ms: ms, e: n, parts: partsOf(o, literal: n), site: site, walk: walk)
 	end 'literal' else if not borrowsNothing(o, p: p, ms: ms, e: n) 'made'
 		meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
-	end 'made'
+	end 'made' else 'data'
+		walk.found.apart = true
+	end 'data'
 	for value in from 'values'
 		followHeld(o, p: p, ms: ms, e: value, site: site, walk: walk)
 	end 'values'
@@ -343,7 +366,8 @@ function followArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'followArgument'
 
 // followAwaited is followHeld of the value that the await e gives: what the call its promise started would give. What a named
-// promise was lent the pass alone knows (Ownership.promised), so the summary does not follow one.
+// promise was lent the pass alone knows (Ownership.promised), so the summary does not follow one, and takes it to lie outside
+// 'self' too, as it does what a local of the function borrows (meetRoot).
 function followAwaited(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
 	let promise = placeThrough(o, ms: ms, e: ast.awaitExprE(ms.tree(), id: e))
@@ -360,6 +384,7 @@ function followAwaited(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			return
 		end 'bound'
 	end 'named'
+	walk.found.apart = true
 	meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
 end 'followAwaited'
 
@@ -387,6 +412,7 @@ function meetRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		walk.found.positions.push(lentPosition(o, p: p, ms: ms, root: root))
 	end 'passed' else 'local'
 		walk.found.every = true
+		if asked == Asked.borrows then walk.found.apart = true
 	end 'local'
 end 'meetRoot'
 
@@ -415,16 +441,23 @@ function meetMadeValue(mutates o Ownership, p ast.Project, site diag.U32, fallba
 end 'meetMadeValue'
 
 // meetDefault is the default of the value that the site leaves out at place, or what it borrows where view says it stands for
-// that. It lies in no position of the function, and the summary must not judge it: the judgement is kept, and would be kept
-// from facts that are not final.
+// that. It lies in no position of the function, and the summary notes that alone: a judgement of it would be kept, and from
+// facts that are not final.
 function meetDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool, mutates walk ReturnedWalk)
-	if walk.judges then requireDefaultLasts(o, p: p, ms: ms, site: site, place: place, view: view, walk: walk.law)
+	if walk.judges 'law'
+		requireDefaultLasts(o, p: p, ms: ms, site: site, place: place, view: view, walk: walk.law)
+	end 'law' else 'summary'
+		walk.found.apart = true
+	end 'summary'
 end 'meetDefault'
 
 // meetBorrowedDefault is meetDefault where a value borrows what the default of the value that e leaves out at place borrows,
 // or is.
 function meetBorrowedDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, place Count, site diag.U32, mutates walk ReturnedWalk)
-	if not walk.judges then return
+	if not walk.judges 'summary'
+		walk.found.apart = true
+		return
+	end 'summary'
 	var borrowed = OwnBorrows.new()
 	addDefaultBorrows(o, p: p, ms: ms, site: e, place: place, fallback: false, out: borrowed)
 	followFound(o, p: p, ms: ms, e: e, found: borrowed, site: site, walk: walk)

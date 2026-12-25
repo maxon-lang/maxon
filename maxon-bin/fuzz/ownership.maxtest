@@ -946,8 +946,8 @@ test 'every union, subject, place and lend of a returned payload is drawn'
 			if changed and form == PayloadForm.stringed then continue 'lends'
 			for spot in payloadSpots(form, changed: changed) 'spots'
 				for subject in payloadSubjects(changed) 'subjects'
-					let use = "lent to be changed" if changed else "lent to be read"
-					shapes.push("{form.rawValue} {subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use}")
+					let use = PayloadUse.of(spot, subject: subject, changed: changed)
+					shapes.push("{form.rawValue} {subject.rawValue}, {spot.selected.rawValue} of its {spot.carried.rawValue} {use.rawValue}")
 				end 'subjects'
 			end 'spots'
 		end 'lends'
@@ -1040,7 +1040,8 @@ end 'a lent tuple is changed each way through every reach'
 // 'function first(a Nums, b Nums = numbers(5)) returns borrowed Nums' returns only a, so 'let a = first(xs)' and
 // 'let b = first(xs, b: numbers(7))' run, as 'in the statement' does; and of
 // tests/errors/a-default-that-a-callee-may-return-ends-with-the-statement.maxon, where 'either' may return b, so
-// 'let r = either(xs, which: true)' is E3927. A variable passed as b is held only where the function returns b.
+// 'let r = either(xs, which: true)' is E3927. A variable passed as b is held only where the function returns b, and so it is by a
+// method that changes its receiver, which holds the receiver only where it may return the receiver's own.
 test 'a borrowed result lies in the second argument exactly where the callee returns it'
 	var rng = Rand.new(1)
 	for _ in 0 upto drawnCases * 4 'draws'
@@ -1048,8 +1049,9 @@ test 'a borrowed result lies in the second argument exactly where the callee ret
 		let returnsSecond = containsText(written.facts, needle: "returns b ")
 		let bound = containsText(written.facts, needle: "bound to a let")
 		let held = containsText(written.facts, needle: "b a var")
-		let replaced = containsText(written.facts, needle: ", change of the var") and containsText(written.facts, needle: ", read after it")
-		let refuses = returnsSecond and bound and (not held or replaced)
+		let ownReturned = containsText(written.facts, needle: lentByText(LentBy.receiver))
+		let replaced = containsText(written.facts, needle: ", change of the {"receiver" if ownReturned else "var"}") and containsText(written.facts, needle: ", read after it")
+		let refuses = (returnsSecond or ownReturned) and bound and (not held or replaced)
 		if written.ruled != refuses then panic("fuzz: {written.facts}: refused where the callee gives no place of what ends or changes, or accepted where it does")
 		let code = diag.errExclusivity if held else diag.errBorrowEscapes
 		if refuses and not written.codes.contains(code) then panic("fuzz: {written.facts}: it is refused with a code other than {code}")
@@ -1059,12 +1061,14 @@ test 'a borrowed result lies in the second argument exactly where the callee ret
 		for second in SecondArgument.allCases 'seconds'
 			for returned in ["a", "b"] 'returns'
 				for used in ["bound to a let", "read in the call's statement"] 'uses'
-					shapes.push("returns {returned} {lentShapeText(shape)}, b {secondArgumentText(second)}, {used}")
+					for by in LentBy.allCases 'callees'
+						if by != LentBy.receiver or second == SecondArgument.variable then shapes.push("returns {returned} {lentShapeText(shape)} {lentByText(by)}, b {secondArgumentText(second)}, {used}")
+					end 'callees'
 				end 'uses'
 			end 'returns'
 		end 'seconds'
 	end 'shapes'
-	requireShapes(rng, door: OwnershipDoor.lentParameter, shapes: shapes)
+	requireShapes(rng, door: OwnershipDoor.lentParameter, shapes: shapes, draws: drawnCases * 8)
 end 'a borrowed result lies in the second argument exactly where the callee returns it'
 
 test 'a scalar is lent from a view to be read'

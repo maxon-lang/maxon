@@ -21,7 +21,8 @@ A `returns borrowed T` function returns a place that the caller lent, however th
   call, and what it borrows is the caller's.
 - **A scalar** is returned as its value, which lies in nothing, but by a method that lends it at its address in `self`.
 - **A value put in a box**, to be the interface that is returned, is the place that the value is, and a scalar is its value.
-- **A place lent to be changed** is a place in `self`, whatever its type.
+- **A place lent to be changed** is a place in `self`, whatever its type. A `mutates self` method that returns a place in
+  another parameter, or a value that lies in no place, on any `return` lends only to be read on every one.
 
 Each case here is a program that is refused. The programs that are accepted are in the corpus.
 
@@ -359,7 +360,7 @@ error E3900: specs/returned-places/error.branch-a-conditional-that-is-an-argumen
 
 <!-- test: error.branch-a-literal-lent-to-be-changed -->
 ### A literal branch of a place lent to be changed
-A literal is only read.
+A literal is only read, so the method lends the field only to be read too.
 
 ```maxon
 type Shelf
@@ -375,11 +376,14 @@ type Shelf
 end 'Shelf'
 
 function main() returns ExitCode
+	var shelf = Shelf.make()
+	print("{shelf.pick(true)}\n")
+	_ = exchange(shelf.pick(true), value: "new")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/returned-places/error.branch-a-literal-lent-to-be-changed.maxon:10:31: 'pick' lends a place to be changed, and a String literal is only read; return a place in 'self', or declare 'returns T' to give a value
+error E2013: specs/returned-places/error.branch-a-literal-lent-to-be-changed.maxon:17:21: 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = pick(...).clone()'
 ```
 
 <!-- test: error.branch-a-change-of-either-parameter -->
@@ -1297,8 +1301,9 @@ error E3926: specs/returned-places/error.box-lent-to-be-changed.maxon:43:10: 'sh
 ```
 
 <!-- test: error.let-a-scalar-lent-to-be-changed -->
-### A scalar and a view held in a local, lent to be changed
-A change would reach the local's word alone, whatever the type of the place.
+### A scalar and a view held in a local, lent by a method that changes its receiver
+A change would reach the local's word alone, whatever the type of the place. A scalar is lent as its value, to be read, so its
+change is refused, and a view of the receiver's is refused where it is returned.
 
 ```maxon
 typealias Turns = int(0 to 100)
@@ -1326,14 +1331,19 @@ type Board
 	end 'viewed'
 end 'Board'
 
+function changed(mutates board Board)
+	_ = exchange(board.number(), value: 5)
+	_ = exchange(board.made(), value: 5)
+end 'changed'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:14:10: 'number' lends a place to be changed, which lies in 'self', and 'n' lies in 'n'; return a place in 'self', or declare 'returns T' to give a value
-error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:18:10: 'made' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a place in 'self', or declare 'returns T' to give a value
 error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:23:10: 'viewed' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:28:21: 'number' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = number(...).clone()'
+error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:29:21: 'made' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = made(...).clone()'
 ```
 
 <!-- test: error.for-over-a-local -->
@@ -2387,8 +2397,8 @@ error E3926: specs/returned-places/error.cursor-that-owns-storage.maxon:40:10: '
 ```
 
 <!-- test: error.cursor-a-scalar-of-a-record-that-owns-nothing -->
-### A scalar lent to be changed by a record that owns nothing
-Its address lies in the record, so the record is not what it borrows.
+### A scalar that a record which owns nothing lends to be changed, returned by another method
+Its address lies in the record, which ends with the method, so what leaves is its value, only to be read.
 
 ```maxon
 typealias Names = Array with String
@@ -2419,12 +2429,16 @@ type Holder
 	end 'counter'
 end 'Holder'
 
+function changed(mutates holder Holder)
+	_ = exchange(holder.counter(), value: 5)
+end 'changed'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/returned-places/error.cursor-a-scalar-of-a-record-that-owns-nothing.maxon:26:10: 'counter' lends a place to be changed, which lies in 'self', and 'box' lies in 'box'; return a place in 'self', or declare 'returns T' to give a value
+error E2013: specs/returned-places/error.cursor-a-scalar-of-a-record-that-owns-nothing.maxon:31:22: 'counter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = counter(...).clone()'
 ```
 
 <!-- test: error.cursor-a-scalar-given-at-its-address-by-a-record-that-owns-nothing -->

@@ -807,9 +807,11 @@
   runs after the caller's use of it. A projection borrows, for as long as the caller uses it, those of its arguments
   that the callee may return a place of, which the compiler proves from the callee's body, where Hylo's borrows them
   all; it borrows them all where no body decides. Its `return` of the contents of a frozen value is this compiler's too. Its
-  `mutates` form is a method with a `mutates self` receiver, which lends a place the caller may change (Hylo's `inout`
-  accessor), so no place it returns is reached through a `let` field (`E3926`). A method with a `let` receiver that
-  returns such a place lends it only to be read.
+  `mutates` form is a method with a `mutates self` receiver whose every `return` lies in `self`, which lends a place the
+  caller may change (Hylo's `inout` accessor), so no place it returns is reached through a `let` field (`E3926`). A method
+  with a `let` receiver that returns such a place lends it only to be read, and so does a `mutates self` method that returns
+  a place in another parameter, whose receiver the call changes and the result does not borrow, where Hylo's `inout`
+  accessor yields a place of `self` alone.
 - `extension`: its target is `int` or a type's name and takes no `with` (a syntax error: an extension of a generic type extends every
   instance of it, and the conversion warns of one that writes type arguments). There is no `typealias` in the extension of an enum or a union, and none of `Set` or other library types
   the compiler does not have. A typealias of an extension of an interface names the interface's associated types as its

@@ -556,8 +556,8 @@ end 'ReplyStopped'
 
 Use `Random` for keys, nonces, tokens and seeds: what it gives cannot be predicted. Use
 [`SeededRandom`](#seededrandom) for simulations, tests and games, where a seed has to repeat a run, and never for
-a key. Both implement [`RandomSource`](#randomsource), which gives them `below`, `between`, `fraction` and
-`shuffle`.
+a key. Both implement [`RandomSource`](#randomsource), which gives them `below`, `between`, `fraction`,
+`choose` and `shuffle`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -594,6 +594,7 @@ type. A type provides `draw` and `bytes`, and every `RandomSource` has the metho
 | `RandomSource.below(mutates self, bound RandomBound)` | `RandomDraw` | An integer from 0 to `bound - 1`, each equally likely, for any bound up to `u64.max`. |
 | `RandomSource.between(mutates self, low RandomInteger, high RandomInteger)` | `RandomInteger` | An integer from `low` to `high`, both included, each equally likely. A panic where `low` is above `high`. |
 | `RandomSource.fraction(mutates self)` | `RandomFraction` | A number in `[0, 1)`: the top 53 bits of one draw times 2^-53, each such multiple equally likely. |
+| `RandomSource.choose(mutates self, items Array with T)` | `borrowed T` | An element of `items`, lent to be read, each equally likely. An empty array takes no draw and throws `ArrayError.indexOutOfBounds`. |
 | `RandomSource.shuffle(mutates self, mutates items Array with T)` | — | Puts the elements of `items` in a random order, each order equally likely. No element is copied or dropped, so it takes elements that cannot be copied. |
 
 | Name | Definition |
@@ -604,8 +605,8 @@ type. A type provides `draw` and `bytes`, and every `RandomSource` has the metho
 | `RandomInteger` | `int(i64.min to i64.max)` |
 | `RandomFraction` | `float(0.0 to 1.0)` |
 
-For an element of an array taken at random, ask `items.get` for the index `source.below(count) as ElementIndex`, where
-`count` is `items.count() as RandomBound`, as the program below does.
+What `choose` lends is the array's: the source may draw again while the element is read, and the array may not change
+until its last use.
 
 A function takes either source through a type parameter bounded by `RandomSource`:
 
@@ -626,8 +627,7 @@ function main() returns ExitCode
 		print("{card}")
 	end 'cards'
 	print("\n{random.between(1, high: 6)} {random.between(-10, high: 40)} {random.fraction()}\n")
-	let count = try deck.count() as RandomBound otherwise panic("an empty deck")
-	let card = try deck.get(random.below(count) as ElementIndex) otherwise panic("an index below the count")
+	let card = try random.choose(deck) otherwise panic("an empty deck")
 	print("{card}\n")
 	var system = Random.create()
 	deal(deck, source: system)
@@ -645,8 +645,8 @@ end 'main'
 
 `SeededRandom` is a generator whose sequence its seed decides: for simulations, tests and games, and never for a
 key, a nonce or a token, since the sequence can be worked out from what it gives. The sequence of a seed is the
-same on every target and in every release, what `below`, `between`, `fraction`, `shuffle`, `bytes` and `split`
-make of it included. The algorithm is PCG with 128 bits of state and the DXSM output.
+same on every target and in every release, what `below`, `between`, `fraction`, `choose`, `shuffle`, `bytes` and
+`split` make of it included. The algorithm is PCG with 128 bits of state and the DXSM output.
 
 | Member | Returns | Description |
 |--------|---------|-------------|

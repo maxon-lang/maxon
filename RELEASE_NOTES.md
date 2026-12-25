@@ -915,7 +915,7 @@ release's version as its heading when the release is cut.
   gives a `RandomStreams` whose `at(i)` is the generator of index `i`, so a parallel loop gets the same results on any
   number of processors.
 - `RandomSource` is what `Random` and `SeededRandom` implement, and a program's own type may: a type gives `draw` and
-  `bytes`, and has `below`, `between`, `fraction` and `shuffle` from them.
+  `bytes`, and has `below`, `between`, `fraction`, `choose` and `shuffle` from them. `random.choose(items)` lends an element.
 - **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,
   a built-in (`async xs.count()`), and a function that returns a float, takes a `lazy` parameter (`async log.info("x = {n}")`)
   or throws an error that holds a borrow; each but the last two was `E2015`. A coroutine makes the argument of a lazy parameter

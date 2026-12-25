@@ -582,8 +582,9 @@ end 'main'
 ```
 
 A function can return a place it borrows, `returns borrowed T`; every `return` of it names a place in what the caller lent
-(E3926 otherwise). A `mutates self` method lends to be changed, so it returns no `let` field and nothing inside one
-(E3926); a method whose receiver is read-only and that returns such a place lends it only to be read. A value that holds
+(E3926 otherwise). A `mutates self` method that returns places in `self` lends to be changed, so it returns no `let` field
+and nothing inside one (E3926); a method whose receiver is read-only and that returns such a place lends it only to be read,
+as does a `mutates self` method that returns a place in another parameter (`source.choose(items)`). A value that holds
 a borrow (a cursor, a view) cannot escape what it borrows (E3927).
 
 ## Declaration Reference
