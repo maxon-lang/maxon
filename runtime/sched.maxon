@@ -473,7 +473,7 @@ function findRunnable(context Count) returns Count
 		let wasSpinning = __Raw.loadWord(context, offset: contextSpinningOffset) == set
 		let idled = idleProc(context, scheduler: scheduler)
 		if idled == Idled.lookAgain then continue 'top'
-		if idled == Idled.mayWait and eventsPending(scheduler) and lateMayClaim(context, scheduler: scheduler) 'pending'
+		if idled == Idled.mayWait and eventsPending(scheduler, next: timersNext(scheduler)) and lateMayClaim(context, scheduler: scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
 				readied = waitInEventQueue(context, scheduler: scheduler)
 				if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'took'
@@ -1011,20 +1011,23 @@ function nextRandom(context Count) returns Count
 end 'nextRandom'
 
 // waitInEventQueue is the wait of the one thread in the event queue, which has stored 0 in schedLastTakeOffset to claim it: until
-// the earliest timer, or a completion, or a break. Then it gives the claim back and gives what claimGivenBack does.
+// the earliest timer, or a completion, or a break. Then it gives the claim back and gives what claimGivenBack does. It reads the timers
+// once, as Go's findRunnable carries the pollUntil of checkTimersNoP into netpoll: another thread may fire the last timer at any time,
+// which breaks no wait, so a second read that found none would wait for good. A timer armed or made earlier since the read finds no
+// until stored, or one past it, and breaks the wait (breakLateWait).
 function waitInEventQueue(context Count, scheduler Count) returns Count
 	endHold(false, hold: testHoldEventWait)
 	// A claim that finds nothing pending, or that was made after the drain's end was decided, is given back with no wait: what was pending
 	// went before the claim and its taker saw no claim to break (breakIdlePoller), or nothing runs any more and nobody would break it. The
 	// decision is looked for last: a claim it did not see finds the drain due until it is made (eventsPending), and the decision after.
-	let idle = not eventsPending(scheduler)
+	// The adjust hold's stage is read before the timers, so that a wait the hold is told of read them inside its span.
+	let pastScan = testHeld(scheduler, bits: testAdjustScanning)
+	let next = timersNext(scheduler)
+	let idle = not eventsPending(scheduler, next: next)
 	lateClaimHold(context, scheduler: scheduler)
 	let nothing = idle or __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided
 	endHold(false, hold: testHoldClaimLooked)
 	if nothing then return claimGivenBack(context, scheduler: scheduler, list: noGreen)
-	// Read before the timers, so that a wait the adjust hold is told of read them inside its span.
-	let pastScan = testHeld(scheduler, bits: testAdjustScanning)
-	let next = timersNext(scheduler)
 	let delay = takeDelayUntil(context, next: next)
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: next)
 	testStateChanged(scheduler)
@@ -1073,16 +1076,17 @@ function readiedQueued(scheduler Count, proc Count, list Count)
 	if first != noGreen then runqPut(proc, g: first, next: false)
 end 'readiedQueued'
 
-// eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed or a green thread waits
-// on an event entry. Once nothing is left (nothingLeft, exact with every processor idle) every entry left on a heap is
-// dead, since an armed timer and a sleeping green thread are live, and none is waited for: the threads that quiesceForCount
-// waits to park stop instead of waiting until a dead entry's when. Nor is any waited for where the drain may be over (drainDue), which is
-// what keeps a park from holding the end: a thread that claimed the event queue there would keep the asker of the end from deciding it,
-// and, its wait broken, ask in its turn while another claims. A read of drainDue without the lock may find it due as the monitor takes a
-// processor from a blocking call; the monitor then finds that processor the last busy one and starts a thread for the event queue.
-function eventsPending(scheduler Count) returns bool
+// eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed, next being the earliest as
+// the caller read it (timersNext), or a green thread waits on an event entry. Once nothing is left (nothingLeft, exact with every
+// processor idle) every entry left on a heap is dead, since an armed timer and a sleeping green thread are live, and none is waited
+// for: the threads that quiesceForCount waits to park stop instead of waiting until a dead entry's when. Nor is any waited for
+// where the drain may be over (drainDue), which is what keeps a park from holding the end: a thread that claimed the event queue
+// there would keep the asker of the end from deciding it, and, its wait broken, ask in its turn while another claims. A read of
+// drainDue without the lock may find it due as the monitor takes a processor from a blocking call; the monitor then finds that
+// processor the last busy one and starts a thread for the event queue.
+function eventsPending(scheduler Count, next Count) returns bool
 	if nothingLeft(scheduler) or drainDue(scheduler) then return false
-	return timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
+	return next != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
 end 'eventsPending'
 
 // eventsReadied is Go's findRunnable after a netpoll, for a thread that holds proc: the first green thread a take readied is
@@ -1451,7 +1455,7 @@ function handOffProc(scheduler Count, proc Count)
 		startThreadFor(scheduler, proc: proc, spinning: asked)
 		return
 	end 'late'
-	if onlyBusyProc(scheduler) and eventsPending(scheduler) and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'eventQueue'
+	if onlyBusyProc(scheduler) and eventsPending(scheduler, next: timersNext(scheduler)) and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'eventQueue'
 		unlock(scheduler, offset: schedLockOffset)
 		startThreadFor(scheduler, proc: proc, spinning: false)
 		return

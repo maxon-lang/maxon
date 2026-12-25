@@ -1,0 +1,49 @@
+// A sleep that has fired leaves no timer behind it: the wait that follows, for the end of a service that nothing shuts down, is one
+// that nothing can end, and the last processor to go idle ends the program with the fatal error of a deadlock.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> slept
+//> waiting
+
+typealias Tally = int(0 to 1000)
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function nap(delay Milliseconds) returns Tally
+	sleep(delay)
+	print("slept\n")
+	return 0
+end 'nap'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+function main() returns ExitCode
+	let sleeper = async nap(20)
+	_ = await sleeper
+	let waiting = async waitForTheService()
+	print("waiting\n")
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,88 @@
+// The thread that claims the event queue for a timer waits until the time that it read as it found the timer pending, so a last timer
+// that another thread fires before the wait is made leaves it no wait without end: such a wait counts its thread as running, and no
+// deadlock is ever found. Nothing breaks a wait for a timer that falls due, so the interleaving is made by the clock alone:
+// - main arms the sleep of a green thread that has not started, which wakes a thread that idles, claims the event queue and is held
+//   once it has seen the sleep pending (testHoldClaimLooked);
+// - main keeps its processor until the sleep is due, so that no thread idles and breaks the claimant's wait, then awaits the sleeper,
+//   which its own search for work fires;
+// - main lets the claimant go and waits for the stop of a service that nothing shuts down.
+// A claimant that the system runs only after the sleep is due fires it itself and claims nothing, so main arms another with twice the
+// lead. One processor cannot hold the case: main holds it, and nobody claims.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> the last timer is fired
+
+typealias Tally = int(0 to 1000)
+
+let firstLeadNanos = 100000000 as Count
+
+let duePollMicros = 1000 as Count
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 then fireTheTimerOfAClaim(scheduler)
+	print("the last timer is fired\n")
+	let waiting = async waitForTheService()
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+function fireTheTimerOfAClaim(scheduler Count)
+	var lead = firstLeadNanos
+	while not firedUnderAHeldClaim(scheduler, lead: lead) 'late'
+		lead = __Raw.wrappingAdd(lead, right: lead)
+	end 'late'
+end 'fireTheTimerOfAClaim'
+
+// firedUnderAHeldClaim arms a sleep due after lead and says whether the claimant saw it pending before it was fired.
+function firedUnderAHeldClaim(scheduler Count, lead Count) returns bool
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldClaimLooked or testHoldNoPreempt)
+	let context = __Raw.threadContext()
+	let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
+	let due = __Raw.wrappingAdd(nanotime(context), right: lead)
+	if not greenTimerArm(context, g: sleeper, due: due, checkCancel: false) then panic("the sleep was not armed")
+	watchOnThread(__Raw.codeAddress("claimantCame"), argument: sleeper)
+	let held = __Raw.loadAcquire(sleeper, offset: greenWhenOffset) != noTimer
+	while nanotime(context) < due 'early'
+		sleepMicros(context, micros: duePollMicros)
+	end 'early'
+	_ = greenAwait(sleeper)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return held
+end 'firedUnderAHeldClaim'
+
+// claimantCame is whether the claimant is held, or has fired the sleeper itself.
+function claimantCame(sleeper Count) returns Count
+	let came = testHeld(schedulerOfThread(), bits: testEndHeld) or __Raw.loadAcquire(sleeper, offset: greenWhenOffset) == noTimer
+	return set if came else unset
+end 'claimantCame'
+
+function doNothing(g Count) returns Count
+	return 0
+end 'doNothing'
+
+// unsupported-targets: wasm32-wasi
