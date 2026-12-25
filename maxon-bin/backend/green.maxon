@@ -177,6 +177,11 @@ let wipeZero = target.X64Register.r8
 // wipeArea is how much of the area it still has to zero.
 let wipeArea = target.X64Register.r9
 
+// movedWipeBytes is how much further down rt.stackWipe zeroes where MAXON_MOVE_STACKS has moved the area of the stack in use. A run of
+// that mode has every entry check and every take and give of an area come into the runtime, the ones under a function that wipes
+// among them, which a real run has none of, and what they keep of the registers lies below what the function's calls take.
+export let movedWipeBytes = 16384 as Count
+
 // wipeBlockBytes is what one turn of rt.stackWipe's first loop zeroes, by vector stores of a register it zeroed; the
 // words below the last whole block are zeroed one at a time. It is under a page, so the stores go down the stack a page
 // at a time, as the system grows a thread's stack through its guard page.
@@ -191,8 +196,8 @@ end 'emitX64ZeroBlock'
 
 // emitStackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the xmm and general
 // registers the internal convention lets a call change, then the words below its caller's stack pointer down to that pointer less the
-// stack's depth, but not past the low end of the stack, which it reads from the record of the stack in use (switchStackLowOffset, under
-// which lies the stack's guard), then as much of the area above its top as the area's depth, and returns with the general registers it
+// stack's depth, and movedWipeBytes further in a run of MAXON_MOVE_STACKS, but not past the low end of the stack, which it reads from
+// the record of the stack in use (switchStackLowOffset, under which lies the stack's guard), then as much of the area above its top as the area's depth, and returns with the general registers it
 // used itself zeroed too. A wipe runs on a thread's own stack or a green thread's, whose record is a switch record. Its return address, which its call wrote over
 // the first of those words, stays at the stack pointer, where a walk of a thread stopped here reads it, as Go's secretEraseRegisters
 // leaves its own (runtime/secret_amd64.s). Every system needs the general registers zeroed, since an
@@ -235,6 +240,20 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.lea(wipeLow, base: wipeCursor, disp: imm32Of(wordBytes))
 	u.asm.sub(wipeLow, src: argWord())
 	emitX64LoadStackWord(u, system: system, dst: wipeCursor)
+	// A moved area's record holds an end below its top (runtime's moveArea).
+	let unmoved = u.asm.newLabel()
+	u.asm.load(argWord(), base: wipeCursor, disp: imm32Of(stackRecordAreaEndOffset))
+	u.asm.load(wipeZero, base: wipeCursor, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.cmp(argWord(), right: wipeZero)
+	u.asm.jcc(MCond.aboveEqual, label: unmoved)
+	u.asm.subImm(wipeLow, imm: imm32Of(movedWipeBytes))
+	// And what rt.moreStack kept in the thread's block for the last check, where the thread has one.
+	emitX64LoadBlock(u, system: system, dst: argWord())
+	u.asm.jumpIfZero(argWord(), label: unmoved)
+	for k in 0 upto threadBlockArgumentsBytes / vectorBytes 'kept'
+		encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(threadBlockArgumentsOffset + k * vectorBytes), src: zeroed)
+	end 'kept'
+	u.asm.bind(unmoved)
 	u.asm.load(wipeCursor, base: wipeCursor, disp: imm32Of(switchStackLowOffset))
 	u.asm.addImm(wipeCursor, imm: imm32Of(stackGuardOf(system)))
 	u.asm.cmp(wipeLow, right: wipeCursor)

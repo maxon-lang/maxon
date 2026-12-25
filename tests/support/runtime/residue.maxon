@@ -1,6 +1,7 @@
 // A scan for what a runtime entry leaves of secrets. A test makes a ResidueScan of the secrets' words and of the code of a
 // function of its own, which takes the context, calls the entry that the context's first word names and reads no secret
-// itself. The scan reads the stack below its caller's, the area above its caller's room and the vector registers. The general registers that a call may
+// itself. The scan reads the stack below its caller's, the area above its caller's room, the vector registers and the registers that
+// rt.moreStack last kept in the thread's block, as it does at every check in a run of MAXON_MOVE_STACKS. The general registers that a call may
 // change are not read, since no code of a program can read them as a call left them: that rt.stackWipe zeroes them is held
 // by the backend's tests of it (stackdepth.maxtest).
 
@@ -14,7 +15,7 @@
 
 	let residueRegisterBytes = 16 as Count
 
-	let residueScratchBytes = residueScanBytes + residueRegistersBytes
+	let residueScratchBytes = residueScanBytes + residueRegistersBytes + threadBlockArgumentsBytes
 
 	// The half of a word that the scan matches by: a cipher and a hash work in 32-bit words.
 	let residueHalfBytes = 4 as Count
@@ -106,11 +107,19 @@
 			__Raw.storeWord(scratch, offset: at, value: __Raw.loadWord(bottom, offset: at))
 			at = __Raw.wrappingAdd(at, right: wordBytes)
 		end 'copy'
+		let block = __Raw.loadWord(__Raw.threadContext(), offset: contextBlockOffset)
+		let kept = __Raw.wrappingAdd(scratch, right: residueScanBytes + residueRegistersBytes)
+		var keptBytes = 0 as Count
+		while block != 0 and keptBytes < threadBlockArgumentsBytes 'kept'
+			__Raw.storeWord(kept, offset: keptBytes, value: __Raw.loadWord(__Raw.wrappingAdd(block, right: threadBlockArgumentsOffset), offset: keptBytes))
+			keptBytes = __Raw.wrappingAdd(keptBytes, right: wordBytes)
+		end 'kept'
 		let registerBytes = try registers * residueRegisterBytes otherwise panic("more vector registers than memory holds")
 		let secretBytes = try secretWords * wordBytes otherwise panic("more secrets than memory holds")
 		let record = __Raw.runningStackRecord()
 		let inArea = __Raw.wrappingAdd(residueInArea(record, kept: false, secrets: secrets, secretBytes: secretBytes), right: residueInArea(record, kept: true, secrets: secrets, secretBytes: secretBytes))
-		return __Raw.wrappingAdd(inArea, right: residueCount(scratch, bytes: __Raw.wrappingAdd(residueScanBytes, right: registerBytes), secrets: secrets, secretBytes: secretBytes))
+		let inBlock = residueCount(kept, bytes: keptBytes, secrets: secrets, secretBytes: secretBytes)
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(inArea, right: inBlock), right: residueCount(scratch, bytes: __Raw.wrappingAdd(residueScanBytes, right: registerBytes), secrets: secrets, secretBytes: secretBytes))
 	end 'residueScan'
 
 	function residueCount(words Count, bytes Count, secrets Count, secretBytes Count) returns Count

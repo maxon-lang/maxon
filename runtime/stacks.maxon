@@ -128,6 +128,8 @@ let stackChanges = 2 as Count
 		if hasRoom(span, wanted: wanted, top: spanTop(span)) 'fits'
 			if moves == 0 then runtimeFatal(checkFailed)
 			if addWord(context, offset: contextMoveChecksOffset, change: 1) < moves then return 0
+			// No growth comes under a function that asked for its whole depth, so no move of the mode's does.
+			if underAsked(context, g: g, lowest: lowest, top: spanTop(span)) then return 0
 		end 'fits'
 		__Raw.storeWord(context, offset: contextMoveChecksOffset, value: 0)
 		let bytes = grownBytes(span, wanted: wanted)
@@ -147,6 +149,22 @@ let stackChanges = 2 as Count
 	end 'stackGrown'
 
 	let checkFailed = "stack check failed"
+
+	// underAsked is whether a caller of the function whose check called for the running green thread's stack is one that asks for its
+	// whole depth (codeRowAsks). The walk starts at the record that the door was called from, over the return into that check, which is
+	// the checking function's own.
+	function underAsked(context Count, g Count, lowest Count, top Count) returns bool
+		var frame = __Raw.loadWord(__Raw.wrappingAdd(context, right: contextSystemRecordOffset), offset: systemRecordFpOffset)
+		var low = lowest
+		var high = top
+		var slot = 0 as Count
+		if not nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) then return false
+		while nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) 'callers'
+			// The call lies before the address that it returns to.
+			if (codeRowAt(__Raw.wrappingSub(returnHeld(g, slot: slot), right: 1)) and codeRowAsks) != 0 then return true
+		end 'callers'
+		return false
+	end 'underAsked'
 
 	// hasRoom is whether a place as far below the top of a stack of a span as wanted is below top is above the limit there.
 	function hasRoom(span Count, wanted Count, top Count) returns bool
