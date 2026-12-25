@@ -375,45 +375,64 @@
 	end 'servedUnlessForked'
 
 	// foreignLibraryIn loads the library of a zero-terminated name and gives its handle, or 0, having told why. A name is looked for in the
-	// directory of the program's file first, and only where no file is there, where the loader looks, which knows nothing of that directory;
-	// a name that is a path is the loader's alone. The loader's errno tells nothing of a file that is not there, so an open of it decides.
+	// directory of the program's file first, and only where nothing is there, where the loader looks, which knows nothing of that directory;
+	// a name that is a path is the loader's alone.
 	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
-		var library = 0 as Count
-		var absent = true
-		if directoryLengthOf(name) == 0 'plain'
-			let directory = fieldAt(served, offset: servedDirectory)
-			let directoryBytes = terminatedLength(directory)
-			let nameBytes = terminatedLength(name)
-			let bytes = __Raw.wrappingAdd(__Raw.wrappingAdd(directoryBytes, right: nameBytes), right: 1)
-			let path = servedPages(bytes)
-			if path == 0 then servedRefused(foreignNoMemoryRefused)
-			if directoryBytes != 0 then servedCopied(directory, target: path, count: directoryBytes)
-			if nameBytes != 0 then servedCopied(name, target: fieldAt(path, offset: directoryBytes), count: nameBytes)
-			library = libraryOpened(served, path: path)
-			absent = library == 0 and isAbsent(path)
-			servedPagesFreed(path, bytes: bytes)
-		end 'plain'
-		if absent then library = libraryOpened(served, path: name)
-		if library == 0 then notFoundTold(served, serving: serving)
+		if directoryLengthOf(name) != 0 then return libraryOpened(served, serving: serving, path: name)
+		let directory = fieldAt(served, offset: servedDirectory)
+		let directoryBytes = terminatedLength(directory)
+		let nameBytes = terminatedLength(name)
+		let pathBytes = __Raw.wrappingAdd(directoryBytes, right: nameBytes)
+		let bytes = __Raw.wrappingAdd(__Raw.wrappingAdd(pathBytes, right: __Raw.stringLength(foreignNoFile)), right: 1)
+		let path = servedPages(bytes)
+		if path == 0 then servedRefused(foreignNoMemoryRefused)
+		if directoryBytes != 0 then servedCopied(directory, target: path, count: directoryBytes)
+		if nameBytes != 0 then servedCopied(name, target: fieldAt(path, offset: directoryBytes), count: nameBytes)
+		let library = match besideProgram(path) 'beside'
+			nothing gives libraryOpened(served, serving: serving, path: name)
+			file gives libraryOpened(served, serving: serving, path: path)
+			noFile gives noFileTold(served, serving: serving, path: path, pathBytes: pathBytes)
+		end 'beside'
+		servedPagesFreed(path, bytes: bytes)
 		return library
 	end 'foreignLibraryIn'
 
-	function libraryOpened(served Count, path Count) returns Count
+	// libraryOpened is the handle of the library that the loader finds by a zero-terminated path or name, or 0, having told why.
+	function libraryOpened(served Count, serving Count, path Count) returns Count
 		let library = __Raw.callImport2("dlopen", arg1: path, arg2: macosRtldNow or macosRtldLocal)
 		servedUnlessForked(served)
+		if library == 0 then notFoundTold(served, serving: serving)
 		return library
 	end 'libraryOpened'
 
-	// isAbsent is whether no file is at a zero-terminated path. The open waits for nobody, should a FIFO be there.
-	function isAbsent(path Count) returns bool
-		while true 'open'
-			let fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: macosOpenReadOnly or macosOpenNonblock, arg3: 0))
-			if interrupted(fd) then continue 'open'
-			if failed(fd) then return errnoOf(fd) == macosEnoent
-			closeFd(fd)
-			return false
-		end 'open'
-	end 'isAbsent'
+	let foreignNoFile = " is not a file"
+
+	// noFileTold tells that what is at a path is no file, and gives 0. The text goes after the path, where there is room for it.
+	function noFileTold(served Count, serving Count, path Count, pathBytes Count) returns Count
+		absenceTold(served, serving: serving, reason: path, length: storeNextText(path, offset: pathBytes, text: foreignNoFile))
+		return 0
+	end 'noFileTold'
+
+	// What is at a library's path beside the program: nothing, a file, which the loader is to load or to refuse, or what is no file, such as
+	// a directory or a pipe, whose open would wait for a writer.
+	enum BesideProgram
+		nothing
+		file
+		noFile
+	end 'BesideProgram'
+
+	// besideProgram is what is at a zero-terminated path or where a link there leads. Its status takes no descriptor, of which a library may
+	// have left none. Only ENOENT says that nothing is there: where the status is refused otherwise, another library would else be loaded in
+	// place of one that may be there.
+	function besideProgram(path Count) returns BesideProgram
+		let stat = __Raw.frameBuffer(statRecordBytes)
+		var told = checkedInt(__Raw.callImport2("stat", arg1: path, arg2: stat))
+		while interrupted(told) 'status'
+			told = checkedInt(__Raw.callImport2("stat", arg1: path, arg2: stat))
+		end 'status'
+		if failed(told) then return BesideProgram.nothing if errnoOf(told) == macosEnoent else BesideProgram.file
+		return BesideProgram.file if (statMode(stat) and modeTypeMask) == posixModeRegular else BesideProgram.noFile
+	end 'besideProgram'
 
 	// foreignFunctionIn is the address of the function of a zero-terminated name in a library, or 0 where it has none.
 	function foreignFunctionIn(served Count, library Count, name Count) returns Count

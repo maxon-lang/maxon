@@ -3,7 +3,8 @@
 // leaves errno, a text comes back, null or not, and a function of the worker is one of another process, in the program's session and in
 // a group behind the terminal, which writes no core, is not stopped behind the terminal and ends by a hangup. What is not there is told with the loader's text and no error code, and the
 // worker goes on after it. A name is looked for in the directory of the program's file first, where a file that is no library is an
-// error although the system has a library of that name.
+// error although the system has a library of that name, and so are a pipe, which is not opened, and a directory that may not be searched. A
+// link there to nothing is as nothing, for which the system's library is found, also where the library has left the worker no descriptor.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
@@ -23,6 +24,10 @@
 //> the worker ignores SIGTTIN: true, SIGTTOU: true, and SIGHUP, which its program ignores: false
 //> a library after a function that is not there: strlen of no letter: 0
 //> a file by the program that is no library: not found, 0, the text names it: true
+//> a pipe by the program: not found, 0, the text names it: true
+//> a link by the program to nothing: found
+//> a file that may be by the program, whose directory may not be searched: not found, 0, the text names it: true
+//> a library of the system's by its plain name, with no descriptor to be had: found
 
 let functionIndex = 0 as Count
 
@@ -34,7 +39,14 @@ let allocIndex = 3 as Count
 
 let copyIndex = 4 as Count
 
+// The names of libraries that the system has, and that are something else by the copy of this program.
 let brokenName = "libbz2.1.0.dylib"
+
+let pipeName = "libiconv.2.dylib"
+
+let danglingName = "libexpat.1.dylib"
+
+let unseenName = "libz.1.dylib"
 
 let besideMode = "beside"
 
@@ -69,7 +81,10 @@ function main() returns ExitCode
 	print("the most bytes of a core of the worker: {wordIn(worker, address: room)}, and at the most ever: {wordIn(worker, address: __Raw.wrappingAdd(room, right: wordBytes))}\n")
 	print("the worker ignores SIGTTIN: {ignores(worker, signal: readBehindSignal)}, SIGTTOU: {ignores(worker, signal: writeBehindSignal)}, and SIGHUP, which its program ignores: {ignores(worker, signal: hangupSignal)}\n")
 	print("a library after a function that is not there: strlen of no letter: {wordOfText(worker, index: strlenIndex, word: 0, text: "")}\n")
-	print("a file by the program that is no library: {besideProgram(worker)}\n")
+	print(besideOfCopy(worker))
+	if resultOf(worker, name: "setrlimit", words: 2, first: openFilesResource, second: room) != 0 then panic("the worker's limit of descriptors was not set")
+	done(worker, status: foreignLoad(worker, library: brokenName), step: "the load of {brokenName} with no descriptor to be had")
+	print("a library of the system's by its plain name, with no descriptor to be had: found\n")
 	foreignClose(worker)
 	return 0
 end 'main'
@@ -110,26 +125,35 @@ function wordIn(worker Count, address Count) returns Count
 	return resultOf(worker, name: "OSAtomicAdd64", words: 2, first: 0, second: address)
 end 'wordIn'
 
-// besideProgram is what a copy of this program says (besideCopy), in a directory of this run's alone, where a text has the name of a
-// library of the system.
-function besideProgram(worker Count) returns String
+// besideOfCopy is what a copy of this program says (besideCopy), in a directory of this run's alone.
+function besideOfCopy(worker Count) returns String
 	let directory = "{ownPath()}-{osProcessId()}"
 	let copy = "{directory}/program"
-	let broken = "{directory}/{brokenName}"
-	if shellOf(worker, command: "mkdir '{directory}' && cp '{ownPath()}' '{copy}' && echo text > '{broken}'") != 0 then panic("{directory} was not made")
+	if shellOf(worker, command: "mkdir '{directory}' && cp '{ownPath()}' '{copy}' && cd '{directory}' && echo text > {brokenName} && mkfifo {pipeName} && ln -s /nothing/there {danglingName}") != 0 then panic("{directory} was not made")
 	let argv = bytesWithOwnBox()
 	token(argv, text: copy)
 	token(argv, text: besideMode)
-	token(argv, text: broken)
+	token(argv, text: directory)
 	let said = runOutput(runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
 	if shellOf(worker, command: "rm -r '{directory}'") != 0 then panic("{directory} was not removed")
 	return said
-end 'besideProgram'
+end 'besideOfCopy'
 
-// besideCopy loads the library by its plain name, and says whether the file at a path was refused.
-function besideCopy(broken String) returns ExitCode
+// besideCopy loads by their plain names what lies in the directory of this program.
+function besideCopy(directory String) returns ExitCode
 	let worker = foreignOpen()
-	print(missing(worker, status: foreignLoad(worker, library: brokenName), name: broken))
+	print("a file by the program that is no library: {besideRefused(worker, directory: directory, name: brokenName)}\n")
+	print("a pipe by the program: {besideRefused(worker, directory: directory, name: pipeName)}\n")
+	done(worker, status: foreignLoad(worker, library: danglingName), step: "the load of {danglingName}")
+	print("a link by the program to nothing: found\n")
+	done(worker, status: foreignLoad(worker, library: "/usr/lib/libSystem.B.dylib"), step: "the load of libSystem")
+	if shellOf(worker, command: "chmod 0 '{directory}'") != 0 then panic("{directory} may still be searched")
+	print("a file that may be by the program, whose directory may not be searched: {besideRefused(worker, directory: directory, name: unseenName)}\n")
+	if shellOf(worker, command: "chmod 700 '{directory}'") != 0 then panic("{directory} may not be searched again")
 	foreignClose(worker)
 	return 0
 end 'besideCopy'
+
+function besideRefused(worker Count, directory String, name String) returns String
+	return missing(worker, status: foreignLoad(worker, library: name), name: "{directory}/{name}")
+end 'besideRefused'
