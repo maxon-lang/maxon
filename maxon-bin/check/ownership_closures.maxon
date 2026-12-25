@@ -97,20 +97,13 @@ function closureBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 end 'closureBorrows'
 
 // capturedPlaces are the places that the closure reaches of the variable that capture borrows (reachedPlaces), and where it changes
-// each. One that borrows the variable to change it, whose body is not checked yet or changes nothing of the variable, is taken to
-// change all that it reaches of it.
+// each. One that may change the variable, whose body is not checked yet, is taken to change all that it reaches of it.
 function capturedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = reachedPlaces(o, p: p, ms: ms, closure: closure, capture: capture)
-	if capture.conv != ast.Convention.convMutates then return out
-	var changes = PlaceChanges.create(0)
-	var slot as Count
-	if o.closureChanges.find(closure as Count, slot: slot) 'checked'
-		for change in o.closureChanges.valueAt(slot) 'changes'
-			if change.path.root == capture.outerLocal then changes.push(change.clone())
-		end 'changes'
-	end 'checked'
+	if not capturesToChange(capture) then return out
+	let changes = changesOf(o, closure: closure, local: capture.outerLocal)
 	for mutates place in out 'places'
-		if changes.count() == 0 then place.changedAt = Option.some(offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place.node)))
+		if changes.isEmpty() then place.changedAt = Option.some(offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place.node)))
 		for change in changes 'changes'
 			if place.changedAt.isSome() or not change.path.overlaps(place.path) then continue 'changes'
 			place.changedAt = Option.some(change.site)
@@ -118,6 +111,18 @@ function capturedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure 
 	end 'places'
 	return out
 end 'capturedPlaces'
+
+// changesOf are the changes and takes that the body of the closure, where it is checked, makes of the variable local around it, itself
+// or in a closure within it.
+function changesOf(o Ownership, closure ast.NodeID, local ast.LocalID) returns PlaceChanges
+	var out = PlaceChanges.create(0)
+	var slot as Count
+	if not o.closureChanges.find(closure as Count, slot: slot) then return out
+	for change in o.closureChanges.valueAt(slot) 'changes'
+		if change.path.root == local then out.push(change.clone())
+	end 'changes'
+	return out
+end 'changesOf'
 
 // requireLetsApart refuses each change that the closure makes of a place, one that it owns among them, which a let that it captures
 // is lent from: the closure reads the let after the change where it is called again, if not before.

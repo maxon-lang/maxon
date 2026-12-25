@@ -1,0 +1,133 @@
+// A closure whose type mutates its captures borrows to change each variable that its body changes, by whichever way: no iteration of
+// a parallel loop makes it, and nothing beside it reads the variable. What it only reads is not replaced while it lives, and a
+// parallel loop that changes the elements of an array makes no closure that reads the array.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Counting = function() returns Num mutates captures
+
+typealias Counters = Array with Counting
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses(n Num) returns Num throws Refusal
+	if n < 1000 then throw Refusal.refused
+	return n
+end 'refuses'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function add(mutates texts Texts) returns Num
+	texts.push("added {1}")
+	return 1
+end 'add'
+
+function bump(mutates n Num) returns Num
+	n = n + 1 if n < 1000 else 0
+	return n
+end 'bump'
+
+function run(mutates f Counting) returns Num
+	return f()
+end 'run'
+
+function beside(texts Texts, mutates f Counting) returns Num
+	_ = f()
+	return sized(texts)
+end 'beside'
+
+type Shelf
+	export var names as Texts
+
+	function grow(mutates self) returns Num
+		self.names.push("grown {1}")
+		return 1
+	end 'grow'
+
+	function peek() returns borrowed Texts
+		return self.names
+	end 'peek'
+end 'Shelf'
+
+function iterations(mutates libs Texts, mutates t Texts, mutates n Num, mutates s Shelf, mutates f Counting)
+	parallel lib in libs 'libs'
+		let argument = run(function() gives add(t))
+		let scalar = run(function() gives bump(n))
+		let method = run(function() gives s.grow())
+		let lent = run(function() gives add(s.peek()))
+		let nested = run(function() gives run(function() gives add(t)))
+		let started = run(function() gives await async add(t))
+		let called = run(function() gives f())
+		let assigned = run(function() gives try refuses(1) otherwise 'refused'
+			t = ["assigned {1}"]
+			return 1
+		end 'refused')
+		let exchanged = run(function() gives try refuses(1) otherwise 'refused'
+			_ = exchange(t, value: Texts.create(0))
+			return 1
+		end 'refused')
+		let each = run(function() gives try refuses(1) otherwise 'refused'
+			for mutates text in t 'text'
+				text = "each {1}"
+			end 'text'
+			return 1
+		end 'refused')
+		let sometimes = run(function() gives try refuses(1) otherwise 'refused'
+			if sized(t) > 1 then t.clear()
+			return 1
+		end 'refused')
+		lib = "{argument} {scalar} {method} {lent} {nested} {started} {called} {assigned} {exchanged} {each} {sometimes}"
+	end 'libs'
+end 'iterations'
+
+function arguments(mutates t Texts)
+	print("{beside(t, f: function() gives add(t))}\n")
+	print("{beside(t, f: function() gives run(function() gives add(t)))}\n")
+end 'arguments'
+
+function walked(mutates libs Texts)
+	parallel lib in libs 'libs'
+		let size = run(function() gives sized(libs))
+		lib = "{size}"
+	end 'libs'
+end 'walked'
+
+function replaced(mutates t Texts, mutates n Num) returns Num
+	var f = (function() gives sized(t)) as Counting
+	var g = (function() gives n) as Counting
+	t = ["replaced {1}"]
+	n = 7
+	return f() + g() if n < 5 else 0
+end 'replaced'
+
+function escaped(mutates t Texts) returns Counters
+	return [function() gives sized(t)]
+end 'escaped'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3962 at 59:43
+// expect-error: E3962 at 60:42
+// expect-error: E3962 at 61:37
+// expect-error: E3962 at 62:39
+// expect-error: E3962 at 63:62
+// expect-error: E3962 at 64:54
+// expect-error: E3962 at 65:37
+// expect-error: E3962 at 67:4
+// expect-error: E3962 at 71:17
+// expect-error: E3962 at 75:24
+// expect-error: E3962 at 81:13
+// expect-error: E3186 at 89:44
+// expect-error: E3186 at 90:65
+// expect-error: E3962 at 95:18
+// expect-error: E3186 at 103:2 containing 't' is borrowed by 'f', a function value that reads it
+// expect-error: E3186 at 104:2
+// expect-error: E3925 at 109:10

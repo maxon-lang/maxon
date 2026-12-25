@@ -1,0 +1,185 @@
+// A closure whose type mutates its captures borrows to change only what its body changes, here its count of calls. What it only
+// reads, a `mutates` parameter, a `var`, a field and `self` alike, others may read while it lives: the iterations of a parallel
+// loop, another argument of the call, another closure and the code around it.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Counting = function() returns Num mutates captures
+
+union Held
+	many(items Texts)
+	level(n Num)
+end 'Held'
+
+function plus(a Num, b Num) returns Num
+	return try a + b as Num otherwise 0
+end 'plus'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function bump(mutates n Num) returns Num
+	n = plus(n, b: 1)
+	return n
+end 'bump'
+
+function run(mutates f Counting) returns Num
+	return plus(f(), b: f())
+end 'run'
+
+function both(mutates f Counting, mutates g Counting) returns Num
+	return plus(f(), b: plus(g(), b: f()))
+end 'both'
+
+function beside(texts Texts, mutates f Counting) returns Num
+	var n = 0 as Num
+	for text in texts 'text'
+		n = plus(n, b: plus(f(), b: try text.count() as Num otherwise 0))
+	end 'text'
+	return n
+end 'beside'
+
+function heldSize(h Held) returns Num
+	return match h 'h'
+		many(items) gives sized(items)
+		level(n) gives n
+	end 'h'
+end 'heldSize'
+
+function show(name String, texts Texts)
+	print("{name}")
+	for text in texts 'text'
+		print(" {text}")
+	end 'text'
+	print("\n")
+end 'show'
+
+type Shelf
+	export var names as Texts
+	export var level as Num
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], level: 3}
+	end 'make'
+
+	function size() returns Num
+		return plus(sized(self.names), b: self.level)
+	end 'size'
+
+	function ofSelf(mutates self, mutates libs Texts)
+		parallel lib in libs 'libs'
+			var calls = 0 as Num
+			let part = run(function() gives plus(bump(calls), b: plus(sized(self.names), b: level)))
+			let whole = run(function() gives plus(bump(calls), b: self.size()))
+			lib = "{part} {whole} {calls}"
+		end 'libs'
+		var calls = 0 as Num
+		var f = (function() gives plus(bump(calls), b: sized(self.names))) as Counting
+		let before = f()
+		self.names.push("three {3}")
+		print("self {before} {self.size()} {f()}\n")
+	end 'ofSelf'
+end 'Shelf'
+
+extension Array where Element implements Copyable
+	function grownUnder(mutates self, x Element) returns Num
+		var calls = 0 as Num
+		var f = (function() gives plus(bump(calls), b: try self.count() as Num otherwise 0)) as Counting
+		let before = f()
+		self.push(x.clone())
+		self.push(x.clone())
+		return plus(before, b: f())
+	end 'grownUnder'
+end 'Array'
+
+function parameters(mutates libs Texts, mutates texts Texts, mutates n Num, mutates s Shelf, mutates h Held)
+	parallel lib in libs 'libs'
+		var calls = 0 as Num
+		let a = run(function() gives plus(bump(calls), b: sized(texts)))
+		let b = run(function() gives plus(bump(calls), b: n))
+		let c = run(function() gives plus(bump(calls), b: plus(sized(s.names), b: s.level)))
+		let d = run(function() gives plus(bump(calls), b: heldSize(h)))
+		let e = run(function() gives run(function() gives plus(bump(calls), b: sized(texts))))
+		lib = "{a} {b} {c} {d} {e} {calls}"
+	end 'libs'
+	texts.push("after the loop")
+	n = plus(n, b: 1)
+end 'parameters'
+
+function variables(mutates libs Texts)
+	var texts = ["one {1}", "two {2}"] as Texts
+	var n = 5 as Num
+	parallel lib in libs 'libs'
+		var calls = 0 as Num
+		var f = (function() gives plus(bump(calls), b: plus(sized(texts), b: n))) as Counting
+		let first = f()
+		lib = "{first} {f()} {run(f)}"
+	end 'libs'
+	texts.push("after the loop")
+	n = plus(n, b: 1)
+	print("variables {texts.count()} {n}\n")
+end 'variables'
+
+function arguments(mutates texts Texts, mutates n Num)
+	var calls = 0 as Num
+	var more = 0 as Num
+	print("beside {beside(texts, f: function() gives plus(bump(calls), b: sized(texts)))}\n")
+	print("two {both(function() gives plus(bump(calls), b: sized(texts)), g: function() gives plus(bump(more), b: plus(n, b: sized(texts))))}\n")
+	texts.push("after the calls")
+	n = plus(n, b: 1)
+end 'arguments'
+
+function bound(mutates texts Texts, mutates n Num)
+	var calls = 0 as Num
+	var f = (function() gives plus(bump(calls), b: plus(n, b: sized(texts)))) as Counting
+	print("bound {f()} {n} {texts.count()} {f()}\n")
+	for text in texts 'text'
+		print("walked {text} {f()}\n")
+	end 'text'
+	print("nested {run(function() gives plus(f(), b: sized(texts)))}\n")
+end 'bound'
+
+// A `var` bound to a lent element is no place that a closure could change, and one that only reads it takes it as a `let` is taken.
+function lent(mutates texts Texts)
+	var calls = 0 as Num
+	var first = try texts.get(0) otherwise return
+	print("lent {run(function() gives plus(bump(calls), b: try first.count() as Num otherwise 0))} {first}\n")
+end 'lent'
+
+function main() returns ExitCode
+	var libs = ["a {1}", "b {2}", "c {3}"] as Texts
+	var texts = ["one {1}", "two {2}"] as Texts
+	var n = 5 as Num
+	var s = Shelf.make()
+	var h = Held.many(["one {1}"])
+	parameters(libs, texts: texts, n: n, s: s, h: h)
+	show("parameters", texts: libs)
+	variables(libs)
+	show("variables", texts: libs)
+	s.ofSelf(libs)
+	show("self", texts: libs)
+	arguments(texts, n: n)
+	bound(texts, n: n)
+	lent(texts)
+	var empty = Texts.create(0)
+	print("grown {empty.grownUnder("x {1}")}\n")
+	return 0
+end 'main'
+
+//> parameters 7 17 21 17 50 12 7 17 21 17 50 12 7 17 21 17 50 12
+//> variables 3 6
+//> variables 8 9 21 8 9 21 8 9 21
+//> self 3 6 5
+//> self 13 17 4 13 17 4 13 17 4
+//> beside 39
+//> two 25
+//> bound 12 7 4 13
+//> walked one 1 14
+//> walked two 2 15
+//> walked after the loop 16
+//> walked after the calls 17
+//> nested 45
+//> lent 13 one 1
+//> grown 5

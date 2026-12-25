@@ -6042,14 +6042,14 @@ a function is named as a value; a static, immortal box for it would save that an
 
 | Instruction | Does |
 |---|---|
-| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure changes |
+| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure may change |
 | `%r = funcvalue f` | a new closure of the function `f`, which captures nothing |
 | `%r = callvalue(%c, %x, %y)` | calls the code that the closure `%c` holds with `%c` first and then the arguments |
 
 **The body is a function of its own**, in `bodies` of the function around it and printed after it, named for it with `$fn`
 and its number among the bodies (`main$fn0`). It takes the closure first and its parameters after it, and reads what it
 captured from the closure (`field %c+24`), which keeps it for every call: a capture is a borrow in the body, and one that a
-mutating closure changes is the address of the variable, which the body reads and writes through as it does a `mutates`
+mutating closure may change is the address of the variable, which the body reads and writes through as it does a `mutates`
 parameter. Native code passes the closure last (`emitCallValue`, and `paramPosition` in the body), after the arguments in
 the registers or farthest from the return address on the stack, so the code of a named function, which takes only its
 parameters, never reaches it: `callvalue` needs no case for it, and the interpreter skips it for one.

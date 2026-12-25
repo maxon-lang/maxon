@@ -2397,8 +2397,8 @@ function argument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	return withChanges(o, s: out)
 end 'argument'
 
-// closureOwn makes a closure. What it owns moves into it, and what the code around it borrows it borrows too, or, for a
-// mutating closure, borrows to change: either is held while the closure lives, which is where it is bound or passed. Its
+// closureOwn makes a closure. What it owns moves into it, and what the code around it borrows it borrows too, or, where its body
+// changes a variable, borrows to change: either is held while the closure lives, which is where it is bound or passed. Its
 // body is checked as a function of its own.
 function closureOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	var closureSlot as Count
@@ -2408,12 +2408,10 @@ end 'closureOwn'
 
 function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.ClosureInfo, consumes s OwnState) returns OwnState
 	var out = s
-	var borrowed = ast.CaptureList.create(0)
 	for i in 0 upto info.captures.count() 'captures'
 		let ref = info.captures.get(i).refNode
-		let conv = info.captures.get(i).conv
 		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
-		if conv == ast.Convention.convConsumes 'moved'
+		if info.captures.get(i).conv == ast.Convention.convConsumes 'moved'
 			// What the closure may not own is refused once: it is taken as an await takes it, which ends what it
 			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
 			var dest = OwnDest.of(OwnDestKind.destClosure)
@@ -2425,25 +2423,39 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			if not bound and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.dropSettles(ms.types, reads: p.types, t: t) 'owned'
 				failUndroppable(o, p: p, ms: ms, e: ref, what: "a closure drops what it owns, '{info.captures.get(i).name}' among it", advice: "end it before the closure, or pass it to the closure's call as an argument")
 			end 'owned'
-		end 'moved' else if conv == ast.Convention.convMutates 'changed'
-			o.closedPart = ref
-			out = eval(o, p: p, ms: ms, e: ref, s: out)
-			if mayCaptureToChange(o, p: p, ms: ms, ref: ref, s: out) then borrowed.push(info.captures.get(i).clone())
-		end 'changed' else 'borrowed'
+		end 'moved' else 'borrowed'
 			o.closedPart = ref
 			out = expr(o, p: p, ms: ms, e: ref, s: out)
-			borrowed.push(info.captures.get(i).clone())
 		end 'borrowed'
 	end 'captures'
 	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty, captures: info.captures)
-	// Only the check of the body says which parts of a variable the closure changes.
-	for capture in borrowed 'borrowed'
+	// Only the check of the body says which variables, and which parts of them, the closure changes.
+	let captures = settledCaptures(o, closure: e, info: info)
+	for capture in captures 'apart'
+		if capture.conv == ast.Convention.convConsumes then continue 'apart'
+		if capturesToChange(capture) and not mayCaptureToChange(o, p: p, ms: ms, ref: capture.refNode, s: out) then continue 'apart'
 		requireCaptureApart(o, p: p, ms: ms, closure: e, capture: capture, s: out)
-	end 'borrowed'
+	end 'apart'
 	requireLetsApart(o, p: p, ms: ms, closure: e)
-	takeBackReadsOfSetsArguments(o, p: p, ms: ms, captures: info.captures)
+	takeBackReadsOfSetsArguments(o, p: p, ms: ms, captures: captures)
 	return out
 end 'closureCaptures'
+
+// settledCaptures are the captures of the closure, whose body is checked by now, where each variable that a mutating closure could
+// change and does not is borrowed to be read, as the typing says from here on. The closure holds the variable's address either way.
+function settledCaptures(mutates o Ownership, closure ast.NodeID, info ast.ClosureInfo) returns ast.CaptureList
+	var settled = info.clone()
+	var changed = false
+	for i in 0 upto settled.captures.count() 'captures'
+		var capture = settled.captures.get(i).clone()
+		if not capturesToChange(capture) or changesOf(o, closure: closure, local: capture.outerLocal).count() > 0 then continue 'captures'
+		capture.conv = ast.Convention.convLet
+		settled.captures.set(i, value: capture)
+		changed = true
+	end 'captures'
+	if changed then o.c.typing.closures.insert(closure as Count, value: settled.clone())
+	return settled.captures.clone()
+end 'settledCaptures'
 
 // mayCaptureToChange is whether a closure may borrow the variable that ref names to change it, and refuses it where not.
 function mayCaptureToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, s OwnState) returns bool

@@ -1,0 +1,78 @@
+// A coroutine that has a closure of a type that mutates its captures holds to be read what the closure only reads, so the code that
+// started it, another such coroutine and the coroutines of a parallel loop's iterations read it before the await.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Counting = function() returns Num mutates captures
+
+function plus(a Num, b Num) returns Num
+	return try a + b as Num otherwise 0
+end 'plus'
+
+function bump(mutates n Num) returns Num
+	n = plus(n, b: 1)
+	return n
+end 'bump'
+
+function slow(texts Texts) returns Num
+	var n = 0 as Num
+	for text in texts 'text'
+		sleep(1)
+		n = plus(n, b: try text.count() as Num otherwise 0)
+	end 'text'
+	return n
+end 'slow'
+
+function slowNum(n Num) returns Num
+	sleep(1)
+	return n
+end 'slowNum'
+
+function run(mutates f Counting) returns Num
+	return plus(f(), b: f())
+end 'run'
+
+function read(mutates texts Texts, mutates n Num)
+	var calls = 0 as Num
+	var more = 0 as Num
+	let p = async run(function() gives plus(bump(calls), b: plus(slow(texts), b: slowNum(n))))
+	let q = async run(function() gives plus(bump(more), b: plus(slowNum(n), b: slow(texts))))
+	print("{texts.count()} {n} {slow(texts)}\n")
+	print("{await p} {await q}\n")
+	texts.push("after the await")
+	n = plus(n, b: 1)
+	print("{texts.count()} {n} {calls} {more}\n")
+end 'read'
+
+function iterations(mutates libs Texts, mutates texts Texts, mutates n Num)
+	parallel lib in libs 'libs'
+		var calls = 0 as Num
+		let got = await async run(function() gives plus(bump(calls), b: plus(slow(texts), b: slowNum(n))))
+		lib = "{got} {calls}"
+	end 'libs'
+	texts.clear()
+end 'iterations'
+
+function main() returns ExitCode
+	var libs = ["a {1}", "b {2}", "c {3}"] as Texts
+	var texts = ["one {1}", "two {2}"] as Texts
+	var n = 5 as Num
+	read(texts, n: n)
+	iterations(libs, texts: texts, n: n)
+	for lib in libs 'libs'
+		print("{lib}\n")
+	end 'libs'
+	print("{texts.count()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+//> 2 5 10
+//> 33 33
+//> 3 6 2 2
+//> 65 2
+//> 65 2
+//> 65 2
+//> 0

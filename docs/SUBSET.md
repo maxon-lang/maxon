@@ -1385,7 +1385,7 @@ never copies what it captures on its own:
 | a scalar | copied into the closure, as any scalar is |
 | a local that owns its value (or a `consumes` parameter) | **moved** into the closure, which owns it from then on: using the local afterwards is `E3102` (`its ownership moved to the closure that captures it`), and so is capturing it in a loop; a value with destructors cannot be captured (`E3919`), nor one that is or holds a promise (`E3141`) |
 | a borrow: a `let`, `mutates` or `sets` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
-| in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed to be changed**: the closure holds the variable's address and its writes are the variable's |
+| in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed**: the closure holds the variable's address. It borrows one that its body changes, itself or in a closure within it, to be changed, and its writes are the variable's; one that its body only reads it borrows to be read |
 
 A scalar that is lent to be changed (a `mutates` match binding, the variable of a `for mutates` or a parallel loop) is copied
 too, and a mutating closure only reads the copy, whose change would never reach the place: changing it is `E2013`, as for a
