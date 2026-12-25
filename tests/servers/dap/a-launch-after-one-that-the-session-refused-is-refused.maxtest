@@ -1,0 +1,31 @@
+let SpentLaunchCaseLabel = "a-launch-after-one-that-the-session-refused-is-refused"
+
+let TraceArgument = "trace"
+
+let OneLaunchWording = "one adapter debugs one launch"
+
+type SpentLaunchSession implements DapSession
+	let executable as FilePath
+	export var refusals as StringArray
+
+	static function create(executable FilePath) returns SpentLaunchSession
+		return Self{executable: executable.clone(), refusals: StringArray.create(0)}
+	end 'create'
+
+	// The first launch asks for the trace of a program that writes none, which the session refuses and not the adapter.
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.refusals.push(dapRefusal(try client.request(LaunchCommand, argumentsJson: "\{\"program\":{Json.quote(self.executable.path)},\"{TraceArgument}\":true\}")))
+		self.refusals.push(dapRefusal(try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))))
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'SpentLaunchSession'
+
+test 'a launch after one that the session refused is refused, and not left with no answer'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: SpentLaunchCaseLabel, fixture: SteppingFixtureName)
+	var session = SpentLaunchSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged))
+	try dapRunSession(session, completing: "answer both launches")
+	try Expect.contains(session.refusals.joined(separator: "\n"), needle: OneLaunchWording, message: "the second launch is told that the adapter's one launch is spent")
+	harness.discardStagedDir(staged)
+end 'a launch after one that the session refused is refused, and not left with no answer'

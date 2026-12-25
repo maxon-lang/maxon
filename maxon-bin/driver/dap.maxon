@@ -8,6 +8,8 @@ let programEndedMessage = "the program has ended; there is nothing left to ask i
 
 let alreadyLaunchedMessage = "this adapter has already launched its program; one adapter debugs one launch"
 
+let launchSpentMessage = "the session has refused this adapter's launch; one adapter debugs one launch"
+
 enum DapOperation
 	initialize = "initialize"
 	launch = "launch"
@@ -338,6 +340,11 @@ type DapServer implements debugger.SessionClient
 			self.refuse(request, message: alreadyLaunchedMessage)
 			return
 		end 'again'
+		// The session holds the sidecar from here to the adapter's end, and starts no second program.
+		if reader.isSome() 'spent'
+			self.refuse(request, message: launchSpentMessage)
+			return
+		end 'spent'
 		match consumes DapLaunch.of(request) 'read'
 			read(given) then self.launchAccepted(request, given: given)
 			refused(reason) then self.refuse(request, message: reason)
@@ -612,7 +619,7 @@ type DapServer implements debugger.SessionClient
 		end 'threads' else if command == DapOperation.disconnect.rawValue 'disconnect'
 			self.respond(request, body: "\{\}")
 			self.end(dapSuccessExit)
-		end 'disconnect' else if command == DapOperation.terminate.rawValue 'terminate'
+		end 'disconnect' else if command == DapOperation.terminate.rawValue and not sorted.failure.isSome() 'terminate'
 			self.respond(request, body: "\{\}")
 			if phase != DapPhase.ended then self.ended(Option.none, crashed: false)
 		end 'terminate' else if command == DapOperation.evaluate.rawValue and request.textOr("context", absent: replContext) == replContext 'repl'
@@ -873,19 +880,19 @@ end 'endedBody'
 
 // dapCommand serves one client: requests are answered before the launch by the adapter alone; the launch is built and started
 // here, and from then the session drives the adapter (debugger.runSession) until the client disconnects.
-function dapCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
+function dapCommand(args StringArray, ordered bool, scratches scratch.Registry.handle) returns ExitCode
 	let countRefused = waitCountRefusal(commandline.dapCommandName)
 	if countRefused.isSome() then return refuseHost(countRefused.unwrap())
 	let scratch = DapScratch.make(scratches)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
-	let code = servedClient(DapServer.make(input.handle), scratch: scratch)
+	let code = servedClient(DapServer.make(input.handle), ordered: ordered, scratch: scratch)
 	jsonrpc.endInput(input)
 	scratch.remove()
 	return code
 end 'dapCommand'
 
 // servedClient answers the client alone until a launch starts, then hands the adapter to the session for the rest.
-function servedClient(consumes server DapServer, scratch DapScratch) returns ExitCode
+function servedClient(consumes server DapServer, ordered bool, scratch DapScratch) returns ExitCode
 	var s = server
 	while not s.over() 'unlaunched'
 		let read = await s.asked()
@@ -893,16 +900,16 @@ function servedClient(consumes server DapServer, scratch DapScratch) returns Exi
 		if s.launchAsked() 'launch'
 			match consumes startedLaunch(s.launch.clone().unwrap(), scratch: scratch) 'started'
 				refused(reason) then s.refused(reason)
-				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader, scratches: scratch.registry)
+				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader, ordered: ordered, scratches: scratch.registry)
 			end 'started'
 		end 'launch'
 	end 'unlaunched'
 	return s.exitCode()
 end 'servedClient'
 
-function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns ExitCode
+function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, ordered bool, scratches scratch.Registry.handle) returns ExitCode
 	var s = server
 	let launch = s.launch.clone().unwrap()
 	s.launchReady(reader.clone())
-	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, aids: debugger.SessionAids.make(debugger.StopHoldAsk.off, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.client(s))
+	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, aids: debugger.SessionAids.make(debugger.StopHoldAsk.off, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.client(s, ordered: ordered))
 end 'launched'

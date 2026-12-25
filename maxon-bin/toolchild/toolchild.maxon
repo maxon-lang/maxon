@@ -43,8 +43,8 @@ export union ChildEnd
 	notEnded(reason String)
 end 'ChildEnd'
 
-// leftRunning is why an end of a tree left part of it running, none where all of it ended.
-export function leftRunning(ending TreeEnd) returns Option with String
+// unendedReason is why an end of a tree left part of it running, none where all of it ended.
+function unendedReason(ending TreeEnd) returns Option with String
 	return match ending 'ending'
 		ended gives Option.none
 		survived or
@@ -53,7 +53,21 @@ export function leftRunning(ending TreeEnd) returns Option with String
 		#endif
 		unconfirmed gives Option.some(ending.displayReason())
 	end 'ending'
+end 'unendedReason'
+
+// leftRunning is why an end of the tree of a process that this one started left part of it running, naming the process, none where all
+// of it ended.
+export function leftRunning(ending TreeEnd, process Pid) returns Option with String
+	return match consumes unendedReason(ending) 'left'
+		some(reason) gives Option.some("process {process}, which it started: {reason}")
+		none gives Option.none
+	end 'left'
 end 'leftRunning'
+
+// survivorReason names a process that this one started and that outlived its end.
+export function survivorReason(process Pid) returns String
+	return "process {process}, which it started, did not end"
+end 'survivorReason'
 
 // endedCode is a command's exit code over what became of a program it ran: code, unless the program could not be ended.
 export function endedCode(unended Option with String, code ExitCode) returns ExitCode
@@ -74,7 +88,7 @@ function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 		ended or
 		lost then break
 	end 'wait'
-	match consumes leftRunning(tree) 'left'
+	match consumes unendedReason(tree) 'left'
 		some(reason) then return ChildEnd.notEnded(reason)
 		none then break
 	end 'left'
@@ -283,7 +297,7 @@ function unendedOnExit() returns Option with String
 		return match failure 'failure'
 			unlisted gives Option.some("could not list every program it started, to end them")
 			unfinished gives Option.some("did not finish ending the programs it started within five seconds")
-			survived(pid) gives Option.some("process {pid}, which it started, did not end")
+			survived(pid) gives Option.some(survivorReason(pid))
 		end 'failure'
 	end 'unended'
 	return Option.none

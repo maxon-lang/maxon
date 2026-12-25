@@ -1,0 +1,55 @@
+// Ends that leave the program, which are run by hand: each lasts the bounds of an end of a tree, about ten seconds, and no test but the
+// runtime's own shortens those.
+#if os(Linux)
+	// heldAtItsExit is a tracedChild that was killed and stands at its stop on the way out, which the trace has read: it has not ended,
+	// and no end of its tree ends it before letGoAtItsExit.
+	function heldAtItsExit(trace ProcessTrace, program ProgramLaunch) returns ProgramChild
+		let child = tracedChild(trace, program: program)
+		let leader = child.processId()
+		if not trace.configure(leader as DebuggeeProcessId) then panic("the trace of the program refuses its options")
+		if not child.signalled(Signal.kill) then panic("the program takes no kill")
+		let stands = match trace.wait(waitsBoundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(leader as DebuggeeThreadId)) 'report'
+			stopped(_, _, event) gives event == TraceEvent.exitEvent
+			nothing or
+			exited or
+			killed gives false
+		end 'report'
+		if not stands then panic("the killed program does not stop on its way out")
+		return child
+	end 'heldAtItsExit'
+
+	function letGoAtItsExit(trace ProcessTrace, process Count)
+		if not trace.resume(process as DebuggeeThreadId, signal: signalWord(0), stepping: false) then panic("the program cannot be let end")
+	end 'letGoAtItsExit'
+
+	test 'a session s end that left its program says so until a later end finds it gone'
+		let built = BuiltProgram.build("held-at-its-exit", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n", options: StringArray.create(0))
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		let trace = ProcessTrace.create()
+		let child = heldAtItsExit(trace, program: ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0)))
+		var host = PtraceHost.over(trace, child: child, guards: StackGuards.read(built.reader()).unwrap())
+		host.abandon()
+		let left = leftWords(host.unended())
+		letGoAtItsExit(host.trace, process: host.processId)
+		host.abandon()
+		try Expect.equal(left, expected: toolchild.survivorReason(host.processId as Pid), message: "the first thread stands on its way out")
+		try Expect.equal(leftWords(host.unended()), expected: "", message: "the program has ended since")
+		Scheduler.unpinFromMachine()
+		built.discard()
+	end 'a session s end that left its program says so until a later end finds it gone'
+
+	test 'a profile whose end left its program exits saying so until a later end finds it gone'
+		if not Scheduler.pinToMachine() then panic("no machine for the profile")
+		let process = LaunchRegistry.start()
+		var trace = ProcessTrace.create()
+		var profiled = ProfiledProgram.over(heldAtItsExit(trace, program: untracedLaunch().unwrap()), copy: Option.none, scratches: process.handle())
+		profiled.child.finish()
+		try expectCodes(profiled, reported: commandline.treeNotEndedExitCode, refused: commandline.treeNotEndedExitCode, what: "a program left on its way out")
+		letGoAtItsExit(trace, process: profiled.child.processId() as Count)
+		profiled.child.abandon()
+		try expectCodes(profiled, reported: profileCompleted, refused: profileIncomplete, what: "a program that ended late")
+		trace.close()
+		process.ended()
+		Scheduler.unpinFromMachine()
+	end 'a profile whose end left its program exits saying so until a later end finds it gone'
+#endif

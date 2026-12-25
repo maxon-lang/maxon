@@ -66,10 +66,14 @@ end 'ChildStart'
 
 // refusedRunning refuses a start whose child already runs, which it ends.
 function refusedRunning(mutates child StreamingSubprocess, consumes reason String) returns ChildStart
-	let unended = toolchild.leftRunning(child.endTree())
+	let unended = toolchild.leftRunning(child.endTree(), process: spawnedId(child))
 	child.release()
 	return ChildStart.refused(LaunchRefusal.abandoned(reason, unended: unended))
 end 'refusedRunning'
+
+function spawnedId(child StreamingSubprocess) returns Pid
+	return try child.processId() otherwise panic("debugger: a child just spawned has no process id")
+end 'spawnedId'
 
 // notAPath is why a launch refuses a spelling that names no file.
 function notAPath(spelling String) returns String
@@ -89,7 +93,7 @@ type ProgramChild
 	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
 	// reap and where the system gave no figure.
 	var billed as Option with Count
-	// unended is why the program or a process of its tree could not be ended, the first such failure, none while there is none.
+	// unended is why the last end of the program's tree left part of it running, none where it left nothing and before any end.
 	var unended as Option with String
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
@@ -132,7 +136,7 @@ type ProgramChild
 	end 'startProgram'
 
 	function processId() returns Pid
-		return try child.processId() otherwise panic("debugger: a child just spawned has no process id")
+		return spawnedId(child)
 	end 'processId'
 
 	// signalled sends the program a signal, and gives whether the system took it.
@@ -189,14 +193,14 @@ type ProgramChild
 	end 'traceAnswer'
 
 	// finish is the end of the program, its tree ended first: what it left in its pipe and its debug stream is delivered and the
-	// child released. The tree ends even where the program ended by itself, since the end of the tree is what ends the streams of a
+	// child let go (letGo). The tree ends even where the program ended by itself, since the end of the tree is what ends the streams of a
 	// program that left a process holding its output, whose last line may have no line feed.
 	function finish(mutates self)
 		ended = true
 		waits.giveUpProgram()
 		self.endTree()
 		self.pumpOutput(false, deadlineNanos: Option.none)
-		child.release()
+		self.letGo()
 	end 'finish'
 
 	// next waits for the first of the sources, the client's line among them, and gives every one that came. The program's output is one
@@ -222,7 +226,7 @@ type ProgramChild
 	end 'parkHeld'
 
 	function parkOutput(mutates self, capped bool)
-		if child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
+		if ended or child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
 		#if bootstrap(true)
 			waits.park(WakeSource.output, arrival: async lookedAgain(WakeSource.output))
 		#else
@@ -239,7 +243,7 @@ type ProgramChild
 	end 'parkRing'
 
 	function parkExit(mutates self)
-		if child.released or waits.isParked(WakeSource.exit) then return
+		if ended or child.released or waits.isParked(WakeSource.exit) then return
 		waits.park(WakeSource.exit, arrival: async programEnded(program.clone()))
 	end 'parkExit'
 
@@ -322,23 +326,33 @@ type ProgramChild
 		panic("debugger: the wait for a detached program's end ended")
 	end 'awaitOwnEnd'
 
-	// endTree is the one end of the tree of a started program, so that no failure of it is lost.
+	// endTree is the one end of the tree of a started program. Its answer stands in place of an earlier end's: what one end left may have
+	// ended since, or been ended by this one.
 	function endTree(mutates self)
-		match consumes toolchild.leftRunning(child.endTree()) 'left'
-			some(reason) then self.keepUnended(reason)
-			none then break
-		end 'left'
+		unended = toolchild.leftRunning(child.endTree(), process: program.pid)
 	end 'endTree'
 
-	function keepUnended(mutates self, consumes reason String)
-		if not unended.isSome() then unended = Option.some(reason)
-	end 'keepUnended'
-
-	// abandon ends what is left of a program whose exit never arrived, and releases the child, once however often it is asked.
+	// abandon ends what is left of the program, and lets the child go.
 	function abandon(mutates self)
+		self.endLeft()
+		self.letGo()
+	end 'abandon'
+
+	function endLeft(mutates self)
 		if child.released then return
 		waits.giveUpProgram()
 		self.endTree()
-		child.release()
-	end 'abandon'
+	end 'endLeft'
+
+	// letGo releases the child, once, where its end left nothing. One that left something keeps it, since only a child that is held can be
+	// ended again.
+	function letGo(mutates self)
+		if not unended.isSome() then child.release()
+	end 'letGo'
+
+	// refusedLaunch ends the program of a launch that cannot go on, and is the launch's refusal for the reason.
+	function refusedLaunch(mutates self, consumes reason String) returns LaunchRefusal
+		self.abandon()
+		return LaunchRefusal.abandoned(reason, unended: unended.clone())
+	end 'refusedLaunch'
 end 'ProgramChild'

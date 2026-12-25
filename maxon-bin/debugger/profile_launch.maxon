@@ -21,6 +21,10 @@ type ProfiledProgram
 	var copy as Option with FilePath
 	var scratches as scratch.Registry.handle
 
+	static function over(consumes child ProgramChild, consumes copy Option with FilePath, scratches scratch.Registry.handle) returns ProfiledProgram
+		return ProfiledProgram{child: child, copy: copy, scratches: scratches.clone()}
+	end 'over'
+
 	// launch starts the launch's program, built for the target given, and gives its output as the debugger's events: a
 	// program built for another target is refused before anything starts. macOS creates it suspended, as the debugger does,
 	// takes its task and resumes it, claiming no exception: the profile only reads. Windows and Linux start it untraced,
@@ -55,11 +59,10 @@ type ProfiledProgram
 			if loaderHold 'held'
 				printError("{loaderHeldLinePrefix}{attached.child.processId()}\n")
 			end 'held' else if not attached.task.resume() 'resumed'
-				attached.abandon(scratches)
-				return ProfileLaunch.refused(LaunchRefusal.abandoned("the program cannot be started: the system would not resume it", unended: attached.child.unended.clone()))
+				return ProfileLaunch.refused(attached.refusedLaunch("the program cannot be started: the system would not resume it", scratches: scratches))
 			end 'resumed'
 			attached.task.close()
-			return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
+			return ProfileLaunch.launched(ProfiledProgram.over(attached.child, copy: Option.some(attached.copy), scratches: scratches))
 		end 'launchAttached'
 	#endif
 
@@ -70,7 +73,7 @@ type ProfiledProgram
 			started(c) then child = c
 			refused(why) then return ProfileLaunch.refused(why)
 		end 'start'
-		return ProfileLaunch.launched(ProfiledProgram{child: child, copy: Option.none, scratches: scratches.clone()})
+		return ProfileLaunch.launched(ProfiledProgram.over(child, copy: Option.none, scratches: scratches))
 	end 'launchUntraced'
 end 'ProfiledProgram'
 

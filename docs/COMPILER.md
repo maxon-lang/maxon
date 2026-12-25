@@ -4350,7 +4350,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the debugger's traced child, started by `StreamingSubprocess.spawnTraceable(..., traced: true)` (a profile's launch starts the same child with `traced: false`): the debug port
   (`DebugPort`, whose table of held threads lets every thread the host held go when the host is dropped) owns its stops, its end and its exit code, and the `StreamingSubprocess` owns its process handle, its pipe and
   its job (`WindowsHost.abandon` ends the tree only after the program's exit or the stop budget, and releases the child
-  exactly once). A batch session starts it with the null device as standard input, a pipe as standard output and standard
+  once an end of the tree has left nothing: until then a later end may still take what the last one left, and `ProgramChild.unended` holds the last one's answer). A batch session starts it with the null device as standard input, a pipe as standard output and standard
   error a duplicate of that pipe (`StreamingErrorOutput.ontoOutput`: one handle, so the order written is the order read); a
   conversation starts it with all three the debugger's own. `ProgramChild` holds the `__ReadyPump` of the pipe (lines capped at
   64 KiB, a longer one handed out in pieces) and is its one turner: it turns it where the wait for the program ends for its output,

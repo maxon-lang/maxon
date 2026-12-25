@@ -1,17 +1,23 @@
 #if os(Linux)
-	// The test takes the stop at the execve itself, so that what the launch's wait is given is the program's end.
-	test 'a program that ended under the wait for its start s stop refuses the launch and leaves nothing to end'
-		let built = BuiltProgram.build("ended-before-its-start", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n", options: StringArray.create(0))
-		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
-		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		let trace = ProcessTrace.create()
+	// tracedChild is the program started for the thread that calls this to trace, at its stop at the execve, which is taken.
+	function tracedChild(trace ProcessTrace, program ProgramLaunch) returns ProgramChild
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.none, traced: true) 'start'
 			started(c) then child = c
 			refused(why) then panic("{why.words()}")
 		end 'start'
 		let start = trace.wait(waitsBoundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(child.processId() as DebuggeeThreadId))
-		try Expect.isTrue(start.arrived(), message: "the program stops at its execve")
+		if not start.arrived() then panic("the program does not stop at its execve")
+		return child
+	end 'tracedChild'
+
+	// The test takes the stop at the execve itself, so that what the launch's wait is given is the program's end.
+	test 'a program that ended under the wait for its start s stop refuses the launch and leaves nothing to end'
+		let built = BuiltProgram.build("ended-before-its-start", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n", options: StringArray.create(0))
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		let trace = ProcessTrace.create()
+		let child = tracedChild(trace, program: program)
 		if not child.signalled(Signal.kill) then panic("the program takes no kill")
 		let host = PtraceHost.over(trace, child: child, guards: StackGuards.read(built.reader()).unwrap())
 		match consumes PtraceHost.atItsStart(host, executable: program.executable) 'launch'

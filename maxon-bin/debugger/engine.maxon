@@ -187,7 +187,7 @@ union StandingCondition
 end 'StandingCondition'
 
 // ProgramState is where the session has the program: held at a stop, running, let go by a detach (or a detach that failed,
-// which leaves it unknown), or ended.
+// which leaves it unknown), ended, or outlasting the session's end of it.
 export enum ProgramState
 	parked
 	stopped
@@ -195,6 +195,7 @@ export enum ProgramState
 	detached
 	detachFailed
 	ended
+	endFailed
 end 'ProgramState'
 
 // EntryPark is how the launch's run to the program's entry ended: parked there, or refused with why.
@@ -1646,9 +1647,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return report
 	end 'stopReport'
 
-	// terminate ends the program at the session's end, waiting for its end so that nothing is left running, and releases
-	// the child whether its exit arrived or not. A detached program reports no end to wait for, so its tree is ended with the
-	// child's release.
+	// terminate ends the program at the session's end, waiting for its end so that nothing is left running, and lets the child go
+	// whether its exit arrived or not, but where part of its tree is left (ProgramChild.letGo). A detached program, and one that an earlier end left, reports no end to wait for, so its
+	// tree is ended by the abandon alone.
 	function terminate(mutates self)
 		let reportsEnd = match state 'state'
 			parked or
@@ -1656,7 +1657,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			running or
 			detachFailed gives true
 			detached or
-			ended gives false
+			ended or
+			endFailed gives false
 		end 'state'
 		if reportsEnd 'running'
 			self.abandonMotion()
@@ -1675,9 +1677,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 					paused gives true
 				end 'event'
 			end 'drain'
-			state = ProgramState.ended
 		end 'running'
 		host.abandon()
+		state = ProgramState.endFailed if host.unended().isSome() else ProgramState.ended
 	end 'terminate'
 end 'DebugEngine'
 

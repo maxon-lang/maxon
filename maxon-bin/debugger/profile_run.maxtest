@@ -1,35 +1,26 @@
 #if not os(Wasi)
 	let refusedProgram = "program"
 
-	let unendedProgram = "the program could not be ended"
+	// expectCodes holds the end of a profile of a program that the profile has ended, over a report and over a refusal, to its codes.
+	function expectCodes(mutates profiled ProfiledProgram, reported ExitCode, refused ExitCode, what String) throws TestFailure
+		try Expect.equal(closedProfile(profiled, outcome: ProfileOutcome.reported(profileCompleted)), expected: reported, message: "a report over {what}")
+		try Expect.equal(closedProfile(profiled, outcome: ProfileOutcome.refused("not sampled")), expected: refused, message: "a refusal over {what}")
+	end 'expectCodes'
 
-	// profileExit is the exit code of the end of a profile of a started program over the outcome, the program kept as one that could
-	// not be ended where a reason is given. It is none where no program of the system is profiled.
-	function profileExit(consumes outcome ProfileOutcome, unended Option with String) returns Option with ExitCode
-		if not untracedLaunch().isSome() then return Option.none
+	test 'a profile whose program ended exits with its own code'
+		if not untracedLaunch().isSome() then return
 		let process = LaunchRegistry.start()
 		var profiled = startedUntraced(process)
-		if unended.isSome() then profiled.child.keepUnended(unended.clone().unwrap())
 		_ = endedWithin(profiled.child, label: "profile run test")
-		let code = closedProfile(profiled, outcome: outcome)
+		try expectCodes(profiled, reported: profileCompleted, refused: profileIncomplete, what: "a program that ended")
 		process.ended()
-		return Option.some(code)
-	end 'profileExit'
+	end 'a profile whose program ended exits with its own code'
 
-	function expectExit(consumes outcome ProfileOutcome, unended Option with String, expected ExitCode) throws TestFailure
-		let code = profileExit(outcome, unended: unended)
-		if code.isSome() then try Expect.equal(code.unwrap(), expected: expected, message: "the profile's exit code")
-	end 'expectExit'
-
-	test 'a profile whose program could not be ended exits saying so, above its own code'
-		try expectExit(ProfileOutcome.reported(profileCompleted), unended: Option.some(unendedProgram), expected: commandline.treeNotEndedExitCode)
-		try expectExit(ProfileOutcome.refused("not sampled"), unended: Option.some(unendedProgram), expected: commandline.treeNotEndedExitCode)
-		try expectExit(ProfileOutcome.reported(profileCompleted), unended: Option.none, expected: profileCompleted)
-		try expectExit(ProfileOutcome.refused("not sampled"), unended: Option.none, expected: profileIncomplete)
-		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: Option.some(unendedProgram)))
+	test 'a refused profile s code is above its own where the refusal names a program left running'
+		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: Option.some("it runs on")))
 		try Expect.equal(abandoned, expected: commandline.treeNotEndedExitCode, message: "a launch refused over a program left running")
 		try Expect.equal(refusedProfile(LaunchRefusal.unstarted("not started")), expected: profileIncomplete, message: "a launch refused with no program started")
-	end 'a profile whose program could not be ended exits saying so, above its own code'
+	end 'a refused profile s code is above its own where the refusal names a program left running'
 
 	test 'a refusal to attach is the text of the debuggee library, in the profile and the debugger alike'
 		let profiled = samplerRefusal(refusedProgram, error: SamplerError.notAttachable)

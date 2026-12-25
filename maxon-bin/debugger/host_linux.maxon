@@ -1058,21 +1058,30 @@ type PtraceHost implements DebugHost
 		_ = child.signalled(Signal.kill)
 	end 'terminate'
 
-	// abandon ends what is left of a program whose exit never arrived, taking its threads' ends within the bound of a stop so that its
-	// reaper sees its end, and releases the child exactly once.
+	// abandon ends what is left of a program whose exit never arrived, taking its threads' ends so that its reaper sees its end, and lets
+	// the child and the trace go where nothing is left; else a later one ends it again.
 	function abandon(mutates self)
-		if not child.ended and not closed 'kill'
+		let traced = not child.ended and not closed
+		if traced 'kill'
 			_ = child.signalled(Signal.kill)
-			let started = Clock.nowMs()
-			while not leaderGone 'reap'
-				if not self.collected(started) then break 'reap'
-			end 'reap'
-			// This thread traces the program, so the end of its tree takes a thread at its exit stop for one that has ended.
-			if not leaderGone then child.keepUnended("the program did not end within {groupStopBudgetMs / millisPerSecond} seconds of its kill")
+			_ = self.leaderWent()
 		end 'kill'
-		child.abandon()
-		self.close()
+		child.endLeft()
+		// This thread traces the program, so the end of its tree takes a thread at its exit stop for one that has ended: only the first
+		// thread's own end says that the program is gone.
+		if traced and not self.leaderWent() then child.unended = Option.some(toolchild.survivorReason(child.processId()))
+		child.letGo()
+		if not child.unended.isSome() then self.close()
 	end 'abandon'
+
+	// leaderWent is whether the program's first thread has ended, the reports of its threads taken for that within the bound of a stop.
+	function leaderWent(mutates self) returns bool
+		let started = Clock.nowMs()
+		while not leaderGone 'reap'
+			if not self.collected(started) then return trace.threadState(processId as DebuggeeProcessId, thread: processId as DebuggeeThreadId).hasLeft()
+		end 'reap'
+		return true
+	end 'leaderWent'
 
 	function close(mutates self)
 		if closed then return
