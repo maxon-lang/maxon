@@ -1,0 +1,48 @@
+// A handler on its thread's signal stack does not switch away the green thread that the signal interrupted, whatever the code that it
+// calls: the end of a blocking call and a point that takes an ask of the monitor's leave the ask pending (inHandler).
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+//> in the handler: asked still, on its thread still, its processor its own
+
+let testNaps = 50 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		sleepMs(0)
+		// The green thread stays on the thread whose context the test changes, until the handler runs.
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		let context = __Raw.threadContext()
+		let found = keep(wordBytes)
+		__Raw.storeWord(found, offset: 0, value: unset)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: found)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testHandled"))
+		signalOwnThread(preemptionSignal)
+		write(standardOutputStream, text: "in the handler: {"asked still, on its thread still, its processor its own" if __Raw.loadWord(found, offset: 0) == set else "switched away"}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testHandled is what the handler of the preemption signal calls: a blocking call long enough for the monitor to take its processor,
+	// and a look at an ask.
+	function testHandled(signalContext Count) returns Count
+		let context = __Raw.threadContext()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let g = greenCurrent()
+		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		enterBlocking()
+		for _ in 0 upto testNaps 'naps'
+			freezeWait()
+		end 'naps'
+		exitBlocking()
+		preemptionPoint()
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		let kept = __Raw.loadAcquire(proc, offset: procStatusOffset) == procRunning and __Raw.loadAcquire(proc, offset: procThreadOffset) == context
+		if __Raw.threadContext() == context and askPending(g) and kept then __Raw.storeWord(__Raw.loadWord(context, offset: contextTestArgumentOffset), offset: 0, value: set)
+		// The next signals go to the runtime's own code again.
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+		_ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
+		return 0
+	end 'testHandled'
+#endif
