@@ -6,13 +6,16 @@
 // with: core_limit
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: recorded_c
+// with: callinglibraries
 // with: library_search
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> 200 levels: 20100
 //> a sort by what a search finds: -3 1 5 9, searches: true
-//> a crash at level 3: crashed(3221225477) ended ended ended, then ended
-//> no end: crashed(3221225725) once, ended at every other level: true, then ended
+//> a crash at level 3: a bad address ended ended ended, then ended
+//> no end: a stack overflow once, ended at every other level: true, then ended
 //> left behind: 0
 
 let passing = "mx-passing.dll"
@@ -27,7 +30,7 @@ type Cell
 	export let value as CInt
 end 'Cell'
 
-foreign type Deep has library [passing, "ucrtbase.dll"]
+foreign type Deep has library [passing, cLibrary]
 	export var ends as Ends
 	export var searches as Level
 	export var ranks as CIntArray
@@ -83,7 +86,7 @@ function crashed(mutates c Deep, n CInt) returns CInt64
 		end 'failed'
 	end 'deeper'
 	_ = try c.memcpy(ForeignPointer.none, source: ForeignPointer.none, count: 8) otherwise (e) 'failed'
-		c.ends.push(callText(e))
+		c.ends.push(asExpected(callText(e), expected: badAddress, word: "a bad address"))
 		return 0
 	end 'failed'
 	return 0
@@ -122,12 +125,12 @@ function overflows(mutates c Deep)
 	for text in c.ends 'ends'
 		if text != "ended" then others = false
 	end 'ends'
-	print("no end: {innermost} once, ended at every other level: {others}, then {ended(c, step: summed)}\n")
+	print("no end: {asExpected(innermost, expected: stackOverflow, word: "a stack overflow")} once, ended at every other level: {others}, then {ended(c, step: summed)}\n")
 end 'overflows'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	let top = libraryPlaced(passing, image: libraryCalling(CallingC.passes))
 	var c = opened()
 	print("200 levels: {try c.which_copy(summed, n: 200) otherwise 0}\n")
 	var values = [5, -3, 9, 1] as CIntArray

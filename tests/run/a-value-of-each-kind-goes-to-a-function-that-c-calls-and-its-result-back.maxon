@@ -5,8 +5,11 @@
 // with: foreigners
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: recorded_c
+// with: callinglibraries
 // with: library_search
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> numbers: 5 -7 true, gives -2
 //> floats: 0.5 -0.25, gives 0.25
@@ -22,6 +25,12 @@
 //> left behind: 0
 
 let passing = "mx-passing.dll"
+
+#if os(Windows)
+	let emptyFile = "NUL"
+#else
+	let emptyFile = "/dev/null"
+#endif
 
 typealias Tally = int(0 to 1000)
 
@@ -53,7 +62,7 @@ function ofFloats(mutates _ Floats, a CDouble, b CDouble) returns CDouble
 	return a + b
 end 'ofFloats'
 
-foreign type Texts has library [passing, "ucrtbase.dll"]
+foreign type Texts has library [passing, cLibrary]
 	foreign function which_copy(f OfTexts, a String, b WideText, c Option with String) returns bool
 	foreign function wcslen(text WideText) returns CSize
 end 'Texts'
@@ -107,7 +116,7 @@ end 'ofPoints'
 
 foreign pointer Stream
 
-foreign type Pointers has library [passing, "ucrtbase.dll"]
+foreign type Pointers has library [passing, cLibrary]
 	foreign function which_copy(f OfPointer, a ForeignPointer) returns ForeignPointer
 	foreign function fopen(name String, mode String) returns Stream
 	foreign function fclose(consumes file Stream) returns CInt
@@ -207,7 +216,7 @@ end 'tells'
 
 function pointers()
 	var c = try Pointers.open() otherwise panic("open")
-	let file = try c.fopen("NUL", mode: "r") otherwise panic("no file")
+	let file = try c.fopen(emptyFile, mode: "r") otherwise panic("no file")
 	let address = file.pointer()
 	let back = try c.which_copy(function(_, p) gives p.clone(), a: address) otherwise ForeignPointer.none
 	let none = try c.which_copy(function(_, p) gives p.clone(), a: ForeignPointer.none) otherwise address.clone()
@@ -263,7 +272,7 @@ function fails()
 	wrong("null for a pointer", first: streamFirst, runs: c.runs, second: stream(c))
 	c.close()
 	var other = try Pointers.open() otherwise panic("open")
-	let file = try other.fopen("NUL", mode: "r") otherwise panic("no file")
+	let file = try other.fopen(emptyFile, mode: "r") otherwise panic("no file")
 	var d = try Hands.open(0, given: file.pointer()) otherwise panic("open")
 	_ = try other.fclose(file) otherwise 0
 	let handFirst = hand(d)
@@ -273,7 +282,7 @@ function fails()
 end 'fails'
 
 function main() returns ExitCode
-	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	let top = libraryPlaced(passing, image: libraryCalling(CallingC.passes))
 	fits()
 	fails()
 	print("left behind: {Directory.removeTree(top).count()}\n")

@@ -1,0 +1,224 @@
+// The frames of an ELF image's code, as an unwinder that C has reads them: .eh_frame (the Linux Standard Base, "Exception Frames") and the table that
+// PT_GNU_EH_FRAME names, by which it finds the row of an address by halves. Only an image whose program C calls has them (rt.foreign.slots). Without
+// them glibc takes the entry of a callback for the deepest frame of the thread: pthread_exit jumps over every frame above, and the program sees a worker
+// that has ended by exit(0). With them it comes to the entry's frame, whose personality ends the worker.
+//
+// A row of the generated code is right once a function's prologue has run, as it has where a function calls C. The code that starts the worker has none
+// at all: C's start calls the worker's main with a frame pointer of 0, so a row there would have the unwinder read address 8. An unwinder that
+// finds no row is at the deepest frame.
+
+// CodeFrameKind is how the frame of a range of the code lies.
+enum CodeFrameKind
+	// Of a function of the internal convention: the frame record, which the frame pointer is at, with the return address above the caller's.
+	recorded
+	// Of a stub of a slot, which has none.
+	slotStub
+	// Of the entry of the slots, whose frame record lies below the return address that the stub pushed on x64.
+	slotEntry
+end 'CodeFrameKind'
+
+// CodeFrames is a range of the code, from an offset on, whose frames are of a kind.
+type CodeFrames
+	var kind as CodeFrameKind
+	var start as Count
+	var bytes as Count
+
+	static function make(kind CodeFrameKind, start Count, bytes Count) returns CodeFrames
+		return CodeFrames{kind: kind, start: start, bytes: bytes}
+	end 'make'
+end 'CodeFrames'
+
+typealias CodeFramesList = Array with CodeFrames
+
+// slotPersonalityOffset is where the section of the slots has the personality of its entry, past the entry.
+let slotPersonalityOffset = foreignSlotEntryOffset + 512
+
+// FrameTable is the frames of an image's code, in the order of the code, and the offset in the code of the personality of the entry of its slots.
+type FrameTable
+	var arch as ast.TargetArch
+	var ranges as CodeFramesList
+	var personality as Count
+
+	// of is the table of code of so many bytes that has the section of the slots at slots, and the code that starts the worker, of startBytes, at start.
+	static function of(arch ast.TargetArch, codeBytes Count, slots Count, start Count, startBytes Count) returns FrameTable
+		let entry = target.sum(slots, b: foreignSlotEntryOffset)
+		let personality = target.sum(slots, b: slotPersonalityOffset)
+		var ranges = CodeFramesList.create(0)
+		var from = 0 as Count
+		if start < slots 'startFirst'
+			addRecorded(ranges, from: from, until: start)
+			from = target.sum(start, b: startBytes)
+		end 'startFirst'
+		addRecorded(ranges, from: from, until: slots)
+		ranges.push(CodeFrames.make(CodeFrameKind.slotStub, start: slots, bytes: foreignSlotEntryOffset))
+		ranges.push(CodeFrames.make(CodeFrameKind.slotEntry, start: entry, bytes: slotPersonalityOffset - foreignSlotEntryOffset))
+		from = personality
+		if start > slots 'startLast'
+			addRecorded(ranges, from: from, until: start)
+			from = target.sum(start, b: startBytes)
+		end 'startLast'
+		addRecorded(ranges, from: from, until: codeBytes)
+		return FrameTable{arch: arch, ranges: ranges, personality: personality}
+	end 'of'
+
+	// bytes is the table as it lies at an address, of code that lies at codeAddress: the header with a row for each range, and then .eh_frame.
+	function bytes(address Count, codeAddress Count) returns ByteArray
+		let framesAt = target.alignUp(target.sum(frameHeaderBytes, b: target.product(ranges.count(), b: frameHeaderRowBytes)), alignment: wordBytes)
+		let framesAddress = target.sum(address, b: framesAt)
+		var frames = ByteArray.create(0)
+		var entries = zeros(ranges.count())
+		for kind in CodeFrameKind.allCases 'kinds'
+			let shared = frames.count()
+			pushFrameEntry(frames, body: self.sharedEntry(kind, address: target.sum(framesAddress, b: shared), codeAddress: codeAddress))
+			for (i, range) in ranges.enumerated() 'ranges'
+				if range.kind != kind then continue 'ranges'
+				let at = target.sum(framesAddress, b: frames.count())
+				try entries.set(i, value: at) otherwise panic("backend: a range past those of the frames")
+				var body = ByteArray.create(0)
+				// How far above this word the entry lies that says what the ranges of the kind share.
+				pushDistance(body, from: target.sum(framesAddress, b: shared), to: target.sum(at, b: frameLengthBytes))
+				pushDistance(body, from: target.sum(at, b: frameCodeAt), to: target.sum(codeAddress, b: range.start))
+				target.pushU32(body, v: range.bytes)
+				target.pushU8(body, v: 0)
+				body.append(frameSteps(arch, kind: kind))
+				pushFrameEntry(frames, body: body)
+			end 'ranges'
+		end 'kinds'
+		// A length of 0 ends the entries.
+		target.pushU32(frames, v: 0)
+		var out = ByteArray.create(0)
+		for encoding in [frameHeaderVersion, framePlaceEncoding, frameCountEncoding, frameRowEncoding] as project.CountList 'encodings'
+			target.pushU8(out, v: encoding)
+		end 'encodings'
+		pushDistance(out, from: target.sum(address, b: out.count()), to: framesAddress)
+		target.pushU32(out, v: ranges.count())
+		for (i, range) in ranges.enumerated() 'rows'
+			pushDistance(out, from: address, to: target.sum(codeAddress, b: range.start))
+			pushDistance(out, from: address, to: try entries.get(i) otherwise panic("backend: a range past those of the frames"))
+		end 'rows'
+		target.pushZeros(out, n: try framesAt - out.count() otherwise panic("backend: the header of the frames is longer than its rows"))
+		out.append(frames)
+		return out
+	end 'bytes'
+
+	// sharedEntry is what the ranges of a kind share (a CIE), at an address: how their numbers are written, the personality, and the frame as the first
+	// instruction of a range finds it.
+	function sharedEntry(kind CodeFrameKind, address Count, codeAddress Count) returns ByteArray
+		var body = ByteArray.create(0)
+		let asks = kind == CodeFrameKind.slotEntry
+		target.pushU32(body, v: 0)
+		target.pushU8(body, v: frameEntryVersion)
+		body.append((frameAsksPersonality if asks else framePlain).toByteArray())
+		target.pushU8(body, v: 0)
+		target.pushU8(body, v: frameCodeUnit)
+		target.pushU8(body, v: frameDataUnit)
+		target.pushU8(body, v: frameReturnRegister(arch))
+		target.pushU8(body, v: framePersonalityBytes if asks else 1)
+		if asks 'personality'
+			target.pushU8(body, v: framePlaceEncoding)
+			pushDistance(body, from: target.sum(address, b: target.sum(frameLengthBytes, b: body.count())), to: target.sum(codeAddress, b: personality))
+		end 'personality'
+		target.pushU8(body, v: framePlaceEncoding)
+		body.append(frameAtStart(arch, kind: kind))
+		return body
+	end 'sharedEntry'
+end 'FrameTable'
+
+// addRecorded adds the range of generated code from an offset up to another, where there is any.
+function addRecorded(mutates ranges CodeFramesList, from Count, until Count)
+	let bytes = try until - from otherwise panic("backend: the parts of the code that frames tell apart overlap")
+	if bytes != 0 then ranges.push(CodeFrames.make(CodeFrameKind.recorded, start: from, bytes: bytes))
+end 'addRecorded'
+
+// The header: its version, and how its numbers are written: .eh_frame's place as 4 signed bytes from where they lie, the count of the rows as 4
+// bytes, and a row, of two places, as 4 signed bytes each from the start of the header.
+let frameHeaderVersion = 1 as Count
+
+let framePlaceEncoding = 0x1B as Count
+
+let frameCountEncoding = 0x03 as Count
+
+let frameRowEncoding = 0x3B as Count
+
+let frameHeaderBytes = 12 as Count
+
+let frameHeaderRowBytes = 8 as Count
+
+// An entry of .eh_frame starts with the length of the rest of it, and a range's then says what it shares, and its code.
+let frameLengthBytes = 4 as Count
+
+let frameCodeAt = 8 as Count
+
+let frameEntryVersion = 1 as Count
+
+let framePlain = "zR"
+
+let frameAsksPersonality = "zPR"
+
+// The bytes of the personality's encoding, its place and the encoding of the ranges' code.
+let framePersonalityBytes = 6 as Count
+
+let frameCodeUnit = 1 as Count
+
+// Places on the stack are counted in units of -8, as a signed LEB128.
+let frameDataUnit = 0x78 as Count
+
+function frameReturnRegister(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives 16
+		arm64 gives 30
+		wasm32 gives panic("backend: wasm32 has no frames that an unwinder reads")
+	end 'arch'
+end 'frameReturnRegister'
+
+// frameAtStart is the frame at the first instruction of a range of a kind, by the instructions of DWARF's call frames.
+function frameAtStart(arch ast.TargetArch, kind CodeFrameKind) returns ByteArray
+	return match arch 'arch'
+		x64 gives match kind 'x64'
+			// The frame starts at rbp + 16; the return address is at -8 and the caller's rbp at -16.
+			recorded gives [0x0C, 6, 16, 0x90, 1, 0x86, 2]
+			// It starts at rsp + 8.
+			slotStub gives [0x0C, 7, 8, 0x90, 1]
+			// It starts at rsp + 16, past the stub's return address too.
+			slotEntry gives [0x0C, 7, 16, 0x90, 1]
+		end 'x64'
+		arm64 gives match kind 'arm64'
+			// The frame starts at x29 + 16; the caller's x29 is at -16 and the return address at -8.
+			recorded gives [0x0C, 29, 16, 0x9D, 2, 0x9E, 1]
+			// It starts at sp, and x30 has the return address.
+			slotStub or
+			slotEntry gives [0x0C, 31, 0]
+		end 'arm64'
+		wasm32 gives panic("backend: wasm32 has no frames that an unwinder reads")
+	end 'arch'
+end 'frameAtStart'
+
+// frameSteps is how the prologue of a range of a kind changes the frame. Only the entry of the slots has one that is told: a call of C comes from
+// past the prologue of any other function.
+function frameSteps(arch ast.TargetArch, kind CodeFrameKind) returns ByteArray
+	if kind != CodeFrameKind.slotEntry then return ByteArray.create(0)
+	return match arch 'arch'
+		// After push rbp the frame starts at rsp + 24, with C's rbp at -24; after mov rbp, rsp, at rbp + 24.
+		x64 gives [0x41, 0x0E, 24, 0x86, 3, 0x43, 0x0D, 6]
+		// After stp x29, x30, [sp, #-16]! the frame starts at sp + 16, with x29 at -16 and x30 at -8; after mov x29, sp, at x29 + 16.
+		arm64 gives [0x44, 0x0E, 16, 0x9D, 2, 0x9E, 1, 0x44, 0x0D, 29]
+		wasm32 gives panic("backend: wasm32 has no frames that an unwinder reads")
+	end 'arch'
+end 'frameSteps'
+
+// pushFrameEntry writes an entry of .eh_frame: its length, and its body padded to a word by instructions that do nothing.
+function pushFrameEntry(mutates frames ByteArray, consumes body ByteArray)
+	let whole = target.alignUp(target.sum(frameLengthBytes, b: body.count()), alignment: wordBytes)
+	let finish = target.sum(frames.count(), b: whole)
+	target.pushU32(frames, v: try whole - frameLengthBytes otherwise panic("backend: an entry of the frames without its length"))
+	frames.append(body)
+	target.pushZeros(frames, n: try finish - frames.count() otherwise panic("backend: an entry of the frames past its end"))
+end 'pushFrameEntry'
+
+// pushDistance writes how far one address lies from another in the image, as 4 signed bytes.
+function pushDistance(mutates out ByteArray, from Count, to Count)
+	target.pushU32(out, v: try to + fourByteSpan - from otherwise panic("backend: a distance past 4 bytes"))
+end 'pushDistance'
+
+// What 4 bytes hold one more than, which leaves them as they are.
+let fourByteSpan = 0x100000000 as Count

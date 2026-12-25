@@ -1,4 +1,4 @@
-// The code that C calls the functions of the program by, in the worker of a foreign library on x64-windows (rt.foreign.slots): a stub for each
+// The code that C calls the functions of the program by, in the worker of a foreign library (rt.foreign.slots): a stub for each
 // slot, the entry that all of them call, and the handler that the system asks as it unwinds past the entry, as Go has them for its
 // callbacks (runtime/zcallback_windows.s, callbackasm1 of runtime/sys_windows_amd64.s, and PUSH_REGS_HOST_TO_ABI0 of
 // runtime/cgo/abi_amd64.h). The link keeps the section only where the program names it, which a callback type alone does.
@@ -6,10 +6,11 @@
 // The worker's image says neither that it is made for a shadow stack nor that it has a table of the targets of indirect calls (pe.maxon), so C may call
 // a stub, and the entry may drop the return address that the stub pushed.
 //
-// Another system has a file of its own for this: its stubs, its entry with the order of its convention's registers, and what its unwinder reads.
-// Everything else of a callback asks foreignCallPlaces.
+// All code that C calls a function of the program by on x64 is here. Linux has the same stubs, an entry with the registers of System V, as Go's
+// crosscall2 takes them (runtime/cgo/asm_amd64.s), and in the handler's place the routine that an unwinder asks at the entry's frame, its
+// personality, whose image tells the unwinder of the frames (frametable.maxon). Everything else of a callback asks foreignCallPlaces.
 
-// The entry's frame from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
+// The frame of Win64's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
 // arguments; below it the flags and the registers that Win64 has a callee keep and the internal convention does not, C's two words of
 // float modes, the word of its errors, and the record of its registers at the stack pointer.
 let slotStubReturn = 8
@@ -51,18 +52,20 @@ let slotUnwindInfo = [0x19, 0x04, 0x03, 0x05, 0x04, 0x03, 0x01, 0x50, 0x00, 0x02
 // slotLeafUnwindInfo is that of code without a frame.
 let slotLeafUnwindInfo = [0x01, 0x00, 0x00, 0x00]
 
+// emitForeignSlots writes the section for a target of ast.callbackTargets.
+function emitForeignSlots(mutates u CodeUnit, platform ast.Target)
+	if not ast.hasCallbacks(platform) then panic("backend: C calls no function of the program on {platform.name()}")
+	match platform.system 'system'
+		windows then emitWindowsForeignSlots(u)
+		linux then emitSysVForeignSlots(u)
+		macos or
+		wasi then panic("backend: the slots of callbacks have no code for {platform.name()}")
+	end 'system'
+end 'emitForeignSlots'
+
 // emitWindowsForeignSlots writes the section, whose offsets from its symbol are constants of the runtime's too.
 function emitWindowsForeignSlots(mutates u CodeUnit)
-	u.beginSection(SectionKind.intrinsic)
-	u.defineCode(ir.rtSymbol(ir.Rt.rtForeignSlots))
-	let start = u.asm.pos()
-	let entry = u.asm.newLabel()
-	for slot in 0 upto foreignSlots 'stubs'
-		u.asm.call(entry)
-		padWithTraps(u, start: start, until: target.product(table.successor(slot as Count), b: foreignSlotStubBytes))
-	end 'stubs'
-	padWithTraps(u, start: start, until: foreignSlotEntryOffset)
-	u.asm.bind(entry)
+	let start = emitSlotStubs(u)
 	emitSlotEntry(u)
 	padWithTraps(u, start: start, until: foreignSlotHandlerOffset)
 	emitSlotHandler(u)
@@ -75,6 +78,21 @@ function emitWindowsForeignSlots(mutates u CodeUnit)
 	pushInfo(u, info: slotLeafUnwindInfo)
 	padWithTraps(u, start: start, until: foreignSlotCodeBytes)
 end 'emitWindowsForeignSlots'
+
+// emitSlotStubs begins the section with the stub of each slot, leaves the unit where the entry that they call begins, and gives where the section does.
+function emitSlotStubs(mutates u CodeUnit) returns Count
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtForeignSlots))
+	let start = u.asm.pos()
+	let entry = u.asm.newLabel()
+	for slot in 0 upto foreignSlots 'stubs'
+		u.asm.call(entry)
+		padWithTraps(u, start: start, until: target.product(table.successor(slot as Count), b: foreignSlotStubBytes))
+	end 'stubs'
+	padWithTraps(u, start: start, until: foreignSlotEntryOffset)
+	u.asm.bind(entry)
+	return start
+end 'emitSlotStubs'
 
 typealias InfoBytes = Array with Byte
 
@@ -119,19 +137,7 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: slotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
-	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
-	u.asm.store(rbp, disp: slotErrors, src: resultWord())
-	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
-	u.asm.load(argWord(), base: rbp, disp: slotStubReturn)
-	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
-	u.asm.sub(argWord(), src: rax)
-	u.asm.shrImm(argWord(), imm: slotStubShift)
-	u.asm.mov(x64InternalArg(1), src: rsp)
-	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
-	u.asm.load(argWord(), base: rbp, disp: slotErrors)
-	u.asm.store(rbp, disp: slotErrors, src: resultWord())
-	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
-	u.asm.load(rax, base: rbp, disp: slotErrors)
+	emitSlotServed(u, errors: slotErrors)
 	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
 	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
 	u.asm.lea(rsp, base: rbp, disp: slotSavedDisp)
@@ -143,6 +149,24 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.pop(rcx)
 	u.asm.ret()
 end 'emitSlotEntry'
+
+// emitSlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made at the stack
+// pointer, and leaves the result word in rax. The word at errors of the frame is the entry's own, and holds C's errors meanwhile.
+function emitSlotServed(mutates u CodeUnit, errors Imm32)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
+	u.asm.store(rbp, disp: errors, src: resultWord())
+	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
+	u.asm.load(argWord(), base: rbp, disp: slotStubReturn)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
+	u.asm.sub(argWord(), src: rax)
+	u.asm.shrImm(argWord(), imm: slotStubShift)
+	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
+	u.asm.load(argWord(), base: rbp, disp: errors)
+	u.asm.store(rbp, disp: errors, src: resultWord())
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
+	u.asm.load(rax, base: rbp, disp: errors)
+end 'emitSlotServed'
 
 // slotStubShift divides by foreignSlotStubBytes.
 let slotStubShift = 3
@@ -169,3 +193,80 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSlotHandler'
+
+// The frame of System V's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's stack arguments; below it C's two
+// words of float modes, the word of its errors and a word that keeps the stack pointer a multiple of 16, and the record of C's registers at the
+// stack pointer.
+let sysVSlotCallerStack = 16
+
+let sysVSlotStackArguments = sysVSlotCallerStack + 8
+
+let sysVSlotSseModes = -4
+
+let sysVSlotX87Modes = sysVSlotSseModes - 4
+
+let sysVSlotErrors = sysVSlotX87Modes - 8
+
+let sysVSlotLocalBytes = 24 as Count
+
+// emitSysVForeignSlots writes the section for x64-linux.
+function emitSysVForeignSlots(mutates u CodeUnit)
+	let start = emitSlotStubs(u)
+	emitSysVSlotEntry(u)
+	padWithTraps(u, start: start, until: slotPersonalityOffset)
+	emitSysVSlotPersonality(u)
+end 'emitSysVForeignSlots'
+
+// emitSysVSlotEntry writes the entry, which a stub calls: it is a callee of System V to C, and calls the runtime by the internal convention, which keeps
+// rbx and r12 to r15 as System V does. The control words of the floats are C's again at the end. The code from its start to where rbp is
+// the frame's is what slotEntryFrame says of it.
+function emitSysVSlotEntry(mutates u CodeUnit)
+	let start = u.asm.pos()
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.clearDirection()
+	let below = addCounts(foreignFrameBytes, b: sysVSlotLocalBytes)
+	u.asm.subImm(rsp, imm: imm32Of(below))
+	u.asm.storeFloatModes(rbp, sse: sysVSlotSseModes, x87: sysVSlotX87Modes)
+	_ = describeWrittenFrame(u, start: start, size: below)
+	for index in 0 upto x64LinuxHostArgCount 'words'
+		u.asm.store(rsp, disp: sysVSlotWord(foreignFrameWordsOffset, index: index as Count), src: x64LinuxHostArg(index as Count))
+	end 'words'
+	for index in 0 upto x64LinuxHostFloatArgCount 'floats'
+		u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64LinuxHostFloatArg(index as Count)))
+		u.asm.store(rsp, disp: sysVSlotWord(foreignFrameFloatsOffset, index: index as Count), src: rax)
+	end 'floats'
+	u.asm.lea(rax, base: rbp, disp: sysVSlotStackArguments)
+	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
+	u.asm.lea(rax, base: rbp, disp: sysVSlotCallerStack)
+	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
+	emitSlotServed(u, errors: sysVSlotErrors)
+	u.asm.load(rdx, base: rsp, disp: sysVSlotWord(foreignFrameResultWordsOffset, index: 1))
+	for index in 0 upto x64StubResultWords(ast.TargetSystem.linux) 'results'
+		let disp = sysVSlotWord(foreignFrameResultFloatsOffset, index: index as Count)
+		u.asm.loadFloatWord(stubResultFloat(ast.TargetSystem.linux, number: index as Count), base: rsp, disp: disp)
+	end 'results'
+	u.asm.loadFloatModes(rbp, sse: sysVSlotSseModes, x87: sysVSlotX87Modes)
+	x64LeaveFrame(u)
+	u.asm.pop(rcx)
+	u.asm.ret()
+end 'emitSysVSlotEntry'
+
+// sysVSlotWord is where the word index lies, from the stack pointer, of those of the record that start at an offset.
+function sysVSlotWord(first Count, index Count) returns Imm32
+	return imm32Of(addCounts(first, b: target.product(index, b: wordBytes)))
+end 'sysVSlotWord'
+
+// emitSysVSlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by System V), which an unwinder asks before it leaves
+// the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
+// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers.
+function emitSysVSlotPersonality(mutates u CodeUnit)
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.movImm(argWord(), imm: jumpOfNoCode)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
+	u.asm.ud2()
+end 'emitSysVSlotPersonality'
+
+// jumpOfNoCode is what foreignJumped gets where no exception of the system's own is what leaves the frames.
+let jumpOfNoCode = 0

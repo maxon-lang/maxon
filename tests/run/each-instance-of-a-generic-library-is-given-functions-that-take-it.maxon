@@ -1,24 +1,56 @@
 // A generic foreign type names the types of the functions that C calls by `mutates Self`, and each of its instances is given functions that
 // take that instance: one by its name, a closure and a kept one. The error of a call by C of a released function names the type that the
 // function has.
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> 1 2 3, counted true
 //> 3 2 1
 //> a!
 //> callbackEnded fn(mutates Crt with String)
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+
+	// SIGUSR1.
+	let userSignal = 10 as CInt
+#endif
+
 typealias CIntArray = Array with CInt
 
 type Cell
 	export let value as CInt
 end 'Cell'
 
-foreign type Crt uses App has library "ucrtbase.dll"
+foreign type Crt uses App has library library
 	typealias Compare = function(mutates Self, Cell, Cell) returns CInt
 	export var app as App
 	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
-	foreign function _crt_atexit(entry ForeignPointer) returns CInt
-	foreign function _cexit()
+	#if os(Windows)
+		foreign function _crt_atexit(entry ForeignPointer) returns CInt
+		foreign function _cexit()
+	#else
+		foreign function signal(number CInt, entry ForeignPointer) returns ForeignPointer
+		foreign function raise(number CInt) returns CInt
+	#endif
+
+	// calledLater gives C the function that comesLater has it call.
+	function calledLater(mutates self, entry ForeignPointer) throws ForeignError
+		#if os(Windows)
+			_ = try self._crt_atexit(entry)
+		#else
+			_ = try self.signal(userSignal, entry: entry)
+		#endif
+	end 'calledLater'
+
+	function comesLater(mutates self) throws ForeignError
+		#if os(Windows)
+			try self._cexit()
+		#else
+			_ = try self.raise(userSignal)
+		#endif
+	end 'comesLater'
 end 'Crt'
 
 function leaves(mutates c Crt with String)
@@ -37,12 +69,12 @@ function run(mutates words Crt with String, mutates numbers Crt with CInt) throw
 	try words.qsort(values, count: 3, width: 4, compare: function(lib, a, b) gives 1 if a.value < b.value and lib.app == "a" else -1)
 	print("{try values.get(0) otherwise 0} {try values.get(1) otherwise 0} {try values.get(2) otherwise 0}\n")
 	let kept = try words.keep(leaves)
-	_ = try words._crt_atexit(kept.pointer()) otherwise 0
-	try words._cexit() otherwise ignore
+	try words.calledLater(kept.pointer()) otherwise ignore
+	try words.comesLater() otherwise ignore
 	print("{words.app}\n")
-	_ = try words._crt_atexit(kept.pointer()) otherwise 0
+	try words.calledLater(kept.pointer()) otherwise ignore
 	try words.release(kept)
-	try words._cexit() otherwise (e) 'failed'
+	try words.comesLater() otherwise (e) 'failed'
 		match e 'e'
 			callbackEnded(name) then print("callbackEnded {name}\n")
 			crashed or

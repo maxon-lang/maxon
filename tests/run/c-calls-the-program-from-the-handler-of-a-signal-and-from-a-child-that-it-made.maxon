@@ -1,0 +1,136 @@
+// Where the code of a library of Linux may be when it calls a function of the program: in a handler of a signal that came while C ran, also on the stack
+// that sigaltstack gave the handler. A handler that comes while the worker itself runs, as it
+// waits for a function that C called, breaks the rules of a callback, and the call says so. A child that the library made has no program to call: a call of
+// its ends the child, with 0, and the worker of the parent goes on, whether the child has a memory of its own (fork) or the parent's (vfork).
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: core_limit
+// with: ends
+// with: library_search
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a handler while C runs: got 10
+//> on the stack of a signal: got 12, refused 0
+//> a child by fork: got 0, gives 1
+//> a child by vfork: got 0, gives 1
+//> a handler while the worker waits: within protocolBroken, the call ended
+//> left behind: 0
+
+typealias Handler = function(mutates Signals, CInt)
+
+typealias Numbered = function(mutates Signals, CInt64) returns CInt64
+
+// SIGUSR1, SIGUSR2 and SIGALRM.
+let userSignal = 10 as CInt
+
+let otherSignal = 12 as CInt
+
+let alarmSignal = 14 as CInt
+
+let alarmMicros = 2000 as CUint
+
+foreign type Signals has library [libraryOfCName, "libc.so.6"]
+	export var got as String
+	foreign function mx_forks(f Numbered, number CInt64) returns CInt64
+	foreign function mx_vforks(f Numbered, number CInt64) returns CInt64
+	foreign function mx_on_a_signal_stack(handler ForeignPointer, signal CInt) returns CInt
+	foreign function mx_keeps_errno(f Handler, number CInt) returns CInt
+	foreign function signal(number CInt, handler ForeignPointer) returns ForeignPointer
+	foreign function raise(number CInt) returns CInt
+	foreign function ualarm(first CUint, each CUint) returns CUint
+	foreign function getpid() returns CInt
+end 'Signals'
+
+function comes(mutates c Signals, n CInt)
+	c.got = "{n}"
+end 'comes'
+
+function adds(mutates c Signals, n CInt64) returns CInt64
+	c.got = "{n}"
+	return try n + 1 otherwise panic("no number of the test")
+end 'adds'
+
+// kept keeps comes for C to call, and released takes it back, also from a worker that has ended.
+function kept(mutates c Signals) returns Kept with Handler
+	return try c.keep(comes as Handler) otherwise panic("keep")
+end 'kept'
+
+function released(mutates c Signals, consumes handler Kept with Handler)
+	try c.release(handler) otherwise panic("release")
+end 'released'
+
+function whileCRuns(mutates c Signals)
+	let handler = kept(c)
+	_ = try c.signal(userSignal, handler: handler.pointer()) otherwise panic("signal")
+	_ = try c.raise(userSignal) otherwise panic("raise")
+	print("a handler while C runs: got {c.got}\n")
+	released(c, handler: handler)
+end 'whileCRuns'
+
+// onTheStackOfASignal has C take the signal on a stack of its own, which it gives the handler.
+function onTheStackOfASignal(mutates c Signals)
+	let handler = kept(c)
+	let refused = try c.mx_on_a_signal_stack(handler.pointer(), signal: otherSignal) otherwise 1
+	print("on the stack of a signal: got {c.got}, refused {refused}\n")
+	released(c, handler: handler)
+end 'onTheStackOfASignal'
+
+function forked(mutates c Signals)
+	let gave = try c.mx_forks(adds, number: 41) otherwise (e) 'failed'
+		print("a child by fork: {callText(e)}\n")
+		return
+	end 'failed'
+	print("a child by fork: got {c.got}, gives {gave}\n")
+end 'forked'
+
+function vforked(mutates c Signals)
+	let gave = try c.mx_vforks(adds, number: 41) otherwise (e) 'failed'
+		print("a child by vfork: {callText(e)}\n")
+		return
+	end 'failed'
+	print("a child by vfork: got {c.got}, gives {gave}\n")
+end 'vforked'
+
+// waited has the alarm come again and again while a function that C called runs, until the worker has ended: one that comes while C runs is served, and
+// one that comes while the worker waits is not. The function calls C no more meanwhile, so the worker waits until one comes.
+function waited(mutates c Signals)
+	let handler = kept(c)
+	_ = try c.signal(alarmSignal, handler: handler.pointer()) otherwise panic("signal")
+	let gave = try c.mx_keeps_errno(function(lib, _) gives sleeps(lib), number: 0) otherwise (e) 'ended'
+		print("a handler while the worker waits: within {c.got}, the call {callText(e)}\n")
+		released(c, handler: handler)
+		return
+	end 'ended'
+	print("the worker goes on, and gives {gave}\n")
+	released(c, handler: handler)
+end 'waited'
+
+function sleeps(mutates c Signals)
+	let pid = try c.getpid() otherwise panic("no process of the worker")
+	let worker = try Process.open(try pid as Pid otherwise panic("{pid} is no process")) otherwise (e) 'unopened'
+		panic("the worker cannot be opened: {e}")
+	end 'unopened'
+	_ = try c.ualarm(alarmMicros, each: alarmMicros) otherwise panic("no alarm")
+	_ = awaitedEnd(worker, name: "the worker")
+	worker.close()
+	_ = try c.getpid() otherwise (e) 'ended'
+		c.got = callText(e)
+		return
+	end 'ended'
+	c.got = "a worker that goes on"
+end 'sleeps'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	var c = try Signals.open("") otherwise panic("open")
+	whileCRuns(c)
+	onTheStackOfASignal(c)
+	forked(c)
+	vforked(c)
+	waited(c)
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -1,0 +1,167 @@
+// The C library of Linux calls the program: a sort asks for the order of two numbers, and a search that it makes within that for two more; a walk of a
+// directory gives each file as a text, a record of the system and a number; the loader gives a record of each library that the worker has; and a kept
+// function is called as the process exits, whose code the program gets then. A function that gives other than 0 ends a listing.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> sorted, those of a list first: 1 5 9 -3 4 6
+//> files: 3, directories: 2, bytes: 6
+//> a walk that ends at its first: 7, 1 seen
+//> libraries: the C library is one: true, each with its size: true
+//> at the exit: called 1 times with the code and null: true, exited(3)
+//> left behind: 0
+
+typealias CIntArray = Array with CInt
+
+typealias Tally = int(0 to 1000000)
+
+// What ftw says of a path: a file and a directory.
+let isFile = 0 as CInt
+
+let isDirectory = 1 as CInt
+
+// The size of a struct dl_phdr_info.
+let libraryBytes = 64 as CSize
+
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+typealias Before = FixedArray with 48 CUint8
+
+// The start of x64's struct stat, to its size.
+type Status
+	export let before as Before
+	export let size as CInt64
+end 'Status'
+
+// The start of a struct dl_phdr_info.
+type Library
+	export let address as CUint64
+	export let name as String
+end 'Library'
+
+typealias Compare = function(mutates Linux, Cell, Cell) returns CInt
+
+typealias EachFile = function(mutates Linux, String, Status, CInt) returns CInt
+
+typealias EachLibrary = function(mutates Linux, Library, CSize, ForeignPointer) returns CInt
+
+typealias AtExit = function(mutates Linux, CInt, ForeignPointer)
+
+foreign type Linux has library "libc.so.6"
+	export var files as Tally
+	export var directories as Tally
+	export var bytes as CInt64
+	export var good as bool
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function bsearch(key Cell, values CIntArray, count CSize, width CSize, compare Compare) returns ForeignPointer
+	foreign function ftw(path String, each EachFile, descriptors CInt) returns CInt
+	foreign function dl_iterate_phdr(each EachLibrary, data ForeignPointer) returns CInt
+	foreign function on_exit(f ForeignPointer, argument ForeignPointer) returns CInt
+	foreign function exit(code CInt)
+end 'Linux'
+
+function more(n Tally) returns Tally
+	return try n + 1 otherwise panic("more than any machine has")
+end 'more'
+
+function order(a CInt, b CInt) returns CInt
+	if a < b then return -1
+	return 1 if a > b else 0
+end 'order'
+
+function ascending(mutates _ Linux, a Cell, b Cell) returns CInt
+	return order(a.value, b: b.value)
+end 'ascending'
+
+function isListed(mutates c Linux, n CInt) returns bool
+	let found = try c.bsearch(Cell.of(n), values: [1, 5, 9], count: 3, width: 4, compare: ascending) otherwise panic("bsearch")
+	return found != ForeignPointer.none
+end 'isListed'
+
+function listedFirst(mutates c Linux, a Cell, b Cell) returns CInt
+	let isFirst = isListed(c, n: a.value)
+	let isSecond = isListed(c, n: b.value)
+	if isFirst != isSecond then return -1 if isFirst else 1
+	return order(a.value, b: b.value)
+end 'listedFirst'
+
+function eachFile(mutates c Linux, path String, status Status, kind CInt) returns CInt
+	if kind == isFile then c.files = more(c.files)
+	if kind == isFile then c.bytes = try c.bytes + status.size otherwise panic("more bytes than were written")
+	if kind == isDirectory then c.directories = more(c.directories)
+	if path.isEmpty() then c.good = false
+	return 0
+end 'eachFile'
+
+function firstFile(mutates c Linux, _ String, _ Status, _ CInt) returns CInt
+	c.files = more(c.files)
+	return 7
+end 'firstFile'
+
+function eachLibrary(mutates c Linux, library Library, size CSize, _ ForeignPointer) returns CInt
+	if library.name.contains("libc.") or library.name.contains("musl") then c.files = more(c.files)
+	if size < libraryBytes then c.good = false
+	return 0
+end 'eachLibrary'
+
+function atExit(mutates c Linux, code CInt, argument ForeignPointer)
+	c.files = more(c.files)
+	c.good = code == 3 and argument == ForeignPointer.none
+end 'atExit'
+
+function sorts(mutates c Linux) throws ForeignError
+	var values = CIntArray from [6, 9, -3, 1, 4, 5]
+	try c.qsort(values, count: 6, width: 4, compare: listedFirst)
+	print("sorted, those of a list first:")
+	for v in values 'values'
+		print(" {v}")
+	end 'values'
+	print("\n")
+end 'sorts'
+
+function walks(mutates c Linux, top FilePath) throws ForeignError
+	_ = try c.ftw(top.path, each: eachFile, descriptors: 4)
+	print("files: {c.files}, directories: {c.directories}, bytes: {c.bytes}\n")
+	c.files = 0
+	print("a walk that ends at its first: {try c.ftw(top.path, each: firstFile, descriptors: 4)}, ")
+	print("{c.files} seen\n")
+	c.files = 0
+	_ = try c.dl_iterate_phdr(eachLibrary, data: ForeignPointer.none)
+	print("libraries: the C library is one: {c.files > 0}, each with its size: {c.good}\n")
+end 'walks'
+
+function exits(mutates c Linux) throws ForeignError
+	let kept = try c.keep(atExit as AtExit)
+	_ = try c.on_exit(kept.pointer(), argument: ForeignPointer.none) otherwise 1
+	c.files = 0
+	try c.exit(3) otherwise (e) 'ended'
+		print("at the exit: called {c.files} times with the code and null: {c.good}, {callText(e)}\n")
+	end 'ended'
+	try c.release(kept)
+end 'exits'
+
+function written(directory FilePath, name String, content String)
+	try File.writeText(directory.join(name), content: content) otherwise panic("{name} was not written")
+end 'written'
+
+function main() returns ExitCode
+	let top = try Directory.createTemporary("mx-walked-*") otherwise panic("no directory to work in")
+	let inner = top.join("inner")
+	try Directory.createAll(inner) otherwise panic("no directory in it")
+	written(top, name: "a", content: "a")
+	written(top, name: "b", content: "bb")
+	written(inner, name: "c", content: "ccc")
+	var c = try Linux.open(0, directories: 0, bytes: 0, good: true) otherwise panic("open")
+	try sorts(c) otherwise panic("sorts")
+	try walks(c, top: top) otherwise panic("walks")
+	try exits(c) otherwise panic("exits")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

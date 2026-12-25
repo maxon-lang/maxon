@@ -1,13 +1,16 @@
 // C may call a function of the program on any fiber of the thread of the call, and the function may call the library again: the first fiber calls while a
 // function that another called runs, and the other way round, so that neither is a matter of which stack lies higher. errno is that of the
-// fiber.
+// fiber on Windows, and of the thread elsewhere.
 // with: foreigners
 // with: core_limit
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: recorded_c
+// with: callinglibraries
 // with: library_search
 // with: fibers
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> the first fiber calls within the other's: 1( 2 ) 3 4: a result of 4, inside nothing
 //> the other calls within the first's: 6( 5 ) 8 7 4: a result of 4, inside nothing
@@ -15,11 +18,12 @@
 //> errno on each fiber: -1, the errno of a file that is not there: true -1, the errno of a file that is not there: true 1: a result of 1, inside nothing
 //> left behind: 0
 
+// ENOENT.
 let noSuchFile = 2 as CInt
 
 // asks calls a function of C that fails, and says the errno that it left.
 function asks(mutates c Fibers, _ ForeignPointer, _ CInt64, _ ForeignPointer) returns CInt64
-	let answer = try c._access("no such file", mode: 0) otherwise panic("access")
+	let answer = try c.asksFor("no such file") otherwise panic("access")
 	c.said = "{c.said} {answer}, the errno of a file that is not there: {c.lastError().errno == noSuchFile}"
 	return 0
 end 'asks'
@@ -54,7 +58,7 @@ function midway()
 	var c = Fibers.opened()
 	let saying = try c.keep(says as OnStep) otherwise panic("keep")
 	let converting = try c.keep(converts as OnStep) otherwise panic("keep")
-	let switching = c.code("kernel32.dll", name: "SwitchToFiber")
+	let switching = c.code(fiberLibrary, name: "SwitchToFiber")
 	let all = c.list()
 	c.lists(all, steps: [Step.of(converting.pointer(), first: saying.pointer(), last: switching), Step.of(saying.pointer(), number: 3)])
 	print("a thread made a fiber while a function runs:{told(c, steps: all)}\n")
@@ -87,8 +91,8 @@ end 'nested'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(stepsLibrary, image: dllRunning(stepsCode()))
-	writtenLibrary(top, name: jumpsLibrary, image: dllRunning(jumpingBackCode()))
+	let top = libraryPlaced(stepsLibrary, image: libraryCalling(CallingC.steps))
+	writtenLibrary(top, name: jumpsLibrary, image: libraryCalling(CallingC.jumps))
 	nested()
 	midway()
 	errors()

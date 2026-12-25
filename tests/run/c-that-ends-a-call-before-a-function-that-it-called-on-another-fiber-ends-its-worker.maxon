@@ -5,9 +5,12 @@
 // with: core_limit
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: recorded_c
+// with: callinglibraries
 // with: library_search
 // with: fibers
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> the call ends and the function waits on another fiber: 1( 2: ended, inside protocolBroken
 //> the fiber on which the function waits is deleted: 1( 2: ended, inside protocolBroken
@@ -17,9 +20,6 @@
 //> a jump over the function and a deeper call: 1( 3: ended, inside protocolBroken
 //> a fiber comes to its end: 1: exited(0), inside nothing
 //> left behind: 0
-
-// INFINITE.
-let forever = 0xFFFFFFFF as CInt64
 
 // Played is a library value with its parts and a second fiber, which does a list of its own.
 type Played
@@ -44,16 +44,6 @@ type Played
 		c.lists(made, steps: steps)
 		return made
 	end 'does'
-
-	// started has a thread of C's own do a list.
-	function started(mutates self, steps ForeignPointer) returns Step
-		return Step.of(c.code("ucrtbase.dll", name: "_beginthread"), first: c.code(stepsLibrary, name: "which_copy"), last: steps)
-	end 'started'
-
-	function waitsForGood(mutates self) returns Step
-		let event = try c.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("event")
-		return Step.of(c.code("kernel32.dll", name: "WaitForSingleObject"), first: event, number: forever)
-	end 'waitsForGood'
 
 	function ends(consumes self, what String, consumes steps Steps)
 		var played = self
@@ -107,10 +97,10 @@ end 'crossed'
 function otherThread()
 	var it = Played.made()
 	let toOther = waits(it)
-	let become = it.c.code("kernel32.dll", name: "ConvertThreadToFiber")
+	let become = it.c.code(fiberLibrary, name: "ConvertThreadToFiber")
 	let ofThread = it.does([Step.of(become), it.parts.to(it.other)])
-	let started = it.started(ofThread)
-	let steps = [toOther, started, it.waitsForGood()] as Steps
+	let started = it.c.started(ofThread)
+	let steps = [toOther, started, it.c.waitsForGood()] as Steps
 	it.ends("another thread goes on with the fiber", steps: steps)
 end 'otherThread'
 
@@ -130,9 +120,9 @@ end 'jumped'
 // threadEnds has the fiber come to its end, which ends the thread of the call and not another one of C's, which waits for good.
 function threadEnds()
 	var it = Played.made()
-	let waiting = it.waitsForGood()
+	let waiting = it.c.waitsForGood()
 	let ofThread = it.does([waiting])
-	let started = it.started(ofThread)
+	let started = it.c.started(ofThread)
 	it.c.lists(it.ofOther, steps: [it.parts.says(1)])
 	let steps = [started, it.parts.to(it.other)] as Steps
 	it.ends("a fiber comes to its end", steps: steps)
@@ -140,8 +130,8 @@ end 'threadEnds'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(stepsLibrary, image: dllRunning(stepsCode()))
-	writtenLibrary(top, name: jumpsLibrary, image: dllRunning(jumpingBackCode()))
+	let top = libraryPlaced(stepsLibrary, image: libraryCalling(CallingC.steps))
+	writtenLibrary(top, name: jumpsLibrary, image: libraryCalling(CallingC.jumps))
 	neverBack()
 	deleted()
 	firstDeleted()

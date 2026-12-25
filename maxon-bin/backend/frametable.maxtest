@@ -1,0 +1,51 @@
+// The tables were read with llvm-dwarfdump, which gives each range the frame that its kind says, and the instructions of the frames are those that clang
+// writes for the same .cfi directives.
+
+// The code has 256 bytes, then the slots and then 512 bytes, and the code that starts the worker, of 16 bytes, at 32.
+function expectFrames(arch ast.TargetArch, golden ByteArray)
+	let slots = 256 as Count
+	let frames = FrameTable.of(arch, codeBytes: target.sum(slots, b: slotPersonalityOffset + 512), slots: slots, start: 32, startBytes: 16)
+	table.assertEqStr(Hex.encode(frames.bytes(0x500000, codeAddress: 0x401000)), expected: Hex.encode(golden), label: "the frames of {arch}")
+end 'expectFrames'
+
+test 'the table of the frames for x64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "01 1b 03 3b 34 00 00 00 05 00 00 00") // 1, and how its numbers are written; .eh_frame; how many rows
+	emitHex(golden, hex: "00 10 f0 ff 50 00 00 00") // row 0
+	emitHex(golden, hex: "30 10 f0 ff 68 00 00 00") // row 1
+	emitHex(golden, hex: "00 11 f0 ff b0 00 00 00") // row 2
+	emitHex(golden, hex: "00 31 f0 ff e8 00 00 00") // row 3
+	emitHex(golden, hex: "00 33 f0 ff 80 00 00 00") // row 4
+	emitHex(golden, hex: "00 00 00 00") // up to a word
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 10 01 1b 0c 06 10 90 01 86 02") // what recorded frames share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 a8 0f f0 ff 20 00 00 00 00 00 00 00 00 00 00 00") // the code before the start of the worker
+	emitHex(golden, hex: "14 00 00 00 34 00 00 00 c0 0f f0 ff d0 00 00 00 00 00 00 00 00 00 00 00") // the code from there to the slots
+	emitHex(golden, hex: "14 00 00 00 4c 00 00 00 78 32 f0 ff 00 02 00 00 00 00 00 00 00 00 00 00") // the code past the slots
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 10 01 1b 0c 07 08 90 01 00 00") // what the stubs share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 48 10 f0 ff 00 20 00 00 00 00 00 00 00 00 00 00") // the stubs
+	emitHex(golden, hex: "1c 00 00 00 00 00 00 00 01 7a 50 52 00 01 78 10 06 1b 26 32 f0 ff 1b 0c 07 10 90 01 00 00 00 00") // what the entry has: its personality
+	emitHex(golden, hex: "1c 00 00 00 24 00 00 00 10 30 f0 ff 00 02 00 00 00 41 0e 18 86 03 43 0d 06 00 00 00 00 00 00 00") // the entry
+	emitHex(golden, hex: "00 00 00 00") // the end
+	expectFrames(ast.TargetArch.x64, golden: golden)
+end 'the table of the frames for x64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+
+test 'the table of the frames for arm64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "01 1b 03 3b 34 00 00 00 05 00 00 00") // 1, and how its numbers are written; .eh_frame; how many rows
+	emitHex(golden, hex: "00 10 f0 ff 50 00 00 00") // row 0
+	emitHex(golden, hex: "30 10 f0 ff 68 00 00 00") // row 1
+	emitHex(golden, hex: "00 11 f0 ff b0 00 00 00") // row 2
+	emitHex(golden, hex: "00 31 f0 ff e8 00 00 00") // row 3
+	emitHex(golden, hex: "00 33 f0 ff 80 00 00 00") // row 4
+	emitHex(golden, hex: "00 00 00 00") // up to a word
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 1e 01 1b 0c 1d 10 9d 02 9e 01") // what recorded frames share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 a8 0f f0 ff 20 00 00 00 00 00 00 00 00 00 00 00") // the code before the start of the worker
+	emitHex(golden, hex: "14 00 00 00 34 00 00 00 c0 0f f0 ff d0 00 00 00 00 00 00 00 00 00 00 00") // the code from there to the slots
+	emitHex(golden, hex: "14 00 00 00 4c 00 00 00 78 32 f0 ff 00 02 00 00 00 00 00 00 00 00 00 00") // the code past the slots
+	emitHex(golden, hex: "14 00 00 00 00 00 00 00 01 7a 52 00 01 78 1e 01 1b 0c 1f 00 00 00 00 00") // what the stubs share
+	emitHex(golden, hex: "14 00 00 00 1c 00 00 00 48 10 f0 ff 00 20 00 00 00 00 00 00 00 00 00 00") // the stubs
+	emitHex(golden, hex: "1c 00 00 00 00 00 00 00 01 7a 50 52 00 01 78 1e 06 1b 26 32 f0 ff 1b 0c 1f 00 00 00 00 00 00 00") // what the entry has: its personality
+	emitHex(golden, hex: "1c 00 00 00 24 00 00 00 10 30 f0 ff 00 02 00 00 00 44 0e 10 9d 02 9e 01 44 0d 1d 00 00 00 00 00") // the entry
+	emitHex(golden, hex: "00 00 00 00") // the end
+	expectFrames(ast.TargetArch.arm64, golden: golden)
+end 'the table of the frames for arm64 has a row for each part of the code but the start of the worker, and a personality for the entry of the slots alone'

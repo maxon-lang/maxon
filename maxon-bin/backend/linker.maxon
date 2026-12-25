@@ -548,12 +548,12 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let pointers = livePointers(links, units: units)
 	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords))
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
+	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
 	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
 	requireForeignRoleReach(links, units: units, symbols: symbols, defined: defined, system: platform.system)
-	requireCallbackReach(links, units: units, symbols: symbols, defined: defined)
+	requireCallbackReach(links, units: units, symbols: symbols, defined: defined, system: platform.system)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
 	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, codeSize: sizes.code)
@@ -957,6 +957,23 @@ function liveCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTarge
 		none gives Option.none
 	end 'live'
 end 'liveCodeOffset'
+
+// slotFrames is the table of the frames that an unwinder of C's comes by, in an image for Linux whose program C calls. Windows is told of them as the
+// worker starts (runtime/windows_foreign.maxon).
+function slotFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count) returns Option with FrameTable
+	if platform.system != ast.TargetSystem.linux then return Option.none
+	return match consumes liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots)) 'slots'
+		some(slots) gives Option.some(framesAround(links, symbols: symbols, defined: defined, arch: platform.arch, codeBytes: codeBytes, slots: slots))
+		none gives Option.none
+	end 'slots'
+end 'slotFrames'
+
+function framesAround(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, arch ast.TargetArch, codeBytes Count, slots Count) returns FrameTable
+	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleSymbol) 'start'
+		some(t) gives FrameTable.of(arch, codeBytes: codeBytes, slots: slots, start: codeOffset(links, t: t), startBytes: (try links.get(t.unit) otherwise panic("links: index out of range")).sectionLength(t.part))
+		none gives panic("link: C calls code of an image that has no worker of a foreign library")
+	end 'start'
+end 'framesAround'
 
 // liveCodeTarget is where the code a symbol names is defined, when it is defined in a section the link keeps.
 function liveCodeTarget(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with LinkTarget
