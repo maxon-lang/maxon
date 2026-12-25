@@ -1087,13 +1087,15 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   changes an overlapping place is refused too (`E3186`), except for two holds that a change leaves where they are:
   `self` whole held as an argument (`self.captureOf(try self.stop())`), never a place lent from it, which the change may
   replace (`self.show(self.firstName(), n: self.stop())` is refused), and a field `self.f` held as the target of an
-  assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No method replaces a record or an `Array` that is
-  `self` (it is never assigned, and is passed `mutates` only as a receiver), so its box and its field's slot stay put, and the
-  read or the store after the call sees what the call left, as maxon's order has it; a move out of either is still refused
-  (`check.keepsItsPlace`, and the interpreter's windows leave out the receiver of the frame that runs). A method may replace
-  what a union's `self` holds, through a payload its match binds with `mutates`, and a String's is taken as one it may, so the
-  first hold leaves such a `self` alone only as the receiver of a `mutates self` method, and an `extension` of an interface,
-  whose `self` may be a union, is held to the same (`check.methodsReplaceSelf`). An operand is evaluated to a value before a later operand's
+  assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No method replaces a record that is `self`, nor an
+  array that never grows (a `FixedArray`, a `SideTable`): it is never assigned, and is passed `mutates` only as a receiver,
+  so its box and its field's slot stay put, and the read or the store after the call sees what the call left, as maxon's
+  order has it; a move out of either is still refused (`check.keepsItsPlace`, and the interpreter's windows leave out the
+  receiver of the frame that runs). A method may replace what a union's `self` holds, through a payload its match binds with
+  `mutates`, a String's is taken as one it may, and the first growth of an empty `Array` or `Table` puts a new box in its
+  place (`ast.selfBoxMayMove`), so the first hold leaves such a `self` alone only as the receiver of a `mutates self` method,
+  and an `extension` of an interface, whose `self` may be any of them, is held to the same (`check.methodsReplaceSelf`). A
+  closure that reads an array's `self` holds its place, so the array's `self` may change while the closure lives. An operand is evaluated to a value before a later operand's
   `mutates` access begins, left to right, so an operand that only reads the place first, `sum(s.byteLength(), b: put(s))`
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned

@@ -81,6 +81,7 @@ enum OwnershipDoor
 	heldTarget
 	heldSubject
 	heldLoop
+	heldSelf
 	lendRead
 	lendConverted
 	lendWritten
@@ -187,6 +188,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		heldTarget gives "the target of an assignment or an exchange whose value moves or replaces it"
 		heldSubject gives "the subject of a match whose arm moves or replaces it"
 		heldLoop gives "the collection of a for whose body moves or replaces it"
+		heldSelf gives "an array's self held by value beside a later argument that grows an array"
 		lendRead gives "a place a method lends, read"
 		lendConverted gives "a place a method lends as another type than its own"
 		lendWritten gives "a place a method lends, written through the lend"
@@ -277,6 +279,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		heldTarget gives "the target of x.f = v [stays borrowed] while the value is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186)"
 		heldSubject gives "a match binding of it ... the subject cannot be assigned, moved or passed mutates while the arm runs (E3186)"
 		heldLoop gives "While the body runs, a place the loop walks is held as a match subject is: changing or moving it is E3186 ... Using it afterwards is E3102: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more"
+		heldSelf gives "the first growth of an empty `Array` or `Table` puts a new box in its place ... so the first hold leaves such a `self` alone only as the receiver of a `mutates self` method"
 		lendRead gives "read, the result is a let borrow, a base of a field, a method with a let receiver, and an argument to a let parameter"
 		lendConverted gives "A method that returns a place of another type ... lends the value that the return converts, read-only: writing through it is E2013; and where the method is 'mutates self', one that the return would convert ... is E3926"
 		lendWritten or
@@ -345,6 +348,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		heldOperand or
 		heldArgument or
 		heldLoop or
+		heldSelf or
 		lendRead or
 		keyStored or
 		elidedCopy or
@@ -468,6 +472,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		heldTarget or
 		heldSubject or
 		heldLoop or
+		heldSelf or
 		lendRead or
 		lendConverted or
 		lendWritten or
@@ -1228,6 +1233,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		heldTarget or
 		heldSubject or
 		heldLoop or
+		heldSelf or
 		lendRead or
 		lendConverted or
 		lendWritten or
@@ -1588,6 +1594,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		heldTarget gives [HeldShape.appended, HeldShape.exchanged]
 		heldSubject gives [HeldShape.subject]
 		heldLoop gives [HeldShape.loop]
+		heldSelf or
 		viewNarrow or
 		viewOuterPlace or
 		viewInnerBlock or
@@ -1826,6 +1833,27 @@ function heldSubjectLines(d CaseDraw, moves bool, target String, calm bool) retu
 	return ["{kwLet} plm = {kwMatch} {copiedIf("plo", calm: calm)} 'pm'", "\tsome(v) {kwGives} {arm}", "\tnone {kwGives} {quoted("n")}", "{kwEnd} 'pm'", "{printCall}plm{printClose}"]
 end 'heldSubjectLines'
 
+// heldSelfCase calls a method of Array on an array that is empty or holds one element, which holds its self by value, as a
+// receiver or as an argument, beside a later argument that grows an array: E3186 where the array grown is self, which
+// breaks, the callee reading what the growth ended. Calmed, the argument is computed into a let first; the twin grows a copy.
+function heldSelfCase(d CaseDraw, name String, calm bool) returns CaseText
+	let asReceiver = d.held mod 2 == 0
+	let growth = "{kwSelf}.{name}Grows(x)" if d.same else "spare.{name}Grows(x)"
+	var lines = onlyIf(not d.same, line: "{kwVar} spare = {kwSelf}.clone()")
+	if calm then lines.push("{kwLet} grown = {growth}")
+	let argument = "grown" if calm else growth.clone()
+	lines.push("{kwReturn} {kwSelf}.{name}Shows({argument})" if asReceiver else "{kwReturn} Self.{name}Pairs({kwSelf}, n: {argument})")
+	var methods = block("{kwFunction} {name}Grows({kwMutates} {kwSelf}, x Element) {kwReturns} Count", label: "{name}Grows", body: ["{kwSelf}.push(x.clone())", "{kwReturn} {kwSelf}.count()"])
+	methods.append(block("{kwFunction} {name}Shows(n Count) {kwReturns} String", label: "{name}Shows", body: ["{kwReturn} \"{braced("n")} {braced("{kwSelf}.count()")}\""]))
+	methods.append(block("{kwStatic} {kwFunction} {name}Pairs(a Self, n Count) {kwReturns} String", label: "{name}Pairs", body: ["{kwReturn} \"{braced("a.count()")} {braced("n")}\""]))
+	methods.append(block("{kwFunction} {name}({kwMutates} {kwSelf}, x Element) {kwReturns} String", label: name, body: lines))
+	let start = "Texts.create(0)" if d.replaces else "[{made("held")}]"
+	var out = CaseText.make(["{kwVar} plg = {start}", printed("plg.{name}({made("grown")})")], facts: "a self as {"a receiver" if asReceiver else "an argument"}, the argument grows {"it" if d.same else "a copy"}")
+	out.helpers.push(block("{kwExtension} Array {kwWhere} Element {kwImplements} Copyable", label: "Array", body: methods))
+	out.judged(d.same, broken: d.same, code: diag.errExclusivity, shown: overlapKinds())
+	return out
+end 'heldSelfCase'
+
 // heldBroken is whether a held case breaks at run time. A read through a handle that the call freed or replaced does, and so
 // does a place that is read as itself where the call moved it; a place read as itself where the call replaced it does not, and
 // nor does a match arm that has read its payload before the call.
@@ -1936,6 +1964,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		heldTarget or
 		heldSubject or
 		heldLoop gives heldCase(d, calm: calm)
+		heldSelf gives heldSelfCase(d, name: helper, calm: calm)
 		lendRead gives lendReadCase(d, number: number)
 		lendConverted gives lendConvertedCase(d, number: number, calm: calm)
 		lendWritten gives lendWrittenCase(d.lent, number: number, calm: calm)

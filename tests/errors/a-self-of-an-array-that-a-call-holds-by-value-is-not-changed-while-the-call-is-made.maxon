@@ -1,0 +1,191 @@
+// A call that holds the 'self' of an array by value, as a receiver that is let or as an argument, holds its box, which a
+// growth of an empty array leaves behind. So an argument that changes 'self' is refused, as it is for a local array.
+// expect-error: E3186 at 70:29 containing compute the argument into a 'let' first
+// expect-error: E3186 at 74:21 containing compute the argument into a 'let' first
+// expect-error: E3186 at 79:20 containing compute the argument into a 'let' first
+// expect-error: E3186 at 83:15 containing compute the argument into a 'let' first
+// expect-error: E3186 at 87:27 containing compute the argument into a 'let' first
+// expect-error: E3186 at 92:32 containing compute the argument into a 'let' first
+// expect-error: E3186 at 96:32 containing compute the argument into a 'let' first
+// expect-error: E3186 at 100:24 containing compute the argument into a 'let' first
+// expect-error: E3186 at 104:39 containing compute the argument into a 'let' first
+// expect-error: E3186 at 109:20 containing compute the argument into a 'let' first
+// expect-error: E3186 at 113:43 containing compute the argument into a 'let' first
+// expect-error: E3186 at 118:25 containing compute the argument into a 'let' first
+// expect-error: E3186 at 132:20 containing compute the argument into a 'let' first
+// expect-error: E3186 at 136:29 containing compute the argument into a 'let' first
+// expect-error: E3186 at 152:34 containing compute the argument into a 'let' first
+// expect-error: E3186 at 156:24 containing compute the argument into a 'let' first
+// expect-error: E3186 at 160:15 containing compute the argument into a 'let' first
+// expect-error: E3186 at 164:22 containing compute the argument into a 'let' first
+// expect-error: E3186 at 179:20 containing compute the argument into a 'let' first
+typealias Counts = Array with Count
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Count)
+
+extension Array where Element implements Copyable
+	function added(mutates self, x Element) returns Count
+		self.push(x.clone())
+		return self.count()
+	end 'added'
+
+	function pushed(mutates self, x Element) returns Element
+		self.push(x.clone())
+		return x.clone()
+	end 'pushed'
+
+	function at(mutates self, x Element) returns ElementIndex
+		self.push(x.clone())
+		return 1
+	end 'at'
+
+	function copied(mutates self, x Element) returns Self
+		self.push(x.clone())
+		return self.clone()
+	end 'copied'
+
+	function show(n Count) returns String
+		return "{n} {self.count()}"
+	end 'show'
+
+	function same(a Element, i ElementIndex) returns Count
+		return self.count()
+	end 'same'
+
+	function view(n ElementIndex) returns ArrayView with Element
+		return try self.slice(0, endIndex: n) otherwise panic("outside")
+	end 'view'
+
+	static function pair(a Self, b Count) returns String
+		return "{a.count()} {b}"
+	end 'pair'
+
+	static function equal(a Self, consumes b Self) returns bool
+		return a.count() == b.count()
+	end 'equal'
+
+	function asAnArgument(mutates self, x Element) returns String
+		return Self.pair(self, b: self.added(x))
+	end 'asAnArgument'
+
+	function asTheReceiverOfGet(mutates self, x Element) returns String
+		_ = (try self.get(self.at(x)) otherwise return "missing").clone()
+		return "found"
+	end 'asTheReceiverOfGet'
+
+	function asTheReceiver(mutates self, x Element) returns String
+		return self.show(self.added(x))
+	end 'asTheReceiver'
+
+	function asTheReceiverOfABareCall(mutates self, x Element) returns String
+		return show(added(x))
+	end 'asTheReceiverOfABareCall'
+
+	function asTheReceiverOfAnAsyncCall(mutates self, x Element) returns String
+		let p = async self.show(self.added(x))
+		return await p
+	end 'asTheReceiverOfAnAsyncCall'
+
+	function asTheReceiverOfAnAwaitedCall(mutates self, x Element) returns String
+		return await async self.show(self.added(x))
+	end 'asTheReceiverOfAnAwaitedCall'
+
+	function besideACopyOfItself(mutates self, x Element) returns String
+		return "{Self.equal(self, b: self.copied(x))}"
+	end 'besideACopyOfItself'
+
+	function asAFreeArgument(mutates self, x Element) returns String
+		return pair(self, b: self.added(x))
+	end 'asAFreeArgument'
+
+	function asTheReceiverOfSlice(mutates self, x Element) returns String
+		let v = try self.slice(0, endIndex: self.at(x)) otherwise return "outside"
+		return "{v.count()}"
+	end 'asTheReceiverOfSlice'
+
+	function beforeAnElementItPushes(mutates self, x Element) returns Count
+		return self.same(self.pushed(x), i: 0)
+	end 'beforeAnElementItPushes'
+
+	function asTheSourceOfAFusedAppend(mutates self, x Element) returns String
+		self.append(try self.slice(0, endIndex: self.at(x)).toArray() otherwise return "outside")
+		return "{self.count()}"
+	end 'asTheSourceOfAFusedAppend'
+
+	function asTheReceiverOfAView(mutates self, x Element) returns String
+		self.append(self.view(self.at(x)).toArray())
+		return "{self.count()}"
+	end 'asTheReceiverOfAView'
+
+	// grownDeep calls itself, so no copy of it is made into its caller.
+	function grownDeep(mutates self, x Element, times Count) returns Count
+		if times > 0 'deeper'
+			return self.grownDeep(x, times: 0)
+		end 'deeper'
+		self.push(x.clone())
+		return self.count()
+	end 'grownDeep'
+
+	function asTheReceiverOfADeepGrowth(mutates self, x Element) returns String
+		return self.show(self.grownDeep(x, times: 1))
+	end 'asTheReceiverOfADeepGrowth'
+
+	function besideADeepGrowth(mutates self, x Element) returns String
+		return Self.pair(self, b: self.grownDeep(x, times: 1))
+	end 'besideADeepGrowth'
+
+	static function matches(a Self, b Count) returns bool
+		return a.count() == b
+	end 'matches'
+
+	function offset(i Count) returns Count
+		return try self.count() + i otherwise panic("past a word")
+	end 'offset'
+
+	function shown(n Count, m Count = 0) returns String
+		return "{n} {m} {self.count()}"
+	end 'shown'
+
+	function asAStaticArgumentInAnInterpolation(mutates self, x Element) returns String
+		return "{Self.matches(self, b: self.added(x))}"
+	end 'asAStaticArgumentInAnInterpolation'
+
+	function asTheReceiverOfItsOwnResult(mutates self, x Element) returns String
+		return "{self.offset(self.added(x))}"
+	end 'asTheReceiverOfItsOwnResult'
+
+	function besideAConditionalArgument(mutates self, x Element) returns String
+		return show(self.added(x) if self.count() > 0 else 0)
+	end 'besideAConditionalArgument'
+
+	function besideALabelledArgument(mutates self, x Element) returns String
+		return shown(1, m: self.added(x))
+	end 'besideALabelledArgument'
+end 'Array'
+
+extension Table where Element implements Copyable, K implements Droppable
+	function grown(mutates self, v Element) returns Count
+		_ = self.push(v.clone())
+		return self.count()
+	end 'grown'
+
+	function show(n Count) returns String
+		return "{n} {self.count()}"
+	end 'show'
+
+	function asTheReceiver(mutates self, v Element) returns String
+		return self.show(self.grown(v))
+	end 'asTheReceiver'
+end 'Table'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("{a.asAnArgument(1)}\n")
+	var rows = Rows.create()
+	print("{rows.asTheReceiver(1)}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

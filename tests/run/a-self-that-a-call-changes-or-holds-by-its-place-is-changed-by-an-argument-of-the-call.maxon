@@ -1,0 +1,190 @@
+// What a change of 'self' during a call's arguments leaves legal: a call that changes 'self' holds its place, a record and
+// a Set stay where they are while their parts change, and a Character has no parts.
+// unsupported-targets: wasm32-wasi
+//> appends 2
+//> inserts 2
+//> calls its own 1 2
+//> pushes async 2
+//> appends async 2
+//> fixed by a let 1 1
+//> set 1 1
+//> list 2
+//> record 9 9
+//> field 1 1 a name that is longer than a word 1
+//> character a
+typealias Counts = Array with Count
+
+typealias Ids = Set with Count
+
+typealias Line = List with Count
+
+type Pair
+	export var a as Count
+
+	static function make() returns Self
+		return Self{a: 1}
+	end 'make'
+
+	function bumped(mutates self) returns Count
+		a = 9
+		return a
+	end 'bumped'
+
+	function show(n Count) returns String
+		return "{n} {a}"
+	end 'show'
+
+	function shown(mutates self) returns String
+		return self.show(self.bumped())
+	end 'shown'
+end 'Pair'
+
+type Bag
+	export var items as Counts
+	export var name as String
+
+	static function make() returns Self
+		return Self{items: Counts.create(0), name: "x"}
+	end 'make'
+
+	function grown(mutates self) returns Count
+		self.items.push(1)
+		self.name = "a name that is longer than a word {self.items.count()}"
+		return self.items.count()
+	end 'grown'
+
+	function show(n Count) returns String
+		return "{n} {self.items.count()} {self.name}"
+	end 'show'
+
+	function shown(mutates self) returns String
+		return self.show(self.grown())
+	end 'shown'
+end 'Bag'
+
+extension Array where Element implements Copyable
+	function pushed(mutates self, x Element) returns Element
+		self.push(x.clone())
+		return x.clone()
+	end 'pushed'
+
+	function copied(mutates self, x Element) returns Self
+		self.push(x.clone())
+		return self.clone()
+	end 'copied'
+
+	function at(mutates self, x Element) returns ElementIndex
+		self.push(x.clone())
+		return 0
+	end 'at'
+
+	function counted(mutates self, x Element) returns Count
+		self.push(x.clone())
+		return self.count()
+	end 'counted'
+
+	function noted(mutates self, n Count, x Element) returns String
+		self.push(x.clone())
+		return "{n} {self.count()}"
+	end 'noted'
+
+	function appends(mutates self, x Element) returns String
+		self.append(self.copied(x))
+		return "{self.count()}"
+	end 'appends'
+
+	function inserts(mutates self, x Element) returns String
+		self.insert(self.at(x), value: x.clone())
+		return "{self.count()}"
+	end 'inserts'
+
+	function callsItsOwn(mutates self, x Element) returns String
+		return self.noted(self.counted(x), x: x)
+	end 'callsItsOwn'
+
+	function pushesAsync(mutates self, x Element) returns String
+		await async self.push(self.pushed(x))
+		return "{self.count()}"
+	end 'pushesAsync'
+
+	function appendsAsync(mutates self, x Element) returns String
+		let p = async self.append(self.copied(x))
+		await p
+		return "{self.count()}"
+	end 'appendsAsync'
+
+	function fixedByALet(mutates self, x Element) returns String
+		let n = self.counted(x)
+		return self.shows(n)
+	end 'fixedByALet'
+
+	function shows(n Count) returns String
+		return "{n} {self.count()}"
+	end 'shows'
+end 'Array'
+
+extension Set
+	function grown(mutates self, k Element) returns Element where Element implements Droppable and Copyable
+		_ = self.insert(k.clone())
+		return k.clone()
+	end 'grown'
+
+	function show(k Element) returns Count
+		return self.count()
+	end 'show'
+
+	function shown(mutates self, k Element) returns String where Element implements Droppable and Copyable
+		_ = self.insert(self.grown(k))
+		return "{self.count()} {self.show(self.grown(k))}"
+	end 'shown'
+end 'Set'
+
+extension List
+	function grown(mutates self, k Element) returns Element where Element implements Copyable
+		self.append(k.clone())
+		return k.clone()
+	end 'grown'
+
+	function appended(mutates self, k Element) returns String where Element implements Copyable
+		self.append(self.grown(k))
+		return "{self.count()}"
+	end 'appended'
+end 'List'
+
+extension Character
+	function touched(mutates self) returns bool
+		return true
+	end 'touched'
+
+	function seen(mutates self) returns String
+		let look = function() returns String gives "{self}"
+		_ = self.touched()
+		return "{look()}"
+	end 'seen'
+end 'Character'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("appends {a.appends(1)}\n")
+	var b = Counts.create(0)
+	print("inserts {b.inserts(1)}\n")
+	var c = Counts.create(0)
+	print("calls its own {c.callsItsOwn(1)}\n")
+	var d = Counts.create(0)
+	print("pushes async {d.pushesAsync(1)}\n")
+	var e = Counts.create(0)
+	print("appends async {e.appendsAsync(1)}\n")
+	var f = Counts.create(0)
+	print("fixed by a let {f.fixedByALet(1)}\n")
+	var ids = Ids.create()
+	print("set {ids.shown(3)}\n")
+	var line = Line.create()
+	print("list {line.appended(3)}\n")
+	var pair = Pair.make()
+	print("record {pair.shown()}\n")
+	var bag = Bag.make()
+	print("field {bag.shown()}\n")
+	var letter = 'a'
+	print("character {letter.seen()}\n")
+	return 0
+end 'main'

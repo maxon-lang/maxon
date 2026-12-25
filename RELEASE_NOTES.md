@@ -233,6 +233,10 @@ release's version as its heading when the release is cut.
   holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
   arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
   Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
+- In a `mutates self` method of an extension of `Array` or `Table`, a call that holds `self` by value, as a receiver it
+  only reads or as an argument, while a later argument changes `self` is `E3186`: `self.show(self.added(x))`,
+  `self.get(self.added(x))`, `Self.pair(self, b: self.added(x))`. 0.7.0 compiled it.
+  Fix: compute the argument into a `let` first, `let i = self.added(x)`, then `self.show(i)`.
 - A function value holds what its closure borrows wherever it waits. 0.7.0 held them for a closure written in the call that
   takes it, but not the parts that one bound to a name first borrows, nor what one given to an `async` call borrows, so
   **a program could read freed memory**:

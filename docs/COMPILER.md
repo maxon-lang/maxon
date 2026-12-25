@@ -5935,7 +5935,8 @@ may be the shared one.
 - *Aliases.* The place is the one that holds the array. Another name of the place is refused by the checker while the array
   grows (E3186), and a borrow of the shared box that outlives the growth reads an empty array, as before it: nothing ever
   writes that box. A closure over a `self` taken by address borrows the place and not the box, so it reads the array that
-  a growth put there.
+  a growth put there. A call that would hold `self` by its box across such a change, as a receiver it only reads or as an
+  argument, is refused (E3186, `check.keepsItsPlace` with `ast.selfBoxMayMove`).
 - *Slots.* SSA construction makes an `ownslot` of a slot it promotes an `own` of the slot's value, whose result the slot holds from
   there: a push in a loop is then a parameter of the loop's header and no memory at all. The passes that make slots of places
   (`slotaddrs.maxon`, `boxes.maxon`, `frameareas.maxon`) make an `ownat` of one an `ownslot`, except an `ownat` with a key, whose

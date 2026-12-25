@@ -508,16 +508,19 @@ function holdBorrows(mutates o Ownership, p ast.Project, ms ast.ModuleState, b O
 end 'holdBorrows'
 
 // mayBeReplaced is whether the code being checked may replace what the variable l holds: a mutable variable, or one lent a
-// place to change (ast.lentToChange), whose replacement is the place's. What 'self' holds is replaced by a method alone.
+// place to change (ast.lentToChange), whose replacement is the place's. What 'self' holds is replaced by a method alone,
+// and what a method may replace in an array's 'self' a function value that reads it still sees, since it holds the array's
+// place and reads the box there when it is called (ir.capturesAddress).
 function mayBeReplaced(p ast.Project, ms ast.ModuleState, l ast.LocalEntry) returns bool
 	if ast.lentToChange(ms.tree(), v: l) then return true
-	return isMutableLocal(l) and (not l.isSelf or methodsReplaceSelf(p, ms: ms, t: l.ty))
+	return isMutableLocal(l) and (not l.isSelf or ast.typeKind(ms.types, reads: p.types, t: l.ty) != ast.TypeKind.builtinArray and methodsReplaceSelf(p, ms: ms, t: l.ty))
 end 'mayBeReplaced'
 
-// methodsReplaceSelf is whether a method of the type t may replace what its 'self' holds, freeing what it held. No method
-// assigns 'self' or passes it to a 'mutates' parameter (requireNotReceiver), so only a value that a change of its parts
-// replaces is: a union, through a payload its match binds with 'mutates', and a String. A type parameter and an interface
-// may stand for either. A record and an Array stay where they are while their parts change, and an enum and a number have
+// methodsReplaceSelf is whether a method of the type t may replace what its 'self' holds. No method assigns 'self' or
+// passes it to a 'mutates' parameter (requireNotReceiver), so only a value that a change of its parts replaces is: a union,
+// through a payload its match binds with 'mutates', a String, and an array that may grow, whose first growth puts a box of
+// its own where the shared empty one was (ast.selfBoxMayMove). A type parameter and an interface may stand for any of them.
+// A record stays where it is while its parts change, as does an array that no growth moves, and an enum and a number have
 // no parts.
 function methodsReplaceSelf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return match ast.typeKind(ms.types, reads: p.types, t: t) 'k'
@@ -525,8 +528,8 @@ function methodsReplaceSelf(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 		primString or
 		typeParam or
 		interfaceTy gives true
+		builtinArray gives ast.selfBoxMayMove(ms.types, reads: p.types, b: p.builtins, t: t)
 		record or
-		builtinArray or
 		enumTy or
 		primBool or
 		primCharacter or

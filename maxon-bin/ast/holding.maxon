@@ -144,6 +144,28 @@ export function heldAsTagged(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	end 'form'
 end 'heldAsTagged'
 
+// mayGrow is whether t is an array but one whose type states its count.
+function mayGrow(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeKind(tt, reads: reads, t: t) == TypeKind.builtinArray and not statesCount(tt, reads: reads, t: t)
+end 'mayGrow'
+
+// takesSelfPlace is whether a method that changes a self of the type t takes it at the address of the place that holds it:
+// a union held as its payload's value or as a tagged word and a String, where a change puts another word in the place, and
+// an array that may grow, whose growth takes the place.
+export function takesSelfPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return mayGrow(tt, reads: reads, t: t) or heldAsPayload(tt, reads: reads, t: t) or heldAsTagged(tt, reads: reads, t: t) or heldAsString(tt, reads: reads, t: t)
+end 'takesSelfPlace'
+
+// selfBoxMayMove is whether such a change may put another box or word in the place, which a read made before it then
+// misses: an empty array may be the box that every empty array is, and a growth puts another in its place. Two arrays that
+// take their place never have it moved: a SideTable is made with an element, so it is never that box, and a FixedArray,
+// whose own Self in an extension states no count, never grows.
+export function selfBoxMayMove(tt TypeSlot, reads TypeTable, b Builtins, t TypeID) returns bool
+	if not takesSelfPlace(tt, reads: reads, t: t) then return false
+	let origin = originOf(tt, reads: reads, t: t)
+	return origin != b.sideTableOrigin and origin != b.fixedArrayOrigin
+end 'selfBoxMayMove'
+
 // heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
 // whose every field is a word of nothing to drop or a record held in place, whose words its own words hold. Its value in a
 // register is the address of its words, which drops nothing: a frame area of the function that made it, the caller's place

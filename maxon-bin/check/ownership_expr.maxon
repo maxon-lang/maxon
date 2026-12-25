@@ -1148,6 +1148,15 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return false
 end 'refusedByHeld'
 
+// holdsArraySelf is whether pr holds the whole 'self' of an array, as an argument or a part of a literal, by its value: by
+// the box, which a change leaves behind where the array may grow.
+function holdsArraySelf(o Ownership, p ast.Project, ms ast.ModuleState, pr OwnProjection) returns bool
+	if pr.kind != OwnProjectionKind.projectArgument and pr.kind != OwnProjectionKind.projectLiteral then return false
+	if pr.byAddress or pr.lentFrom or not pr.subject.isPlace() or pr.subject.steps.count() > 0 then return false
+	let root = o.c.typing.localAt(pr.subject.root as Count).clone()
+	return root.isSelf and ast.typeKind(ms.types, reads: p.types, t: root.ty) == ast.TypeKind.builtinArray and methodsReplaceSelf(p, ms: ms, t: root.ty)
+end 'holdsArraySelf'
+
 // keepsItsPlace is whether what the projection pr holds stays where it is through a change of what it overlaps, which a call
 // nested in the rest makes before the holder uses it: the receiver 'self', whole, held as an argument, or a field of it held
 // as the target of an assignment. No method replaces a self that stays where it is (methodsReplaceSelf), so its box, and the
@@ -1544,6 +1553,11 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	let words = projectionWords(k, text: text, held: held)
 	if words.isSome() 'advised'
 		let advice = words.unwrap()
+		if byChange and holdsArraySelf(o, p: p, ms: ms, pr: pr) 'heldByValue'
+			// A copy of the array would keep what it held before the change, which the call is meant to see.
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "{advice.lead}; compute the argument into a 'let' first")
+			return
+		end 'heldByValue'
 		let around = changedAround(o, held: pr.subject, taken: offsetOfOwn(o, p: p, ms: ms, node: pr.at), path: path)
 		if around.isSome() 'besideIterations'
 			let apart = beforeIterations(o, p: p, ms: ms, source: around.unwrap())

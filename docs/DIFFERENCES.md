@@ -1982,6 +1982,9 @@
 - **No two names reach one place in a call** (see "Ownership" in SUBSET.md): a place passed `mutates`, `consumes` or `sets` overlaps
   no other argument, and a place that a call, an operand or an assignment holds while the rest of it is evaluated is
   not changed meanwhile (`E3186`), where maxon's call shares the place by its reference count. `s.append(s)` is one such call, whose fix is `s.append(s.clone())`.
+  So is a method's `self` that a call holds by its value while a later argument changes it, where the change may put another
+  value in its place, an `Array` or a `Table` whose first growth gives it a new buffer among them: `self.show(self.added(x))`
+  is written `let n = self.added(x)`, then `self.show(n)`.
 - Array and map literals (see "Primitives" in SUBSET.md) are the maxon literals without a literal spread over several
   lines or constant image data: a `let` literal is a fresh `Array` or library `Map` like any other value, not an immutable image shared by its
   uses, and a use that fits its bare numbers to another type builds a new one of that type (see "Primitives" in SUBSET.md, a `let` of bare
