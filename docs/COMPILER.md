@@ -6226,7 +6226,7 @@ witness of an option of `ir.linkOptions`). A function of `runtime/foreign.maxon`
 under the name that its callers use, and one whose name ends in `Plain`, which knows of none and which the full one calls. A link without the
 witness puts the plain form in the place of the full one (`foreignCallbackSwaps`, `maxon-bin/ir/linkswaps.maxon`), so a program that gives C
 no function has the code that it would have if there were no callbacks, and a message that asks for one is a malformed reply there. The inliner
-copies none of these functions into a caller (`isLinkReplaced`).
+copies none of these functions into a caller (`linkReplacedSymbols`).
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
