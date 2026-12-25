@@ -2043,7 +2043,8 @@ end 'parameterWords'
 // at once, and the runtime runs the thunk's finish (emitBehaviourFinish) with the record once the behaviour is unmuted.
 //
 // The thunk of a posted message's behaviour (posted) parks the record on its service in place of the free, for the service's
-// next post to take (runtime/service.maxon, "The reused posted record").
+// next post to take (runtime/service.maxon, "The reused posted record"). It loads none of the words that the runtime alone reads
+// (ir.runtimeReadsPosted): the record may be on its service's armed list still, where an arm writes its links under the list's lock.
 function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, body ir.IrFunction, bodySymbol String, instance bool, posted bool)
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
@@ -2061,11 +2062,11 @@ function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	var w = words
 	while w > inRegisters 'stack'
 		w = w - 1
-		loadBehaviourWord(u, a: a, start: start, index: w)
+		if not posted or not ir.runtimeReadsPosted(w) then loadBehaviourWord(u, a: a, start: start, index: w)
 		RoutineOp.passArg(w - inRegisters, src: rThunkWord).emit(u, a: a)
 	end 'stack'
 	for i in 0 upto inRegisters 'registers'
-		loadBehaviourArg(u, a: a, start: start, index: i)
+		if not posted or not ir.runtimeReadsPosted(i) then loadBehaviourArg(u, a: a, start: start, index: i)
 	end 'registers'
 	RoutineOp.callSymbol(bodySymbol.clone()).emit(u, a: a)
 	RoutineOp.closeArgs(pushed).emit(u, a: a)

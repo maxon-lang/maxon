@@ -149,7 +149,8 @@ muting never stops the program; in short:
   not run yet, whose messages are not queued, are in no length and in no mark.
 - While a place is parked, any other task has a **share** (`serviceShareOffset`): `shareNanos` (20 us) of the receiver's time in messages, by
   the receiver's speed, from one up, and no limit (`noShare`) from `fullShare` (33) on. A task counts what it sends beside others in its own
-  record (`greenSentOffset`), from 1 as it is let go, and one that has sent its share parks as a slowed task does, though the receiver is not
+  record (`greenSentOffset`), one count for all services, from 1 as any lets it go, since the count bounds how long a task that runs sends
+  before it waits, and one that has sent its share parks as a slowed task does, though the receiver is not
   behind. It decides again under the list's lock (`waitsItsTurn`) and goes on where the share has room, no other waits, or the mailbox holds
   no message: no start would let it go there. A send under `slowingLine` with no place parked reads none of this. A release measures the
   speed (`shareMeasured`), which reads the clock once in `slackLine` starts, or in `quickStarts` (256) while there is no limit.
@@ -159,7 +160,8 @@ muting never stops the program; in short:
   release point (`serviceReleaseAtOffset`) decides under the list's lock (`startPasses`, `takeProgress`), and so does the release that
   empties the queue (`caughtUpIfSlowing`), which lets one go and has it run next on its processor. A start lets as many go, in one batch, as fill
   the pace by their shares (`roomLeaves`), each with an equal part of it where too few wait. Each release sets the pace of the next
-  (`tasksLeave`). A list that holds a service goes by the marks: every entry whose mark a start has passed, and all at an empty queue.
+  (`tasksLeave`, `servicePaceOffset`), before which no start lets a task go, though it leaves `slackLine` again, but one by which a service that
+  fell behind since catches up. A list that holds a service goes by the marks: every entry whose mark a start has passed, and all at an empty queue.
 - The tasks of an idle service are a chain: the message of the one let go lets the next go. A task that finds its strand held by another
   member sends nothing until it has it, so it does the chain's step itself before it waits (`parkAtSend`), as it hands on the rest of a
   mute's list that it carries.

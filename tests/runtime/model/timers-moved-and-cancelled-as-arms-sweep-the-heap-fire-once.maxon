@@ -1,0 +1,82 @@
+// The parts of a parallel loop arm timers for an hour, cancel some, so that an arm finds dead entries at the tail, at the top and behind
+// live ones, and move others to earlier from whatever processor they run on, while they sleep, so other processors run and steal the same
+// heaps. Each timer moved to earlier posts its message once, though the service that its part tells is told nothing by a cancelled one.
+//> every timer that was moved fired once
+// model-harness: processors 1 2 3 4, steps 451432
+
+let parts = 3 as Count
+
+let armsEach = 10 as Count
+
+let firesEach = 5 as Count
+
+let fires = parts * firesEach
+
+typealias Clocks = Array with Timer
+
+service Bell has stopPolicy Drain
+	let words as Count
+	var rung as Count
+
+	static function create(words Count) returns Self
+		return Self{words: words, rung: 0}
+	end 'create'
+
+	export function ring(mutates self, id Count)
+		if id >= fires then panic("a cancelled timer fired")
+		let at = __Raw.wrappingAdd(self.words, right: placeOf(id))
+		if __Raw.loadWord(at, offset: 0) != 0 then panic("a timer fired twice")
+		__Raw.storeWord(at, offset: 0, value: 1)
+		self.rung = __Raw.wrappingAdd(self.rung, right: 1)
+		if self.rung == firesEach then self.handle.requestStop()
+	end 'ring'
+end 'Bell'
+
+function placeOf(i Count) returns Count
+	return try i * wordBytes otherwise panic("a timer past memory")
+end 'placeOf'
+
+function idsOf(part Count) returns Count
+	return try part * firesEach otherwise panic("a timer past memory")
+end 'idsOf'
+
+function arms(part Count, words Count)
+	let bell = spawn Bell.create(words)
+	var kept = Clocks.create(0)
+	let hour = 3600000
+	for i in 0 upto armsEach 'each'
+		let moves = i mod 2 == 0
+		let id = __Raw.wrappingAdd(idsOf(part), right: i / 2) if moves else 1000
+		var t = Timer.notifyAfter(hour, message: bell.handle.post(Bell.Message.ring(id)))
+		if moves 'kept'
+			if not t.reset(1 if i mod 4 == 0 else 5) then panic("an armed timer is moved")
+			kept.push(t)
+			if i mod 4 == 2 then sleep(1)
+		end 'kept' else 'cancelled'
+			t.cancel()
+		end 'cancelled'
+	end 'each'
+	// The bell stops as the last of its timers has rung.
+	await bell.stopped()
+	bell.stop()
+	while kept.count() > 0 'ends'
+		let t = kept.pop()
+		t.cancel()
+	end 'ends'
+	kept.dropEmpty()
+end 'arms'
+
+function main() returns ExitCode
+	let words = alloc(placeOf(fires))
+	for i in 0 upto fires 'zero'
+		__Raw.storeWord(words, offset: placeOf(i), value: 0)
+	end 'zero'
+	parallel part in 0 upto parts 'parts'
+		arms(part, words: words)
+	end 'parts'
+	free(words)
+	print("every timer that was moved fired once\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -955,18 +955,25 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let isTask = messageOf(vm, t: vm.cur) == 0
 	let shares = isTask and not behind and vm.h.sharedAt(at).parked > 0 and vm.h.sharedAt(at).share != noShare
 	let spent = shares and vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share
-	if isTask and (behind or spent) and isCancelled(vm) 'cancelled'
+	let slowing = taskWaits(vm, at: at) if isTask else behind
+	if isTask and slowing and isCancelled(vm) 'cancelled'
 		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
 		return
 	end 'cancelled'
-	// A service that holds no message holds nobody: none of its starts would let the task go (waitsItsTurn).
-	let slowing = behind or (spent and vm.h.sharedAt(at).queueCount() > 0)
 	if shares then vm.threadAt(vm.cur).sent = 1 if spent else table.successor(vm.threadAt(vm.cur).sent)
 	takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
 	if slowing then senderSlowed(vm, receiver: svc)
 end 'entryServiceReserve'
+
+// taskWaits is whether a send of the task that runs waits at a service, and so fails where the task was cancelled: the service is behind, or
+// the task has sent its share while others wait, as the runtime's waitsItsTurn. A service that holds no message holds nobody, since none of
+// its starts would let the task go.
+function taskWaits(vm Vm, at Count) returns bool
+	if slowsSenders(vm, at: at) then return true
+	return vm.h.sharedAt(at).parked > 0 and vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share and vm.h.sharedAt(at).queueCount() > 0
+end 'taskWaits'
 
 // resumedSend is the reserve of a task that a receiver slowed, run again once it goes on, and says whether it was one: the
 // send goes on with the place it took, parked until then, or fails with cancelled where its cancel gave the place back (sendWaitCancelled).
@@ -1192,7 +1199,7 @@ end 'startMessage'
 // sends (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
 // A list that holds a service goes by the marks: a start that passes the oldest ones lets those senders go, in order, and an empty queue
 // lets them all go. A list of tasks alone goes the oldest first: at its mark, as a start leaves half a turn, or as the queue empties, as
-// many as fill the pace by their shares (roomTaken), and the next at that pace (tasksTaken). A task's share is what it sends while others
+// many as fill the pace by their shares (roomTaken), and the next at that pace (tasksTaken), or sooner where the service catches up. A task's share is what it sends while others
 // wait, then to wait its turn behind them, whether the service is behind or not; the runtime measures it by the clock, and a run draws it. No start of a service that is itself listed on another lets any go (startTaken). A mark counts the posted messages queued too, as the
 // runtime's does (countedAhead). A closed service slows nobody and is slowed by nobody: it is neither listed nor muted.
 let muteNone = 0 as Count
@@ -1222,7 +1229,7 @@ let senderTag = 2 as Count
 
 // senderSlowed lists the service that the thread works for on a receiver that is behind (listService); a task parks on the
 // receiver, as the runtime's parkSender. A task whose coroutine was cancelled is refused before it takes a place
-// (entryServiceReserve), as the runtime's serviceReserve.
+// (entryServiceReserve), where the runtime's parkSender gives its place back.
 function senderSlowed(mutates vm Vm, receiver Count)
 	let t = vm.cur
 	let sender = messageOf(vm, t: t)
@@ -1295,6 +1302,7 @@ function listSender(mutates d SharedData, entry Count)
 		let last = d.marks.last()
 		if last > mark then mark = last
 	end 'before'
+	if d.senders.isEmpty() then d.pace = 0
 	d.senders.push(entry)
 	d.marks.push(mark)
 	if d.senders.count() == 1 or not isTaskSender(entry) then d.releaseAt = d.marks.first()
@@ -1338,6 +1346,7 @@ function tasksTaken(mutates d SharedData, tasks Count, turn Count, share Count) 
 	if d.marks.isEmpty() then return taken
 	let paced = try d.handled + releaseRoom(d, turn: turn) otherwise panic("interp: a mark past a word")
 	let mark = d.marks.first()
+	d.pace = paced
 	d.releaseAt = paced if paced > mark else mark
 	return taken
 end 'tasksTaken'
@@ -1379,12 +1388,18 @@ function startTaken(mutates d SharedData, posted bool, turn Count, share Count) 
 	if d.listedOn != 0 then return passed
 	let left = countedAhead(d)
 	let slack = left <= slackOf(turn)
-	let crossed = slack and (d.behind or left == slackOf(turn))
+	let catchesUp = slack and d.behind
+	let crossed = catchesUp or left == slackOf(turn)
 	if slack then d.behind = false
 	if d.marks.isEmpty() then return passed
 	if not crossed and d.handled < d.releaseAt then return passed
 	if not listsService(d) 'tasks'
+		if d.handled < d.pace and not catchesUp 'keepsPace'
+			d.releaseAt = d.pace
+			return passed
+		end 'keepsPace'
 		if slack or d.marks.first() <= d.handled then return roomTaken(d, slack: slack, turn: turn, share: share)
+		d.releaseAt = d.marks.first()
 		return passed
 	end 'tasks'
 	while not d.marks.isEmpty() 'marks'

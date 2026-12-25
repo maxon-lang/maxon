@@ -1,0 +1,165 @@
+// Two relays and two tasks send one consumer, and tasks send the relays, so the consumer's ring holds services and tasks, and a relay is
+// muted, drains on, and is stopped, by a Discard, while it is listed, kept or let go. Each relay is watched by a promise, by one
+// that is cancelled and by a watcher that a message is posted to, and its record is reused in the next round. Each message that a relay passed on
+// and each of the tasks' comes to the consumer once and in the order it was sent.
+//> every relay's messages came once each and in order
+// model-harness: processors 1 2 3 4, steps 1732239
+
+let relays = 2 as Count
+
+// The consumer's senders of a round: the relays, then the tasks.
+let sources = 4 as Count
+
+let sendsEach = 40 as Count
+
+let rounds = 3 as Count
+
+// lastEnd is how many ends the watcher was told of before the last.
+let lastEnd = relays * rounds - 1
+
+service Consumer has stopPolicy Drain
+	let last as Count
+
+	static function create(last Count) returns Self
+		return Self{last: last}
+	end 'create'
+
+	export function take(from Count, n Count) has backlogPolicy Keep
+		let at = __Raw.wrappingAdd(self.last, right: placeOf(from))
+		if __Raw.loadWord(at, offset: 0) != n then panic("a message came to the consumer out of its order")
+		__Raw.storeWord(at, offset: 0, value: __Raw.wrappingAdd(n, right: 1))
+		keepShare(runningService())
+		if n mod 4 == 0 then Scheduler.yield()
+	end 'take'
+end 'Consumer'
+
+service Watcher has stopPolicy Drain
+	let told as Count
+
+	static function create(told Count) returns Self
+		return Self{told: told}
+	end 'create'
+
+	export function watch(relay Relay.handle) returns Count
+		relay.notifyStopped(self.handle.post(Watcher.Message.ended))
+		return 0
+	end 'watch'
+
+	export function ended()
+		if __Raw.atomicAdd(self.told, offset: 0, value: 1) == lastEnd then self.handle.requestStop()
+	end 'ended'
+end 'Watcher'
+
+service Relay has stopPolicy Discard
+	let to as Consumer.handle
+	let from as Count
+	let sent as Count
+	let stopsAt as Count
+	var n as Count
+
+	static function create(to Consumer.handle, from Count, sent Count, stopsAt Count) returns Self
+		return Self{to: to.clone(), from: from, sent: sent, stopsAt: stopsAt, n: 0}
+	end 'create'
+
+	function passes(mutates self)
+		try self.to.take(self.from, n: self.n) otherwise panic("the consumer outlives its relays")
+		self.n = __Raw.wrappingAdd(self.n, right: 1)
+		__Raw.storeWord(self.sent, offset: placeOf(self.from), value: self.n)
+	end 'passes'
+
+	export function pass(mutates self)
+		self.passes()
+		if self.n mod 5 == 0 then self.passes()
+		if self.n == self.stopsAt then self.handle.requestStop()
+	end 'pass' unrun 'unrun'
+		self.passes()
+	end 'unrun'
+end 'Relay'
+
+function placeOf(i Count) returns Count
+	return try i * wordBytes otherwise panic("a sender past memory")
+end 'placeOf'
+
+function keepShare(svc Count)
+	lock(svc, offset: serviceMutedLockOffset)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: 1)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	unlock(svc, offset: serviceMutedLockOffset)
+end 'keepShare'
+
+function newWords(n Count) returns Count
+	let words = alloc(placeOf(n))
+	for i in 0 upto n 'zero'
+		__Raw.storeWord(words, offset: placeOf(i), value: 0)
+	end 'zero'
+	return words
+end 'newWords'
+
+function feeds(to Relay.handle)
+	for _ in 0 upto sendsEach 'sends'
+		try to.pass() otherwise return
+	end 'sends'
+end 'feeds'
+
+function sendsStraight(to Consumer.handle, from Count, sent Count)
+	for n in 0 upto sendsEach 'sends'
+		try to.take(from, n: n) otherwise return
+		__Raw.storeWord(sent, offset: placeOf(from), value: __Raw.wrappingAdd(n, right: 1))
+	end 'sends'
+end 'sendsStraight'
+
+function plays(part Count, first Relay.handle, second Relay.handle, consumer Consumer.handle, sent Count)
+	if part < 2 'relayed'
+		let beside = async feeds(second.clone() if part == 0 else first.clone())
+		feeds(first.clone() if part == 0 else second.clone())
+		if part == 0 'cancels'
+			beside.cancel()
+			return
+		end 'cancels'
+		await beside
+		second.requestStop()
+		return
+	end 'relayed'
+	sendsStraight(consumer, from: part, sent: sent)
+end 'plays'
+
+function main() returns ExitCode
+	let told = newWords(1)
+	let watcher = spawn Watcher.create(told)
+	let toldAll = watcher.stopped()
+	for round in 0 upto rounds 'rounds'
+		let last = newWords(sources)
+		let sent = newWords(sources)
+		let consumer = spawn Consumer.create(last)
+		let first = spawn Relay.create(consumer.handle, from: 0, sent: sent, stopsAt: 30 if round == 1 else 0)
+		let second = spawn Relay.create(consumer.handle, from: 1, sent: sent, stopsAt: 0)
+		_ = try await watcher.watch(first.handle) otherwise panic("a running service answers")
+		_ = try await watcher.watch(second.handle) otherwise panic("a running service answers")
+		let ended = first.stopped()
+		let unwatched = second.stopped()
+		parallel part in 0 upto 4 'parts'
+			plays(part, first: first.handle, second: second.handle, consumer: consumer.handle, sent: sent)
+		end 'parts'
+		unwatched.cancel()
+		first.stop()
+		await ended
+		second.stop()
+		consumer.stop()
+		for i in 0 upto sources 'each'
+			let handled = __Raw.loadWord(last, offset: placeOf(i))
+			let accepted = __Raw.loadWord(sent, offset: placeOf(i))
+			if handled != accepted then panic("{handled} of {accepted} messages of source {i} came in round {round}")
+		end 'each'
+		free(last)
+		free(sent)
+	end 'rounds'
+	// The last stop() may come back before the relay's end has posted to the watcher, which is not told once it has stopped.
+	await toldAll
+	watcher.stop()
+	if __Raw.loadAcquire(told, offset: 0) != relays * rounds then panic("a watcher was told of {__Raw.loadAcquire(told, offset: 0)} ends")
+	free(told)
+	print("every relay's messages came once each and in order\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

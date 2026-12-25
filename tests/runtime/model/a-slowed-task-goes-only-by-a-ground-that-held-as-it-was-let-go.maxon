@@ -1,0 +1,108 @@
+// Coroutines of main's send one service whose share is one message for a task, so one of them waits at nearly every send beside a queue that
+// is empty again and again. A message that runs on another thread than the last did may run beside that thread's release, which has found
+// the service empty and has yet to come for the lock of the ring: it queues more than half a turn on its own service, and is held while a
+// task is slowed behind that. Each release is decided and made in one hold of the lock: a task that goes on from the ring though the service
+// has started nothing since it was slowed behind more than half a turn was let go with no ground, and one that a stale look at the ring
+// forgot waits for ever.
+//> no task was let go without a ground
+// model-harness: processors 2 3 4, steps 1828303
+
+typealias SentPromise = Promise with (Count)
+
+typealias SentPromiseArray = Array with SentPromise
+
+let tasks = 3 as Count
+
+let sendsEach = 60 as Count
+
+// filling is how many messages a step queues beside another thread's release, past half a turn.
+let filling = slackLine + 2
+
+service Receiver has stopPolicy Drain
+	var stepped as Count
+	// ranOn is the thread that ran the last step.
+	var ranOn as Count
+
+	static function create() returns Self
+		return Self{stepped: 0, ranOn: 0}
+	end 'create'
+
+	// begins lets the first of the tasks go, as its release empties the queue.
+	export function begins(mutates self)
+		keepsShare(runningService())
+		self.ranOn = __Raw.threadContext()
+	end 'begins'
+
+	export function step(mutates self)
+		keepsShare(runningService())
+		self.stepped = __Raw.wrappingAdd(self.stepped, right: 1)
+		if self.ranOn != __Raw.threadContext() then holdsBehind(self.handle, n: filling)
+		self.ranOn = __Raw.threadContext()
+	end 'step'
+
+	export function fill()
+	end 'fill'
+
+	export function record() returns Count
+		return runningService()
+	end 'record'
+
+	export function steps() returns Count
+		return self.stepped
+	end 'steps'
+end 'Receiver'
+
+// keepsShare has a service give each task a share of one message, as its last reading of the clock.
+function keepsShare(svc Count)
+	lock(svc, offset: serviceMutedLockOffset)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: 1)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	__Raw.storeRelease(svc, offset: serviceShareOffset, value: 1)
+	unlock(svc, offset: serviceMutedLockOffset)
+end 'keepsShare'
+
+// holdsBehind queues so many messages on the service that its message calls it for, and keeps the message while others run.
+function holdsBehind(to Receiver.handle, n Count)
+	for _ in 0 upto n 'fills'
+		try to.fill() otherwise panic("a running service takes its own message")
+	end 'fills'
+	sleep(1)
+end 'holdsBehind'
+
+function sendSteps(consumes to Receiver.handle, svc Count) returns Count
+	let g = greenCurrent()
+	for _ in 0 upto sendsEach 'sends'
+		__Raw.storeWord(g, offset: greenMarkOffset, value: 0)
+		let before = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+		try to.step() otherwise panic("a send that nothing cancels is refused")
+		let mark = __Raw.loadWord(g, offset: greenMarkOffset)
+		// With no start since before the send, no start let the task go, and the queue that its mark counts has not emptied.
+		let started = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+		if started == before and mark > __Raw.wrappingAdd(started, right: slackLine) then panic("a task was let go with {__Raw.wrappingSub(mark, right: started)} messages ahead of it")
+	end 'sends'
+	return sendsEach
+end 'sendSteps'
+
+function main() returns ExitCode
+	let receiver = spawn Receiver.create()
+	let svc = try await receiver.handle.record() otherwise panic("a running service answers")
+	// Each task is slowed at its first send, so that it finds another waiting from its next on.
+	setGateFlag(svc, flag: serviceBehind)
+	var sent = SentPromiseArray.create(0)
+	for _ in 0 upto tasks 'tasks'
+		sent.push(async sendSteps(receiver.handle, svc: svc))
+	end 'tasks'
+	Scheduler.yield()
+	clearGateFlag(svc, flag: serviceBehind)
+	try receiver.handle.begins() otherwise panic("a running service takes a message")
+	for promise in sent.drain() 'await'
+		_ = await promise
+	end 'await'
+	let steps = try await receiver.handle.steps() otherwise panic("a running service answers")
+	if steps != tasks * sendsEach then panic("the service handled {steps} messages of its tasks")
+	receiver.stop()
+	print("no task was let go without a ground\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

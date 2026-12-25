@@ -1,0 +1,67 @@
+// A task whose share is spent goes on at a receiver that holds no message, since nothing would let it go there. The send of a cancelled task
+// fails only where the task would wait (docs/SUBSET.md, "Backpressure"), so it is taken there too: a cancelled coroutine may end a linear
+// value by sending it.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> a task past its share sent an idle service its message
+//> a cancelled task past its share sent an idle service its message
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = LetGo.make(svc)
+	let tally = Tally.make(3)
+	let task = alloc(wordBytes)
+	__Raw.storeWord(task, offset: 0, value: unset)
+	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
+	hold.letsGo(svc, task: task, behind: 0)
+	hold.ends()
+	shareIs(svc, share: 1)
+	// Main keeps the strand of the task that was let go, whose place stays parked, until both have sent.
+	let plain = sends(svc, tally: tally, cancelled: unset)
+	tally.awaits(1)
+	let cancelled = sends(svc, tally: tally, cancelled: set)
+	told("a task", taken: greenAwait(plain))
+	told("a cancelled task", taken: greenAwait(cancelled))
+	_ = await waiting
+	endsByLast(svc)
+	hold.forget()
+	tally.forget()
+	free(task)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function told(who String, taken Count)
+	print("{who} past its share {"sent" if taken == set else "was refused by"} an idle service{" its message" if taken == set else ""}\n")
+end 'told'
+
+// sends has a green thread whose share is spent send one message to the service once it is idle, and gives it once it has.
+function sends(svc Count, tally Tally, cancelled Count) returns Count
+	watchUntil(__Raw.codeAddress("isIdle"), argument: svc)
+	if parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset)) != 1 then panic("the place of the task let go is not parked")
+	let g = greenSpawn(__Raw.codeAddress("sendsPastShare"))
+	greenSetArgument(g, index: 0, value: svc)
+	greenSetArgument(g, index: 1, value: tally.word())
+	greenSetArgument(g, index: 2, value: cancelled)
+	greenSetArgument(g, index: 3, value: unset)
+	greenReady(g)
+	awaitSent(g)
+	return g
+end 'sends'
+
+function isIdle(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceTailOffset) == notQueued else unset
+end 'isIdle'
+
+function sendsPastShare(g Count) returns Count
+	if greenArgument(g, index: 2) == set then asyncRequestCancel(g)
+	__Raw.storeWord(g, offset: greenSentOffset, value: 1)
+	let taken = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("counts"), word: greenArgument(g, index: 1))
+	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(3)))
+	return set if taken else unset
+end 'sendsPastShare'
+
+// unsupported-targets: wasm32-wasi

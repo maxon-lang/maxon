@@ -4357,11 +4357,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
   receiver's list), or until its queue empties. Where only tasks wait, they go the oldest first, at a pace, so that each
   finds room for many messages before it waits again: the oldest as 32 messages are left, as its mark is passed or as the queue empties, and
-  the next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more. So a task goes once what was
+  the next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more, unless the receiver has fallen
+  behind since and catches up. So a task goes once what was
   ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, or were let go and have
   not run on from their sends, a task sends about 20 microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
   receiver is behind or not: the tasks of a slow service send by turns, a message each where one takes 20 microseconds, and none waits while
-  another fills the queue again and again. The share is in messages, at least one, by the receiver's speed, which the runtime reads the clock for
+  another fills the queue again and again. What a task sent beside others counts to its share whichever services it sent to, since one last let it go, so a
+  task that sends several slow services by turns fills none of their queues while it has the processor. The share is in messages, at least one, by the receiver's speed, which the runtime reads the clock for
   as it lets tasks go, once in 32 messages at the most; from 33 messages on it is no limit, so the tasks of a quick service send for as long as
   they find room. As many of the oldest go at once as fill the pace by their shares, and where too few wait to fill it, each has an equal part
   of it. A task that is to wait its turn at a receiver that holds no message goes on. Where a service waits too, no task has a share, and a start lets go
@@ -4371,7 +4373,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   readies a channel's waiters (the last one readied runs next, where it is a task), and slows none after. Nor does any receiver slow it from the moment it is asked to stop: one that had muted it lets it go then, and what it still runs (the messages a `Drain` stop runs, unrun bodies, `finish`) sends as before, each send queued once and in order. A closed mailbox takes no more, so there is no source to slow. A cancel of a task's coroutine parked at a send ends its wait, taking it
   off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
   with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a task's
-  cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that would not wait is queued, so it may still
+  cancelled coroutine that would park fails so too, its place given back. A cancelled coroutine runs on to its end, and a send of it that would not wait is queued, so it may still
   end a linear value by sending it. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind while more than 32 of its messages are left, so `underLoad()`
@@ -4405,7 +4407,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
   send, with services muted or tasks so parked, and no closed service is left listed on a receiver or muted once a step
   is over (progress); and the most a service held stays within the bound above for
-  the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
+  the shapes it is stated for, for every sender, of the messages sent alone, since it is read from the gate, which counts no posted one: a
   service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the
   turn and two per task, less one; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets slowed senders

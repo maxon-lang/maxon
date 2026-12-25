@@ -1,0 +1,83 @@
+// A task counts what it sent beside others since a service last let it go, whichever services it sent to: the count bounds how long a task that
+// has the processor sends before it waits, so one that sends several slow services by turns fills none of their queues. With a share of four
+// at both, one that sent the first three messages waits at its second to the other, and has three more for the first once that lets it go.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> the task waited after 3 messages to the first service and 1 to the second
+//> the task waited after 6 messages to the first service
+
+let share = 4 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let first = newHandService()
+	let second = newHandService()
+	let holdFirst = heldBeside(first)
+	let holdSecond = heldBeside(second)
+	let g = greenSpawn(__Raw.codeAddress("sendsBoth"))
+	greenSetArgument(g, index: 0, value: first)
+	greenSetArgument(g, index: 1, value: second)
+	greenSetArgument(g, index: 2, value: 0)
+	greenSetArgument(g, index: 3, value: 0)
+	greenReady(g)
+	awaitSlowed(g)
+	if not waitsOn(second, g: g) then panic("the task waits at the first service")
+	print("the task waited after {greenArgument(g, index: 2)} messages to the first service and {greenArgument(g, index: 3)} to the second\n")
+	holdSecond.ends()
+	awaitWaitsOn(first, g: g)
+	print("the task waited after {greenArgument(g, index: 2)} messages to the first service\n")
+	holdFirst.ends()
+	_ = greenAwait(g)
+	endsBeside(first)
+	endsBeside(second)
+	holdFirst.forget()
+	holdSecond.forget()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// heldBeside holds a service in a message, with the place of a task that was let go and has not run on in its gate.
+function heldBeside(svc Count) returns Hold
+	let hold = heldBy(svc)
+	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingAdd(serviceParkedUnit, right: 1))
+	shareIs(svc, share: share)
+	return hold
+end 'heldBeside'
+
+function endsBeside(svc Count)
+	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: __Raw.wrappingAdd(serviceParkedUnit, right: 1)))
+	endsByLast(svc)
+end 'endsBeside'
+
+function sendsBoth(g Count) returns Count
+	sends(g, service: 0, n: 3)
+	sends(g, service: 1, n: 2)
+	sends(g, service: 0, n: share)
+	return 0
+end 'sendsBoth'
+
+// sends sends so many messages to the service of an index, and counts them in the green thread's argument two further.
+function sends(g Count, service Count, n Count)
+	for _ in 0 upto n 'each'
+		if not handSend(greenArgument(g, index: service), code: __Raw.codeAddress("doesNothing")) then panic("a send that nothing cancels is refused")
+		greenSetArgument(g, index: __Raw.wrappingAdd(service, right: 2), value: __Raw.wrappingAdd(greenArgument(g, index: __Raw.wrappingAdd(service, right: 2)), right: 1))
+	end 'each'
+end 'sends'
+
+function awaitWaitsOn(svc Count, g Count)
+	let wanted = alloc(2 * wordBytes)
+	__Raw.storeWord(wanted, offset: 0, value: svc)
+	__Raw.storeWord(wanted, offset: wordBytes, value: g)
+	watchUntil(__Raw.codeAddress("isWaitingOn"), argument: wanted)
+	free(wanted)
+end 'awaitWaitsOn'
+
+function isWaitingOn(wanted Count) returns Count
+	let g = __Raw.loadWord(wanted, offset: wordBytes)
+	// Its park at the other service is over once it waits on this one, so it is told by that first.
+	return set if waitsOn(__Raw.loadWord(wanted, offset: 0), g: g) and parkedFor(g, reason: sendWaitReason) else unset
+end 'isWaitingOn'
+
+// unsupported-targets: wasm32-wasi

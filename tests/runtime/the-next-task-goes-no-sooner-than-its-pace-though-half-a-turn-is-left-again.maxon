@@ -1,0 +1,43 @@
+// Once a start has let the oldest of a service's slowed tasks go, the next goes no sooner than the service has started what was queued then,
+// half a turn at the most, and one more: a message that comes meanwhile and has the next start leave half a turn again lets nobody go.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> the next task waited for its pace
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let first = heldBy(svc)
+	let tally = Tally.make(2)
+	fills(svc, n: slackLine - 1)
+	let second = Hold.queued(svc)
+	let third = Hold.queued(svc)
+	fills(svc, n: slackLine - 1)
+	shareIs(svc, share: noShare)
+	let a = startSender(svc, tally: tally)
+	let b = startSender(svc, tally: tally)
+	first.ends()
+	second.awaits()
+	if waitsOn(svc, g: a) then panic("the start that left half a turn kept the oldest task")
+	if not waitsOn(svc, g: b) then panic("the start that left half a turn let the next task go too")
+	awaitSent(a)
+	let before = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+	second.ends()
+	third.awaits()
+	let starts = __Raw.wrappingSub(__Raw.loadAcquire(svc, offset: serviceHandledOffset), right: before)
+	print("the next task waited for its pace\n" if waitsOn(svc, g: b) else "the next task went {starts} start after the oldest, not {slackLine + 1}\n")
+	third.ends()
+	_ = greenAwait(a)
+	_ = greenAwait(b)
+	endsByLast(svc)
+	first.forget()
+	second.forget()
+	third.forget()
+	tally.forget()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

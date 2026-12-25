@@ -220,7 +220,7 @@ test 'a closed relay leaves its consumer one message more'
 end 'a closed relay leaves its consumer one message more'
 
 // A place let go is parked until its task runs, which no program sees.
-test 'a parked place slows nobody'
+test 'a parked place slows nobody but a task past its share where a message is queued'
 	var s = Sending.start()
 	let svc = s.service()
 	let at = s.vm.h.oDataAt(svc)
@@ -230,7 +230,21 @@ test 'a parked place slows nobody'
 	if slowsSenders(s.vm, at: at) then panic("a place of a task that has not run on slows a sender")
 	s.vm.h.sharedAt(at).gate = turn + 1
 	if not slowsSenders(s.vm, at: at) then panic("a turn's worth of places besides a parked one slows nobody")
-end 'a parked place slows nobody'
+	// Nor does a task past its share wait at a service that holds no message, so the send of a cancelled one goes on there too.
+	s.vm.h.sharedAt(at).share = 2
+	s.vm.threadAt(s.vm.cur).sent = 2
+	s.vm.h.sharedAt(at).parked = 1
+	s.vm.h.sharedAt(at).gate = 1
+	if taskWaits(s.vm, at: at) then panic("a task waits at a service that holds no message")
+	s.vm.h.sharedAt(at).queue.push(1)
+	if not taskWaits(s.vm, at: at) then panic("a task past its share does not wait")
+	s.vm.threadAt(s.vm.cur).sent = 1
+	if taskWaits(s.vm, at: at) then panic("a task waits with room in its share")
+	s.vm.threadAt(s.vm.cur).sent = 2
+	s.vm.h.sharedAt(at).parked = 0
+	s.vm.h.sharedAt(at).gate = 0
+	if taskWaits(s.vm, at: at) then panic("a task waits beside nobody")
+end 'a parked place slows nobody but a task past its share where a message is queued'
 
 // expectFailures fails unless the oracle failed once for each of said, in order, saying it.
 function expectFailures(vm Vm, oracle Oracle, said ast.StringList)

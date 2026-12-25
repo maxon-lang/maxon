@@ -1,0 +1,119 @@
+// The parts of a parallel loop of main's each root a strand whose members send one service at once: a member that is let go finds its strand
+// held by another that sends or waits. The service gives a share of one, three or no limit of messages, asks itself to stop in the middle of
+// some rounds, by a Discard whose messages have an unrun body, and a member of each strand is cancelled. Each sender's messages come once
+// each, in the order it sent them, handled or unrun, and no place is left. The most the service held stays within the bound of its tasks. A part
+// that is slowed asks whom it works for up to main, which makes its own first coroutine, in the part it runs, meanwhile.
+//> every sender's messages came once each and in order
+// model-harness: processors 1 2 3 4, steps 1495133
+
+let parts = 3 as Count
+
+let membersEach = 3 as Count
+
+let senders = parts * membersEach
+
+let sendsEach = 24 as Count
+
+let rounds = 4 as Count
+
+service Receiver has stopPolicy Discard
+	let last as Count
+	let share as Count
+	let stopsAt as Count
+	var came as Count
+
+	static function create(last Count, share Count, stopsAt Count) returns Self
+		return Self{last: last, share: share, stopsAt: stopsAt, came: 0}
+	end 'create'
+
+	function comes(mutates self, from Count, n Count)
+		let at = __Raw.wrappingAdd(self.last, right: placeOf(from))
+		if __Raw.loadWord(at, offset: 0) != n then panic("a message came out of its order")
+		__Raw.storeWord(at, offset: 0, value: __Raw.wrappingAdd(n, right: 1))
+		self.came = __Raw.wrappingAdd(self.came, right: 1)
+		keepShare(runningService(), share: self.share)
+		if self.came mod 4 == 0 then Scheduler.yield()
+	end 'comes'
+
+	export function step(mutates self, from Count, n Count)
+		self.comes(from, n: n)
+		if self.came == self.stopsAt then self.handle.requestStop()
+	end 'step' unrun 'unrun'
+		self.comes(from, n: n)
+	end 'unrun'
+
+	export function placesLeft() returns Count
+		return __Raw.loadAcquire(runningService(), offset: serviceGateOffset) and (serviceQueued or serviceParked)
+	end 'placesLeft'
+
+	export function most() returns Count
+		return __Raw.loadAcquire(runningService(), offset: serviceMostOffset)
+	end 'most'
+end 'Receiver'
+
+function keepShare(svc Count, share Count)
+	lock(svc, offset: serviceMutedLockOffset)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: share)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	unlock(svc, offset: serviceMutedLockOffset)
+end 'keepShare'
+
+function placeOf(i Count) returns Count
+	return try i * wordBytes otherwise panic("a sender past memory")
+end 'placeOf'
+
+function newWords() returns Count
+	let words = alloc(senders * wordBytes)
+	for i in 0 upto senders 'zero'
+		__Raw.storeWord(words, offset: i * wordBytes, value: 0)
+	end 'zero'
+	return words
+end 'newWords'
+
+function sendShare(to Receiver.handle, from Count, sent Count)
+	for n in 0 upto sendsEach 'sends'
+		try to.step(from, n: n) otherwise return
+		__Raw.storeWord(sent, offset: placeOf(from), value: __Raw.wrappingAdd(n, right: 1))
+	end 'sends'
+end 'sendShare'
+
+function sendPart(to Receiver.handle, part Count, sent Count)
+	let first = try part * membersEach otherwise panic("a part past memory")
+	let beside = async sendShare(to, from: __Raw.wrappingAdd(first, right: 1), sent: sent)
+	let ended = async sendShare(to, from: __Raw.wrappingAdd(first, right: 2), sent: sent)
+	Scheduler.yield()
+	sendShare(to, from: first, sent: sent)
+	ended.cancel()
+	await beside
+end 'sendPart'
+
+function main() returns ExitCode
+	for round in 0 upto rounds 'rounds'
+		let last = newWords()
+		let sent = newWords()
+		let share = 1 if round mod 4 == 0 else 3 if round mod 4 == 1 else noShare
+		let stops = round mod 2 == 1
+		let receiver = spawn Receiver.create(last, share: share, stopsAt: 70 if stops else 0)
+		parallel part in 0 upto parts 'parts'
+			sendPart(receiver.handle, part: part, sent: sent)
+		end 'parts'
+		if not stops 'ran'
+			if (try await receiver.handle.placesLeft() otherwise 1) != 0 then panic("a place is left")
+			// A task for each member, and one for each part of the loop's main.
+			let most = try await receiver.handle.most() otherwise panic("a running service answers")
+			if most > 64 + 2 * senders + 2 then panic("the service held {most}")
+		end 'ran'
+		receiver.stop()
+		for i in 0 upto senders 'each'
+			let handled = __Raw.loadWord(last, offset: i * wordBytes)
+			let accepted = __Raw.loadWord(sent, offset: i * wordBytes)
+			if handled != accepted then panic("{handled} of {accepted} messages of a sender came in round {round}")
+		end 'each'
+		free(last)
+		free(sent)
+	end 'rounds'
+	print("every sender's messages came once each and in order\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
