@@ -1687,6 +1687,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 18:03:12 | cfff31b3 | On macOS too a foreign library that ends the thread of its call ends its worker, whatever other threads it has | 458491 | 8677 | 7577 | 7274 | 21756260 | 1693.6 | 1777.2 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4447 | 105674 | 2.0 | 0.2 | 1.8 | 31237 | — | 215920413417 (index 93.323466, 8dee7489) |
 | 2026-12-25 18:29:43 | 64464625 | dupescan takes a declaration's body from its first clause, so a handler in a parameter's default stops no scan | 458523 | 8588 | 7460 | 7230 | 21756836 | 1691.5 | 1780.0 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4555 | 105674 | 3.4 | 4.2 | 1.7 | 31203 | — | 215992920983 (index 93.284061, cfff31b3) |
 | 2026-12-25 18:40:40 | 35f311d5 | A built-in that a bound reaches reads what a frozen argument holds | 458559 | 8961 | 7776 | 7320 | 21772196 | 1689.4 | 1776.8 | eric-pc x64-windows | Lint +59.8% since f6d02133 | 4476 | 105674 | 3.3 | 2.1 | 1.6 | 31415 | — | 216532051616 (index 93.234836, 64464625) |
+| 2026-12-25 18:42:54 | 2260ac38 | A seed gives the same random numbers on every target, and `Random` is a value beside it | 458570 | 8699 | 7774 | 7270 | 21772260 | 1684.5 | 1775.9 | eric-pc x64-windows | Lint +60.9% since f6d02133 | 4457 | 105782 | 1.0 | 1.5 | 1.8 | 31636 | — | 216102629930 (index 93.001463, 35f311d5) |
 
 ## Accepted rises
 
@@ -2533,6 +2534,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 18:03:12 | cfff31b3 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 13984 | 1117.3 | 1.998 | 2.16 | 1.85 | — | 32885917 | 2.000 |
 | 2026-12-25 18:29:43 | 64464625 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 14312 | 1111.3 | 1.998 | 2.20 | 1.87 | — | 32885917 | 2.000 |
 | 2026-12-25 18:40:40 | 35f311d5 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 14203 | 1114.9 | 1.998 | 2.29 | 1.87 | — | 32885917 | 2.000 |
+| 2026-12-25 18:42:54 | 2260ac38 | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14187 | 1117.5 | 1.998 | 2.05 | 1.83 | — | 32886106 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
