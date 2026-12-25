@@ -4419,7 +4419,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     frame stops where it lands in the program's code; one that lands in the runtime's, as from a pause inside a `print`, runs
     to its return into the program's frame that called the runtime and stops there, and runs on where none did, as past the end
     of `main`. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
-    its physical frame's return (the return point with its stack pointer), refused in the outermost frame; an inlined body,
+    its physical frame's return (the return point, reached in that frame alone), refused in the outermost frame; an inlined body,
     which has no return of its own, is walked out of from the depth it is inlined at, until control leaves the body, the walk
     beginning, for a body inlined into an outer physical frame, in the phase that runs a call over, at the return into that
     frame. A test is an outermost frame as `main` is: a body copied straight into what the compiler wrote has no caller of
@@ -4534,9 +4534,20 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`contextSuspenderOffset`). A step of that thread lets its suspender run too, so it can resume the thread the debugger
     is waiting for. The debugger changes the trap flag in the saved flags too (`contextSavedFlagsOffset`), since a
     preemption can restore them before the step runs. A stop of another thread at a trap meanwhile is put back on it for later.
-    A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there: the
-    stack pointer the return leaves, so a recursive call, or another green thread through the same code, runs on; the green
-    thread may return on another thread, which the step then follows.
+    A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there (next
+    bullet), so a recursive call, or another green thread through the same code, runs on; the green thread may return on
+    another thread, which the step then follows.
+  - **A frame over a resume** (`stacks.maxon`) is never kept as a stack pointer, which changes where the runtime moves a
+    stack. What a motion keeps (the return point of a step, `finish` and `until`, a walk's frame return and where its thread
+    stood before the instruction it steps, a step owed to a signal's handler) is a `StackPlace`: the stack by name and the
+    distance of the stack pointer from that stack's high end. The stack is the one of the thread's records that holds the
+    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from its switch record
+    (`switchStackLowOffset`, `switchStackBaseOffset`); a thread's signal stack on Linux and macOS
+    (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
+    (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
+    from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
+    profile tells one stack from another by the same place of its outermost frame, so a green thread is one row of its
+    stacks wherever its stack lies, and a later green thread on the same memory another.
   - **Frames** are unwound by the frame pointer: the top frame by the code of its function (`push rbp; mov rbp, rsp`, or
     the pushes of a leaf with no frame counted from its prologue or epilogue), the callers through rbp, each with the inline
     sites at its code as frames of their own, innermost first. The code that decoding and unwinding read is
