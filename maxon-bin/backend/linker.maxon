@@ -332,16 +332,18 @@ typealias SubstituteList = Array with Substitute
 // scheduler, and is linked again with every symbol its own. The witnesses are code that whatever needs the scheduler
 // reaches, and nothing else does. The options are the other parts of the runtime a link leaves out the same way: each has its
 // substitutes in place until the live code reaches its witness. The settled substitutes are the ones the build decided, which
-// stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it.
+// stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it. The
+// substitutes of areasFit are for a program with no scheduler that never comes to the end of an area's first block (areadepth.maxon).
 type SchedulerChoice
 	var witnesses as ast.StringList
 	var substitutes as SubstituteList
 	var options as LinkOptionList
 	var settled as SubstituteList
 	var roots as ast.StringList
+	var areasFit as SubstituteList
 
-	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList) returns SchedulerChoice
-		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots}
+	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList, consumes areasFit SubstituteList) returns SchedulerChoice
+		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots, areasFit: areasFit}
 	end 'make'
 end 'SchedulerChoice'
 
@@ -571,6 +573,19 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	end 'roots'
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
+	var fitted = SavedTargetList.create(0)
+	if not scheduled and not platform.isWasm() 'areas'
+		// The slow path is judged by the code without it, which is the code that the program keeps where it is not needed.
+		fitted = substitute(defined, symbols: symbols, substitutes: choice.areasFit)
+		forgetLive(links)
+		markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		if not areasFit(links, units: units, symbols: symbols, defined: defined, start: start) 'grows'
+			restore(defined, saved: fitted)
+			fitted.clear()
+			forgetLive(links)
+			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		end 'grows'
+	end 'areas'
 	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
 	if platform.isWasm() 'wasm'
 		var substituted = SavedTargetList.create(0)
@@ -632,6 +647,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		// The map names each symbol at its own definition, so a substitute's code is listed by its own name.
 		restore(defined, saved: saved)
 		restore(defined, saved: settled)
+		restore(defined, saved: fitted)
 		for option in pending 'options'
 			restore(defined, saved: option.saved)
 		end 'options'
@@ -1114,24 +1130,29 @@ typealias StackChain = Array with StackChainLink
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
 // of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
-// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown.
+// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown. Of the slow
+// path of an area only its frame counts: the rest of it runs on the thread's own stack, and may end the program there.
 type StackDepths
 	var kind as StackDepthKind
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
 	// its depth.
 	var state as CountLists
 	var depth as CountLists
+	// areas are, once depth holds one, the most that the same calls may take of the area.
+	var areas as CountLists
 	// chain is the sections being looked at, the one asked of first, each calling the one after it.
 	var chain as StackChain
 
 	static function of(links LinkUnitList, kind StackDepthKind) returns StackDepths
 		var state = CountLists.create(0)
 		var depth = CountLists.create(0)
+		var areas = CountLists.create(0)
 		for i in 0 upto links.count() 'units'
 			state.push(zeros(links.get(i).liveCode.count()))
 			depth.push(zeros(links.get(i).liveCode.count()))
+			areas.push(zeros(links.get(i).liveCode.count()))
 		end 'units'
-		return StackDepths{kind: kind, state: state, depth: depth, chain: StackChain.create(0)}
+		return StackDepths{kind: kind, state: state, depth: depth, areas: areas, chain: StackChain.create(0)}
 	end 'of'
 
 	// counts is whether a call of the code of section is on a chain of the kind.
@@ -1154,6 +1175,7 @@ type StackDepths
 		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
 		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(table.successor(section)).symbolFixups
 		var most = 0 as Count
+		var mostArea = 0 as Count
 		for j in first upto last 'fixups'
 			let target = (try defined.get((try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)) otherwise panic("defined: index out of range")).clone()
 			if target.kind != LinkTargetKind.linkCode or not inBody(links, unit: unit, section: section, offset: u.asm.symbolFixupAt(j).pos) then continue 'fixups'
@@ -1162,14 +1184,23 @@ type StackDepths
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: u.asm.symbolFixupAt(j).symbol) otherwise panic("link: a stack depth past memory")
+			let symbol = u.asm.symbolFixupAt(j).symbol.clone()
+			let under = 0 as Count if isAreaSlowPath(symbol) else self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: symbol)
+			let total = try callee.stackBytes + under otherwise panic("link: a stack depth past memory")
 			most = maxOf(most, b: total)
+			mostArea = maxOf(mostArea, b: addCounts(callee.areaBytes, b: self.areaBelow(target.unit, section: target.part)))
 		end 'fixups'
 		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")
 		try state.get(unit).set(section, value: stackDepthFound) otherwise panic("StackDepths: an index past the end")
 		try depth.get(unit).set(section, value: most) otherwise panic("StackDepths: an index past the end")
+		try areas.get(unit).set(section, value: mostArea) otherwise panic("StackDepths: an index past the end")
 		return most
 	end 'below'
+
+	// areaBelow is the most of the area that the calls of a section's code may take, once below has looked at it.
+	function areaBelow(unit Count, section Count) returns Count
+		return try areas.get(unit).get(section) otherwise panic("StackDepths: an index past the end")
+	end 'areaBelow'
 
 	// taken is the most of the stack that the code of a live section and its calls may take below its caller's stack pointer.
 	function taken(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, at LinkTarget, symbol String) returns Count
@@ -1188,6 +1219,12 @@ type StackDepths
 		return "link: a stack depth through a call that recurses, which has no bound: {cycle.joined(separator: " -> ")}, under {asked.symbol}, whose stack depth is asked for"
 	end 'recursion'
 end 'StackDepths'
+
+// stackDepthsWord is the word of the two depths of a function's calls, as StackDepthWord says.
+function stackDepthsWord(stack Count, area Count) returns Count
+	if stack >= imm32Values or area >= imm32Values then panic("link: a stack depth past 4 GiB")
+	return (area shl stackDepthBits) or stack
+end 'stackDepthsWord'
 
 typealias CountLists = Array with project.CountList
 
@@ -1328,7 +1365,8 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		end 'notCode'
 		let pushed = (try links.get(destination.unit) otherwise panic("links: index out of range")).sectionAt(destination.part).pushedBytes
 		let bytes = try pushed + depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part, symbol: u.data.depths.get(d).symbol) otherwise panic("link: a stack depth past memory")
-		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
+		let area = depths.areaBelow(destination.unit, section: destination.part)
+		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: stackDepthsWord(bytes, area: area))
 	end 'depths'
 	for s in 0 upto l.liveCode.count() 'sections'
 		if not l.liveCode.get(s) then continue 'sections'

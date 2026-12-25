@@ -2,20 +2,24 @@
 // pooled stack keeps no more of it than stackKeptBytes once its processor has found nothing to run (Windows frees one that grew
 // when it is put, from the TEB's bounds, which the other systems do not keep), as Go's gfput frees a stack that is not the
 // starting size and its stack cache gives the rest back: the pages below the kept part read zero again on Linux and macOS, and are
-// no longer committed on Windows. The worker writes a word in each frame and records the deepest, and main waits in a blocking call,
-// which idles the processors, until that word has gone.
+// no longer committed on Windows. The worker writes a word in each frame and records where the deepest frame's record is, and main waits in a blocking call,
+// which idles the processors, until the words that it left there have gone.
+// with: runtime/frames
 //> a pooled stack that grew gave its pages back
 
-// frameBytes is each frame's own area, a page of the largest size a frame buffer takes, so that each level commits a page more.
+// frameBytes is each frame's own room, a page of the largest size a frame buffer takes, so that each level commits a page more, and
+// frameWords picks a word of it.
 let frameBytes = 4096 as Count
+
+let frameWords = 0xFF8 as Count
 
 // descentDepth is how many frames the worker recurses: some 8 MB of stack, far past what a pooled stack keeps.
 let descentDepth = 2048 as Count
 
-// marker is what each frame writes in its area, never zero.
+// marker is what each frame writes in its room, never zero.
 let marker = 0x5A5A5A5A5A5A5A5A as Count
 
-// The record the two share: the worker's stack and the address of its deepest frame's area.
+// The record the two share: the worker's stack and the address of its deepest frame's record, which holds two words that are not zero.
 let stackOffset = 0 as Count
 
 let deepestOffset = 8 as Count
@@ -54,16 +58,18 @@ function testWorker(g Count) returns Count
 	return 0
 end 'testWorker'
 
-// testDown writes the marker in its frame's area, recurses one deeper and gives the area's address at the bottom.
+// testDown writes the marker in its frame, recurses one deeper and gives the address of the frame record at the bottom. The room is only
+// written and read, at a place that the code does not know, so it is an object that stays in the frame, whole.
 function testDown(record Count, depth Count) returns Count
-	let area = __Raw.frameBuffer(4096)
-	__Raw.storeWord(area, offset: 0, value: marker)
+	let room = __Raw.frameBuffer(frameBytes)
+	let word = __Raw.wrappingAdd(record, right: depth) and frameWords
+	__Raw.storeWord(room, offset: word, value: marker)
 	if depth == 0 'bottom'
-		__Raw.storeWord(record, offset: deepestOffset, value: area)
-		return area
+		let deepest = callersFrame()
+		__Raw.storeWord(record, offset: deepestOffset, value: deepest)
+		return deepest
 	end 'bottom'
 	let deepest = testDown(record, depth: __Raw.wrappingSub(depth, right: 1))
-	if __Raw.loadWord(area, offset: 0) != marker then panic("a frame's area was overwritten")
 	return deepest
 end 'testDown'
 

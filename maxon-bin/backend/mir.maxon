@@ -121,6 +121,9 @@ enum MKind
 	// end of a bracket that a spill of a opened. It is not a definition of a, which keeps its one definition and its
 	// register; only the bracketed instruction may leave that register holding something else.
 	restore
+	// areaBase sets a to the address of the function's area (MirFunction.areaBytes), which the prologue keeps in a word of the frame:
+	// it can be made again before any use, so no register need keep it.
+	areaBase
 	// frameSetup and frameTeardown are the prologue and the epilogue, which the frame writes once allocation has said
 	// how big it is.
 	frameSetup
@@ -206,6 +209,11 @@ function newSlotMove(kind MKind, reg MReg, slot SpillSlot) returns MInstr
 	x.aux = slot as Imm32
 	return x
 end 'newSlotMove'
+
+// newAreaBaseRead sets reg to the address of the function's area (MKind.areaBase).
+function newAreaBaseRead(reg MReg) returns MInstr
+	return MInstr.make(MKind.areaBase, form: noForm, a: reg, b: noMReg, c: noMReg)
+end 'newAreaBaseRead'
 
 function newFrameSetup() returns MInstr
 	return MInstr.make(MKind.frameSetup, form: noForm, a: noMReg, b: noMReg, c: noMReg)
@@ -368,6 +376,13 @@ type MirFunction
 	// counter's words.
 	var symbolAddends as project.CountList
 	var classes as RegClassList
+	// areaBytes is the room that the function takes of the area of the stack it runs on, for the objects of its frame whose address
+	// leaves it, and areaObjects those objects (homes.maxon). The frame keeps the room's address in the last of the fixed slots.
+	var areaBytes as Count
+	var areaObjects as AreaObjects
+	// asksForCallees is whether the function's take asks for the room of the functions that it calls beside its own, since it zeroes what
+	// they leave there (__Raw.calleeStackDepth): a block linked under one of them would be out of its reach.
+	var asksForCallees as bool
 	// fixedSlots are the words below the frame pointer that selection gives what the IR keeps in the frame, its slots
 	// and frame boxes; allocation numbers the spill slots it adds from there.
 	var fixedSlots as Count
@@ -429,9 +444,12 @@ type MirFunction
 	// then move whole (a ymm register's move also moves an xmm value's low half, so no copy needs to know which it is).
 	var wide as Array with bool
 	var holdsWide as bool
+	// areaBase is, by virtual register, whether it holds the address of the function's area (MKind.areaBase), and areaBases those that do.
+	var areaBase as Array with bool
+	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), asksForCallees: false, areaBase: Array.create(0), areaBases: MRegList.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -443,6 +461,7 @@ type MirFunction
 		let r = try (firstVirtual as Count + classes.count()) as MReg otherwise panic("backend: more virtual registers than an operand names")
 		classes.push(class)
 		wide.push(false)
+		areaBase.push(false)
 		return r
 	end 'newVReg'
 
@@ -455,9 +474,28 @@ type MirFunction
 		return r
 	end 'newWideVReg'
 
+	// newAreaBase is a new virtual register that holds the address of the function's area.
+	function newAreaBase(mutates self) returns MReg
+		let r = self.newVReg(RegClass.gpr)
+		self.noteAreaBase(r)
+		return r
+	end 'newAreaBase'
+
+	// noteAreaBase says that the virtual register r holds the address of the function's area.
+	function noteAreaBase(mutates self, r MReg)
+		try areaBase.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
+		areaBases.push(r)
+	end 'noteAreaBase'
+
+	// isAreaBase is whether the virtual register numbered v holds the address of the function's area.
+	function isAreaBase(v Count) returns bool
+		return try areaBase.get(v) otherwise panic("backend: a virtual register past the function's")
+	end 'isAreaBase'
+
 	// newVRegLike is a new virtual register of the class and the width of r, which a piece of r's live range is given.
 	function newVRegLike(mutates self, r MReg) returns MReg
 		if self.isWide(vregIndex(r)) then return self.newWideVReg()
+		if self.isAreaBase(vregIndex(r)) then return self.newAreaBase()
 		return self.newVReg(self.classOfVReg(vregIndex(r)))
 	end 'newVRegLike'
 

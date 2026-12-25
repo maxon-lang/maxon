@@ -93,6 +93,8 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   value that every hot path stores before reading it, or a parameter still unread that every hot edge of the loop
   reloads for it (`maxon-bin/backend/backedge.maxon`). A call or an inner loop has it in memory; only the back edge would hold it in
   a register.
+  Nor is a register that holds the base of the stack's area (`MKind.areaBase`), which spilling drops and reads again from
+  the frame.
 
 ## Liveness, spilling and rematerialization
 

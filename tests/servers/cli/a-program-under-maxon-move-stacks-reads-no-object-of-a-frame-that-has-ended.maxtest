@@ -1,0 +1,85 @@
+let MoveStacksCaseDirName = "cli-a-program-under-maxon-move-stacks-reads-no-object-of-a-frame-that-has-ended"
+
+let MoveStacksVariable = "MAXON_MOVE_STACKS"
+
+let MoveStacksRefusalTail = " is not a count: expected a decimal number from 1\n"
+
+let MoveStacksRefusedExitCode = 1
+
+let MoveStacksPanicExitCode = 2
+
+// MoveStacksExpectedPrefix starts each line of a corpus program that says a line of what it prints.
+let MoveStacksExpectedPrefix = "//> "
+
+// MovedPrograms are the programs of the corpus whose functions lend the objects of their frames, leave them unwritten where no value was
+// given, and take room at the edge of a block.
+let MovedPrograms = ["tests/run/what-a-frame-lends-is-read-after-the-calls-below-it-recurse-and-wait.maxon", "tests/run/owned-locals-start-empty-and-strings-of-each-short-length-are-read-back-after-a-call.maxon", "tests/runtime/the-frames-at-the-edge-of-a-block-of-the-area-take-another-that-is-kept.maxon"]
+
+let SpentAreasProgram = "tests/runtime/a-recursion-that-only-fills-the-areas-is-a-stack-overflow.maxon"
+
+// MoveStacksRecursing is a program with no scheduler, whose recursion the link knows no bound of, and MoveStacksWaiting one that has it.
+let MoveStacksRecursing = "typealias Digit = int(0 to 9)\n\nfunction halves(n Digit) returns Digit\n\tif n < 2 then return n\n\treturn try halves(n / 2) + halves(n / 2) otherwise 0\nend 'halves'\n\nfunction main() returns ExitCode\n\tprint(\"\{halves(9)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let MoveStacksWaiting = "function main() returns ExitCode\n\tsleep(0)\n\tprint(\"hi\\n\")\n\treturn 0\nend 'main'\n"
+
+let FilledRoomsProgram = "tests/runtime/only-a-moved-area-is-filled-where-a-function-has-given-its-room-back.maxon"
+
+// underMoveStacks runs an executable of the case's directory with MAXON_MOVE_STACKS set to the value.
+function underMoveStacks(executable FilePath, dir FilePath, value String) returns MxCollectedOutput
+	let environment = Environment.inheritUpdating([MoveStacksVariable: value.clone()])
+	return harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: dir, what: "a program under {MoveStacksVariable}={value}", environment: environment)
+end 'underMoveStacks'
+
+// movedRun builds a program of the corpus in a directory of the case's and runs it with its areas moved.
+function movedRun(program FilePath) returns MxCollectedOutput
+	let dir = harness.freshCaseDir("{MoveStacksCaseDirName}-moved")
+	let executable = harness.buildStagedSource(program, staged: dir, what: "the build of {program.filename()}", extraArguments: ["--count-allocations"])
+	let ran = underMoveStacks(executable, dir: dir, value: "1")
+	harness.discardStagedDir(dir)
+	return ran
+end 'movedRun'
+
+// expectedLines is what a program of the corpus says that it prints.
+function expectedLines(program FilePath) returns String
+	var expected = ""
+	for line in harness.fileText(program).split("\n") 'lines'
+		let said = try line.cutPrefix(MoveStacksExpectedPrefix) otherwise continue 'lines'
+		expected = "{expected}{said}\n"
+	end 'lines'
+	return expected
+end 'expectedLines'
+
+test 'a program under MAXON_MOVE_STACKS prints what it prints without it, though what each function gives back of the area is filled'
+	for name in MovedPrograms 'programs'
+		let program = harness.checkoutFile(name)
+		let ran = movedRun(program)
+		try Expect.isTrue(ran.succeeded(), message: "{name} {ran.status.description()}: {ran.stdout}{ran.stderr}")
+		try Expect.equal(ran.stdout, expected: expectedLines(program), message: "{name}: {ran.stderr}")
+	end 'programs'
+end 'a program under MAXON_MOVE_STACKS prints what it prints without it, though what each function gives back of the area is filled'
+
+test 'the room that a function gives back is filled under MAXON_MOVE_STACKS'
+	let ran = movedRun(harness.checkoutFile(FilledRoomsProgram))
+	try Expect.isTrue(ran.succeeded(), message: "the program {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stdout, expected: "green thread: filled yes\nown stack: filled yes\n", message: "a word of a frame that has ended: {ran.stderr}")
+end 'the room that a function gives back is filled under MAXON_MOVE_STACKS'
+
+test 'a recursion that fills the areas under MAXON_MOVE_STACKS is a stack overflow'
+	let ran = movedRun(harness.checkoutFile(SpentAreasProgram))
+	try Expect.isTrue(ran.status.exitCode().holds(MoveStacksPanicExitCode), message: "the program {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.contains("panic: stack overflow"), message: "the panic says what was spent: {ran.stderr}")
+end 'a recursion that fills the areas under MAXON_MOVE_STACKS is a stack overflow'
+
+test 'a MAXON_MOVE_STACKS that is no count is refused before main, with a scheduler and without one'
+	for source in [MoveStacksRecursing, MoveStacksWaiting] 'programs'
+		let executable = harness.debuggeeIn("{MoveStacksCaseDirName}-refused", source: source)
+		let dir = harness.testScratchDir().join("{MoveStacksCaseDirName}-refused")
+		for value in ["0", "on", "-1", "123456789012345678901234567890"] 'values'
+			let ran = underMoveStacks(executable, dir: dir, value: value)
+			try Expect.isTrue(ran.status.exitCode().holds(MoveStacksRefusedExitCode), message: "the program {ran.status.description()}: {ran.stdout}{ran.stderr}")
+			try Expect.equal(ran.stderr, expected: "{MoveStacksVariable}={value}{MoveStacksRefusalTail}", message: "the refusal names the variable and its value: {ran.stdout}")
+			try Expect.equal(ran.stdout, expected: "", message: "main never runs")
+		end 'values'
+		harness.discardStagedDir(dir)
+	end 'programs'
+end 'a MAXON_MOVE_STACKS that is no count is refused before main, with a scheduler and without one'

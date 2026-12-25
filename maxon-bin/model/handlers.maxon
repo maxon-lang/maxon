@@ -79,6 +79,15 @@ function useHandlerRecord(mutates m Machine, record Count)
 	setStackWord(m, record: record)
 end 'useHandlerRecord'
 
+// recordOnStack is the stack record that a handler which serves every thread makes on its stack where the thread has no context. It has no
+// area: the machine keeps the objects of a function in its frame.
+function recordOnStack(mutates m Machine) returns Count
+	for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
+		m.push(0)
+	end 'words'
+	return m.thread.regs.sp()
+end 'recordOnStack'
+
 // handlerReturned is a handler that calls code and returns once it has: a step past those is no step of it.
 function handlerReturned(mutates m Machine, symbol String, step Count)
 	if step != handlerCallReturned 'inside'
@@ -87,6 +96,11 @@ function handlerReturned(mutates m Machine, symbol String, step Count)
 	end 'inside'
 	let found = m.pop()
 	setStackWord(m, record: found)
+	if m.threadContext() == 0 'contextless'
+		for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
+			_ = m.pop()
+		end 'words'
+	end 'contextless'
 	m.returnFrom()
 end 'handlerReturned'
 
@@ -124,7 +138,7 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 	let args = HandlerArgs.of(m)
 	noteSignal(m)
 	let context = m.threadContext()
-	let record = ir.wrapAdd(context, b: contextHandlerRecordOffset) if context != 0 else m.resolve(ir.rtSymbol(ir.Rt.rtContextlessRecord))
+	let record = ir.wrapAdd(context, b: contextHandlerRecordOffset) if context != 0 else recordOnStack(m)
 	useHandlerRecord(m, record: record)
 	let scheduler = schedulerOfMain(m)
 	m.thread.regs.setWord(argNumber(1), value: scheduler)

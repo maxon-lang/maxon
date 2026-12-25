@@ -654,13 +654,13 @@ let stackRecordLimitOffset = 0 as Count
 // stackRecordAreaTopOffset is where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
 let stackRecordAreaTopOffset = 8 as Count
 
-// stackRecordAreaEndOffset is where a stack record holds the end of the block of its area that the top lies in.
+// stackRecordAreaEndOffset is where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
 let stackRecordAreaEndOffset = 16 as Count
 
-// stackRecordAreaBlockOffset is where a stack record holds the start of that block.
+// stackRecordAreaBlockOffset is where a stack record holds the address of the first object of that block, 0 where the block is the stack's first: the function that gives this address back is the one that a new block was linked for.
 let stackRecordAreaBlockOffset = 24 as Count
 
-// stackRecordAreaSpareOffset is where a stack record holds a block of its area that it keeps for the next need, 0 for none.
+// stackRecordAreaSpareOffset is where a stack record holds the address of the first object of the block that it keeps for the next need, 0 for none.
 let stackRecordAreaSpareOffset = 32 as Count
 
 // stackRecordSpanOffset is where a stack record holds the top of its stack with the class of the stack's size in the low bits, in one word so that no reader sees the top of one stack with the size of another, 0 for no stack.
@@ -668,6 +668,21 @@ let stackRecordSpanOffset = 40 as Count
 
 // stackRecordBytes is the size of a stack record.
 let stackRecordBytes = 48 as Count
+
+// systemAreaBytes is the first block of the area of a thread's own stack, which lies at the stack's top from the thread's start on.
+let systemAreaBytes = 65536 as Count
+
+// areaReserveBytes is how much of a block of a thread's own area, and of its handlers', the slow path alone uses: it runs on the thread's own stack, and what it calls takes an area there as any code does.
+let areaReserveBytes = 8192 as Count
+
+// areaCallRecordOffset is where a call of the area's slow path holds the stack record whose area it changes.
+let areaCallRecordOffset = 0 as Count
+
+// areaCallWordOffset is where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
+let areaCallWordOffset = 8 as Count
+
+// areaCallPagesOffset is where a call of the area's slow path has the four words that it hands a function of the page heap (callFirstOffset and those after it), so that it needs no area for them itself.
+let areaCallPagesOffset = 16 as Count
 
 // switchSpOffset is where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
 let switchSpOffset = 48 as Count
@@ -1410,8 +1425,11 @@ let schedSystemRootsOwnerOffset = 1200 as Count
 // schedTraceHubOffset is where the scheduler's record holds, on Linux, the address of the record of the threads that this process traces and of their reports (linux_trace.maxon), 0 until the first seize, which makes it for the life of the process.
 let schedTraceHubOffset = 1208 as Count
 
+// schedMoveStacksOffset is where the scheduler's record holds the count that MAXON_MOVE_STACKS names, or 0 where it is not set, stored before main runs.
+let schedMoveStacksOffset = 1216 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 1216 as Count
+let schedProcessorsOffset = 1224 as Count
 
 // owedSkippedNoScheduler is schedOwed's answer where the program has made no scheduler.
 let owedSkippedNoScheduler = 1 as Count
@@ -1806,8 +1824,14 @@ let greenWatchOffset = 856 as Count
 // greenSentOffset is where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
 let greenSentOffset = 864 as Count
 
+// greenAreaOffset is where a green thread's record has the first block of the area of its stack.
+let greenAreaOffset = 880 as Count
+
+// greenAreaBytes is the size of that block, which most green threads never need more than.
+let greenAreaBytes = 512 as Count
+
 // greenBytes is the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
-let greenBytes = 880 as Count
+let greenBytes = 1392 as Count
 
 // semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
 let semWaiterAddressOffset = 0 as Count
@@ -4132,7 +4156,7 @@ let maxLeaksReported = 8 as Count
 let mxdbgMagicWord = 306054453325 as Count
 
 // mxdbgFormatVersion is maxon's version of what the file means; a reader refuses one it does not know.
-let mxdbgFormatVersion = 17 as Count
+let mxdbgFormatVersion = 18 as Count
 
 // mxdbgOffVersion is where the header holds the version.
 let mxdbgOffVersion = 8 as Count
@@ -4162,7 +4186,7 @@ let mxdbgOffInlineRangeTableOff = 104 as Count
 let mxdbgFileEntrySize = 8 as Count
 
 // mxdbgFuncEntrySize is the size of a function's record.
-let mxdbgFuncEntrySize = 56 as Count
+let mxdbgFuncEntrySize = 60 as Count
 
 // mxdbgLineEntrySize is the size of a line row, a fixed stride because a reader binary-searches the table.
 let mxdbgLineEntrySize = 20 as Count
@@ -5313,6 +5337,12 @@ let preemptVariable = "MAXON_PREEMPT"
 
 // preemptRefusalPrefix starts the refusal of a value of MAXON_PREEMPT that the program cannot take: the variable's name and =.
 let preemptRefusalPrefix = "MAXON_PREEMPT="
+
+// moveStacksVariable is the environment variable that has the runtime take and give back every function's room in the area of its stack itself, and fill what is given back (movesStacks).
+let moveStacksVariable = "MAXON_MOVE_STACKS"
+
+// moveStacksRefusalPrefix starts the refusal of a value of MAXON_MOVE_STACKS that the program cannot take: the variable's name and =.
+let moveStacksRefusalPrefix = "MAXON_MOVE_STACKS="
 
 // asyncTraceVariable is the environment variable that has a program built with --async-trace run under the held schedule (testHoldSchedule); any other program does not read it.
 let asyncTraceVariable = "MAXON_ASYNC_TRACE"

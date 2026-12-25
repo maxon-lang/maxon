@@ -1,0 +1,73 @@
+// Whether what a program may take of an area fits its first block (areadepth.maxon), on units of functions made here by hand.
+
+let areaRoot = "test.areaRoot"
+
+// AreaCode writes the functions of a program into a unit, the root first.
+type AreaCode
+	var code as CheckedCode
+
+	static function new() returns AreaCode
+		return AreaCode{code: CheckedCode.new(ast.TargetArch.x64)}
+	end 'new'
+
+	// takes writes a function of kind that takes area bytes and calls each of calls.
+	function takes(mutates self, symbol String, kind SectionKind, area Count, calls StringArray)
+		code.plain(symbol, kind: kind, stack: 16, calls: calls)
+		code.u.setSectionArea(area)
+	end 'takes'
+
+	// calling writes a compiled function that takes the address of each of taken, and calls through a register.
+	function calling(mutates self, symbol String, taken StringArray)
+		code.u.beginSection(SectionKind.compiled)
+		code.u.defineCode(symbol)
+		for name in taken 'taken'
+			code.u.asm.leaSymbol(rax, symbol: name)
+		end 'taken'
+		code.u.asm.unnamedCalls.push(code.u.asm.pos())
+		code.finish()
+		code.u.setSectionStack(16)
+	end 'calling'
+
+	function fits() returns bool
+		let linked = DepthLink.of(code.u)
+		return areasFit(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, start: (try linked.defined.get(1) otherwise panic("the unit defines nothing")).clone())
+	end 'fits'
+end 'AreaCode'
+
+function expectAreasFit(code AreaCode, fits bool, label String)
+	if code.fits() != fits then panic("{label}: the areas {"do not fit" if fits else "fit"}")
+end 'expectAreasFit'
+
+test 'the longest chain of calls fits up to the block of a handler\'s area, whatever the other chains take'
+	for over in [0, 16] as project.CountList 'bounds'
+		var code = AreaCode.new()
+		code.takes(areaRoot, kind: SectionKind.compiled, area: 4096, calls: ["a", "b"])
+		code.takes("a", kind: SectionKind.compiled, area: 2048, calls: ["deep"])
+		code.takes("b", kind: SectionKind.compiled, area: 4096, calls: StringArray.create(0))
+		code.takes("deep", kind: SectionKind.compiled, area: addCounts(blockReach(handlerAreaBytes), b: over) - 4096 - 2048, calls: StringArray.create(0))
+		expectAreasFit(code, fits: over == 0, label: "{over} bytes over")
+	end 'bounds'
+end 'the longest chain of calls fits up to the block of a handler\'s area, whatever the other chains take'
+
+test 'a chain that comes back to a function does not fit, though it takes nothing'
+	var code = AreaCode.new()
+	code.takes(areaRoot, kind: SectionKind.compiled, area: 16, calls: ["a"])
+	code.takes("a", kind: SectionKind.compiled, area: 0, calls: ["b"])
+	code.takes("b", kind: SectionKind.compiled, area: 0, calls: ["a"])
+	expectAreasFit(code, fits: false, label: "a cycle of two")
+end 'a chain that comes back to a function does not fit, though it takes nothing'
+
+test 'a call that no symbol names may be of any compiled function whose address the code takes, and of no handler'
+	var code = AreaCode.new()
+	code.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
+	code.calling("giver", taken: ["what"])
+	code.calling("caller", taken: StringArray.create(0))
+	code.takes("what", kind: SectionKind.compiled, area: 0, calls: ["caller"])
+	expectAreasFit(code, fits: false, label: "a function calls itself through its address")
+	var handled = AreaCode.new()
+	handled.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
+	handled.calling("giver", taken: ["what"])
+	handled.calling("caller", taken: StringArray.create(0))
+	handled.takes("what", kind: SectionKind.intrinsic, area: 0, calls: ["caller"])
+	expectAreasFit(handled, fits: true, label: "a handler whose address the system is given")
+end 'a call that no symbol names may be of any compiled function whose address the code takes, and of no handler'

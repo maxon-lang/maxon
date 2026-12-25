@@ -13,10 +13,13 @@ let testRounds = 1000 as Count
 
 let testStackBytes = 1048576 as Count
 
+// testAreaBytes is the one block of the area of a stack of the test's, which no code on it needs more than.
+let testAreaBytes = 4096 as Count
+
 // The record the two stacks share: the green stack's count and sum, and the two pairs of switch records that
 // rt.stackSwitch takes, main's then the green stack's to go on the green stack, and the reverse to come back. The pairs
-// are the test's own, not the thread context's, which the runtime's park of main's green thread writes: the monitor may
-// stop main between a write of the context's pair and the switch, and the switch would then take the park's records.
+// are the test's own, not the thread context's, which the runtime's park of main's green thread writes. The record on main's side is
+// its green thread's own, whose area main's frames lie in, so nothing may stop main meanwhile (testHoldNoPreempt).
 let testCountOffset = 0 as Count
 
 let testSumOffset = 8 as Count
@@ -65,9 +68,10 @@ end 'testWrite'
 
 // testSwitching switches to the green stack and back testRounds times; each time on it, the green stack counts and adds.
 function testSwitching()
+	sleepMs(0)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
 	let record = alloc(testRecordBytes)
-	// The stack record of the running stack stays mainSwitch's until the next switch, so neither is freed.
-	let mainSwitch = keep(switchBytes)
+	let mainSwitch = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
 	let greenSwitch = keep(switchBytes)
 	__Raw.storeWord(record, offset: testToGreenOffset, value: mainSwitch)
 	__Raw.storeWord(record, offset: __Raw.wrappingAdd(testToGreenOffset, right: wordBytes), value: greenSwitch)
@@ -80,6 +84,7 @@ function testSwitching()
 			panic("the green stack did not run once for each switch to it")
 		end 'count'
 	end 'rounds'
+	testHoldsChange(schedulerOfThread(), clear: testHoldNoPreempt, add: 0)
 	testWrite("switched ")
 	testWrite(itoa(__Raw.loadWord(record, offset: testCountOffset), unsigned: true))
 	testWrite(" times, sum ")
@@ -103,7 +108,7 @@ function testSwitch(pair Count)
 	_ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: pair)
 end 'testSwitch'
 
-// testStart has a switch record go on a stack of its own, where rt.greenStart calls the code with the word.
+// testStart has a switch record go on a stack of its own with an area, where rt.greenStart calls the code with the word.
 function testStart(record Count, code Count, word Count)
 	let low = testStack()
 	let top = __Raw.wrappingAdd(low, right: testStackBytes)
@@ -115,6 +120,9 @@ function testStart(record Count, code Count, word Count)
 	__Raw.storeWord(record, offset: switchStackBaseOffset, value: top)
 	__Raw.storeWord(record, offset: switchStackLimitOffset, value: low)
 	__Raw.storeWord(record, offset: switchStackLowOffset, value: low)
+	let area = keep(testAreaBytes)
+	__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: area)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(area, right: testAreaBytes))
 end 'testStart'
 
 // testStack is the lowest address of testStackBytes of committed memory, which the process keeps.
