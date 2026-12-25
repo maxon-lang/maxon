@@ -132,8 +132,7 @@ type FrameRow
 	end 'takes'
 end 'FrameRow'
 
-// rowAt is the frame that a table has for the instruction at a place of the code. The word after the first of its header says how far past itself the
-// entries begin.
+// rowAt is the frame that .eh_frame has for the instruction at a place of the code.
 function rowAt(eh ByteArray, arch ast.TargetArch, place Count) returns FrameRow
 	let pointerNumber = match arch 'arch'
 		x64 gives 6 as Count
@@ -141,7 +140,7 @@ function rowAt(eh ByteArray, arch ast.TargetArch, place Count) returns FrameRow
 		wasm32 gives panic("wasm32 has no frames")
 	end 'arch'
 	let returnNumber = frameReturnRegister(arch)
-	var at = target.sum(4, b: target.readLittle(eh, at: 4, width: 4))
+	var at = 0 as Count
 	while true 'entries'
 		let length = target.readLittle(eh, at: at, width: 4)
 		if length == 0 then panic("the frames have nothing of the place {place}")
@@ -248,7 +247,7 @@ type Entry
 		let size = u.asm.code.count()
 		let start = 0 as Count
 		let frames = FrameTable.of(platform.arch, codeBytes: target.sum(size, b: 16), slots: start, start: size, startBytes: 16, entrySteps: steps)
-		return Entry{code: u.asm.code.clone(), eh: frames.bytes(tableAt, codeAddress: codeAt)}
+		return Entry{code: u.asm.code.clone(), eh: frames.ehFrame(tableAt, codeAddress: codeAt).bytes.clone()}
 	end 'of'
 end 'Entry'
 
@@ -285,6 +284,52 @@ test 'the frame of x64 finds the caller of the slots from each instruction of th
 		end 'places'
 	end 'stores'
 end 'the frame of x64 finds the caller of the slots from each instruction of the stubs and of the entry'
+
+test 'the frame of arm64 finds the caller of the slots from each instruction of the stubs and of the entry, on Linux and macOS'
+	for platform in [ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)] 'platforms'
+		let found = Entry.of(platform)
+		for place in [0 as Count, 4, foreignSlotStubBytes, 12, foreignSlotEntryOffset - 4] 'stubs'
+			expectFrame(found.eh, arch: ast.TargetArch.arm64, place: place, machine: Machine.atEntry(), callersSp: entrySp)
+		end 'stubs'
+		var machine = Machine.atEntry()
+		var place = foreignSlotEntryOffset as Count
+		var left = false
+		while not left 'instructions'
+			expectFrame(found.eh, arch: ast.TargetArch.arm64, place: place, machine: machine, callersSp: entrySp)
+			let word = target.readLittle(found.code, at: place, width: 4)
+			if word == 0xA9BF7BFD 'push'
+				// stp x29, x30, [sp, #-16]!
+				machine.sp = entrySp - 16
+				machine.pointerAt = Option.some(entrySp - 16)
+				machine.returnAt = Option.some(entrySp - 8)
+			end 'push' else if word == 0x910003FD 'point'
+				// mov x29, sp
+				machine.pointer = machine.sp
+			end 'point' else if (word and 0xFF8003FF) == 0xD10003FF 'reserve'
+				// sub sp, sp, #imm
+				let immediate = (word shr 10) and 0xFFF
+				let bytes = immediate if (word and 0x400000) == 0 else target.product(immediate, b: 4096)
+				machine.sp = try machine.sp - bytes otherwise panic("a frame past memory")
+			end 'reserve' else if word == 0x910003BF 'unreserve'
+				// mov sp, x29
+				machine.sp = machine.pointer
+			end 'unreserve' else if word == 0xA8C17BFD 'pop'
+				// ldp x29, x30, [sp], #16
+				machine.sp = target.sum(machine.sp, b: 16)
+				machine.pointer = callersPointer
+				machine.pointerAt = Option.none
+				machine.returnAt = Option.none
+				machine.returnHeld = true
+			end 'pop' else if word shr 26 == 0x25 'calls'
+				// bl, which leaves the runtime's own return address in x30
+				machine.returnHeld = false
+			end 'calls' else if word == 0xD65F03C0 'returns'
+				left = true
+			end 'returns'
+			place = target.sum(place, b: 4)
+		end 'instructions'
+	end 'platforms'
+end 'the frame of arm64 finds the caller of the slots from each instruction of the stubs and of the entry, on Linux and macOS'
 
 function expectCodeAt(code ByteArray, at Count, hex String)
 	if placeOf(code, from: at, hex: hex) != at then panic("the code at {at} is not {hex}")

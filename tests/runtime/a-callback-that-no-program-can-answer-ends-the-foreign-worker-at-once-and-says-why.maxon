@@ -12,7 +12,7 @@
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
@@ -26,7 +26,7 @@
 //> C's own end with a reason of the worker's: exited 3, then ended
 //> the call in the callback: exited 3, the call around it: ended, then ended
 //> the call in the callback: exited 3, the call around it, whose callback refuses: ended, then ended
-//> the call in the callback, which ends the thread that serves: exited 3, the call around it: ended, then ended
+//> the call in the callback, which ends the thread that serves: as due, the call around it: ended, then ended
 //> killed while the callback runs: by a kill true, then ended
 //> a call while a result is laid out: protocol broken, then ended
 //> a load in a callback: protocol broken, the call around it: ended, then ended
@@ -35,7 +35,7 @@
 //> the errors of C are kept: returned 1, then returned 1
 //> in a forked process: returned 8, then returned 8
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	let actsIndex = 0 as Count
 
 	let otherIndex = 1 as Count
@@ -218,6 +218,8 @@
 		let libraryToLoad = "version.dll"
 
 		let killedStatus = foreignExited
+
+		let threadEnded = "exited 3"
 	#endif
 
 	#if os(Linux)
@@ -282,6 +284,75 @@
 		let libraryToLoad = "libm.so.6"
 
 		let killedStatus = foreignCrashed
+
+		let threadEnded = "exited 3"
+	#endif
+
+	#if os(macOS)
+		// startsThread starts a thread as C does, and waits for the end of the worker.
+		function startsThread()
+			threadStarted(__Raw.codeAddress("callsLate"))
+			restsForGood()
+		end 'startsThread'
+
+		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
+		function endsThread()
+			threadStarted(__Raw.codeAddress("restsForGood"))
+			_ = __Raw.callHost1(cFunction("pthread_exit"), arg1: 0)
+		end 'endsThread'
+
+		function threadStarted(code Count)
+			var thread = 0 as Count
+			if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: code, arg4: 0)) != 0 then servedRefused("the test's thread did not start\n")
+		end 'threadStarted'
+
+		function cFunction(name String) returns Count
+			return foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: macosRtldDefault, name: __Raw.stringBytes(name))
+		end 'cFunction'
+
+		// callsAtLoad has the loader call loaded for each library that it loads from now on. It calls it for those that it has, too, as it takes
+		// it, which the environment keeps from calling back.
+		function callsAtLoad()
+			_ = __Raw.callHost1(cFunction("_dyld_register_func_for_add_image"), arg1: __Raw.codeAddress("loaded"))
+			if __Raw.callHost3(cFunction("setenv"), arg1: __Raw.stringBytes(loadCalls), arg2: __Raw.stringBytes("1"), arg3: 1) != 0 then panic("the calls at a load were not asked for")
+		end 'callsAtLoad'
+
+		function loaded(_ Count, slide Count)
+			if __Raw.callHost1(cFunction("getenv"), arg1: __Raw.stringBytes(loadCalls)) != 0 then _ = callsLate()
+		end 'loaded'
+
+		let loadCalls = "MX_CALLS_AT_A_LOAD"
+
+		function lastErrorSet(code Count)
+		end 'lastErrorSet'
+
+		function lastErrorIs(code Count) returns bool
+			return true
+		end 'lastErrorIs'
+
+		// forkedEnds forks and has the new process call back, and is whether that ended with 0, having made nothing of it.
+		function forkedEnds(address Count, words Count) returns bool
+			let child = __Raw.callHost0(cFunction("fork")) and lowHalfMask
+			if child == 0 'copy'
+				_ = asked(address, words: words, first: asksAnswer, second: 40)
+				__Raw.exitProcess(ownEnd)
+			end 'copy'
+			var status = 0 as Count
+			if (__Raw.callHost3(cFunction("waitpid"), arg1: child, arg2: __Raw.addressOf(status), arg3: 0) and lowHalfMask) != child then panic("the new process was not waited for")
+			return (status and lowHalfMask) == 0
+		end 'forkedEnds'
+
+		function killed(worker Count)
+			_ = signalProcess(workerPid(worker), signal: killSignal)
+		end 'killed'
+
+		let exitRegistrar = "atexit"
+
+		let libraryToLoad = "/usr/lib/libz.1.dylib"
+
+		let killedStatus = foreignCrashed
+
+		let threadEnded = "exited 0"
 	#endif
 
 	// actsThunk is the function of the program that C calls.
@@ -290,7 +361,10 @@
 		let worker = wordAt(bench, offset: benchWorker)
 		let asks = given(area, index: 0)
 		if asks == asksEnd then print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it: ")
-		if asks == asksThreadEnd then print("the call in the callback, which ends the thread that serves: {outcomeOf(bench, kind: kindThreadEnds, word: 0)}, the call around it: ")
+		if asks == asksThreadEnd 'ends'
+			let outcome = outcomeOf(bench, kind: kindThreadEnds, word: 0)
+			print("the call in the callback, which ends the thread that serves: {"as due" if streq(outcome, right: threadEnded) else outcome}, the call around it: ")
+		end 'ends'
 		if asks == asksEndAndRefuse 'refuses'
 			print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it, whose callback refuses: ")
 			return foreignTooLarge
@@ -415,7 +489,7 @@
 	end 'harness'
 #else
 	function harness() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no worker of a foreign library")
 	end 'harness'
 #endif
 

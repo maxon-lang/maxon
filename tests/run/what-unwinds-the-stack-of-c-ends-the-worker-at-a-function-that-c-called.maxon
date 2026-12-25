@@ -1,22 +1,25 @@
 // The unwinder of C++ and of the threads of Linux's C library goes over the frames of C by what an image says of them. In a function of the program that C
-// called it comes to the code that C called it by, and ends the worker there, before any frame of the library is left: a forced unwind, and the end of
-// the thread, which is one. A walk that only looks goes on to the C that called, and says where that is. Outside of any such call a program that has
-// callbacks is as one without: an exception that nobody takes comes back to who raised it, and so does a forced unwind, and the end of the thread is
-// the end of the process.
+// called it comes to the code that C called it by, and ends the worker there, before any frame of the library is left: a forced unwind, and on Linux
+// the end of the thread, which is one. macOS ends a thread without unwinding it, and there the worker's watch over the thread ends the worker. A walk
+// that only looks goes on to the C that called, and says where that is. Outside of any such call a program that has callbacks is as one without: an
+// exception that nobody takes comes back to who raised it, and so does a forced unwind, and the end of the thread is the end of the process.
 // with: sharedobjects
 // with: library_code
 // with: recorded_c
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
 // with: foreigners
 // with: core_limit
 // with: library_search
-// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // native-only: foreignLibrary
-//> a walk: the C that called is there: true, and nothing after it: true
+//> a walk: the C that called is there: true, and nothing after it: as due
 //> after it: 5
 //> a forced unwind: within protocolBroken, the call ended
-//> the end of the thread: within protocolBroken, the call ended
+//> the end of the thread: within as due, the call ended
 //> nobody takes an exception: 5
-//> nobody stops a forced unwind: 5
+//> nobody stops a forced unwind: as due
 //> the end of the thread outside of a function: exited(0)
 //> left behind: 0
 
@@ -26,13 +29,56 @@ typealias Called = function(mutates Unwinds, CInt)
 
 typealias Way = function(mutates Unwinds)
 
-// RTLD_NOW and RTLD_NOLOAD.
-let alreadyLoaded = 6 as CInt
+typealias Order = function(mutates Unwinds, ForeignPointer, ForeignPointer) returns CInt
 
-let unwinder = "libgcc_s.so.1"
+#if os(macOS)
+	// libSystem has the unwinder too.
+	let unwinder = "/usr/lib/libSystem.B.dylib"
 
-// How many bytes the code of mx_keeps_errno has at the most.
-let callerBytes = 64 as CUint64
+	let libraries = [libraryOfCName, unwinder]
+
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 0x12 as CInt
+
+	// How a call fails in whose function the thread has ended.
+	let threadEndInFunction = "exited(0)"
+
+	// The C that called the function that walks. Apple's unwinder says nothing of a frame of an image with no unwind information, as the recorded one
+	// is, so it is libSystem's bsearch, past whose frame the walk goes on into the worker.
+	let walkedLibrary = unwinder
+
+	let walkedCaller = "bsearch"
+
+	let callerBytes = 256 as CUint64
+
+	let walkEndsAtCaller = false
+
+	// What a forced unwind that no function stops gives at the end of the stack.
+	let unstopped = "2"
+#else
+	let unwinder = "libgcc_s.so.1"
+
+	let libraries = [libraryOfCName, unwinder, "libc.so.6", "libdl.so.2"]
+
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 6 as CInt
+
+	// How a call fails in whose function the thread has ended.
+	let threadEndInFunction = "protocolBroken"
+
+	// The C that called the function that walks, which the unwinder says the place of and can go no further than.
+	let walkedLibrary = libraryOfCName
+
+	let walkedCaller = "mx_keeps_errno"
+
+	// How many bytes its code has at the most.
+	let callerBytes = 64 as CUint64
+
+	let walkEndsAtCaller = true
+
+	// What a forced unwind that no function stops gives at the end of the stack.
+	let unstopped = "5"
+#endif
 
 // Walk is what mx_walked fills: the function that says where a frame is, how many there are, and where each is.
 type Walk
@@ -45,10 +91,13 @@ type Walk
 	end 'by'
 end 'Walk'
 
-foreign type Unwinds has library [libraryOfCName, unwinder, "libc.so.6", "libdl.so.2"]
+foreign type Unwinds has library libraries
 	export var within as String
 	// It calls the function with the number.
 	foreign function mx_keeps_errno(f Called, number CInt) returns CInt
+	#if os(macOS)
+		foreign function bsearch(key ForeignPointer, values ForeignPointer, count CSize, width CSize, compare Order) returns ForeignPointer
+	#endif
 	foreign function _Unwind_Backtrace(each ForeignPointer, mutates walk Walk) returns CInt
 	foreign function _Unwind_RaiseException(exception ForeignPointer) returns CInt
 	foreign function _Unwind_ForcedUnwind(exception ForeignPointer, stop ForeignPointer, argument ForeignPointer) returns CInt
@@ -68,15 +117,24 @@ foreign type Unwinds has library [libraryOfCName, unwinder, "libc.so.6", "libdl.
 		return try self.calloc(1, bytes: 32)
 	end 'exception'
 
-	function forces(mutates self) returns CInt throws ForeignError
+	function forces(mutates self, exception ForeignPointer) returns CInt throws ForeignError
 		let stop = try self.code(libraryOfCName, name: "mx_goes_on")
-		let exception = try self.exception()
 		return try self._Unwind_ForcedUnwind(exception, stop: stop, argument: ForeignPointer.none)
 	end 'forces'
+
+	// What the unwinder gave where nothing took the exception. libgcc of aarch64 may give its argument back in place of its code, since the epilogue
+	// of a function that may __builtin_eh_return loads x0 again.
+	function cameBack(mutates self, code CInt, exception ForeignPointer) returns String throws ForeignError
+		#if arch(arm64)
+			let address = try self.labs(exception)
+			if ((address and 0xFFFFFFFF) as CInt64) == (code as CInt64 and 0xFFFFFFFF) then return "5"
+		#endif
+		return "{code}"
+	end 'cameBack'
 end 'Unwinds'
 
 function walks(mutates c Unwinds, _ CInt)
-	let caller = try c.code(libraryOfCName, name: "mx_keeps_errno") otherwise panic("no caller")
+	let caller = try c.code(walkedLibrary, name: walkedCaller) otherwise panic("no caller")
 	let from = try c.labs(caller) otherwise panic("labs")
 	let each = try c.code(libraryOfCName, name: "mx_walked") otherwise panic("no walker")
 	var walk = Walk.by(try c.code(unwinder, name: "_Unwind_GetIP") otherwise panic("no _Unwind_GetIP"))
@@ -95,15 +153,37 @@ function walks(mutates c Unwinds, _ CInt)
 		if place > from and place - from < callerBytes then found = true
 	end 'callers'
 	let isLast = last > from and last - from < callerBytes
-	c.within = "the C that called is there: {found}, and nothing after it: {isLast}"
+	let ends = "as due" if isLast == walkEndsAtCaller else "{isLast}"
+	c.within = "the C that called is there: {found}, and nothing after it: {ends}"
 end 'walks'
 
+#if os(macOS)
+	// walksAsOrder is walks as bsearch calls it, which has it find what it looks for.
+	function walksAsOrder(mutates c Unwinds, _ ForeignPointer, _ ForeignPointer) returns CInt
+		walks(c, 0)
+		return 0
+	end 'walksAsOrder'
+#endif
+
+// walkedThrough has the C that called call walks, and is 5 where that call of C came back as it is to.
+function walkedThrough(mutates c Unwinds) returns CInt
+	#if os(macOS)
+		let room = try c.calloc(1, bytes: 4) otherwise panic("calloc")
+		_ = try c.bsearch(room, values: room, count: 1, width: 4, compare: walksAsOrder) otherwise panic("bsearch")
+		return 5
+	#else
+		return try c.mx_keeps_errno(walks, number: 5) otherwise 0
+	#endif
+end 'walkedThrough'
+
 function forcedAlone(mutates c Unwinds)
-	let n = try c.forces() otherwise (e) 'failed'
+	let exception = try c.exception() otherwise panic("calloc")
+	let n = try c.forces(exception) otherwise (e) 'failed'
 		c.within = callText(e)
 		return
 	end 'failed'
-	c.within = "{n}"
+	let back = try c.cameBack(n, exception: exception) otherwise panic("labs")
+	c.within = back.clone()
 end 'forcedAlone'
 
 function threadEnds(mutates c Unwinds)
@@ -114,13 +194,26 @@ function threadEnds(mutates c Unwinds)
 	c.within = "it went on"
 end 'threadEnds'
 
+// forcedUnstopped is forcedAlone outside of any function that C called.
+function forcedUnstopped(mutates c Unwinds)
+	forcedAlone(c)
+	if c.within == unstopped then c.within = "as due"
+end 'forcedUnstopped'
+
+// threadEndsInFunction is threadEnds in a function that C called, where the call of it is to fail as the system's end of a thread has it.
+function threadEndsInFunction(mutates c Unwinds)
+	threadEnds(c)
+	if c.within == threadEndInFunction then c.within = "as due"
+end 'threadEndsInFunction'
+
 function raisedAlone(mutates c Unwinds)
 	let exception = try c.exception() otherwise panic("calloc")
 	let n = try c._Unwind_RaiseException(exception) otherwise (e) 'failed'
 		c.within = callText(e)
 		return
 	end 'failed'
-	c.within = "{n}"
+	let back = try c.cameBack(n, exception: exception) otherwise panic("labs")
+	c.within = back.clone()
 end 'raisedAlone'
 
 // given is what a way says that it came to.
@@ -149,19 +242,19 @@ end 'outside'
 
 function walked()
 	var c = try Unwinds.open("") otherwise panic("open")
-	let n = try c.mx_keeps_errno(walks, number: 5) otherwise 0
+	let n = walkedThrough(c)
 	print("a walk: {c.within}\nafter it: {n}\n")
 	c.close()
 end 'walked'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	let top = libraryPlaced(libraryOfCName, image: imageOfC())
 	walked()
 	inside("a forced unwind", way: forcedAlone)
-	inside("the end of the thread", way: threadEnds)
+	inside("the end of the thread", way: threadEndsInFunction)
 	outside("nobody takes an exception", way: raisedAlone)
-	outside("nobody stops a forced unwind", way: forcedAlone)
+	outside("nobody stops a forced unwind", way: forcedUnstopped)
 	outside("the end of the thread outside of a function", way: threadEnds)
 	print("left behind: {Directory.removeTree(top).count()}\n")
 	return 0

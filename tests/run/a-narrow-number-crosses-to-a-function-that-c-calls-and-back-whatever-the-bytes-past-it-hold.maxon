@@ -1,0 +1,137 @@
+// C calls a function of the program with numbers of 8, 16 and 32 bits and bools, the first eight in registers and the rest on the stack, where Apple
+// packs them and AAPCS64 and System V give each a word. It calls once as its own types do, and once with other bytes past each number, which the
+// function sees nothing of. A narrow result is what C reads as its type, and also what it reads as an int, which Apple's C does: it takes a result as
+// the function it called extended it.
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> narrows: [-2 200 -30000 60000 -2000000000 4000000000 true -100] [-3 250 -1234 50000 -7 3000000000 false -128 -32768 255 -2147483648 127] [-2 200 -30000 60000 -2000000000 4000000000 true -100] [-3 250 -1234 50000 -7 3000000000 false -128 -32768 255 -2147483648 127]
+//> read as their types: -5 200 -30000 60000 -2000000000 4000000000 1
+//> read as ints: -5 -30000
+
+typealias Numbers64 = Array with CInt64
+
+typealias Narrows = function(mutates Numbers, CInt8, CUint8, CInt16, CUint16, CInt32, CUint32, bool, CInt8, CInt8, CUint8, CInt16, CUint16, CInt32, CUint32, bool, CInt8, CInt16, CUint8, CInt32, CInt8)
+
+typealias GivesInt8 = function(mutates Numbers) returns CInt8
+
+typealias GivesUint8 = function(mutates Numbers) returns CUint8
+
+typealias GivesInt16 = function(mutates Numbers) returns CInt16
+
+typealias GivesUint16 = function(mutates Numbers) returns CUint16
+
+typealias GivesInt32 = function(mutates Numbers) returns CInt32
+
+typealias GivesUint32 = function(mutates Numbers) returns CUint32
+
+typealias GivesBool = function(mutates Numbers) returns bool
+
+typealias AsInt8 = function(mutates AsInts8) returns CInt8
+
+typealias AsInt16 = function(mutates AsInts16) returns CInt16
+
+foreign type Numbers has library recordedLibraryName
+	foreign function mx_gives_narrows(f Narrows, values Numbers64)
+	foreign function mx_reads_int8(f GivesInt8) returns CInt64
+	foreign function mx_reads_uint8(f GivesUint8) returns CInt64
+	foreign function mx_reads_int16(f GivesInt16) returns CInt64
+	foreign function mx_reads_uint16(f GivesUint16) returns CInt64
+	foreign function mx_reads_int32(f GivesInt32) returns CInt64
+	foreign function mx_reads_uint32(f GivesUint32) returns CInt64
+	foreign function mx_reads_bool(f GivesBool) returns CInt64
+end 'Numbers'
+
+// C takes what the function gives for an int.
+foreign type AsInts8 has library recordedLibraryName
+	foreign function mx_reads_as_int(f AsInt8) returns CInt64
+end 'AsInts8'
+
+foreign type AsInts16 has library recordedLibraryName
+	foreign function mx_reads_as_int(f AsInt16) returns CInt64
+end 'AsInts16'
+
+function takesNarrows(mutates _ Numbers, a CInt8, b CUint8, c CInt16, d CUint16, e CInt32, f CUint32, g bool, h CInt8, i CInt8, j CUint8, k CInt16, l CUint16, m CInt32, n CUint32, o bool, p CInt8, q CInt16, r CUint8, s CInt32, t CInt8)
+	print(" [{a} {b} {c} {d} {e} {f} {g} {h}] [{i} {j} {k} {l} {m} {n} {o} {p} {q} {r} {s} {t}]")
+end 'takesNarrows'
+
+function givesInt8(mutates _ Numbers) returns CInt8
+	return -5
+end 'givesInt8'
+
+function givesUint8(mutates _ Numbers) returns CUint8
+	return 200
+end 'givesUint8'
+
+function givesInt16(mutates _ Numbers) returns CInt16
+	return -30000
+end 'givesInt16'
+
+function givesUint16(mutates _ Numbers) returns CUint16
+	return 60000
+end 'givesUint16'
+
+function givesInt32(mutates _ Numbers) returns CInt32
+	return -2000000000
+end 'givesInt32'
+
+function givesUint32(mutates _ Numbers) returns CUint32
+	return 4000000000
+end 'givesUint32'
+
+function givesBool(mutates _ Numbers) returns bool
+	return true
+end 'givesBool'
+
+function asInt8(mutates _ AsInts8) returns CInt8
+	return -5
+end 'asInt8'
+
+function asInt16(mutates _ AsInts16) returns CInt16
+	return -30000
+end 'asInt16'
+
+function narrows(mutates numbers Numbers)
+	let values = [-2, 200, -30000, 60000, -2000000000, 4000000000, 1, -100, -3, 250, -1234, 50000, -7, 3000000000, 0, -128, -32768, 255, -2147483648, 127] as Numbers64
+	print("narrows:")
+	try numbers.mx_gives_narrows(takesNarrows, values: values) otherwise panic("the call of C failed")
+	print("\n")
+end 'narrows'
+
+function results(mutates numbers Numbers)
+	let int8 = try numbers.mx_reads_int8(givesInt8) otherwise panic("the call of C failed")
+	let uint8 = try numbers.mx_reads_uint8(givesUint8) otherwise panic("the call of C failed")
+	let int16 = try numbers.mx_reads_int16(givesInt16) otherwise panic("the call of C failed")
+	let uint16 = try numbers.mx_reads_uint16(givesUint16) otherwise panic("the call of C failed")
+	let int32 = try numbers.mx_reads_int32(givesInt32) otherwise panic("the call of C failed")
+	let uint32 = try numbers.mx_reads_uint32(givesUint32) otherwise panic("the call of C failed")
+	let truth = try numbers.mx_reads_bool(givesBool) otherwise panic("the call of C failed")
+	print("read as their types: {int8} {uint8} {int16} {uint16} {int32} {uint32} {truth}\n")
+end 'results'
+
+function asInts()
+	var bytes = try AsInts8.open() otherwise panic("a worker did not start")
+	var halves = try AsInts16.open() otherwise panic("a worker did not start")
+	let int8 = try bytes.mx_reads_as_int(asInt8) otherwise panic("the call of C failed")
+	let int16 = try halves.mx_reads_as_int(asInt16) otherwise panic("the call of C failed")
+	print("read as ints: {int8} {int16}\n")
+	bytes.close()
+	halves.close()
+end 'asInts'
+
+function main() returns ExitCode
+	let top = recordedLibraryPlaced()
+	var numbers = try Numbers.open() otherwise panic("a worker did not start")
+	narrows(numbers)
+	results(numbers)
+	numbers.close()
+	asInts()
+	recordedLibraryRemoved(top)
+	return 0
+end 'main'

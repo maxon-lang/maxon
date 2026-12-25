@@ -1,5 +1,8 @@
-// What the entry of the slots, by which C calls the functions of the program, does to its frame, as its writer tells it to the table of the frames
-// (frametable.maxon). Each processor's entries are in a file of their own.
+// The section of the code that C calls the functions of the program by, in the worker of a foreign library (rt.foreign.slots): a stub for
+// each slot, the entry that all of them go to, and what the system asks as it unwinds past the entry. The link keeps the section only where
+// the program names it, which a callback type alone does.
+//
+// Each processor's entries are in a file of their own, and what they do alike is here. Everything else of a callback asks foreignCallPlaces.
 
 // SlotFrameChange is what an instruction of the entry of the slots does to its frame, which an unwinder is told (frametable.maxon).
 union SlotFrameChange
@@ -29,7 +32,56 @@ end 'SlotFrameStep'
 
 typealias SlotFrameSteps = Array with SlotFrameStep
 
+// emitForeignSlots writes the section for a target of ast.foreignTargets, and gives the changes of its entry's frame, in their order. Windows has
+// none to tell here (runtime/windows_foreign.maxon describes its entry).
+function emitForeignSlots(mutates u CodeUnit, platform ast.Target) returns SlotFrameSteps
+	if not ast.takesForeignTypes(platform) then panic("backend: C calls no function of the program on {platform.name()}")
+	return match platform.arch 'arch'
+		x64 gives emitX64ForeignSlots(u, system: platform.system)
+		arm64 gives emitArm64ForeignSlots(u, system: platform.system)
+		wasm32 gives panic("backend: the slots of callbacks have no code for {platform.name()}")
+	end 'arch'
+end 'emitForeignSlots'
+
 // noteFrameChange adds the change that the code just written, of the entry that starts at start, has made to its frame.
 function noteFrameChange(mutates steps SlotFrameSteps, at Count, start Count, consumes change SlotFrameChange)
 	steps.push(SlotFrameStep.make(change, past: try at - start otherwise panic("backend: a change of a frame before its entry")))
 end 'noteFrameChange'
+
+// emitSlotStubs begins the section with the stub of each slot, leaves the unit where the entry that they go to begins, and gives where the
+// section does.
+function emitSlotStubs(mutates u CodeUnit, arch ast.TargetArch) returns Count
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtForeignSlots))
+	let start = u.asm.pos()
+	let entry = u.asm.newLabel()
+	for slot in 0 upto foreignSlots 'stubs'
+		emitSlotStub(u, arch: arch, slot: slot as Count, entry: entry)
+		padWithTraps(u, arch: arch, start: start, until: target.product(table.successor(slot as Count), b: foreignSlotStubBytes))
+	end 'stubs'
+	padWithTraps(u, arch: arch, start: start, until: foreignSlotEntryOffset)
+	u.asm.bind(entry)
+	return start
+end 'emitSlotStubs'
+
+// emitSlotStub writes the code that C calls for a slot, which goes to the entry and says to it which slot it is: on x64 by the return
+// address of its call, on arm64 in x16, with x30 left as C set it.
+function emitSlotStub(mutates u CodeUnit, arch ast.TargetArch, slot Count, entry LabelID)
+	match arch 'arch'
+		x64 then u.asm.call(entry)
+		arm64 then emitArm64SlotStub(u, slot: slot, entry: entry)
+		wasm32 then panic("backend: the slots of callbacks have no code for wasm32")
+	end 'arch'
+end 'emitSlotStub'
+
+// padWithTraps fills the section, which starts at start, up to an offset that a constant of the runtime's says.
+function padWithTraps(mutates u CodeUnit, arch ast.TargetArch, start Count, until Count)
+	let finish = addCounts(start, b: until)
+	if u.asm.pos() > finish then panic("backend: the code of the callbacks' slots is longer than its room up to {until}")
+	while u.asm.pos() < finish 'traps'
+		target.encodeTrap(u.asm.code, arch: arch)
+	end 'traps'
+end 'padWithTraps'
+
+// jumpOfNoCode is what foreignJumped gets where no exception of the system's own is what leaves the frames.
+let jumpOfNoCode = 0

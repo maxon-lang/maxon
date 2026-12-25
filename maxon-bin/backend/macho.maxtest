@@ -212,12 +212,46 @@ test 'mach o names its signal trampoline'
 	for field in 0 upto dysymtabRangeWords 'ranges'
 		expectValue(target.readLittle(file, at: target.sum(dysymtab.start, b: target.sum(loadCommandHeaderSize, b: target.product(field, b: target.machoU32Bytes))), width: target.machoU32Bytes), expected: trampolineRanges.get(field), label: "LC_DYSYMTAB's range field {field}")
 	end 'ranges'
-	if ast.Target.host().system != ast.TargetSystem.macos then return
-	let path = imageTempPath("maxon_macho_trampoline_run")
-	writeTestImage(image, path: path.clone(), attachable: false)
-	expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable that names its trampoline")
-	if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
+	runAfterCodesign(image, name: "maxon_macho_trampoline_run", codesigns: Array.create(0), label: "the executable that names its trampoline")
 end 'mach o names its signal trampoline'
+
+// An image whose program C calls has the frames of its code (frametable.maxon) as __TEXT's third section, where Apple's unwinder looks for them by
+// the name, and is signed and runs as any other.
+test 'mach o holds the frames of its code'
+	let slots = 256 as Count
+	let codeBytes = target.sum(slots, b: slotPersonalityOffset + 512)
+	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 4), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 8)] as SlotFrameSteps
+	let frames = FrameTable.of(ast.TargetArch.arm64, codeBytes: codeBytes, slots: slots, start: 32, startBytes: 16, entrySteps: steps)
+	var code = machoExitProgram(framedImage(1, frames: frames.clone()))
+	code.append(ByteArray.create(try codeBytes - code.count() otherwise panic("the exit program is longer than the slots' place")))
+	var image = framedImage(codeBytes, frames: frames.clone())
+	placeCode(image, at: 0, bytes: code)
+	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: "maxon_macho_frames", attachable: false)
+	let text = target.machoSegmentNamed(file, commands: target.machoCommandsOf(file), name: target.machoTextSegment)
+	expectValue(text.size, expected: target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: 3)), label: "__TEXT's sections")
+	let section = target.sum(text.start, b: target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: 2)))
+	let address = target.readLittle(file, at: target.sum(section, b: sectionAddressField), width: target.machoU64Bytes)
+	let offset = try address - machoTextVmAddr otherwise panic("__eh_frame lies below the image")
+	let expected = frames.ehFrame(address, codeAddress: target.sum(machoTextVmAddr, b: image.codeOffset)).bytes.clone()
+	expectSection(file, header: section, name: "__eh_frame", offset: offset, contents: expected)
+	runAfterCodesign(image, name: "maxon_macho_frames_run", codesigns: [["--verify", "--strict"]] as CodesignCalls, label: "the executable that has its frames")
+end 'mach o holds the frames of its code'
+
+// framedImage is testImage of an image with no data that has the frames of its code.
+function framedImage(codeBytes Count, frames FrameTable) returns Image
+	return buildMachOImage(ImageLayout.make(codeBytes, constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0), signalTrampoline: Option.none, frames: Option.some(frames.clone())), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+end 'framedImage'
+
+// The address in a section_64, after its two names.
+let sectionAddressField = 32 as Count
+
+// expectSection checks the section_64 at header of a file: its name, where it lies in the file and what it holds.
+function expectSection(file ByteArray, header Count, name String, offset Count, contents ByteArray)
+	table.assertEqStr(target.machoNameAt(file, at: header), expected: name, label: name)
+	expectValue(target.readLittle(file, at: target.sum(header, b: target.sectOffsetField), width: target.machoU32Bytes), expected: offset, label: "{name}'s offset")
+	expectValue(target.readLittle(file, at: target.sum(header, b: target.sectSizeField), width: target.machoU64Bytes), expected: contents.count(), label: "{name}'s size")
+	expectBytes(file, at: offset, expected: contents, count: contents.count(), label: name)
+end 'expectSection'
 
 // trampolineRanges are LC_DYSYMTAB's ranges of an image whose one symbol is local: the first local and their count, the first
 // external and their count, the first undefined and their count.
@@ -249,16 +283,27 @@ end 'mach o rebased'
 
 // codesign removes and replaces only a signature that ends __LINKEDIT and the file, and the executable it signed again runs.
 test 'mach o signed again by codesign'
-	if ast.Target.host().system != ast.TargetSystem.macos then return
-	let path = imageTempPath("maxon_macho_codesign")
-	writeTestImage(machoExitImageOf(machoExitCode()), path: path.clone(), attachable: false)
-	expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--remove-signature", path.path.clone()], label: "codesign --remove-signature")
-	expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--sign", "-", path.path.clone()], label: "codesign --sign -")
-	expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable signed again")
-	if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
+	runAfterCodesign(machoExitImageOf(machoExitCode()), name: "maxon_macho_codesign", codesigns: [["--remove-signature"], ["--sign", "-"]] as CodesignCalls, label: "the executable signed again")
 end 'mach o signed again by codesign'
 
 let codesignTool = "/usr/bin/codesign"
+
+typealias CodesignCalls = Array with StringArray
+
+// runAfterCodesign writes the image at the temporary file name, runs codesign on it with each of the arguments, then runs it, and deletes it. It
+// does nothing off macOS.
+function runAfterCodesign(consumes image Image, name String, codesigns CodesignCalls, label String)
+	if ast.Target.host().system != ast.TargetSystem.macos then return
+	let path = imageTempPath(name)
+	writeTestImage(image, path: path.clone(), attachable: false)
+	for call in codesigns 'codesign'
+		var arguments = call.clone()
+		arguments.push(path.path.clone())
+		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: arguments, label: "codesign, for {label}")
+	end 'codesign'
+	expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: label)
+	if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
+end 'runAfterCodesign'
 
 // expectRun runs a program to its end and fails unless it exits with 0.
 function expectRun(program Executable, arguments StringArray, label String)
@@ -399,13 +444,9 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let signature = target.machoCommandOfKind(commands, kind: target.lcCodeSignature)
 	expectValue(target.sum(signatureOffsetOf(file), b: target.readLittle(file, at: target.sum(signature.start, b: target.lcDataSizeField), width: target.machoU32Bytes)), expected: linkeditEnd, label: "the signature ends __LINKEDIT")
 	let textSection = target.sum(text.start, b: target.segmentCommandBaseSize)
-	table.assertEqStr(target.machoNameAt(file, at: textSection), expected: "__text", label: "__text")
-	let codeOffset = target.readLittle(file, at: target.sum(textSection, b: target.sectOffsetField), width: target.machoU32Bytes)
-	expectValue(codeOffset, expected: image.codeOffset, label: "__text's offset")
-	expectValue(target.readLittle(file, at: target.sum(textSection, b: target.sectSizeField), width: target.machoU64Bytes), expected: code.count(), label: "__text's size")
-	expectBytes(file, at: codeOffset, expected: code, count: code.count(), label: "code")
+	expectSection(file, header: textSection, name: "__text", offset: image.codeOffset, contents: code)
 	let entry = target.machoCommandOfKind(commands, kind: target.lcMain)
-	expectValue(target.readLittle(file, at: target.sum(entry.start, b: target.lcDataOffsetField), width: target.machoU64Bytes), expected: codeOffset, label: "entry")
+	expectValue(target.readLittle(file, at: target.sum(entry.start, b: target.lcDataOffsetField), width: target.machoU64Bytes), expected: image.codeOffset, label: "entry")
 	let uuid = target.machoCommandOfKind(commands, kind: target.lcUuid)
 	let digest = sha256(code)
 	expectBytes(file, at: target.sum(uuid.start, b: target.uuidField), expected: digest, count: target.machoUuidBytes, label: "uuid")

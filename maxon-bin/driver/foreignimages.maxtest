@@ -33,7 +33,7 @@ let lendingImageSource = "typealias Numbers = Array with CInt\n\ntype Cell\n\tex
 
 let keepingImageSource = "typealias Entry = function(mutates Crt)\n\nforeign type Crt has library \"ucrtbase.dll\"\n\tforeign function _crt_atexit(entry ForeignPointer) returns CInt\nend 'Crt'\n\nfunction leaves(mutates _ Crt)\n\tprint(\"over\\n\")\nend 'leaves'\n\nfunction atEnd(mutates crt Crt) throws ForeignError\n\tlet entry = try crt.keep(leaves as Entry)\n\t_ = try crt._crt_atexit(entry.pointer()) otherwise 0\n\ttry crt.release(entry)\nend 'atEnd'\n\nfunction main() returns ExitCode\n\tvar crt = try Crt.open() otherwise return 1\n\ttry atEnd(crt) otherwise ignore\n\tcrt.close()\n\treturn 0\nend 'main'\n"
 
-// calledBackImageSource is a test of the runtime that gives C a function by the runtime's own entries, for a target that has none too.
+// calledBackImageSource is a test of the runtime that gives C a function by the runtime's own entries.
 let calledBackImageSource = "foreign type Calls has library \"none.dll\"\n\tforeign function none()\nend 'Calls'\n\ntypealias OfWord = function(mutates Calls, CInt64) returns CInt64\n\nfunction sameWord(mutates _ Calls, n CInt64) returns CInt64\n\treturn n\nend 'sameWord'\n\nfunction main() returns ExitCode\n\tlet same = sameWord as OfWord\n\tlet record = allocUncounted(foreignCallbackTypeBytes)\n\tlet value = __Raw.foreignCallbackType(same, record: record)\n\tlet worker = foreignOpen()\n\tprint(\"\{foreignLoad(worker, library: \"none.dll\")\} \{foreignCallbackLent(worker, at: 0, box: value, library: 0, callbackType: record)\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // LinkedImage is a linked executable's text and the map of its code's symbols.
@@ -129,7 +129,7 @@ function calledBackErrors(made TestDirectory, platform ast.Target, sanitizes boo
 end 'calledBackErrors'
 
 test 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
-	for platform in ast.callbackTargets() 'platforms'
+	for platform in ast.foreignTargets() 'platforms'
 		let linked = linkedImagesOf(["calling", "lending", "keeping"], sources: [callingImageSource, lendingImageSource, keepingImageSource], platform: platform)
 		var symbols = callbackSymbols.clone()
 		if platform.system == ast.TargetSystem.windows then symbols.push(describingSymbol.clone())
@@ -156,30 +156,12 @@ end 'a program links the slots that C calls it by and what serves them where it 
 // which the runtime of a build given --sanitize asks for in more places.
 test 'a program that C calls a function of links built with --sanitize'
 	var made = TestDirectory.make("images", of: "callbacks")
-	for platform in ast.callbackTargets() 'platforms'
+	for platform in ast.foreignTargets() 'platforms'
 		let errs = calledBackErrors(made, platform: platform, sanitizes: true)
 		if errs.count() > 0 then panic("foreign images: a program for {platform.name()} that C calls a function of does not compile with --sanitize: {joinErrors(errs)}")
 	end 'platforms'
 	made.ended()
 end 'a program that C calls a function of links built with --sanitize'
-
-test 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
-	var made = TestDirectory.make("images", of: "callbacks")
-	for platform in ast.knownTargets() 'platforms'
-		if ir.entryMissingOn(ir.Rt.rtServeForeign, system: platform.system) then continue 'platforms'
-		let errs = calledBackErrors(made, platform: platform)
-		var refusals = 0 as Count
-		for i in 0 upto errs.count() 'errors'
-			if errs.get(i).code == diag.errTargetUnsupported and errs.get(i).message.contains("foreignCallbackType' is not available for {platform.name()}") then refusals = refusals + 1
-		end 'errors'
-		// The foreign type of the program is an error of its own where a program may have none.
-		let ofType = 0 if ast.targetIndex(ast.foreignTargets(), target: platform).isSome() else 1
-		let refused = refusals == 1 and errs.count() == refusals + ofType
-		if errs.count() == 0 and ast.hasCallbacks(platform) or refused and not ast.hasCallbacks(platform) then continue 'platforms'
-		panic("foreign images: a program for {platform.name()} that C calls a function of is refused, or not, against ast.hasCallbacks: {joinErrors(errs)}")
-	end 'platforms'
-	made.ended()
-end 'each target whose runtime has the worker and no code for C to enter the program by refuses a function for C once, as an entry that it lacks'
 
 // The program headers of an image that the loader binds: those of a static one, PT_DYNAMIC and PT_GNU_STACK.
 let boundImageHeaders = staticImageHeaders + 2

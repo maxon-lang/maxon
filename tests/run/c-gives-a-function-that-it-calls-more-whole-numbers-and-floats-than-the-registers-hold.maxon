@@ -1,0 +1,42 @@
+// C calls a function of the program with more numbers of each kind than it has registers for, whole ones and floats of both widths mixed, so that both
+// kinds go on to the stack, where Apple packs each at its own size and AAPCS64 and System V give each a word. The function tells them all and gives
+// back a float.
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> spills: [-9000000000001 1.5 -2002 2.25 9000000000003 3.125 4000000004 4.5 -9000000000005 5.0625 -2006 6.75 9000000000007 7.5 -2008 8.25] [9.5 -2009 10.75 9000000000010 11.125 -2011 12.5 4000000012 13.25 -9000000000013 14.5] gives -0.5
+
+typealias Wholes = Array with CInt64
+
+typealias Reals = Array with CDouble
+
+typealias Spills = function(mutates Numbers, CInt64, CDouble, CInt32, CFloat, CInt64, CDouble, CUint32, CFloat, CInt64, CDouble, CInt32, CFloat, CUint64, CDouble, CInt32, CFloat, CFloat, CInt32, CFloat, CInt64, CDouble, CInt32, CFloat, CUint32, CDouble, CInt64, CFloat) returns CDouble
+
+foreign type Numbers has library recordedLibraryName
+	foreign function mx_gives_spills(f Spills, whole Wholes, real Reals) returns CDouble
+end 'Numbers'
+
+// The first sixteen numbers lie in registers, and the rest, told apart by the brackets, on the stack.
+function takesSpills(mutates _ Numbers, a CInt64, b CDouble, c CInt32, d CFloat, e CInt64, f CDouble, g CUint32, h CFloat, i CInt64, j CDouble, k CInt32, l CFloat, m CUint64, n CDouble, o CInt32, p CFloat, q CFloat, r CInt32, s CFloat, t CInt64, u CDouble, v CInt32, w CFloat, x CUint32, y CDouble, z CInt64, last CFloat) returns CDouble
+	print("[{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p}] [{q} {r} {s} {t} {u} {v} {w} {x} {y} {z} {last}] ")
+	return -0.5
+end 'takesSpills'
+
+function main() returns ExitCode
+	let top = recordedLibraryPlaced()
+	var numbers = try Numbers.open() otherwise panic("a worker did not start")
+	let wholes = [-9000000000001, -2002, 9000000000003, 4000000004, -9000000000005, -2006, 9000000000007, -2008, -2009, 9000000000010, -2011, 4000000012, -9000000000013] as Wholes
+	let reals = [1.5, 2.25, 3.125, 4.5, 5.0625, 6.75, 7.5, 8.25, 9.5, 10.75, 11.125, 12.5, 13.25, 14.5] as Reals
+	print("spills: ")
+	let given = try numbers.mx_gives_spills(takesSpills, whole: wholes, real: reals) otherwise panic("the call of C failed")
+	print("gives {given}\n")
+	numbers.close()
+	recordedLibraryRemoved(top)
+	return 0
+end 'main'

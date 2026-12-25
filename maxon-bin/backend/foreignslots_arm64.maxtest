@@ -1,0 +1,87 @@
+// The expected code is derived from AAPCS64 by hand and assembled with LLVM: clang assembled the instructions written in the comments, and
+// llvm-objdump gave their bytes. A call that the link fills in is the bl with no distance.
+
+function arm64SlotsUnit(system ast.TargetSystem) returns CodeUnit
+	var u = CodeUnit.new()
+	_ = emitArm64ForeignSlots(u, system: system)
+	return u
+end 'arm64SlotsUnit'
+
+test 'each slot of arm64 has a stub that puts its number in x16 and jumps to the entry, with x30 left as C set it'
+	let u = arm64SlotsUnit(ast.TargetSystem.linux)
+	for slot in [0 as Count, 1, foreignSlots - 1] 'slots'
+		let at = target.product(slot, b: foreignSlotStubBytes)
+		var golden = ByteArray.create(0)
+		// movz x16, #slot
+		target.pushU32(golden, v: target.sum(0xD2800010 as Count, b: target.product(slot, b: 32)))
+		// b entry, whose distance is in words
+		let distance = try foreignSlotEntryOffset - at - 4 otherwise panic("a stub past the entry")
+		target.pushU32(golden, v: target.sum(0x14000000 as Count, b: distance / 4))
+		expectAt(u, offset: at, golden: golden, label: "the stub of slot {slot}")
+	end 'slots'
+end 'each slot of arm64 has a stub that puts its number in x16 and jumps to the entry, with x30 left as C set it'
+
+test 'the entry of arm64 keeps the slot and the float control word before it calls, records the registers that C set and gives C its results'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "fd 7b bf a9") // stp x29, x30, [sp, #-16]!
+	emitHex(golden, hex: "fd 03 00 91") // mov x29, sp
+	emitHex(golden, hex: "ff c3 03 d1") // sub sp, sp, #240
+	emitHex(golden, hex: "b0 83 1f f8") // stur x16, [x29, #-8]
+	emitHex(golden, hex: "09 44 3b d5") // mrs x9, fpcr
+	emitHex(golden, hex: "a9 03 1f f8") // stur x9, [x29, #-16]
+	emitHex(golden, hex: "e0 03 00 f9") // str x0, [sp]
+	emitHex(golden, hex: "e1 07 00 f9") // str x1, [sp, #8]
+	emitHex(golden, hex: "e2 0b 00 f9") // str x2, [sp, #16]
+	emitHex(golden, hex: "e3 0f 00 f9") // str x3, [sp, #24]
+	emitHex(golden, hex: "e4 13 00 f9") // str x4, [sp, #32]
+	emitHex(golden, hex: "e5 17 00 f9") // str x5, [sp, #40]
+	emitHex(golden, hex: "e6 1b 00 f9") // str x6, [sp, #48]
+	emitHex(golden, hex: "e7 1f 00 f9") // str x7, [sp, #56]
+	emitHex(golden, hex: "e0 23 00 fd") // str d0, [sp, #64]
+	emitHex(golden, hex: "e1 27 00 fd") // str d1, [sp, #72]
+	emitHex(golden, hex: "e2 2b 00 fd") // str d2, [sp, #80]
+	emitHex(golden, hex: "e3 2f 00 fd") // str d3, [sp, #88]
+	emitHex(golden, hex: "e4 33 00 fd") // str d4, [sp, #96]
+	emitHex(golden, hex: "e5 37 00 fd") // str d5, [sp, #104]
+	emitHex(golden, hex: "e6 3b 00 fd") // str d6, [sp, #112]
+	emitHex(golden, hex: "e7 3f 00 fd") // str d7, [sp, #120]
+	emitHex(golden, hex: "a9 43 00 91") // add x9, x29, #16
+	emitHex(golden, hex: "e9 43 00 f9") // str x9, [sp, #128]
+	emitHex(golden, hex: "e9 47 00 f9") // str x9, [sp, #136]
+	emitHex(golden, hex: "e8 4b 00 f9") // str x8, [sp, #144]
+	emitHex(golden, hex: "00 00 00 94") // bl rt.foreign.errorsHeld
+	emitHex(golden, hex: "a0 83 1e f8") // stur x0, [x29, #-24]
+	emitHex(golden, hex: "a0 83 5f f8") // ldur x0, [x29, #-8]
+	emitHex(golden, hex: "e1 03 00 91") // mov x1, sp
+	emitHex(golden, hex: "00 00 00 94") // bl rt.foreign.entered
+	emitHex(golden, hex: "a9 83 5e f8") // ldur x9, [x29, #-24]
+	emitHex(golden, hex: "a0 83 1e f8") // stur x0, [x29, #-24]
+	emitHex(golden, hex: "e0 03 09 aa") // mov x0, x9
+	emitHex(golden, hex: "00 00 00 94") // bl rt.foreign.errorsPutBack
+	emitHex(golden, hex: "a0 83 5e f8") // ldur x0, [x29, #-24]
+	emitHex(golden, hex: "e1 53 40 f9") // ldr x1, [sp, #160]
+	emitHex(golden, hex: "e0 57 40 fd") // ldr d0, [sp, #168]
+	emitHex(golden, hex: "e1 5b 40 fd") // ldr d1, [sp, #176]
+	emitHex(golden, hex: "e2 5f 40 fd") // ldr d2, [sp, #184]
+	emitHex(golden, hex: "e3 63 40 fd") // ldr d3, [sp, #192]
+	emitHex(golden, hex: "a9 03 5f f8") // ldur x9, [x29, #-16]
+	emitHex(golden, hex: "09 44 1b d5") // msr fpcr, x9
+	emitHex(golden, hex: "bf 03 00 91") // mov sp, x29
+	emitHex(golden, hex: "fd 7b c1 a8") // ldp x29, x30, [sp], #16
+	emitHex(golden, hex: "c0 03 5f d6") // ret
+	emitHex(golden, hex: "00 00 20 d4") // brk #0
+	let linux = arm64SlotsUnit(ast.TargetSystem.linux)
+	expectAt(linux, offset: foreignSlotEntryOffset, golden: golden, label: "the entry")
+	// Apple's convention has the registers that AAPCS64 has, so the entry is the same there.
+	expectAt(arm64SlotsUnit(ast.TargetSystem.macos), offset: foreignSlotEntryOffset, golden: golden, label: "the entry for Apple's convention")
+end 'the entry of arm64 keeps the slot and the float control word before it calls, records the registers that C set and gives C its results'
+
+test 'the personality of the entry of arm64 ends the worker and does not come back'
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "fd 7b bf a9") // stp x29, x30, [sp, #-16]!
+	emitHex(golden, hex: "fd 03 00 91") // mov x29, sp
+	emitHex(golden, hex: "00 00 80 d2") // movz x0, #0
+	emitHex(golden, hex: "00 00 00 94") // bl rt.foreign.jumped
+	emitHex(golden, hex: "00 00 20 d4") // brk #0
+	expectAt(arm64SlotsUnit(ast.TargetSystem.linux), offset: slotPersonalityOffset, golden: golden, label: "the personality")
+end 'the personality of the entry of arm64 ends the worker and does not come back'

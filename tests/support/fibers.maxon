@@ -1,7 +1,10 @@
 // A library that calls the program on its fibers. A fiber, and each call of which_copy, does a list of steps, which are calls of C: the lists say which
-// fiber runs when, so a case holds the order that it is about. On Linux a fiber is a stack that recorded_c.maxon's SwitchToFiber goes to, since musl
-// has no swapcontext.
+// fiber runs when, so a case holds the order that it is about. On Linux and macOS a fiber is a stack that recorded_c.maxon's SwitchToFiber goes to,
+// since musl has no swapcontext.
 // with: callinglibraries
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
 // with: foreigners
 // with: dlls
 // with: callbackcode
@@ -29,10 +32,23 @@ export let jumpsLibrary = "mx-jumps.dll"
 
 	let threadLibrary = stepsLibrary
 
-	let libraries = [stepsLibrary, jumpsLibrary, cLibrary, "libdl.so.2"]
+	#if os(macOS)
+		let libraries = [stepsLibrary, jumpsLibrary, cLibrary]
 
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 6 as CInt
+		// RTLD_NOW and RTLD_NOLOAD.
+		let alreadyLoaded = 0x12 as CInt
+
+		// A function of C that does not come back: macOS has no semaphore in memory of the caller's.
+		let neverReturning = "pause"
+	#else
+		let libraries = [stepsLibrary, jumpsLibrary, cLibrary, "libdl.so.2"]
+
+		// RTLD_NOW and RTLD_NOLOAD.
+		let alreadyLoaded = 6 as CInt
+
+		// A function of C that does not come back, given memory that is all zero.
+		let neverReturning = "sem_wait"
+	#endif
 #endif
 
 // Step is a call of a function of C, or of a function that the program keeps, with three arguments. One whose code is null ends a list.
@@ -103,7 +119,7 @@ export foreign type Fibers has library libraries
 			let event = try self.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("event")
 			return Step.of(self.code("kernel32.dll", name: "WaitForSingleObject"), first: event, number: forever)
 		#else
-			return Step.of(self.code(cLibrary, name: "sem_wait"), first: self.list())
+			return Step.of(self.code(cLibrary, name: neverReturning), first: self.list())
 		#endif
 	end 'waitsForGood'
 

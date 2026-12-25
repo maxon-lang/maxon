@@ -1,0 +1,129 @@
+// C calls functions of the program from code that has a number of its own in each register that AAPCS64 has a callee keep: x19 to x28, the low halves
+// of d8 to d15, the frame pointer and the stack pointer, and a way to round in FPCR that is not the usual one. Linux's C also has a number in x18,
+// which macOS gives to no program. C has every one of them after the call, also where the function computed with floats, called C that rounds
+// another way and C that called the program again.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, x64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> computes: all kept, 3
+//> calls again: inside: all kept, 6, and outside: all kept, 106
+
+typealias Words = Array with CUint64
+
+typealias Computes = function(mutates Registers, CInt64) returns CInt64
+
+foreign type Registers has library recordedLibraryName
+	foreign function mx_keeps_registers(f Computes, mutates record Words, number CInt64) returns CInt64
+	foreign function mx_rounds_up()
+end 'Registers'
+
+// The words of the record of mx_keeps_registers: what each of x19 to x28 and of d8 to d15 has before the call, then x18 and FPCR, then what each has
+// after it, and the stack pointer and the frame pointer before and after.
+let recordWords = 44 as Count
+
+let keptWords = 18 as Count
+
+let recordX18 = 18 as Count
+
+let recordModes = 19 as Count
+
+let recordKeptAfter = 20 as Count
+
+let recordX18After = 38 as Count
+
+let recordModesAfter = 39 as Count
+
+let recordStackPointer = 40 as Count
+
+let recordStackPointerAfter = 41 as Count
+
+let recordFramePointer = 42 as Count
+
+let recordFramePointerAfter = 43 as Count
+
+// Default NaN, flush to zero and round toward zero.
+let modesOfTest = 0x03C00000 as CUint64
+
+let numberOfX18 = 0x1818181818181818 as CUint64
+
+// recordMade is the record of a call whose registers have numbers that start at first.
+function recordMade(first CUint64) returns Words
+	var record = Words.create(0)
+	for index in 0 upto recordWords 'words'
+		record.push(numberFor(first, index: index) if index < keptWords else 0)
+	end 'words'
+	placed(record, index: recordX18, value: numberOfX18)
+	placed(record, index: recordModes, value: modesOfTest)
+	return record
+end 'recordMade'
+
+// numberFor is the number of its own that the register of an index has before a call.
+function numberFor(first CUint64, index Count) returns CUint64
+	return try first + (index as CUint64) otherwise panic("no number past the last")
+end 'numberFor'
+
+function placed(mutates words Words, index Count, value CUint64)
+	try words.set(index, value: value) otherwise panic("the record has no word {index}")
+end 'placed'
+
+function found(words Words, index Count) returns CUint64
+	return try words.get(index) otherwise panic("the record has no word {index}")
+end 'found'
+
+// kept says what C has after the call of what it had before it.
+function kept(record Words) returns String
+	if found(record, index: recordModes) != modesOfTest then return "another FPCR before the call {found(record, index: recordModes)}"
+	if found(record, index: recordModesAfter) != modesOfTest then return "another FPCR {found(record, index: recordModesAfter)}"
+	if found(record, index: recordStackPointerAfter) != found(record, index: recordStackPointer) then return "another stack pointer"
+	if found(record, index: recordFramePointerAfter) != found(record, index: recordFramePointer) then return "another frame pointer"
+	if found(record, index: recordX18After) != numberOfX18 then return "another x18"
+	for index in 0 upto keptWords 'registers'
+		if found(record, index: recordKeptAfter + index) != found(record, index: index) then return "another register {index}"
+	end 'registers'
+	return "all kept"
+end 'kept'
+
+// summed is three times number where the floats that are live over a call of C are what they were, and 0 else.
+function summed(mutates c Registers, number CInt64) returns CInt64
+	let one = number as CDouble
+	let two = one * 2.0
+	let three = one * 3.0
+	try c.mx_rounds_up() otherwise panic("the call of C failed")
+	if one + two + three != one * 6.0 then return 0
+	return try number * 3 otherwise panic("no whole number")
+end 'summed'
+
+function computes(mutates c Registers, number CInt64) returns CInt64
+	return summed(c, number: number)
+end 'computes'
+
+// callsAgain has C call computes with other numbers in the registers, inside the call that C made of it.
+function callsAgain(mutates c Registers, number CInt64) returns CInt64
+	var record = recordMade(0x3333000000000000)
+	let inner = try c.mx_keeps_registers(computes, record: record, number: try number + 1 otherwise panic("no number")) otherwise panic("the call of C failed")
+	let given = try 100 + inner otherwise panic("no number")
+	print("inside: {kept(record)}, {inner}, and outside: ")
+	return given
+end 'callsAgain'
+
+function main() returns ExitCode
+	let top = recordedLibraryPlaced()
+	var c = try Registers.open() otherwise panic("a worker did not start")
+	var record = recordMade(0x1111000000000000)
+	let first = try c.mx_keeps_registers(computes, record: record, number: 1) otherwise panic("the call of C failed")
+	print("computes: {kept(record)}, {first}\n")
+	var outer = recordMade(0x2222000000000000)
+	print("calls again: ")
+	let second = try c.mx_keeps_registers(callsAgain, record: outer, number: 1) otherwise panic("the call of C failed")
+	print("{kept(outer)}, {second}\n")
+	c.close()
+	recordedLibraryRemoved(top)
+	return 0
+end 'main'

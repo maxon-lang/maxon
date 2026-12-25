@@ -1,0 +1,66 @@
+// C calls a function of the program, which calls C, and that C jumps by longjmp past the function that waits to where C called it, and calls it again:
+// from as deep in its stack as before, and from deeper. No answer of the function is taken: the call that C made inside it is told that the rules of
+// a callback are broken, and the call that C was in gives no result. A worker after it answers a function as ever.
+// with: sharedobjects
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> again from as deep: ended, inside protocolBroken
+//> again from deeper: ended, inside protocolBroken
+//> a new worker: 101
+
+typealias Jumps = function(mutates Jumping, CInt64) returns CInt64
+
+// How far down C's stack the second call is made from, past the first.
+let deeperBytes = 8192 as CInt64
+
+foreign type Jumping has library recordedLibraryName
+	export var inside as String
+	// It calls the function with 1, and after a jump with 2, from deeper in its stack by a number of bytes.
+	foreign function mx_calls_after_a_jump(f Jumps, deeper CInt64) returns CInt64
+	foreign function mx_jumps_back()
+end 'Jumping'
+
+function jumps(mutates c Jumping, number CInt64) returns CInt64
+	if number == 1 'first'
+		try c.mx_jumps_back() otherwise (e) 'failed'
+			c.inside = callText(e)
+		end 'failed'
+	end 'first'
+	return number
+end 'jumps'
+
+function answers(mutates _ Jumping, number CInt64) returns CInt64
+	return number
+end 'answers'
+
+function left(mutates c Jumping, deeper CInt64) returns String
+	_ = try c.mx_calls_after_a_jump(jumps, deeper: deeper) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'left'
+
+function jumped(title String, deeper CInt64)
+	var c = try Jumping.open("nothing") otherwise panic("a worker did not start")
+	let how = left(c, deeper: deeper)
+	print("{title}: {how}, inside {c.inside}\n")
+	c.close()
+end 'jumped'
+
+function main() returns ExitCode
+	let top = recordedLibraryPlaced()
+	jumped("again from as deep", deeper: 0)
+	jumped("again from deeper", deeper: deeperBytes)
+	var c = try Jumping.open("nothing") otherwise panic("a worker did not start")
+	print("a new worker: {try c.mx_calls_after_a_jump(answers, deeper: 0) otherwise 0}\n")
+	c.close()
+	recordedLibraryRemoved(top)
+	return 0
+end 'main'

@@ -1,7 +1,9 @@
-// The frames of an ELF image's code, as an unwinder that C has reads them: .eh_frame (the Linux Standard Base, "Exception Frames") and the table that
-// PT_GNU_EH_FRAME names, by which it finds the row of an address by halves. Only an image whose program C calls has them (rt.foreign.slots). Without
-// them glibc takes the entry of a callback for the deepest frame of the thread: pthread_exit jumps over every frame above, and the program sees a worker
-// that has ended by exit(0). With them it comes to the entry's frame, whose personality ends the worker.
+// The frames of an image's code, as an unwinder that C has reads them: .eh_frame (the Linux Standard Base, "Exception Frames"). An ELF image has before
+// it the table that PT_GNU_EH_FRAME names, by which the unwinder finds the row of an address by halves; a Mach-O has .eh_frame alone, which Apple's
+// unwinder reads where there is no __unwind_info. Only an image whose program C calls has them (rt.foreign.slots). Without them an unwinder takes the
+// entry of a callback for the deepest frame of the thread, so it never comes to the C that called: glibc's pthread_exit jumps over every frame above,
+// and the program sees a worker that has ended by exit(0), and an exception of C++ that leaves the function ends the worker by a crash. With them it
+// comes to the entry's frame, whose personality ends the worker.
 //
 // A row of a function is right once its prologue has run, as it has where a function calls C. The entry of the slots has a row for each of its
 // instructions, since a signal's handler may unwind from any of them, and the frames that lie past them are C's. The code that starts the worker has none
@@ -30,6 +32,16 @@ type CodeFrames
 end 'CodeFrames'
 
 typealias CodeFramesList = Array with CodeFrames
+
+// EhFrame is .eh_frame and the address of the entry of each range of its table, in the order of the ranges.
+type EhFrame
+	var bytes as ByteArray
+	var entries as project.CountList
+
+	static function make(consumes bytes ByteArray, consumes entries project.CountList) returns EhFrame
+		return EhFrame{bytes: bytes, entries: entries}
+	end 'make'
+end 'EhFrame'
 
 // slotPersonalityOffset is where the section of the slots has the personality of its entry, past the entry.
 let slotPersonalityOffset = foreignSlotEntryOffset + 512
@@ -65,22 +77,41 @@ type FrameTable
 		return FrameTable{arch: arch, ranges: ranges, personality: personality, entrySteps: entrySteps}
 	end 'of'
 
-	// bytes is the table as it lies at an address, of code that lies at codeAddress: the header with a row for each range, and then .eh_frame.
+	// bytes is the table as it lies in an ELF image at an address, of code that lies at codeAddress: the header with a row for each range, and then
+	// .eh_frame.
 	function bytes(address Count, codeAddress Count) returns ByteArray
 		let framesAt = target.alignUp(target.sum(frameHeaderBytes, b: target.product(ranges.count(), b: frameHeaderRowBytes)), alignment: wordBytes)
 		let framesAddress = target.sum(address, b: framesAt)
+		let frames = self.ehFrame(framesAddress, codeAddress: codeAddress)
+		var out = ByteArray.create(0)
+		for encoding in [frameHeaderVersion, framePlaceEncoding, frameCountEncoding, frameRowEncoding] as project.CountList 'encodings'
+			target.pushU8(out, v: encoding)
+		end 'encodings'
+		pushDistance(out, from: target.sum(address, b: out.count()), to: framesAddress)
+		target.pushU32(out, v: ranges.count())
+		for (i, range) in ranges.enumerated() 'rows'
+			pushDistance(out, from: address, to: target.sum(codeAddress, b: range.start))
+			pushDistance(out, from: address, to: try frames.entries.get(i) otherwise panic("backend: a range past those of the frames"))
+		end 'rows'
+		target.pushZeros(out, n: try framesAt - out.count() otherwise panic("backend: the header of the frames is longer than its rows"))
+		out.append(frames.bytes)
+		return out
+	end 'bytes'
+
+	// ehFrame is .eh_frame as it lies at an address, of code that lies at codeAddress.
+	function ehFrame(address Count, codeAddress Count) returns EhFrame
 		var frames = ByteArray.create(0)
 		var entries = zeros(ranges.count())
 		for kind in CodeFrameKind.allCases 'kinds'
 			let shared = frames.count()
-			pushFrameEntry(frames, body: self.sharedEntry(kind, address: target.sum(framesAddress, b: shared), codeAddress: codeAddress))
+			pushFrameEntry(frames, body: self.sharedEntry(kind, address: target.sum(address, b: shared), codeAddress: codeAddress))
 			for (i, range) in ranges.enumerated() 'ranges'
 				if range.kind != kind then continue 'ranges'
-				let at = target.sum(framesAddress, b: frames.count())
+				let at = target.sum(address, b: frames.count())
 				try entries.set(i, value: at) otherwise panic("backend: a range past those of the frames")
 				var body = ByteArray.create(0)
 				// How far above this word the entry lies that says what the ranges of the kind share.
-				pushDistance(body, from: target.sum(framesAddress, b: shared), to: target.sum(at, b: frameLengthBytes))
+				pushDistance(body, from: target.sum(address, b: shared), to: target.sum(at, b: frameLengthBytes))
 				pushDistance(body, from: target.sum(at, b: frameCodeAt), to: target.sum(codeAddress, b: range.start))
 				target.pushU32(body, v: range.bytes)
 				target.pushU8(body, v: 0)
@@ -90,20 +121,8 @@ type FrameTable
 		end 'kinds'
 		// A length of 0 ends the entries.
 		target.pushU32(frames, v: 0)
-		var out = ByteArray.create(0)
-		for encoding in [frameHeaderVersion, framePlaceEncoding, frameCountEncoding, frameRowEncoding] as project.CountList 'encodings'
-			target.pushU8(out, v: encoding)
-		end 'encodings'
-		pushDistance(out, from: target.sum(address, b: out.count()), to: framesAddress)
-		target.pushU32(out, v: ranges.count())
-		for (i, range) in ranges.enumerated() 'rows'
-			pushDistance(out, from: address, to: target.sum(codeAddress, b: range.start))
-			pushDistance(out, from: address, to: try entries.get(i) otherwise panic("backend: a range past those of the frames"))
-		end 'rows'
-		target.pushZeros(out, n: try framesAt - out.count() otherwise panic("backend: the header of the frames is longer than its rows"))
-		out.append(frames)
-		return out
-	end 'bytes'
+		return EhFrame.make(frames, entries: entries)
+	end 'ehFrame'
 
 	// sharedEntry is what the ranges of a kind share (a CIE), at an address: how their numbers are written, the personality, and the frame as the first
 	// instruction of a range finds it.
