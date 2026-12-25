@@ -1,0 +1,49 @@
+// A macOS run's anchor that has ended by the time the run reads whose image it runs, as macOS ends one whose file was written over in
+// place, fails no start, whenever in the start it ended: only another image does, and an anchor that has ended where the path it was
+// started by leads to another program, for which the reason is true. Each anchor is started held at its entry and, where the line says so,
+// has ended for sure before the look.
+// with: runtime/ends
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the program's image, live: goes on
+//> the program's image, ended: goes on
+//> another image, live: the program's file was replaced
+//> another image, ended: the program's file was replaced
+//> a file that is gone, ended: the program's file was replaced
+
+let endsWithinMs = 30000 as Count
+
+let systemProgram = "/usr/bin/true"
+
+let missingProgram = "/usr/bin/no-such-program"
+
+function main() returns ExitCode
+	print("the program's image, live: {started(ownPath(), path: ownPath(), ends: false)}\n")
+	print("the program's image, ended: {started(ownPath(), path: ownPath(), ends: true)}\n")
+	print("another image, live: {started(systemProgram, path: systemProgram, ends: false)}\n")
+	print("another image, ended: {started(systemProgram, path: systemProgram, ends: true)}\n")
+	print("a file that is gone, ended: {started(ownPath(), path: missingProgram, ends: true)}\n")
+	return 0
+end 'main'
+
+// started starts an anchor of the program of a name, has it end or not, and says what the run's start makes of it, whose path is another
+// name of the program.
+function started(program String, path String, ends bool) returns String
+	let identity = __Raw.frameBuffer(fileIdentityBytes)
+	if imageIdentity(osProcessId(), identity: identity) != 0 then panic("the program's image is unread")
+	let vector = anchorVector(program, brokers: false)
+	let input = openNullDevice()
+	if failed(input) then panic("the null device did not open")
+	let pid = groupSpawn(__Raw.loadWord(vector, offset: 0), vector: vector, input: input, start: input, group: leadsOwnGroup, hold: GroupHold.held)
+	if failed(pid) then panic("{program} did not start: {errnoOf(pid)}")
+	closeFd(input)
+	freeUncounted(vector)
+	if ends and not killedWhole(pid, ms: endsWithinMs) then panic("{program} did not end")
+	let named = cStringOf(path)
+	let failure = anchorLetRun(pid, identity: identity, path: named)
+	freeUncounted(named)
+	if failure != 0 then return "the program's file was replaced" if failure == imageFailure() else "failure {failure}"
+	// An anchor that goes on is the caller's to reap; this one, which has no start channel, ends by itself.
+	endedChildReaped(pid)
+	return "goes on"
+end 'started'

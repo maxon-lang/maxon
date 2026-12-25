@@ -2,7 +2,8 @@
 // place or name. This program copies its own executable into a temporary directory and starts the copy, which does runs of the system's
 // `true` when it is told to, one line in for each run and one line out for what the run answered. Each change of the copy's file is made at
 // two moments, before the copy's first run and between two of its runs: the file is renamed, keeps another hard link as its first name is
-// removed, is replaced by another program, or is deleted, and the link the copy was started by is turned to another program. The other
+// removed, is replaced by another program, is deleted, or is written over in place, after which macOS may end the anchor for its signature
+// at any moment of the start and the run goes on without one, and the link the copy was started by is turned to another program. The other
 // program is a script that leaves a file behind it. The copy answers once every process of its run has ended, the anchor among them, so
 // that a script that ran has left its file by then.
 // with: ends
@@ -18,6 +19,8 @@
 //> replaced, between two runs: ran, exit 0, then spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
 //> deleted, before the first run: spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
 //> deleted, between two runs: ran, exit 0, then spawn failed: the program's file was replaced or deleted since it started; start the program again; the other program ran: false
+//> written over in place, before the first run: ran, exit 0; the other program ran: false
+//> written over in place, between two runs: ran, exit 0, then ran, exit 0; the other program ran: false
 //> start link turned, before the first run: ran, exit 0; the other program ran: false
 //> start link turned, between two runs: ran, exit 0, then ran, exit 0; the other program ran: false
 
@@ -31,11 +34,15 @@ let ReadyLine = "ready"
 
 let RunCommand = "run"
 
+// The reserved word of the header of a Mach-O file, which nothing reads: a write there changes the hash of the first page alone.
+let ReservedHeaderOffset = "28"
+
 enum Change
 	renamed
 	anotherName
 	replaced
 	deleted
+	writtenOver
 	linkTurned
 end 'Change'
 
@@ -109,6 +116,7 @@ function changed(change Change, program FilePath, other FilePath, link FilePath,
 		anotherName then leftAnotherName(program, second: root.join("second"))
 		replaced then try File.rename(other, to: program) otherwise panic("cannot replace the copy")
 		deleted then try File.delete(program) otherwise panic("cannot delete the copy")
+		writtenOver then runTool("dd", arguments: ["if={program.path}", "of={program.path}", "bs=1", "count=4", "seek={ReservedHeaderOffset}", "conv=notrunc"])
 		linkTurned then runTool("ln", arguments: ["-sfn", other.path.clone(), link.path.clone()])
 	end 'change'
 end 'changed'
@@ -146,6 +154,7 @@ function changeText(change Change) returns String
 		anotherName gives "another name left"
 		replaced gives "replaced"
 		deleted gives "deleted"
+		writtenOver gives "written over in place"
 		linkTurned gives "start link turned"
 	end 'change'
 end 'changeText'
@@ -165,7 +174,7 @@ function main() returns ExitCode
 	var labels = StringArray.create(0)
 	var trials = Trials.create(0)
 	// Each trial has a copy and a directory of its own, so they go on at once.
-	for change in [Change.renamed, Change.anotherName, Change.replaced, Change.deleted, Change.linkTurned] 'changes'
+	for change in [Change.renamed, Change.anotherName, Change.replaced, Change.deleted, Change.writtenOver, Change.linkTurned] 'changes'
 		for moment in [Moment.beforeFirstRun, Moment.betweenRuns] 'moments'
 			labels.push("{changeText(change)}, {momentText(moment)}")
 			trials.push(async trial(change, moment: moment, own: own.clone()))

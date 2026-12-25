@@ -589,10 +589,12 @@
 	end 'mappedPages'
 
 	// imageRecord fills a room of macosProcRegionPathInfoBytes with the kernel's record of the first region mapped into the
-	// process of an id, which is its program's image, and is whether it could. A file that has been renamed, replaced or deleted
+	// process of an id, which is its program's image, and gives 0 or the errno. A file that has been renamed, replaced or deleted
 	// since the process executed it keeps its identity, and a suspended process has its image mapped.
-	function imageRecord(pid Count, info Count) returns bool
-		return intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: 0, arg4: info, arg5: macosProcRegionPathInfoBytes)) == macosProcRegionPathInfoBytes
+	function imageRecord(pid Count, info Count) returns Count
+		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidRegionPathInfo, arg3: 0, arg4: info, arg5: macosProcRegionPathInfoBytes))
+		if read == macosProcRegionPathInfoBytes then return 0
+		return errno() if read == 0 else macosEio
 	end 'imageRecord'
 
 	// storeRecordIdentity writes the identity of the image of a record (imageRecord).
@@ -601,13 +603,13 @@
 		__Raw.storeWord(identity, offset: identityInodeOffset, value: __Raw.loadWord(info, offset: macosRegionInodeOffset))
 	end 'storeRecordIdentity'
 
-	// imageIdentity writes the identity of the image that the process of an id runs, and is whether it could.
-	function imageIdentity(pid Count, identity Count) returns bool
+	// imageIdentity writes the identity of the image that the process of an id runs, and gives 0 or the errno.
+	function imageIdentity(pid Count, identity Count) returns Count
 		let info = allocUncounted(macosProcRegionPathInfoBytes)
-		let read = imageRecord(pid, info: info)
-		if read then storeRecordIdentity(info, identity: identity)
+		let unread = imageRecord(pid, info: info)
+		if unread == 0 then storeRecordIdentity(info, identity: identity)
 		freeUncounted(info)
-		return read
+		return unread
 	end 'imageIdentity'
 
 	let imagePathRoomBytes = macosProcRegionPathInfoBytes
@@ -617,7 +619,7 @@
 	// that leads to another file than the image, as the old name of a deleted or replaced file may. stat is room for a struct stat.
 	function presentImagePath(room Count, stat Count, sets length Count) returns Count
 		length = 0
-		if not imageRecord(__Raw.callImport0("getpid"), info: room) then return 0
+		if imageRecord(__Raw.callImport0("getpid"), info: room) != 0 then return 0
 		let name = __Raw.wrappingAdd(room, right: macosRegionPathOffset)
 		if intResult(__Raw.callImport2("stat", arg1: name, arg2: stat)) != 0 then return 0
 		if statDevice(stat) != __Raw.loadWord32(room, offset: macosRegionDeviceOffset) or __Raw.loadWord(stat, offset: statInodeOffset) != __Raw.loadWord(room, offset: macosRegionInodeOffset) then return 0

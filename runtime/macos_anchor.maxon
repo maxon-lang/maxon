@@ -229,17 +229,39 @@
 
 	let volumeSeparator = 0x2F as Byte
 
-	// runsImage is whether the process of an id runs the image of an identity; one whose image cannot be read does not.
-	function runsImage(pid Count, identity Count) returns bool
-		let seen = __Raw.frameBuffer(fileIdentityBytes)
-		return imageIdentity(pid, identity: seen) and sameIdentity(seen, second: identity)
-	end 'runsImage'
+	// What a process that was started held at its entry runs: the program's image, another, nothing, since it has ended or is ending, or
+	// what the system does not tell of. A held process ends by a signal alone, which macOS sends by itself where a page of the image does
+	// not match its signature, as after the file was written over in place; its image cannot be read then, which makes it no other one.
+	enum HeldImage
+		programs
+		another
+		ended
+		untold
+	end 'HeldImage'
 
-	// leadsToImage is whether a zero-terminated path leads to the file of an identity.
-	function leadsToImage(path Count, identity Count) returns bool
+	// heldImage is what the held process of an id runs, where the program's image is the one of an identity, with the errno of the read set,
+	// 0 where the image was read.
+	function heldImage(pid Count, identity Count, sets unread Count) returns HeldImage
+		let seen = __Raw.frameBuffer(fileIdentityBytes)
+		unread = imageIdentity(pid, identity: seen)
+		if unread == 0 then return HeldImage.programs if sameIdentity(seen, second: identity) else HeldImage.another
+		let look = allocUncounted(stopLookBytes)
+		let live = lookLive(pidLook(pid, look: look))
+		freeUncounted(look)
+		return HeldImage.untold if live else HeldImage.ended
+	end 'heldImage'
+
+	// leadsElsewhere is whether a zero-terminated path leads to no file or to another than the one of an identity, false where the system
+	// refuses to say.
+	function leadsElsewhere(path Count, identity Count) returns bool
 		let found = __Raw.frameBuffer(fileIdentityBytes)
-		return fileIdentityAt(path, identity: found) and sameIdentity(found, second: identity)
-	end 'leadsToImage'
+		let stat = newStat()
+		let statted = statCString(path, stat: stat, followLinks: true)
+		storeIdentity(stat, identity: found)
+		freeUncounted(stat)
+		if failed(statted) then return errnoOf(statted) == macosEnoent or errnoOf(statted) == macosEnotdir
+		return not sameIdentity(found, second: identity)
+	end 'leadsElsewhere'
 
 	// volumePath is a new zero-terminated path of the file of an identity in volumeRoot.
 	function volumePath(identity Count) returns Count
@@ -262,30 +284,44 @@
 		return cStringOfBytes(byIdentity, length: cLength(byIdentity))
 	end 'imageName'
 
-	// anchorImageStarted starts an anchor of this program's image and of no other: it is held at its entry until the kernel's record
-	// of its image is this process's, so that a program that has taken this one's path runs no instruction. It is started by the
+	// anchorImageStarted starts an anchor of this program's image and of no other, held at its entry (anchorLetRun). It is started by the
 	// image's identity (volumeRoot), and only where the system finds no file of that identity, the file replaced or deleted or on a
 	// volume that has no file ids, by the program's path, the vector's first word. Only what the path leads to may be another program,
 	// so only that one must not be resumed by this program's end (GroupHold); a start by the path stores 1 at byPathAddress. It stores
-	// the anchor's id at an address and gives 0, or the failure of the start. Go has no counterpart: it never executes its own image
-	// again.
+	// the anchor's id at an address and gives 0, or the failure of the start.
 	function anchorImageStarted(identity Count, byIdentity Count, vector Count, input Count, start Count, output Count, pidAddress Count, byPathAddress Count) returns Count
 		var pid = groupSpawn(byIdentity, vector: vector, input: input, start: start, group: leadsOwnGroup, output: output, hold: GroupHold.held)
 		if failed(pid) and errnoOf(pid) == macosEnoent 'unfiled'
 			let path = __Raw.loadWord(vector, offset: 0)
 			pid = groupSpawn(path, vector: vector, input: input, start: start, group: leadsOwnGroup, output: output, hold: GroupHold.endsIfOrphaned)
-			if failed(pid) and not leadsToImage(path, identity: identity) then return imageFailure()
+			if failed(pid) and leadsElsewhere(path, identity: identity) then return imageFailure()
 			__Raw.storeWord(byPathAddress, offset: 0, value: 1)
 		end 'unfiled'
 		if failed(pid) then return setupFailure()
-		if not runsImage(pid, identity: identity) 'other'
-			anchorDiscarded(pid)
-			return imageFailure()
-		end 'other'
-		_ = signalProcess(pid, signal: macosSigcont)
-		__Raw.storeWord(pidAddress, offset: 0, value: pid)
-		return 0
+		let refused = anchorLetRun(pid, identity: identity, path: __Raw.loadWord(vector, offset: 0) if __Raw.loadWord(byPathAddress, offset: 0) != 0 else byIdentity)
+		if refused == 0 then __Raw.storeWord(pidAddress, offset: 0, value: pid)
+		return refused
 	end 'anchorImageStarted'
+
+	// anchorLetRun lets a held anchor run whose image is the one of an identity, this program's, so that a program that has taken this
+	// one's path runs no instruction, and gives 0; or it ends and reaps the anchor and gives the failure of the start. One that has ended
+	// by then is as one that ends right after: its zombie holds the group, and the run goes on without it, unless the path it was started by
+	// leads to another program.
+	function anchorLetRun(pid Count, identity Count, path Count) returns Count
+		var unread as Count
+		let failure = match heldImage(pid, identity: identity, unread: unread) 'image'
+			programs gives 0
+			another gives imageFailure()
+			ended gives imageFailure() if leadsElsewhere(path, identity: identity) else 0
+			untold gives setupFailure()
+		end 'image'
+		if failure != 0 'refused'
+			anchorDiscarded(pid)
+			return failure
+		end 'refused'
+		_ = signalProcess(pid, signal: macosSigcont)
+		return 0
+	end 'anchorLetRun'
 
 	// anchorDiscarded ends a held anchor, which has run no instruction, and reaps it.
 	function anchorDiscarded(pid Count)
@@ -319,7 +355,7 @@
 		// The waits for an answer are bounded, so the read that follows one must not wait where none came or another thread took it.
 		nonblockingCloseOnExec(channel)
 		let identity = __Raw.frameBuffer(fileIdentityBytes)
-		if not imageIdentity(osProcessId(), identity: identity) then panic("this program's own image could not be read")
+		if imageIdentity(osProcessId(), identity: identity) != 0 then panic("this program's own image could not be read")
 		let byIdentity = volumePath(identity)
 		let name = imageName(byIdentity)
 		let vector = anchorVector(viewOf(name, length: cLength(name), ascii: false), brokers: brokers)
