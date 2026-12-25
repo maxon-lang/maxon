@@ -4067,6 +4067,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   *unsettled*, and shown as optimized out. The sidecar's writer keeps the places of a line that no line entry of the same body in
   the same function is on, those of its first such statement alone (`UnenteredLines`). Go marks another value of the block in
   such a case (`cmd/compile/internal/ssa/numberlines.go`) and loses the statement where there is none.
+  A statement of an inlined copy that folds away whole goes with the copy (`ir.BodyTrim`), whose records would else double at
+  every link of a chain of functions that each call the one before twice.
   A statement keeps no place where no address says that it is reached: in an arm that if-conversion made a select, a test past
   the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
   store and a join of paths. In the compiler's own build that is about one statement in seventy-five, most of them such tests.
