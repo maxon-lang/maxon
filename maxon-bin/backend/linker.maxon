@@ -333,6 +333,7 @@ typealias SubstituteList = Array with Substitute
 // substitutes in place until the live code reaches its witness. The settled substitutes are the ones the build decided, which
 // stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it. The
 // substitutes of areasFit are for a program with no scheduler that never comes to the end of an area's first block (areadepth.maxon).
+// keepsEntryChecks has a program that runs the scheduler keep every entry check (RuntimeOptions.keepsEntryChecks).
 type SchedulerChoice
 	var witnesses as ast.StringList
 	var substitutes as SubstituteList
@@ -340,9 +341,10 @@ type SchedulerChoice
 	var settled as SubstituteList
 	var roots as ast.StringList
 	var areasFit as SubstituteList
+	var keepsEntryChecks as bool
 
-	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList, consumes areasFit SubstituteList) returns SchedulerChoice
-		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots, areasFit: areasFit}
+	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList, consumes areasFit SubstituteList, keepsEntryChecks bool) returns SchedulerChoice
+		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots, areasFit: areasFit, keepsEntryChecks: keepsEntryChecks}
 	end 'make'
 end 'SchedulerChoice'
 
@@ -598,7 +600,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: startsHostProcess, copies: copies, parts: LinkedParts.none())
 	end 'wasm'
 	// After the last mark, whose live code the choice is made of.
-	cutEntryChecks(links, units: units, defined: defined, arch: platform.arch, grows: scheduled)
+	var checks = CheckedFunctions.none
+	if scheduled then checks = CheckedFunctions.all if choice.keepsEntryChecks else CheckedFunctions.needed
+	cutEntryChecks(links, units: units, defined: defined, arch: platform.arch, checks: checks)
 	if scheduled then requireStackRoom(links, units: units, symbols: symbols, defined: defined, arch: platform.arch)
 	let sizes = layOut(links, arch: platform.arch)
 	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)

@@ -96,13 +96,23 @@ function setStackLimit(mutates m Machine)
 end 'setStackLimit'
 
 // passesCheck is the entry check of a function that asks its stack for bytes (backend's stackcheck.maxon), and says whether the function
-// goes on. Where the stack is too short the thread goes to what ends the program for rt.moreStack, on its own stack.
+// goes on. Where the stack is too short and as large as one may be, the thread goes to what ends the program for rt.moreStack, on its own
+// stack. Where the green thread would go over to another stack, the run ends in a gap.
 function passesCheck(mutates m Machine, bytes Count) returns bool
 	let limit = limitWord(m)
 	let under = bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0
 	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
 	if wanted > limit then return true
-	let ends = m.resolve(ir.rtSymbol(ir.Rt.rtStackCheckFailed))
+	let record = stackWord(m)
+	let span = m.loadWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
+	let class = span mod stackClassUnit
+	let held = try stackClassUnit shl class otherwise panic("model: a stack of a class past memory")
+	let lowest = ir.wrapAdd(ir.wrapSub(span, b: ir.wrapAdd(class, b: held)), b: stackUnderLimitBytes)
+	if span != 0 and (held < stackReserveBytes or wanted > lowest) 'grows'
+		m.gap(GapKind.growth, what: "a green thread that goes over to another stack")
+		return false
+	end 'grows'
+	let ends = m.resolve(ir.rtSymbol(ir.Rt.rtStackGrown))
 	m.thread.regs.setWord(argNumber(0), value: ends)
 	m.thread.regs.setWord(argNumber(1), value: wanted)
 	callSymbol(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), finish: m.thread.pc)

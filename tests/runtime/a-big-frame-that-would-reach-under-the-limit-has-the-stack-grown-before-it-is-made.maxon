@@ -1,0 +1,58 @@
+// The entry check of a function whose frame is larger than what lies under the limit of a stack asks for the place that the frame ends at:
+// the stack pointer itself is above the limit here, and the frame would go under it.
+// with: runtime/frames
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+//> a small frame fits: 6, the stack has 64 KiB
+//> a frame of 4096 bytes: 6, the stack has 128 KiB
+
+let testBigBytes = 4096 as Count
+
+// testLeftBytes is how much of the stack is left where the functions are called: more than what the functions called there
+// take otherwise, and less than the big frame.
+let testLeftBytes = 2048 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldSmallStacks)
+		testRun("a small frame fits", code: __Raw.codeAddress("testSmall"))
+		testRun("a frame of {testBigBytes} bytes", code: __Raw.codeAddress("testBig"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testRun prints what a function gives that a green thread calls with little of its stack left, and the stack that it then has.
+	function testRun(which String, code Count)
+		let g = greenSpawn(__Raw.codeAddress("testStart"))
+		greenSetArgument(g, index: 0, value: code)
+		greenReady(g)
+		let kib = greenAwait(g)
+		print("{which}: 6, the stack has {kib} KiB\n")
+	end 'testRun'
+
+	function testStart(g Count) returns Count
+		if testDown(greenArgument(g, index: 0)) != 6 then panic("a function with a frame is wrong")
+		return spanBytes(switchedStackSpan(g)) / 1024
+	end 'testStart'
+
+	// testDown calls itself until no more than testLeftBytes are left above the limit, and calls the function there.
+	function testDown(code Count) returns Count
+		let left = __Raw.wrappingSub(callersFrame(), right: stackLimit(__Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordSpanOffset)))
+		if left <= testLeftBytes then return __Raw.callCode1(code, arg1: 3)
+		let below = testDown(code)
+		return below
+	end 'testDown'
+
+	function testSmall(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(testSmall(n - 1), right: n)
+	end 'testSmall'
+
+	// testBig calls nothing, so no check but its own has the stack grown.
+	function testBig(n Count) returns Count
+		let room = __Raw.frameBuffer(testBigBytes)
+		__Raw.storeWord(room, offset: 0, value: n)
+		return __Raw.wrappingAdd(n, right: __Raw.loadWord(room, offset: 0))
+	end 'testBig'
+#endif

@@ -332,26 +332,28 @@ end 'emitArm64AreaCrossings'
 // first gives its answer in, and every vector register whole: at a take the arguments are in them, at a give the results. They go to the
 // thread's own stack by rt.onWorkerStack for the part of the slow path that is the runtime's (runtime/areas.maxon).
 
-// areaKept are the general registers that the slow path keeps, by their numbers.
-function areaKept(arch ast.TargetArch) returns project.CountList
+// keptGenerals are the general registers that a slow path keeps for the function that calls it, by their numbers.
+function keptGenerals(arch ast.TargetArch) returns project.CountList
 	var kept = project.CountList.create(0)
 	for r in changedGenerals(arch) 'changed'
 		if not maskHas(reservedMask(arch), number: r) then kept.push(r as Count)
 	end 'changed'
 	return kept
-end 'areaKept'
+end 'keptGenerals'
 
-// areaVectorsBelow is how far below the words of the call, which lie at the stack pointer, the vectors start: above the words.
-let areaVectorsAt = areaCallBytes
+// keptVectorsBytes is what the vector registers that a slow path keeps take of its frame, under the general ones.
+function keptVectorsBytes(arch ast.TargetArch) returns Count
+	return target.product(changedVectors(arch).count(), b: vectorBytes)
+end 'keptVectorsBytes'
 
-// areaGeneralsAt is where from the stack pointer the general registers lie, above the vectors.
-function areaGeneralsAt(arch ast.TargetArch) returns Count
-	return target.sum(areaVectorsAt, b: target.product(changedVectors(arch).count(), b: vectorBytes))
-end 'areaGeneralsAt'
+// keptBytes is what all of them take.
+function keptBytes(arch ast.TargetArch) returns Count
+	return target.sum(keptVectorsBytes(arch), b: target.product(keptGenerals(arch).count(), b: wordBytes))
+end 'keptBytes'
 
 // areaFrameBelow is the frame of the slow path below its frame record.
 function areaFrameBelow(arch ast.TargetArch) returns Count
-	return target.alignUp(target.sum(areaGeneralsAt(arch), b: target.product(areaKept(arch).count(), b: wordBytes)), alignment: areaAlignment)
+	return target.alignUp(target.sum(areaCallBytes, b: keptBytes(arch)), alignment: areaAlignment)
 end 'areaFrameBelow'
 
 // emitX64AreaSlowPaths writes both halves of the way over the edge of a block on x64.
@@ -369,7 +371,7 @@ function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry 
 	u.defineCode(ir.rtSymbol(entry))
 	let below = areaFrameBelow(x64Arch)
 	x64EnterFrame(u, start: u.asm.pos(), below: below)
-	emitX64AreaRegisters(u, saves: true)
+	emitX64KeptRegisters(u, at: areaCallBytes, saves: true)
 	u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: word)
 	emitX64LoadStackWord(u, system: system, dst: word)
 	u.asm.store(rsp, disp: imm32Of(areaCallRecordOffset), src: word)
@@ -377,24 +379,25 @@ function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry 
 	u.asm.mov(x64InternalArg(1), src: rsp)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
 	if answers then u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: resultWord())
-	emitX64AreaRegisters(u, saves: false)
+	emitX64KeptRegisters(u, at: areaCallBytes, saves: false)
 	if answers then u.asm.load(word, base: rsp, disp: imm32Of(areaCallWordOffset))
 	x64LeaveFrame(u)
 	u.asm.ret()
 	u.setSectionStack(target.sum(below, b: (x64FrameRecordPushes + 1) * wordBytes))
 end 'emitX64AreaSlowPath'
 
-function emitX64AreaRegisters(mutates u CodeUnit, saves bool)
+// emitX64KeptRegisters stores the registers that a slow path keeps from at above the stack pointer up, or loads them.
+function emitX64KeptRegisters(mutates u CodeUnit, at Count, saves bool)
 	for (i, n) in changedVectors(x64Arch).enumerated() 'vectors'
-		let disp = imm32Of(target.sum(areaVectorsAt, b: target.product(i as Count, b: vectorBytes)))
+		let disp = imm32Of(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
 		if saves 'save'
 			u.asm.storeVector(rsp, disp: disp, n: n as Count)
 		end 'save' else 'load'
 			u.asm.loadVector(n as Count, base: rsp, disp: disp)
 		end 'load'
 	end 'vectors'
-	for (i, n) in areaKept(x64Arch).enumerated() 'generals'
-		let disp = imm32Of(target.sum(areaGeneralsAt(x64Arch), b: target.product(i as Count, b: wordBytes)))
+	for (i, n) in keptGenerals(x64Arch).enumerated() 'generals'
+		let disp = imm32Of(target.sum(target.sum(at, b: keptVectorsBytes(x64Arch)), b: target.product(i as Count, b: wordBytes)))
 		let r = target.x64RegisterOf(regNumOfCount(n))
 		if saves 'save'
 			u.asm.store(rsp, disp: disp, src: r)
@@ -402,7 +405,7 @@ function emitX64AreaRegisters(mutates u CodeUnit, saves bool)
 			u.asm.load(r, base: rsp, disp: disp)
 		end 'load'
 	end 'generals'
-end 'emitX64AreaRegisters'
+end 'emitX64KeptRegisters'
 
 // emitArm64AreaSlowPaths is emitX64AreaSlowPaths on arm64.
 function emitArm64AreaSlowPaths(mutates u CodeUnit)
@@ -418,32 +421,32 @@ function emitArm64AreaSlowPath(mutates u CodeUnit, entry ir.Rt, code ir.Rt, word
 	u.defineCode(ir.rtSymbol(entry))
 	let below = areaFrameBelow(arm64Arch)
 	arm64EnterFrame(u, below: below)
-	emitArm64AreaRegisters(u, saves: true)
+	emitArm64KeptRegisters(u, at: areaCallBytes, saves: true)
 	u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: word)
 	u.asm.arm64Store(sp, disp: arm64Disp(areaCallRecordOffset), src: arm64StackWord)
 	u.asm.arm64Address(arm64ArgWord(), symbol: ir.rtSymbol(code))
 	u.asm.arm64Mov(arm64InternalArg(1), src: sp)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
 	if answers then u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: arm64ResultWord())
-	emitArm64AreaRegisters(u, saves: false)
+	emitArm64KeptRegisters(u, at: areaCallBytes, saves: false)
 	if answers then u.asm.arm64Load(word, base: sp, disp: arm64Disp(areaCallWordOffset))
 	arm64LeaveFrame(u)
 	u.asm.arm64Ret()
 	u.setSectionStack(target.sum(below, b: arm64FrameRecordBytes))
 end 'emitArm64AreaSlowPath'
 
-function emitArm64AreaRegisters(mutates u CodeUnit, saves bool)
+function emitArm64KeptRegisters(mutates u CodeUnit, at Count, saves bool)
 	let sp = target.Arm64Register.sp
 	for (i, n) in changedVectors(arm64Arch).enumerated() 'vectors'
-		let disp = arm64Disp(target.sum(areaVectorsAt, b: target.product(i as Count, b: vectorBytes)))
+		let disp = arm64Disp(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
 		if saves 'save'
 			u.asm.arm64StoreVectorWhole(sp, disp: disp, n: n as Count)
 		end 'save' else 'load'
 			u.asm.arm64LoadVectorWhole(n as Count, base: sp, disp: disp)
 		end 'load'
 	end 'vectors'
-	for (i, n) in areaKept(arm64Arch).enumerated() 'generals'
-		let disp = arm64Disp(target.sum(areaGeneralsAt(arm64Arch), b: target.product(i as Count, b: wordBytes)))
+	for (i, n) in keptGenerals(arm64Arch).enumerated() 'generals'
+		let disp = arm64Disp(target.sum(target.sum(at, b: keptVectorsBytes(arm64Arch)), b: target.product(i as Count, b: wordBytes)))
 		let r = target.arm64RegisterOf(regNumOfCount(n))
 		if saves 'save'
 			u.asm.arm64Store(sp, disp: disp, src: r)
@@ -451,7 +454,7 @@ function emitArm64AreaRegisters(mutates u CodeUnit, saves bool)
 			u.asm.arm64Load(r, base: sp, disp: disp)
 		end 'load'
 	end 'generals'
-end 'emitArm64AreaRegisters'
+end 'emitArm64KeptRegisters'
 
 // The areas that a thread has from its start: the first block for the code on its own stack, and one for its handlers, both at the top of
 // that stack, which never moves. The code that starts the thread makes the room before any function runs, and keeps ownAreasGap below them

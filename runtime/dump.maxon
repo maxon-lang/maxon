@@ -126,7 +126,7 @@ function fatalTraceback(registers Count) returns Count
 end 'fatalTraceback'
 
 // listFatally is fatalTraceback on the worker's stack, given the frame record of fatalTraceback, whose callers it lists first
-// where no registers say where the failure is.
+// where no registers say where the failure is, or those of the call for which a green thread left its full stack.
 function listFatally(registers Count, caller Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -138,7 +138,9 @@ function listFatally(registers Count, caller Count) returns Count
 		end 'ending'
 	end 'dumping'
 	freezeWorld(scheduler, writer: context)
-	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: registers, own: caller, now: monotonicNanos())
+	let full = registers == fullStack
+	let own = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if full else caller
+	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: noRegisters if full else registers, own: own, now: monotonicNanos())
 	return 0
 end 'listFatally'
 
@@ -383,10 +385,11 @@ end 'dumpTraces'
 // the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
 // another thread names it too, which then runs it (dumpGreenStack). A thread
 // on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
+// One that came as the records of a stack that moves were changed (stackMoved) finds none that leads to it, and lists no failing stack.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
 	var switched = noGreen
-	if registers != noFailingStack 'failing'
+	if registers != noFailingStack and __Raw.loadWord(__Raw.threadContext(), offset: contextMovingOffset) != stackChanges 'failing'
 		var first as Count
 		var fp as Count
 		var low as Count

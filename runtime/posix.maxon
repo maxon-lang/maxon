@@ -622,14 +622,23 @@
 		_ = sysNanosleep(time, remaining: noRemaining)
 	end 'sleepMicros'
 
-	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
-	// thread's (startThread).
+	// newStack is a new stack of the size that one starts with, and newWholeStack one of a number of bytes, whose pages the system commits as
+	// they are touched, its lowest page the guard, as a worker thread's (startThread).
 	function newStack() returns Count
-		let low = mapReserve(stackReserveBytes)
+		return newWholeStack(stackReserveBytes)
+	end 'newStack'
+
+	function newWholeStack(bytes Count) returns Count
+		let low = mapReserve(bytes)
 		if failed(low) then runtimeFatal(outOfMemory)
 		if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
-		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
-	end 'newStack'
+		return stackRecord(low, high: __Raw.wrappingAdd(low, right: bytes), limit: low)
+	end 'newWholeStack'
+
+	// closeStack makes the whole stack of a span a guard, so that whoever uses an address of it faults.
+	function closeStack(span Count)
+		if failed(guardPage(spanLow(span), bytes: spanBytes(span))) then panic("a green thread's stack cannot be closed")
+	end 'closeStack'
 
 	// releaseStackPages gives back the system pages of a stack's reserve between its guard and the part a pooled stack keeps
 	// (stackKeptBytes, below the record), which read zero from then on and which the system commits again as they are touched.
@@ -649,9 +658,9 @@
 		if failed(unmapBlock(low, bytes: faultStackGuarantee + stackGuardBytes)) then panic("a thread's signal stack cannot be given back to the system")
 	end 'unmapSignalStack'
 
-	// releaseStack unmaps a stack's reserve, its record with it.
-	function releaseStack(stack Count)
-		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
+	// releaseStack unmaps the stack of a span, its record with it.
+	function releaseStack(span Count)
+		if failed(unmapBlock(spanLow(span), bytes: spanBytes(span))) 'failed'
 			panic("a green thread's stack cannot be given back to the system")
 		end 'failed'
 	end 'releaseStack'

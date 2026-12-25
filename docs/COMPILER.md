@@ -1388,7 +1388,7 @@ Directives in comments say what the program must do:
 | `// network: live` | the program opens a socket to a real external host, so a run that runs programs skips it unless it is given `--network` (a `--compile-only` run reaches no host and compiles it), and names it in the summary as skipped for this run, with the reason a spec test is given, `reaches a real external host (network: live), which a run includes only with --network`. `live` is the only value, and any other fails the read of the program |
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
-| `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
+| `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind), `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model") or `growth` (a stack that goes over to a larger one, which the addresses that the program holds into its frames would not follow in the model; each step of it is tested natively, but what two threads do to each other in one is searched by nothing). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs held no stop to judge. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
@@ -7665,8 +7665,9 @@ same routines and the same image.
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
   wrote to standard output and standard error by then, and what the run's probes came to.
-- **Gaps.** A `gap` has a kind. `files`, `processes`, `residue` and `memory` are the kinds that a test of the runtime may say in
-  `// model-gap:` (see "Tests"): a test that reads `/proc`, makes a directory or maps a file; one that asks the system for its
+- **Gaps.** A `gap` has a kind. `files`, `processes`, `residue`, `memory` and `growth` are the kinds that a test of the runtime may
+  say in `// model-gap:` (see "Tests"): one whose stack goes over to a larger one, whose frames the model would have to move with the
+  addresses that the program holds into them; a test that reads `/proc`, makes a directory or maps a file; one that asks the system for its
   processors' affinity or signals another process; one that reads the vector registers or the stack that a call leaves
   behind, which the model, running IR over values it keeps outside the register file, has no allocation of; and one that holds
   more of the host than a run may, `model.heldBound`, 512 MiB (`Machine.heldBytes`, checked at every step). It charges what
@@ -8779,7 +8780,7 @@ system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorker
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
 next one made takes the context. `contextBytes` is 74 words, which the entry reserves for the main thread, so the stub of the compiler that built a
-program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the two doors of "The worker's stack"), each a section that the
+program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the doors of "The worker's stack"), each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
@@ -8829,8 +8830,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
 function whose address leaves it lie in, and the stack's top with the class of its size. One word of each thread, the word for the
 running stack, holds the address of the record of the stack in use, so that code finds what bounds it with no look at its thread's
 context (`maxon-bin/backend/stackrecord.maxon`). The code of a function that has an area reads the word and the record's area words ("The
-area of a stack"); the check at a function's entry reads the limit ("Entry checks"), which is 0 on every stack yet, and
-nothing the size.
+area of a stack"), and the check at a function's entry the limit ("Entry checks"), which is 0 for a thread's own stack and any other that does
+not grow. The size is for whoever moves the stack or asks for its bounds ("The growth of a stack").
 
 - **The records.** A switch record starts with the stack record of its stack, so the two have one address: a green thread's is in its
   own record, and the one of a thread's own stack in the thread's context, from the thread's start on, with a scheduler or without
@@ -8846,7 +8847,7 @@ nothing the size.
   stack pointer with: the one past the word on Linux, and a third thread-local slot on Windows, by its offset in `g.tlsLimitOffset`. It is
   written right after the word, from the record. `rt.setStackLimit` changes the limit of the stack in use, in the record first and then
   in the word; the limit of any other stack is changed in its record alone, and is in the word once that stack is in use.
-- **Who writes it** is the code that takes the stack pointer to another stack, and no other: `rt.stackSwitch`, the two doors of "The
+- **Who writes it** is the code that takes the stack pointer to another stack, and no other: `rt.stackSwitch`, the doors of "The
   worker's stack", the entry, `rt.threadStart`, and the handlers of signals and of faults. It names the stack that the stack pointer is
   on wherever compiled code can run. A switch, and a door on its way out, write it right after they load the stack pointer; a door on its
   way back writes it right before; what comes between the two is the stub's, where the monitor stops no green thread. A handler
@@ -8896,7 +8897,8 @@ block's first object and a block that is kept.
 - **A function that wipes** (`__Raw.calleeStackDepth`) asks at its take for the most that its calls take of the area beside its own
   room, so none of them links a block and the wipe reaches all that they left ("The entries that wipe").
 - **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the runtime (`moveArea`): each room is then a block of its own, and a
-  give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill.
+  give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill. It moves the stacks of green threads
+  too ("The growth of a stack").
 
 **A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
 return address of its call of `rt.stackSwitch`: 400 bytes on x64 and 288 on arm64, under the 800 that Go keeps below a goroutine's stack
@@ -8941,8 +8943,8 @@ on both systems a thread of its own, which holds no processor and so is never st
 
 **Entry checks.** A function starts with a check that its stack has room for it (`maxon-bin/backend/stackcheck.maxon`), as Go's
 do: it compares the stack pointer with the limit that the record of the stack in use holds, and where the stack is too short
-calls `rt.moreStack`, before it has taken any of the stack. No stack grows yet: every limit is 0, which no stack pointer is at, and
-`rt.moreStack` ends the program (`fatal error: stack check failed`, `stackCheckFailed`, `runtime/stacks.maxon`). On x64 Linux a check is
+calls `rt.moreStack`, before it has taken any of the stack. A stack that does not grow, as a thread's own, has the limit 0, which no stack
+pointer is at. On x64 Linux a check is
 
 ```text
 grow:  call rt.moreStack
@@ -8956,8 +8958,9 @@ with the function's symbol at the compare, so that the branch back and the jump 
 the offset of the limit's slot is loaded first, and 24 on arm64, which reads the limit in the record, whose address is in x28. That is the form for a function that takes
 at most 128 bytes of the stack (`uncheckedChainBytes`). One that takes more compares the place 128 above the end of what it takes and hands
 it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page first asks that the place is not past 0. The way back
-from `rt.moreStack` is to the body and not to the check. It runs in the room under the limit and makes a second frame record with the
-function's own return, so that a walk of the callers misses none. A function that calls nothing and takes at most 128 bytes has no
+from `rt.moreStack` is to the body and not to the check, which a stack that is moved at every check would never pass. It runs in the room under
+the limit, keeps every register that may hold an argument, and makes a second frame record with the function's own return, so that a walk of
+the callers misses none. A function that calls nothing and takes at most 128 bytes has no
 check, nor has WebAssembly. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
 the head of its section (`CodeSection.headBytes`): the link aligns the body, not the head, and the loops and tables of a body are
 placed from its start.
@@ -8980,6 +8983,45 @@ itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf
 calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
 address a program may take is listed in `takenCodeOf`, and the stubs of foreign functions, which only the link's table of
 them names, are held to the room too. Every place that makes an address of an offset of a unit's code asks `LinkUnit.placed`.
+`--keep-entry-checks` has the link keep them all in a program with the scheduler, for a test (`CheckedFunctions.all`).
+
+**The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
+`newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
+may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
+functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread's stack is still 256 MiB of reserve with a
+guard page, so only a recursion without end comes to its limit, and ends in `panic: stack overflow` there, before the guard
+(`stackOverflowed`). On Windows the system commits that stack a page at a time and raises its own stack overflow before the limit. Elsewhere
+the program meets no fault, so the debugger keeps a trap at the start of that function, and a stop there is the
+fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). A test has the stacks
+start with 64 KiB and grow (`testHoldSmallStacks`), as `MAXON_MOVE_STACKS` does.
+
+- **The way.** `rt.moreStack` leaves the green thread's stack through `rt.moveStack`, a third door to the worker's stack
+  (`maxon-bin/backend/workerstack.maxon`): the function that it runs may move the stack that the door left, and gives how far, which the
+  door adds to the frame pointer that it goes back by. The other two doors go back to where they came from, so nothing that runs through them
+  moves the stack.
+- **What changes in a move** (`stackMoved`). The words from the stack pointer up are copied to the same place under the new top. No object of
+  a frame that has an address outside its function is among them ("The area of a stack"), so the only words of a frame that name the
+  stack are the links of the frame records, and those are followed and moved. In the runtime's records it is the changed return
+  (`greenReturnSlotOffset`), the record of the stack with its limit, the stack itself (`greenStackOffset`), and the thread's system record, by
+  which the door goes back.
+- **The bounds are one word**, the span (`stackRecordSpanOffset`): the end of the stack, a multiple of 2,048, with how often 2,048 is
+  doubled to the stack's size in the bits below. Whoever reads the bounds of another thread's green thread reads it once, so no reader has the
+  end of one stack with the size of another. `runtimestacks.maxtest` lists every function that reads a stack pointer, a frame pointer or a
+  bound out of a record, with why it is right though the stack moves.
+- **No lock and no wait.** A function that waits for one of the runtime's locks may be the one whose stack grows, and a thread waits for a
+  lock in one place, which it is about to use. So `stackGrown` takes no lock, neither those of the pools of stacks nor the page heap's, and maps
+  its stack itself; the same test follows its calls. It keeps the error of the system's last call, which the function may have been called to
+  read.
+- **Stops, dumps and faults meanwhile.** `contextMovingOffset` says how far a move is. An ask that comes during one is refused (`stopFinding`) and
+  made again. While the words are copied the old stack is whole and the green thread's, so a dump or a fault lists its calls; while the
+  records change they are not followed, and the listing says that the stack is unavailable.
+- **The stack that is left** goes back to the system, but not once the world is frozen (`stacksStand`): the dump may be reading it. The green
+  thread goes on to its stop then, from where the dump lists it.
+- **`MAXON_MOVE_STACKS=<n>`** has every limit above every stack pointer, so that each check comes to `rt.moreStack`, and moves the stack at
+  every nth of a thread's, whether it has the room or not, as Go's `stackForceMove`. The stack that is left cannot be read or written any
+  more, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks
+  out, so `corpus` and `spec-test` take `--move-stacks=<n>`, which builds each program with `--keep-entry-checks` and sets the variable for it
+  alone.
 
 **A stop at a return.** An ask that finds the asked green thread outside a bracketed call, in code where no stop is made, is
 taken as the runtime returns to the program (`stopAtReturn`, `runtime/green.maxon`): the nearest return into the program's
@@ -9094,7 +9136,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   and the rest on its own ring, so that green threads readied together run at once. A put on its ring ends in a wake
   (injectglist's last wakep), for a processor that went idle meanwhile.
 - **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
-  256 MB that the system commits a page at a time, with a guard page, never moved. A thread runs one by `rt.stackSwitch`
+  256 MB that the system commits a page at a time, with a guard page. A thread runs one by `rt.stackSwitch`
   from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to
   park, to be requeued (a yield or a preemption, onto the global queue as Go's are, with a thread woken for an idle processor
   unless the requeuing thread has nothing else to run and takes the green thread back at once), to wait for a processor it lost in a

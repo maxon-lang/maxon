@@ -146,9 +146,9 @@ type CheckedCode
 	end 'slowPath'
 
 	// linked is a link of the unit, marked from its first function, with the choice made of it.
-	function linked() returns DepthLink
+	function linked(checks CheckedFunctions = CheckedFunctions.needed) returns DepthLink
 		var linked = DepthLink.of(u)
-		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, grows: true)
+		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, checks: checks)
 		return linked
 	end 'linked'
 end 'CheckedCode'
@@ -345,16 +345,17 @@ test 'a cycle of calls through the table of an interface value keeps the check o
 	end 'archs'
 end 'a cycle of calls through the table of an interface value keeps the check of the function that calls through it'
 
-test 'a program with no scheduler keeps no check, however deep its calls go'
+test 'a program with no scheduler keeps no check, however deep its calls go, and one asked to keep its checks keeps them all'
 	for arch in checkArchs 'archs'
 		var code = CheckedCode.new(arch)
-		code.checked(checkRoot, stack: 4096, calls: [checkRoot])
+		code.checked(checkRoot, stack: 4096, calls: [checkRoot, "leaf"])
+		code.checked("leaf", stack: 8, calls: noCalls)
 		code.slowPath(wordBytes)
-		var linked = DepthLink.of(code.u)
-		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, grows: false)
-		table.assertEqStr(keptChecks(linked), expected: "", label: arch.name)
+		expectKept(code, kept: checkRoot, label: "a call of a leaf")
+		table.assertEqStr(keptChecks(code.linked(CheckedFunctions.none)), expected: "", label: "{arch.name}, none")
+		table.assertEqStr(keptChecks(code.linked(CheckedFunctions.all)), expected: "{checkRoot} leaf", label: "{arch.name}, all")
 	end 'archs'
-end 'a program with no scheduler keeps no check, however deep its calls go'
+end 'a program with no scheduler keeps no check, however deep its calls go, and one asked to keep its checks keeps them all'
 
 test 'hand-written code under a function without a check may take 800 bytes with it, and no more'
 	for depth in [768, 776] as project.CountList 'depths'
@@ -391,7 +392,7 @@ end 'a routine without a check that jumps on takes nothing of the stack, and one
 function expectKeptOf(code CheckedCode, replaced String, by String, kept String)
 	var linked = DepthLink.of(code.u)
 	_ = substitute(linked.defined, symbols: linked.symbols, substitutes: [Substitute.make(replaced.clone(), alone: by.clone())] as SubstituteList)
-	cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: code.arch, grows: true)
+	cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: code.arch, checks: CheckedFunctions.needed)
 	table.assertEqStr(keptChecks(linked), expected: kept, label: "{by} in place of {replaced}")
 	proveRoom(linked, arch: code.arch)
 end 'expectKeptOf'
@@ -637,7 +638,7 @@ function linkChecked(code CheckedCode) returns Linked
 	var own = UnitList.create(0)
 	own.push(code.u.clone())
 	var ready = UnitList.create(0)
-	return link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.make(code.arch, system: ast.TargetSystem.linux), stamp: ImageStamp.unnamed(), mapsSymbols: true, describesLines: true, describes: true, countsCopies: false)
+	return link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: ast.Target.make(code.arch, system: ast.TargetSystem.linux), stamp: ImageStamp.unnamed(), mapsSymbols: true, describesLines: true, describes: true, countsCopies: false)
 end 'linkChecked'
 
 // loadedBytes are count bytes of a linked image at an address, as a loader maps them.

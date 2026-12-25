@@ -28,6 +28,9 @@
 // The function that rt.onWorkerStack runs gets, after its word, the frame pointer of the code that called the door, from which a
 // walk of that code's callers starts, wherever the door calls it: no function takes the address of its own frame to hand it there.
 //
+// A function that rt.onWorkerStack runs may not move the green thread's stack, since the door goes back to its frame there. rt.moveStack is
+// the door for one that may: the function gives how far it has moved the stack, and the door goes back to its frame that much further on.
+//
 // The door's frame on the worker's stack is a frame record like any other, over the return of the switch that left that stack, so the
 // chain of rbp stays within the bounds of the stack that code runs on, up to the thread's start, as Windows unwinds it.
 
@@ -90,22 +93,31 @@ end 'x64DoorVectorDisp'
 
 // emitWorkerStackDoors writes the doors of an x64 system.
 function emitWorkerStackDoors(mutates u CodeUnit, system ast.TargetSystem)
-	emitX64OnWorkerStack(u, system: system)
+	for moves in [false, true] 'doors'
+		emitX64RunsOnWorkerStack(u, system: system, moves: moves)
+	end 'doors'
 	emitX64HostCall(u, system: system)
 end 'emitWorkerStackDoors'
 
-// emitX64OnWorkerStack writes rt.onWorkerStack: given the address of a function and a word, it runs the function on the worker's
-// stack, with the word and the caller's frame pointer, by the internal convention, and gives its result.
-function emitX64OnWorkerStack(mutates u CodeUnit, system ast.TargetSystem)
+// emitX64RunsOnWorkerStack writes rt.onWorkerStack: given the address of a function and a word, it runs the function on the worker's stack,
+// with the word and the caller's frame pointer, by the internal convention, and gives its result. moves has it write rt.moveStack, which gives
+// the function its own stack pointer, under which the green thread's stack holds nothing. That function gives how far the frame of the door
+// has moved with the stack, and what the door reads after that, it reads there: the frame, and the bounds in the green thread's record.
+function emitX64RunsOnWorkerStack(mutates u CodeUnit, system ast.TargetSystem, moves bool)
 	let vectors = project.CountList.create(0)
-	emitX64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), system: system, vectors: vectors)
+	emitX64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtMoveStack if moves else ir.Rt.rtOnWorkerStack), system: system, vectors: vectors)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
 	u.asm.mov(doorScratch, src: argWord())
 	u.asm.mov(argWord(), src: x64InternalArg(1))
-	u.asm.load(x64InternalArg(1), base: doorFrame, disp: 0)
+	if moves 'lowest'
+		u.asm.lea(x64InternalArg(1), base: doorFrame, disp: negatedImm32(x64DoorBelow(0)))
+	end 'lowest' else 'caller'
+		u.asm.load(x64InternalArg(1), base: doorFrame, disp: 0)
+	end 'caller'
 	u.asm.callRegister(doorScratch)
+	if moves then u.asm.add(doorFrame, src: resultWord())
 	emitX64DoorBack(u, system: system, vectors: vectors)
-end 'emitX64OnWorkerStack'
+end 'emitX64RunsOnWorkerStack'
 
 // emitX64HostCall writes rt.hostCall: it calls the code in x64HostCallCode by the host convention, whose argument registers and result
 // registers, the vector ones among them, it leaves as they are. The arguments past the registers it copies from the caller's stack
@@ -283,19 +295,26 @@ let arm64DoorWordDisp = 2 * wordBytes
 
 // emitArm64WorkerStackDoors is emitWorkerStackDoors on arm64.
 function emitArm64WorkerStackDoors(mutates u CodeUnit, system ast.TargetSystem)
-	emitArm64OnWorkerStack(u, system: system)
+	for moves in [false, true] 'doors'
+		emitArm64RunsOnWorkerStack(u, system: system, moves: moves)
+	end 'doors'
 	emitArm64HostCallDoor(u, system: system)
 end 'emitArm64WorkerStackDoors'
 
-// emitArm64OnWorkerStack is emitX64OnWorkerStack on arm64.
-function emitArm64OnWorkerStack(mutates u CodeUnit, system ast.TargetSystem)
-	emitArm64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), system: system)
+// emitArm64RunsOnWorkerStack is emitX64RunsOnWorkerStack on arm64.
+function emitArm64RunsOnWorkerStack(mutates u CodeUnit, system ast.TargetSystem, moves bool)
+	emitArm64DoorOut(u, symbol: ir.rtSymbol(ir.Rt.rtMoveStack if moves else ir.Rt.rtOnWorkerStack), system: system)
 	u.asm.arm64Mov(arm64HostCallCode, src: arm64ArgWord())
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64InternalArg(1))
-	u.asm.arm64Load(arm64InternalArg(1), base: arm64DoorFrame, disp: 0)
+	if moves 'lowest'
+		u.asm.arm64AddImm(arm64InternalArg(1), src: arm64DoorFrame, value: arm64Negated(arm64Disp(arm64DoorSavedBytes)))
+	end 'lowest' else 'caller'
+		u.asm.arm64Load(arm64InternalArg(1), base: arm64DoorFrame, disp: 0)
+	end 'caller'
 	u.asm.arm64CallRegister(arm64HostCallCode)
+	if moves then u.asm.arm64Add(arm64DoorFrame, left: arm64DoorFrame, right: arm64ResultWord())
 	emitArm64DoorBack(u)
-end 'emitArm64OnWorkerStack'
+end 'emitArm64RunsOnWorkerStack'
 
 // emitArm64HostCallDoor is emitX64HostCall on arm64, whose host convention has no shadow space: the words past the registers lie from
 // the stack pointer up, for the callee as for the site.

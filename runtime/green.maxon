@@ -6,8 +6,8 @@
 // blocking call, or to finish it. The scheduler does that on its own stack, once the green thread's registers are saved,
 // so a green thread is never queued or readied while it still runs on its stack, as Go's mcall has it.
 //
-// Stacks never move, since a borrow is an address in a frame: each is a reserve of stackReserveBytes, the main thread's,
-// that the system commits a page at a time, its lowest page a guard, so a stack overflow faults as a thread's does.
+// A stack may move (stacks.maxon), but starts as large as one may be: a reserve of stackReserveBytes, the main thread's, that the system
+// commits a page at a time, its lowest page a guard.
 //
 // Park and ready are Go's gopark and goready with a permit, so a ready that comes before its green thread has parked is
 // not lost: ready makes a running green thread greenNotified, as it does one that a yield or a preemption queued, and its
@@ -1040,21 +1040,17 @@ end 'endTurn'
 
 // giveStack gives a green thread that has not run a stack, and seeds the stack's switch record so that the first switch
 // onto it returns into rt.greenStart, which calls greenMain with the green thread. The stack's word is written last, so that who
-// finds a stack there (the dump) finds the record of it. The top is released for who looks at it from a thread that has left the
-// green thread (switchedStackTop).
+// finds a stack there (the dump) finds the record of it.
 function giveStack(context Count, g Count)
 	let stack = takeFreeStack(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: __Raw.loadWord(context, offset: contextProcOffset))
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
-	let sp = __Raw.wrappingSub(high, right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
+	let sp = __Raw.wrappingSub(__Raw.loadWord(stack, offset: pooledStackHighOffset), right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
 	__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
 	__Raw.storeWord(record, offset: switchSpOffset, value: sp)
 	__Raw.storeWord(record, offset: switchRbxOffset, value: g)
 	__Raw.storeWord(record, offset: switchRbpOffset, value: 0)
 	__Raw.storeWord(record, offset: switchR12Offset, value: __Raw.codeAddress("greenMain"))
-	__Raw.storeRelease(record, offset: switchStackBaseOffset, value: high)
-	__Raw.storeWord(record, offset: switchStackLimitOffset, value: __Raw.loadWord(stack, offset: pooledStackLimitOffset))
-	__Raw.storeWord(record, offset: switchStackLowOffset, value: __Raw.loadWord(stack, offset: pooledStackLowOffset))
+	stackIs(record, stack: stack)
 	startArea(g)
 	__Raw.storeRelease(g, offset: greenStackOffset, value: stack)
 end 'giveStack'
@@ -1105,7 +1101,8 @@ function putFreeGreen(scheduler Count, proc Count, g Count)
 	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(kept, right: freeGreensKept / 2))
 end 'putFreeGreen'
 
-// takeFreeStack is a free stack: the processor's, the scheduler's, or a new one.
+// takeFreeStack is a free stack: the processor's, the scheduler's, or a new one, which may be one that is to grow (startsSmall): no
+// other that starts so small is ever free (putFreeStack).
 function takeFreeStack(scheduler Count, proc Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let kept = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
@@ -1118,7 +1115,7 @@ function takeFreeStack(scheduler Count, proc Count) returns Count
 		if shared != noStack then _ = addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
 		unlock(scheduler, offset: schedLockOffset)
 		if shared != noStack then return shared
-		return newStack()
+		return newWholeStack(smallStackBytes) if startsSmall(scheduler) else newStack()
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -1127,16 +1124,22 @@ end 'takeFreeStack'
 
 // putFreeStack keeps a stack for reuse on the processor, and sends half of what it keeps to the scheduler's list when it
 // keeps too many, which gives back to the system what it has no room for; a stack that grew past stackKeptBytes goes back
-// at once where the system says so (stackGrew). A stack put is untrimmed: it keeps the pages its last green thread committed
+// at once where the system says so (stackGrew), as does one of another size, which has grown from a small one. A stack put is untrimmed: it keeps the pages its last green thread committed
 // until its processor goes idle (trimFreeStacks) or it is spilled, and a stack on the scheduler's list is always
 // trimmed, since it is trimmed before the lock that another thread takes it by. The system calls are made outside the lock.
 // Go's gfput, which keeps a stack of the starting size and frees the others, whose pages its stack cache gives back.
 function putFreeStack(scheduler Count, proc Count, stack Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		if stackGrew(stack) 'grew'
-			unmapStack(scheduler, stack: stack)
+		if __Raw.loadWord(stack, offset: pooledStackReusedOffset) == unset or stackGrew(stack) 'leaves'
+			let span = pooledStackSpan(stack)
+			if stackMoves(scheduler) == 0 'grew'
+				unmapStack(scheduler, span: span)
+				return
+			end 'grew'
+			stopAtFreeze(scheduler)
+			retireStack(scheduler, span: span)
 			return
-		end 'grew'
+		end 'leaves'
 		__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: unset)
 		listPush(proc, head: procFreeStacksOffset, item: stack, link: pooledStackNextOffset)
 		let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
@@ -1166,7 +1169,7 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 		unlock(scheduler, offset: schedLockOffset)
 		while released != noStack 'release'
 			let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
-			unmapStack(scheduler, stack: released)
+			unmapStack(scheduler, span: pooledStackSpan(released))
 			released = next
 		end 'release'
 	#endif
@@ -1175,19 +1178,30 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 	#endif
 end 'putFreeStack'
 
-// unmapStack gives a pooled stack back to the system, unless the world is frozen, where the thread stops: the dump may be reading the stack
-// of a green thread that it saw before its end (dumpGreenStack). The look is a locked add of 0, on the word that the freeze is claimed by
-// with an exchange: a claim that it finds stops the thread, and one that comes after it finds the green thread's end, stored before.
-function unmapStack(scheduler Count, stack Count)
+// unmapStack gives the stack of a span back to the system, unless the world is frozen (stopAtFreeze).
+function unmapStack(scheduler Count, span Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		let context = __Raw.threadContext()
-		if frozenByAnother(__Raw.atomicAdd(scheduler, offset: schedDumpOffset, value: 0), context: context) then freezeStop(context)
-		releaseStack(stack)
+		stopAtFreeze(scheduler)
+		releaseStack(span)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'unmapStack'
+
+// stacksStand is whether the world is frozen, so that nobody may give up the stack that a green thread has left, by its end or for another:
+// the dump may be reading the stack by what it saw of the green thread before (dumpGreenStack). The look is a locked add of 0, on the word
+// that the freeze is claimed by with an exchange: where it finds no claim, one that comes after it finds the green thread's end, or its new
+// stack, stored before.
+function stacksStand(scheduler Count, context Count) returns bool
+	return frozenByAnother(__Raw.atomicAdd(scheduler, offset: schedDumpOffset, value: 0), context: context)
+end 'stacksStand'
+
+// stopAtFreeze stops the thread where the world is frozen, before it gives up the stack of a green thread that has ended.
+function stopAtFreeze(scheduler Count)
+	let context = __Raw.threadContext()
+	if stacksStand(scheduler, context: context) then freezeStop(context)
+end 'stopAtFreeze'
 
 // trimFreeStacks is the pass over a processor's pooled stacks before it goes idle (lockToIdle), which gives back the pages
 // of each stack put since the last pass (trimStack): the untrimmed ones are the head of the list, since a put pushes there and
@@ -1430,39 +1444,28 @@ end 'stopHeldOff'
 // whatever locks it holds, since the return looks at them again (honourAsk).
 //
 // A thread that has a system record is judged by it, and its registers by nothing: they are of the system's code, or of the runtime's on
-// the worker's stack, and an ask that comes during a call, however short, is taken as the function that made it returns.
+// the worker's stack, and an ask that comes during a call, however short, is taken as the function that made it returns. One whose
+// stack is moved is left alone until that is done: a return changed in the stack that is copied would be changed where nobody returns.
 //
 // A thread that has just parked its green thread names it still (leaveGreen) and is on its scheduler's stack, which lies in no green
-// thread's (switchedStackTop). Go's wantAsyncPreempt looks at the M's current g instead, which is g0 there.
+// thread's (switchedStackSpan). Go's wantAsyncPreempt looks at the M's current g instead, which is g0 there.
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if not askPending(g) then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
+	if __Raw.loadAcquire(context, offset: contextMovingOffset) != stackStays then return preemptCountUnsafeOffset
 	if recordedCall(context) then return preemptCountArmedOffset if leftGreenStack(context, g: g) else preemptCountUnsafeOffset
-	let top = switchedStackTop(g)
-	if stackPointer < switchedStackFloor(top) or stackPointer > top then return preemptCountUnsafeOffset
+	let span = switchedStackSpan(g)
+	if stackPointer < spanFloor(span) or stackPointer > spanTop(span) then return preemptCountUnsafeOffset
 	if not preemptibleAt(instruction) then return preemptCountArmedOffset
-	if stopHeldOff(context) or not stopHasRoom(top, stackPointer: stackPointer) then return preemptCountUnsafeOffset
+	if stopHeldOff(context) or not stopHasRoom(span, stackPointer: stackPointer) then return preemptCountUnsafeOffset
 	return preemptCountStoppedOffset
 end 'stopFinding'
 
 // stopHasRoom is whether a green thread's stack has the room of a stop, asyncPreemptStackBytes, between its guard and a stack pointer.
-function stopHasRoom(top Count, stackPointer Count) returns bool
-	return stackPointer >= __Raw.wrappingAdd(switchedStackFloor(top), right: asyncPreemptStackBytes)
+function stopHasRoom(span Count, stackPointer Count) returns bool
+	return stackPointer >= __Raw.wrappingAdd(spanFloor(span), right: asyncPreemptStackBytes)
 end 'stopHasRoom'
-
-// switchedStackTop is the top of a green thread's stack, or of its last, by its switch record, which is never unmapped as the stack and its
-// pooled record are: a thread off the stack that names the green thread keeps no other from running it to its end (leaveGreen). The
-// other bound comes from this one word (switchedStackFloor), since the low of one stack with the top of the next that the record is
-// given would hold what lies between.
-function switchedStackTop(g Count) returns Count
-	return __Raw.loadAcquire(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: switchStackBaseOffset)
-end 'switchedStackTop'
-
-// switchedStackFloor is the lowest address that code may write of the stack that starts under top.
-function switchedStackFloor(top Count) returns Count
-	return pastGuard(pooledStackLow(top))
-end 'switchedStackFloor'
 
 // countStop counts what a stop of a thread found and how long it took, from start on the clock of the stopping thread,
 // while the counts of preemption are on.
@@ -1600,8 +1603,8 @@ end 'resumeAt'
 			#endif
 		end 'image'
 		if (row and codeRowKindMask) == codeOpaque or (row and codeRowKindMask) == codeOutside then return false
-		let top = switchedStackTop(g)
-		var high = top
+		let span = switchedStackSpan(g)
+		var high = spanTop(span)
 		while true 'returns'
 			if place == noReturnSlot and not nextFrameRecord(g, frame: frame, low: low, high: high, slot: place) then return false
 			let returned = __Raw.loadWord(place, offset: 0)
@@ -1609,7 +1612,7 @@ end 'resumeAt'
 			if kind == codeProgram 'program'
 				// The stack pointer that the return leaves, or on arm64 one below it.
 				let left = stackPointer if place == link else __Raw.wrappingAdd(place, right: wordBytes)
-				if not stopHasRoom(top, stackPointer: left) then return false
+				if not stopHasRoom(span, stackPointer: left) then return false
 				if __Raw.loadWord(g, offset: greenReturnSlotOffset) != noReturnSlot and not returnPutBack(g, frame: frame, low: low, high: high) then return false
 				// In this order, so that who stops the thread or walks its stack between two of them finds what every return
 				// into rt.returnPreempt was.
@@ -1766,9 +1769,26 @@ end 'resumeAt'
 		return stackRecord(low, high: high, limit: committed)
 	end 'newStack'
 
-	// releaseStack gives a stack's reserve, its record with it, back to the system.
-	function releaseStack(stack Count)
-		if dword(__Raw.callImport3("VirtualFree", arg1: __Raw.loadWord(stack, offset: pooledStackLowOffset), arg2: releaseWholeReserve, arg3: memRelease)) == 0 'failed'
+	// newWholeStack is a stack of a number of bytes that is committed whole, but for the page that stands for its guard: a stack that is
+	// moved is copied to it from its lowest word up.
+	function newWholeStack(bytes Count) returns Count
+		let low = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve, arg4: pageReadWrite)
+		if low == 0 then runtimeFatal(outOfMemory)
+		let floor = pastGuard(low)
+		if __Raw.callImport4("VirtualAlloc", arg1: floor, arg2: __Raw.wrappingSub(bytes, right: stackGuardBytes), arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
+			runtimeFatal(outOfMemory)
+		end 'commit'
+		return stackRecord(low, high: __Raw.wrappingAdd(low, right: bytes), limit: floor)
+	end 'newWholeStack'
+
+	// closeStack takes the memory of the stack of a span away and keeps its addresses, so that whoever uses one faults.
+	function closeStack(span Count)
+		if dword(__Raw.callImport3("VirtualFree", arg1: spanLow(span), arg2: spanBytes(span), arg3: memDecommit)) == 0 then panic("a green thread's stack cannot be closed")
+	end 'closeStack'
+
+	// releaseStack gives the reserve of the stack of a span, its record with it, back to the system.
+	function releaseStack(span Count)
+		if dword(__Raw.callImport3("VirtualFree", arg1: spanLow(span), arg2: releaseWholeReserve, arg3: memRelease)) == 0 'failed'
 			panic("a green thread's stack cannot be given back to the system")
 		end 'failed'
 	end 'releaseStack'
@@ -1786,11 +1806,6 @@ end 'resumeAt'
 	end 'releaseStackPages'
 #endif
 
-// pooledStackLow is the lowest address of the reserve of the pooled stack that starts under top (stackRecord).
-function pooledStackLow(top Count) returns Count
-	return __Raw.wrappingSub(__Raw.wrappingAdd(top, right: pooledStackBytes), right: stackReserveBytes)
-end 'pooledStackLow'
-
 // stackRecord is the record of a new stack, at the top of its reserve, below high, which the stack starts under.
 function stackRecord(low Count, high Count, limit Count) returns Count
 	let stack = __Raw.wrappingSub(high, right: pooledStackBytes)
@@ -1799,5 +1814,10 @@ function stackRecord(low Count, high Count, limit Count) returns Count
 	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: limit)
 	__Raw.storeWord(stack, offset: pooledStackNextOffset, value: noStack)
 	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: set)
+	let span = spanOf(high, bytes: __Raw.wrappingSub(high, right: low))
+	let moves = stackMoves(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)) != 0
+	__Raw.storeWord(stack, offset: pooledStackSpanOffset, value: span)
+	__Raw.storeWord(stack, offset: pooledStackCheckOffset, value: everyCheck if moves else stackLimit(span))
+	__Raw.storeWord(stack, offset: pooledStackReusedOffset, value: unset if moves or spanBytes(span) != stackReserveBytes else set)
 	return stack
 end 'stackRecord'
