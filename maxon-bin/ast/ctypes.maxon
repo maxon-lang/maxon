@@ -1,5 +1,5 @@
-// What a C function takes and returns, as the stub that calls it sees it (backend/foreignstubs.maxon). Each crosses as a
-// word of the internal convention, a float as the bits of its double.
+// What a C function takes and returns, as the stub that calls it sees it (backend/foreignstubs.maxon). A number, a bool and a
+// pointer cross as a word of the internal convention, a float as the bits of its double.
 
 export enum CType
 	int8
@@ -15,16 +15,71 @@ export enum CType
 	float32
 	float64
 	pointer
+
+	// size is how many bytes the type has in C, which is its alignment too: the same on every target, all of which have 64 bits.
+	export function size() returns CTypeBytes
+		return match self 'type'
+			int8 or
+			uint8 or
+			byteBool gives 1
+			int16 or
+			uint16 gives 2
+			int32 or
+			uint32 or
+			float32 gives 4
+			int64 or
+			uint64 or
+			float64 or
+			pointer gives 8
+		end 'type'
+	end 'size'
 end 'CType'
 
-export typealias CTypeList = Array with CType
+export typealias CTypeBytes = int(1 to 8)
 
-// ForeignSignature is the C types of a C function's parameters, in order, and of its result, none where it returns nothing.
+// CLeaf is one number, bool or pointer of a value of C, and how many bytes from the value's start it lies.
+export type CLeaf
+	export var offset as Count
+	export var cType as CType
+
+	export static function make(offset Count, cType CType) returns CLeaf
+		return CLeaf{offset: offset, cType: cType}
+	end 'make'
+end 'CLeaf'
+
+export typealias CLeaves = Array with CLeaf
+
+// CValue is a value as C lays it out: a scalar, which is one leaf at its start, or a record, whose leaves are those of its fields
+// however deep, in the order of their offsets. A record of one field is no scalar: a convention may pass the two apart.
+export type CValue
+	export var isRecord as bool
+	export var size as Count
+	export var alignment as Count
+	export var leaves as CLeaves
+
+	export static function make(isRecord bool, size Count, alignment Count, consumes leaves CLeaves) returns CValue
+		return CValue{isRecord: isRecord, size: size, alignment: alignment, leaves: leaves}
+	end 'make'
+
+	export static function scalar(cType CType) returns CValue
+		return CValue.make(false, size: cType.size() as Count, alignment: cType.size() as Count, leaves: [CLeaf.make(0, cType: cType)])
+	end 'scalar'
+
+	// scalarType is the type of a scalar.
+	export function scalarType() returns CType
+		if isRecord then panic("ast: a record of C is asked for the one type of a scalar")
+		return (try leaves.get(0) otherwise panic("ast: a scalar of C with no leaf")).cType
+	end 'scalarType'
+end 'CValue'
+
+export typealias CValues = Array with CValue
+
+// ForeignSignature is what crosses for a C function's parameters, in order, and for its result, none where it returns nothing.
 export type ForeignSignature
-	export var args as CTypeList
-	export var result as Option with CType
+	export var args as CValues
+	export var result as Option with CValue
 
-	export static function make(consumes args CTypeList, consumes result Option with CType) returns ForeignSignature
+	export static function make(consumes args CValues, consumes result Option with CValue) returns ForeignSignature
 		return ForeignSignature{args: args, result: result}
 	end 'make'
 end 'ForeignSignature'

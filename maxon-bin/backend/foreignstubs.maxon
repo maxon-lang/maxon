@@ -1,15 +1,11 @@
 // The stubs that the worker of a foreign type calls C functions through, one for each signature, and the table that names
-// them by the index of a function. A stub is Win64 code, and the link keeps one of each however many units write it.
+// them by the index of a function. The link keeps one of each stub however many units write it.
 //
 // A stub is a function of the internal convention that takes one word, the address of a record in the worker's own memory
-// (the foreignCall rows of abi.tsv), and gives the result word. It clears errno, passes each argument word where Win64
-// passes an argument of its C type, calls, writes GetLastError and errno into the record before anything else runs, and
-// widens the result by its C type. A function with no result gives 0.
-//
-// Every stub begins `push rbp; mov rbp, rsp`, leaves rbp so through C's call, and saves any register below it. The worker
-// registers one unwind entry for the whole image that describes that frame (the caller's rbp at rbp, the return address a
-// word above): without it Windows cannot walk the frames above C, and a fault in C ends the worker with another code than
-// the fault's.
+// (the foreignCall rows of abi.tsv), and gives the result word. It clears errno, puts each argument word where the convention
+// of the target has an argument of its C type (foreignconventions.maxon), calls, writes the errors of the call into the record
+// before anything else runs, and widens the result by its C type. A function with no result gives 0. The code of a stub is
+// its processor's (foreignstubs_x64.maxon).
 
 // foreignStubTableSymbol names the table of the stubs of a program's foreign functions. Entry i, foreignStubEntryBytes
 // times i past the symbol, takes what a stub takes and runs the stub of function i: a word of the data cannot hold the
@@ -18,32 +14,15 @@ let foreignStubTableSymbol = "foreign stubs"
 
 let foreignStubEntryBytes = 8 as Count
 
-// The words of a stub's frame by their place below rbp: the record's address, and the C function's result while
-// GetLastError is called.
-let stubRecordSlot = -8
-
-let stubResultSlot = -16
-
-let stubLocalBytes = 16 as Count
-
-// The bits of the C types narrower than a word.
-let cByteBits = 8 as Count
-
-let cShortBits = 16 as Count
-
-let cIntBits = 32 as Count
-
-let lowByteMask = 0xFF
-
 // foreignStubSymbol is the link name of the stub of a signature.
 function foreignStubSymbol(signature ast.ForeignSignature) returns String
 	var args = ""
-	for (i, t) in signature.args.enumerated() 'args'
+	for (i, value) in signature.args.enumerated() 'args'
 		if i > 0 then args = "{args},"
-		args = "{args}{cTypeName(t)}"
+		args = "{args}{cTypeName(value.scalarType())}"
 	end 'args'
 	let result = match signature.result 'result'
-		some(t) gives cTypeName(t)
+		some(value) gives cTypeName(value.scalarType())
 		none gives "void"
 	end 'result'
 	return "foreign stub ({args}) {result}"
@@ -66,46 +45,13 @@ function cTypeName(t ast.CType) returns String
 	end 'type'
 end 'cTypeName'
 
-// inFloatRegister is whether Win64 passes and returns a value of the type in an xmm register.
-function inFloatRegister(t ast.CType) returns bool
-	return match t 'type'
-		float32 or
-		float64 gives true
-		int8 or
-		int16 or
-		int32 or
-		int64 or
-		uint8 or
-		uint16 or
-		uint32 or
-		uint64 or
-		byteBool or
-		pointer gives false
-	end 'type'
-end 'inFloatRegister'
-
-// requireWin64 panics for a target whose C functions no stub calls.
-function requireWin64(platform ast.Target)
-	let win64 = match platform.arch 'arch'
-		x64 gives platform.system == ast.TargetSystem.windows
-		arm64 or
-		wasm32 gives false
-	end 'arch'
-	if not win64 then panic("backend: a stub of a foreign function is Win64 code, and {platform.name()} has none")
-end 'requireWin64'
-
 // emitForeignStubTable writes into u the table of the stubs of signatures, entry i for signatures[i], and each stub it
 // names, one for each signature.
 function emitForeignStubTable(mutates u CodeUnit, signatures ast.ForeignSignatures, platform ast.Target)
-	requireWin64(platform)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(foreignStubTableSymbol, instance: false)
 	for signature in signatures 'entries'
-		let finish = addCounts(u.asm.pos(), b: foreignStubEntryBytes)
-		u.asm.jmpSymbol(foreignStubSymbol(signature))
-		while u.asm.pos() < finish 'pad'
-			u.asm.ret()
-		end 'pad'
+		emitForeignStubEntry(u, stub: foreignStubSymbol(signature), platform: platform)
 	end 'entries'
 	var written = StringOffsets.new()
 	for signature in signatures 'stubs'
@@ -115,6 +61,26 @@ function emitForeignStubTable(mutates u CodeUnit, signatures ast.ForeignSignatur
 		emitForeignStub(u, signature: signature, platform: platform)
 	end 'stubs'
 end 'emitForeignStubTable'
+
+function emitForeignStubEntry(mutates u CodeUnit, stub String, platform ast.Target)
+	match platform.arch 'arch'
+		x64 then emitX64ForeignStubEntry(u, stub: stub)
+		arm64 or
+		wasm32 panic("backend: no code of a stub of a foreign function is written for {platform.name()}")
+	end 'arch'
+end 'emitForeignStubEntry'
+
+// emitForeignStub writes into u the stub of a signature.
+function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, platform ast.Target)
+	let places = foreignCallPlaces(signature, platform: platform)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(foreignStubSymbol(signature), instance: true)
+	match platform.arch 'arch'
+		x64 then emitX64ForeignStub(u, signature: signature, places: places)
+		arm64 or
+		wasm32 panic("backend: no code of a stub of a foreign function is written for {platform.name()}")
+	end 'arch'
+end 'emitForeignStub'
 
 // foreignSignaturesOf are the signatures of the foreign functions that the units define, in the order of the units and of their
 // functions in each, which is the order of the entries of the table of their stubs.
@@ -127,151 +93,3 @@ function foreignSignaturesOf(units LinkUnits) returns ast.ForeignSignatures
 	end 'units'
 	return signatures
 end 'foreignSignaturesOf'
-
-// emitForeignStub writes into u the stub of a signature.
-function emitForeignStub(mutates u CodeUnit, signature ast.ForeignSignature, platform ast.Target)
-	requireWin64(platform)
-	u.beginSection(SectionKind.intrinsic)
-	u.defineFunction(foreignStubSymbol(signature), instance: true)
-	let words = signature.args.count()
-	let inRegisters = words if words < x64WindowsHostArgCount else x64WindowsHostArgCount
-	let stackWords = try words - inRegisters otherwise panic("backend: more arguments in registers than a call has")
-	x64EnterFrame(u, start: u.asm.pos(), below: 0)
-	u.asm.andImm(rsp, imm: -x64StackAlignment)
-	let outgoing = try x64WindowsHostShadowBytes + stackWords * wordBytes otherwise panic("backend: more arguments than memory")
-	let frame = target.alignUp(addCounts(stubLocalBytes, b: outgoing), alignment: x64StackAlignment)
-	x64ReserveStack(u.asm.code, bytes: frame, probes: frame > machinePageSize)
-	u.asm.store(rbp, disp: stubRecordSlot, src: argWord())
-	u.asm.mov(r10, src: argWord())
-	u.asm.load(rax, base: r10, disp: foreignCallErrnoPlaceOffset)
-	u.asm.bitXor(rcx, src: rcx)
-	u.asm.storeWord32(rax, disp: 0, src: rcx)
-	u.asm.load(r11, base: r10, disp: foreignCallFunctionOffset)
-	// The stack arguments go first, since they pass through rax and xmm0, and xmm0 holds the first argument of a float.
-	for (i, t) in signature.args.enumerated() 'stack'
-		if i >= inRegisters then stubPassOnStack(u, t: t, index: i as Count, stackPlace: i - inRegisters)
-	end 'stack'
-	for (i, t) in signature.args.enumerated() 'registers'
-		if i < inRegisters then stubPassInRegister(u, t: t, index: i as Count)
-	end 'registers'
-	u.asm.callRegister(r11)
-	stubKeepResult(u, result: signature.result)
-	stubKeepErrors(u)
-	stubGiveResult(u, result: signature.result)
-	x64LeaveFrame(u)
-	u.asm.ret()
-end 'emitForeignStub'
-
-// stubArgumentDisp is where the argument word index lies from the record.
-function stubArgumentDisp(index Count) returns Imm32
-	return imm32Of(try foreignCallArgumentsOffset + index * wordBytes otherwise panic("backend: more arguments than memory"))
-end 'stubArgumentDisp'
-
-// stubPassInRegister puts the argument index, one of those in registers, in the register of its position: r10 holds the
-// record. A 32-bit float is narrowed from the double's bits of its word.
-function stubPassInRegister(mutates u CodeUnit, t ast.CType, index Count)
-	let disp = stubArgumentDisp(index)
-	if not inFloatRegister(t) 'word'
-		u.asm.load(x64WindowsHostArg(index), base: r10, disp: disp)
-		return
-	end 'word'
-	let into = x64VectorOfNumber(x64WindowsHostFloatArg(index))
-	u.asm.loadFloatWord(into, base: r10, disp: disp)
-	if t == ast.CType.float32 then u.asm.narrowFloat(into, src: into)
-end 'stubPassInRegister'
-
-// stubPassOnStack stores the argument index above the shadow space, stackPlace words up: the low half of the word of a
-// 32-bit float holds the float.
-function stubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, stackPlace Count)
-	let disp = stubArgumentDisp(index)
-	if t == ast.CType.float32 'narrowed'
-		let scratch = x64VectorOfNumber(x64WindowsHostFloatArg(0))
-		u.asm.loadFloatWord(scratch, base: r10, disp: disp)
-		u.asm.narrowFloat(scratch, src: scratch)
-		u.asm.moveFromVector(rax, src: scratch)
-	end 'narrowed' else 'word'
-		u.asm.load(rax, base: r10, disp: disp)
-	end 'word'
-	let at = try x64WindowsHostShadowBytes + stackPlace * wordBytes otherwise panic("backend: more arguments than memory")
-	u.asm.store(rsp, disp: imm32Of(at), src: rax)
-end 'stubPassOnStack'
-
-// stubKeepResult holds the C function's result, where it has one, in the frame while GetLastError is called.
-function stubKeepResult(mutates u CodeUnit, result Option with ast.CType)
-	match result 'result'
-		some(t) then stubHoldResult(u, t: t)
-		none then return
-	end 'result'
-end 'stubKeepResult'
-
-function stubHoldResult(mutates u CodeUnit, t ast.CType)
-	if inFloatRegister(t) then u.asm.moveFromVector(x64WindowsHostResult, src: x64VectorOfNumber(x64WindowsHostFloatResult))
-	u.asm.store(rbp, disp: stubResultSlot, src: x64WindowsHostResult)
-end 'stubHoldResult'
-
-// stubKeepErrors writes GetLastError and then errno of the call into the record: GetLastError first, since nothing may run
-// between the C function and it.
-function stubKeepErrors(mutates u CodeUnit)
-	u.asm.callImport(ast.HostImport.getLastError)
-	// GetLastError gives 32 bits, and errno is an int.
-	stubExtend(u, reg: rax, bits: cIntBits, signed: false)
-	u.asm.load(rcx, base: rbp, disp: stubRecordSlot)
-	u.asm.store(rcx, disp: foreignCallLastErrorOffset, src: rax)
-	u.asm.load(rax, base: rcx, disp: foreignCallErrnoPlaceOffset)
-	u.asm.loadWord32(rax, base: rax, disp: 0)
-	stubExtend(u, reg: rax, bits: cIntBits, signed: true)
-	u.asm.store(rcx, disp: foreignCallErrnoOffset, src: rax)
-end 'stubKeepErrors'
-
-// stubExtend widens the low bits of a register to a word, by their sign where signed.
-function stubExtend(mutates u CodeUnit, reg target.X64Register, bits Count, signed bool)
-	let shift = try (wordBits - bits) as Imm8 otherwise panic("backend: a C type wider than a word")
-	u.asm.shlImm(reg, imm: shift)
-	if signed 'sign'
-		u.asm.sarImm(reg, imm: shift)
-	end 'sign' else 'zero'
-		u.asm.shrImm(reg, imm: shift)
-	end 'zero'
-end 'stubExtend'
-
-// stubGiveResult puts the result word in the internal convention's result register: the C function's result widened by its
-// type, or 0 where it has none.
-function stubGiveResult(mutates u CodeUnit, result Option with ast.CType)
-	match result 'result'
-		some(t) then stubWidenResult(u, t: t)
-		none then u.asm.bitXor(resultWord(), src: resultWord())
-	end 'result'
-end 'stubGiveResult'
-
-function stubWidenResult(mutates u CodeUnit, t ast.CType)
-	let into = resultWord()
-	u.asm.load(into, base: rbp, disp: stubResultSlot)
-	match t 'type'
-		int8 then stubExtend(u, reg: into, bits: cByteBits, signed: true)
-		int16 then stubExtend(u, reg: into, bits: cShortBits, signed: true)
-		int32 then stubExtend(u, reg: into, bits: cIntBits, signed: true)
-		uint8 then stubExtend(u, reg: into, bits: cByteBits, signed: false)
-		uint16 then stubExtend(u, reg: into, bits: cShortBits, signed: false)
-		uint32 then stubExtend(u, reg: into, bits: cIntBits, signed: false)
-		byteBool then stubTruth(u, reg: into)
-		float32 then stubWidenFloat(u, reg: into)
-		int64 or
-		uint64 or
-		float64 or
-		pointer then return
-	end 'type'
-end 'stubWidenResult'
-
-// stubTruth makes a C bool's word 0 or 1 from its low byte.
-function stubTruth(mutates u CodeUnit, reg target.X64Register)
-	u.asm.andImm(reg, imm: lowByteMask)
-	u.asm.setccByte(MCond.notEqual, reg: reg)
-end 'stubTruth'
-
-// stubWidenFloat makes the bits of a 32-bit float in the low half of a register the bits of its double.
-function stubWidenFloat(mutates u CodeUnit, reg target.X64Register)
-	let scratch = x64VectorOfNumber(x64WindowsHostFloatResult)
-	u.asm.moveToVector(scratch, src: reg)
-	u.asm.widenFloat(scratch, src: scratch)
-	u.asm.moveFromVector(reg, src: scratch)
-end 'stubWidenFloat'

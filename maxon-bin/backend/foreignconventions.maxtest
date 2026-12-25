@@ -1,0 +1,78 @@
+// The expected places are derived by hand from the document of each convention: Win64's is "x64 calling convention" of Microsoft's C++
+// documentation. A place is spelled by its class and its index in the convention's order (word1 is rdx on Win64, float1 xmm1), or as
+// stack+ and the bytes past the first stack argument, then the bytes of the value that lie there.
+
+function spelledPiece(piece CPiece) returns String
+	let place = match piece.place 'place'
+		register(class, index) gives "{class.name}{index}"
+		stack(offset) gives "stack+{offset}"
+	end 'place'
+	return "{place}[{piece.offset}..{try piece.offset + (piece.bytes as Count) otherwise panic("a piece past memory")}]"
+end 'spelledPiece'
+
+function spelledPieces(pieces CPieces) returns String
+	var spelled = ast.StringList.create(0)
+	for piece in pieces 'pieces'
+		spelled.push(spelledPiece(piece))
+	end 'pieces'
+	return spelled.joined(separator: " ")
+end 'spelledPieces'
+
+function spelledAddress(place CPlace) returns String
+	return spelledPiece(CPiece.make(0, bytes: ast.CType.pointer.size(), place: place.clone()))
+end 'spelledAddress'
+
+// spelledPlaces is a row of the table: the arguments apart by commas, the result and the size of the stack arguments.
+function spelledPlaces(places CCallPlaces) returns String
+	var args = ast.StringList.create(0)
+	for passing in places.args 'args'
+		match passing 'passing'
+			pieces(pieces) then args.push(spelledPieces(pieces))
+			copyAddress(place) then args.push("the address of a copy in {spelledAddress(place)}")
+		end 'passing'
+	end 'args'
+	let result = match places.result 'result'
+		nothing gives "nothing"
+		pieces(pieces) gives spelledPieces(pieces)
+		hiddenArgument(place) gives "memory at the address in {spelledAddress(place)}"
+		addressRegister gives "memory at the address in the register of its own"
+	end 'result'
+	return "{args.joined(separator: ", ")} -> {result}, stack {places.stackBytes}"
+end 'spelledPlaces'
+
+function expectPlaces(signature ast.ForeignSignature, platform ast.Target, expected String)
+	let got = spelledPlaces(foreignCallPlaces(signature, platform: platform))
+	if got != expected then panic("{foreignStubSymbol(signature)} on {platform.name()}: expected {expected}, got {got}")
+end 'expectPlaces'
+
+// win64Scalar is the place on Win64 of the one argument, and of the result, of a C type.
+function win64Scalar(cType ast.CType) returns String
+	return match cType 'type'
+		int8 or
+		uint8 or
+		byteBool gives "word0[0..1]"
+		int16 or
+		uint16 gives "word0[0..2]"
+		int32 or
+		uint32 gives "word0[0..4]"
+		int64 or
+		uint64 or
+		pointer gives "word0[0..8]"
+		float32 gives "float0[0..4]"
+		float64 gives "float0[0..8]"
+	end 'type'
+end 'win64Scalar'
+
+test 'each scalar of C has the first register of its class as an argument and as a result on Win64'
+	for cType in ast.CType.allCases 'types'
+		let place = win64Scalar(cType)
+		expectPlaces(stubSignature([cType], result: Option.some(cType)), platform: ast.Target.windowsX64(), expected: "{place} -> {place}, stack 0")
+	end 'types'
+end 'each scalar of C has the first register of its class as an argument and as a result on Win64'
+
+test 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'
+	let windows = ast.Target.windowsX64()
+	expectPlaces(stubSignature(CTypes.create(0), result: Option.none), platform: windows, expected: " -> nothing, stack 0")
+	expectPlaces(alternateSignature(), platform: windows, expected: "word0[0..8], float1[0..4], word2[0..2], float3[0..8] -> word0[0..4], stack 0")
+	expectPlaces(mixedSignature(), platform: windows, expected: "float0[0..8], word1[0..4], float2[0..4], word3[0..8], stack+0[0..8], stack+8[0..4], stack+16[0..1] -> float0[0..4], stack 24")
+end 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'

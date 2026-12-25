@@ -1,0 +1,337 @@
+// The part of a foreign library's worker (foreign.maxon) that is Windows's: an unnamed section reserved whole, whose pages are
+// committed as a request needs them, an event for a request and one for a reply, and a job that ends the worker with the program.
+
+#if os(Windows)
+	// The worker's marker, after startMarkByte, and the count of the handles whose numbers follow it: the section, the event of a
+	// request and the event of a reply, in the order in which the program's record of the worker holds them.
+	let foreignRoleName = "maxon-foreign"
+
+	let foreignSharedHandles = 3 as Count
+
+	// The first words of the program's record of a worker: the shared handles, the process and its job.
+	let foreignSectionHandle = 0 as Count
+
+	let foreignRequestEvent = 8 as Count
+
+	let foreignReplyEvent = 16 as Count
+
+	let foreignProcess = 24 as Count
+
+	let foreignJob = 32 as Count
+
+	// SEC_RESERVE: the pages of a section are committed by the first process that asks for them, for every view.
+	let sectionReserve = 0x4000000 as Count
+
+	let foreignForcedMillis = 5000 as Count
+
+	// STATUS_DATA_ERROR, the code of a worker that the program ends since its reply is none that a worker writes.
+	let foreignReplyMalformed = 0xC000003E as Count
+
+	// The exit codes that say an exception ended the worker, which every other code does not: an NTSTATUS of severity error with no
+	// customer bit, as an access violation, a stack overflow, a corrupt heap and __fastfail are; the four warnings that a debugger
+	// would take, a guard page, a misaligned address, a breakpoint and a single step; and the exception that Microsoft's C++ throws.
+	let foreignErrorStatusFirst = 0xC0000000 as Count
+
+	let foreignErrorStatusLast = 0xCFFFFFFF as Count
+
+	let foreignWarningStatusFirst = 0x80000001 as Count
+
+	let foreignWarningStatusLast = 0x80000004 as Count
+
+	let foreignCppException = 0xE06D7363 as Count
+
+	// foreignStarted makes what a worker shares with the program and starts it, and gives the Win32 error of what the system refused, or 0.
+	function foreignStarted(worker Count) returns Count
+		var refused = foreignSectionMade(worker)
+		if refused == 0 then refused = foreignJobMade(worker)
+		if refused == 0 then refused = foreignProcessMade(worker)
+		return refused
+	end 'foreignStarted'
+
+	// foreignSectionMade makes the section and the two events, whose handles a child may inherit, and maps the section with its
+	// version written, and gives the Win32 error of what the system refused, or 0.
+	function foreignSectionMade(worker Count) returns Count
+		let security = inheritableSecurity()
+		var refused = handleKept(__Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: security, arg3: pageReadWrite or sectionReserve, arg4: sectionSizeHigh, arg5: foreignSectionBytes, arg6: noName), worker: worker, offset: foreignSectionHandle)
+		if refused == 0 then refused = handleKept(__Raw.callImport4("CreateEventW", arg1: security, arg2: autoReset, arg3: startsUnset, arg4: noEventName), worker: worker, offset: foreignRequestEvent)
+		if refused == 0 then refused = handleKept(__Raw.callImport4("CreateEventW", arg1: security, arg2: autoReset, arg3: startsUnset, arg4: noEventName), worker: worker, offset: foreignReplyEvent)
+		freeUncounted(security)
+		if refused == 0 then refused = handleKept(shmMap(wordAt(worker, offset: foreignSectionHandle), bytes: foreignSectionBytes), worker: worker, offset: foreignView)
+		if refused != 0 then return refused
+		if not foreignVersioned(worker) then return codeNotEnoughMemory
+		return 0
+	end 'foreignSectionMade'
+
+	// handleKept keeps what a call of the system made at an offset of the record, or gives its Win32 error where it made nothing.
+	function handleKept(made Count, worker Count, offset Count) returns Count
+		if made == 0 then return dword(win32Error())
+		__Raw.storeWord(worker, offset: offset, value: made)
+		return 0
+	end 'handleKept'
+
+	// foreignJobMade makes the job that ends the worker with the program, however it ends: the program holds its one handle.
+	function foreignJobMade(worker Count) returns Count
+		let refused = handleKept(__Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName), worker: worker, offset: foreignJob)
+		if refused != 0 then return refused
+		if not jobLimitsSet(wordAt(worker, offset: foreignJob), flags: jobKillOnClose) then return codeGeneralFailure
+		return 0
+	end 'foreignJobMade'
+
+	// foreignProcessMade starts the worker and gives the Win32 error of a start that failed, or 0. It is born in its job, but where
+	// Windows refuses the list of jobs with access denied, as startChild says, it is created suspended, joins a new job and then runs.
+	function foreignProcessMade(worker Count) returns Count
+		var length = 0 as Count
+		let image = executableText(__Raw.addressOf(length))
+		if image == noBox then return codeGeneralFailure
+		let application = widePathOfBytes(image, length: length)
+		let command = foreignCommandLine(worker, image: image)
+		freeUncounted(image)
+		let startup = allocUncounted(startupBytes)
+		for stream in 0 upto standardStreams 'streams'
+			__Raw.storeWord(startup, offset: __Raw.wrappingAdd(startupInputOffset, right: stream * wordBytes), value: inheritedHandle(stream as StandardStream))
+		end 'streams'
+		let process = allocUncounted(processBytes)
+		var refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: 0, job: wordAt(worker, offset: foreignJob))
+		if refused == codeAccessDenied 'outside'
+			closeHandle(wordAt(worker, offset: foreignJob))
+			__Raw.storeWord(worker, offset: foreignJob, value: 0)
+			refused = foreignJobMade(worker)
+			if refused == 0 then refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: createSuspended, job: noJob)
+			if refused == 0 then refused = foreignJoined(worker, thread: wordAt(process, offset: processThreadOffset))
+		end 'outside'
+		let thread = wordAt(process, offset: processThreadOffset)
+		if thread != 0 then closeHandle(thread)
+		freeUncounted(process)
+		freeUncounted(startup)
+		freeStartTexts(application, command: command)
+		return refused
+	end 'foreignProcessMade'
+
+	// foreignCreated creates the worker's process, which inherits the shared handles and the standard streams alone, and keeps its handle.
+	// The process group of its own keeps Ctrl-C from the worker until it takes it (consoleKeysTaken).
+	function foreignCreated(worker Count, application Count, command Count, startup Count, process Count, flags Count, job Count) returns Count
+		let refused = createChild(application, command: command, startup: startup, process: process, flags: extendedStartupInfoPresent or createNewProcessGroup or flags, directory: noCurrentDirectory, environment: noEnvironment, job: job, handles: fieldAt(worker, offset: foreignSectionHandle), handleCount: foreignSharedHandles)
+		if refused == 0 then __Raw.storeWord(worker, offset: foreignProcess, value: wordAt(process, offset: processHandleOffset))
+		return refused
+	end 'foreignCreated'
+
+	// foreignJoined puts a worker that was created suspended in its job and only then lets it run, or ends it, having run nothing.
+	function foreignJoined(worker Count, thread Count) returns Count
+		let process = wordAt(worker, offset: foreignProcess)
+		if ntSuccess(jobJoinStatus(wordAt(worker, offset: foreignJob), process: process)) and dword(__Raw.callImport1("ResumeThread", arg1: thread)) != resumeFailed then return 0
+		foreignEndedByForce(worker)
+		return codeGeneralFailure
+	end 'foreignJoined'
+
+	// foreignEndedByForce ends a worker's process and waits until it has ended, as Go's Process.Kill and Wait do (os/exec_windows.go): until
+	// then the files and the libraries that it held are in use. The wait has a bound, since a driver can hold up the end of a process.
+	function foreignEndedByForce(worker Count)
+		let process = wordAt(worker, offset: foreignProcess)
+		enterBlocking()
+		killChild(process)
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: process, arg2: foreignForcedMillis)
+		exitBlocking()
+	end 'foreignEndedByForce'
+
+	// foreignCommandLine is the worker's command line: the program's path, the marker and the numbers of the shared handles.
+	function foreignCommandLine(worker Count, image Count) returns Count
+		let blob = __Raw.frameBuffer(foreignBlobBytes)
+		// An empty token is the place of the path, which commandLineOfBlob writes from image.
+		var at = storeNextByte(blob, offset: 0, value: 0)
+		at = storeNextByte(blob, offset: at, value: startMarkByte)
+		at = storeNextText(blob, offset: at, text: foreignRoleName)
+		at = storeNextByte(blob, offset: at, value: 0)
+		at = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignSectionHandle))
+		at = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignRequestEvent))
+		_ = foreignNumber(blob, offset: at, n: wordAt(worker, offset: foreignReplyEvent))
+		return commandLineOfBlob(blob, argc: foreignSharedHandles + 2, first: image)
+	end 'foreignCommandLine'
+
+	// foreignNumber writes the token of a number and gives the offset after it. It is called in no loop, nor is any other function of the
+	// runtime that a program without a foreign library has: the optimizer copies more into what a loop calls, up to two calls down, and
+	// that program's image is to stay as it is.
+	function foreignNumber(blob Count, offset Count, n Count) returns Count
+		return storeNextByte(blob, offset: storeNextDecimal(blob, offset: offset, n: n), value: 0)
+	end 'foreignNumber'
+
+	// The marker and three numbers of at most 20 digits, each token with its terminator.
+	let foreignBlobBytes = 128
+
+	// foreignWoken gives the worker the request that lies in the section.
+	function foreignWoken(worker Count)
+		_ = __Raw.callImport1("SetEvent", arg1: wordAt(worker, offset: foreignRequestEvent))
+	end 'foreignWoken'
+
+	// foreignAwaited waits for the reply to a request or the end of the worker, the reply first where both have come.
+	function foreignAwaited(worker Count) returns ForeignWait
+		let handles = __Raw.frameBuffer(foreignWaitBytes)
+		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
+		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
+		let ended = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: foreignWaitHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
+		if ended == waitObjectSignalled then return ForeignWait.replied
+		if ended == waitObjectSignalled + 1 then return ForeignWait.ended
+		return ForeignWait.failed
+	end 'foreignAwaited'
+
+	let foreignWaitHandles = 2 as Count
+
+	let foreignWaitBytes = 16 as Count
+
+	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
+	function foreignEndAwaited(worker Count, millis Count) returns bool
+		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(worker, offset: foreignProcess), arg2: millis)) == waitObjectSignalled
+	end 'foreignEndAwaited'
+
+	// foreignEndCode is the code that a worker which has ended did so with.
+	function foreignEndCode(worker Count) returns Count
+		var code = 0 as Count
+		if dword(__Raw.callImport2("GetExitCodeProcess", arg1: wordAt(worker, offset: foreignProcess), arg2: __Raw.addressOf(code))) == 0 then panic("a foreign library's worker ended with no exit code")
+		return code
+	end 'foreignEndCode'
+
+	// foreignEndingOf is the status of a request during which the worker ended with a code: foreignCrashed or foreignExited.
+	function foreignEndingOf(code Count) returns Count
+		if code >= foreignErrorStatusFirst and code <= foreignErrorStatusLast then return foreignCrashed
+		if code >= foreignWarningStatusFirst and code <= foreignWarningStatusLast then return foreignCrashed
+		if code == foreignCppException then return foreignCrashed
+		return foreignExited
+	end 'foreignEndingOf'
+
+	// foreignGivenBack gives back the section and the handles that a record holds. The job goes last of the handles, since its end is what
+	// ends a worker that is still there.
+	function foreignGivenBack(worker Count)
+		shmRelease(wordAt(worker, offset: foreignSectionHandle), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
+		shmCloseHandle(wordAt(worker, offset: foreignRequestEvent))
+		shmCloseHandle(wordAt(worker, offset: foreignReplyEvent))
+		shmCloseHandle(wordAt(worker, offset: foreignProcess))
+		shmCloseHandle(wordAt(worker, offset: foreignJob))
+	end 'foreignGivenBack'
+
+	// The first words of the worker's record of itself: the shared handles as the command line gave them.
+	let servedSection = 0 as Count
+
+	let servedRequest = 8 as Count
+
+	let servedReply = 16 as Count
+
+	// No flag of LoadLibraryExW: Windows looks for a library as LoadLibraryW does.
+	let loadAsWindowsFinds = 0 as Count
+
+	// A RUNTIME_FUNCTION: its first byte, the byte after its last and its unwind data, each as an offset.
+	let functionTableBytes = 12 as Count
+
+	let functionTableEnd = 4 as Count
+
+	let functionTableUnwind = 8 as Count
+
+	let foreignRoleRefused = "maxon: a foreign library's worker was started without the section that the program shares with it\n"
+
+	// serveForeign is the life of a worker, in a process that the marker says is one. unwind is the address of the unwind data of a
+	// function that keeps the chain of frame pointers, and console that of the worker's console handler.
+	function serveForeign(unwind Count, console Count)
+		var length as Count
+		var scratch as Count
+		let line = processCommandLine(length, scratch: scratch)
+		let program = skipSeparators(line, length: length, position: 0)
+		let marker = nextArgument(line, length: length, position: program, scratch: scratch)
+		if marker < length 'arguments'
+			let numbers = foreignArgument(line, length: length, position: marker, scratch: scratch)
+			let argument = __Raw.wrappingAdd(scratch, right: wordBytes)
+			if isMarker(argument, name: foreignRoleName) then serveWorker(line, length: length, numbers: numbers, scratch: scratch, unwind: unwind, console: console)
+			if beginsMarked(argument, text: reservedNamePrefix) then refuseUnserved(argument)
+		end 'arguments'
+		freeUncounted(scratch)
+		freeUncounted(line)
+	end 'serveForeign'
+
+	// foreignArgument is nextArgument, the argument zero-terminated in scratch, which has room since a program's name was before it.
+	function foreignArgument(line Count, length Count, position Count, scratch Count) returns Count
+		let next = nextArgument(line, length: length, position: position, scratch: scratch)
+		__Raw.storeByte(scratch, offset: __Raw.wrappingAdd(wordBytes, right: __Raw.loadWord(scratch, offset: 0)), value: 0)
+		return next
+	end 'foreignArgument'
+
+	// serveWorker opens what the numbers of the command line name, finds what the worker needs of C and serves the program's requests.
+	function serveWorker(line Count, length Count, numbers Count, scratch Count, unwind Count, console Count)
+		let served = allocUncounted(servedBytes)
+		var position = servedHandle(served, offset: servedSection, line: line, length: length, position: numbers, scratch: scratch)
+		position = servedHandle(served, offset: servedRequest, line: line, length: length, position: position, scratch: scratch)
+		_ = servedHandle(served, offset: servedReply, line: line, length: length, position: position, scratch: scratch)
+		if not servedViewKept(served, view: shmMap(wordAt(served, offset: servedSection), bytes: foreignSectionBytes)) then refuse(foreignRoleRefused)
+		framesDescribed(unwind)
+		consoleKeysTaken(console)
+		let universalName = wideOf("ucrtbase.dll")
+		let universalC = libraryFrom(universalName, places: loadLibrarySearchSystem32)
+		freeUncounted(universalName)
+		let errnoFunction = libraryFunction(universalC, name: "_errno")
+		let exitFunction = libraryFunction(universalC, name: "exit")
+		if errnoFunction == 0 or exitFunction == 0 then refuse("maxon: Windows has no ucrtbase.dll, which a foreign library's worker needs\n")
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callHost0(errnoFunction))
+		__Raw.storeWord(served, offset: servedExit, value: exitFunction)
+		serveRequests(served)
+	end 'serveWorker'
+
+	// servedHandle keeps the handle whose number is the argument at a position of the command line, and gives the position of the next one.
+	function servedHandle(served Count, offset Count, line Count, length Count, position Count, scratch Count) returns Count
+		let next = nextArgument(line, length: length, position: position, scratch: scratch)
+		var handle as Count
+		if not decimalNumber(__Raw.wrappingAdd(scratch, right: wordBytes), from: 0, until: __Raw.loadWord(scratch, offset: 0), value: handle) then refuse(foreignRoleRefused)
+		__Raw.storeWord(served, offset: offset, value: handle)
+		return next
+	end 'servedHandle'
+
+	// requestAwaited waits for a request.
+	function requestAwaited(served Count)
+		if dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(served, offset: servedRequest), arg2: waitForever)) != waitObjectSignalled then refuse(foreignRoleRefused)
+	end 'requestAwaited'
+
+	// replyPosted gives the program the reply that lies in the section.
+	function replyPosted(served Count)
+		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(served, offset: servedReply))) == 0 then refuse(foreignRoleRefused)
+	end 'replyPosted'
+
+	// framesDescribed gives the system the unwind data of the program's code, whose images carry none: without it an exception of the C
+	// code below is not dispatched to the end of the thread's frames, and what the dispatch takes for a frame past the first of the
+	// program's can end the process with another code than the exception's.
+	function framesDescribed(unwind Count)
+		let start = __Raw.codeStartAddress()
+		let table = allocUncounted(functionTableBytes)
+		__Raw.storeWord32(table, offset: functionTableEnd, value: __Raw.wrappingSub(__Raw.codeEndAddress(), right: start))
+		__Raw.storeWord32(table, offset: functionTableUnwind, value: __Raw.wrappingSub(unwind, right: start))
+		if dword(__Raw.callImport3("RtlAddFunctionTable", arg1: table, arg2: 1, arg3: start)) == 0 then refuse("maxon: Windows refused the unwind data of a foreign library's worker\n")
+	end 'framesDescribed'
+
+	// consoleKeysTaken has the worker go on after Ctrl-C and Ctrl-Break, which go to every process of the console and are the program's to act
+	// on: a handler answers for both that they are handled, as Go's ctrlHandler (runtime/os_windows.go) does for a signal that is wanted. The
+	// system asks the handler that was set last first, so this comes before the first library is loaded, whose own handler then comes before
+	// it, and Ctrl-C is let through to the worker again (foreignCreated), since that handler would not be asked of it otherwise.
+	function consoleKeysTaken(handler Count)
+		let taken = dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: handler, arg2: 1)) != 0
+		if not taken or dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: 0, arg2: 0)) == 0 then refuse("maxon: Windows refused the console handler of a foreign library's worker\n")
+	end 'consoleKeysTaken'
+
+	// foreignLibraryIn loads the library of a zero-terminated name and gives its module, or 0, having told why.
+	function foreignLibraryIn(served Count, name Count) returns Count
+		let wide = wideOfBytes(name, length: terminatedLength(name))
+		let library = libraryFrom(wide, places: loadAsWindowsFinds)
+		if library == 0 then notFoundTold(served)
+		freeUncounted(wide)
+		return library
+	end 'foreignLibraryIn'
+
+	// libraryFrom loads the library of a zero-terminated UTF-16 name from the places that the flags say, and gives its module, or 0.
+	function libraryFrom(wide Count, places Count) returns Count
+		return __Raw.callImport3("LoadLibraryExW", arg1: wide, arg2: 0, arg3: places)
+	end 'libraryFrom'
+
+	// foreignFunctionIn is the address of the function of a zero-terminated name in a library, or 0 where it has none.
+	function foreignFunctionIn(library Count, name Count) returns Count
+		return __Raw.callImport2("GetProcAddress", arg1: library, arg2: name)
+	end 'foreignFunctionIn'
+
+	// notFoundTold writes in the reply the Win32 error of the call that did not find a library or a function, which the thread holds until
+	// its next call of the system.
+	function notFoundTold(served Count)
+		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: dword(win32Error()))
+	end 'notFoundTold'
+#endif

@@ -107,29 +107,48 @@ function writeForeignRow(mutates w table.ByteWriter, row ir.ForeignFunctionRow)
 	w.text(row.name)
 	w.count(row.signature.args.count())
 	for arg in row.signature.args 'args'
-		w.count(arg.rawValue)
+		writeCValue(w, value: arg)
 	end 'args'
 	let result = row.signature.result.clone()
 	w.flag(result.isSome())
-	if result.isSome() then w.count(result.unwrap().rawValue)
+	if result.isSome() then writeCValue(w, value: result.unwrap())
 end 'writeForeignRow'
+
+function writeCValue(mutates w table.ByteWriter, value ast.CValue)
+	w.flag(value.isRecord)
+	w.count(value.size)
+	w.count(value.alignment)
+	w.count(value.leaves.count())
+	for leaf in value.leaves 'leaves'
+		w.count(leaf.offset)
+		w.count(leaf.cType.rawValue)
+	end 'leaves'
+end 'writeCValue'
 
 function readForeignRow(mutates r table.ByteReader) returns ir.ForeignFunctionRow
 	let owner = r.text()
 	let index = r.count()
 	let name = r.text()
-	var args = ast.CTypeList.create(0)
+	var args = ast.CValues.create(0)
 	for _ in 0 upto r.items() 'args'
-		args.push(readCType(r))
+		args.push(readCValue(r))
 	end 'args'
-	var result = Option.none as Option with ast.CType
-	if r.flag() then result = Option.some(readCType(r))
+	var result = Option.none as Option with ast.CValue
+	if r.flag() then result = Option.some(readCValue(r))
 	return ir.ForeignFunctionRow.make(owner, index: index, name: name, signature: ast.ForeignSignature.make(args, result: result))
 end 'readForeignRow'
 
-function readCType(mutates r table.ByteReader) returns ast.CType
-	return try ast.CType.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a C type that is none")
-end 'readCType'
+function readCValue(mutates r table.ByteReader) returns ast.CValue
+	let isRecord = r.flag()
+	let size = r.count()
+	let alignment = r.count()
+	var leaves = ast.CLeaves.create(0)
+	for _ in 0 upto r.items() 'leaves'
+		let offset = r.count()
+		leaves.push(ast.CLeaf.make(offset, cType: try ast.CType.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a C type that is none")))
+	end 'leaves'
+	return ast.CValue.make(isRecord, size: size, alignment: alignment, leaves: leaves)
+end 'readCValue'
 
 // writeData lays out the bytes of data, its pieces and its pointers, which readData reads back.
 function writeData(mutates w table.ByteWriter, data DataSection)

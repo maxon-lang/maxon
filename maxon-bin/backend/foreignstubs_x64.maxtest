@@ -1,0 +1,496 @@
+// The expected code below is derived from the Win64 convention by hand and assembled with LLVM: clang assembled the
+// instructions written in the comments, and llvm-objdump gave their bytes.
+
+function stubUnit(signature ast.ForeignSignature) returns CodeUnit
+	var u = CodeUnit.new()
+	emitForeignStub(u, signature: signature, platform: ast.Target.windowsX64())
+	return u
+end 'stubUnit'
+
+// goldenPrefix is the start of every stub: the frame, with rbp held, then errno cleared and the C function fetched from
+// the record that the stub was given.
+function goldenPrefix(mutates code ByteArray, frame String)
+	emitHex(code, hex: "55") // push rbp
+	emitHex(code, hex: "48 89 e5") // mov rbp, rsp
+	emitHex(code, hex: "48 83 e4 f0") // and rsp, -16
+	emitHex(code, hex: frame) // sub rsp, frame
+	emitHex(code, hex: "48 89 4d f8") // mov [rbp-8], rcx
+	emitHex(code, hex: "49 89 ca") // mov r10, rcx
+	emitHex(code, hex: "49 8b 42 08") // mov rax, [r10+8]
+	emitHex(code, hex: "48 31 c9") // xor rcx, rcx
+	emitHex(code, hex: "89 08") // mov dword ptr [rax], ecx
+	emitHex(code, hex: "4d 8b 1a") // mov r11, [r10]
+end 'goldenPrefix'
+
+// goldenErrors is GetLastError, then errno, written into the record.
+function goldenErrors(mutates code ByteArray)
+	emitHex(code, hex: "ff 15 00 00 00 00") // call [rip + __imp_GetLastError]
+	emitHex(code, hex: "48 c1 e0 20") // shl rax, 32
+	emitHex(code, hex: "48 c1 e8 20") // shr rax, 32
+	emitHex(code, hex: "48 8b 4d f8") // mov rcx, [rbp-8]
+	emitHex(code, hex: "48 89 41 10") // mov [rcx+16], rax
+	emitHex(code, hex: "48 8b 41 08") // mov rax, [rcx+8]
+	emitHex(code, hex: "8b 00") // mov eax, dword ptr [rax]
+	emitHex(code, hex: "48 c1 e0 20") // shl rax, 32
+	emitHex(code, hex: "48 c1 f8 20") // sar rax, 32
+	emitHex(code, hex: "48 89 41 18") // mov [rcx+24], rax
+end 'goldenErrors'
+
+function goldenEpilogue(mutates code ByteArray)
+	emitHex(code, hex: "48 89 ec") // mov rsp, rbp
+	emitHex(code, hex: "5d") // pop rbp
+	emitHex(code, hex: "c3") // ret
+end 'goldenEpilogue'
+
+// ResultCase is a result type with the code a stub keeps it with while GetLastError runs, and the code that widens it
+// once it is loaded back.
+type ResultCase
+	var result as Option with ast.CType
+	var keep as String
+	var widen as String
+
+	static function make(consumes result Option with ast.CType, keep String, widen String) returns ResultCase
+		return ResultCase{result: result, keep: keep.clone(), widen: widen.clone()}
+	end 'make'
+end 'ResultCase'
+
+typealias ResultCases = Array with ResultCase
+
+// keepWord is mov [rbp-16], rax; keepFloat is movq rax, xmm0 and then keepWord.
+let keepWord = "48 89 45 f0"
+
+let keepFloat = "66 48 0f 7e c0 48 89 45 f0"
+
+function resultCases() returns ResultCases
+	var cases = ResultCases.create(0)
+	cases.push(ResultCase.make(Option.none, keep: "", widen: ""))
+	// shl r8 and sar r8 by 64 less the width.
+	cases.push(ResultCase.make(Option.some(ast.CType.int8), keep: keepWord, widen: "49 c1 e0 38 49 c1 f8 38"))
+	cases.push(ResultCase.make(Option.some(ast.CType.int16), keep: keepWord, widen: "49 c1 e0 30 49 c1 f8 30"))
+	cases.push(ResultCase.make(Option.some(ast.CType.int32), keep: keepWord, widen: "49 c1 e0 20 49 c1 f8 20"))
+	cases.push(ResultCase.make(Option.some(ast.CType.int64), keep: keepWord, widen: ""))
+	// shl r8 and shr r8.
+	cases.push(ResultCase.make(Option.some(ast.CType.uint8), keep: keepWord, widen: "49 c1 e0 38 49 c1 e8 38"))
+	cases.push(ResultCase.make(Option.some(ast.CType.uint16), keep: keepWord, widen: "49 c1 e0 30 49 c1 e8 30"))
+	cases.push(ResultCase.make(Option.some(ast.CType.uint32), keep: keepWord, widen: "49 c1 e0 20 49 c1 e8 20"))
+	cases.push(ResultCase.make(Option.some(ast.CType.uint64), keep: keepWord, widen: ""))
+	// and r8, 255; setne r8b; movzx r8, r8b
+	cases.push(ResultCase.make(Option.some(ast.CType.byteBool), keep: keepWord, widen: "49 81 e0 ff 00 00 00 41 0f 95 c0 4d 0f b6 c0"))
+	// movq xmm0, r8; cvtss2sd xmm0, xmm0; movq r8, xmm0
+	cases.push(ResultCase.make(Option.some(ast.CType.float32), keep: keepFloat, widen: "66 49 0f 6e c0 f3 0f 5a c0 66 49 0f 7e c0"))
+	cases.push(ResultCase.make(Option.some(ast.CType.float64), keep: keepFloat, widen: ""))
+	cases.push(ResultCase.make(Option.some(ast.CType.pointer), keep: keepWord, widen: ""))
+	return cases
+end 'resultCases'
+
+// expectStubCode holds the code of a stub to the golden code, and its one import to GetLastError.
+function expectStubCode(signature ast.ForeignSignature, golden ByteArray)
+	let u = stubUnit(signature)
+	let got = Hex.encode(u.asm.code)
+	if got != Hex.encode(golden) then panic("{foreignStubSymbol(signature)}: expected {Hex.encode(golden)}, got {got}")
+	if u.asm.importFixups.count() != 1 or u.asm.importFixups.get(0).name != "GetLastError" then panic("{foreignStubSymbol(signature)}: the stub does not import GetLastError alone")
+end 'expectStubCode'
+
+test 'a stub of no arguments widens every result type after GetLastError and errno'
+	for case in resultCases() 'results'
+		var golden = ByteArray.create(0)
+		goldenPrefix(golden, frame: "48 83 ec 30")
+		emitHex(golden, hex: "41 ff d3") // call r11
+		if case.keep != "" then emitHex(golden, hex: case.keep)
+		goldenErrors(golden)
+		if case.result.isSome() 'loaded'
+			emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
+			if case.widen != "" then emitHex(golden, hex: case.widen)
+		end 'loaded' else 'none'
+			emitHex(golden, hex: "4d 31 c0") // xor r8, r8
+		end 'none'
+		goldenEpilogue(golden)
+		expectStubCode(stubSignature(CTypes.create(0), result: case.result.clone()), golden: golden)
+	end 'results'
+end 'a stub of no arguments widens every result type after GetLastError and errno'
+
+test 'a stub passes words and floats by their position, and those past the fourth above the shadow space'
+	var golden = ByteArray.create(0)
+	goldenPrefix(golden, frame: "48 83 ec 50")
+	emitHex(golden, hex: "49 8b 42 40") // mov rax, [r10+64]
+	emitHex(golden, hex: "48 89 44 24 20") // mov [rsp+32], rax
+	emitHex(golden, hex: "f2 41 0f 10 42 48") // movsd xmm0, [r10+72]
+	emitHex(golden, hex: "f2 0f 5a c0") // cvtsd2ss xmm0, xmm0
+	emitHex(golden, hex: "66 48 0f 7e c0") // movq rax, xmm0
+	emitHex(golden, hex: "48 89 44 24 28") // mov [rsp+40], rax
+	emitHex(golden, hex: "49 8b 42 50") // mov rax, [r10+80]
+	emitHex(golden, hex: "48 89 44 24 30") // mov [rsp+48], rax
+	emitHex(golden, hex: "f2 41 0f 10 42 20") // movsd xmm0, [r10+32]
+	emitHex(golden, hex: "49 8b 52 28") // mov rdx, [r10+40]
+	emitHex(golden, hex: "f2 41 0f 10 52 30") // movsd xmm2, [r10+48]
+	emitHex(golden, hex: "f2 0f 5a d2") // cvtsd2ss xmm2, xmm2
+	emitHex(golden, hex: "4d 8b 4a 38") // mov r9, [r10+56]
+	emitHex(golden, hex: "41 ff d3") // call r11
+	emitHex(golden, hex: keepFloat)
+	goldenErrors(golden)
+	emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
+	emitHex(golden, hex: "66 49 0f 6e c0 f3 0f 5a c0 66 49 0f 7e c0") // widen the 32-bit float
+	goldenEpilogue(golden)
+	expectStubCode(mixedSignature(), golden: golden)
+end 'a stub passes words and floats by their position, and those past the fourth above the shadow space'
+
+test 'a stub passes the float registers of the odd positions and the word registers of the even ones'
+	var golden = ByteArray.create(0)
+	goldenPrefix(golden, frame: "48 83 ec 30")
+	emitHex(golden, hex: "49 8b 4a 20") // mov rcx, [r10+32]
+	emitHex(golden, hex: "f2 41 0f 10 4a 28") // movsd xmm1, [r10+40]
+	emitHex(golden, hex: "f2 0f 5a c9") // cvtsd2ss xmm1, xmm1
+	emitHex(golden, hex: "4d 8b 42 30") // mov r8, [r10+48]
+	emitHex(golden, hex: "f2 41 0f 10 5a 38") // movsd xmm3, [r10+56]
+	emitHex(golden, hex: "41 ff d3") // call r11
+	emitHex(golden, hex: keepWord)
+	goldenErrors(golden)
+	emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
+	emitHex(golden, hex: "49 c1 e0 20 49 c1 f8 20") // widen the int
+	goldenEpilogue(golden)
+	expectStubCode(alternateSignature(), golden: golden)
+end 'a stub passes the float registers of the odd positions and the word registers of the even ones'
+
+// StubTarget is the C function a check calls: one of a library, whose handle the program keeps in the data at slot, or one
+// the program defines itself, which answers in a way no library function does.
+union StubTarget
+	imported(slot String, name String)
+	own(symbol String)
+end 'StubTarget'
+
+// StubArg is an argument word: a value, or the address of the bytes of a text.
+union StubArg
+	word(value FullRangeInt)
+	text(bytes String)
+end 'StubArg'
+
+typealias StubArgs = Array with StubArg
+
+// RunCheck is a call through the stub of a signature and the words it must give: the result, and errno and GetLastError
+// after it where they are known.
+type RunCheck
+	var target as StubTarget
+	var signature as ast.ForeignSignature
+	var args as StubArgs
+	var result as FullRangeInt
+	var errnoAfter as Option with FullRangeInt
+	var lastErrorAfter as Option with FullRangeInt
+
+	static function make(consumes target StubTarget, consumes signature ast.ForeignSignature, consumes args StubArgs, result FullRangeInt, consumes errnoAfter Option with FullRangeInt = Option.none, consumes lastErrorAfter Option with FullRangeInt = Option.none) returns RunCheck
+		return RunCheck{target: target, signature: signature, args: args, result: result, errnoAfter: errnoAfter, lastErrorAfter: lastErrorAfter}
+	end 'make'
+end 'RunCheck'
+
+typealias RunChecks = Array with RunCheck
+
+typealias FailLabels = Array with LabelID
+
+let ucrtSlot = "test.ucrt"
+
+let kernelSlot = "test.kernel"
+
+let errnoSlot = "test.errno"
+
+let recordSlot = "test.record"
+
+let loadLibrarySearchSystem32 = 0x800
+
+// The arguments of the longest call, whose stack arguments take pages of the stack, and so the most argument words a record
+// holds.
+let manyArguments = 5000
+
+// The bits of the doubles the checks pass and expect.
+let zeroBits = 0
+
+let oneBits = 0x3FF0000000000000
+
+let twoBits = 0x4000000000000000
+
+let threeBits = 0x4008000000000000
+
+let fourBits = 0x4010000000000000
+
+let tenBits = 0x4024000000000000
+
+let eightBits = 0x4020000000000000
+
+let fortyEightBits = 0x4048000000000000
+
+let tenTwentyFourBits = 0x4090000000000000
+
+let twoAndAHalfBits = 0x4004000000000000
+
+function ownSignature(args CTypes, result ast.CType) returns ast.ForeignSignature
+	return stubSignature(args, result: Option.some(result))
+end 'ownSignature'
+
+function libraryCall(slot String, name String, args CTypes, result ast.CType, values StubArgs, expected FullRangeInt) returns RunCheck
+	return RunCheck.make(StubTarget.imported(slot.clone(), name: name.clone()), signature: ownSignature(args, result: result), args: values.clone(), result: expected)
+end 'libraryCall'
+
+function ownCall(symbol String, args CTypes, result ast.CType, values StubArgs, expected FullRangeInt) returns RunCheck
+	return RunCheck.make(StubTarget.own(symbol.clone()), signature: ownSignature(args, result: result), args: values.clone(), result: expected)
+end 'ownCall'
+
+function wordArgs(values Array with FullRangeInt) returns StubArgs
+	var args = StubArgs.create(0)
+	for v in values 'values'
+		args.push(StubArg.word(v))
+	end 'values'
+	return args
+end 'wordArgs'
+
+// The C functions that the programs define, in Win64: the result in rax or xmm0, the fifth argument and on above the
+// return address and the shadow space.
+let highByteOnly = "test.highByteOnly"
+
+let lowByteSet = "test.lowByteSet"
+
+let lowByteNegative = "test.lowByteNegative"
+
+let allOnes = "test.allOnes"
+
+let stackAlignment = "test.stackAlignment"
+
+let clobbersShadow = "test.clobbersShadow"
+
+let fifthWord = "test.fifthWord"
+
+let fifthFloat = "test.fifthFloat"
+
+let sixthDouble = "test.sixthDouble"
+
+let secondFloat = "test.secondFloat"
+
+let lastOfMany = "test.lastOfMany"
+
+function beginOwn(mutates u CodeUnit, symbol String)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(symbol, instance: false)
+end 'beginOwn'
+
+function ownReturning(mutates u CodeUnit, symbol String, value FullRangeInt)
+	beginOwn(u, symbol: symbol)
+	u.asm.movImm(rax, imm: value)
+	u.asm.ret()
+end 'ownReturning'
+
+function emitOwnFunctions(mutates u CodeUnit)
+	ownReturning(u, symbol: highByteOnly, value: 0xABCDEF00)
+	ownReturning(u, symbol: lowByteSet, value: 0x180)
+	ownReturning(u, symbol: lowByteNegative, value: 0x7FFFFFFFFFFFFF80)
+	ownReturning(u, symbol: allOnes, value: -1)
+	beginOwn(u, symbol: stackAlignment)
+	u.asm.mov(rax, src: rsp)
+	u.asm.andImm(rax, imm: 15)
+	u.asm.ret()
+	beginOwn(u, symbol: clobbersShadow)
+	u.asm.movImm(rax, imm: -1)
+	for slot in 1 upto 5 'shadow'
+		u.asm.store(rsp, disp: imm32Of(slot * wordBytes), src: rax)
+	end 'shadow'
+	u.asm.mov(rax, src: rcx)
+	u.asm.ret()
+	beginOwn(u, symbol: fifthWord)
+	u.asm.load(rax, base: rsp, disp: 40)
+	u.asm.ret()
+	beginOwn(u, symbol: fifthFloat)
+	u.asm.loadWord32(rax, base: rsp, disp: 40)
+	u.asm.moveToVector(x64VectorOfNumber(x64WindowsHostFloatResult), src: rax)
+	u.asm.ret()
+	beginOwn(u, symbol: sixthDouble)
+	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: 48)
+	u.asm.ret()
+	beginOwn(u, symbol: secondFloat)
+	u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64WindowsHostFloatArg(1)))
+	u.asm.moveToVector(x64VectorOfNumber(x64WindowsHostFloatResult), src: rax)
+	u.asm.ret()
+	beginOwn(u, symbol: lastOfMany)
+	// The last argument of manyArguments lies past the return address by that many words.
+	u.asm.load(rax, base: rsp, disp: imm32Of(manyArguments * wordBytes))
+	u.asm.ret()
+end 'emitOwnFunctions'
+
+// manyArgumentsCall passes manyArguments words, each its own position, to a function that gives the last.
+function manyArgumentsCall() returns RunCheck
+	var types = CTypes.create(0)
+	var values = StubArgs.create(0)
+	for i in 1 upto manyArguments + 1 'arguments'
+		types.push(ast.CType.int64)
+		values.push(StubArg.word(i))
+	end 'arguments'
+	return ownCall(lastOfMany, args: types, result: ast.CType.int64, values: values, expected: manyArguments)
+end 'manyArgumentsCall'
+
+// ordinalComparison is CompareStringOrdinal of "Ab" and "ab", UTF-16, five arguments: CSTR_EQUAL (2) where ignoreCase, and
+// CSTR_LESS_THAN (1) where not.
+function ordinalComparison(ignoreCase FullRangeInt, expected FullRangeInt) returns RunCheck
+	let p = ast.CType.pointer
+	let i = ast.CType.int32
+	return libraryCall(kernelSlot, name: "CompareStringOrdinal\0", args: [p, i, p, i, i], result: i, values: [StubArg.text("A\0b\0\0\0"), StubArg.word(-1), StubArg.text("a\0b\0\0\0"), StubArg.word(-1), StubArg.word(ignoreCase)], expected: expected)
+end 'ordinalComparison'
+
+function runChecks() returns RunChecks
+	let d = ast.CType.float64
+	let f = ast.CType.float32
+	let i = ast.CType.int32
+	let w = ast.CType.int64
+	let p = ast.CType.pointer
+	var checks = RunChecks.create(0)
+	checks.push(libraryCall(ucrtSlot, name: "cos\0", args: [d], result: d, values: wordArgs([zeroBits]), expected: oneBits))
+	checks.push(libraryCall(ucrtSlot, name: "pow\0", args: [d, d], result: d, values: wordArgs([twoBits, tenBits]), expected: tenTwentyFourBits))
+	checks.push(libraryCall(ucrtSlot, name: "ldexp\0", args: [d, i], result: d, values: wordArgs([threeBits, 4]), expected: fortyEightBits))
+	checks.push(libraryCall(ucrtSlot, name: "fma\0", args: [d, d, d], result: d, values: wordArgs([twoBits, threeBits, fourBits]), expected: tenBits))
+	checks.push(libraryCall(ucrtSlot, name: "powf\0", args: [f, f], result: f, values: wordArgs([twoBits, threeBits]), expected: eightBits))
+	checks.push(libraryCall(ucrtSlot, name: "atoi\0", args: [p], result: i, values: [StubArg.text("-5\0")], expected: -5))
+	checks.push(libraryCall(ucrtSlot, name: "strlen\0", args: [p], result: ast.CType.uint64, values: [StubArg.text("hello\0")], expected: 5))
+	checks.push(ordinalComparison(1, expected: 2))
+	checks.push(ordinalComparison(0, expected: 1))
+	// strtol past the range of a long sets errno to ERANGE, and the next call starts from 0 again.
+	var overflow = libraryCall(ucrtSlot, name: "strtol\0", args: [p, p, i], result: i, values: [StubArg.text("99999999999999999999\0"), StubArg.word(0), StubArg.word(10)], expected: 2147483647)
+	overflow.errnoAfter = Option.some(34)
+	checks.push(overflow)
+	var cleared = libraryCall(ucrtSlot, name: "atoi\0", args: [p], result: i, values: [StubArg.text("-5\0")], expected: -5)
+	cleared.errnoAfter = Option.some(0)
+	checks.push(cleared)
+	var lastError = RunCheck.make(StubTarget.imported(kernelSlot.clone(), name: "SetLastError\0"), signature: stubSignature([ast.CType.uint32], result: Option.none), args: wordArgs([5]), result: 0)
+	lastError.lastErrorAfter = Option.some(5)
+	checks.push(lastError)
+	let none = CTypes.create(0)
+	let nothing = StubArgs.create(0)
+	checks.push(ownCall(highByteOnly, args: none, result: ast.CType.byteBool, values: nothing, expected: 0))
+	checks.push(ownCall(lowByteSet, args: none, result: ast.CType.byteBool, values: nothing, expected: 1))
+	checks.push(ownCall(lowByteNegative, args: none, result: ast.CType.int8, values: nothing, expected: -128))
+	checks.push(ownCall(lowByteNegative, args: none, result: ast.CType.uint8, values: nothing, expected: 128))
+	checks.push(ownCall(lowByteNegative, args: none, result: ast.CType.int16, values: nothing, expected: -128))
+	checks.push(ownCall(allOnes, args: none, result: ast.CType.uint16, values: nothing, expected: 0xFFFF))
+	checks.push(ownCall(allOnes, args: none, result: ast.CType.uint32, values: nothing, expected: 0xFFFFFFFF))
+	// A C function starts with rsp 8 past a 16-byte boundary, whether it takes its arguments on the stack or not.
+	checks.push(ownCall(stackAlignment, args: none, result: p, values: nothing, expected: 8))
+	checks.push(ownCall(stackAlignment, args: [w, w, w, w, w], result: p, values: wordArgs([1, 2, 3, 4, 5]), expected: 8))
+	checks.push(ownCall(stackAlignment, args: [w, w, w, w, w, w], result: p, values: wordArgs([1, 2, 3, 4, 5, 6]), expected: 8))
+	checks.push(ownCall(clobbersShadow, args: [w], result: w, values: wordArgs([77]), expected: 77))
+	checks.push(ownCall(fifthWord, args: [w, w, w, w, w], result: w, values: wordArgs([1, 2, 3, 4, 55]), expected: 55))
+	checks.push(ownCall(fifthFloat, args: [w, w, w, w, f], result: f, values: wordArgs([1, 2, 3, 4, twoAndAHalfBits]), expected: twoAndAHalfBits))
+	checks.push(ownCall(sixthDouble, args: [w, w, w, w, w, d], result: d, values: wordArgs([1, 2, 3, 4, 5, twoAndAHalfBits]), expected: twoAndAHalfBits))
+	checks.push(ownCall(secondFloat, args: [d, f], result: f, values: wordArgs([oneBits, twoAndAHalfBits]), expected: twoAndAHalfBits))
+	checks.push(manyArgumentsCall())
+	return checks
+end 'runChecks'
+
+function loadLibrary(mutates u CodeUnit, name String, slot String)
+	u.defineData(slot, size: wordBytes)
+	u.asm.leaData(rcx, dataOffset: u.data.textOffset(name))
+	u.asm.movImm(rdx, imm: 0)
+	u.asm.movImm(r8, imm: loadLibrarySearchSystem32)
+	u.asm.callImport(ast.HostImport.loadLibraryExA)
+	u.asm.storeSymbol(slot, src: rax)
+end 'loadLibrary'
+
+// findFunction puts in rax the address of the function name of the library whose handle is in slot.
+function findFunction(mutates u CodeUnit, slot String, name String)
+	u.asm.loadSymbol(rcx, symbol: slot)
+	u.asm.leaData(rdx, dataOffset: u.data.textOffset(name))
+	u.asm.callImport(ast.HostImport.getProcAddress)
+end 'findFunction'
+
+// storeRecordWord writes rax into the record at disp.
+function storeRecordWord(mutates u CodeUnit, disp Imm32)
+	u.asm.leaSymbol(r10, symbol: recordSlot)
+	u.asm.store(r10, disp: disp, src: rax)
+end 'storeRecordWord'
+
+// expectRecordWord goes to fail where the word of the record at disp is not expected.
+function expectRecordWord(mutates u CodeUnit, disp Imm32, expected FullRangeInt, fail LabelID)
+	u.asm.leaSymbol(r10, symbol: recordSlot)
+	u.asm.load(rax, base: r10, disp: disp)
+	u.asm.movImm(rcx, imm: expected)
+	u.asm.cmp(rax, right: rcx)
+	u.asm.jcc(MCond.notEqual, label: fail)
+end 'expectRecordWord'
+
+// emitRunCheck calls the check at index through entry index of the table of stubs, and goes to fail where a word it
+// gives is not the one expected. errno and GetLastError in the record start as -1, which no check expects.
+function emitRunCheck(mutates u CodeUnit, check RunCheck, index Count, fail LabelID)
+	match check.target 'target'
+		imported(slot, name) then findFunction(u, slot: slot, name: name)
+		own(symbol) then u.asm.leaSymbol(rax, symbol: symbol)
+	end 'target'
+	storeRecordWord(u, disp: foreignCallFunctionOffset)
+	u.asm.loadSymbol(rax, symbol: errnoSlot)
+	storeRecordWord(u, disp: foreignCallErrnoPlaceOffset)
+	u.asm.movImm(rax, imm: -1)
+	storeRecordWord(u, disp: foreignCallLastErrorOffset)
+	storeRecordWord(u, disp: foreignCallErrnoOffset)
+	for (k, arg) in check.args.enumerated() 'args'
+		match arg 'arg'
+			word(value) then u.asm.movImm(rax, imm: value)
+			text(bytes) then u.asm.leaData(rax, dataOffset: u.data.textOffset(bytes))
+		end 'arg'
+		storeRecordWord(u, disp: stubArgumentDisp(k as Count))
+	end 'args'
+	u.asm.leaSymbol(rcx, symbol: recordSlot)
+	u.asm.leaSymbol(rax, symbol: foreignStubTableSymbol)
+	u.asm.addImm(rax, imm: imm32Of(try index * foreignStubEntryBytes otherwise panic("a table past memory")))
+	u.asm.callRegister(rax)
+	u.asm.movImm(rax, imm: check.result)
+	u.asm.cmp(resultWord(), right: rax)
+	u.asm.jcc(MCond.notEqual, label: fail)
+	expectAfter(u, disp: foreignCallErrnoOffset, expected: check.errnoAfter, fail: fail)
+	expectAfter(u, disp: foreignCallLastErrorOffset, expected: check.lastErrorAfter, fail: fail)
+end 'emitRunCheck'
+
+function expectAfter(mutates u CodeUnit, disp Imm32, expected Option with FullRangeInt, fail LabelID)
+	match expected 'expected'
+		some(word) then expectRecordWord(u, disp: disp, expected: word, fail: fail)
+		none then return
+	end 'expected'
+end 'expectAfter'
+
+function exitWith(mutates u CodeUnit, code FullRangeInt)
+	u.asm.movImm(rcx, imm: code)
+	u.asm.callImport(ast.HostImport.exitProcess)
+end 'exitWith'
+
+// runProgramUnit is a program that makes every check and exits with 0, or with the number, from 1, of the first that
+// fails.
+function runProgramUnit(checks RunChecks) returns CodeUnit
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	asmPrologue(u)
+	loadLibrary(u, name: "ucrtbase.dll\0", slot: ucrtSlot)
+	loadLibrary(u, name: "kernel32.dll\0", slot: kernelSlot)
+	// _errno() gives the address of this thread's errno.
+	u.defineData(errnoSlot, size: wordBytes)
+	findFunction(u, slot: ucrtSlot, name: "_errno\0")
+	u.asm.callRegister(rax)
+	u.asm.storeSymbol(errnoSlot, src: rax)
+	u.defineData(recordSlot, size: foreignCallArgumentsOffset + manyArguments * wordBytes)
+	var failures = FailLabels.create(0)
+	for (index, check) in checks.enumerated() 'checks'
+		let fail = u.asm.newLabel()
+		failures.push(fail)
+		emitRunCheck(u, check: check, index: index as Count, fail: fail)
+	end 'checks'
+	exitWith(u, code: 0)
+	for (index, fail) in failures.enumerated() 'failures'
+		u.asm.bind(fail)
+		exitWith(u, code: try (index as FullRangeInt) + 1 otherwise panic("a check past memory"))
+	end 'failures'
+	emitOwnFunctions(u)
+	var signatures = ast.ForeignSignatures.create(0)
+	for check in checks 'signatures'
+		signatures.push(check.signature.clone())
+	end 'signatures'
+	emitForeignStubTable(u, signatures: signatures, platform: ast.Target.windowsX64())
+	return u
+end 'runProgramUnit'
+
+test 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'
+	var own = UnitList.create(0)
+	own.push(runProgramUnit(runChecks()))
+	var ready = UnitList.create(0)
+	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.windowsX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	runWherePeLoads(linked.image, name: "maxon_foreign_stubs.exe", expectedCode: 0, expectedOutput: "")
+end 'stubs call functions of ucrtbase.dll and kernel32.dll, and of C functions of each kind of result'

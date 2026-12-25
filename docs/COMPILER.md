@@ -6098,6 +6098,17 @@ through, one stub for each signature (`maxon-bin/backend/foreignstubs.maxon`). B
 of the build cache, so a program that gains or loses its last foreign type is linked anew and no other module of it is compiled again.
 A program without one has neither, and its image has the bytes that it would have if the language had no foreign types.
 
+A signature (`ast.ForeignSignature`, `maxon-bin/ast/ctypes.maxon`) has a `CValue` for each argument and for the result: a value as C lays
+it out, by its size, its alignment and its leaves, each a C type at an offset; a number, a `bool` and a text are one leaf. How C is given such values is
+in one table (`foreignCallPlaces`, `maxon-bin/backend/foreignconventions.maxon`): from a signature and a target to the place of every argument and of
+the result, in pieces of at most 8 bytes, each in a register of a class or at an offset of the stack arguments, and the size of those. It has
+Win64, for scalars. The code of a stub (`maxon-bin/backend/foreignstubs_x64.maxon`) moves the pieces to their places. One function of it
+calls C (`stubCallC`), and one says where the stack arguments start (`stubStackArgument`).
+
+The runtime's part is in two files: `runtime/foreign.maxon` has the request, the reading of the reply and the worker's loop, and
+`runtime/windows_foreign.maxon` what Windows does for them: the start and the end of the worker, the wake and the wait on each side, and the
+load of a library and the look up of a function.
+
 The worker is told a library by the name that the clause has and passes it to `LoadLibraryExW` with no flag, so Windows looks where it does
 for any program: the program's directory, the system's directories, the current directory, and `PATH`. The worker is started by the
 `open`, with the current directory and the environment that the program has at that moment. A name with a directory in it is a file under

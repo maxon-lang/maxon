@@ -1,0 +1,134 @@
+// The table of the conventions by which C is called: from the signature of a C function and a target to the place of every argument
+// and of the result, and the size of the stack arguments. No other code knows a convention: what writes a stub (foreignstubs.maxon)
+// moves the pieces to their places, by whatever registers of its own the places name.
+
+// CRegisterClass is which registers of a target a convention counts together: those of whole numbers and addresses, or those of
+// floats.
+enum CRegisterClass
+	word
+	float
+end 'CRegisterClass'
+
+// CPlace is where a piece lies at the call: in the register of a class whose index, in the convention's own order of its argument or
+// its result registers, this is, or in memory, as many bytes past the start of the stack arguments.
+union CPlace
+	register(class CRegisterClass, index Count)
+	stack(offset Count)
+
+	function onStack() returns bool
+		return match self 'place'
+			register(_, _) gives false
+			stack(_) gives true
+		end 'place'
+	end 'onStack'
+end 'CPlace'
+
+// CPiece is a part of a value that one register or one place of the stack holds: how many bytes from the value's start it lies, and
+// how many bytes of the value it has.
+type CPiece
+	var offset as Count
+	var bytes as ast.CTypeBytes
+	var place as CPlace
+
+	static function make(offset Count, bytes ast.CTypeBytes, consumes place CPlace) returns CPiece
+		return CPiece{offset: offset, bytes: bytes, place: place}
+	end 'make'
+end 'CPiece'
+
+typealias CPieces = Array with CPiece
+
+// CPassing is how an argument is passed: the value itself, in pieces, or the address of a copy that the caller makes of it.
+union CPassing
+	pieces(pieces CPieces)
+	copyAddress(place CPlace)
+end 'CPassing'
+
+typealias CPassings = Array with CPassing
+
+// CReturning is how a result comes back: in the pieces of result registers, or in memory of the caller's, whose address the call is
+// given as an argument before the first (hiddenArgument) or in a register that the convention keeps for it (addressRegister).
+union CReturning
+	nothing
+	pieces(pieces CPieces)
+	hiddenArgument(place CPlace)
+	addressRegister
+end 'CReturning'
+
+// CCallPlaces is a row of the table: how each argument is passed and the result comes back, and how many bytes the stack arguments
+// have.
+type CCallPlaces
+	var args as CPassings
+	var result as CReturning
+	var stackBytes as Count
+
+	static function make(consumes args CPassings, consumes result CReturning, stackBytes Count) returns CCallPlaces
+		return CCallPlaces{args: args, result: result, stackBytes: stackBytes}
+	end 'make'
+end 'CCallPlaces'
+
+// foreignCallPlaces is the row of a signature on a target.
+function foreignCallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
+	return match platform.arch 'arch'
+		x64 gives x64CallPlaces(signature, platform: platform)
+		arm64 or
+		wasm32 gives panic("backend: the table of C's conventions has none for {platform.name()}")
+	end 'arch'
+end 'foreignCallPlaces'
+
+function x64CallPlaces(signature ast.ForeignSignature, platform ast.Target) returns CCallPlaces
+	return match platform.system 'system'
+		windows gives win64CallPlaces(signature)
+		linux or
+		macos or
+		wasi gives panic("backend: the table of C's conventions has none for {platform.name()}")
+	end 'system'
+end 'x64CallPlaces'
+
+// win64CallPlaces is Win64's: an argument's position among all of them is the index of its register, of whichever class, or past the
+// registers its word of the stack.
+function win64CallPlaces(signature ast.ForeignSignature) returns CCallPlaces
+	var args = CPassings.create(0)
+	var stackBytes = 0 as Count
+	for (i, value) in signature.args.enumerated() 'args'
+		let class = win64Class(value)
+		if i < x64WindowsHostArgCount 'register'
+			args.push(CPassing.pieces([scalarPiece(value, place: CPlace.register(class, index: i as Count))]))
+			continue 'args'
+		end 'register'
+		args.push(CPassing.pieces([scalarPiece(value, place: CPlace.stack(stackBytes))]))
+		stackBytes = addCounts(stackBytes, b: wordBytes)
+	end 'args'
+	let result = match signature.result 'result'
+		some(value) gives CReturning.pieces([scalarPiece(value, place: CPlace.register(win64Class(value), index: 0))])
+		none gives CReturning.nothing
+	end 'result'
+	return CCallPlaces.make(args, result: result, stackBytes: stackBytes)
+end 'win64CallPlaces'
+
+function win64Class(value ast.CValue) returns CRegisterClass
+	if value.isRecord then panic("backend: the table of C's conventions has no record by value of Win64")
+	return classOf(value.scalarType())
+end 'win64Class'
+
+// scalarPiece is the one piece of a scalar.
+function scalarPiece(value ast.CValue, consumes place CPlace) returns CPiece
+	return CPiece.make(0, bytes: value.scalarType().size(), place: place)
+end 'scalarPiece'
+
+// classOf is the class of the registers that every convention passes and returns a scalar of the type in.
+function classOf(t ast.CType) returns CRegisterClass
+	return match t 'type'
+		float32 or
+		float64 gives CRegisterClass.float
+		int8 or
+		int16 or
+		int32 or
+		int64 or
+		uint8 or
+		uint16 or
+		uint32 or
+		uint64 or
+		byteBool or
+		pointer gives CRegisterClass.word
+	end 'type'
+end 'classOf'
