@@ -1,0 +1,115 @@
+// Tasks that send a slow service one message after another go by turns: one whose share is spent waits behind those that wait. With no such
+// rule the service handles a turn's worth of one task's messages in a row while the others wait for their turn at the service or, let go in
+// good time, for a processor, which the one that runs keeps until it has filled the queue. Each message lasts longer than a share is worth, by
+// the clock that the service's speed is read from, so the share is one message on any machine, and what is held is the order of the messages.
+// Every task waits at its first send before the service goes on, and the last messages, which may go beside too few tasks, are not held.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> the tasks sent by turns
+
+let senders = 8 as Count
+
+let sendsEach = 64 as Count
+
+// How many messages have their order held.
+let heldTo = 384 as Count
+
+// leastTurns is how often another task's message comes next among them, at the least. By rows of half a turn, the shortest where a task sends
+// for as long as it finds room, it is 12; by the parts of the room that eight tasks have, 77.
+let leastTurns = 30 as Count
+
+// The words that the messages share: the sender of the last, how many were handled, and how often the sender was another than the last's.
+let lastOffset = 0 as Count
+
+let handledOffset = wordBytes
+
+let turnsOffset = 2 * wordBytes
+
+let sharedBytes = 3 * wordBytes
+
+typealias GreenThreads = Array with Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	for _ in 0 upto slowingLine 'fill'
+		handPlace(svc, code: __Raw.codeAddress("lasts"))
+	end 'fill'
+	let shared = alloc(sharedBytes)
+	for offset in [lastOffset, handledOffset, turnsOffset] 'words'
+		__Raw.storeWord(shared, offset: offset, value: 0)
+	end 'words'
+	var greens = GreenThreads.create(0)
+	for _ in 0 upto senders 'start'
+		let g = greenSpawn(__Raw.codeAddress("sends"))
+		greenSetArgument(g, index: 0, value: svc)
+		greenSetArgument(g, index: 1, value: shared)
+		greenReady(g)
+		awaitSlowed(g)
+		greens.push(g)
+	end 'start'
+	hold.ends()
+	for g in greens 'await'
+		_ = greenAwait(g)
+	end 'await'
+	endsByLast(svc)
+	let turns = __Raw.loadWord(shared, offset: turnsOffset)
+	free(shared)
+	hold.forget()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	if turns < leastTurns then panic("{heldTo} messages went in {turns} rows of one task's each")
+	print("the tasks sent by turns\n")
+	return 0
+end 'main'
+
+// Each message's word is the address of its sender's own, which holds the address of the shared ones.
+function sends(g Count) returns Count
+	let own = alloc(wordBytes)
+	__Raw.storeWord(own, offset: 0, value: greenArgument(g, index: 1))
+	for _ in 0 upto sendsEach 'each'
+		_ = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("step"), word: own)
+	end 'each'
+	// The last message frees it.
+	_ = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("last"), word: own)
+	return 0
+end 'sends'
+
+// spins keeps a message busy for longer than a share is worth.
+function spins()
+	let until = __Raw.wrappingAdd(monotonicNanos(), right: shareNanos)
+	while monotonicNanos() < until 'busy'
+		__Raw.spinPause()
+	end 'busy'
+end 'spins'
+
+// lasts is one of the messages that the service holds as the tasks come.
+function lasts(record Count) returns Count
+	handStarts(record)
+	spins()
+	handEnds(record)
+	return 0
+end 'lasts'
+
+function step(record Count) returns Count
+	handStarts(record)
+	spins()
+	let sender = handWord(record)
+	let shared = __Raw.loadWord(sender, offset: 0)
+	let handled = addWord(shared, offset: handledOffset, change: 1)
+	let other = __Raw.atomicExchange(shared, offset: lastOffset, value: sender) != sender
+	if other and handled <= heldTo then _ = addWord(shared, offset: turnsOffset, change: 1)
+	handEnds(record)
+	return 0
+end 'step'
+
+function last(record Count) returns Count
+	handStarts(record)
+	free(handWord(record))
+	handEnds(record)
+	return 0
+end 'last'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,207 @@
+// A start that leaves half a turn lets go, in one batch, as many of the oldest tasks as fill the pace by their shares, and sets the share that
+// each has in force: no limit lets one go; a share of 17 two, and a third waits; a share of one all of two, each then with an equal part of the
+// room, so that they do not run the service dry; and a task let go before that has not run on yet has its part of it too. An empty queue lets
+// one go, whatever the share and the places on their way. A start that passes one task's mark with more than half a turn left lets go no task whose
+// own mark is ahead. What a service's speed gives is a function of the time and the starts since the last reading of the clock.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> no limit: 1 of 2 went, and the share in force is none
+//> a share of 17: 2 of 3 went, and the share in force is 17
+//> a share of 1: 2 of 2 went, and the share in force is 17
+//> a start that passed one mark of two let one go
+//> a task let go before has its part of the room
+//> an empty queue let one of two go, and that one's message the other
+//> the share of a speed is right at its edges, and is read anew after 32 starts, or 256 without a limit
+
+typealias GreenThreads = Array with Count
+
+// readLate is how many starts pass before the test names the share, so that fewer than slackLine lie between and the clock is not read.
+let readLate = 20 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	leavesHalf("no limit", share: noShare, tasks: 2, go: 1, inForce: noShare)
+	leavesHalf("a share of 17", share: 17, tasks: 3, go: 2, inForce: 17)
+	leavesHalf("a share of 1", share: 1, tasks: 2, go: 2, inForce: 17)
+	passesOneMark()
+	sharesWithLetGo()
+	emptiesQueue()
+	measures()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function leavesHalf(name String, share Count, tasks Count, go Count, inForce Count)
+	let scheduler = schedulerOfThread()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: readLate)
+	let late = Hold.queued(svc)
+	fills(svc, n: slackLine - readLate - 2)
+	let atSlack = Hold.queued(svc)
+	fills(svc, n: slackLine)
+	let tally = Tally.make(tasks)
+	var greens = GreenThreads.create(0)
+	for _ in 0 upto tasks 'tasks'
+		greens.push(startSender(svc, tally: tally))
+	end 'tasks'
+	hold.ends()
+	late.awaits()
+	shareIs(svc, share: share)
+	let before = putInBatches(scheduler)
+	late.ends()
+	atSlack.awaits()
+	var gone = 0 as Count
+	for g in greens 'gone'
+		if not waitsOn(svc, g: g) then gone = __Raw.wrappingAdd(gone, right: 1)
+	end 'gone'
+	let beside = __Raw.wrappingSub(putInBatches(scheduler), right: before)
+	if gone != go then panic("{name}: {gone} of {tasks} tasks went, not {go}")
+	if __Raw.wrappingAdd(beside, right: 1) != go then panic("{name}: {beside} of the tasks went beside another in their batch")
+	let force = __Raw.loadAcquire(svc, offset: serviceShareOffset)
+	if force != inForce then panic("{name}: the share in force is {force}")
+	let said = "none" if force == noShare else "{force}"
+	print("{name}: {go} of {tasks} went, and the share in force is {said}\n")
+	atSlack.ends()
+	for g in greens 'await'
+		_ = greenAwait(g)
+	end 'await'
+	endsByLast(svc)
+	hold.forget()
+	late.forget()
+	atSlack.forget()
+	tally.forget()
+end 'leavesHalf'
+
+function passesOneMark()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine - 2)
+	let late = Hold.queued(svc)
+	let atMark = Hold.queued(svc)
+	let tally = Tally.make(2)
+	let first = startSender(svc, tally: tally)
+	fills(svc, n: 1)
+	let second = startSender(svc, tally: tally)
+	fills(svc, n: slowingLine)
+	hold.ends()
+	late.awaits()
+	shareIs(svc, share: 1)
+	late.ends()
+	atMark.awaits()
+	if waitsOn(svc, g: first) then panic("a task waits past its mark")
+	if not waitsOn(svc, g: second) then panic("a task went before its mark, beside one that went at its own")
+	atMark.ends()
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+	endsByLast(svc)
+	hold.forget()
+	late.forget()
+	atMark.forget()
+	tally.forget()
+	print("a start that passed one mark of two let one go\n")
+end 'passesOneMark'
+
+function sharesWithLetGo()
+	let svc = newHandService()
+	let hold = LetGo.make(svc)
+	let tally = Tally.make(3)
+	let task = newWord()
+	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
+	hold.letsGo(svc, task: task, behind: 0)
+	shareIs(svc, share: 1)
+	// The start of its first message passes its mark. It leaves four, whose room of five is for the two.
+	let sender = startsSends(svc, tally: tally, n: 2)
+	if not waitsAtSend(sender) then panic("a task sent past its share beside one that waits")
+	let after = Hold.queued(svc)
+	fills(svc, n: 3)
+	hold.ends()
+	after.awaits()
+	if waitsOn(svc, g: sender) then panic("a task waits past its mark")
+	let force = __Raw.loadAcquire(svc, offset: serviceShareOffset)
+	if force != 3 then panic("a task has a share of {force} of the room of five that it fills with another")
+	after.ends()
+	if greenAwait(sender) != 2 then panic("a send that nothing cancels is refused")
+	if not (await waiting) then panic("a send whose task was let go lost its place")
+	endsByLast(svc)
+	hold.forget()
+	after.forget()
+	tally.forget()
+	free(task)
+	print("a task let go before has its part of the room\n")
+end 'sharesWithLetGo'
+
+// Two places whose messages are not queued yet keep both tasks' marks ahead of all that starts before the queue empties.
+function emptiesQueue()
+	let svc = newHandService()
+	let hold = LetGo.make(svc)
+	let tally = Tally.make(5)
+	let task = newWord()
+	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
+	hold.letsGo(svc, task: task, behind: 0)
+	for _ in 0 upto 2 'places'
+		if servicePlace(handleOf(svc), refuseBehind: false) != sendAccepted then panic("a live service refused a place")
+	end 'places'
+	shareIs(svc, share: 1)
+	let first = startsSends(svc, tally: tally, n: 2)
+	if not waitsAtSend(first) then panic("a task sent past its share beside one that waits")
+	let second = startsSends(svc, tally: tally, n: 2)
+	if not waitsAtSend(second) then panic("a task sent past its share beside two that wait")
+	hold.ends()
+	// The coroutine's message, which would pass the marks, does not come while main keeps their strand.
+	awaitSent(first)
+	awaitSent(second)
+	if greenAwait(first) != 2 or greenAwait(second) != 2 then panic("a send that nothing cancels is refused")
+	if not (await waiting) then panic("a send whose task was let go lost its place")
+	for _ in 0 upto 2 'queued'
+		serviceAcquire(handRecord(svc, code: __Raw.codeAddress("doesNothing")), goesOn: unset)
+	end 'queued'
+	endsByLast(svc)
+	hold.forget()
+	tally.forget()
+	free(task)
+	print("an empty queue let one of two go, and that one's message the other\n")
+end 'emptiesQueue'
+
+function measures()
+	// 32 starts in so many nanoseconds.
+	expectShare(0, share: noShare)
+	expectShare(31, share: noShare)
+	expectShare(32 * 606, share: noShare)
+	expectShare(32 * 607, share: 32)
+	expectShare(32 * 10000, share: 2)
+	expectShare(32 * 20000, share: 1)
+	expectShare(32 * 20001, share: 1)
+	expectShare(allBits, share: 1)
+	let svc = newHandService()
+	expectReads(svc, held: fullShare, starts: slackLine - 1, reads: false)
+	expectReads(svc, held: fullShare, starts: slackLine, reads: true)
+	expectReads(svc, held: noShare, starts: quickStarts - 1, reads: false)
+	expectReads(svc, held: noShare, starts: quickStarts, reads: true)
+	__Raw.storeWord(svc, offset: serviceHandledOffset, value: 0)
+	endsByLast(svc)
+	print("the share of a speed is right at its edges, and is read anew after {slackLine} starts, or {quickStarts} without a limit\n")
+end 'measures'
+
+function expectShare(nanos Count, share Count)
+	let got = shareOf(nanos, started: slackLine)
+	if got != share then panic("{slackLine} starts in {nanos} ns give a share of {got}, not {share}")
+end 'expectShare'
+
+// expectReads holds whether so many starts since the last reading have the clock read, which leaves its time and the starts of it.
+function expectReads(svc Count, held Count, starts Count, reads bool)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: held)
+	__Raw.storeWord(svc, offset: serviceShareReadAtOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceHandledOffset, value: starts)
+	let share = shareMeasured(svc)
+	let read = __Raw.loadWord(svc, offset: serviceShareReadAtOffset) != 0
+	if read != reads then panic("{starts} starts with a share of {held} read the clock: {read}")
+	if not reads and share != held then panic("a share that is not read anew is {share}, not {held}")
+	if reads and __Raw.loadWord(svc, offset: serviceShareHandledOffset) != starts then panic("a reading left the count of starts of the one before")
+	if __Raw.loadWord(svc, offset: serviceShareMeasuredOffset) != share then panic("the share measured is not kept")
+end 'expectReads'
+
+// unsupported-targets: wasm32-wasi

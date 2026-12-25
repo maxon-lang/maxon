@@ -19,19 +19,29 @@
 //   The length rule bounds the queue in messages, whatever the speeds; the turn rule slows senders sooner where the
 //   service runs whole turns without catching up. underLoad, the backlog policies and the sheds see it behind for as long. What is left
 //   counts the posted messages with the sent ones, so a service with a backlog of posted messages alone is behind too.
-// - The place of a slowed task slows nobody while it is parked: from the task's reserve until the task runs on from its send,
-//   let go or not (keptPlace). A mute lets go every task slowed on a service, and the first to run would else be slowed at
-//   its next send by the places of the rest, whose messages are not queued, and so would each after it.
+// - The place of a slowed task is in no length and no mark while it is parked: from the task's reserve until the task runs on from its
+//   send, let go or not (keptPlace). A mute lets go every task slowed on a service, and the first to run would else find it behind at
+//   its next send by the places of the rest, whose messages are not queued, and so would each after it. What a parked place says is that
+//   a task waits: a task that sends beside one has only its share (below).
 // - A slowed sender waits until the receiver has started the messages counted ahead of it as it was slowed, its mark; a mark is the count
 //   of the receiver's started messages plus the gate's places that are queued or on their way and the posted messages
 //   queued (slowedMark), taken under the lock of the receiver's list. So a service that never gets ahead of its own posted messages (timers
 //   re-armed in their handlers faster than it handles them, readiness) still lets a sender go once it has worked through what was ahead
 //   of it, where an empty queue never comes.
-// - The slowed tasks of a service go one at a time, the oldest first, so that each finds room for many messages before it is slowed
-//   again, and a sender that runs beside its receiver does not park at every message (taskLeaves). One goes as a start leaves slackLine
-//   messages, as a start passes its mark, and as the queue empties. Once one has gone, the next goes at a start no sooner than the
+// - The slowed tasks of a service go at a pace, the oldest first, so that each finds room for many messages before it is slowed
+//   again, and a sender that runs beside its receiver does not park at every message (tasksLeave). The oldest goes as a start leaves
+//   slackLine messages, as a start passes its mark, and as the queue empties. Once it has gone, the next goes at a start no sooner than the
 //   receiver has started what was queued of sent messages then, slackLine at most, and one more. So a task goes once what was ahead of it
 //   has started and the older tasks have gone, each at most slackLine + 1 starts after the last.
+// - While others wait, a task sends for shareNanos of its receiver's time, its share, and then waits its turn behind them, though the
+//   receiver is not behind (shareSpent, waitsItsTurn). A task waits from its slowed send until it runs on from it: one that was let go may
+//   wait for a processor for longer than it did for its receiver, and the one that has the processor would fill the queue meanwhile, again and
+//   again. The share is in messages, by the speed that the releases measure (shareMeasured), and a release lets as many of the oldest go as fill
+//   its pace by their shares (roomLeaves), so a slow service handles its tasks' messages by turns and a quick one, whose share is no
+//   limit, for as long as each finds room. A list that holds a service gives none, and a service has none. underLoad, the backlog policies and
+//   the sheds see nothing of it: a service with a short queue has room for work. In Go the receiver takes the value of the oldest
+//   sender that waits itself (chan.go, recv), which is what makes the senders of a channel take turns; here a message is made once
+//   its place is taken, so a sender that waits has none to take.
 // - A list that holds a service as well goes by the marks alone, several at once: a start lets go, in the order they were slowed, the
 //   senders whose marks it has passed, and an empty queue all of them. A service is not paced: it sends on until a handler ends, and
 //   its receiver's bound counts on L (below) for each of its releases.
@@ -55,8 +65,8 @@
 //   (letSendersGo), since it may never run again. Nor is it slowed itself from then on (letGoOfReceiver): a closed mailbox
 //   takes no more, so there is no source to slow, and its end would wait for a receiver that may be waiting for that end.
 //   What it still runs, its messages, their unrun bodies and its finish, sends as before, and each send is queued.
-// - A send of a cancelled task fails, with SendError.cancelled, only where it would be slowed: a task whose coroutine was
-//   cancelled takes no place where its receiver slows senders (serviceReserve), and a cancel of a task parked at a send, or
+// - A send of a cancelled task fails, with SendError.cancelled, only where it would wait: a task whose coroutine was
+//   cancelled takes no place where its receiver slows senders or its share is spent (serviceReserve), and a cancel of a task parked at a send, or
 //   deciding to park, gives its place back and ends the wait (cancelSendWait, parkSender). A send that is not slowed queues
 //   whether its task was cancelled or not: a cancel ends waits, and a cancelled coroutine runs on to the end of its own code,
 //   which may end a linear value it holds by sending it. So no cancelled task waits on a receiver, and none takes a place
@@ -71,13 +81,15 @@
 // slowed one once it is let go and a service's at once, so the messages it sent before the slowed one were queued when it
 // took the lock to be listed, and the ones queued then are the first of those its mark counts to start. So a sender let
 // go by its mark, or by an empty queue, has every message it sent before the slowed one started. A sender let go by its
-// receiver's own mute (muteService) or close has no such promise, and neither has a task let go because slackLine messages are left, which
-// alone is a low release below: at most slackLine places are unparked as the lock's holder decides it. Slowed sends alone move a
+// receiver's own mute (muteService) or close has no such promise, and neither has one of the tasks let go because slackLine messages are left,
+// which alone is a low release below: at most slackLine places are unparked as the lock's holder decides it. Slowed sends alone move a
 // service's mark, so L for a service is of what it sent before its last slowed send. A task whose cancel ends its park holds no place of it.
 // A message whose loop sends from several parts at once has besides one place of each other part on its way.
 //
-// The bounds hold for every sender, cancelled or not: a send of a cancelled task takes a place only where it is not slowed,
-// as any send does.
+// The bounds hold for every sender, cancelled or not: a send of a cancelled task takes a place only where it does not wait,
+// as any send does. And they hold whatever the share, which only adds parks: a send that waits its turn has its place parked from its reserve
+// and a mark on the ring, as a slowed one, so it is a slowed one in what follows, and one that goes on unparked still found fewer than T
+// unparked places and no flag.
 //
 // Tasks only, to a service that sends to none, so is never muted: T + 2 * tasks - 1. Let s be the last time a send was found
 // to go on unparked: unslowed, by its reserve, which found fewer than T unparked places and no flag, or slowed and found
@@ -87,9 +99,10 @@
 // of a message r, every message before r has started, so where it sent two or more after s, only the last two are left, and where
 // it sent one, that one and the place it had parked at s. The sender of s makes it one fewer: its place at s is among the T,
 // so it had none parked besides, and once it has sent two after s, that place has started. With one, let l be the last: at most slackLine
-// places are unparked at l, and each task has at most one parked, the one that l lets go among them. Every release after l has L, so the
+// places are unparked at l, and each task has at most one parked, those that l lets go among them. Every release after l has L, each task of
+// one by its own mark, so the
 // same count gives slackLine and two for each task, which is below the bound because slackLine is below T. The bound is reached: a task
-// let go sends T before the others run, and is parked at its next send; each other that had been let go before it then queues the message it
+// with no share that is let go sends T before the others run, and is parked at its next send; each other that had been let go before it then queues the message it
 // was slowed at and is parked at its next.
 //
 // A message on its way to the queue as its sender's mark is passed, which posted messages queued after the mark may have
@@ -97,7 +110,7 @@
 // queued before its mark was taken, and the bounds count each sender's one place on its way already. Here it is one of the
 // two of its task.
 //
-// A relay, which one task alone sends to: T + 2. With s as above, the count at s is at most T, that send's own place being
+// A relay, which one task alone sends to: T + 2. No send of the task waits its turn, since no other's place is parked. With s as above, the count at s is at most T, that send's own place being
 // the one the task may have parked, and each of the task's sends r1 ... rb after s parks it; let e(j) be the release of the
 // park of rj, and e(q) the last of them before e(b) that is no mute. The releases e(q+1) ... e(b-1) are then the relay's mutes, and
 // between two of its mutes the relay runs a handler of a message started after e(q), so at least b - q - 2 have started since e(q). Where
@@ -146,6 +159,14 @@
 // takes that lock whenever a sender waits (sendersWait): a task from its reserve on, before it decides under the lock and joins the
 // ring, so none joins unseen after the last start.
 //
+// A task that waits its turn joins the ring of a service that need not be behind, so it looks for a message there, under the lock and with its
+// place, parked, in the gate since its reserve: it joins only where the mailbox's tail names one (waitsItsTurn), and goes on else. The
+// release that empties the queue takes the tail to notQueued first and reads the gate after. Both the reserve and that step are locked
+// operations, and both loads after them acquires, which no target takes ahead of them, so one of the two sees the other. Where the release
+// sees the place, it comes for the lock: once the task has joined, it finds it on the ring; where it is first, the task finds the tail empty,
+// or a message queued since, whose release is still to come. And its mark is as finite as a slowed task's. The clock says how many go at a
+// release and how long each sends, never whether one goes.
+//
 // An empty queue takes a list that holds a service whole, and one task of a list of tasks. That task is then the chain: its message
 // comes, and the start or the release after it lets the next go, so an idle service that somebody waits on always has a task let go whose
 // message is still to come, or a thread on its way to its lock. What a task let go does before its message comes is wait for its strand,
@@ -177,7 +198,7 @@
 // of them that are parked: the places of slowed tasks that have not run on from their sends, a serviceParkedUnit each, which
 // a slowed task's own compare-exchange of the gate adds with its place (serviceReserve) and the task itself takes off as it
 // goes on (keptPlace), so a place let go is still parked until its task runs. A parked place is no message queued or on its
-// way, so it slows nobody (slowsAt) and no mark counts it (countedAhead).
+// way, so no length (slowsAt) and no mark counts it (countedAhead); while there is one, a task has only its share (serviceReserve).
 let serviceEndStarted = 0x8000000000000000 as Count
 
 let serviceClosed = 0x4000000000000000 as Count
@@ -204,6 +225,19 @@ let slackLine = slowingLine / 2
 
 // noMark is a service's serviceReleaseAtOffset while no sender is slowed on it: no count of starts reaches it.
 let noMark = 0xffffffffffffffff as Count
+
+// A task's share of its receiver, while others wait beside it, is shareNanos of the receiver's time, in messages. The time bounds what the
+// turns cost, a park and a wake each, to a few hundredths of the receiver's; it stays well above what a release of a crowd costs, or quick
+// messages would go by turns too. A share of fullShare or more, as many starts as lie between two releases at most, is no limit (noShare).
+let shareNanos = 20000 as Count
+
+let fullShare = slackLine + 1
+
+let noShare = noMark
+
+// quickStarts is how many starts of a service whose tasks have no share pass between two readings of the clock, which can be a system
+// call: a slow service is read again once slackLine have.
+let quickStarts = 4 * turnBehaviours
 
 // The words rt.service.reserve gives: the service's record where it took a place, an address of the service table, which
 // is above the first page (sendRecordFloor in maxon-bin/ir/services.maxon), or the case of SendError plus 1 (sendServiceStopped
@@ -264,6 +298,10 @@ function initServiceRecord(svc Count, state Count, pending Count, name Count)
 	__Raw.storeWord(svc, offset: serviceReleaseAtOffset, value: noMark)
 	__Raw.storeWord(svc, offset: serviceMutedOffset, value: noSender)
 	__Raw.storeWord(svc, offset: serviceRingServicesOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceShareOffset, value: noShare)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: fullShare)
+	__Raw.storeWord(svc, offset: serviceShareReadAtOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: 0)
 	__Raw.storeWord(svc, offset: serviceMostOffset, value: 0)
 	__Raw.storeWord(svc, offset: serviceLinkOffset, value: noSender)
 	__Raw.storeWord(svc, offset: serviceWaitOffset, value: waitNone)
@@ -282,8 +320,9 @@ end 'initServiceRecord'
 // operation on the gate when no other send races it. The word it took the place with slows the sender (slowsAt); a word under
 // slowingLine holds no flag, no parked place and too few places to, which one comparison tells. A slowed task, which parks
 // with its place taken and its message not queued, adds a serviceParkedUnit in the same exchange, so that whoever reads the
-// gate sees the place and that it is not queued at once (slowedMark). A task whose coroutine was cancelled takes no place
-// where it would be slowed, and its send fails with sendCancelled; one cancelled after this look is refused where it parks
+// gate sees the place and that it is not queued at once (slowedMark). A task that has sent its share while a slowed task's place is parked
+// is slowed too, and the exchange that takes the place of one within it is counted, once a send. A task whose coroutine was cancelled takes no
+// place where it would be slowed, and its send fails with sendCancelled; one cancelled after this look is refused where it parks
 // (parkSender).
 function serviceReserve(given Count) returns Count
 	let handle = serviceRecord(given)
@@ -293,17 +332,24 @@ function serviceReserve(given Count) returns Count
 	var asked = false
 	while true 'gate'
 		var slowed = false
+		var shares = false
 		var desired = __Raw.wrappingAdd(gate, right: 1)
 		if gate >= slowingLine 'looks'
 			if gate >= serviceClosed then return sendStopped
 			slowed = slowsAt(gate, line: slowingLine)
-			if slowed 'slowed'
+			// Neither long nor flagged, the gate holds a slowed task's parked place.
+			shares = not slowed and __Raw.loadAcquire(handle, offset: serviceShareOffset) != noShare
+			if slowed or shares 'slowed'
 				if not asked 'ask'
 					parks = sendParks()
 					asked = true
 				end 'ask'
-				if parks 'task'
-					if isCancelled(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)) then return sendCancelled
+				if shares 'share'
+					slowed = parks and shareSpent(handle, g: greenCurrent())
+					shares = parks and not slowed
+				end 'share'
+				if parks and slowed 'task'
+					if isCancelled(greenCurrent()) then return sendCancelled
 					desired = __Raw.wrappingAdd(desired, right: serviceParkedUnit)
 				end 'task'
 			end 'slowed'
@@ -311,6 +357,7 @@ function serviceReserve(given Count) returns Count
 		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: desired)
 		if seen == gate 'taken'
 			notePlace(handle, gate: gate)
+			if shares then _ = addWord(greenCurrent(), offset: greenSentOffset, change: 1)
 			if slowed 'behind'
 				countSlowedSend()
 				if not senderSlowed(handle, parks: parks) then return sendCancelled
@@ -322,6 +369,11 @@ function serviceReserve(given Count) returns Count
 	panic("a send's exchange of the gate ended without a place or a refusal")
 end 'serviceReserve'
 
+// shareSpent is whether a task has sent a service its share of messages since it was last let go.
+function shareSpent(svc Count, g Count) returns bool
+	return __Raw.loadWord(g, offset: greenSentOffset) >= __Raw.loadAcquire(svc, offset: serviceShareOffset)
+end 'shareSpent'
+
 // slowsAt is whether the gate of an open service says that it is behind, at a line of places: it is behind by its turns or
 // muted, or holds that many messages queued or on their way. The one rule of who slows a send, at slowingLine, and of when
 // the backlog policies and underLoad() answer, at turnBehaviours.
@@ -331,8 +383,13 @@ end 'slowsAt'
 
 // unparkedPlaces is how many of a gate's places are of messages queued or on their way to the queue.
 function unparkedPlaces(gate Count) returns Count
-	return __Raw.wrappingSub(gate and serviceQueued, right: (gate and serviceParked) / serviceParkedUnit)
+	return __Raw.wrappingSub(gate and serviceQueued, right: parkedPlaces(gate))
 end 'unparkedPlaces'
+
+// parkedPlaces is how many of a gate's places are of slowed tasks that have not run on from their sends.
+function parkedPlaces(gate Count) returns Count
+	return (gate and serviceParked) / serviceParkedUnit
+end 'parkedPlaces'
 
 // Backlog policies (docs/SUBSET.md, "Backlog policies"). A send of a kind whose type names a policy other than Keep takes its
 // place by serviceTryReserve, which is serviceReserve while the service is not behind, so such a send costs what any other
@@ -450,8 +507,7 @@ function serviceTakePending(state Count, slot Count) returns Count
 	return box
 end 'serviceTakePending'
 
-// serviceUnderLoad is whether the service that the running green thread works for slows its senders, as a send to it would
-// find; for a task it is false.
+// serviceUnderLoad is whether the service that the running green thread works for is behind; for a task it is false.
 function serviceUnderLoad() returns bool
 	let svc = runningService()
 	if svc == noService then return false
@@ -1448,7 +1504,7 @@ end 'sendParks'
 // senderSlowed is what a send to a service that is behind does to its sender, once its message has its place, and says whether
 // the send keeps it: another service that the sender works for is listed on it, to be muted at the end of a handler, and a task,
 // whose place the gate counts as parked (parks), parks until the receiver has started the messages it counted ahead of it,
-// unless its cancel gives the place back (parkSender).
+// unless it need not wait after all or its cancel gives the place back (parkSender).
 function senderSlowed(receiver Count, parks bool) returns bool
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -1525,7 +1581,8 @@ function listService(receiver Count, sender Count)
 		let joined = ringAdd(newest, entry: __Raw.wrappingAdd(sender, right: senderService))
 		__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: joined)
 		_ = addWord(receiver, offset: serviceRingServicesOffset, change: 1)
-		// A ring that holds a service goes by its marks, whatever pace its tasks went at (takeProgress).
+		// A ring that holds a service goes by its marks, whatever pace its tasks went at (takeProgress), and its tasks have no share.
+		__Raw.storeRelease(receiver, offset: serviceShareOffset, value: noShare)
 		__Raw.storeRelease(receiver, offset: serviceReleaseAtOffset, value: entryMark(senderLink(joined)))
 	end 'joins'
 	unlock(receiver, offset: serviceMutedLockOffset)
@@ -1590,7 +1647,8 @@ function unparkPlace(svc Count)
 	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: serviceParkedUnit))
 end 'unparkPlace'
 
-// parkSender parks a task on a receiver that is behind until the receiver lets it go: one of its starts, once it is the task's turn
+// parkSender parks a task on a receiver that is behind, or behind the others that wait there once its share is spent, until the receiver lets
+// it go: one of its starts, once it is the task's turn
 // (takeProgress), its empty queue, its mute or its close. A mark that counts nothing ahead is passed by the receiver's next start, or
 // its queue empties; the task parks all the same, since a task that went on at once while the receiver drains on, listed
 // on another, would hand it one more message each time it reached its last, and the drain would never end. The unmute that
@@ -1601,9 +1659,11 @@ end 'unparkPlace'
 // selectgo and the party that wakes it each decide by selectDone (select.go, chan.go).
 function parkSender(receiver Count, g Count) returns bool
 	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
+	endHold(false, hold: testHoldListing)
 	lock(receiver, offset: serviceMutedLockOffset)
 	let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
-	if not slowsSenders(receiver) 'caughtUp'
+	if not slowsSenders(receiver) and not waitsItsTurn(receiver, g: g) 'caughtUp'
+		__Raw.storeWord(g, offset: greenSentOffset, value: 1)
 		// Before the unlock, so that the next task to look finds the place on its way (the bounds in the header).
 		unparkPlace(receiver)
 		unlock(receiver, offset: serviceMutedLockOffset)
@@ -1623,6 +1683,15 @@ function parkSender(receiver Count, g Count) returns bool
 	parkAtSend(receiver, g: g)
 	return keptPlace(receiver, g: g)
 end 'parkSender'
+
+// waitsItsTurn is whether a task whose place is parked at a service that is not behind joins the service's ring all the same, asked under
+// the lock of the ring: it has sent its share, another task waits, and a message is queued. The last is what the progress argument in the
+// header stands on. A closed service holds nobody.
+function waitsItsTurn(svc Count, g Count) returns bool
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	if gate >= serviceClosed or parkedPlaces(gate) == 1 or not shareSpent(svc, g: g) then return false
+	return __Raw.loadAcquire(svc, offset: serviceTailOffset) != notQueued
+end 'waitsItsTurn'
 
 // parkAtSend is park of a task on a service's ring, with what others wait for from the task done before it waits for its strand: the
 // member that holds the strand may be in a blocking call for as long as it likes. So the rest of a mute's list that the task carries is
@@ -1645,10 +1714,11 @@ end 'parkAtSend'
 
 // keptPlace is whether a task let go from its slowed send goes on with its place, read once whoever let it go has unlocked:
 // not where its cancel gave the place back (sendWithdrawn), whose word it clears. The place it keeps is parked no longer from
-// here on: were it so from the task's letting go, the places of all the tasks a mute lets go would slow the first of
-// them to run at its next send, and each after it.
+// here on: were it so from the task's letting go, the places of all the tasks a mute lets go would have the receiver behind for the first of
+// them to run at its next send, and for each after it. The message that the place is of is the first of the task's share.
 function keptPlace(receiver Count, g Count) returns bool
 	if __Raw.loadWord(g, offset: greenSendOnOffset) != sendWithdrawn 'kept'
+		__Raw.storeWord(g, offset: greenSentOffset, value: 1)
 		unparkPlace(receiver)
 		return true
 	end 'kept'
@@ -1833,7 +1903,7 @@ function caughtUpIfSlowing(svc Count)
 		listedLetGo(svc, closed: false)
 		return
 	end 'whole'
-	let task = taskLeaves(svc, newest: newest)
+	let task = tasksLeave(svc, newest: newest, last: senderLink(newest), share: shareMeasured(svc))
 	unlock(svc, offset: serviceMutedLockOffset)
 	ready(__Raw.threadContext(), g: task)
 end 'caughtUpIfSlowing'
@@ -1861,17 +1931,71 @@ function ringCut(svc Count, newest Count, before Count, last Count)
 	if before == newest then __Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(after))
 end 'ringCut'
 
-// taskLeaves takes the oldest task off a ring of tasks, under the service's lock, and sets the pace of the next: it goes once its mark
-// is passed, and no sooner than the service has started what is queued now, slackLine of them at most, and one message more, which
-// gives this one's messages room. The pace is of the sent messages alone: a service whose own posted messages keep it busy has few,
-// and lets a task go at about each start.
-function taskLeaves(svc Count, newest Count) returns Count
-	let task = oldestLeave(svc, newest: newest, last: senderLink(newest))
-	let queued = unparkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset))
-	let paced = __Raw.wrappingAdd(__Raw.loadAcquire(svc, offset: serviceHandledOffset), right: __Raw.wrappingAdd(queued if queued < slackLine else slackLine, right: 1))
+// tasksLeave takes the oldest tasks up to last off a ring of tasks, under the service's lock, with the share each may send beside those
+// that wait, and sets the pace of the next: it goes once its mark is passed, and no sooner than the service has started the messages that
+// these make room for (releaseRoom).
+function tasksLeave(svc Count, newest Count, last Count, share Count) returns Count
+	__Raw.storeRelease(svc, offset: serviceShareOffset, value: share)
+	let list = oldestLeave(svc, newest: newest, last: last)
+	let paced = __Raw.wrappingAdd(__Raw.loadAcquire(svc, offset: serviceHandledOffset), right: releaseRoom(svc))
 	if paced > __Raw.loadWord(svc, offset: serviceReleaseAtOffset) then __Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: paced)
-	return task
-end 'taskLeaves'
+	return list
+end 'tasksLeave'
+
+// releaseRoom is how many messages start before the next release of a ring of tasks, and so how many those let go now are to send: what is
+// queued, slackLine at most, and one more. The queued are the sent messages alone: a service whose own posted messages keep it busy has
+// few, and lets a task go at about each start.
+function releaseRoom(svc Count) returns Count
+	let queued = unparkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset))
+	return __Raw.wrappingAdd(queued if queued < slackLine else slackLine, right: 1)
+end 'releaseRoom'
+
+// roomLeaves lets the oldest of a ring of tasks go, and as many of the next with a ground of their own as fill the room by their shares, in
+// one batch. Where too few wait to fill it, each has an equal part of the room, so that two senders do not run a slow service dry: a part among
+// all whose places are parked, since those let go before and not run on yet are to fill it too. left is how many messages are left,
+// countedAhead.
+function roomLeaves(svc Count, newest Count, left Count) returns Count
+	var share = shareMeasured(svc)
+	var last = senderLink(newest)
+	if share != noShare 'batch'
+		let handled = __Raw.loadWord(svc, offset: serviceHandledOffset)
+		let room = releaseRoom(svc)
+		var given = share
+		while given < room and last != newest and (left <= slackLine or entryMark(senderLink(last)) <= handled) 'more'
+			last = senderLink(last)
+			given = __Raw.wrappingAdd(given, right: share)
+		end 'more'
+		if given < room 'few'
+			let waiting = parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset))
+			let part = __Raw.wrappingAdd(try room / waiting otherwise panic("a task on a ring has no parked place"), right: 1)
+			if part > share then share = part
+		end 'few'
+	end 'batch'
+	return tasksLeave(svc, newest: newest, last: last, share: share)
+end 'roomLeaves'
+
+// shareMeasured is a task's share of a service by the service's speed since the last reading of the clock, under the service's lock, read
+// anew only once enough messages have started. A clock that stood still gives no limit, and one that jumped, or an idle hour, a share of
+// one until the next reading.
+function shareMeasured(svc Count) returns Count
+	let held = __Raw.loadWord(svc, offset: serviceShareMeasuredOffset)
+	let handled = __Raw.loadAcquire(svc, offset: serviceHandledOffset)
+	let started = __Raw.wrappingSub(handled, right: __Raw.loadWord(svc, offset: serviceShareHandledOffset))
+	if started < slackLine or (held == noShare and started < quickStarts) then return held
+	let now = nanotime(__Raw.threadContext())
+	let share = shareOf(__Raw.wrappingSub(now, right: __Raw.loadWord(svc, offset: serviceShareReadAtOffset)), started: started)
+	__Raw.storeWord(svc, offset: serviceShareReadAtOffset, value: now)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: handled)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: share)
+	return share
+end 'shareMeasured'
+
+// shareOf is how many messages a service that started so many in some nanoseconds starts in shareNanos, from 1 up, or noShare.
+function shareOf(nanos Count, started Count) returns Count
+	let share = try shareNanos / (nanos / started) otherwise fullShare
+	if share >= fullShare then return noShare
+	return 1 if share == 0 else share
+end 'shareOf'
 
 // entriesLeave is what a lock holder does under the lock for the entries of a service's ring from first up to last, which
 // leave it, or for a task that decided to join it and goes on instead, and gives the list of those its caller is to wake once it has
@@ -1946,8 +2070,8 @@ end 'cancelSendWait'
 // takeProgress is what the holder of a service does at a start that lets senders go (startPasses): under the lock, a service that has no
 // more than slackLine messages left is no longer behind, and whoever has a ground goes. In a ring that holds a service that is
 // every entry, oldest first, whose mark the service's started count has passed: the marks never fall along the ring (ringMark). A ring of
-// tasks lets one go, for its mark or for the slackLine or fewer that are left, and the next at a pace (taskLeaves), so that each goes on
-// for many messages before it waits again. With no ground none goes. The decision is the lock holder's, on what it reads
+// tasks lets the oldest go, for its mark or for the slackLine or fewer that are left, with as many more as roomLeaves finds, and the next at a
+// pace. With no ground none goes. The decision is the lock holder's, on what it reads
 // under the lock: what brought the start here may have passed.
 function takeProgress(svc Count)
 	lock(svc, offset: serviceMutedLockOffset)
@@ -1961,9 +2085,9 @@ function takeProgress(svc Count)
 		let tasks = __Raw.loadWord(svc, offset: serviceRingServicesOffset) == 0
 		if entryMark(oldest) > handled and not (tasks and left <= slackLine) 'early'
 			__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(oldest))
-		end 'early' else if tasks 'one'
-			list = taskLeaves(svc, newest: newest)
-		end 'one' else 'passed'
+		end 'early' else if tasks 'paced'
+			list = roomLeaves(svc, newest: newest, left: left)
+		end 'paced' else 'passed'
 			var last = oldest
 			while last != newest and entryMark(senderLink(last)) <= handled 'marks'
 				last = senderLink(last)

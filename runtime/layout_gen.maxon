@@ -216,8 +216,20 @@ let serviceWatchesOffset = 192 as Count
 // serviceWatchLockOffset is where a service holds the lock of its watches (serviceWatchesOffset), a runtime lock (lock2): only its holder changes the list, or the word by which a cancel or a telling service's end finds a watch on it.
 let serviceWatchLockOffset = 200 as Count
 
-// serviceRingServicesOffset is where a service holds how many of the senders on its ring (serviceMutedOffset) are services, changed under serviceMutedLockOffset: a ring of tasks alone goes one at a time.
+// serviceRingServicesOffset is where a service holds how many of the senders on its ring (serviceMutedOffset) are services, changed under serviceMutedLockOffset: a ring of tasks alone goes at a pace (takeProgress).
 let serviceRingServicesOffset = 208 as Count
+
+// serviceShareOffset is where a service holds the share in force, how many messages a task sends it while others wait before it waits its turn behind them, or noShare for no limit, written under serviceMutedLockOffset and read by each send that finds a slowed task's place in the gate.
+let serviceShareOffset = 216 as Count
+
+// serviceShareMeasuredOffset is where a service holds the share that its speed gave at the last reading of the clock (shareMeasured), written under serviceMutedLockOffset.
+let serviceShareMeasuredOffset = 224 as Count
+
+// serviceShareReadAtOffset is where a service holds the clock of that reading, in nanoseconds, 0 before the first.
+let serviceShareReadAtOffset = 232 as Count
+
+// serviceShareHandledOffset is where a service holds how many of its messages had started (serviceHandledOffset) at that reading.
+let serviceShareHandledOffset = 240 as Count
 
 // serviceBytes is the size of a service, a whole number of cache lines, so that a record's gate, handle and count of starts lie on one.
 let serviceBytes = 256 as Count
@@ -1737,8 +1749,11 @@ let greenReturnToOffset = 800 as Count
 // greenWatchOffset is where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
 let greenWatchOffset = 808 as Count
 
-// greenBytes is the size of a green thread's record.
-let greenBytes = 816 as Count
+// greenSentOffset is where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
+let greenSentOffset = 816 as Count
+
+// greenBytes is the size of a green thread's record, a multiple of 16 bytes.
+let greenBytes = 832 as Count
 
 // semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
 let semWaiterAddressOffset = 0 as Count
@@ -5781,7 +5796,7 @@ let testHoldAdoptCounted = 144115188344291328 as Count
 // testHoldFreeze is a bit of schedTestHoldsOffset: has the freeze of a dump ask the running green threads to stop until each has (freezeWorld), however long the host gives one of them no time, where it otherwise writes one that has not stopped within its rounds as running.
 let testHoldFreeze = 144115188612726784 as Count
 
-// testHoldListing is a bit of schedTestHoldsOffset: holds a service whose send finds its receiver behind once it has found itself not closed and before it is listed on the receiver (listService), as endHold holds it: a stop made there finds the service on no ring, so that only the release of its message lets it go, which no timing reaches for certain.
+// testHoldListing is a bit of schedTestHoldsOffset: holds a sender that is to wait on its receiver before it takes the lock of the receiver's list, as endHold holds it, which no timing reaches for certain: a service once it has found itself not closed (listService), so that a stop made there finds it on no ring and only the release of its message lets it go; and a task that has its place, parked, and has yet to decide (parkSender), so that the receiver can empty its queue or close there.
 let testHoldListing = 144115189149597696 as Count
 
 // testRefuseInputWrite is a bit of schedTestHoldsOffset: has the next write of the input of a child answer a refusal of the system's with no write made (holdTaken), which no child can cause: a run's, a queued payload's or a caller's own.

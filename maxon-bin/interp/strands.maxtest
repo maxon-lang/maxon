@@ -359,7 +359,7 @@ end 'threeTasks'
 function goneAt(mutates d SharedData, starts Count) returns String
 	var out = ""
 	for start in 1 to starts 'starts'
-		let gone = startTaken(d, posted: false, turn: runtimeTurn).count()
+		let gone = startTaken(d, posted: false, turn: runtimeTurn, share: noShare).count()
 		if gone > 0 then out = "{out}{start}:{gone} "
 	end 'starts'
 	return out
@@ -374,12 +374,59 @@ test 'slowed tasks go one at a time at the pace of half a turn'
 	if not d.senders.isEmpty() then panic("a task was left")
 end 'slowed tasks go one at a time at the pace of half a turn'
 
+// leftHalf is a service with a list of so many tasks, each with its place parked, at a start that leaves half a turn, and gives how many went
+// by a share and what each has in force, as `gone of tasks, share each`.
+function leftHalf(tasks Count, share Count) returns String
+	var entries = project.CountList.create(0)
+	for t in 1 to tasks 'tasks'
+		entries.push(taskSender(t))
+	end 'tasks'
+	var d = slowing(33, posted: 0, entries: entries)
+	d.parked = tasks
+	d.gate = try 33 + tasks otherwise panic("places past a word")
+	d.behind = true
+	let gone = startTaken(d, posted: false, turn: runtimeTurn, share: share).count()
+	let said = "none" if d.share == noShare else "{d.share}"
+	return "{gone} of {tasks}, {said} each"
+end 'leftHalf'
+
+test 'a start lets as many tasks go as fill half a turn by their shares'
+	table.assertEqStr(leftHalf(2, share: noShare), expected: "1 of 2, none each", label: "no limit")
+	table.assertEqStr(leftHalf(3, share: 17), expected: "2 of 3, 17 each", label: "two fill the room")
+	table.assertEqStr(leftHalf(40, share: 1), expected: "33 of 40, 1 each", label: "a start for each")
+	table.assertEqStr(leftHalf(2, share: 1), expected: "2 of 2, 17 each", label: "too few to fill the room")
+end 'a start lets as many tasks go as fill half a turn by their shares'
+
+test 'a task beside another whose mark is ahead goes alone, and a list with a service has no share'
+	var d = slowing(64, posted: 0, entries: [taskSender(1)] as project.CountList)
+	d.gate = 70
+	listSender(d, entry: taskSender(2))
+	d.parked = 2
+	d.gate = 200
+	for _ in 1 upto 64 'starts'
+		if not startTaken(d, posted: false, turn: runtimeTurn, share: 1).isEmpty() then panic("a task went before its mark")
+	end 'starts'
+	if startTaken(d, posted: false, turn: runtimeTurn, share: 1).count() != 1 then panic("the first mark let another number go than one")
+	if d.share == noShare then panic("a release of tasks leaves their share without a limit")
+	listSender(d, entry: serviceSender(7))
+	if d.share != noShare then panic("a list that holds a service has a share")
+end 'a task beside another whose mark is ahead goes alone, and a list with a service has no share'
+
+test 'the seeds draw each share of each turn, and none'
+	var drawn = ""
+	for k in 0 upto turnLimits * 3 'seeds'
+		let share = shareLimitOf(seedOfTest(k))
+		drawn = "{drawn}{turnLimitOf(seedOfTest(k))}:{"-" if share == noShare else "{share}"} "
+	end 'seeds'
+	table.assertEqStr(drawn, expected: "1:- 2:1 3:1 4:1 1:- 2:- 3:- 4:2 1:- 2:1 3:1 4:- ", label: "turns and shares")
+end 'the seeds draw each share of each turn, and none'
+
 test 'a service busy with posted messages lets a task go at about each start'
 	var d = slowing(0, posted: 40, entries: threeTasks())
 	var out = ""
 	for start in 1 to 42 'starts'
 		d.posted = 40
-		if not startTaken(d, posted: true, turn: runtimeTurn).isEmpty() then out = "{out}{start} "
+		if not startTaken(d, posted: true, turn: runtimeTurn, share: noShare).isEmpty() then out = "{out}{start} "
 	end 'starts'
 	table.assertEqStr(out, expected: "40 41 42 ", label: "posted")
 end 'a service busy with posted messages lets a task go at about each start'

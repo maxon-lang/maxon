@@ -942,7 +942,8 @@ end 'refusedClosed'
 
 // entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, or would slow a task
 // whose coroutine was cancelled, which it gives as the case of SendError plus 1, and else gives the service's record
-// (recordWord), and slows the sender of a service that is behind or muted (senderSlowed), as the runtime's serviceReserve.
+// (recordWord), and slows the sender of a service that is behind or muted (senderSlowed), or a task that has sent its share while others
+// wait, as the runtime's serviceReserve.
 function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let resumed = try resumedSend(vm, f: f, x: x)
 	if resumed then return
@@ -950,11 +951,17 @@ function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
 	if refusedClosed(vm, x: x, gate: gate) then return
-	let slowing = slowsSenders(vm, at: at)
-	if slowing and messageOf(vm, t: vm.cur) == 0 and isCancelled(vm) 'cancelled'
+	let behind = slowsSenders(vm, at: at)
+	let isTask = messageOf(vm, t: vm.cur) == 0
+	let shares = isTask and not behind and vm.h.sharedAt(at).parked > 0 and vm.h.sharedAt(at).share != noShare
+	let spent = shares and vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share
+	if isTask and (behind or spent) and isCancelled(vm) 'cancelled'
 		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
 		return
 	end 'cancelled'
+	// A service that holds no message holds nobody: none of its starts would let the task go (waitsItsTurn).
+	let slowing = behind or (spent and vm.h.sharedAt(at).queueCount() > 0)
+	if shares then vm.threadAt(vm.cur).sent = 1 if spent else table.successor(vm.threadAt(vm.cur).sent)
 	takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
@@ -974,6 +981,7 @@ function resumedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns bool th
 	if held != SendHold.placed then panic("interp: a send held what no send holds")
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
 	unparkPlace(vm.h.sharedAt(vm.h.oDataAt(svc)))
+	vm.threadAt(vm.cur).sent = 1
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	return true
 end 'resumedSend'
@@ -1167,7 +1175,7 @@ function startMessage(mutates vm Vm, svc Count, posted bool) returns Count throw
 	let at = vm.h.oDataAt(svc)
 	let wasBehind = vm.h.sharedAt(at).behind
 	let marks = vm.h.sharedAt(at).marks.clone()
-	let passed = startTaken(vm.h.sharedAt(at), posted: posted, turn: vm.turnLimit)
+	let passed = startTaken(vm.h.sharedAt(at), posted: posted, turn: vm.turnLimit, share: vm.shareLimit)
 	checkReleaseGrounds(vm, svc: svc, wasBehind: wasBehind, marks: marks, released: passed)
 	try unmuteEntries(vm, senders: passed)
 	vm.threadAt(vm.cur).svc = svc
@@ -1183,8 +1191,9 @@ end 'startMessage'
 // once those counted ahead of it have: the places of the gate, less the parked ones, of tasks that have not run on from their slowed
 // sends (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
 // A list that holds a service goes by the marks: a start that passes the oldest ones lets those senders go, in order, and an empty queue
-// lets them all go. A list of tasks alone goes one at a time: at its mark, as a start leaves half a turn, or as the queue empties, and
-// the next at a pace (taskTaken). No start of a service that is itself listed on another lets any go (startTaken). A mark counts the posted messages queued too, as the
+// lets them all go. A list of tasks alone goes the oldest first: at its mark, as a start leaves half a turn, or as the queue empties, as
+// many as fill the pace by their shares (roomTaken), and the next at that pace (tasksTaken). A task's share is what it sends while others
+// wait, then to wait its turn behind them, whether the service is behind or not; the runtime measures it by the clock, and a run draws it. No start of a service that is itself listed on another lets any go (startTaken). A mark counts the posted messages queued too, as the
 // runtime's does (countedAhead). A closed service slows nobody and is slowed by nobody: it is neither listed nor muted.
 let muteNone = 0 as Count
 
@@ -1197,6 +1206,16 @@ let turnLimits = 4 as Count
 function turnLimitOf(seed ir.Word) returns Count
 	return (ir.bitsOfWord(seed) mod turnLimits) + 1
 end 'turnLimitOf'
+
+// noShare is a share without a limit, the runtime's.
+let noShare = 0xffffffffffffffff as Count
+
+// shareLimitOf draws a share with the turn of a seed: from 1 to half the turn, or none. Each is one that some speed of the service gives.
+function shareLimitOf(seed ir.Word) returns Count
+	let limits = slackOf(turnLimitOf(seed))
+	let drawn = try (ir.bitsOfWord(seed) / turnLimits) mod table.successor(limits) otherwise panic("interp: a share of no turn")
+	return noShare if drawn == limits else table.successor(drawn)
+end 'shareLimitOf'
 
 // An entry of a service's senders is a service, senderTag times its object, or a thread, senderTag times its id plus 1.
 let senderTag = 2 as Count
@@ -1279,6 +1298,7 @@ function listSender(mutates d SharedData, entry Count)
 	d.senders.push(entry)
 	d.marks.push(mark)
 	if d.senders.count() == 1 or not isTaskSender(entry) then d.releaseAt = d.marks.first()
+	if not isTaskSender(entry) then d.share = noShare
 end 'listSender'
 
 // markAgain moves the mark of a listed service to what its receiver holds now, in its place on the list.
@@ -1306,25 +1326,49 @@ function listsService(d SharedData) returns bool
 	return false
 end 'listsService'
 
-// taskTaken takes the oldest of a list of tasks off it, and sets when the next goes, as the runtime's taskLeaves: at its mark, and not
-// before the messages sent and queued now, half a turn of them at most, and one more have started.
-function taskTaken(mutates d SharedData, turn Count) returns Count
-	_ = try d.marks.remove(0) otherwise panic("interp: a sender without its mark")
-	let task = try d.senders.remove(0) otherwise panic("interp: a mark without its sender")
-	if d.marks.isEmpty() then return task
-	let queued = unparkedPlaces(d)
-	let ahead = queued if queued < slackOf(turn) else slackOf(turn)
-	let paced = try d.handled + ahead + 1 otherwise panic("interp: a mark past a word")
+// tasksTaken takes so many of the oldest of a list of tasks off it, with the share of each, and sets when the next goes, as the runtime's
+// tasksLeave: at its mark, and not before the room that these fill has started (releaseRoom).
+function tasksTaken(mutates d SharedData, tasks Count, turn Count, share Count) returns project.CountList
+	var taken = project.CountList.create(0)
+	for _ in 0 upto tasks 'tasks'
+		_ = try d.marks.remove(0) otherwise panic("interp: a sender without its mark")
+		taken.push(try d.senders.remove(0) otherwise panic("interp: a mark without its sender"))
+	end 'tasks'
+	d.share = share
+	if d.marks.isEmpty() then return taken
+	let paced = try d.handled + releaseRoom(d, turn: turn) otherwise panic("interp: a mark past a word")
 	let mark = d.marks.first()
 	d.releaseAt = paced if paced > mark else mark
-	return task
-end 'taskTaken'
+	return taken
+end 'tasksTaken'
+
+// releaseRoom is the messages sent and queued now, half a turn of them at most, and one more, as the runtime's.
+function releaseRoom(d SharedData, turn Count) returns Count
+	let queued = unparkedPlaces(d)
+	return table.successor(queued if queued < slackOf(turn) else slackOf(turn))
+end 'releaseRoom'
+
+// roomTaken takes the oldest of a list of tasks off it, and as many of the next with a ground of their own as fill the room by their shares,
+// each of an equal part of the room where too few wait, as the runtime's roomLeaves. slack is whether half a turn or less is left.
+function roomTaken(mutates d SharedData, slack bool, turn Count, share Count) returns project.CountList
+	let room = releaseRoom(d, turn: turn)
+	var tasks = 1 as Count
+	var given = share
+	while given < room and tasks < d.marks.count() 'more'
+		if not slack and d.marks.get(tasks) > d.handled then break 'more'
+		tasks = table.successor(tasks)
+		given = try given + share otherwise noShare
+	end 'more'
+	if given >= room then return tasksTaken(d, tasks: tasks, turn: turn, share: share)
+	let part = try room / d.parked + 1 otherwise panic("interp: a task on a list has no parked place")
+	return tasksTaken(d, tasks: tasks, turn: turn, share: part if part > share else share)
+end 'roomTaken'
 
 // startTaken is a message's start on a service: its place is given back, or for a posted message its count among the posted
 // ones queued, and the count of those started steps. A start that leaves half a turn or less ends the service's being behind, and the
 // senders that it lets go are taken off the list, as the runtime's startPasses and takeProgress decide; none of either while the service is
 // listed on another, whose catching up or the service's own mute lets them go.
-function startTaken(mutates d SharedData, posted bool, turn Count) returns project.CountList
+function startTaken(mutates d SharedData, posted bool, turn Count, share Count) returns project.CountList
 	if posted 'posted'
 		d.posted = table.predecessor(d.posted)
 	end 'posted' else 'sent'
@@ -1340,7 +1384,7 @@ function startTaken(mutates d SharedData, posted bool, turn Count) returns proje
 	if d.marks.isEmpty() then return passed
 	if not crossed and d.handled < d.releaseAt then return passed
 	if not listsService(d) 'tasks'
-		if slack or d.marks.first() <= d.handled then passed.push(taskTaken(d, turn: turn))
+		if slack or d.marks.first() <= d.handled then return roomTaken(d, slack: slack, turn: turn, share: share)
 		return passed
 	end 'tasks'
 	while not d.marks.isEmpty() 'marks'
@@ -1433,7 +1477,8 @@ function caughtUp(mutates vm Vm, svc Count) throws Halt
 		return
 	end 'whole'
 	while not vm.h.sharedAt(at).senders.isEmpty() 'tasks'
-		let t = taskTaken(vm.h.sharedAt(at), turn: vm.turnLimit) / senderTag
+		let taken = tasksTaken(vm.h.sharedAt(at), tasks: 1, turn: vm.turnLimit, share: vm.shareLimit)
+		let t = (try taken.first() otherwise panic("interp: one task taken is none")) / senderTag
 		readyThread(vm, t: t)
 		if holdsTurn(vm, t: t) then return
 	end 'tasks'

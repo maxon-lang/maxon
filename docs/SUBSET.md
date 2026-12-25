@@ -4332,7 +4332,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
 - **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
   behind while a send finds a turn's worth (64) of messages on it that are queued or on their way to the queue; once a turn
   of its messages ends at 64 with more than half a turn (32) left, sent and posted, until a start leaves 32 or fewer; and while it is muted.
-  That is what "behind" and "catches up" mean here, for a send, for `underLoad()` and for the backlog policies alike. The count and the
+  That is what "behind" and "catches up" mean here, for `underLoad()`, for the backlog policies and for a send, which a task may also have to
+  wait its turn for (below). The count and the
   flags are in the gate that every send compare-exchanges already, so one comparison of it lets a send to a
   service that is not behind through. A service that sends to one that is behind is listed on it and muted at
   the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
@@ -4343,17 +4344,23 @@ maxon's surface, on the records of the service table, behaviours and green threa
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
-  receiver's list), or until its queue empties. Where only tasks wait, they go one at a time, the oldest first, so that each
-  finds room for many messages before it waits again: one as 32 messages are left, as its mark is passed or as the queue empties, and the
-  next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more. So a task goes once what was
-  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. Where a service waits too, a start lets go
+  receiver's list), or until its queue empties. Where only tasks wait, they go the oldest first, at a pace, so that each
+  finds room for many messages before it waits again: the oldest as 32 messages are left, as its mark is passed or as the queue empties, and
+  the next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more. So a task goes once what was
+  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, or were let go and have
+  not run on from their sends, a task sends about 20 microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
+  receiver is behind or not: the tasks of a slow service send by turns, a message each where one takes 20 microseconds, and none waits while
+  another fills the queue again and again. The share is in messages, at least one, by the receiver's speed, which the runtime reads the clock for
+  as it lets tasks go, once in 32 messages at the most; from 33 messages on it is no limit, so the tasks of a quick service send for as long as
+  they find room. As many of the oldest go at once as fill the pace by their shares, and where too few wait to fill it, each has an equal part
+  of it. A task that is to wait its turn at a receiver that holds no message goes on. Where a service waits too, no task has a share, and a start lets go
   every sender whose mark it has passed, and an empty queue all of them. A service that is muted lets its own
   senders go, which is what keeps any cycle of muted services from closing, in order, 64 at a time. A service that is closed by a stop (see
   "Stops") lets every sender it slows go at once, as Go's `closechan`
   readies a channel's waiters (the last one readied runs next, where it is a task), and slows none after. Nor does any receiver slow it from the moment it is asked to stop: one that had muted it lets it go then, and what it still runs (the messages a `Drain` stop runs, unrun bodies, `finish`) sends as before, each send queued once and in order. A closed mailbox takes no more, so there is no source to slow. A cancel of a task's coroutine parked at a send ends its wait, taking it
   off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
   with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a task's
-  cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
+  cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that would not wait is queued, so it may still
   end a linear value by sending it. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind while more than 32 of its messages are left, so `underLoad()`
@@ -4361,9 +4368,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   listed service's send to the same receiver moves its mark there. A service behind on its own posted messages and
   listed on a slow service downstream keeps its senders waiting while it drains on: that is the downstream's
   backpressure reaching them, and it is intended. The places of slowed tasks that have not run on from their
-  sends, let go or not, are a second count in the gate. They slow nobody: a mute lets go every task slowed on a service at once,
-  and the first to run on would be slowed again by the places of the others, whose messages are not queued. So `underLoad()` and
-  the policies leave them out as well, and answer as a send would find the service. A mark leaves them out too: such a task may
+  sends, let go or not, are a second count in the gate. They make no service behind: a mute lets go every task slowed on a service at once,
+  and the first to run on would find it behind again by the places of the others, whose messages are not queued. So `underLoad()` and
+  the policies leave them out as well: a service with a short queue has room for work, though tasks take turns at it. What such a place says is
+  that a task waits, so that another has only its share. A mark leaves them out too: such a task may
   park after one that reserved later, and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound
   of its sent messages, below, plus the posted messages outstanding on it, one for each armed timer or ticker, socket arm
   and watch of a stop, which are never slowed. The sent bound, whatever the speeds where one task sends: main and a slow

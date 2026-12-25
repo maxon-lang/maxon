@@ -134,18 +134,105 @@ end 'counts'
 
 // startSender starts a green thread that sends one message, which the tally counts, and waits until the service has slowed it.
 export function startSender(svc Count, tally Tally) returns Count
-	let g = greenSpawn(__Raw.codeAddress("sendsAlone"))
-	greenSetArgument(g, index: 0, value: svc)
-	greenSetArgument(g, index: 1, value: tally.word())
-	greenReady(g)
+	let g = startsSends(svc, tally: tally, n: 1)
 	awaitSlowed(g)
 	return g
 end 'startSender'
 
-function sendsAlone(g Count) returns Count
-	if not handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("counts"), word: greenArgument(g, index: 1)) then panic("a send that nothing cancels is refused")
-	return 0
-end 'sendsAlone'
+// startsSends starts a green thread that sends so many messages, which the tally counts, until one is refused, and gives how many were taken.
+export function startsSends(svc Count, tally Tally, n Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("sendsMany"))
+	greenSetArgument(g, index: 0, value: svc)
+	greenSetArgument(g, index: 1, value: tally.word())
+	greenSetArgument(g, index: 2, value: n)
+	greenSetArgument(g, index: 3, value: unset)
+	greenReady(g)
+	return g
+end 'startsSends'
+
+function sendsMany(g Count) returns Count
+	var taken = 0 as Count
+	while taken < greenArgument(g, index: 2) and handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("counts"), word: greenArgument(g, index: 1)) 'sends'
+		taken = __Raw.wrappingAdd(taken, right: 1)
+	end 'sends'
+	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(3)))
+	return taken
+end 'sendsMany'
+
+// waitsAtSend is whether such a green thread comes to wait at a send before its last is over.
+export function waitsAtSend(g Count) returns bool
+	watchUntil(__Raw.codeAddress("isParkedOrDone"), argument: g)
+	return greenArgument(g, index: 3) == unset
+end 'waitsAtSend'
+
+// awaitSent waits until such a green thread has sent its last, and keeps the caller's strand meanwhile.
+export function awaitSent(g Count)
+	watchUntil(__Raw.codeAddress("hasSent"), argument: g)
+end 'awaitSent'
+
+function hasSent(g Count) returns Count
+	return __Raw.loadAcquire(g, offset: greenArgumentOffset(3))
+end 'hasSent'
+
+function isParkedOrDone(g Count) returns Count
+	return set if parkedFor(g, reason: sendWaitReason) else hasSent(g)
+end 'isParkedOrDone'
+
+// shareIs gives a service the share of a speed, as its last reading of the clock. A release reads the clock anew only once slackLine more
+// messages have started, or four turns of them where the share is noShare.
+export function shareIs(svc Count, share Count)
+	lock(svc, offset: serviceMutedLockOffset)
+	__Raw.storeWord(svc, offset: serviceShareMeasuredOffset, value: share)
+	__Raw.storeWord(svc, offset: serviceShareHandledOffset, value: __Raw.loadWord(svc, offset: serviceHandledOffset))
+	__Raw.storeRelease(svc, offset: serviceShareOffset, value: share)
+	unlock(svc, offset: serviceMutedLockOffset)
+end 'shareIs'
+
+// LetGo is a service that is held in a message once it has let go the one task it slowed, a coroutine of main's that cannot run while main
+// keeps their strand: the task's place stays parked, so a sender beside it has only its share. The service is not behind.
+export type LetGo
+	let first as Hold
+	let second as Hold
+
+	export static function make(svc Count) returns Self
+		let first = heldBy(svc)
+		fills(svc, n: slowingLine - 1)
+		return Self{first: first, second: Hold.queued(svc)}
+	end 'make'
+
+	// letsGo has the coroutine that names itself in the word at task slowed and let go, and so many messages queued behind the hold.
+	export function letsGo(svc Count, task Count, behind Count)
+		Scheduler.yield()
+		let g = __Raw.loadAcquire(task, offset: 0)
+		awaitSlowed(g)
+		self.first.ends()
+		self.second.awaits()
+		if waitsOn(svc, g: g) then panic("a service that has started all of its messages keeps a task")
+		if slowsSenders(svc) then panic("a service that has started all of its messages is behind")
+		fills(svc, n: behind)
+	end 'letsGo'
+
+	export function goesWord() returns Count
+		return self.second.goesWord()
+	end 'goesWord'
+
+	export function ends()
+		self.second.ends()
+	end 'ends'
+
+	export function forget(consumes self)
+		self.first.forget()
+		self.second.forget()
+	end 'forget'
+end 'LetGo'
+
+// putInBatches is how many entries went on the global run queue beside another in their batch.
+function putInBatches(scheduler Count) returns Count
+	lock(scheduler, offset: schedLockOffset)
+	let beside = __Raw.wrappingSub(__Raw.loadWord(scheduler, offset: schedGlobalPushesOffset), right: __Raw.loadWord(scheduler, offset: schedGlobalBatchesOffset))
+	unlock(scheduler, offset: schedLockOffset)
+	return beside
+end 'putInBatches'
 
 // sendsOne is a coroutine that names itself in the word at task and sends one message, which the tally counts. It gives whether the send was
 // taken.

@@ -1,0 +1,43 @@
+// Two tasks send one service whose share is one message for a task, so each waits its turn behind the other at every send, beside a queue
+// that is as short as they make it. A task that has its place and is to decide whether it waits may find the queue empty, about to be, or
+// filled again, in every order there is, and none may be left waiting beside an idle service, whose starts are to let it go.
+//> every message of every task was handled
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// model-harness: processors 2 3 4, steps 534495
+
+let senders = 2 as Count
+
+// Fewer starts in all than have the service's speed read anew.
+let sendsEach = 15 as Count
+
+typealias GreenThreads = Array with Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	shareIs(svc, share: 1)
+	setGateFlag(svc, flag: serviceBehind)
+	let tally = Tally.make(senders * sendsEach)
+	var greens = GreenThreads.create(0)
+	for _ in 0 upto senders 'start'
+		let g = startsSends(svc, tally: tally, n: sendsEach)
+		awaitSlowed(g)
+		greens.push(g)
+	end 'start'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	// The first start ends the service's being behind and lets the first go.
+	fills(svc, n: 1)
+	for g in greens 'await'
+		if greenAwait(g) != sendsEach then panic("a send that nothing cancels is refused")
+	end 'await'
+	endsByLast(svc)
+	if tally.count() != senders * sendsEach then panic("the service handled {tally.count()} messages")
+	tally.forget()
+	print("every message of every task was handled\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

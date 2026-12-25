@@ -237,7 +237,11 @@ const	serviceArmedLockOffset	22	words	runtime	-	where a service holds the lock o
 const	serviceNameOffset	23	words	runtime	-	where a service holds the name of its type, the address of its datum in the executable's read-only data (ir.serviceNameDatum): the text the report of a deadlock names its behaviours by; written once as the service is made, before any message can reach it.
 const	serviceWatchesOffset	24	words	runtime	-	where a service holds the watches of its stop that nothing has taken yet, the newest first, linked through their prev and next words, 0 for none, changed under serviceWatchLockOffset.
 const	serviceWatchLockOffset	25	words	runtime	-	where a service holds the lock of its watches (serviceWatchesOffset), a runtime lock (lock2): only its holder changes the list, or the word by which a cancel or a telling service's end finds a watch on it.
-const	serviceRingServicesOffset	26	words	runtime	-	where a service holds how many of the senders on its ring (serviceMutedOffset) are services, changed under serviceMutedLockOffset: a ring of tasks alone goes one at a time.
+const	serviceRingServicesOffset	26	words	runtime	-	where a service holds how many of the senders on its ring (serviceMutedOffset) are services, changed under serviceMutedLockOffset: a ring of tasks alone goes at a pace (takeProgress).
+const	serviceShareOffset	27	words	runtime	-	where a service holds the share in force, how many messages a task sends it while others wait before it waits its turn behind them, or noShare for no limit, written under serviceMutedLockOffset and read by each send that finds a slowed task's place in the gate.
+const	serviceShareMeasuredOffset	28	words	runtime	-	where a service holds the share that its speed gave at the last reading of the clock (shareMeasured), written under serviceMutedLockOffset.
+const	serviceShareReadAtOffset	29	words	runtime	-	where a service holds the clock of that reading, in nanoseconds, 0 before the first.
+const	serviceShareHandledOffset	30	words	runtime	-	where a service holds how many of its messages had started (serviceHandledOffset) at that reading.
 const	serviceBytes	32	words	runtime	-	the size of a service, a whole number of cache lines, so that a record's gate, handle and count of starts lie on one.
 
 # A watch of a service's stop (service.maxon, "Watching a stop").
@@ -781,7 +785,7 @@ bit	schedTestHoldsOffset	testHoldLooked	1	26	holds a wait that looks again and a
 bit	schedTestHoldsOffset	testHoldAdoptLooked	1	27	holds the adoption of a service (serviceAdopt) between its compare of the handle's generation and its exchange of the service's children word, as endHold holds it: the service ends itself, completes and gives its record back meanwhile, which no timing reaches for certain.
 bit	schedTestHoldsOffset	testHoldAdoptCounted	1	28	holds the adoption of a service (serviceAdopt) once its count keeps the service from completing and before it writes the parent, as endHold holds it: the service ends itself meanwhile, so that the adoption completes it.
 bit	schedTestHoldsOffset	testHoldFreeze	1	29	has the freeze of a dump ask the running green threads to stop until each has (freezeWorld), however long the host gives one of them no time, where it otherwise writes one that has not stopped within its rounds as running.
-bit	schedTestHoldsOffset	testHoldListing	1	30	holds a service whose send finds its receiver behind once it has found itself not closed and before it is listed on the receiver (listService), as endHold holds it: a stop made there finds the service on no ring, so that only the release of its message lets it go, which no timing reaches for certain.
+bit	schedTestHoldsOffset	testHoldListing	1	30	holds a sender that is to wait on its receiver before it takes the lock of the receiver's list, as endHold holds it, which no timing reaches for certain: a service once it has found itself not closed (listService), so that a stop made there finds it on no ring and only the release of its message lets it go; and a task that has its place, parked, and has yet to decide (parkSender), so that the receiver can empty its queue or close there.
 bit	schedTestHoldsOffset	testRefuseInputWrite	1	31	has the next write of the input of a child answer a refusal of the system's with no write made (holdTaken), which no child can cause: a run's, a queued payload's or a caller's own.
 bit	schedTestHoldsOffset	testRefuseOutputRead	1	32	has the next read of a run's standard output that ends with its bytes or its pipe's end answer a refusal of the system's instead (holdTaken).
 bit	schedTestHoldsOffset	testRefuseErrorRead	1	33	testRefuseOutputRead for a run's standard error.
@@ -1049,7 +1053,8 @@ const	greenSemWaiterOffset	94	words	runtime	-	where a green thread holds its ent
 const	greenReturnSlotOffset	99	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
 const	greenReturnToOffset	100	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
 const	greenWatchOffset	101	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
-const	greenBytes	102	words	runtime debugger model	-	the size of a green thread's record.
+const	greenSentOffset	102	words	runtime	-	where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
+const	greenBytes	104	words	runtime debugger model	-	the size of a green thread's record, a multiple of 16 bytes.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.

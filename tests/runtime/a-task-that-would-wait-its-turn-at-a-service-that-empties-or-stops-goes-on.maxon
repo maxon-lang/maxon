@@ -1,0 +1,81 @@
+// A task past its share has its place, parked, and is held before the lock of the service's list (testHoldListing) while the service handles
+// all it holds: the release that empties the queue takes the lock, finds nobody on the list and is over. No start is left to let the task go,
+// so it decides again under the lock and goes on. In the other round the service is closed meanwhile, which slows nobody.
+// Another task's place, let go and not run on, stands beside it throughout: a coroutine of main's, whose strand main keeps.
+// The held task keeps its processor, so one processor cannot hold the case.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> a service that emptied its queue meanwhile holds no task
+//> a service that closed meanwhile holds no task
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	if procCount(scheduler) >= 2 'held'
+		decides("emptied its queue", closes: false)
+		decides("closed", closes: true)
+	end 'held' else 'one'
+		print("a service that emptied its queue meanwhile holds no task\n")
+		print("a service that closed meanwhile holds no task\n")
+	end 'one'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function decides(name String, closes bool)
+	let scheduler = schedulerOfThread()
+	let svc = newHandService()
+	let hold = LetGo.make(svc)
+	let tally = Tally.make(3)
+	let task = newWord()
+	let released = newWord()
+	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
+	hold.letsGo(svc, task: task, behind: 1)
+	shareIs(svc, share: 1)
+	testHoldsChange(scheduler, clear: 0, add: testHoldListing)
+	let sender = startsSends(svc, tally: tally, n: 2)
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	if waitsOn(svc, g: sender) then panic("the sender was listed before its hold")
+	handPlace(svc, code: __Raw.codeAddress("tellsOfRelease"), word: released)
+	let ended = serviceStopped(handleOf(svc)) if closes else noGreen
+	if closes 'close'
+		if not shutdownRecord(svc) then panic("the service was closed before")
+	end 'close' else 'empty'
+		hold.ends()
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: released)
+		if __Raw.loadAcquire(svc, offset: serviceTailOffset) != notQueued then panic("the service holds a message past its last")
+	end 'empty'
+	testHoldsChange(scheduler, clear: testHoldListing, add: 0)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	if waitsAtSend(sender) then panic("a task waits at a service that {name}")
+	if closes then hold.ends()
+	if not (await waiting) then panic("a send whose task was let go lost its place")
+	if greenAwait(sender) != 2 then panic("a send that nothing cancels is refused")
+	if closes 'ends'
+		handEndQueued(svc)
+		_ = asyncAwait(ended)
+	end 'ends' else 'last'
+		endsByLast(svc)
+	end 'last'
+	if tally.count() != 3 then panic("the service handled {tally.count()} of 3 messages")
+	hold.forget()
+	tally.forget()
+	free(task)
+	free(released)
+	print("a service that {name} meanwhile holds no task\n")
+end 'decides'
+
+// tellsOfRelease is a message whose release is over as it opens its word.
+function tellsOfRelease(record Count) returns Count
+	let released = handWord(record)
+	handStarts(record)
+	handEnds(record)
+	opens(released)
+	return 0
+end 'tellsOfRelease'
+
+// unsupported-targets: wasm32-wasi

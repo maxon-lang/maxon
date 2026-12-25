@@ -7360,7 +7360,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   task (`main`, and the coroutines and parallel loops it runs) parks at the send, and a sending service is held after its
   handler, until the receiver lets it go. A service is behind while a turn of sent messages waits, and, once a turn of its
   messages has run without catching up, until it has caught up: half a turn (32 messages) or fewer are left, those its timers and
-  sockets post among them. The tasks it slowed go one at a time, the oldest first. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
+  sockets post among them. The tasks it slowed go the oldest first, and while one waits, no other sends more than its share, about
+  20 microseconds of the service's time and at least one message, before it waits its turn behind them, though the service is not behind: the
+  tasks that send a slow service take turns. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
   loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
   cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a stop of the
   receiver lets every sender it slowed go. A service that has been asked to stop is slowed by no receiver.

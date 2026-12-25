@@ -1256,7 +1256,7 @@ its own), the reply of a service. These support files bring the rest to one:
 | `runtime/leavers` | A program whose main thread leaves it while other threads of it run, on Linux, which is this program again (`servedAsLeaver`, `leaverStarted`): `leaverHeld` gives a held table with its main thread once that has left, `heldSeized` a table with the main thread of any process, and `leaverRunsOn` says that such a process runs. Named with `runtime/members` and `runtime/looks`. |
 | `runtime/denials` | What the test has Linux refuse to its own OS thread, with no privilege: a system call, or the calls of it with one first argument, by an errno (`callRefused`, `callRefusedOf`), and every new descriptor (`descriptorsRefused` until `descriptorsGiven`); and what this program writes on standard error meanwhile (`sayingKept`, `sayingRead`). |
 | `runtime/heldreceivers` | `Held.start`: a service held in its first message with a turn's worth of messages behind it, so that it slows its senders until the test lets it go (`letGo`), and `onRing`, whether a service is the one sender on its list. |
-| `runtime/slowedtasks` | A service made by hand (`runtime/handservices`) whose messages the test queues one by one, with nothing that slows it (`fills`), some of which hold it (`heldBy`, `Hold`), the tasks that it slows (`startSender`, `sendsOne`), what came of them and after how many starts (`Tally`), and its end (`endsByLast`). |
+| `runtime/slowedtasks` | A service made by hand (`runtime/handservices`) whose messages the test queues one by one, with nothing that slows it (`fills`), some of which hold it (`heldBy`, `Hold`), the tasks that send to it (`startSender`, `startsSends`, `waitsAtSend`, `sendsOne`), the share they have (`shareIs`), a service that has let one go which cannot run on yet (`LetGo`), what came of the tasks and after how many starts (`Tally`), and its end (`endsByLast`). |
 | `runtime/pipes` | `pipelessWait` and `heldPipe`: the wait of a run with no child, and the pipe of one of its streams, whose write end the test holds. |
 | `looks`, `runtime/looks` | `lookUntil(<state>, ...)`, for a state that nothing reports. `runtime/looks` also has `isStopped` and `isReaped`, one look each, for a test that asks where a process stands after an event. |
 
@@ -7392,7 +7392,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   own, one of them in its finish, and asks itself to stop, from a place that the input picks, and main holds that the boss
   ended after each child had and that a stop it makes itself returns only once its child has ended. After each start main also
   drops a deferred reply unawaited, once it has sent the settle that answers it. Each graph runs under the
-  seeds 0 to 3, one for each turn of 1 to 4, and once more with main asking one service to stop after its first start, by its
+  seeds 0 to 3, one for each turn of 1 to 4, a task's share being one message from the turn of 2 on, and once more with main asking one service to stop after its first start, by its
   own handle, an interface handle or a message of it, so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
   `admit` of any policy but `Keep`, the `shed` of the policies that shed, and the `atStop` of the program's own stop policies,

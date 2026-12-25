@@ -1,0 +1,123 @@
+// A task waits its turn at a relay that is not behind, which then sends to a receiver held far behind and is listed on it. The relay drains on
+// for the task as it does for one that it slowed: it is behind from then on, whatever is left, and lets the task go by no start, though it holds
+// less than half a turn, but by its mute once it has drained, while the receiver is held still. The task is main, beside a coroutine of its own
+// that the relay let go before.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/heldreceivers
+// with: runtime/slowedtasks
+//> a relay that drained on for a task that waited its turn let it go as it was muted
+
+// drained is how many messages the relay runs between the one it passes on and the one it is held in, and left how many lie behind that: no start
+// of theirs falls to half a turn, which would let the task go before the relay is listed.
+let drained = 10 as Count
+
+let left = 5 as Count
+
+service Relay has stopPolicy Drain
+	let to as Receiver.handle
+
+	static function create(consumes to Receiver.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	// hold names the service's record in the word at record, and keeps the service from the messages behind it until goes is set.
+	export function hold(record Count, called Count, goes Count)
+		__Raw.storeWord(record, offset: 0, value: runningService())
+		inCallUntilSet(called, goes: goes)
+	end 'hold'
+	export function fill()
+	end 'fill'
+
+	export function pass()
+		try self.to.fills() otherwise panic("a live service takes the send")
+	end 'pass'
+end 'Relay'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let receiverGoes = newWord()
+	let held = Held.start(receiverGoes)
+	let relay = spawn Relay.create(held.owner.handle)
+	let record = newWord()
+	let task = newWord()
+	let sent = newWord()
+	let first = newWord()
+	let firstGoes = newWord()
+	let second = newWord()
+	let secondGoes = newWord()
+	let third = newWord()
+	let thirdGoes = newWord()
+	try relay.hold(record, called: first, goes: firstGoes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: first)
+	fillRelay(relay.handle, n: slowingLine - 1)
+	try relay.hold(record, called: second, goes: secondGoes) otherwise panic("a live service takes the send")
+	let sending = async sendsToRelay(relay.handle, task: task)
+	Scheduler.yield()
+	awaitSlowed(__Raw.loadAcquire(task, offset: 0))
+	opens(firstGoes)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: second)
+	let svc = __Raw.loadWord(record, offset: 0)
+	shareIs(svc, share: noShare)
+	try relay.pass() otherwise panic("a live service takes the send")
+	fillRelay(relay.handle, n: drained)
+	try relay.hold(record, called: third, goes: thirdGoes) otherwise panic("a live service takes the send")
+	fillRelay(relay.handle, n: left)
+	__Raw.storeWord(greenCurrent(), offset: greenSentOffset, value: 1)
+	shareIs(svc, share: 1)
+	let guard = greenSpawn(__Raw.codeAddress("drivesRelay"))
+	for (i, word) in [svc, greenCurrent(), sent, secondGoes, third, thirdGoes].enumerated() 'words'
+		greenSetArgument(guard, index: i as Count, value: word)
+	end 'words'
+	greenReady(guard)
+	try relay.fill() otherwise panic("a live service takes the send")
+	opens(sent)
+	if __Raw.loadAcquire(receiverGoes, offset: 0) == set then panic("the receiver went on before the task did")
+	_ = greenAwait(guard)
+	await sending
+	opens(receiverGoes)
+	relay.stop()
+	held.ends()
+	for word in [receiverGoes, record, task, sent, first, firstGoes, second, secondGoes, third, thirdGoes] 'free'
+		free(word)
+	end 'free'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("a relay that drained on for a task that waited its turn let it go as it was muted\n")
+	return 0
+end 'main'
+
+// drivesRelay has the relay go on once main waits its turn, and looks at it where it is held next, less than half a turn left.
+function drivesRelay(g Count) returns Count
+	let svc = greenArgument(g, index: 0)
+	let waiting = greenArgument(g, index: 1)
+	watchUntil(__Raw.codeAddress("waitsOrSent"), argument: g)
+	if __Raw.loadAcquire(greenArgument(g, index: 2), offset: 0) == set then panic("a task past its share sent on beside one that waits")
+	if slowsSenders(svc) then panic("the relay is behind before it is listed")
+	opens(greenArgument(g, index: 3))
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: greenArgument(g, index: 4))
+	if countedAhead(svc) > slackLine then panic("the relay holds more than half a turn")
+	if not slowsSenders(svc) then panic("a relay that drains on for a task that waits its turn is not behind")
+	if not waitsOn(svc, g: waiting) then panic("a start of a relay that drains on let the task go")
+	opens(greenArgument(g, index: 5))
+	return 0
+end 'drivesRelay'
+
+function waitsOrSent(g Count) returns Count
+	if __Raw.loadAcquire(greenArgument(g, index: 2), offset: 0) == set then return set
+	return set if parkedFor(greenArgument(g, index: 1), reason: sendWaitReason) else unset
+end 'waitsOrSent'
+
+function fillRelay(relay Relay.handle, n Count)
+	for _ in 0 upto n 'fill'
+		try relay.fill() otherwise panic("a live service takes the send")
+	end 'fill'
+end 'fillRelay'
+
+// sendsToRelay is the coroutine, whose send the relay slows.
+function sendsToRelay(consumes relay Relay.handle, task Count)
+	__Raw.storeRelease(task, offset: 0, value: greenCurrent())
+	try relay.fill() otherwise panic("a live service takes the send")
+end 'sendsToRelay'
+
+// unsupported-targets: wasm32-wasi
