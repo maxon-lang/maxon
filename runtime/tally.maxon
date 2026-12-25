@@ -1,0 +1,225 @@
+// A build that counts what the scheduler does, for a comparison of two trees: no part of a landing. Each thread steps words of its own
+// block, on cache lines that nothing else is on, and tallyAtExit writes their sums over the threads to standard error, one line for the
+// threads that run green threads and one for the monitor. Every call of the system counted has two words: made while the thread ran a green
+// thread, and on the scheduler's own stack.
+
+let tallyParks = 0 as Count
+
+let tallyWakes = 1 as Count
+
+let tallySpinnerGotWork = 2 as Count
+
+let tallySpinnerIdled = 3 as Count
+
+let tallySearchFound = 4 as Count
+
+let tallySearchNone = 5 as Count
+
+let tallyNextStolen = 6 as Count
+
+let tallyNextGone = 7 as Count
+
+let tallyReadyWokeIdle = 8 as Count
+
+let tallyReadyNoIdle = 9 as Count
+
+let tallyLockContended = 10 as Count
+
+let tallyAsksTaken = 11 as Count
+
+let tallyParksUnspun = 12 as Count
+
+let tallyHostYield = 16 as Count
+
+let tallyHostWakeSleeper = 18 as Count
+
+let tallyHostSleepForWake = 20 as Count
+
+let tallyHostTimedSleep = 22 as Count
+
+let tallyHostClock = 24 as Count
+
+let tallyHostSuspend = 26 as Count
+
+let tallyHostReadRegisters = 28 as Count
+
+let tallyHostWriteRegisters = 30 as Count
+
+let tallyHostResume = 32 as Count
+
+let tallyHostMemory = 34 as Count
+
+let tallyHostNewThread = 36 as Count
+
+let tallyHostPortWait = 38 as Count
+
+let tallyHostPortPost = 40 as Count
+
+let tallyNanosOfWakesGreen = 42 as Count
+
+let tallyNanosOfWakesSched = 43 as Count
+
+let tallyNanosFromWakeToRun = 44 as Count
+
+let tallyNanosSpinning = 45 as Count
+
+let tallySlots = 46 as Count
+
+// The word past the tallies that keeps when the thread's last wake was asked for, and the one that keeps when it came.
+let tallyAskedAt = 48 as Count
+
+let tallyWokenAt = 49 as Count
+
+let tallyLineBytes = 2048 as Count
+
+function tally(slot Count)
+	let context = __Raw.threadContext()
+	if context == noThread then return
+	let block = threadBlockSwitch(context)
+	if block == noThreadBlock then return
+	tallyAdd(context, slot: slot, n: 1)
+end 'tally'
+
+function tallyAdd(context Count, slot Count, n Count)
+	let at = tallyWord(slot)
+	let block = threadBlockSwitch(context)
+	__Raw.storeWord(block, offset: at, value: __Raw.wrappingAdd(__Raw.loadWord(block, offset: at), right: n))
+end 'tallyAdd'
+
+function tallyWord(slot Count) returns Count
+	return __Raw.wrappingAdd(threadBlockTallyOffset, right: shiftedUp(slot, bits: wordBytesShift))
+end 'tallyWord'
+
+// tallyHostTime adds the time since start to a time's word for the stack that the call was made on, as tallyHost counts the call. The
+// clock's own calls for the tallies are counted nowhere.
+function tallyHostTime(slot Count, start Count)
+	let context = __Raw.threadContext()
+	if context == noThread or threadBlockSwitch(context) == noThreadBlock then return
+	let green = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+	tallyAdd(context, slot: slot if green else __Raw.wrappingAdd(slot, right: 1), n: __Raw.wrappingSub(tallyNow(), right: start))
+end 'tallyHostTime'
+
+function tallyNow() returns Count
+	#if os(Windows)
+		let context = __Raw.threadContext()
+		if context != noThread and threadBlockSwitch(context) != noThreadBlock 'uncounted'
+			tallyAdd(context, slot: tallyHostClock if __Raw.loadWord(context, offset: contextGreenOffset) != noGreen else __Raw.wrappingAdd(tallyHostClock, right: 1), n: 0xFFFFFFFFFFFFFFFF)
+		end 'uncounted'
+		return monotonicNanos()
+	#else
+		return nanotime(__Raw.threadContext())
+	#endif
+end 'tallyNow'
+
+// tallyWakeAsked notes when a stopped thread's wake was asked for, tallyWoken adds how long it took to run and notes when it did, and
+// tallySpinEnds adds how long a thread that was woken spun.
+function tallyWakeAsked(context Count)
+	__Raw.storeWord(threadBlockSwitch(context), offset: tallyWord(tallyAskedAt), value: tallyNow())
+end 'tallyWakeAsked'
+
+function tallyWoken(context Count)
+	let block = threadBlockSwitch(context)
+	let now = tallyNow()
+	tallyAdd(context, slot: tallyNanosFromWakeToRun, n: __Raw.wrappingSub(now, right: __Raw.loadWord(block, offset: tallyWord(tallyAskedAt))))
+	__Raw.storeWord(block, offset: tallyWord(tallyWokenAt), value: now)
+end 'tallyWoken'
+
+function tallySpinEnds(context Count)
+	let block = threadBlockSwitch(context)
+	let woken = __Raw.loadWord(block, offset: tallyWord(tallyWokenAt))
+	if woken != 0 then tallyAdd(context, slot: tallyNanosSpinning, n: __Raw.wrappingSub(tallyNow(), right: woken))
+	__Raw.storeWord(block, offset: tallyWord(tallyWokenAt), value: 0)
+end 'tallySpinEnds'
+
+function tallyHost(slot Count)
+	let context = __Raw.threadContext()
+	if context == noThread then return
+	tally(slot if __Raw.loadWord(context, offset: contextGreenOffset) != noGreen else __Raw.wrappingAdd(slot, right: 1))
+end 'tallyHost'
+
+function tallyName(slot Count) returns String
+	if slot == 0 then return "parks"
+	if slot == 1 then return "wakes"
+	if slot == 2 then return "spinnerGotWork"
+	if slot == 3 then return "spinnerIdled"
+	if slot == 4 then return "searchFound"
+	if slot == 5 then return "searchNone"
+	if slot == 6 then return "nextStolen"
+	if slot == 7 then return "nextGone"
+	if slot == 8 then return "readyWokeIdle"
+	if slot == 9 then return "readyNoIdle"
+	if slot == 10 then return "lockContended"
+	if slot == 11 then return "asksTaken"
+	if slot == 12 then return "parksUnspun"
+	if slot == 16 then return "yield.green"
+	if slot == 17 then return "yield.sched"
+	if slot == 18 then return "wakeSleeper.green"
+	if slot == 19 then return "wakeSleeper.sched"
+	if slot == 20 then return "sleepForWake.green"
+	if slot == 21 then return "sleepForWake.sched"
+	if slot == 22 then return "timedSleep.green"
+	if slot == 23 then return "timedSleep.sched"
+	if slot == 24 then return "clock.green"
+	if slot == 25 then return "clock.sched"
+	if slot == 26 then return "suspend.green"
+	if slot == 27 then return "suspend.sched"
+	if slot == 28 then return "readRegisters.green"
+	if slot == 29 then return "readRegisters.sched"
+	if slot == 30 then return "writeRegisters.green"
+	if slot == 31 then return "writeRegisters.sched"
+	if slot == 32 then return "resume.green"
+	if slot == 33 then return "resume.sched"
+	if slot == 34 then return "memory.green"
+	if slot == 35 then return "memory.sched"
+	if slot == 36 then return "newThread.green"
+	if slot == 37 then return "newThread.sched"
+	if slot == 38 then return "portWait.green"
+	if slot == 39 then return "portWait.sched"
+	if slot == 40 then return "portPost.green"
+	if slot == 41 then return "portPost.sched"
+	if slot == 42 then return "nanosOfWakes.green"
+	if slot == 43 then return "nanosOfWakes.sched"
+	if slot == 44 then return "nanosFromWakeToRun"
+	if slot == 45 then return "nanosSpinning"
+	return "unnamed"
+end 'tallyName'
+
+// tallyOf is a tally of the threads that run green threads, or of the monitor alone.
+function tallyOf(scheduler Count, slot Count, monitor bool) returns Count
+	let at = tallyWord(slot)
+	if monitor 'monitor'
+		let context = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+		if context == noThread then return 0
+		return __Raw.loadWord(threadBlockSwitch(context), offset: at)
+	end 'monitor'
+	var sum = 0 as Count
+	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while context != noThread 'threads'
+		if threadBlockSwitch(context) != noThreadBlock then sum = __Raw.wrappingAdd(sum, right: __Raw.loadWord(threadBlockSwitch(context), offset: at))
+		context = __Raw.loadWord(context, offset: contextAllNextOffset)
+	end 'threads'
+	return sum
+end 'tallyOf'
+
+function tallyAtExit()
+	let scheduler = schedulerOfThread()
+	if scheduler == noScheduler then return
+	tallyLine(scheduler, monitor: false)
+	tallyLine(scheduler, monitor: true)
+end 'tallyAtExit'
+
+function tallyLine(scheduler Count, monitor bool)
+	let line = __Raw.frameBuffer(tallyLineBytes)
+	var at = storeNextText(line, offset: 0, text: "tally monitor" if monitor else "tally threads")
+	for slot in 0 upto tallySlots 'slots'
+		let n = tallyOf(scheduler, slot: slot, monitor: monitor)
+		if n != 0 'counted'
+			at = storeNextText(line, offset: at, text: " ")
+			at = storeNextText(line, offset: at, text: tallyName(slot))
+			at = storeNextText(line, offset: at, text: "=")
+			at = storeNextDecimal(line, offset: at, n: n)
+		end 'counted'
+	end 'slots'
+	at = storeNextText(line, offset: at, text: "\n")
+	_ = writeSlot(standardError(), data: line, length: at)
+end 'tallyLine'

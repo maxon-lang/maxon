@@ -495,6 +495,7 @@ end 'exitClaimant'
 		// A debug stop can catch SuspendThread itself. The debugger must let the suspender run through ResumeThread
 		// or the thread it wants to single-step cannot run.
 		__Raw.storeWord(context, offset: contextSuspenderOffset, value: suspender)
+		tallyHost(tallyHostSuspend)
 		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) != suspendFailed 'suspended'
 			stepCount(scheduler, offset: schedPreemptStopsOffset)
 			countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
@@ -504,6 +505,7 @@ end 'exitClaimant'
 			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextInteger or windowsContextExceptionRequest)
 			// SetThreadContext restores EFlags too. A debugger arming a step after the read must set TF in this copy as well.
 			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: __Raw.wrappingAdd(registers, right: windowsContextEFlagsOffset))
+			tallyHost(tallyHostReadRegisters)
 			if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
 				let reported = dword(__Raw.loadWord32(registers, offset: windowsContextFlagsOffset))
 				__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
@@ -514,12 +516,14 @@ end 'exitClaimant'
 				if finding == preemptCountStoppedOffset and not writableByOthers(__Raw.wrappingAdd(registers, right: windowsContextBytes), address: resumeSlot(rsp)) then finding = preemptCountGuardedOffset
 				if finding == preemptCountStoppedOffset 'stop'
 					resumeAt(__Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
+					tallyHost(tallyHostWriteRegisters)
 					registersRefused = dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0
 				end 'stop'
 				if finding == preemptCountArmedOffset and not (followable(reported, instruction: rip) and stopAtReturn(context, g: g, instruction: rip, stackPointer: rsp, framePointer: __Raw.loadWord(registers, offset: windowsContextRbpOffset), link: noSavedLink)) then finding = preemptCountUnsafeOffset
 			end 'read'
 			__Raw.storeWord(context, offset: contextSavedFlagsOffset, value: 0)
 			__Raw.storeWord(context, offset: contextSignalPendingOffset, value: threadCycles(handle))
+			tallyHost(tallyHostResume)
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
 			// The general registers of a thread stopped in a cipher or a hash may hold a secret, which no buffer may keep.
 			fillWords(registers, bytes: windowsContextBytes, word: 0)
@@ -616,6 +620,7 @@ end 'exitClaimant'
 	// sleepOnTimer sleeps on a waitable timer and the event of the dump, and says whether it could set the timer.
 	function sleepOnTimer(scheduler Count, timer Count, asked Count, micros Count) returns bool
 		var due = __Raw.wrappingSub(0, right: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns"))
+		tallyHost(tallyHostTimedSleep)
 		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 then return false
 		let handles = __Raw.frameBuffer(sleepHandlesBytes)
 		__Raw.storeWord(handles, offset: 0, value: asked)
