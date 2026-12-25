@@ -1,88 +1,33 @@
 // An end of the descendants takes no last round while a start is on its way: the child of that start is not findable as a descendant
 // until the start has recorded it (on macOS an orphan of it is no orphan of a started child, on Linux a run's reaper not yet held is
 // ended as a member, and on Windows the job's last list may not hold it), so an end that finished meanwhile would leave it running.
-// The test holds a start once it is on its way (testHoldStartOnWay), starts the end on a green thread of its own, finds it still
-// waiting after a while that an end which did not wait finishes well within, then lets the start go: the end ends the child that
-// the start made, and answers it alone. It does so for the end of the descendants, then for the exit's end, which closes the process
-// to new starts first and waits for the ones on their way all the same. A last end leaves nothing running whatever the trials answered.
-// The child is a member (runtime/members).
+// The end ends the child that the start made once it was let go, and answers it alone (runtime/startsonway). It does so for the end of
+// the descendants, then for the exit's end, which closes the process to new starts first and waits for the ones on their way all the
+// same. A last end leaves nothing running whatever the trials answered. The child is a member (runtime/members).
 // model-gap: processes
 // with: runtime/members
 // with: runtime/ends
+// with: runtime/startsonway
 //> endDescendants: the end waited for the start on its way: true
 //> endDescendants: the end answered the child of that start alone: true
 //> endDescendantsForExit: the end waited for the start on its way: true
 //> endDescendantsForExit: the end answered the child of that start alone: true
 
-// How long the end is given to finish while the start is held: an end that took its last round then finishes in a few milliseconds.
-let waitingNanos = 300 * nanosPerMilli
-
-// The record that the start's and the end's green threads share with main: the child's id, what the end answered, whether it has
-// returned, its report, and the rendezvous of the child.
-let trialChildOffset = 0 as Count
-
-let trialAnswerOffset = 8 as Count
-
-let trialDoneOffset = 16 as Count
-
-let trialReportOffset = 24 as Count
-
-let trialRendezvousOffset = 32 as Count
-
-let trialBytes = 40 as Count
-
 function main() returns ExitCode
 	if servedAsMember() then return 0
-	trial("endDescendants", ender: __Raw.codeAddress("descendantsEnder"))
-	trial("endDescendantsForExit", ender: __Raw.codeAddress("exitEnder"))
+	let rendezvous = rendezvousOpen()
+	startOnWayTrial("endDescendants", starter: __Raw.codeAddress("startRunner"), subject: rendezvous, atExit: false)
+	startOnWayTrial("endDescendantsForExit", starter: __Raw.codeAddress("startRunner"), subject: rendezvous, atExit: true)
 	_ = descendantsEndReport()
+	rendezvousClose(rendezvous)
 	return 0
 end 'main'
-
-// trial holds a start of the child on its way, runs the end by the ender, the code of a function, on a green thread of its own,
-// and lets the start go once the end has had the while to finish.
-function trial(label String, ender Count)
-	let rendezvous = rendezvousOpen()
-	let report = reportNew()
-	let record = alloc(trialBytes)
-	__Raw.storeWord(record, offset: trialDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: trialReportOffset, value: report)
-	__Raw.storeWord(record, offset: trialRendezvousOffset, value: rendezvous)
-	let starter = startHeld(__Raw.codeAddress("startRunner"), argument: record, holds: testHoldStartOnWay, step: "{label}: the start on its way")
-	let ending = startHelper(ender, argument: record)
-	greenSleep(waitingNanos)
-	let waited = __Raw.loadAcquire(record, offset: trialDoneOffset) == unset
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-	_ = greenAwait(starter)
-	_ = greenAwait(ending)
-	let answer = __Raw.loadWord(record, offset: trialAnswerOffset)
-	let pid = __Raw.loadWord(record, offset: trialChildOffset)
-	print("{label}: the end waited for the start on its way: {waited}\n")
-	print("{label}: the end answered the child of that start alone: {namesAlone(reportOf(report, needed: answer), answer: answer, pid: pid)}\n")
-	dropBytes(report)
-	free(record)
-	rendezvousClose(rendezvous)
-end 'trial'
 
 // startRunner starts the child on its own green thread and says its id in the record.
 function startRunner(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: trialChildOffset, value: spawnMember("started", rendezvous: __Raw.loadWord(record, offset: trialRendezvousOffset)))
+	__Raw.storeWord(record, offset: wayChildOffset, value: spawnMember("started", rendezvous: __Raw.loadWord(record, offset: waySubjectOffset)))
 	return 0
 end 'startRunner'
-
-function descendantsEnder(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: trialAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: trialReportOffset), capacity: reportRoom))
-	__Raw.storeRelease(record, offset: trialDoneOffset, value: set)
-	return 0
-end 'descendantsEnder'
-
-function exitEnder(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: trialAnswerOffset, value: osEndDescendantsForExit(__Raw.loadWord(record, offset: trialReportOffset), capacity: reportRoom))
-	__Raw.storeRelease(record, offset: trialDoneOffset, value: set)
-	return 0
-end 'exitEnder'
 
 // unsupported-targets: wasm32-wasi

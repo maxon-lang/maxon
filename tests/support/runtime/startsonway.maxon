@@ -1,0 +1,61 @@
+// A start of a child that is held on its way (testHoldStartOnWay) while an end of the descendants runs beside it on a green thread of its
+// own: the end is found still waiting after a while that one which did not wait finishes well within, and then the start is let go. A test
+// that names this file names runtime/members and runtime/ends too.
+// with: runtime/members
+// with: runtime/ends
+
+// wasm32-wasi has none of the facilities this file reaches (processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// How long the end is given to finish while the start is held: an end that took its last round then finishes in a few milliseconds.
+	let waitingNanos = 300 * nanosPerMilli
+
+	// The record that the start's and the end's green threads share with main: the child's id, which the test's own start stores, what the
+	// end answered, whether it has returned, its report, and whether it is the exit's.
+	export let wayChildOffset = 0 as Count
+
+	let wayAnswerOffset = 8 as Count
+
+	let wayDoneOffset = 16 as Count
+
+	let wayReportOffset = 24 as Count
+
+	let wayAtExitOffset = 32 as Count
+
+	// The word of the test's own, for its start.
+	export let waySubjectOffset = 40 as Count
+
+	let wayBytes = 48 as Count
+
+	// startOnWayTrial holds the start that the code of a function makes on its way, runs an end of the descendants, the exit's with atExit,
+	// lets the start go once the end has had the while to finish, and prints whether the end waited and answered the child of the start alone.
+	export function startOnWayTrial(label String, starter Count, subject Count, atExit bool)
+		let report = reportNew()
+		let record = alloc(wayBytes)
+		__Raw.storeWord(record, offset: wayDoneOffset, value: unset)
+		__Raw.storeWord(record, offset: wayReportOffset, value: report)
+		__Raw.storeWord(record, offset: wayAtExitOffset, value: set if atExit else unset)
+		__Raw.storeWord(record, offset: waySubjectOffset, value: subject)
+		let starting = startHeld(starter, argument: record, holds: testHoldStartOnWay, step: "{label}: the start on its way")
+		let ending = startHelper(__Raw.codeAddress("besideStartEnder"), argument: record)
+		greenSleep(waitingNanos)
+		let waited = __Raw.loadAcquire(record, offset: wayDoneOffset) == unset
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		_ = greenAwait(starting)
+		_ = greenAwait(ending)
+		let answer = __Raw.loadWord(record, offset: wayAnswerOffset)
+		let pid = __Raw.loadWord(record, offset: wayChildOffset)
+		print("{label}: the end waited for the start on its way: {waited}\n")
+		print("{label}: the end answered the child of that start alone: {namesAlone(reportOf(report, needed: answer), answer: answer, pid: pid)}\n")
+		dropBytes(report)
+		free(record)
+	end 'startOnWayTrial'
+
+	function besideStartEnder(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		let report = __Raw.loadWord(record, offset: wayReportOffset)
+		let atExit = __Raw.loadWord(record, offset: wayAtExitOffset) != unset
+		__Raw.storeWord(record, offset: wayAnswerOffset, value: osEndDescendantsForExit(report, capacity: reportRoom) if atExit else osEndDescendants(report, capacity: reportRoom))
+		__Raw.storeRelease(record, offset: wayDoneOffset, value: set)
+		return 0
+	end 'besideStartEnder'
+#endif

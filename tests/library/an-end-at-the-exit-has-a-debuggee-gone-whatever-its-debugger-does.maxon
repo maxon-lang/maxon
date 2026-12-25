@@ -1,0 +1,100 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: debuggees
+// with: exit_ends
+// Process.endDescendantsForExit leaves nothing of a program that this one debugs. Windows ends no debuggee before its debugger has
+// answered the events that it raised, which only the thread that started it may do, and that thread is in a write to a full pipe here,
+// where nothing reaches it. The debuggee stands at a breakpoint that its debugger has read, at an event that nobody has read, or at the
+// breakpoint and killed already. Its own handle, opened before the end, is asked once, with no wait, whether it has ended, and it has
+// the exit code of an ordinary kill. That the system lets a debuggee go at the end's second kill is promised by no document: a Windows
+// that does not makes the end answer that it survived. This program starts itself once for each (exit_ends).
+//> rest: the end is complete, and the debuggee has ended true, with the exit code 1
+//> unread: the end is complete, and the debuggee has ended true, with the exit code 1
+//> killed: the end is complete, and the debuggee has ended true, with the exit code 1
+
+let eventBudgetMs = 10000 as DebuggeeWaitMs
+
+let breakpointFault = 0x80000003 as DebuggeeFaultCode
+
+enum DebuggeeStands
+	rest = "rest"
+	unread = "unread"
+	killed = "killed"
+end 'DebuggeeStands'
+
+// Ender makes the end beside the debugger's thread. A coroutine would not: it runs only where the one that started it waits.
+service Ender has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function whileItWrites(stands DebuggeeStands, pid Pid) returns bool
+		let debuggee = openedDebuggee(pid)
+		awaitFullOutput()
+		let answer = endForExit()
+		printError("{stands.rawValue}: the end is {answer}, and the debuggee has ended {endedSaid(debuggee)}\n")
+		debuggee.close()
+		return true
+	end 'whileItWrites'
+end 'Ender'
+
+function answered(port DebugPort)
+	if not port.continueEvent(DebugDisposition.handled) then panic("an event of the debuggee cannot be continued")
+end 'answered'
+
+function isBreakpoint(code DebuggeeFaultCode) returns bool
+	if code != breakpointFault then panic("the debuggee raised {code} before its breakpoint")
+	return true
+end 'isBreakpoint'
+
+// broughtToItsBreakpoint answers the debuggee's events up to the loader's breakpoint, and leaves that one unanswered.
+function broughtToItsBreakpoint(mutates port DebugPort)
+	var there = false
+	while not there 'events'
+		match port.waitEvent(eventBudgetMs) 'event'
+			timedOut then panic("the debuggee raised no event within {eventBudgetMs} ms")
+			processExited(_, code) then panic("the debuggee ended with {code} before its breakpoint")
+			exception(_, code, _) then there = isBreakpoint(code)
+			processCreated or
+			threadCreated or
+			threadExited or
+			libraryLoaded or
+			other then answered(port)
+		end 'event'
+	end 'events'
+end 'broughtToItsBreakpoint'
+
+function killedOnce(pid Pid)
+	let debuggee = openedDebuggee(pid)
+	try debuggee.kill() otherwise panic("the debuggee {pid} was not killed")
+	debuggee.close()
+end 'killedOnce'
+
+function debuggerMain(stands DebuggeeStands) returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to debug from")
+	var (pid, port) = launchedDebuggee()
+	if stands != DebuggeeStands.unread then broughtToItsBreakpoint(port)
+	if stands == DebuggeeStands.killed then killedOnce(pid)
+	let ender = spawn Ender.create()
+	let ending = try ender.whileItWrites(stands, pid: pid) otherwise panic("the service that makes the end took no message")
+	outputFilled()
+	_ = await ending
+	ender.stop()
+	port.close()
+	Scheduler.unpinFromMachine()
+	return 0
+end 'debuggerMain'
+
+function main() returns ExitCode
+	if servedAsDebuggee() then return 0
+	let args = CommandLine.args()
+	if args.count() > 1 'started'
+		let asked = args.get(1)
+		return debuggerMain(try DebuggeeStands.fromRawValue(asked) otherwise panic("{asked} is no case"))
+	end 'started'
+	for stands in DebuggeeStands.allCases 'cases'
+		printRun(stands.rawValue, writes: true)
+	end 'cases'
+	return 0
+end 'main'

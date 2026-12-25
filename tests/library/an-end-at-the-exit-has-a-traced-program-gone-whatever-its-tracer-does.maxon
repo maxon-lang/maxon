@@ -1,48 +1,46 @@
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: streams
 // deadline-ms: 60000
+// with: exit_ends
 // with: looks
 // with: rendezvous
 // with: spins
 // with: traced_execs
 // with: traced_holds
 // Process.endDescendantsForExit leaves nothing of a program that this one traces: its killed threads stand at their stop on the way out,
-// where only the OS thread that traces them can let them go, and that thread may do anything meanwhile. It makes the end itself, parks
-// for the end's answer, computes, or is in a write to a full pipe; or its trace has read such a stop and is still to resume it, which it
-// may then do as if nothing had come between. The state that /proc gives of the threads is asked, since the runtime's own answer is what
-// is tested. An end at the exit is a process's last, so this program starts itself once for each, and reads the output of each only once
-// the end has answered, which keeps the pipe full.
+// where only the OS thread that traces them can let them go, and that thread may do anything meanwhile. It makes the end itself, of a
+// program of a few threads or of more threads than one request to the tracer holds; it is in the await of the end's answer, computes, or
+// is in a write to a full pipe; or its trace has read such a stop and is still to resume it, which it may then do as if nothing had come
+// between. The state that /proc gives of the threads is asked, since the runtime's own answer is what is tested. This program starts itself
+// once for each (exit_ends).
 //> itself: the end is complete, and a thread is left at a stop false
+//> crowd: more threads than one request holds true
+//> crowd: the end is complete, and a thread is left at a stop false
 //> parked: the end is complete, and a thread is left at a stop false
 //> computes: the end is complete, and a thread is left at a stop false
 //> writes: the end is complete, and a thread is left at a stop false
 //> has read: the end is complete, and a thread is left at a stop false
 //> has read: the resume after the end is answered true
-let modeDeadlineMs = 30000 as WaitDeadlineMs
-
 let meetWithinMs = 10000
-
-// More than a pipe of Linux and one read of this program's hold.
-let filling = 1000000 as Count
-
-let fillingLine = "filling"
 
 let enderRefused = "the service that makes the end took no message"
 
+// The room of one request of the runtime's to the thread that traces (traceAskedMost).
+let requestRoom = 64
+
+// How many threads the program of a crowd has beside those of its runtime.
+let crowdSize = 70
+
+let CrowdArgument = "crowded"
+
 enum TracerDoes
 	itself = "itself"
+	crowd = "crowd"
 	parked = "parked"
 	computes = "computes"
 	writes = "writes"
 	hasRead = "has read"
 end 'TracerDoes'
-
-function endForExit() returns String
-	_ = try Process.endDescendantsForExit() otherwise (e) 'unended'
-		return e.name.clone()
-	end 'unended'
-	return "complete"
-end 'endForExit'
 
 function ended(does TracerDoes, pid Pid)
 	let answer = endForExit()
@@ -56,25 +54,19 @@ service Ender has stopPolicy Drain
 		return Self{}
 	end 'create'
 
-	export function whileItParks(does TracerDoes, pid Pid) returns bool
-		ended(does, pid: pid)
-		return true
-	end 'whileItParks'
-
-	// whileItComputes makes the end once the tracer, which it tells a port at meeting, has connected there, after which that only spins.
-	export function whileItComputes(does TracerDoes, pid Pid, meeting String) returns bool
+	// onceItConnects makes the end once the tracer, which it tells a port at meeting, has connected there: as it begins to spin, or from a
+	// coroutine, which runs only once the tracer is in its await.
+	export function onceItConnects(does TracerDoes, pid Pid, meeting String) returns bool
 		let listener = lineListener()
 		tellTest(meeting, line: "{listener.port()}")
 		let line = lineTaken(listener)
 		ended(does, pid: pid)
 		try line.close() otherwise ignore
 		return true
-	end 'whileItComputes'
+	end 'onceItConnects'
 
-	// whileItWrites makes the end once the outer program has read the first line of the write, whose rest the pipe cannot hold.
 	export function whileItWrites(does TracerDoes, pid Pid) returns bool
-		var input = Console.stdin()
-		_ = try input.readLine() otherwise panic("the outer program said nothing")
+		awaitFullOutput()
 		ended(does, pid: pid)
 		return true
 	end 'whileItWrites'
@@ -90,28 +82,79 @@ function exitStopRead(trace ProcessTrace, leader DebuggeeThreadId)
 	if not read then panic("the killed program's first thread did not stop on its way out")
 end 'exitStopRead'
 
-function endedAsItParks(does TracerDoes, pid Pid)
-	let ender = spawn Ender.create()
-	let ending = try ender.whileItParks(does, pid: pid) otherwise panic("{enderRefused}")
-	_ = await ending
-	ender.stop()
-end 'endedAsItParks'
+// Stander keeps a thread to itself, which its pin holds while it waits to be let go.
+service Stander has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
 
-function endedAsItComputes(does TracerDoes, pid Pid)
+	export function stand(meeting String)
+		if not Scheduler.pinToMachine() then panic("the thread has no machine to be pinned to")
+		heldByTest(meeting, line: "stands")
+		Scheduler.unpinFromMachine()
+	end 'stand'
+end 'Stander'
+
+typealias Standers = Array with Stander.owner
+
+typealias MetStanders = Array with HeldMember
+
+// crowdedChildMain is heldChildMain of a program that crowdSize threads stand in.
+function crowdedChildMain() returns ExitCode
+	var meeting = Rendezvous.open(meetWithinMs)
+	var standers = Standers.create(0)
+	var met = MetStanders.create(0)
+	for _ in 0 upto crowdSize 'crowd'
+		let stander = spawn Stander.create()
+		try stander.stand(meeting.port()) otherwise panic("a service of the crowd took no message")
+		standers.push(stander)
+		met.push(meeting.met("a thread of the crowd"))
+	end 'crowd'
+	meeting.close()
+	let code = heldChildMain()
+	for stander in met.drain() 'letGo'
+		stander.letGo()
+	end 'letGo'
+	for stander in standers.drain() 'stopped'
+		stander.stop()
+	end 'stopped'
+	return code
+end 'crowdedChildMain'
+
+function endedOfACrowd(does TracerDoes, pid Pid)
+	let tasks = try FilePath.from("/proc/{pid}/task") otherwise panic("the threads of {pid} have no path")
+	let threads = try Directory.list(tasks) otherwise panic("the threads of {pid} cannot be listed")
+	printError("{does.rawValue}: more threads than one request holds {threads.count() > requestRoom}\n")
+	ended(does, pid: pid)
+end 'endedOfACrowd'
+
+function reached(port NetworkPort)
+	let line = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("no loopback")
+	try line.close() otherwise ignore
+end 'reached'
+
+function endedOnceItConnects(does TracerDoes, pid Pid)
 	var meeting = Rendezvous.open(meetWithinMs)
 	let ender = spawn Ender.create()
-	let ending = try ender.whileItComputes(does, pid: pid, meeting: meeting.port()) otherwise panic("{enderRefused}")
+	let ending = try ender.onceItConnects(does, pid: pid, meeting: meeting.port()) otherwise panic("{enderRefused}")
 	let told = meeting.told("the service that makes the end")
 	meeting.close()
-	spinUntilClosed(try NetworkPort.fromString(told) otherwise panic("{told} is no port"))
-	_ = await ending
+	let port = try NetworkPort.fromString(told) otherwise panic("{told} is no port")
+	if does == TracerDoes.computes 'computes'
+		spinUntilClosed(port)
+		_ = await ending
+	end 'computes' else 'parks'
+		let connecting = async reached(port)
+		_ = await ending
+		await connecting
+	end 'parks'
 	ender.stop()
-end 'endedAsItComputes'
+end 'endedOnceItConnects'
 
 function endedAsItWrites(does TracerDoes, pid Pid)
 	let ender = spawn Ender.create()
 	let ending = try ender.whileItWrites(does, pid: pid) otherwise panic("{enderRefused}")
-	print("{fillingLine}\n{"x".repeated(filling)}\n")
+	outputFilled()
 	_ = await ending
 	ender.stop()
 end 'endedAsItWrites'
@@ -126,11 +169,12 @@ end 'endedOnceRead'
 
 function tracerMain(does TracerDoes) returns ExitCode
 	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
-	var (streaming, trace, pid, _) = heldChild(own)
+	var (streaming, trace, pid, _) = heldChildWith(own, arguments: ["child", CrowdArgument]) if does == TracerDoes.crowd else heldChild(own)
 	match does 'does'
 		itself then ended(does, pid: pid)
-		parked then endedAsItParks(does, pid: pid)
-		computes then endedAsItComputes(does, pid: pid)
+		crowd then endedOfACrowd(does, pid: pid)
+		parked or
+		computes then endedOnceItConnects(does, pid: pid)
 		writes then endedAsItWrites(does, pid: pid)
 		hasRead then endedOnceRead(does, pid: pid, streaming: streaming, trace: trace)
 	end 'does'
@@ -139,49 +183,14 @@ function tracerMain(does TracerDoes) returns ExitCode
 	return 0
 end 'tracerMain'
 
-function letFill(mutates tracer StreamingSubprocess, mutates output ChildOutputReader)
-	var begun = false
-	while not begun 'lines'
-		match try output.readLine() otherwise panic("the output of the program that writes cannot be read") 'line'
-			line(text) then begun = text == fillingLine
-			ended then panic("the program that writes ended before its write")
-		end 'line'
-	end 'lines'
-	try tracer.writeStdinLine("end") otherwise panic("the program that writes takes no input")
-end 'letFill'
-
-// printLine prints the next line that the program that traces says, and is whether there was one.
-function printLine(mutates said ChildOutputReader) returns bool
-	return match try said.readLine() otherwise panic("the program that traces cannot be heard") 'line'
-		line(text) gives printed(text)
-		ended gives false
-	end 'line'
-end 'printLine'
-
-function printed(line String) returns bool
-	print("{line}\n")
-	return true
-end 'printed'
-
 function main() returns ExitCode
 	let args = CommandLine.args()
+	if args.contains(CrowdArgument) then return crowdedChildMain()
 	if args.count() > 1 'started'
 		return tracerMain(try TracerDoes.fromRawValue(args.get(1)) otherwise return heldChildMain())
 	end 'started'
-	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
 	for does in TracerDoes.allCases 'modes'
-		var tracer = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: [does.rawValue.clone()]) otherwise panic("the program that traces did not start")
-		var output = try tracer.takeStdout() otherwise panic("the program that traces has no output")
-		var said = try tracer.takeStderr() otherwise panic("the program that traces has no error output")
-		if does == TracerDoes.writes then letFill(tracer, output: output)
-		var saying = true
-		while saying 'lines'
-			saying = printLine(said)
-			// The first line is the end's answer, before which nothing may take the output that keeps the writer in its write.
-			_ = try output.readToEnd() otherwise panic("the output of the program that traces cannot be read")
-		end 'lines'
-		_ = try tracer.wait(WaitDeadline.within(modeDeadlineMs)) otherwise panic("the program that traces did not end")
-		tracer.release()
+		printRun(does.rawValue, writes: does == TracerDoes.writes)
 	end 'modes'
 	return 0
 end 'main'

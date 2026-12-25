@@ -1,0 +1,74 @@
+// What the tests of Process.endDescendantsForExit share. An end at the exit is a process's last, so such a test starts itself once for
+// each of its cases, by an argument, and prints what that run says on its error output. A run whose thread is to be in a write to a full
+// pipe while another makes the end writes its standard output full (outputFilled), of which nothing is taken past its first line until
+// the run has said its first line.
+
+let runDeadlineMs = 30000 as WaitDeadlineMs
+
+// More than a pipe and one read of the program that reads it hold.
+let filling = 1000000 as Count
+
+let fillingLine = "filling"
+
+let wroteFull = "end"
+
+// endForExit makes the end, and is what it answers.
+export function endForExit() returns String
+	_ = try Process.endDescendantsForExit() otherwise (e) 'unended'
+		return e.name.clone()
+	end 'unended'
+	return "complete"
+end 'endForExit'
+
+// outputFilled writes more to the standard output than its pipe takes, and returns once all of it is read.
+export function outputFilled()
+	print("{fillingLine}\n{"x".repeated(filling)}\n")
+end 'outputFilled'
+
+// awaitFullOutput returns once the program that prints this run has read the first line of outputFilled, whose rest the pipe cannot hold.
+export function awaitFullOutput()
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the outer program said nothing")
+end 'awaitFullOutput'
+
+function letFill(mutates run StreamingSubprocess, mutates output ChildOutputReader)
+	var begun = false
+	while not begun 'lines'
+		match try output.readLine() otherwise panic("the output of the program that writes cannot be read") 'line'
+			line(text) then begun = text == fillingLine
+			ended then panic("the program that writes ended before its write")
+		end 'line'
+	end 'lines'
+	try run.writeStdinLine(wroteFull) otherwise panic("the program that writes takes no input")
+end 'letFill'
+
+// printLine prints the next line that a run says, and is whether there was one.
+function printLine(mutates said ChildOutputReader) returns bool
+	return match try said.readLine() otherwise panic("the program that makes the end cannot be heard") 'line'
+		line(text) gives printed(text)
+		ended gives false
+	end 'line'
+end 'printLine'
+
+function printed(line String) returns bool
+	print("{line}\n")
+	return true
+end 'printed'
+
+// printRun starts this program with an argument and prints what it says on its error output, until it has ended. With writes it calls
+// outputFilled.
+export function printRun(argument String, writes bool)
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var run = try StreamingSubprocess.spawn(Executable.path(own), arguments: [argument.clone()]) otherwise panic("the program that makes the end did not start")
+	var output = try run.takeStdout() otherwise panic("the program that makes the end has no output")
+	var said = try run.takeStderr() otherwise panic("the program that makes the end has no error output")
+	if writes then letFill(run, output: output)
+	var saying = true
+	while saying 'lines'
+		saying = printLine(said)
+		// The first line comes after the end, before which nothing may take the output that keeps the writer in its write.
+		_ = try output.readToEnd() otherwise panic("the output of the program that makes the end cannot be read")
+	end 'lines'
+	_ = try run.wait(WaitDeadline.within(runDeadlineMs)) otherwise panic("the program that makes the end did not end")
+	run.release()
+end 'printRun'

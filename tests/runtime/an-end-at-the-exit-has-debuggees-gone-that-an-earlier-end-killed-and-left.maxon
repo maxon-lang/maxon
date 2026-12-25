@@ -1,0 +1,41 @@
+// An end of the descendants before the exit leaves a killed debuggee to its debugger, which is there to answer its events, and answers
+// that it survived where that does not happen within the bound, a short one here (testShortTreeEnd). The exit's end has the same
+// debuggee gone, though its kill was the earlier end's, and with that kill's exit code. The debugger's thread makes both ends itself and
+// answers no event. A debuggee is started by each door, Debuggee.launch and a traced run.
+// with: debuggees
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> an end before the exit answers that one survived: true
+//> the launched debuggee has ended: false
+//> the traced run's child has ended: false
+//> the exit's end is complete: true
+//> the launched debuggee has ended: true, with the exit code 1
+//> the traced run's child has ended: true, with the exit code 1
+
+function main() returns ExitCode
+	if servedAsDebuggee() then return 0
+	if not Scheduler.pinToMachine() then panic("no machine to debug from")
+	let (pid, _) = launchedDebuggee()
+	let launched = openedDebuggee(pid)
+	var streaming = try StreamingSubprocess.spawnTraceable(ownExecutable(), arguments: debuggeeArguments(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise panic("the traced run did not start")
+	let traced = openedDebuggee(try streaming.processId() otherwise panic("the traced run's child has no id"))
+	let report = reportNew()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+	print("an end before the exit answers that one survived: {osEndDescendants(report, capacity: reportRoom) == descendantsEndSurvived}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	printEnded(launched, traced: traced)
+	print("the exit's end is complete: {descendantsEndComplete(osEndDescendantsForExit(report, capacity: reportRoom))}\n")
+	printEnded(launched, traced: traced)
+	dropBytes(report)
+	launched.close()
+	traced.close()
+	streaming.release()
+	Scheduler.unpinFromMachine()
+	return 0
+end 'main'
+
+function printEnded(launched ProcessHandle, traced ProcessHandle)
+	print("the launched debuggee has ended: {endedSaid(launched)}\n")
+	print("the traced run's child has ended: {endedSaid(traced)}\n")
+end 'printEnded'
