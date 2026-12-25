@@ -3227,6 +3227,46 @@
 			return copy
 		end 'aboveStreams'
 
+		let pipeFdsBytes = 8
+
+		let pipeWriteEndOffset = 4
+
+		function pipeFd(pipes Count, writeEnd bool) returns Count
+			return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
+		end 'pipeFd'
+
+		// socketPairMade writes at pair, as pipe2 writes a pipe's ends, two connected sockets of a kind, both closed on exec and above the
+		// standard streams (aboveStreams), and gives 0; or it gives -errno, with what it made closed.
+		function socketPairMade(pair Count, kind Count) returns Count
+			let made = socketPairOpened(pair, kind: kind)
+			if failed(made) then return made
+			let first = aboveStreams(pipeFd(pair, writeEnd: false))
+			let second = aboveStreams(pipeFd(pair, writeEnd: true))
+			if failed(first) or failed(second) 'unmoved'
+				if not failed(first) then closeFd(first)
+				if not failed(second) then closeFd(second)
+				return first if failed(first) else second
+			end 'unmoved'
+			__Raw.storeWord32(pair, offset: 0, value: first)
+			__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: second)
+			return 0
+		end 'socketPairMade'
+
+		#if os(Linux)
+			function socketPairOpened(pair Count, kind Count) returns Count
+				return __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind or linuxSockCloexec, arg3: 0, arg4: pair)
+			end 'socketPairOpened'
+		#else
+			// A child that is spawned between the two steps gets neither socket: the spawn closes every fd that it is not told of.
+			function socketPairOpened(pair Count, kind Count) returns Count
+				let made = checkedInt(__Raw.callImport4("socketpair", arg1: macosAfUnix, arg2: kind, arg3: 0, arg4: pair))
+				if failed(made) then return made
+				_ = closeOnExec(pipeFd(pair, writeEnd: false))
+				_ = closeOnExec(pipeFd(pair, writeEnd: true))
+				return 0
+			end 'socketPairOpened'
+		#endif
+
 		// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: openReadOnly is O_RDONLY, which is 0, with
 		// O_CLOEXEC. A stream of the child's that is none or discarded is the launch's copy of it, which stays open on exec.
 		let nullDeviceFlags = openReadOnly or openReadWrite

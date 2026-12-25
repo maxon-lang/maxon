@@ -91,10 +91,6 @@
 
 	let runRecordBytes = (runBlockedOffset + wordBytes) as Count
 
-	let pipeFdsBytes = 8
-
-	let pipeWriteEndOffset = 4
-
 	// The clone of a detached child executes it; the clone of an attached run's executes the reaper; the reaper's clone executes the
 	// run's child, and WSL's launcher's its program (linux_reaper.maxon), and each does only what the starter's own start did not
 	// (execChild).
@@ -136,10 +132,6 @@
 	function isTraced(request Count) returns bool
 		return (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0
 	end 'isTraced'
-
-	function pipeFd(pipes Count, writeEnd bool) returns Count
-		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
-	end 'pipeFd'
 
 	// relayFd is the run's end of a run's relay, or the reaper's.
 	function relayFd(run Count, reaperEnd bool) returns Count
@@ -225,23 +217,6 @@
 		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(run, path: path, vector: vector, relay: relayFd(run, reaperEnd: true), program: program))
 		return 0
 	end 'prepareReaper'
-
-	// socketPairMade writes at pair, as pipe2 writes a pipe's ends, two connected sockets of a kind, both closed on exec and above the
-	// standard streams (aboveStreams), and gives 0; or it gives -errno, with what it made closed.
-	function socketPairMade(pair Count, kind Count) returns Count
-		let made = __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind or linuxSockCloexec, arg3: 0, arg4: pair)
-		if failed(made) then return made
-		let first = aboveStreams(pipeFd(pair, writeEnd: false))
-		let second = aboveStreams(pipeFd(pair, writeEnd: true))
-		if failed(first) or failed(second) 'unmoved'
-			if not failed(first) then closeFd(first)
-			if not failed(second) then closeFd(second)
-			return first if failed(first) else second
-		end 'unmoved'
-		__Raw.storeWord32(pair, offset: 0, value: first)
-		__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: second)
-		return 0
-	end 'socketPairMade'
 
 	// childStream is the fd that the run names for a standard stream of its child's, or noFd for one the child inherits.
 	function childStream(run Count, stream Count) returns Count

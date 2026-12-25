@@ -1,6 +1,6 @@
 // The part of a foreign library's worker (foreign.maxon) that is Linux's: a file of memory whose storage is given as a request needs it,
 // a socket pair whose bytes wake the one side and the other, and a run (linux_subprocess.maxon), whose reaper ends the worker and all that
-// it started with the program.
+// it started with the program. What is no more than POSIX's is in posix_foreign.maxon.
 //
 // The worker is the program's own image, started by the loader of the system's C library: `<loader> <program> <marker> <section>
 // <socket> <signals>`. Started so, the image has its dynamic section read and its imports bound; started by the user, nothing reads it and the
@@ -8,17 +8,6 @@
 // directory of the path is the one that the loader looks for the program's libraries in ($ORIGIN).
 
 #if os(Linux)
-	// The first words of the program's record of a worker, after the section, a descriptor of the file of memory: the program's end of the
-	// socket pair and the worker's run, each 0 for none, which no descriptor of them is (aboveStreams).
-	let foreignSocket = 8 as Count
-
-	let foreignRun = 16 as Count
-
-	let foreignForcedMillis = 5000 as Count
-
-	// What a worker whose reply is none that a worker writes is said to have crashed with: SIGKILL, by which the program ends it.
-	let foreignReplyMalformed = 9 as Count
-
 	// What no process changes of the file's size once it is made, whatever a library does with its descriptor: a file cut short is a
 	// SIGBUS in the program that reads it.
 	let foreignSeals = linuxSealShrink or linuxSealGrow or linuxSealSeal
@@ -35,22 +24,6 @@
 	#endif
 
 	let fileSystemRoot = "/"
-
-	// foreignStarted makes what a worker shares with the program and starts it, and gives the errno of what the system refused, or 0, its
-	// reason said. The program is started again by the path that its file has now: a file that was replaced since the program started
-	// is another program, and is refused, where Go's os.Executable gives the old path with " (deleted)" cut off.
-	function foreignStarted(worker Count) returns Count
-		let room = allocUncounted(imagePathRoomBytes)
-		let stat = newStat()
-		var length as Count
-		enterBlocking()
-		let image = presentImagePath(room, stat: stat, length: length)
-		exitBlocking()
-		freeUncounted(stat)
-		let refused = foreignImageLost(worker, room: room) if image == 0 else foreignStartedAs(worker, image: image, root: fileSystemRoot)
-		freeUncounted(room)
-		return refused
-	end 'foreignStarted'
 
 	// foreignImageLost says why the program's file has no path (presentImagePath), and gives the errno. room holds a path.
 	function foreignImageLost(worker Count, room Count) returns Count
@@ -73,7 +46,7 @@
 	// foreignStartedAs is foreignStarted of the image at a zero-terminated path, by the loader that is under a root: a test gives the path
 	// of another image, or a root that has no loader. What the steps before a refused one made is the record's, which foreignClose
 	// gives back.
-	function foreignStartedAs(worker Count, image Count, root String) returns Count
+	function foreignStartedAs(worker Count, image Count, root String = fileSystemRoot) returns Count
 		var loader = foreignLoaderAt(root, path: foreignGlibcLoader)
 		if loader == 0 then loader = foreignLoaderAt(root, path: foreignMuslLoader)
 		if loader == 0 'none'
@@ -102,15 +75,6 @@
 		return 0
 	end 'foreignLoaderAt'
 
-	// foreignStepRefused says which call of the start the system refused, and gives its errno.
-	function foreignStepRefused(worker Count, call String, result Count) returns Count
-		foreignSaid(worker, text: "the system refused ")
-		foreignSaid(worker, text: call)
-		foreignSaid(worker, text: " as the worker process was started: os error ")
-		foreignSaidNumber(worker, n: errnoOf(result))
-		return errnoOf(result)
-	end 'foreignStepRefused'
-
 	// foreignSectionMapped maps the section in the program or in the worker, left out of the process's core file: a core that goes to a
 	// pipe (systemd-coredump, apport) gets every page of a shared mapping, touched or not, which would hold up the end of a worker that
 	// crashed for seconds. A kernel that refuses the advice has mapped the section all the same.
@@ -132,32 +96,12 @@
 		freeUncounted(name)
 		if failed(section) then return foreignStepRefused(worker, call: "memfd_create", result: section)
 		__Raw.storeWord(worker, offset: foreignSection, value: section)
-		let sized = sizeLimitError() if fileSizeLimit() < foreignSectionBytes else foreignSized(section)
-		if failed(sized) and errnoOf(sized) == linuxEfbig 'limited'
-			foreignSaid(worker, text: "a file may not be as long here as what the worker process shares with the program, 1 GiB, although hardly any of it is ever stored: raise the limit of a file's size (ulimit -f, RLIMIT_FSIZE)")
-			return linuxEfbig
-		end 'limited'
-		if failed(sized) then return foreignStepRefused(worker, call: "ftruncate", result: sized)
+		let unsized = foreignLengthGiven(worker, section: section)
+		if unsized != 0 then return unsized
 		let sealed = fdControl(section, command: linuxFcntlAddSeals, argument: foreignSeals)
 		if failed(sealed) then return foreignStepRefused(worker, call: "the seals of a memfd", result: sealed)
-		let view = foreignSectionMapped(section)
-		if failed(view) then return foreignStepRefused(worker, call: "mmap", result: view)
-		__Raw.storeWord(worker, offset: foreignView, value: view)
-		if foreignVersioned(worker) then return 0
-		foreignSaid(worker, text: "the system has no memory for what the worker process shares with the program")
-		return linuxEnomem
+		return foreignSectionViewed(worker)
 	end 'foreignSectionMade'
-
-	// fileSizeLimit is the longest that this process may make a file, and sizeLimitError what a call gives that would make one longer.
-	function fileSizeLimit() returns Count
-		let limit = __Raw.frameBuffer(fileLimitBytes)
-		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: 0, arg4: limit)) then return foreignSectionBytes
-		return __Raw.loadWord(limit, offset: 0)
-	end 'fileSizeLimit'
-
-	function sizeLimitError() returns Count
-		return __Raw.wrappingSub(0, right: linuxEfbig)
-	end 'sizeLimitError'
 
 	// foreignSized gives a file of memory the length of the section, and gives 0 or -errno. A limit that another thread or process lowered
 	// since it was read would have the kernel end the program by SIGXFSZ, which it sends the calling thread itself: so the thread
@@ -188,73 +132,27 @@
 		return signals
 	end 'signalsWaiting'
 
-	// foreignProcessMade makes the socket pair and starts the worker as an attached run, whose child keeps the section and its end of the
-	// pair (keepInChild), in the program's current directory, with its environment and its standard streams. The worker starts with the keys
-	// of the terminal blocked, since it takes them (serveForeign) long after it joined the program's group, and is told which of them the
-	// program does not block itself, which it lets through then.
+	// foreignProcessMade makes the socket pair and starts the worker as an attached run in the program's current directory, with its
+	// environment and its standard streams. The worker starts with the keys of the terminal blocked, since it takes them (serveForeign)
+	// long after it joined the program's group, and is told which of them the program does not block itself, which it lets through then.
 	function foreignProcessMade(worker Count, loader Count, image Count) returns Count
 		let pair = __Raw.frameBuffer(pipeFdsBytes)
-		let made = socketPairMade(pair, kind: linuxSockStream)
+		let made = socketPairMade(pair, kind: sockStream)
 		if failed(made) then return foreignStepRefused(worker, call: "socketpair", result: made)
 		let theirs = pipeFd(pair, writeEnd: true)
 		__Raw.storeWord(worker, offset: foreignSocket, value: pipeFd(pair, writeEnd: false))
 		let held = foreignKeys and not signalsBlocked()
 		let blob = foreignTokens(worker, loader: loader, image: image, socket: theirs, held: held)
-		let kept = allocUncounted(foreignKeptBytes)
-		__Raw.storeWord(kept, offset: 0, value: foreignKeptFds)
-		__Raw.storeWord(kept, offset: wordBytes, value: wordAt(worker, offset: foreignSection))
-		__Raw.storeWord(kept, offset: 2 * wordBytes, value: theirs)
 		let request = newRunRequest(loader, programLength: terminatedLength(loader), blob: blob, argc: foreignTokenCount, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: 0)
 		let run = allocUncounted(runRecordBytes)
-		keepInChild(run, list: kept)
 		blockInChild(run, signals: held)
-		let failure = startRequest(request, run: run)
-		closeFd(theirs)
-		freeUncounted(kept)
+		let failure = foreignRunStarted(worker, run: run, request: request, socket: theirs)
 		freeUncounted(blob)
-		if failure == 0 'started'
-			__Raw.storeWord(worker, offset: foreignRun, value: run)
-			return 0
-		end 'started'
-		freeUncounted(run)
-		foreignSaid(worker, text: "the worker process did not start: ")
-		return foreignRunRefused(worker, failure: failure, loader: loader)
+		return 0 if failure == 0 else foreignRunRefused(worker, failure: failure, program: loader)
 	end 'foreignProcessMade'
 
-	// foreignRunRefused says what the start of a worker's run failed for, and gives its errno. A limit is said by its name and without the
-	// path of the file whose turn it was, which lacks nothing.
-	function foreignRunRefused(worker Count, failure Count, loader Count) returns Count
-		let ofSystem = failureClassOf(failure) == failureClassSystem
-		// The run says what it could not set up in Win32's words (pipeFailure), of which a full table of files is the one errno.
-		if failureCodeOf(failure) == (errnoTooManyFiles if ofSystem else codeTooManyOpenFiles) 'crowded'
-			foreignSaid(worker, text: "too many files are open")
-			return errnoTooManyFiles
-		end 'crowded'
-		if not ofSystem 'setup'
-			foreignSaid(worker, text: "the system refused what the start of a process needs")
-			return linuxEagain
-		end 'setup'
-		if failureCodeOf(failure) == linuxEagain 'full'
-			foreignSaid(worker, text: "the system starts no more processes for this user or in this container (ulimit -u, pids.max): os error ")
-			foreignSaidNumber(worker, n: linuxEagain)
-			return linuxEagain
-		end 'full'
-		if failureStepOf(failure) == failureStepReaper 'reaper'
-			foreignSaid(worker, text: selfImagePath)
-		end 'reaper' else if failureStepOf(failure) == failureStepNullDevice 'device'
-			foreignSaid(worker, text: nullDeviceName)
-		end 'device' else 'loader'
-			foreignSaidBytes(worker, bytes: loader, length: terminatedLength(loader))
-		end 'loader'
-		foreignSaid(worker, text: ": os error ")
-		foreignSaidNumber(worker, n: failureCodeOf(failure))
-		return failureCodeOf(failure)
-	end 'foreignRunRefused'
-
-	// The descriptors that the worker keeps of the program's, and the list of them, after its count.
-	let foreignKeptFds = 2 as Count
-
-	let foreignKeptBytes = (foreignKeptFds + 1) * wordBytes
+	// What limits the processes of a user besides the system.
+	let foreignProcessLimits = " or in this container (ulimit -u, pids.max)"
 
 	// The signals that a key of the terminal sends, SIGINT and SIGQUIT, as a set.
 	let foreignKeys = ((1 as Count) shl (linuxSigint - 1)) or ((1 as Count) shl (linuxSigquit - 1))
@@ -262,29 +160,17 @@
 	// The tokens of the worker's command line: the loader, the program's path, the marker, the section, the socket and the signals held.
 	let foreignTokenCount = 6 as Count
 
-	// The place of the marker and the numbers among the program's own arguments, of which the loader takes itself off.
-	let foreignSectionIndex = 2 as Count
-
-	let foreignSocketIndex = 3 as Count
-
+	// The place of the signals held among the program's own arguments, of which the loader takes itself off.
 	let foreignHeldIndex = 4 as Count
 
 	// foreignTokens is a new blob of the tokens of the worker's command line, each with its terminator.
 	function foreignTokens(worker Count, loader Count, image Count, socket Count, held Count) returns Count
 		let loaderLength = terminatedLength(loader)
-		let imageLength = terminatedLength(image)
-		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(loaderLength, right: imageLength), right: foreignTokensRestBytes))
-		var at = storedText(blob, bytes: loader, length: loaderLength)
-		at = storedText(at, bytes: image, length: imageLength)
-		at = storedMarker(at, name: foreignRoleName)
-		at = storedDecimal(at, value: wordAt(worker, offset: foreignSection))
-		at = storedDecimal(at, value: socket)
-		_ = storedDecimal(at, value: held)
+		let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(loaderLength, right: terminatedLength(image)), right: foreignTokensRestBytes))
+		let program = storedText(blob, bytes: loader, length: loaderLength)
+		_ = storedDecimal(foreignTokensStored(program, worker: worker, image: image, socket: socket), value: held)
 		return blob
 	end 'foreignTokens'
-
-	// Room for the terminators of two paths, the marker, two descriptors and a set of the first few signals.
-	let foreignTokensRestBytes = 64 as Count
 
 	// foreignBacked gives a range of the section its storage, and says whether the system had the memory: a page that is touched without
 	// one is a SIGBUS where there is none. The storage is the file's, for every view of it. The range goes a step at a time: a kernel
@@ -313,69 +199,17 @@
 		return 0 if failed(pages) else pages
 	end 'servedPages'
 
-	function servedPagesFreed(address Count, bytes Count)
-		_ = unmapBlock(address, bytes: bytes)
-	end 'servedPagesFreed'
+	// foreignByteSent sends a byte and never waits: a library may keep the worker's thread and answer by itself, and then nobody reads the
+	// program's wakes.
+	function foreignByteSent(socket Count, byte Count) returns Count
+		return __Raw.syscall6(linuxSysSendto, arg1: socket, arg2: byte, arg3: 1, arg4: linuxMsgNosignal or linuxMsgDontwait, arg5: 0, arg6: 0)
+	end 'foreignByteSent'
 
-	// foreignWakeSent wakes the other side of the socket pair by a byte, which says nothing: what lies in the section decides. It gives 1 or
-	// -errno, and never waits: a library may keep the worker's thread and answer by itself, and then nobody reads the program's wakes.
-	//
-	// A socket that has no room counts as woken, as the full eventfd of Go's netpollBreak does (runtime/netpoll_epoll.go), and no wake is
-	// lost: its bytes are not read yet, so a side that sleeps by it is woken by them, and looks for its message once it has taken
-	// them. This side has written the number of the message and then exchanged the sleeper's word (foreignWakeOwed), a full fence,
-	// before it finds the socket full, so the side that takes the bytes after that finds the number.
-	function foreignWakeSent(socket Count) returns Count
-		let byte = __Raw.frameBuffer(wordBytes)
-		__Raw.storeWord(byte, offset: 0, value: 0)
-		while true 'send'
-			let sent = __Raw.syscall6(linuxSysSendto, arg1: socket, arg2: byte, arg3: 1, arg4: linuxMsgNosignal or linuxMsgDontwait, arg5: 0, arg6: 0)
-			if failed(sent) and errnoOf(sent) == eagain then return 1
-			if not interrupted(sent) then return sent
-		end 'send'
-	end 'foreignWakeSent'
+	function foreignBytesReceived(socket Count, bytes Count, waits bool) returns Count
+		return __Raw.syscall6(linuxSysRecvfrom, arg1: socket, arg2: bytes, arg3: foreignWakesBytes, arg4: noFlags if waits else linuxMsgDontwait, arg5: 0, arg6: 0)
+	end 'foreignBytesReceived'
 
-	// foreignWakesTaken takes the bytes that lie in a socket, of which many are one wake as one is, and gives how many it took first, 0
-	// where the other side has closed it, or -errno. It goes on while there may be more: a byte that stayed would end the next wait before
-	// its message is there. The rounds are bounded, since a library may never cease to send.
-	function foreignWakesTaken(socket Count, flags Count) returns Count
-		let first = foreignBytesTaken(socket, flags: flags)
-		var got = first
-		for _ in 0 upto foreignWakesRounds 'more'
-			if got != foreignWakesBytes then break 'more'
-			got = foreignBytesTaken(socket, flags: linuxMsgDontwait)
-		end 'more'
-		return first
-	end 'foreignWakesTaken'
-
-	function foreignBytesTaken(socket Count, flags Count) returns Count
-		let bytes = __Raw.frameBuffer(foreignWakesBytes)
-		while true 'receive'
-			let got = __Raw.syscall6(linuxSysRecvfrom, arg1: socket, arg2: bytes, arg3: foreignWakesBytes, arg4: flags, arg5: 0, arg6: 0)
-			if not interrupted(got) then return got
-		end 'receive'
-	end 'foreignBytesTaken'
-
-	let foreignWakesBytes = 512
-
-	// Several times what a socket has room for.
-	let foreignWakesRounds = 2048
-
-	// foreignWoken wakes the worker for the request that lies in the section. A worker that has ended is found by the wait that follows.
-	function foreignWoken(worker Count)
-		_ = foreignWakeSent(wordAt(worker, offset: foreignSocket))
-	end 'foreignWoken'
-
-	// foreignWakeAwaited waits for a wake of the worker's or its end, the wake first where both have come.
-	function foreignWakeAwaited(worker Count) returns ForeignWait
-		return foreignPolled(worker, socket: wordAt(worker, offset: foreignSocket), deadline: eventNoDeadline)
-	end 'foreignWakeAwaited'
-
-	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
-	function foreignEndAwaited(worker Count, millis Count) returns bool
-		return foreignPolled(worker, socket: unpolledFd, deadline: boundAfter(monotonicNanos(), ms: millis)) == ForeignWait.ended
-	end 'foreignEndAwaited'
-
-	// foreignPolled waits until the worker has woken the program by the socket, unless that is unpolledFd, or has ended, or the deadline has
+	// foreignPolled waits until the worker has woken the program by the socket, unless that is noFd, or has ended, or the deadline has
 	// passed, which it calls failed as it does a refused wait. What says that the worker has ended is its run alone (childExitSeen),
 	// whose relay only wakes this wait: a library may close the worker's end of the socket and go on, and a process that it
 	// started may hold that end after the worker. The run is asked before the socket, so that a byte that the worker sent before it
@@ -397,10 +231,10 @@
 			if interrupted(ready) then continue 'wait'
 			if failed(ready) then return ForeignWait.failed
 			let ended = seen or (pollAnswered(polls, index: foreignPollEnd) and childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)))
-			if replies != unpolledFd 'woken'
-				let got = foreignWakesTaken(replies, flags: linuxMsgDontwait)
+			if replies != noFd 'woken'
+				let got = foreignWakesTaken(replies, waits: false)
 				if not failed(got) and got != 0 then return ForeignWait.replied
-				if got == 0 or errnoOf(got) != eagain then replies = unpolledFd
+				if got == 0 or errnoOf(got) != eagain then replies = noFd
 			end 'woken'
 			if ended then return ForeignWait.ended
 			if deadline != eventNoDeadline and monotonicNanos() >= deadline then return ForeignWait.failed
@@ -416,14 +250,6 @@
 
 	let foreignPollsBytes = foreignPollCount * linuxPollFdBytes
 
-	// foreignTimeLeft writes the time until a deadline, none for one that has passed, as a timespec.
-	function foreignTimeLeft(time Count, deadline Count)
-		let now = monotonicNanos()
-		let left = __Raw.wrappingSub(deadline, right: now) if deadline > now else 0
-		__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
-		__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
-	end 'foreignTimeLeft'
-
 	// foreignEndFd is what is readable once there is something to ask the run of the worker's end: its relay, or the worker's own pidfd where
 	// the reaper was ended from outside (markLost), whose relay is readable for good then.
 	function foreignEndFd(wait Count) returns Count
@@ -432,12 +258,10 @@
 		return relayFd(runOfWait(wait), reaperEnd: false)
 	end 'foreignEndFd'
 
-	// foreignEndedByForce kills the worker, by the identity that its run opened, and waits until it has ended, as Go's Process.Kill and Wait
-	// do. The wait has a bound, since a system call that the worker is in can hold up its end.
-	function foreignEndedByForce(worker Count)
-		_ = hostSignal(wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset), number: killSignal)
-		_ = foreignEndAwaited(worker, millis: foreignForcedMillis)
-	end 'foreignEndedByForce'
+	// foreignKilled kills the worker by the identity that its run opened.
+	function foreignKilled(wait Count)
+		_ = hostSignal(wordAt(wait, offset: waitChildOffset), number: killSignal)
+	end 'foreignKilled'
 
 	// foreignEndCode is the wait status that a worker which has ended did so with. Where the reaper was ended from outside before it relayed
 	// the status, none can be had, and the worker reads as killed, as the reaper was.
@@ -446,63 +270,28 @@
 		return killSignal if runStatusLost(wait) else wordAt(wait, offset: waitStatusOffset)
 	end 'foreignEndCode'
 
-	// foreignEndingOf is the status of a request during which the worker ended with a wait status: foreignCrashed for a signal.
-	function foreignEndingOf(status Count) returns Count
-		return foreignCrashed if statusKindOf(status) == resultSignalled else foreignExited
-	end 'foreignEndingOf'
-
-	// foreignGivenBack ends what is left of the worker's tree, as the close of its job does on Windows, waits until none of it runs, so that
-	// the reaper has none to stay for, and gives back the run, the socket and the section that a record holds.
-	function foreignGivenBack(worker Count)
-		let run = wordAt(worker, offset: foreignRun)
-		if run != 0 'run'
-			let wait = waitOf(run)
-			_ = endTree(wait, names: false)
-			_ = treeAwaited(wait)
-			finishRun(run)
-			freeStreams(run)
-			freeUncounted(run)
-		end 'run'
-		let socket = wordAt(worker, offset: foreignSocket)
-		if socket != 0 then closeFd(socket)
-		shmRelease(wordAt(worker, offset: foreignSection), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
-	end 'foreignGivenBack'
-
-	// The worker's record of itself, after the section: its end of the socket pair, and what tells the worker from a process that a library
-	// forked of it (servedUnlessForked).
-	let servedSocket = 8 as Count
-
-	let servedProcess = 16 as Count
-
 	// What servedProcess holds where the kernel zeroes the record in a forked process. It is no process's id.
 	let servedWiped = 0xFFFFFFFFFFFFFFFF as Count
 
 	// What the C library's signal gives for a signal it refuses, SIG_ERR.
 	let signalError = 0xFFFFFFFFFFFFFFFF as Count
 
-	let foreignSocketLost = "maxon: a foreign library's worker has lost the socket by which its program wakes it\n"
-
 	let foreignSignalsRefused = "maxon: the system refused the signal handlers of a foreign library's worker\n"
 
 	// serveForeign is the life of a worker, in the main that the C library calls. startData is C's argv, of a process that the entry found to
 	// have a worker's marker, and handler the address of a signal's handler that only returns.
 	//
-	// The two descriptors came open on exec, and are closed on it from here on, before any library can start a process. A key of the terminal
-	// goes to every process of the program's group and is the program's to act on, so the worker takes SIGINT and SIGQUIT by a
-	// handler that does nothing, set before the first library can set its own: an ignored signal would stay ignored in the
+	// A key of the terminal goes to every process of the program's group and is the program's to act on, so the worker takes SIGINT and
+	// SIGQUIT by a handler that does nothing, set before the first library can set its own: an ignored signal would stay ignored in the
 	// processes that a library starts, where a handler goes back to the default. One that came before waited (blockInChild), and is let
 	// through to the handlers, so that a library finds the mask that every child of the program has.
 	function serveForeign(startData Count, handler Count)
-		let section = servedFd(startData, index: foreignSectionIndex)
-		let socket = servedFd(startData, index: foreignSocketIndex)
+		let served = servedRecord(startData, bytes: servedBytes)
 		let held = roleNumber(startData, index: foreignHeldIndex)
-		let served = servedPages(servedBytes)
-		if served == 0 then servedRefused(foreignNoMemoryRefused)
-		__Raw.storeWord(served, offset: foreignSection, value: section)
-		__Raw.storeWord(served, offset: servedSocket, value: socket)
 		let wiped = not failed(__Raw.syscall3(linuxSysMadvise, arg1: served, arg2: servedBytes, arg3: linuxMadvWipeOnFork))
 		__Raw.storeWord(served, offset: servedProcess, value: servedWiped if wiped else __Raw.syscall0(linuxSysGetpid))
-		servedChecked(served, view: servedMapped(section))
+		let section = wordAt(served, offset: foreignSection)
+		servedChecked(served, view: servedMapped(section) if isSealed(section) else 0)
 		// A stub writes errno, whose place this first call of C is to give.
 		var unread = 0 as Count
 		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.addressOf(unread))
@@ -514,37 +303,11 @@
 		serveRequests(served)
 	end 'serveForeign'
 
-	// servedFd is the descriptor that an argument names, closed on exec from then on, in a process that was started with it.
-	function servedFd(arguments Count, index Count) returns Count
-		let fd = roleNumber(arguments, index: index)
-		if failed(closeOnExec(fd)) then servedRefused(foreignRoleRefused)
-		return fd
-	end 'servedFd'
-
-	// roleNumber is the number that an argument is.
-	function roleNumber(arguments Count, index Count) returns Count
-		for at in 1 to index 'arguments'
-			if wordAt(arguments, offset: servedEntries(at, each: wordBytes)) == 0 then servedRefused(foreignRoleRefused)
-		end 'arguments'
-		let text = wordAt(arguments, offset: servedEntries(index, each: wordBytes))
-		var number as Count
-		if not decimalNumber(text, from: 0, until: terminatedLength(text), value: number) then servedRefused(foreignRoleRefused)
-		return number
-	end 'roleNumber'
-
-	// servedMapped maps the section, or gives 0 for a descriptor that is of no file of the section's length that is sealed so: a process
-	// started with the marker by hand may name any, and a read past the end of a file is a SIGBUS.
-	function servedMapped(section Count) returns Count
+	// isSealed is whether a descriptor is of a file of memory that no process can cut short.
+	function isSealed(section Count) returns bool
 		let seals = fdControl(section, command: linuxFcntlGetSeals, argument: 0)
-		if failed(seals) or (seals and foreignSeals) != foreignSeals then return 0
-		let stat = __Raw.frameBuffer(linuxStatBytes)
-		if failed(sysFstat(section, stat: stat)) or __Raw.loadWord(stat, offset: linuxStatSizeOffset) != foreignSectionBytes then return 0
-		let view = foreignSectionMapped(section)
-		if failed(view) then servedRefused(foreignSectionUnmapped)
-		return view
-	end 'servedMapped'
-
-	let foreignSectionUnmapped = "maxon: the system refused a foreign library's worker the address space of what it shares with its program, 1 GiB (ulimit -v)\n"
+		return not failed(seals) and (seals and foreignSeals) == foreignSeals
+	end 'isSealed'
 
 	// servedUnlessForked ends a process that is not the worker but one that a library forked of it, which came back from C as the worker
 	// did: it writes nothing in the section, wakes nobody, and runs nothing of C's, which is the worker's to run. It comes first wherever C
@@ -570,30 +333,6 @@
 		if roleImportCalled(served, kind: workerImportSignal, first: signal, second: handler) == signalError then servedRefused(foreignSignalsRefused)
 	end 'signalTaken'
 
-	// requestAwaited waits for a wake of the program's, and ends the worker where the program is gone, which the worker's reaper ends for as well.
-	function requestAwaited(served Count)
-		servedUnlessGone(foreignWakesTaken(wordAt(served, offset: servedSocket), flags: noFlags))
-	end 'requestAwaited'
-
-	// programWoken wakes the program for the reply that lies in the section.
-	function programWoken(served Count)
-		servedUnlessGone(foreignWakeSent(wordAt(served, offset: servedSocket)))
-	end 'programWoken'
-
-	// servedUnlessGone goes on after a call of the socket that moved a byte, ends the worker in silence where the program's end is closed,
-	// and with a message where the call failed otherwise, as after a library that closed the worker's.
-	function servedUnlessGone(result Count)
-		if result == 0 or (failed(result) and (errnoOf(result) == epipe or errnoOf(result) == linuxEconnreset)) then __Raw.exitProcess(0)
-		if failed(result) then servedRefused(foreignSocketLost)
-	end 'servedUnlessGone'
-
-	// servedRefused ends a worker that cannot go on. It writes the line itself: what every other role's process ends through reads the
-	// thread's context.
-	function servedRefused(message String)
-		_ = sysWrite(stderrFd, data: __Raw.stringBytes(message), length: __Raw.stringLength(message))
-		__Raw.exitProcess(startRefusedExitCode)
-	end 'servedRefused'
-
 	// foreignLibraryIn loads the library of a zero-terminated name and gives its handle, or 0, having told why.
 	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
 		let library = roleImportCalled(served, kind: workerImportDlopen, first: name, second: linuxRtldNow or linuxRtldLocal)
@@ -606,11 +345,8 @@
 		return roleImportCalled(served, kind: workerImportDlsym, first: library, second: name)
 	end 'foreignFunctionIn'
 
-	// notFoundTold writes in the reply the loader's text for the call that did not find a library or a function, and no error code, which
-	// the loader has none of.
-	function notFoundTold(served Count, serving Count)
-		let reason = roleImportCalled(served, kind: workerImportDlerror, first: 0, second: 0)
-		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignReplyErrorOffset, value: 0)
-		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: reason, length: 0 if reason == 0 else terminatedLength(reason))
-	end 'notFoundTold'
+	// loaderReason is the loader's zero-terminated text for the last call of it that failed, or 0.
+	function loaderReason(served Count) returns Count
+		return roleImportCalled(served, kind: workerImportDlerror, first: 0, second: 0)
+	end 'loaderReason'
 #endif
