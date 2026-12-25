@@ -1,0 +1,141 @@
+// What a refusal of a value that cannot be copied has its author write, as the advice says it, for a type with a destructor and for a library value:
+// what a call within the arguments changes is computed first; a place to change is lent by a method of the type that holds it; an element of a lent
+// tuple is borrowed; a lazy argument goes on as the argument of a function; and a closure gives what is read of a lent place.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> computed first: 3 5 1
+//> lent by a method: 3
+//> borrowed from the tuple: 13
+//> a lazy argument, used twice: 9
+//> read through a closure: 3
+//> the library: 7 7 4 3
+//> ended: 3 5
+typealias Turns = int(0 to 1000)
+
+typealias TurnsList = Array with Turns
+
+typealias CSizes = Array with CSize
+
+type Token
+	var turns as Turns
+
+	static function of(turns Turns) returns Self
+		return Self{turns: turns}
+	end 'of'
+
+	function next(mutates self) returns Turns
+		turns = try turns + 1 otherwise 0
+		return turns
+	end 'next'
+
+	function plus(more Turns) returns Turns
+		return try turns + more otherwise 0
+	end 'plus'
+
+	function finish(destructs self) returns Turns
+		return turns
+	end 'finish'
+end 'Token'
+
+typealias Both = (Token, Token)
+
+type Pair
+	var both as Both
+	export var turns as TurnsList
+
+	static function of(first Turns, second Turns) returns Self
+		return Self{both: (Token.of(first), Token.of(second)), turns: TurnsList.create(0)}
+	end 'of'
+
+	function lent() returns borrowed Both
+		return both
+	end 'lent'
+
+	function first() returns borrowed Token
+		return both.0
+	end 'first'
+
+	function next(mutates self) returns Turns
+		return both.0.next()
+	end 'next'
+
+	function finish(destructs self) returns Turns
+		let (one, other) = both
+		return try one.finish() + other.finish() otherwise 0
+	end 'finish'
+end 'Pair'
+
+typealias Reads = function(Pair) returns Turns
+
+function firstOf(pair Pair) returns borrowed Token
+	return pair.both.0
+end 'firstOf'
+
+function read(pair Pair, by Reads) returns Turns
+	return by(pair)
+end 'read'
+
+function twice(token Token) returns Turns
+	return try token.plus(1) + token.plus(2) otherwise 0
+end 'twice'
+
+function passedOn(lazy token Token) returns Turns
+	return twice(token)
+end 'passedOn'
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Libc has library library
+	export var sizes as CSizes
+	foreign function abs(x CInt) returns CInt
+	foreign function strlen(text String) returns CSize
+end 'Libc'
+
+type Shelf
+	var libc as Libc
+
+	static function of(consumes libc Libc) returns Self
+		return Self{libc: libc}
+	end 'of'
+
+	function library() returns borrowed Libc
+		return libc
+	end 'library'
+
+	function close(consumes self)
+		self.libc.close()
+	end 'close'
+end 'Shelf'
+
+function ofLibrary()
+	var libc = try Libc.open(CSizes.create(0)) otherwise panic("no library")
+	let inner = try libc.abs(-7) otherwise 0
+	let outer = try libc.abs(inner) otherwise 0
+	let size = try libc.strlen("text") otherwise 0
+	libc.sizes.push(size)
+	let kept = libc.sizes.get(0)
+	var shelf = Shelf.of(libc)
+	print("the library: {inner} {outer} {kept} {try shelf.library().abs(-3) otherwise 0}\n")
+	shelf.close()
+end 'ofLibrary'
+
+function main() returns ExitCode
+	var token = Token.of(2)
+	let next = token.next()
+	var pair = Pair.of(1, second: 2)
+	let more = pair.next()
+	pair.turns.push(more)
+	print("computed first: {next} {token.plus(more)} {pair.turns.count()}\n")
+	print("lent by a method: {pair.first().next()}\n")
+	let (first, second) = pair.lent()
+	print("borrowed from the tuple: {first.plus(4) + second.plus(4)}\n")
+	print("a lazy argument, used twice: {passedOn(token)}\n")
+	print("read through a closure: {read(pair, by: function(p) gives firstOf(p).plus(0))}\n")
+	ofLibrary()
+	print("ended: {token.finish()} {pair.finish()}\n")
+	return 0
+end 'main'

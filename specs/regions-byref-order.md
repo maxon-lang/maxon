@@ -1290,7 +1290,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/inner-call-writes-while-the-outer-lends.maxon:19:29: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/inner-call-writes-while-the-outer-lends.maxon:19:29: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: read-between-sibling-writes -->
@@ -7013,7 +7013,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/write-based-nested-outer-written-inner-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/write-based-nested-outer-written-inner-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: write-based-nested-inner-written-outer-not -->
@@ -7038,7 +7038,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/write-based-nested-inner-written-outer-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/write-based-nested-inner-written-outer-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: write-based-nested-both-written -->
@@ -7064,7 +7064,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/write-based-nested-both-written.maxon:16:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/write-based-nested-both-written.maxon:16:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: write-based-tuple-assignment-writes-both-cells -->

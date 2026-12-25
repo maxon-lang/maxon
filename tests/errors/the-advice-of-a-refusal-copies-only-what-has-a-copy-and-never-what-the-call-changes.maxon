@@ -1,0 +1,129 @@
+// A refusal advises a copy where the value has one and where the copy would do: a value with a destructor has none, and one that the enclosing call
+// changes would lose the change to its copy. What a call within the arguments changes is computed first, whatever the type.
+typealias Turns = int(0 to 1000)
+
+typealias TurnsList = Array with Turns
+
+type Token
+	var turns as Turns
+
+	static function of(turns Turns) returns Self
+		return Self{turns: turns}
+	end 'of'
+
+	function next(mutates self) returns Turns
+		turns = try turns + 1 otherwise 0
+		return turns
+	end 'next'
+
+	function plus(more Turns) returns Turns
+		return try turns + more otherwise 0
+	end 'plus'
+
+	function finish(destructs self) returns Turns
+		return turns
+	end 'finish'
+end 'Token'
+
+typealias Both = (Token, Token)
+
+type Pair
+	var both as Both
+	export var turns as TurnsList
+
+	static function of(first Turns, second Turns) returns Self
+		return Self{both: (Token.of(first), Token.of(second)), turns: TurnsList.create(0)}
+	end 'of'
+
+	function lent() returns borrowed Both
+		return both
+	end 'lent'
+
+	function first() returns borrowed Token
+		return both.0
+	end 'first'
+
+	function next(mutates self) returns Turns
+		return both.0.next()
+	end 'next'
+
+	function finish(destructs self) returns Turns
+		let (first, second) = both
+		return try first.finish() + second.finish() otherwise 0
+	end 'finish'
+end 'Pair'
+
+typealias Gives = function(Pair) returns Token
+
+function firstOf(pair Pair) returns borrowed Token
+	return pair.both.0
+end 'firstOf'
+
+function gives(pair Pair, give Gives) returns Turns
+	let token = give(pair)
+	return token.finish()
+end 'gives'
+
+function ofTokens()
+	var token = Token.of(1)
+	print("{token.plus(token.next())}\n")
+	print("{token.finish()}\n")
+end 'ofTokens'
+
+function ofPairs()
+	var pair = Pair.of(1, second: 2)
+	pair.turns.push(pair.next())
+	print("{firstOf(pair).next()}\n")
+	var (first, _) = pair.lent()
+	print("{first.plus(1)}\n")
+	print("{pair.finish()}\n")
+end 'ofPairs'
+
+function twice(lazy token Token) returns Turns
+	let first = token.plus(1)
+	return try first + token.plus(1) otherwise 0
+end 'twice'
+
+function says(lazy turns Turns)
+	print("{turns}\n")
+end 'says'
+
+function passedOn(lazy token Token)
+	let saying = async says(token.plus(1))
+	await saying
+end 'passedOn'
+
+function assigned()
+	let pair = Pair.of(1, second: 2)
+	var (first, second) = (Token.of(1), Token.of(2))
+	(first, second) = pair.lent()
+	print("{first.finish()} {second.finish()} {pair.finish()}\n")
+end 'assigned'
+
+function ofFunctions(pair Pair)
+	print("{gives(pair, give: firstOf)}\n")
+end 'ofFunctions'
+
+function main() returns ExitCode
+	ofTokens()
+	ofPairs()
+	assigned()
+	let token = Token.of(3)
+	passedOn(token)
+	print("{twice(token)} {token.finish()}\n")
+	let pair = Pair.of(1, second: 2)
+	ofFunctions(pair)
+	print("{pair.finish()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3186 at 69:21 containing 'token' is borrowed by the argument 'token', which the enclosing call holds while this runs; 'Token' cannot be copied ('Token' has a destructor), so compute this first into a variable
+// expect-error: E3186 at 75:18 containing 'pair' is borrowed by the argument 'pair.turns', which the enclosing call holds while this runs; compute this first into a variable
+// expect-error: E2013 at 76:10 containing 'firstOf' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'self'; only a method lends a place to be changed, one that lies in its 'self', so make 'firstOf' a method of the type that holds the place, or change the place it borrows from instead (a 'let' field changes only once it is declared 'var')
+// expect-error: E3900 at 77:7 containing 'first' is bound to an element of what 'lent' lends, which is borrowed, not owned, so a var cannot own it; declare the names with 'let' to borrow it
+// expect-error: E3985 at 84:21 containing the lazy parameter 'token' is read again here, which would run the caller's argument a second time; 'Token' cannot be copied ('Token' has a destructor), so read it once, as the argument of a function that uses it as often as it needs
+// expect-error: E3984 at 92:26 containing the argument of a lazy parameter of `async says(…)` reads 'token', a lazy parameter of this function: the coroutine is another green thread and would run there what the caller of this function wrote for a direct call; to run it where 'says' reads it, take a function value in place of the lazy parameter: declare 'typealias Make = function() returns Token', declare the parameter 'token Make' and pass 'token()'; or make the call without 'async'
+// expect-error: E3900 at 99:3 containing 'first' is given an element of what 'lent' lends, which is borrowed, not owned, so 'first' cannot own it; '(Token, Token)' cannot be copied ('(Token, Token)' holds 'Token' in its field '0'; 'Token' has a destructor), so take it apart into names of its own, which 'let' declares to borrow it
+// expect-error: E9000 at 104:28 containing 'firstOf' returns a borrowed place, and a function type has no borrowed result, so it is no function value; 'Token' cannot be copied ('Token' has a destructor), so pass a closure that gives what the caller reads of the place, not the place
+
+// unsupported-targets: wasm32-wasi

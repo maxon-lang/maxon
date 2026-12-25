@@ -585,7 +585,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: specs/argument-overlap/error.a-record-may-not-hold-a-view-of-its-own-field.maxon:27:3: this stores in 's' a value that borrows 's' itself, so a change of 's' could free what it points into; keep the value in a local beside 's', or store a copy, '.clone()'
+error E3927: specs/argument-overlap/error.a-record-may-not-hold-a-view-of-its-own-field.maxon:27:3: this stores in 's' a value that borrows 's' itself, so a change of 's' could free what it points into; keep the value in a local beside 's'
 ```
 
 <!-- test: error.a-record-of-views-lends-no-place-to-change -->

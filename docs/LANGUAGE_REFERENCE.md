@@ -8446,8 +8446,10 @@ depth, or the result of another such call. A place in a value that the function 
 parameter itself, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent
 (below). A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may
 change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field; a
-`mutates self` method lends a place to be changed. A string literal, a tuple literal, a cast and a `try` that gives a
-value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
+`mutates self` method lends a place to be changed. A place in any other parameter is lent only to be read, whatever the
+parameter's convention, so what lends a place to be changed is a method of the type that holds the place. A string
+literal, a tuple literal, a cast and a `try` that gives a value on a failure give what is only read, so a `mutates self`
+method returns none of them (**E3926**).
 
 Where the function lends no place to be changed, it may also return two kinds of value that lie in no place the caller
 lent:

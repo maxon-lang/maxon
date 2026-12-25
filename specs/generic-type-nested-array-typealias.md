@@ -1700,7 +1700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/generic-type-nested-array-typealias/a-push-of-the-arrays-own-pop-is-refused.maxon:23:28: 'self.items' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3186: specs/generic-type-nested-array-typealias/a-push-of-the-arrays-own-pop-is-refused.maxon:23:28: 'self.items' is borrowed by the argument 'self.items', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 ### Pushing a BORROWED opaque element back into the SAME array

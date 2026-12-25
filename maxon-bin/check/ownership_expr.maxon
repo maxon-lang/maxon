@@ -137,6 +137,12 @@ function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		advice = after
 		return diag.Fix.none()
 	end 'unbound'
+	for lender in lentPaths(o, p: p, ms: ms, e: bound) 'lenders'
+		let around = changedAround(o, held: lender, taken: offsetOfOwn(o, p: p, ms: ms, node: bound), path: AccessPath.at(root))
+		if not around.isSome() then continue 'lenders'
+		advice = beforeIterations(o, p: p, ms: ms, source: around.unwrap())
+		return diag.Fix.none()
+	end 'lenders'
 	if copyBorrows(o, p: p, ms: ms, e: bound, root: root) 'borrows'
 		advice = "{after}{viewCopyAdvice(o, p: p, ms: ms, holder: holder, bound: bound, hold: hold)}"
 		return diag.Fix.none()
@@ -215,11 +221,13 @@ end 'lentTupleCall'
 // refuseLentElement refuses moving an element of the tuple that call lends into dest, a name a tuple is taken apart into.
 function refuseLentElement(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.NodeID, dest OwnDest)
 	let lender = projectionName(o, p: p, ms: ms, call: call)
-	if dest.kind == OwnDestKind.destBinding 'declared'
-		fail(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{dest.name}' is bound to an element of what '{lender}' lends, which is borrowed, not owned, so a var cannot own it; declare the names with 'let' to borrow it, or copy the tuple with '.clone()'")
-		return
-	end 'declared'
-	fail(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{dest.name}' is given an element of what '{lender}' lends, which is borrowed, not owned, so '{dest.name}' cannot own it; copy the tuple with '.clone()'")
+	let declared = dest.kind == OwnDestKind.destBinding
+	let tuple = ownType(o, node: call)
+	let copy = "copy the tuple with '.clone()'"
+	let advice = adviceOrCopy(o, p: p, ms: ms, t: tuple, advice: "declare the names with 'let' to borrow it", copy: copy) if declared else copyOrInstead(o.c, p: p, ms: ms, t: tuple, copy: copy, instead: "take it apart into names of its own, which 'let' declares to borrow it")
+	let taken = "is bound to" if declared else "is given"
+	let owner = "a var" if declared else "'{dest.name}'"
+	fail(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{dest.name}' {taken} an element of what '{lender}' lends, which is borrowed, not owned, so {owner} cannot own it; {advice}")
 end 'refuseLentElement'
 
 function wasRefused(o Ownership, e ast.NodeID) returns bool
@@ -510,7 +518,8 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		return true
 	end 'letField'
 	if readsLentTry(o, ms: ms, e: e) 'fallback'
-		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; change the place inside a try that leaves on a failure, as a try block does, or change a copy")
+		let advice = adviceOrCopy(o, p: p, ms: ms, t: ownType(o, node: lending), advice: "change the place inside a try that leaves on a failure, as a try block does", copy: "change a copy")
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; {advice}")
 		return true
 	end 'fallback'
 	if lendsWritably(o, p: p, ms: ms, call: lending) 'writable'
@@ -518,6 +527,7 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		return true
 	end 'writable'
 	let name = projectionName(o, p: p, ms: ms, call: lending)
+	let lentTy = ownType(o, node: lending)
 	let receiver = ast.callReceiver(ms.tree(), e: lending, kind: ownCall(o, node: lending).kind)
 	if receiver != 0 and (ast.heldAsString(ms.types, reads: p.types, t: ownType(o, node: receiver)) or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver))) 'registers'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends from a receiver passed in registers, a copy of the caller's value, so what it gives is no place to change and cannot be {what}; change the value itself")
@@ -536,7 +546,9 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends with the access its caller has to '{text}', which may only be read here, so what it gives cannot be {what}; {fix}")
 		return true
 	end 'readOnly'
-	var fix = "change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = {name}(...).clone()'"
+	var instead = "change the place it borrows from instead (a 'let' field changes only once it is declared 'var')"
+	if receiver == 0 then instead = "only a method lends a place to be changed, one that lies in its 'self', so make '{name}' a method of the type that holds the place, or {instead}"
+	var fix = adviceOrCopy(o, p: p, ms: ms, t: lentTy, advice: instead, copy: "change a copy: 'var x = {name}(...).clone()'")
 	// A method of its own that lends no place in self to be written (ast.lendsByAddress) lends none as a 'mutates self' method
 	// either (requireLentToChange), so only a requirement, which has no body, may be told to be one.
 	if cursor then fix = "declare '{name}(mutates self)', which lends the cursor of a 'var' or a 'mutates' parameter to be changed, or {ownCursor}" if info.kind == ast.CallKind.callBound else ownCursor
@@ -1130,7 +1142,7 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			continue 'each'
 		end 'lent'
 		if byChange and keepsItsPlace(o, p: p, ms: ms, pr: pr) then continue 'each'
-		if not o.probing then projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
+		if not o.probing then projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site, byChange: byChange)
 		return true
 	end 'each'
 	return false
@@ -1508,12 +1520,15 @@ function projectionWords(k OwnProjectionKind, text String, held String) returns 
 	end 'kind'
 end 'projectionWords'
 
-function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath, site diag.U32)
+// projectionConflict refuses at site the change of path, or its move where not byChange, that the hold pr is in the way of.
+function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath, site diag.U32, byChange bool)
 	let text = pathText(o, p: p, ms: ms, path: path)
 	let held = pathText(o, p: p, ms: ms, path: pr.subject)
 	let k = pr.kind
 	let ofPlace = pr.at != 0 and pathOf(o, p: p, ms: ms, e: pr.at).isPlace()
-	if k == OwnProjectionKind.projectArgument and ofPlace and text == held and ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: pr.ty).missing 'unique'
+	// What a call or a literal within the argument changes, it has changed before the call that holds the place runs, so there is an order to advise.
+	let within = byChange and o.arguing > pr.arguing
+	if k == OwnProjectionKind.projectArgument and ofPlace and not within and text == held and ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: pr.ty).missing 'unique'
 		// A value no copy can be made of has one name, and the call would hold it at two of its arguments.
 		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.uniquePassedTwice(text))
 		return
@@ -1529,6 +1544,17 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	let words = projectionWords(k, text: text, held: held)
 	if words.isSome() 'advised'
 		let advice = words.unwrap()
+		let around = changedAround(o, held: pr.subject, taken: offsetOfOwn(o, p: p, ms: ms, node: pr.at), path: path)
+		if around.isSome() 'besideIterations'
+			let apart = beforeIterations(o, p: p, ms: ms, source: around.unwrap())
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "{advice.lead}; {apart}")
+			return
+		end 'besideIterations'
+		if k == OwnProjectionKind.projectArgument and pr.byAddress 'changedByCall'
+			// The enclosing call changes the place, and a copy would take the change.
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "{advice.lead}; {advice.fallback}")
+			return
+		end 'changedByCall'
 		let copy = apartCopy(o, p: p, ms: ms, e: pr.at, held: pr.subject)
 		if copy.isSome() 'copied'
 			failAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: advice.lead, t: pr.ty, ifCopyable: "{advice.copying}{copy.unwrap()}'", fallback: advice.fallback, fix: diag.Fix.none())
@@ -2170,8 +2196,11 @@ function refuseInLazyArgument(mutates o Ownership, p ast.Project, ms ast.ModuleS
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter holds {what}, which runs only where the callee reads the parameter; compute the value with 'let' before the call and pass the name")
 end 'refuseInLazyArgument'
 
-function lazyReadTwiceText(name String) returns String
-	return "the lazy parameter '{name}' is read again here, which would run the caller's argument a second time; read it once, as 'let m = {name}.clone()', and use 'm'"
+function lazyReadTwiceText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID) returns String
+	let name = o.c.typing.localAt(l as Count).name.clone()
+	let t = o.c.typing.localAt(l as Count).ty
+	let advice = copyOrInstead(o.c, p: p, ms: ms, t: t, copy: "read it once, as 'let m = {name}.clone()', and use 'm'", instead: "read it once, as the argument of a function that uses it as often as it needs")
+	return "the lazy parameter '{name}' is read again here, which would run the caller's argument a second time; {advice}"
 end 'lazyReadTwiceText'
 
 // lazyRead is the read at node, which is at site, of the lazy parameter l, which runs the caller's argument: once on a
@@ -2181,8 +2210,8 @@ function lazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: s)
 	if s.has(l) and s.factOf(l).kind == OwnFactKind.factMoved 'again'
 		if s.factOf(l).said then return s
-		let name = o.c.typing.localAt(l as Count).name.clone()
-		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: lazyReadTwiceText(name))
+		let twice = lazyReadTwiceText(o, p: p, ms: ms, l: l)
+		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: twice)
 		return saidOf(s, l: l)
 	end 'again'
 	return withFact(s, fact: OwnFact.movedAt(l, site: site, e: 0 as ast.NodeID, dest: OwnDest.make(OwnDestKind.destParameter, name: lazyReadDest)))
@@ -2306,6 +2335,7 @@ function hold(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pl
 	end 'lent'
 	var held = OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t)
 	held.byAddress = byAddress
+	held.arguing = o.arguing
 	o.projections.push(held)
 end 'hold'
 

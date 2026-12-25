@@ -59,7 +59,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:30:21: 'self' is borrowed by the argument 'self.current', which the enclosing call holds while this runs; pass a copy: 'self.current.clone()', or compute this first into a variable
+error E3186: specs/regions-receiver-order/a-method-whose-argument-replaces-its-receiver-field-is-refused.maxon:30:21: 'self' is borrowed by the argument 'self.current', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: an-assignment-whose-value-replaces-its-target-field-is-refused -->

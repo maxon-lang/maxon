@@ -2525,9 +2525,11 @@ type ParallelScope
 	var writes as AccessPaths
 	var reads as ParallelReads
 	var endsIterations as bool
+	// body is where its body begins.
+	var body as diag.U32
 
-	static function make(from ast.LocalID, element ast.LocalID, hasOwn bool, consumes walked AccessPath, consumes own AccessPath, endsIterations bool) returns Self
-		return Self{from: from, element: element, hasOwn: hasOwn, walked: walked, own: own, changed: OwnStales.create(0), writes: AccessPaths.create(0), reads: ParallelReads.create(0), endsIterations: endsIterations}
+	static function make(from ast.LocalID, element ast.LocalID, hasOwn bool, consumes walked AccessPath, consumes own AccessPath, endsIterations bool, body diag.U32) returns Self
+		return Self{from: from, element: element, hasOwn: hasOwn, walked: walked, own: own, changed: OwnStales.create(0), writes: AccessPaths.create(0), reads: ParallelReads.create(0), endsIterations: endsIterations, body: body}
 	end 'make'
 
 	// isWritten is whether the body changes a part of its element that path overlaps.
@@ -2573,9 +2575,11 @@ function enterParallel(mutates o Ownership, p ast.Project, ms ast.ModuleState, s
 	if index != ast.noLocal and (index as Count) < (first as Count) then first = index
 	let ends = o.catches.isEmpty() and inTestBody(o, p: p, ms: ms)
 	if ends then o.catches.push(OwnCatch.iteration(o.obliged.count(), flight: o.inFlight.count(), stale: o.stale.count()))
+	let statements = ast.forStmtBodyRef(ms.tree(), id: st)
+	let body = offsetOfOwn(o, p: p, ms: ms, node: st if ms.tree().listLen(statements) == 0 else ms.tree().listAt(statements, index: 0) as ast.NodeID)
 	match consumes lenderOf(o, local: element) 'lender'
-		some(lender) then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: true, walked: lender.source.clone(), own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends))
-		none then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: false, walked: AccessPath.none(), own: AccessPath.at(element), endsIterations: ends))
+		some(lender) then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: true, walked: lender.source.clone(), own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends, body: body))
+		none then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: false, walked: AccessPath.none(), own: AccessPath.at(element), endsIterations: ends, body: body))
 	end 'lender'
 	return true
 end 'enterParallel'
@@ -2679,6 +2683,12 @@ function orCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	end 'copy'
 end 'orCopy'
 
+// beforeIterations is the way out for the body of a parallel loop that holds a part of source while it changes it (changedAround).
+function beforeIterations(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source AccessPath) returns String
+	let copied = orCopy(o, p: p, ms: ms, source: source)
+	return "other iterations of the parallel loop change it too, so bind before that loop what the body needs of '{pathText(o, p: p, ms: ms, path: source)}'{copied}"
+end 'beforeIterations'
+
 // metByWrite is the place that read reads and the body of scope changes a part of, if any: a method called on the place reads only
 // what its own body does.
 function metByWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope, read ParallelRead) returns Option with AccessPath
@@ -2747,6 +2757,19 @@ function outsidePlace(o Ownership, at Count, path AccessPath) returns Option wit
 	end 'inside'
 	return Option.some(place)
 end 'outsidePlace'
+
+// changedAround is the place held, which the expression at taken took hold of, as the code before a parallel loop names it, where the body
+// of that loop holds it and changes path, a part of its element: another iteration may change what this one holds, so only what is read or
+// copied before the loop is apart. Of several such loops it is the outermost.
+function changedAround(o Ownership, held AccessPath, taken diag.U32, path AccessPath) returns Option with AccessPath
+	for i in 0 upto o.parallels.count() 'scopes'
+		let own = o.parallelAt(i).own.clone()
+		if not o.parallelAt(i).hasOwn or taken < o.parallelAt(i).body or not lentPlaceOverlaps(o, path: path, other: own) then continue 'scopes'
+		let outside = outsidePlace(o, at: i, path: held)
+		if outside.isSome() then return outside
+	end 'scopes'
+	return Option.none
+end 'changedAround'
 
 // noteParallelChange records change, which leaves a let stale, for each parallel loop around the code that stands inside the
 // let's scope.

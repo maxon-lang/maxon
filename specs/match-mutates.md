@@ -6040,7 +6040,7 @@ end 'main'
 ```maxoncstderr
 error E3186: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:56:21: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
 error E3186: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:60:24: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
-error E3102: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:70:23: 'self' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3186: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:70:23: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; 'Self' cannot be copied (the type parameter 'Self' is not known to be Copyable); add the bound 'where Self implements Copyable', then pass a copy: 'self.clone()', or compute this first into a variable
 ```
 
 <!-- test: error.self-used-while-a-mutating-closure-changes-it -->

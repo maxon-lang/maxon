@@ -554,7 +554,8 @@ outlive the call that made it. There are no shared pointers and no reference cou
   with `.clone()` where an owner is needed. A `String` slice (`sliceBytes`, `slice`, `trim`) is a view of the same bytes.
 - **No two names reach one place in a call.** A place passed `mutates`, `consumes` or `sets` overlaps no other argument
   of the call, receiver included, and a place that a call holds while the rest of it is evaluated is not changed
-  meanwhile: **E3186**. `xs.append(xs)` becomes `xs.append(xs.clone())`.
+  meanwhile: **E3186**. `xs.append(xs)` becomes `xs.append(xs.clone())`, and `xs.push(p.next())` for a `p` that holds `xs`
+  gets `let next = p.next()` before it.
 - **A temporary is not changed**: a `mutates` method or argument needs a variable (E2013).
 - A type that declares a destructor (`function commit(destructs self)`) or is `noncopyable` cannot be dropped or copied
   implicitly: end it by calling a destructor (E3919), and it has no `clone()` (E3918).

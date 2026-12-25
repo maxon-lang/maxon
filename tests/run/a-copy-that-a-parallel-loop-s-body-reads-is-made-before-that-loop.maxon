@@ -1,0 +1,185 @@
+// What the refusal of a hold in the body of a parallel loop says to write (tests/errors/a-copy-of-what-a-parallel-loop-changes-is-advised-before-that-loop),
+// as it says it: a copy of the array made before the parallel loop, the outer one where the array is around both, and what the body needs of an
+// array that has no copy bound there.
+//> a for: [xxy 1][yxy 1]
+//> an argument: [x 2][y 2]
+//> a let: [a, x 1][a, x 1]
+//> a match: s 1!
+//> a match: s 1!
+//> an operand: b true, b false
+//> two loops: [xxy 1][yxy 1]
+//> two loops: [xxy 1][yxy 1]
+//> without a copy: 3
+//> without a copy: 4
+//> the element: [x 2][y 2]
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Rows = Array with Row
+
+typealias Grid = Array with Rows
+
+typealias Tokens = Array with Token
+
+typealias Shapes = Array with Shape
+
+union Shape
+	one(name String)
+	none
+end 'Shape'
+
+type Row
+	export var texts as Texts
+	export var name as String
+
+	static function of(name String) returns Self
+		return Self{texts: ["{name} 1"], name: "{name}"}
+	end 'of'
+
+	function next(mutates self) returns Num
+		texts.push("n")
+		return 1
+	end 'next'
+end 'Row'
+
+type Token
+	var turns as Num
+
+	static function of(turns Num) returns Self
+		return Self{turns: turns}
+	end 'of'
+
+	function next(mutates self) returns Num
+		turns = try turns + 1 otherwise 0
+		return turns
+	end 'next'
+
+	function finish(destructs self) returns Num
+		return turns
+	end 'finish'
+end 'Token'
+
+function sized(rows Rows, more Num) returns Num
+	return try (rows.count() as Num) + more otherwise 0
+end 'sized'
+
+function inAFor(mutates rows Rows)
+	let copy = rows.clone()
+	parallel row in rows 'row'
+		for other in copy 'other'
+			row.name = "{row.name}{other.name}"
+		end 'other'
+	end 'row'
+end 'inAFor'
+
+function inAnArgument(mutates rows Rows)
+	let copy = rows.clone()
+	parallel row in rows 'row'
+		if sized(copy, more: row.next()) != 3 then row.name = "wrong"
+	end 'row'
+end 'inAnArgument'
+
+function inALet(mutates rows Rows)
+	let copy = rows.clone()
+	parallel row in rows 'row'
+		let first = try copy.get(0) otherwise panic("none")
+		row.name = "a"
+		row.name = "{row.name}, {first.name}"
+	end 'row'
+end 'inALet'
+
+function inAMatch(mutates shapes Shapes)
+	let copy = shapes.clone()
+	parallel shape in shapes 'shape'
+		match try copy.get(0) otherwise panic("none") 'first'
+			one(name) then shape = Shape.one("{name}!")
+			none then shape = Shape.one("none")
+		end 'first'
+	end 'shape'
+end 'inAMatch'
+
+function inAnOperand(mutates texts Texts)
+	let copy = texts.clone()
+	parallel text in texts 'text'
+		let same = (try copy.get(0) otherwise panic("none")) == exchange(text, value: "b")
+		text = "{text} {same}"
+	end 'text'
+end 'inAnOperand'
+
+function inTwoLoops(mutates grid Grid)
+	let copy = grid.clone()
+	parallel rows in grid 'rows'
+		parallel row in rows 'row'
+			for other in try copy.get(0) otherwise panic("none") 'other'
+				row.name = "{row.name}{other.name}"
+			end 'other'
+		end 'row'
+	end 'rows'
+end 'inTwoLoops'
+
+function withoutACopy(mutates tokens Tokens)
+	let total = try tokens.count() as Num otherwise 0
+	parallel token in tokens 'token'
+		for _ in 0 upto total 'turns'
+			_ = token.next()
+		end 'turns'
+	end 'token'
+end 'withoutACopy'
+
+function inTheElement(mutates rows Rows)
+	parallel row in rows 'row'
+		for text in row.texts.clone() 'text'
+			row.texts.push(text.clone())
+		end 'text'
+	end 'row'
+end 'inTheElement'
+
+function rowsOf() returns Rows
+	return [Row.of("x"), Row.of("y")]
+end 'rowsOf'
+
+function names(rows Rows) returns String
+	var out = ""
+	for row in rows 'row'
+		out = "{out}[{row.name} {row.texts.count()}]"
+	end 'row'
+	return out
+end 'names'
+
+function main() returns ExitCode
+	var looped = rowsOf()
+	inAFor(looped)
+	print("a for: {names(looped)}\n")
+	var passed = rowsOf()
+	inAnArgument(passed)
+	print("an argument: {names(passed)}\n")
+	var bound = rowsOf()
+	inALet(bound)
+	print("a let: {names(bound)}\n")
+	var shapes = [Shape.one("s {1}"), Shape.none]
+	inAMatch(shapes)
+	for shape in shapes 'shape'
+		match shape 'which'
+			one(name) then print("a match: {name}\n")
+			none then print("a match: none\n")
+		end 'which'
+	end 'shape'
+	var texts = ["t {1}", "t {2}"]
+	inAnOperand(texts)
+	print("an operand: {texts.joined(separator: ", ")}\n")
+	var grid = [rowsOf(), rowsOf()]
+	inTwoLoops(grid)
+	for rows in grid 'rows'
+		print("two loops: {names(rows)}\n")
+	end 'rows'
+	var tokens = [Token.of(1), Token.of(2)]
+	withoutACopy(tokens)
+	for token in tokens.drain() 'token'
+		print("without a copy: {token.finish()}\n")
+	end 'token'
+	var own = rowsOf()
+	inTheElement(own)
+	print("the element: {names(own)}\n")
+	return 0
+end 'main'

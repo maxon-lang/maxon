@@ -1,0 +1,136 @@
+// The body of a parallel loop that changes its element holds a part of the array while it does: in a 'for', an argument, a match, an operand, a
+// part of a string or a 'let'. A copy made in the body reads the array too, which E3962 refuses, so the copy that E3186 names stands before the
+// parallel loop, the outer one where the array is around both. What lies in the element itself is copied in the body.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Rows = Array with Row
+
+typealias Grid = Array with Rows
+
+typealias Tokens = Array with Token
+
+typealias Shapes = Array with Shape
+
+union Shape
+	one(name String)
+	none
+end 'Shape'
+
+type Row
+	export var texts as Texts
+	export var name as String
+
+	function next(mutates self) returns Num
+		texts.push("n")
+		return 1
+	end 'next'
+end 'Row'
+
+type Token
+	var turns as Num
+
+	static function of(turns Num) returns Self
+		return Self{turns: turns}
+	end 'of'
+
+	function next(mutates self) returns Num
+		turns = try turns + 1 otherwise 0
+		return turns
+	end 'next'
+
+	function finish(destructs self) returns Num
+		return turns
+	end 'finish'
+end 'Token'
+
+function sized(rows Rows, more Num) returns Num
+	return try (rows.count() as Num) + more otherwise 0
+end 'sized'
+
+function counted(tokens Tokens, more Num) returns Num
+	return try (tokens.count() as Num) + more otherwise 0
+end 'counted'
+
+function inAFor(mutates rows Rows)
+	parallel row in rows 'row'
+		for other in rows 'other'
+			row.name = other.name.clone()
+		end 'other'
+	end 'row'
+end 'inAFor'
+
+function inAnArgument(mutates rows Rows)
+	parallel row in rows 'row'
+		print("{sized(rows, more: row.next())}\n")
+	end 'row'
+end 'inAnArgument'
+
+function inALet(mutates rows Rows)
+	parallel row in rows 'row'
+		let first = try rows.get(0) otherwise panic("none")
+		row.name = "a"
+		print("{first.name}\n")
+	end 'row'
+end 'inALet'
+
+function inAMatch(mutates shapes Shapes)
+	parallel shape in shapes 'shape'
+		match try shapes.get(0) otherwise panic("none") 'first'
+			one(name) then shape = Shape.one("{name}!")
+			none then shape = Shape.one("none")
+		end 'first'
+	end 'shape'
+end 'inAMatch'
+
+function inAnOperand(mutates texts Texts)
+	parallel text in texts 'text'
+		print("{(try texts.get(0) otherwise panic("none")) == exchange(text, value: "b")}\n")
+	end 'text'
+end 'inAnOperand'
+
+function inTwoLoops(mutates grid Grid)
+	parallel rows in grid 'rows'
+		parallel row in rows 'row'
+			for other in try grid.get(0) otherwise panic("none") 'other'
+				row.name = other.name.clone()
+			end 'other'
+		end 'row'
+	end 'rows'
+end 'inTwoLoops'
+
+function withoutACopy(mutates tokens Tokens)
+	parallel token in tokens 'token'
+		print("{counted(tokens, more: token.next())}\n")
+	end 'token'
+end 'withoutACopy'
+
+function inTheElement(mutates rows Rows)
+	parallel row in rows 'row'
+		for text in row.texts 'text'
+			row.texts.push(text.clone())
+		end 'text'
+	end 'row'
+end 'inTheElement'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3962 at 58:16
+// expect-error: E3186 at 59:4 containing 'rows.get(..).name' is borrowed by the enclosing loop over 'rows', which lends its elements while the body runs; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'rows'; a copy made before the loop does as well, 'let copy = rows.clone()', with 'copy' read in the body
+// expect-error: E3962 at 59:15
+// expect-error: E3962 at 66:17
+// expect-error: E3186 at 66:29 containing 'rows.get(..)' is borrowed by the argument 'rows', which the enclosing call holds while this runs; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'rows'; a copy made before the loop does as well, 'let copy = rows.clone()', with 'copy' read in the body
+// expect-error: E3962 at 72:19
+// expect-error: E3186 at 73:3 containing 'rows' is lent to 'first', which is still used at line 74, so 'rows' cannot be changed or moved here; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'rows'; a copy made before the loop does as well, 'let copy = rows.clone()', with 'copy' read in the body
+// expect-error: E3962 at 80:13
+// expect-error: E3186 at 81:19 containing 'shapes.get(..)' is borrowed by a binding of an enclosing match on 'shapes'; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'shapes'; a copy made before the loop does as well, 'let copy = shapes.clone()', with 'copy' read in the body
+// expect-error: E3962 at 89:16
+// expect-error: E3186 at 89:66 containing 'texts.get(..)' is borrowed by the operand 'texts', which the enclosing comparison holds while its other operand is evaluated; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'texts'; a copy made before the loop does as well, 'let copy = texts.clone()', with 'copy' read in the body
+// expect-error: E3962 at 96:21
+// expect-error: E3186 at 97:5 containing 'grid.get(..).get(..).name' is borrowed by the enclosing loop over 'grid', which lends its elements while the body runs; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'grid'; a copy made before the loop does as well, 'let copy = grid.clone()', with 'copy' read in the body
+// expect-error: E3962 at 105:19
+// expect-error: E3186 at 105:33 containing 'tokens.get(..)' is borrowed by the argument 'tokens', which the enclosing call holds while this runs; other iterations of the parallel loop change it too, so bind before that loop what the body needs of 'tokens'
+// expect-error: E3186 at 112:8 containing 'row.texts' is borrowed by the enclosing loop over 'row.texts', which lends its elements while the body runs; loop over a copy: 'for x in row.texts.clone()', or change it after the loop

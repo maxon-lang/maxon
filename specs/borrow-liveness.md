@@ -3337,7 +3337,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:15: 'x' is borrowed by the argument 'x.items', which the enclosing call holds while this runs; pass a copy: 'x.items.clone()', or compute this first into a variable
+error E3186: specs/borrow-liveness/error.an-array-push-holds-its-receiver-while-its-argument-replaces-the-field.maxon:23:15: 'x' is borrowed by the argument 'x.items', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.a-method-called-on-a-field-holds-it-while-its-argument-replaces-the-field -->
@@ -3378,7 +3378,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:29:17: 'x' is borrowed by the argument 'x.inner', which the enclosing call holds while this runs; pass a copy: 'x.inner.clone()', or compute this first into a variable
+error E3186: specs/borrow-liveness/error.a-method-called-on-a-field-holds-it-while-its-argument-replaces-the-field.maxon:29:17: 'x' is borrowed by the argument 'x.inner', which the enclosing call holds while this runs; compute this first into a variable
 ```
 
 <!-- test: error.an-interface-field-is-not-copied-into-a-record-literal -->
