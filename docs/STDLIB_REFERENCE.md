@@ -43,7 +43,7 @@ end 'main'
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
 | [Data](#json) | Json, Base64, Hex, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
-| [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
+| [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions, Foreign |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
 
@@ -9042,6 +9042,85 @@ end 'main'
 ```stdout
 greaterThan equalTo greaterThan 5
 ```
+
+## Foreign
+
+What a `foreign type` and its calls into C are made of. A program names no module to use them. A `foreign type` is
+declared for x64-windows alone (`E3104` elsewhere).
+
+### C types
+
+A parameter or a result of a C function is one of these aliases, a typealias that implements one, `bool`, a lent
+`String` or `WideText`, or, as a result, a `String` or an `Option with String`.
+
+| Type | C type | Definition |
+|------|--------|------------|
+| `CInt8` | `int8_t` | `int(i8.min to i8.max)` |
+| `CInt16` | `int16_t` | `int(i16.min to i16.max)` |
+| `CInt32` | `int32_t` | `int(i32.min to i32.max)` |
+| `CInt64` | `int64_t` | `int(i64.min to i64.max)` |
+| `CUint8` | `uint8_t` | `int(0 to u8.max)` |
+| `CUint16` | `uint16_t` | `int(0 to u16.max)` |
+| `CUint32` | `uint32_t` | `int(0 to u32.max)` |
+| `CUint64` | `uint64_t` | `int(0 to u64.max)` |
+| `CInt` | `int` | `int(i32.min to i32.max)` |
+| `CUint` | `unsigned int` | `int(0 to u32.max)` |
+| `CLong` | `long` | `int(i32.min to i32.max)` on Windows and wasm32, `int(i64.min to i64.max)` elsewhere |
+| `CUlong` | `unsigned long` | `int(0 to u32.max)` on Windows and wasm32, `int(0 to u64.max)` elsewhere |
+| `CSize` | `size_t` | `int(0 to u64.max)` |
+| `CFloat` | `float` | `float(f32.min to f32.max)`, held as a double and narrowed where it crosses |
+| `CDouble` | `double` | `float(f64.min to f64.max)` |
+| `WideText` | `const wchar_t *` | UTF-16 with a terminator, a parameter only |
+| `WorkerExitCode` | — | `int(0 to u32.max)`, the code a worker process ends with |
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `WideText.from(text String)` | `WideText` | `text` as UTF-16. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of `text` makes the call that lends the value throw `ForeignError.textHoldsZero`. |
+
+### ForeignError
+
+```maxon
+union ForeignError implements Error
+	crashed(code WorkerExitCode)
+	exited(code WorkerExitCode)
+	ended
+	nullPointer(function String)
+	textHoldsZero
+	tooLarge(function String)
+	outOfRange(function String)
+end 'ForeignError'
+```
+
+Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call.
+`exited`: the library ended the worker during the call. `ended`: the worker had already died, so no
+call was made. `nullPointer`: the function returned null where its result is no `Option`. `textHoldsZero`: a text the
+call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
+than the system had the memory for; where it is the text that C returned, C has already run.
+`outOfRange`: the function returned a number outside the range of its result type. A text is never refused: a `String`
+keeps the bytes that C gave, UTF-8 or not.
+
+### ForeignOpenError
+
+```maxon
+union ForeignOpenError implements Error
+	libraryNotFound(name String, reason String)
+	symbolNotFound(name String)
+	workerNotStarted(reason String)
+end 'ForeignOpenError'
+```
+
+The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded.
+`symbolNotFound`: no library of the type has a function of this name. `workerNotStarted`: no worker process could be
+started, or it died while it loaded a library or looked up a function; the reason says which.
+
+### ForeignLastError
+
+What the last call of a foreign value left in its worker, which its `lastError()` gives.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `errno` | `CInt` | The C runtime's `errno`, cleared before the call. |
+| `windowsError` | `CUint32` | What `GetLastError` answered right after the call. |
 
 ## Testing
 

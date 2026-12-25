@@ -551,3 +551,56 @@ test 'a clause of has stands in one place, once, on a declaration that takes it'
 	expectRefused("a service with its clause below and no blank line", text: "service S\n\thas stopPolicy Drain\n\tvar x as Count\nend 'S'\n", expectedMessage: "Expected a blank line but got 'var'")
 	expectRefused("a clause no deeper than its header", text: "function f()\nhas backlogPolicy T\nend 'f'\n", expectedMessage: "Expected 'end' but got 'has'")
 end 'a clause of has stands in one place, once, on a declaration that takes it'
+
+test 'a foreign type and its functions stand in a directive branch on every target'
+	let text = "#if os(windows)\n\tforeign type Maths has library \"ucrtbase.dll\"\n\t\tforeign function cos(x CDouble) returns CDouble\n\t\tforeign function sin(x CDouble) returns CDouble\n\tend 'Maths'\n#endif\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.windowsX64())), expected: "Maths main m.maxon ", label: "windows")
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.linuxX64())), expected: "main m.maxon ", label: "linux")
+	_ = formatText(text, label: "a foreign type in a branch")
+	expectSplitBlock("foreign type", text: "#if os(windows)\n\tforeign type M has library \"x.dll\"\n#elseif os(linux)\n#endif\n\tforeign function f()\nend 'M'\n", at: "2:10", message: "Expected an 'end' in the #if branch that opens this block but got 'type'")
+end 'a foreign type and its functions stand in a directive branch on every target'
+
+test 'a syntax error before a foreign type keeps the type'
+	let m = recoveredModule("let = 1\n\nforeign type M has library \"x.dll\"\n\tforeign function f()\nend 'M'\n\nfunction after()\nend 'after'\n")
+	table.assertEqStr(declNames(m), expected: "M after m.maxon ", label: "the declarations after the error")
+end 'a syntax error before a foreign type keeps the type'
+
+// methodNames are the names of the methods that a type declaration keeps, none for another declaration.
+function methodNames(d ast.Decl) returns String
+	var names = ""
+	match d 'k'
+		typeDecl(td) then names = typeMethodNames(td)
+		unionDecl(_) then break
+		interfaceDecl(_) then break
+		extensionDecl(_) then break
+		funcDecl(_) then break
+		constDecl(_) then break
+		enumDecl(_) then break
+		aliasDecl(_) then break
+	end 'k'
+	return names
+end 'methodNames'
+
+function typeMethodNames(td ast.TypeDecl) returns String
+	var names = ""
+	for i in 0 upto td.methods.count() 'methods'
+		names = "{names}{td.methods.get(i).name} "
+	end 'methods'
+	return names
+end 'typeMethodNames'
+
+test 'a foreign type keeps its other functions when a syntax error refuses one'
+	let m = recoveredModule("foreign type M has library \"x.dll\"\n\tforeign function f()\n\tforeign function g( $)\n\tforeign function h()\nend 'M'\n\nfunction after()\nend 'after'\n")
+	table.assertEqStr(declNames(m), expected: "M after m.maxon ", label: "the type and what follows it")
+	var methods = ""
+	for d in m.decls 'decls'
+		methods = "{methods}{methodNames(d)}"
+	end 'decls'
+	table.assertEqStr(methods, expected: "f g h ", label: "the functions of the type")
+end 'a foreign type keeps its other functions when a syntax error refuses one'
+
+test 'a foreign word out of place is the parser\'s generic error'
+	expectRefused("a foreign constant", text: "foreign let x = 1\n", expectedMessage: "Expected a declaration but got 'foreign'")
+	expectRefused("a foreign function of a type", text: "type T\n\tforeign function f()\nend 'T'\n", expectedMessage: "Expected 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'foreign'")
+	expectRefused("a library of another word", text: "foreign type M has libraries \"x.dll\"\nend 'M'\n", expectedMessage: "Expected 'library' but got 'libraries'")
+end 'a foreign word out of place is the parser\'s generic error'

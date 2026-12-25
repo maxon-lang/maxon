@@ -1894,8 +1894,21 @@ function typeElemType(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID) ret
 end 'typeElemType'
 
 function capabilityName(copies bool) returns String
-	return "Copyable" if copies else "Droppable"
+	return copyableName if copies else "Droppable"
 end 'capabilityName'
+
+let copyableName = "Copyable"
+
+// destructorFix is the fix of a value that lacks the capability capName for the destructors of owner, which is its own type
+// or, where held, the type of a part it holds.
+function destructorFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, held bool, capName String) returns String
+	let name = nameOfType(p, ms: ms, t: owner)
+	if not ast.isForeignType(p, ms: ms, t: owner) then return "a '{name}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
+	if capName == copyableName then return "a '{name}' is one worker process, which is never copied: open another"
+	// A value that holds a foreign one has no 'close' of its own.
+	if held then return "end the '{name}' it holds with 'close()', which ends its worker"
+	return "end it with 'close()', which ends its worker"
+end 'destructorFix'
 
 // lackCode is the code of the refusal of a type for the capability it lacks, Copyable where copies and else Droppable.
 function lackCode(info ast.LackInfo, copies bool) returns String
@@ -1924,6 +1937,8 @@ end 'otherwiseEnded'
 // at, where that has one, and its move.
 function endOrMove(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, info ast.LackInfo) returns String
 	let last = info.stepAt(table.predecessor(info.steps.count()))
+	// A foreign value's one destructor is the 'close' its own fix names.
+	if last.reason == ast.LackReason.lackDestructor and ast.isForeignType(p, ms: ms, t: last.owner) then return "or move it on"
 	let callable = match last.reason 'reason'
 		lackDestructor gives true
 		lackUnbounded gives boundsRequireDestructor(p, ms: ms, boundedFn: boundedFn, param: last.owner)
@@ -2034,7 +2049,7 @@ function lackFixText(p ast.Project, ms ast.ModuleState, info ast.LackInfo, capNa
 	return match r 'reason'
 		lackNesting gives nestingAdvice(p, ms: ms, info: info)
 		lackDeclared gives "remove 'is noncopyable' from '{oName}' if its values can be copied"
-		lackDestructor gives "a '{oName}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
+		lackDestructor gives destructorFix(p, ms: ms, owner: info.stepAt(lastIdx).owner, held: lastIdx > 0, capName: capName)
 		lackUnbounded gives "add the bound 'where {oName} implements {capName}'"
 		lackMutatesCaptures gives "pass it 'mutates' to share its use"
 		lackInterface gives "declare 'interface {sourceOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)} extends Copyable', so that only a Copyable type implements it"

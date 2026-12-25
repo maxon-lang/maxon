@@ -1,0 +1,88 @@
+// A foreign value's worker writes to the program's own standard output, and what C still holds for it is written by the close, before the
+// program goes on. A program that is killed during a call takes its worker with it. A worker is never one that somebody starts by
+// hand: the program's image with the worker's argument ends with 127 before main.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> before the open
+//> written by C
+//> after the close
+//> the program that was killed has a worker: true
+//> its worker is gone: true
+//> started by hand: 127, main ran: false
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function puts(text String) returns CInt
+end 'Crt'
+
+foreign type Kernel has library "kernel32.dll"
+	foreign function GetCurrentProcessId() returns CUint32
+	foreign function Sleep(ms CUint32)
+end 'Kernel'
+
+let holderPart = "holder"
+
+// The reserved first argument of a worker, which a program is not to be given.
+let workerArgument = "\u0001maxon-foreign"
+
+let mainRan = "main ran"
+
+let boundMs = 30000 as WaitDeadlineMs
+
+let foreverMs = 0xFFFFFFFF
+
+// holder says the id of its worker and then holds the worker in a call that never returns.
+function holder() returns ExitCode
+	var k = try Kernel.open() otherwise panic("a worker did not start")
+	let worker = try k.GetCurrentProcessId() otherwise 0
+	print("{worker}\n")
+	try k.Sleep(foreverMs) otherwise (e) 'failed'
+		print("the call failed: {callText(e)}\n")
+	end 'failed'
+	k.close()
+	return 1
+end 'holder'
+
+// printed has C write a line, which it keeps until its process ends, as it does for an output that is no console.
+function printed()
+	var c = try Crt.open() otherwise panic("a worker did not start")
+	_ = try c.puts("written by C") otherwise -1
+	c.close()
+end 'printed'
+
+// killedWith is whether the worker of a holder that was killed alone, not its tree, ends with it.
+function killedWith(own FilePath) returns bool
+	var child = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: [holderPart.clone()]) otherwise panic("the holder did not start")
+	var reader = try child.takeStdout() otherwise panic("the holder has no output")
+	let said = match try reader.readLine() otherwise panic("the holder said nothing") 'line'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'line'
+	let pid = try Pid.fromString(said) otherwise panic("the holder's worker has no id: {said}")
+	var worker = try Process.open(pid) otherwise panic("the holder's worker does not run")
+	print("the program that was killed has a worker: {not (try worker.hasEnded() otherwise true)}\n")
+	try child.kill() otherwise panic("the holder was not killed")
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker cannot be waited for")
+	let gone = try worker.hasEnded() otherwise false
+	worker.close()
+	_ = try child.wait(WaitDeadline.within(boundMs)) otherwise panic("the holder did not end")
+	child.release()
+	return gone
+end 'killedWith'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'part'
+		if args.get(1) == holderPart then return holder()
+		print("{mainRan}\n")
+		return 0
+	end 'part'
+	print("before the open\n")
+	printed()
+	print("after the close\n")
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	print("its worker is gone: {killedWith(own)}\n")
+	let byHand = try MxSubprocess.run(Executable.path(own), arguments: [workerArgument], deadline: boundMs) otherwise panic("the program did not start again")
+	print("started by hand: {byHand.status.exitCode().unwrap()}, main ran: {byHand.stdout.contains(mainRan)}\n")
+	return 0
+end 'main'

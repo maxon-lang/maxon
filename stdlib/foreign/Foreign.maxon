@@ -1,0 +1,126 @@
+/// What a `foreign type` and its calls into C are made of: the C scalar types that cross, the text of a
+/// `const wchar_t *`, and the errors. A program names no module to use them.
+/// @category Foreign
+
+/// C's `int8_t`. It crosses as `int8_t`, as each of these aliases crosses as the C type it is named after.
+public typealias CInt8 = int(i8.min to i8.max)
+
+/// C's `int16_t`.
+public typealias CInt16 = int(i16.min to i16.max)
+
+/// C's `int32_t`.
+public typealias CInt32 = int(i32.min to i32.max)
+
+/// C's `int64_t`.
+public typealias CInt64 = int(i64.min to i64.max)
+
+/// C's `uint8_t`.
+public typealias CUint8 = int(0 to u8.max)
+
+/// C's `uint16_t`.
+public typealias CUint16 = int(0 to u16.max)
+
+/// C's `uint32_t`.
+public typealias CUint32 = int(0 to u32.max)
+
+/// C's `uint64_t`.
+public typealias CUint64 = int(0 to u64.max)
+
+/// C's `int`.
+public typealias CInt = int(i32.min to i32.max)
+
+/// C's `unsigned int`.
+public typealias CUint = int(0 to u32.max)
+
+#if os(Windows) or arch(wasm32)
+	/// C's `long`: 32 bits on Windows and wasm32, 64 bits elsewhere.
+	public typealias CLong = int(i32.min to i32.max)
+
+	/// C's `unsigned long`, as wide as `CLong`.
+	public typealias CUlong = int(0 to u32.max)
+#else
+	/// C's `long`: 32 bits on Windows and wasm32, 64 bits elsewhere.
+	public typealias CLong = int(i64.min to i64.max)
+
+	/// C's `unsigned long`, as wide as `CLong`.
+	public typealias CUlong = int(0 to u64.max)
+#endif
+
+/// C's `size_t`.
+public typealias CSize = int(0 to u64.max)
+
+/// C's `float`. A value is held as a double and narrowed where it crosses.
+public typealias CFloat = float(f32.min to f32.max)
+
+/// C's `double`.
+public typealias CDouble = float(f64.min to f64.max)
+
+/// The code a worker process ends with, as the system reports it.
+public typealias WorkerExitCode = int(0 to u32.max)
+
+let utf16LowByte = 0xFF
+
+let utf16HighByteShift = 8
+
+/// A text as C takes a `const wchar_t *`: UTF-16 with a terminator. A parameter of this type crosses to a
+/// foreign function; a result does not.
+public type WideText
+	let units as ByteArray
+
+	/// `text` as UTF-16. A byte that starts no well-formed UTF-8 sequence is U+FFFD. A U+0000 of `text` makes
+	/// the call that lends the value throw `ForeignError.textHoldsZero`.
+	public static function from(text String) returns WideText
+		var units = ByteArray.create(0)
+		for unit in text.utf16() 'units'
+			units.push((unit and utf16LowByte) as Byte)
+			units.push(((unit shr utf16HighByteShift) and utf16LowByte) as Byte)
+		end 'units'
+		units.push(0)
+		units.push(0)
+		return Self{units: units}
+	end 'from'
+end 'WideText'
+
+/// What a call of a foreign function fails with. Every such call can fail with it.
+public union ForeignError implements Error
+	/// The worker died of a fault during the call.
+	crashed(code WorkerExitCode)
+	/// The library ended the worker during the call, by `exit` or the system's own end of a process.
+	exited(code WorkerExitCode)
+	/// The worker had already died, so no call was made.
+	ended
+	/// The function returned null where its result is no `Option`.
+	nullPointer(function String)
+	/// A text that the call lends holds a zero, so C was not called.
+	textHoldsZero
+	/// The call needs more of the shared section than it can hold, or than the system had the memory for. Where it
+	/// is the text that the function returned, C has already run.
+	tooLarge(function String)
+	/// The function returned a number outside the range of its result type.
+	outOfRange(function String)
+end 'ForeignError'
+
+/// What the `open` of a foreign type fails with.
+public union ForeignOpenError implements Error
+	/// A library of the type could not be loaded.
+	libraryNotFound(name String, reason String)
+	/// No library of the type has a function of this name.
+	symbolNotFound(name String)
+	/// No worker process could be started, or it died while it loaded a library or looked up a function. The reason
+	/// says how, and which library it was loading.
+	workerNotStarted(reason String)
+end 'ForeignOpenError'
+
+/// What the last call of a foreign value left in its worker, which `lastError()` gives.
+public type ForeignLastError
+	/// The C runtime's `errno`, cleared before the call.
+	public let errno as CInt
+	/// What `GetLastError` answered right after the call.
+	public let windowsError as CUint32
+
+	/// The two double words as the worker holds them: C's `errno` is signed.
+	static function of(errno CUint32, windowsError CUint32) returns Self
+		let signed = errno as FullRangeInt
+		return Self{errno: signed as CInt if signed <= i32.max else signed - u32.max - 1, windowsError: windowsError}
+	end 'of'
+end 'ForeignLastError'

@@ -1,0 +1,63 @@
+// What each parameter and the result of a C function of a foreign type cross as, which the lowering of its call asks of the
+// checked entry. The check is for x64-windows, the one target that calls C, on every host.
+
+let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function fixedWidths(a CInt8, b CInt16, c CInt32, d CInt64, e CUint8, f CUint16, g CUint32, h CUint64) returns CSize\n\tforeign function namedWidths(a CInt, b CUint, c CLong, d CUlong, e CSize, f CFloat, g CDouble, h Fd) returns CLong\n\tforeign function lent(a bool, b String, c WideText) returns Option with String\n\tforeign function flag(a Fd) returns bool\n\tforeign function word() returns String\n\tforeign function silent()\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// signaturesOf is the signature of each C function of foreignSource that names holds, a line each.
+function signaturesOf(names ast.StringList) returns String
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome())
+	options.target = targetOrPanic("x64-windows")
+	var p = projectFor(options)
+	var errs = diag.ErrorList.create(0)
+	project.loadSourceInto(p, path: "foreign{sourceExtension}", text: foreignSource, errs: errs)
+	_ = declareFront(p, options: options, errs: errs)
+	process.ended()
+	if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
+	let ms = ast.ModuleState.ofProject()
+	let ordinal = try p.moduleAt(ast.modIndex(p.rootModule)).names.get("Maths") otherwise panic("no type Maths is declared")
+	var maths as ast.TypeID
+	match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: ordinal)) 'declared'
+		some(t) then maths = t
+		none then panic("Maths declares no type")
+	end 'declared'
+	var lines = ast.StringList.create(0)
+	for name in names 'names'
+		var method as ast.FuncID
+		match consumes ast.typeEntry(ms.types, reads: p.types, t: maths).findMethod(name) 'found'
+			some(f) then method = f
+			none then panic("Maths has no {name}")
+		end 'found'
+		lines.push("{name}: {spelledSignature(ast.foreignSignature(p, ms: ms, f: method))}")
+	end 'names'
+	return lines.joined(separator: "\n")
+end 'signaturesOf'
+
+function spelledSignature(signature ast.ForeignSignature) returns String
+	var args = ast.StringList.create(0)
+	for arg in signature.args 'args'
+		args.push(arg.name)
+	end 'args'
+	var result = "none"
+	match signature.result 'result'
+		some(c) then result = c.name
+		none then break
+	end 'result'
+	return "{args.joined(separator: " ")} -> {result}"
+end 'spelledSignature'
+
+test 'each C type of a foreign function crosses as the C type of its alias, a subtype as its alias does'
+	var names = ast.StringList.create(0)
+	for name in ["fixedWidths", "namedWidths", "lent", "flag", "word", "silent"] 'names'
+		names.push(name.clone())
+	end 'names'
+	var expected = ast.StringList.create(0)
+	expected.push("fixedWidths: int8 int16 int32 int64 uint8 uint16 uint32 uint64 -> uint64")
+	expected.push("namedWidths: int32 uint32 int32 uint32 uint64 float32 float64 int32 -> int32")
+	expected.push("lent: byteBool pointer pointer -> pointer")
+	expected.push("flag: int32 -> byteBool")
+	expected.push("word:  -> pointer")
+	expected.push("silent:  -> none")
+	let got = signaturesOf(names)
+	if got != expected.joined(separator: "\n") then panic("the signatures are:\n{got}")
+end 'each C type of a foreign function crosses as the C type of its alias, a subtype as its alias does'

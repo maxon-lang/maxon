@@ -1,0 +1,98 @@
+// A number that C returns is a value of the declared type or the call fails with outOfRange and the function's name: past either end of a
+// subtype, and, for a float whose type says its bounds, the NaN and the infinity that a whole CDouble or CFloat takes. The value goes on
+// after such a call. What a call left in the C library, GetLastError and errno, is read after it, and each call clears errno.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> atoi of 10: 10
+//> atoi of 11: outOfRange(atoi)
+//> atoi of -4: outOfRange(atoi)
+//> atoi of -3: -3
+//> cos of 0: 1.0
+//> cos of 3: outOfRange(cos)
+//> a NaN: outOfRange(sqrt)
+//> an infinity: outOfRange(exp)
+//> a 32-bit infinity: inf
+//> a 32-bit number under a bound: outOfRange(expf)
+//> errno and GetLastError of a call that failed so: 33, 5
+//> after a call that sets neither: 0
+
+typealias Digit = int(-3 to 10) implements CInt
+
+typealias Share = float(0.0 to 1.0) implements CDouble
+
+typealias Few = float(0.0 to 8.0) implements CFloat
+
+foreign type C has library ["ucrtbase.dll", "kernel32.dll"]
+	foreign function atoi(text String) returns Digit
+	foreign function cos(x CDouble) returns Share
+	foreign function sqrt(x CDouble) returns Share
+	foreign function exp(x CDouble) returns Share
+	foreign function expf(x CFloat) returns Few
+	foreign function powf(x CFloat, y CFloat) returns CFloat
+	foreign function SetLastError(code CUint32)
+	foreign function abs(n CInt) returns CInt
+end 'C'
+
+function digit(mutates c C, text String) returns String
+	let given = try c.atoi(text) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'digit'
+
+function cosine(mutates c C, x CDouble) returns String
+	let given = try c.cos(x) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'cosine'
+
+function root(mutates c C, x CDouble) returns String
+	let given = try c.sqrt(x) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'root'
+
+function power(mutates c C, x CDouble) returns String
+	let given = try c.exp(x) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'power'
+
+function shortPower(mutates c C, x CFloat) returns String
+	let given = try c.expf(x) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'shortPower'
+
+function run(mutates c C) throws ForeignError
+	print("atoi of 10: {digit(c, text: "10")}\n")
+	print("atoi of 11: {digit(c, text: "11")}\n")
+	print("atoi of -4: {digit(c, text: "-4")}\n")
+	print("atoi of -3: {digit(c, text: "-3")}\n")
+	print("cos of 0: {cosine(c, x: 0.0)}\n")
+	print("cos of 3: {cosine(c, x: 3.0)}\n")
+	print("a NaN: {root(c, x: -1.0)}\n")
+	print("an infinity: {power(c, x: 1000.0)}\n")
+	print("a 32-bit infinity: {try c.powf(10.0, y: 100.0)}\n")
+	print("a 32-bit number under a bound: {shortPower(c, x: 3.0)}\n")
+	try c.SetLastError(5)
+	_ = root(c, x: -1.0)
+	let failed = c.lastError()
+	print("errno and GetLastError of a call that failed so: {failed.errno}, {failed.windowsError}\n")
+	_ = try c.abs(1)
+	print("after a call that sets neither: {c.lastError().errno}\n")
+end 'run'
+
+function main() returns ExitCode
+	var c = try C.open() otherwise panic("a worker did not start")
+	try run(c) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

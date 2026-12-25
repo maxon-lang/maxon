@@ -1,0 +1,242 @@
+// A foreign library's worker (runtime/foreign.maxon) loads libraries, finds functions and calls them: with a word, with texts lent, more
+// arguments than one word of the mask says of, and a text back, null or longer than what is committed at first. Each call leaves its
+// errno and its GetLastError. What is not there is told with the system's error, and a text that has no room is, too. A text's own copy in the
+// program's record is freed as its String is made. A library that writes over the request during its call changes nothing of the reply. Two workers are two
+// processes, and the close of one writes out what C still held for its standard output, before the close returns.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> strlen of five letters: 5
+//> strlen of no letter: 0
+//> strtol past the range: 2147483647, errno 34
+//> strstr of a word that is there: quick fox
+//> strstr of a word that is not there: null
+//> strstr of nothing in nothing: "", 0 bytes
+//> strstr of a text of 200000 bytes gives 200000 back: true
+//> the copy of it is freed: true
+//> a text of a call whose request was written over: still here
+//> 70 arguments, 35 of them texts: 3672
+//> lstrlenW of the units of an array: 3
+//> SetLastError(1234): 1234
+//> strerror into 8 bytes of room: too large
+//> a lent text as long as the section: too large
+//> more arguments than the section holds: too large
+//> a text with a zero byte: holds zero
+//> a library that is not there: not found, 126
+//> a file that is no library: not found, 193
+//> a function that is not there: not found, 127
+//> a library by its path: ok
+//> a path with the other separator: ok
+//> two workers are two processes, and neither is this one: true
+//> C held this for the close
+//> after the close
+
+#if os(Windows)
+	let strlenIndex = 0 as Count
+
+	let strtolIndex = 1 as Count
+
+	let strstrIndex = 2 as Count
+
+	let manyIndex = 3 as Count
+
+	let wideLengthIndex = 4 as Count
+
+	let setErrorIndex = 5 as Count
+
+	let strerrorIndex = 6 as Count
+
+	let processIdIndex = 7 as Count
+
+	let putsIndex = 8 as Count
+
+	let missingIndex = 9 as Count
+
+	let wipedIndex = 10 as Count
+
+	// What no count and no end of a request is.
+	let wiped = 0xFFFFFFFFFFFFFFFF as Count
+
+	let manyArguments = 70 as Count
+
+	let longText = 200000 as Count
+
+	let letterByte = 0x61 as Byte
+
+	// statusName is what a status is printed as.
+	function statusName(worker Count, status Count) returns String
+		if status == foreignOk then return "ok"
+		if status == foreignNullText then return "null"
+		if status == foreignNotFound then return "not found, {foreignDetail(worker)}"
+		if status == foreignTooLarge then return "too large"
+		if status == foreignHoldsZero then return "holds zero"
+		return "the status {status}"
+	end 'statusName'
+
+	// isText is whether an argument of the many is a text: one of an even index below 64 and of an odd one from it on, so that the two words of
+	// the mask differ.
+	function isText(index Count) returns bool
+		return (index mod 2 == 0) == (index < foreignMaskArguments)
+	end 'isText'
+
+	// sumOfMany adds the arguments, the texts as their lengths and the others as words.
+	function sumOfMany(record Count) returns Count
+		let strlen = calledFunction(record)
+		var sum = 0 as Count
+		for i in 0 upto manyArguments 'arguments'
+			let argument = stubArgument(record, index: i)
+			sum = __Raw.wrappingAdd(sum, right: __Raw.callHost1(strlen, arg1: argument) if isText(i) else argument)
+		end 'arguments'
+		return answered(record, result: sum)
+	end 'sumOfMany'
+
+	function words(worker Count)
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of strlen")
+		done(worker, status: foreignText(worker, index: 0, text: "maxon"), step: "the text of strlen")
+		done(worker, status: foreignCall(worker, index: strlenIndex, givesText: 0), step: "strlen")
+		print("strlen of five letters: {foreignResult(worker)}\n")
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of strlen")
+		done(worker, status: foreignText(worker, index: 0, text: ""), step: "the text of strlen")
+		done(worker, status: foreignCall(worker, index: strlenIndex, givesText: 0), step: "strlen")
+		print("strlen of no letter: {foreignResult(worker)}\n")
+		done(worker, status: foreignBegin(worker, arguments: 3), step: "the begin of strtol")
+		done(worker, status: foreignText(worker, index: 0, text: "99999999999"), step: "the text of strtol")
+		foreignWord(worker, index: 1, value: 0)
+		foreignWord(worker, index: 2, value: 10)
+		done(worker, status: foreignCall(worker, index: strtolIndex, givesText: 0), step: "strtol")
+		print("strtol past the range: {dword(foreignResult(worker))}, errno {foreignErrno(worker)}\n")
+	end 'words'
+
+	function texts(worker Count)
+		done(worker, status: callOfTexts(worker, index: strstrIndex, first: "the quick fox", second: "quick"), step: "strstr")
+		print("strstr of a word that is there: {foreignResultText(worker)}\n")
+		print("strstr of a word that is not there: {statusName(worker, status: callOfTexts(worker, index: strstrIndex, first: "the quick fox", second: "slow"))}\n")
+		done(worker, status: callOfTexts(worker, index: strstrIndex, first: "", second: ""), step: "strstr")
+		print("strstr of nothing in nothing: \"{foreignResultText(worker)}\", {foreignAnswered(worker, offset: foreignAnswerTextBytes)} bytes\n")
+		let letters = alloc(longText)
+		for i in 0 upto longText 'letters'
+			__Raw.storeByte(letters, offset: i, value: letterByte)
+		end 'letters'
+		let long = stringOfBytes(letters, length: longText)
+		free(letters)
+		done(worker, status: callOfTexts(worker, index: strstrIndex, first: long, second: "a"), step: "strstr of a long text")
+		print("strstr of a text of {longText} bytes gives {longText} back: {streq(foreignResultText(worker), right: long)}\n")
+		print("the copy of it is freed: {foreignAnswered(worker, offset: foreignAnswerText) == noBox}\n")
+	end 'texts'
+
+	// wipesRequest is a stub that writes over the head of the request that it is called for, and over its mask and its end, and gives its text.
+	function wipesRequest(record Count) returns Count
+		let text = stubArgument(record, index: 0)
+		let view = __Raw.wrappingSub(text, right: foreignTextsOffset(1))
+		var word = 0 as Count
+		while word < foreignTextsOffset(1) 'words'
+			__Raw.storeWord(view, offset: word, value: wiped)
+			word = __Raw.wrappingAdd(word, right: wordBytes)
+		end 'words'
+		return answered(record, result: text)
+	end 'wipesRequest'
+
+	function overwritten(worker Count)
+		done(worker, status: lookUpNamed(worker, index: wipedIndex, name: "strlen", stub: __Raw.codeAddress("wipesRequest")), step: "the look up of the wiper")
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of the wiper's call")
+		done(worker, status: foreignText(worker, index: 0, text: "still here"), step: "the text of the wiper's call")
+		let status = foreignCall(worker, index: wipedIndex, givesText: 1)
+		print("a text of a call whose request was written over: {foreignResultText(worker) if status == foreignOk else endingName(worker, status: status)}\n")
+	end 'overwritten'
+
+	function many(worker Count)
+		done(worker, status: lookUpNamed(worker, index: manyIndex, name: "strlen", stub: __Raw.codeAddress("sumOfMany")), step: "the look up of many arguments")
+		done(worker, status: foreignBegin(worker, arguments: manyArguments), step: "the begin of many arguments")
+		for i in 0 upto manyArguments 'arguments'
+			if isText(i) 'text'
+				done(worker, status: foreignText(worker, index: i, text: "0123456789012345678901234567890123456789012345678901234567890123456789"), step: "a text of many arguments")
+			end 'text' else 'word'
+				foreignWord(worker, index: i, value: i)
+			end 'word'
+		end 'arguments'
+		done(worker, status: foreignCall(worker, index: manyIndex, givesText: 0), step: "the call with many arguments")
+		// 35 texts of 70 bytes, the odd numbers below 64, 1024, and 64, 66 and 68.
+		print("{manyArguments} arguments, 35 of them texts: {foreignResult(worker)}\n")
+	end 'many'
+
+	function errors(worker Count)
+		let units = bytesWithOwnBox()
+		for unit in [0x61 as Byte, 0, 0x62, 0, 0x63, 0, 0, 0] as ByteArray 'units'
+			bytesInsert(units, index: bytesLength(units), value: unit)
+		end 'units'
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of lstrlenW")
+		done(worker, status: foreignBytes(worker, index: 0, bytes: units), step: "the units of lstrlenW")
+		done(worker, status: foreignCall(worker, index: wideLengthIndex, givesText: 0), step: "lstrlenW")
+		dropBytes(units)
+		print("lstrlenW of the units of an array: {foreignResult(worker)}\n")
+		done(worker, status: callOfWords(worker, index: setErrorIndex, words: 1, first: 1234), step: "SetLastError")
+		print("SetLastError(1234): {foreignLastError(worker)}\n")
+	end 'errors'
+
+	// rooms calls what has no room: a text back past the end of the section, which the end of the request is put near.
+	function rooms(worker Count)
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of strerror")
+		foreignWord(worker, index: 0, value: 2)
+		__Raw.storeWord(worker, offset: foreignRequestEnd, value: foreignSectionBytes - 8)
+		print("strerror into 8 bytes of room: {statusName(worker, status: foreignCall(worker, index: strerrorIndex, givesText: 1))}\n")
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of strlen")
+		print("a lent text as long as the section: {statusName(worker, status: foreignLent(worker, index: 0, bytes: 0, length: foreignSectionBytes - 8))}\n")
+		print("more arguments than the section holds: {statusName(worker, status: foreignBegin(worker, arguments: foreignMostArguments))}\n")
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of strlen")
+		print("a text with a zero byte: {statusName(worker, status: foreignText(worker, index: 0, text: "a\0b"))}\n")
+	end 'rooms'
+
+	function missing(worker Count)
+		print("a library that is not there: {statusName(worker, status: foreignLoad(worker, library: "no-such-library.dll"))}\n")
+		print("a file that is no library: {statusName(worker, status: foreignLoad(worker, library: "C:\\Windows\\win.ini"))}\n")
+		print("a function that is not there: {statusName(worker, status: lookUpNamed(worker, index: missingIndex, name: "noSuchFunction", stub: stubOf(0)))}\n")
+		print("a library by its path: {statusName(worker, status: foreignLoad(worker, library: "C:\\Windows\\System32\\version.dll"))}\n")
+		print("a path with the other separator: {statusName(worker, status: foreignLoad(worker, library: "C:/Windows/System32/version.dll"))}\n")
+	end 'missing'
+
+	function processOf(worker Count) returns Count
+		known(worker, index: processIdIndex, name: "GetCurrentProcessId", words: 0)
+		done(worker, status: callOfWords(worker, index: processIdIndex, words: 0), step: "GetCurrentProcessId")
+		return dword(foreignResult(worker))
+	end 'processOf'
+
+	function harness() returns ExitCode
+		let worker = workerOf("ucrtbase.dll")
+		done(worker, status: foreignLoad(worker, library: "kernel32.dll"), step: "the load of kernel32.dll")
+		known(worker, index: strlenIndex, name: "strlen", words: 1)
+		known(worker, index: strtolIndex, name: "strtol", words: 3)
+		known(worker, index: strstrIndex, name: "strstr", words: 2)
+		known(worker, index: wideLengthIndex, name: "lstrlenW", words: 1)
+		known(worker, index: setErrorIndex, name: "SetLastError", words: 1)
+		known(worker, index: strerrorIndex, name: "strerror", words: 1)
+		known(worker, index: putsIndex, name: "puts", words: 1)
+		words(worker)
+		texts(worker)
+		overwritten(worker)
+		many(worker)
+		errors(worker)
+		rooms(worker)
+		missing(worker)
+		let other = workerOf("kernel32.dll")
+		let own = osProcessId()
+		let first = processOf(worker)
+		let second = processOf(other)
+		foreignClose(other)
+		print("two workers are two processes, and neither is this one: {first != second and first != own and second != own}\n")
+		done(worker, status: foreignBegin(worker, arguments: 1), step: "the begin of puts")
+		done(worker, status: foreignText(worker, index: 0, text: "C held this for the close"), step: "the text of puts")
+		done(worker, status: foreignCall(worker, index: putsIndex, givesText: 0), step: "puts")
+		foreignClose(worker)
+		print("after the close\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

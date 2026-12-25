@@ -1,0 +1,144 @@
+// The reader of a foreign library's reply (foreignReplyRead) believes nothing that the section holds: over 2,000 sections of random bytes
+// from a fixed seed, in most of which some words are ones that a worker writes, each reply ends in a status of the reader with its words in
+// range, or in a crash that the reader calls a malformed reply, and none is read past what the reader committed. The section is a
+// reserve of the whole size of which one step is committed: a read of what the reader did not commit faults and ends the test.
+// Windows alone has the worker.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> 2000 replies were read, each to a status of its kind: true
+//> every status that a kind of request can get was met: true
+//> a length past the section is a malformed reply: true
+//> a text up to the last byte of the section is read: true
+//> a request that nothing answered is a malformed reply: true
+
+#if os(Windows)
+	typealias RandomBits = bits(64)
+
+	let replies = 2000 as Count
+
+	let seed = 0x9E3779B97F4A7C15 as RandomBits
+
+	// The words that a reply's status, kind and length are drawn from where they are not left random.
+	let statuses = 9 as Count
+
+	let mostText = 300000 as Count
+
+	// The section's end that a request of a test has: past the first step, so that a text read there is one the reader commits.
+	let requestEnd = 65600 as Count
+
+	function drawn(state RandomBits) returns RandomBits
+		var next = state
+		next = next xor (next shl 13)
+		next = next xor (next shr 7)
+		return next xor (next shl 17)
+	end 'drawn'
+
+	// reserved is a new section of the test's own, of which the reader's first step is committed.
+	function reserved(committed Count) returns Count
+		let view = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: foreignSectionBytes, arg3: memReserve, arg4: pageReadWrite)
+		if view == 0 then panic("the test's section was not reserved")
+		__Raw.storeWord(committed, offset: 0, value: 0)
+		if not foreignRoom(view, committed: committed, until: foreignCommitStep) then panic("the test's section was not committed")
+		return view
+	end 'reserved'
+
+	function released(view Count)
+		if dword(__Raw.callImport3("VirtualFree", arg1: view, arg2: 0, arg3: memRelease)) == 0 then panic("the test's section was not released")
+	end 'released'
+
+	// answerFreed frees what an answer holds and clears it.
+	function answerFreed(answer Count)
+		let text = __Raw.loadWord(answer, offset: foreignAnswerText)
+		if text != noBox then freeUncounted(text)
+		for word in 0 upto (foreignWorkerBytes - foreignAnswer) / wordBytes 'words'
+			__Raw.storeWord(answer, offset: word * wordBytes, value: 0)
+		end 'words'
+	end 'answerFreed'
+
+	// inRange is whether what a reply was read as is something that a request of a kind can get, and what it says in range.
+	function inRange(kind Count, status Count, answer Count) returns bool
+		let detail = __Raw.loadWord(answer, offset: foreignAnswerDetail)
+		let calls = kind == foreignKindCallWord or kind == foreignKindCallText
+		let text = kind == foreignKindCallText
+		if __Raw.loadWord(answer, offset: foreignAnswerLastError) > dwordMask or __Raw.loadWord(answer, offset: foreignAnswerErrno) > dwordMask then return false
+		if __Raw.loadWord(answer, offset: foreignAnswerTextBytes) > foreignSectionBytes - requestEnd then return false
+		if status == foreignOk then return true
+		if status == foreignCrashed then return detail == foreignReplyMalformed
+		if status == foreignNotFound then return not calls and detail <= dwordMask
+		return text and (status == foreignNullText or status == foreignTooLarge)
+	end 'inRange'
+
+	function harness() returns ExitCode
+		var committed = 0 as Count
+		let view = reserved(__Raw.addressOf(committed))
+		let answer = allocUncounted(foreignWorkerBytes - foreignAnswer)
+		var state = seed
+		var held = true
+		var met = 0 as Count
+		for reply in 0 upto replies 'replies'
+			var word = 0 as Count
+			while word < foreignArgumentsOffset 'words'
+				state = drawn(state)
+				__Raw.storeWord(view, offset: word, value: state as Count)
+				word = word + wordBytes
+			end 'words'
+			state = drawn(state)
+			let choice = state as Count
+			// One reply in four is all random, and the others hold a word that leads further into the reader for each bit of the choice.
+			if choice mod 4 != 0 'shaped'
+				__Raw.storeWord(view, offset: foreignKindOffset, value: foreignKindReply)
+				if choice / 4 mod 8 != 0 then __Raw.storeWord(view, offset: foreignStatusOffset, value: choice / 32 mod statuses)
+				if choice / 512 mod 2 != 0 then __Raw.storeWord(view, offset: foreignStatusOffset, value: foreignOk)
+				if choice / 1024 mod 8 == 0 then __Raw.storeWord(view, offset: foreignResultOffset, value: 0)
+				if choice / 8192 mod 2 != 0 then __Raw.storeWord(view, offset: foreignTextBytesOffset, value: choice / 16384 mod mostText)
+			end 'shaped'
+			let kind = foreignKindLoad + reply mod 4
+			let status = foreignReplyRead(view, committed: __Raw.addressOf(committed), until: requestEnd, kind: kind, answer: answer)
+			if status > foreignEnded or not inRange(kind, status: status, answer: answer) 'strayed'
+				held = false
+				print("the reply {reply} to a request of the kind {kind} was read as the status {status}\n")
+			end 'strayed'
+			met = met or foreignMaskBit(status)
+			answerFreed(answer)
+		end 'replies'
+		print("{replies} replies were read, each to a status of its kind: {held}\n")
+		let owed = foreignMaskBit(foreignOk) or foreignMaskBit(foreignNullText) or foreignMaskBit(foreignNotFound) or foreignMaskBit(foreignTooLarge) or foreignMaskBit(foreignCrashed)
+		print("every status that a kind of request can get was met: {met == owed}\n")
+		released(view)
+		lengths(answer)
+		freeUncounted(answer)
+		return 0
+	end 'harness'
+
+	// lengths reads two replies with a text that ends at the end of the section and one byte past it, for a request that ends a little
+	// before the section does, and then the section with a request's kind in it still.
+	function lengths(answer Count)
+		var committed = 0 as Count
+		let view = reserved(__Raw.addressOf(committed))
+		__Raw.storeWord(__Raw.addressOf(committed), offset: 0, value: foreignSectionBytes - foreignCommitStep)
+		__Raw.storeWord(view, offset: foreignKindOffset, value: foreignKindReply)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignOk)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: 1)
+		let until = foreignSectionBytes - wordBytes
+		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: wordBytes + 1)
+		let past = foreignReplyRead(view, committed: __Raw.addressOf(committed), until: until, kind: foreignKindCallText, answer: answer)
+		print("a length past the section is a malformed reply: {past == foreignCrashed}\n")
+		answerFreed(answer)
+		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: wordBytes)
+		let last = foreignReplyRead(view, committed: __Raw.addressOf(committed), until: until, kind: foreignKindCallText, answer: answer)
+		print("a text up to the last byte of the section is read: {last == foreignOk and __Raw.loadWord(answer, offset: foreignAnswerTextBytes) == wordBytes}\n")
+		answerFreed(answer)
+		__Raw.storeWord(view, offset: foreignKindOffset, value: foreignKindCallWord)
+		let unanswered = foreignReplyRead(view, committed: __Raw.addressOf(committed), until: until, kind: foreignKindCallWord, answer: answer)
+		print("a request that nothing answered is a malformed reply: {unanswered == foreignCrashed}\n")
+		answerFreed(answer)
+		released(view)
+	end 'lengths'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

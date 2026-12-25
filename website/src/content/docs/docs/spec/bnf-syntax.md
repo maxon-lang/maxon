@@ -83,8 +83,9 @@ These words are names, with a meaning of their own in one place:
 | `from` | in `Type from literal` |
 | `to` | between the bounds of a range |
 | `spawn` | before a factory call |
-| `has` | begins a clause of a service, a message or a `parallel` loop |
-| `stopPolicy`, `backlogPolicy`, `workers` | after `has` |
+| `has` | begins a clause of a foreign type, a service, a message or a `parallel` loop |
+| `stopPolicy`, `backlogPolicy`, `workers`, `library` | after `has` |
+| `foreign` | before `type` or `function`, in a declaration |
 | `unrun` | after the end of a message, before a label |
 | `borrowed` | between `returns` and a type |
 | `lazy` | before a parameter's name |
@@ -130,8 +131,8 @@ TestName = '\'' { any character but '\'' and newline | escape } '\''
 
 ```text
 program     = { declaration NEWLINE }
-declaration = function_decl | top_level_let | type_decl | service_decl | enum_decl | union_decl
-            | interface_decl | extension_decl | typealias_decl | test_decl
+declaration = function_decl | top_level_let | type_decl | foreign_type_decl | service_decl | enum_decl
+            | union_decl | interface_decl | extension_decl | typealias_decl | test_decl
 
 visibility  = 'export' | 'public'
 ```
@@ -264,6 +265,27 @@ function main() returns ExitCode
 	print("{c.count} of {c.limit}\n")
 	return 0
 end 'main'
+```
+
+### Foreign Types
+
+```text
+foreign_type_decl = [ visibility ] 'foreign' 'type' Name 'has' 'library' expr NEWLINE
+                    [ INDENT { foreign_member NEWLINE }+ DEDENT ]
+                    'end' [ end_label ]
+foreign_member    = type_member | foreign_function
+foreign_function  = [ visibility ] 'foreign' 'function' any_name '(' [ parameter { ',' parameter } ] ')'
+                    [ 'returns' type ]
+```
+
+A `foreign function` has no body and no `end`. See [Foreign Libraries](/docs/language/foreign-libraries/).
+
+```maxon
+#if os(Windows) and arch(x64)
+	foreign type Maths has library "ucrtbase.dll"
+		foreign function cos(x CDouble) returns CDouble
+	end 'Maths'
+#endif
 ```
 
 ### Services

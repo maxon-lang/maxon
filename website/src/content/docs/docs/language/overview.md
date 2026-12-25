@@ -106,6 +106,7 @@ what the declaration has.
 | `has stopPolicy T` or `has stopPolicy self.field` | a `service`, which must have one ([Stopping a Service](/docs/language/async/#stopping-a-service)) |
 | `has backlogPolicy T` | a message, optionally ([Messages and Replies](/docs/language/async/#messages-and-replies)) |
 | `has workers n` | a `parallel` loop, optionally ([The Parallel Loop](/docs/language/async/#the-parallel-loop--parallel)) |
+| `has library c` | a `foreign type`, which must have one ([Foreign Libraries](/docs/language/foreign-libraries/)) |
 | `requires a < b` | a function and an interface's requirement ([Preconditions](/docs/language/functions/#preconditions)), and a `while`, as its invariant |
 | `requires service` | an interface ([Holders Never Wait](/docs/language/async/#holders-never-wait)) |
 
@@ -130,8 +131,8 @@ service Store
 	end 'progress'
 ```
 
-`has`, `stopPolicy`, `backlogPolicy` and `workers` are words only in a clause, and names everywhere else, as the `has`
-of `map.has(key)` is.
+`has`, `stopPolicy`, `backlogPolicy`, `workers` and `library` are words only in a clause, and names everywhere else, as
+the `has` of `map.has(key)` is.
 
 ### Conditional Compilation
 
@@ -293,7 +294,8 @@ else:
 | `borrowed` | after `returns` (see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)) |
 | `captures` | after `mutates` in a function type (see [Function Types](/docs/language/functions/#function-types-and-function-values)) |
 | `has` | it begins a [clause](#clauses) |
-| `stopPolicy`, `backlogPolicy`, `workers` | after the `has` of a clause |
+| `stopPolicy`, `backlogPolicy`, `workers`, `library` | after the `has` of a clause |
+| `foreign` | before `type` or `function` in the declaration of a [foreign type](/docs/language/foreign-libraries/) |
 | `min`, `max` | the open end of a `match` range pattern |
 
 `__line__` and `__file__` are valid only as parameter defaults (see

@@ -1,0 +1,190 @@
+// A foreign library's worker is the program's image under a reserved first argument, in a job that ends it with the program however
+// that ends. This program is run again as one that holds a worker inside a call and is killed there: the worker is gone after it, as it is once the handle of its job closes, which the system does then. Run
+// again with the marker by hand, with no section, with one that is none or with the marker of another role, it exits 127 with a message
+// and never runs main; an argument that only begins with the control byte reaches main. A worker that the system will not create in its
+// job, as it refuses some packaged programs, joins it before it runs: the job of the start is swapped for a handle that may only ask
+// about it. A green thread runs on while a call waits, at one processor, which this program is run again with.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+//> a worker outlives its program that was killed: false
+//> a worker outlives the one handle of its job: false
+//> the marker alone: 127, main ran: false, it says why: true
+//> the marker with numbers of nothing: 127, main ran: false, it says why: true
+//> the marker with words: 127, main ran: false, it says why: true
+//> the marker of another role: 127, main ran: false, it says why: true
+//> an argument that begins with the control byte alone: 0, main ran: true, it says why: false
+//> a worker that is created outside its job is in it before it runs: true
+//> a green thread counted during Sleep(1000) at one processor: true
+
+let holderMode = "holder"
+
+let countingMode = "counting"
+
+let otherMode = "other"
+
+let mainRan = "main ran"
+
+#if os(Windows)
+	let functionIndex = 0 as Count
+
+	let processIdIndex = 1 as Count
+
+	// How long the worker is given to end after its program.
+	let goneBoundMs = 10000 as Count
+
+	let runBoundMs = 15000 as Count
+
+	let foreverMs = 0xFFFFFFFF as Count
+
+	let napMs = 1000 as Count
+
+	let countedNanos = 1000000 as Count
+
+	// What a green thread that sleeps a millisecond a round reaches in a second at the least, though a round may take a tick of 16 ms.
+	let countedLeast = 20 as Count
+
+	// holder says its worker's id to the test and then holds the worker in a call that never returns.
+	function holder(port String) returns ExitCode
+		let worker = workerOf("kernel32.dll")
+		known(worker, index: functionIndex, name: "Sleep", words: 1)
+		known(worker, index: processIdIndex, name: "GetCurrentProcessId", words: 0)
+		done(worker, status: callOfWords(worker, index: processIdIndex, words: 0), step: "GetCurrentProcessId")
+		tellTest(port, line: "{dword(foreignResult(worker))}")
+		_ = callOfWords(worker, index: functionIndex, words: 1, first: foreverMs)
+		return 1
+	end 'holder'
+
+	// selfTokens is a blob of the command line of this program with two arguments.
+	function selfTokens(first String, second String) returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: first)
+		token(argv, text: second)
+		return argv
+	end 'selfTokens'
+
+	// outlived is whether the worker of a holder that was killed alone still runs a while after it.
+	function outlived() returns bool
+		let rendezvous = rendezvousOpen()
+		let run = runStarted(selfTokens(holderMode, second: portOfRendezvous(rendezvous)), argc: 3, output: spawnOutputDiscard, flags: 0)
+		let member = memberMet(rendezvous, step: "the holder of a worker")
+		let worker = __Raw.callImport3("OpenProcess", arg1: processSynchronize or processTerminate, arg2: 0, arg3: decimalOf(memberSaid(member)))
+		let holds = __Raw.callImport3("OpenProcess", arg1: processSynchronize or processTerminate, arg2: 0, arg3: memberPid(member))
+		if worker == 0 or holds == 0 then panic("the holder or its worker was not opened")
+		killChild(holds)
+		let left = dword(__Raw.callImport2("WaitForSingleObject", arg1: worker, arg2: goneBoundMs)) != waitObjectSignalled
+		if left then killChild(worker)
+		closeHandle(worker)
+		closeHandle(holds)
+		memberLetGo(member)
+		subprocessResultRelease(runCollected(run, ms: runBoundMs))
+		rendezvousClose(rendezvous)
+		return left
+	end 'outlived'
+
+	// outlivedJob is whether a worker still runs a while after the test closed the one handle of its job, as the end of a program does. The
+	// tests' programs are each in a job of their own as well, which ends a worker with them too (programJobMade).
+	function outlivedJob() returns bool
+		let worker = workerOf("ucrtbase.dll")
+		closeHandle(__Raw.loadWord(worker, offset: foreignJob))
+		__Raw.storeWord(worker, offset: foreignJob, value: 0)
+		let left = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(worker, offset: foreignProcess), arg2: goneBoundMs)) != waitObjectSignalled
+		foreignClose(worker)
+		return left
+	end 'outlivedJob'
+
+	// byHand runs this program with four arguments and says how it ended.
+	function byHand(name String, first String, second String = "", third String = "", fourth String = "")
+		let argv = selfTokens(first, second: second)
+		token(argv, text: third)
+		token(argv, text: fourth)
+		let result = runCollected(runStarted(argv, argc: 5, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+		let code = subprocessResultStatusCode(result)
+		let ran = streq(takenText(subprocessResultStdout(result)), right: mainRan)
+		let told = subprocessResultStderr(result)
+		let says = bytesLength(told) != 0
+		dropBytes(told)
+		subprocessResultRelease(result)
+		print("{name}: {code}, main ran: {ran}, it says why: {says}\n")
+	end 'byHand'
+
+	// joinedOutside starts a worker whose job the system refuses it at its creation, by the steps of foreignOpen, and is whether it answers and
+	// is in the job that the start made in that one's place.
+	function joinedOutside() returns bool
+		let worker = allocUncounted(foreignWorkerBytes)
+		if foreignSectionMade(worker) != 0 or foreignJobMade(worker) != 0 then panic("the section or the job was not made")
+		let made = __Raw.loadWord(worker, offset: foreignJob)
+		var asking = 0 as Count
+		if dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: made, arg3: thisProcessHandle, arg4: __Raw.addressOf(asking), arg5: jobObjectQuery, arg6: 0, arg7: duplicateCloseSource)) == 0 then panic("the handle of the job was not given again")
+		__Raw.storeWord(worker, offset: foreignJob, value: asking)
+		let refused = foreignProcessMade(worker)
+		if refused != 0 then panic("the start outside the job gave the Win32 error {refused}")
+		let held = processInJob(__Raw.loadWord(worker, offset: foreignProcess), job: __Raw.loadWord(worker, offset: foreignJob))
+		done(worker, status: foreignLoad(worker, library: "ucrtbase.dll"), step: "the load by the worker that joined its job")
+		foreignClose(worker)
+		return held
+	end 'joinedOutside'
+
+	// counting counts in a green thread while main's thread waits in a call, and says whether the count went on during it.
+	function counting() returns ExitCode
+		let worker = workerOf("kernel32.dll")
+		known(worker, index: functionIndex, name: "Sleep", words: 1)
+		if procCount(schedulerOfThread()) != 1 then panic("the test of the count runs at one processor")
+		let counted = allocUncounted(wordBytes)
+		let counter = greenSpawn(__Raw.codeAddress("counts"))
+		greenSetArgument(counter, index: 0, value: counted)
+		greenReady(counter)
+		done(worker, status: callOfWords(worker, index: functionIndex, words: 1, first: napMs), step: "Sleep")
+		let during = __Raw.loadWord(counted, offset: 0)
+		print("true" if during >= countedLeast else "the green thread counted {during}")
+		foreignClose(worker)
+		// The counter goes on for ever, which the return of main would call a leak.
+		exitProgram(0, ending: ProgramEnd.exited)
+		return 0
+	end 'counting'
+
+	function counts(g Count) returns Count
+		let counted = greenArgument(g, index: 0)
+		while true 'rounds'
+			__Raw.storeWord(counted, offset: 0, value: __Raw.wrappingAdd(__Raw.loadWord(counted, offset: 0), right: 1))
+			greenSleep(countedNanos)
+		end 'rounds'
+	end 'counts'
+
+	function harness() returns ExitCode
+		print("a worker outlives its program that was killed: {outlived()}\n")
+		print("a worker outlives the one handle of its job: {outlivedJob()}\n")
+		byHand("the marker alone", first: "\u0001maxon-foreign")
+		byHand("the marker with numbers of nothing", first: "\u0001maxon-foreign", second: "4", third: "8", fourth: "12")
+		byHand("the marker with words", first: "\u0001maxon-foreign", second: "one", third: "two", fourth: "three")
+		byHand("the marker of another role", first: "\u0001maxon-other")
+		byHand("an argument that begins with the control byte alone", first: "\u0001{otherMode}")
+		print("a worker that is created outside its job is in it before it runs: {joinedOutside()}\n")
+		if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "1") then panic("the number of processors was not set")
+		print("a green thread counted during Sleep(1000) at one processor: {middleOutput(countingMode, ms: runBoundMs)}\n")
+		return 0
+	end 'harness'
+
+	function modeRun() returns ExitCode
+		let mode = ownArgument(1)
+		if streq(mode, right: holderMode) then return holder(ownArgument(2))
+		if streq(mode, right: countingMode) then return counting()
+		if stringLength(mode) != 0 'other'
+			print(mainRan)
+			return 0
+		end 'other'
+		return harness()
+	end 'modeRun'
+#else
+	function modeRun() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'modeRun'
+#endif
+
+function main() returns ExitCode
+	return modeRun()
+end 'main'

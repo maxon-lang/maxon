@@ -985,7 +985,7 @@ The compiler reports it as:
 
 ### E3104 — `targetUnsupportedConstruct`
 
-A module outside the library names a type of the library that the target's system does not have yet: TcpClient, TcpListener or \_\_ManagedSocket on x64-windows. In the runtime and its tests, a call of a \_\_Raw intrinsic that the target's system or architecture does not lower is refused: \_\_Raw.syscall1 for macOS or Windows, \_\_Raw.callImport1 or \_\_Raw.callHost1 for Linux, \_\_Raw.processStartAddress for Windows, \_\_Raw.cpuid for arm64, \_\_Raw.vectorAese for x64, a shuffle or an AES round of a vector for wasm32-wasi. The message names the systems or the architectures that have it; keep the call in the `#if os(...)` or `#if arch(...)` arm of those. The runtime's own source compiled for wasm32-wasi is not refused: its shared files keep arms of other systems, and a call there that the target does not lower is a trap where the program reaches it. A program built for a target whose runtime has no implementation of a runtime entry (the missing column of maxon-bin/ir/runtime\_entries.tsv: the files, directories, sockets, standard input, processes and scheduler of wasm32-wasi) is refused at each call of its own that lowers to the entry, whether or not main reaches it: a built-in call, an `async` start, a `spawn`, a message send, or a call of a function of the library that reaches one, however many calls down. The message names what is called as the program writes it and the entry by its symbol in the runtime, as `'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation`; call it only in an `#if` arm of a target that has it. A subprocess on wasm32-wasi is refused so, where an earlier release gave it E3074.
+A module outside the library names a type of the library that the target's system does not have yet: TcpClient, TcpListener or \_\_ManagedSocket on x64-windows. A `foreign type` is declared for a target other than x64-windows, the one target whose programs call into C libraries: declare it inside `#if os(Windows) and arch(x64)`. In the runtime and its tests, a call of a \_\_Raw intrinsic that the target's system or architecture does not lower is refused: \_\_Raw.syscall1 for macOS or Windows, \_\_Raw.callImport1 or \_\_Raw.callHost1 for Linux, \_\_Raw.processStartAddress for Windows, \_\_Raw.cpuid for arm64, \_\_Raw.vectorAese for x64, a shuffle or an AES round of a vector for wasm32-wasi. The message names the systems or the architectures that have it; keep the call in the `#if os(...)` or `#if arch(...)` arm of those. The runtime's own source compiled for wasm32-wasi is not refused: its shared files keep arms of other systems, and a call there that the target does not lower is a trap where the program reaches it. A program built for a target whose runtime has no implementation of a runtime entry (the missing column of maxon-bin/ir/runtime\_entries.tsv: the files, directories, sockets, standard input, processes and scheduler of wasm32-wasi) is refused at each call of its own that lowers to the entry, whether or not main reaches it: a built-in call, an `async` start, a `spawn`, a message send, or a call of a function of the library that reaches one, however many calls down. The message names what is called as the program writes it and the entry by its symbol in the runtime, as `'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation`; call it only in an `#if` arm of a target that has it. A subprocess on wasm32-wasi is refused so, where an earlier release gave it E3074.
 
 ### E3106 — `semanticArrayResizeManagedElement`
 
@@ -1471,6 +1471,26 @@ A binding of a 'match consumes' is written 'mutates'. The match takes its subjec
 ### E3930 — `chainTooLong`
 
 A call, or a value put in an interface, starts a chain of types that calls through the bounds of type parameters make, each by an associated type or an extension of an interface, with more than 512 types in it. The check of what a function may wait for and send follows such a chain to its end, and most of these have none: `extension Rep implements Holder with (Rep with (Wrap with T))` gives each `Rep` a bigger one. The error stands at the call whose type arguments start the chain, or at the value whose methods do once it is in an interface, whether or not anything runs it. End the chain at a type whose method makes no such call, or declare the method in one of its types in place of the extension's: a call that such a method makes itself starts a chain of its own.
+
+### E3931 — `staticForeignLibrary`
+
+The `has library` clause of a `foreign type` names a static library, a file ending in `.lib` or `.a` in any case, which is not supported yet. Name the dynamic library, a `.dll`.
+
+### E3933 — `foreignLibraryName`
+
+The `has library` clause of a `foreign type` is not text the compiler knows: a `String` literal, a constant that is one, or an array of them, with at least one name and no empty one. A call, an interpolation and a value that is no text are refused.
+
+### E3934 — `notForeignCrossing`
+
+A parameter or a result of a C function of a `foreign type` does not cross to C. A parameter is passed by value, with no `mutates`, `consumes`, `sets` or `lazy`, as one of the C scalar types of module `foreign` (`CInt8` to `CUint64`, `CInt`, `CUint`, `CLong`, `CUlong`, `CSize`, `CFloat`, `CDouble`) or a typealias that implements one, as `bool`, or as a lent `String` or `WideText`; a result is one of those C types, `bool`, `String` or `Option with String`.
+
+### E3935 — `foreignFieldEnded`
+
+A field of a `foreign type` holds a value that must be ended, as one with a destructor or another foreign value is: the `close` of a foreign value ends its worker and ends nothing else. Hold it outside the foreign type.
+
+### E3936 — `foreignLiteral`
+
+A `foreign type` is written as a literal, `Name{...}` or `Self{...}`: its values are made by `Name.open(...)`, which starts the worker process that runs its library.
 
 ### E3940 — `rawValueNotLiteral`
 

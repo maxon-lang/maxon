@@ -115,8 +115,7 @@ function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	fn.isStatic = f.isStatic
 	fn.isDestructor = f.receiver == ast.Convention.convDestructs.keyword()
 	fn.hasReceiver = ownerTy != ast.noType and not f.isStatic
-	fn.setBody(f.body, end_: f.closer)
-	fn.setRequires(f.requiresList)
+	fn.setDeclared(ast.bodyOf(f))
 	fn.isTest = f.testName != ""
 	// A kind that names a policy, Keep included, even one refused later, meets the fed-from-outside rule (policies.maxon).
 	fn.policyWritten = f.clauseWord == ast.backlogPolicyWord
@@ -258,6 +257,11 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
 		ms.funcs.openEntry(fid).ownerTy = selfTy
 	end 'owned'
+	let isForeign = f.foreignWord != ""
+	if isForeign and refusesForeignConventions(c, p: p, ms: ms, f: f, errs: errs) 'conventions'
+		ms.funcs.openEntry(fid).refused = true
+		return
+	end 'conventions'
 	let mark = errs.count()
 	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
 	if failedSince(errs, mark: mark) 'generics'
@@ -269,7 +273,8 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
 		return
 	end 'enumDestructor'
-	ms.funcs.openEntry(fid).selfConv = ast.parseConvention(f.receiver)
+	// A foreign function changes its worker, which takes one call at a time.
+	ms.funcs.openEntry(fid).selfConv = ast.Convention.convMutates if isForeign else ast.parseConvention(f.receiver)
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: f.params, selfTy: selfTy, specs: specs, errs: errs)
 	if not failedSince(errs, mark: mark) and nt == ast.noType and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) then return
@@ -286,9 +291,18 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, specs: specs, requirement: false, selfTy: selfTy, errs: errs)
-	if f.testName != "" and f.throwsRef == 0 then err = testFailureType(p, ms: ms)
+	// A test implicitly throws the library's TestFailure, as maxon's tests do (resolve.noteTestingDependency), and nothing in a
+	// compile with no library.
+	if f.testName != "" and f.throwsRef == 0 then err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryTestingModule, name: ast.testFailureTypeName)
 	ms.funcs.openEntry(fid).setParams(specs)
 	if failedSince(errs, mark: mark) then return
+	if isForeign 'foreign'
+		if refusesUncrossed(c, p: p, ms: ms, f: f, fid: fid, ret: ret, errs: errs) 'uncrossed'
+			ms.funcs.openEntry(fid).refused = true
+			return
+		end 'uncrossed'
+		err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
+	end 'foreign'
 	let result = ast.parseResultConv(f.resultMode)
 	ms.funcs.openEntry(fid).result = result
 	// Of the result the header declares, which a deferring message answers through its Reply.
@@ -309,21 +323,6 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	if f.clauseWord != "" then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
 	declared.push(fid)
 end 'declareFunctionSignature'
-
-// testFailureType is the library's TestFailure, which a test implicitly throws, as maxon's tests do (its module depends on the
-// library's testing module, resolve.noteTestingDependency), or none in a compile that has no library.
-function testFailureType(p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let testing = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
-	if not testing.isSome() then return ast.noType
-	let module = testing.unwrap()
-	var slot as Count
-	if not p.moduleAt(ast.modIndex(module)).names.find(ast.testFailureTypeName, slot: slot) then return ast.noType
-	let ordinal = p.moduleAt(ast.modIndex(module)).names.valueAt(slot)
-	return match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: ordinal)) 'declared'
-		some(t) gives t
-		none gives ast.noType
-	end 'declared'
-end 'testFailureType'
 
 // refusesUnnamedTypeParam refuses, at its declaration, a type parameter of the function f that its signature does not name
 // at all, since no call can infer it: from an argument of a parameter that names it, or, as the library's functions that
@@ -438,7 +437,15 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'unrun'
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	let kind = methodKind(m.isStatic)
+	if m.foreignWord != "" and ast.suppliedForeignMember(m.name).isSome() 'suppliedC'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "a C function named '{m.name}' cannot be declared, since the compiler supplies '{m.name}' of every foreign type: wrap it in C under another name", errs: errs)
+		return
+	end 'suppliedC'
 	if refusesSupplied(c, p: p, ms: ms, t: nt, declared: kind, name: m.name, off: off, errs: errs) then return
+	if m.receiver == ast.Convention.convDestructs.keyword() and ast.isForeignType(p, ms: ms, t: nt) 'foreignDestructor'
+		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{nameOfType(p, ms: ms, t: nt)}' is a foreign type, whose only destructor is the supplied 'close', which ends its worker: remove 'destructs' from '{m.name}'", errs: errs)
+		return
+	end 'foreignDestructor'
 	let prior = ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name)
 	if prior.isSome() 'dup'
 		duplicateMethodAt(c, p: p, ms: ms, owner: nt, name: m.name, off: off, prior: prior.unwrap(), errs: errs)

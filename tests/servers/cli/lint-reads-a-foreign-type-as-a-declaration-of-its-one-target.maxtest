@@ -1,0 +1,28 @@
+// A foreign type runs on x64-windows alone, so what the other targets refuse it for is no finding of the program. The audits
+// name one that nothing uses at its name, and read its unmarked function as no surface that another directory sees.
+
+let LintForeignUnusedMain = "foreign type Unused has library \"ucrtbase.dll\"\n\tforeign function abs(n CInt) returns CInt\nend 'Unused'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LintForeignUnusedReport = "error E3219: app/main.maxon:1:14: unused type: 'Unused' is not exported and nothing live in its directory names it; delete it\n"
+
+let LintForeignExportMain = "function main() returns ExitCode\n\tvar crt = try c.Crt.open() otherwise return 1\n\tcrt.close()\n\treturn 0\nend 'main'\n"
+
+let LintForeignExportModule = "export typealias Handle = int(-1 to 1000) implements CInt\n\nexport foreign type Crt has library \"ucrtbase.dll\"\n\tforeign function abs(n Handle) returns CInt\nend 'Crt'\n"
+
+let LintForeignExportReport = "error E3092: app/c/c.maxon:1:18: exported typealias 'Handle' is never referenced outside its declaring directory\n"
+
+#if os(Windows)
+	function requireForeignLinted(name String, files harness.TreeFileArray, report String) throws TestFailure
+		let treeCase = harness.TreeCase.staged("cli-lint-reads-a-foreign-type-{name}", files: files)
+		treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: report, left: files, what: "`maxon lint` of a program with a foreign type")
+		treeCase.discard()
+	end 'requireForeignLinted'
+
+	test 'lint reports an unused foreign type at its name, and no refusal of another target'
+		requireForeignLinted("unused", files: [harness.TreeFile.make("app/main.maxon", content: LintForeignUnusedMain)], report: LintForeignUnusedReport)
+	end 'lint reports an unused foreign type at its name, and no refusal of another target'
+
+	test 'lint reads a name of an unmarked foreign function as none that another directory sees'
+		requireForeignLinted("export", files: [harness.TreeFile.make("app/main.maxon", content: LintForeignExportMain), harness.TreeFile.make("app/c/c.maxon", content: LintForeignExportModule)], report: LintForeignExportReport)
+	end 'lint reads a name of an unmarked foreign function as none that another directory sees'
+#endif

@@ -72,6 +72,11 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.text(row.symbol)
 		w.text(row.name)
 	end 'waitNames'
+	w.count(u.foreignFunctions.count())
+	for foreigner in u.foreignFunctions 'foreignFunctions'
+		w.text(foreigner.symbol)
+		writeForeignRow(w, row: foreigner.row)
+	end 'foreignFunctions'
 	w.count(u.sections.count())
 	for i in 0 upto u.sections.count() 'sections'
 		w.count(u.sections.get(i).code)
@@ -95,6 +100,36 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 	writeLines(u, w: w, modules: modules, p: p, own: own)
 	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
+
+function writeForeignRow(mutates w table.ByteWriter, row ir.ForeignFunctionRow)
+	w.text(row.owner)
+	w.count(row.index)
+	w.text(row.name)
+	w.count(row.signature.args.count())
+	for arg in row.signature.args 'args'
+		w.count(arg.rawValue)
+	end 'args'
+	let result = row.signature.result.clone()
+	w.flag(result.isSome())
+	if result.isSome() then w.count(result.unwrap().rawValue)
+end 'writeForeignRow'
+
+function readForeignRow(mutates r table.ByteReader) returns ir.ForeignFunctionRow
+	let owner = r.text()
+	let index = r.count()
+	let name = r.text()
+	var args = ast.CTypeList.create(0)
+	for _ in 0 upto r.items() 'args'
+		args.push(readCType(r))
+	end 'args'
+	var result = Option.none as Option with ast.CType
+	if r.flag() then result = Option.some(readCType(r))
+	return ir.ForeignFunctionRow.make(owner, index: index, name: name, signature: ast.ForeignSignature.make(args, result: result))
+end 'readForeignRow'
+
+function readCType(mutates r table.ByteReader) returns ast.CType
+	return try ast.CType.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a C type that is none")
+end 'readCType'
 
 // writeData lays out the bytes of data, its pieces and its pointers, which readData reads back.
 function writeData(mutates w table.ByteWriter, data DataSection)
@@ -351,6 +386,10 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		let symbol = r.text()
 		u.waitNames.push(WaitName.make(symbol, name: r.text()))
 	end 'waitNames'
+	for _ in 0 upto r.items() 'foreignFunctions'
+		let symbol = r.text()
+		u.foreignFunctions.push(ForeignFunction.make(symbol, row: readForeignRow(r)))
+	end 'foreignFunctions'
 	for _ in 0 upto r.items() 'sections'
 		let code = r.count()
 		let symbols = r.count()

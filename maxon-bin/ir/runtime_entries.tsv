@@ -229,6 +229,7 @@ entry	DumpHandler	rt.dumpHandler	Runtime	internal	change	-	other	-	-	-	-	(signal
 entry	Sigreturn	rt.sigreturn	Runtime	internal	change	-	other	-	-	-	-	the code a signal's handler returns through: on Linux the restorer, which calls rt_sigreturn; on macOS the trampoline, named to __sigaction, that the kernel delivers the signal to, which calls the handler and then __sigreturn
 entry	CodeMap	g.codeMap	Linker	global	change	-	other	-	-	-	-	the map of the code: how many rows, how far below the map the code starts, then a row for each run of the code of one kind, in the order of the code, which says what a stop of a green thread there may do (abi.tsv, codeMap...; docs/COMPILER.md, "Green threads")
 entry	WaitNames	g.waitNames	Linker	global	change	-	other	-	-	-	-	the table of the names of the green threads by the code they start in (Go's pclntab, narrowed to green entries): how many rows, then each row's code as how far below the table it is, where its name's bytes are as how far above the table, and the name's length, then the bytes of the names (docs/COMPILER.md, "Green threads")
+entry	ForeignFunctionsTable	g.foreignFunctions	Linker	global	change	-	other	-	-	-	-	the table of the C functions of the program's foreign types that its code can reach: how many rows, then each row (abi.tsv, foreignRow...), then the bytes of its texts (docs/COMPILER.md, "Foreign types")
 entry	CodeStart	rt.codeStart	Linker	internal	change	-	other	-	-	-	-	the first byte of the code, whichever function the layout puts there: a fault's panic line gives its runtime address as diag_base, against which `debug --symbolize` maps the line's rip
 entry	CodeEnd	rt.codeEnd	Linker	internal	change	-	other	-	-	-	-	the byte past the code's last: with rt.codeStart it bounds the program's code, Go's [text, etext), in which alone a Windows exception is the program's fault
 entry	TraceFacts	g.traceFacts	Linker	global	change	-	other	-	-	-	-	the record of what the fatal door is told, in the read-only data: how far below it the listing of the calls is, the code's build ID, and how far below it rt.asyncPreempt starts and ends (abi.tsv, traceFacts...); the link lays it out only where live code names it, and keeps the listing it stands for
@@ -564,6 +565,21 @@ entry	ShmRelease	rt.shm.release	Os	call	change	-	other	-	-	-	wasi	(handle, base,
 entry	ShmHoldName	rt.shm.holdName	Os	call	change	-	other	-	-	-	wasi	(name cstring) -> path: a new zero-terminated copy of what withdraws the name (shm_unlink's path, or the file of /dev/shm), 0 on Windows, which the drop of the segment that published it withdraws and frees
 entry	ShmUnpublish	rt.shm.unpublish	Os	call	change	-	other	-	-	-	wasi	(name cstring): withdraws a name that no segment of this process holds (shm_unlink, or the unlink of the file of /dev/shm; nothing on Windows, whose section goes with its last handle)
 entry	ShmDrop	rt.shm.drop	Os	internal	change	-	other	-	-	-	wasi	(box): the drop of a __ManagedSegment: the view unmapped (nothing for the base 0), the handle closed, and the name withdrawn where its fourth word holds a path (rt.shm.holdName); the drop routine frees the box after
+entry	ForeignOpen	rt.foreign.open	Os	call	change	-	other	-	-	-	linux,macos,wasi	() -> worker: a worker process for a foreign library and the section shared with it, a word that the entries below take and rt.foreign.close gives back; where the system refused it, a word whose every request gets the status foreignNotStarted, its detail the system's error
+entry	ForeignLoad	rt.foreign.load	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, library String) -> status: loads a library by its name as written, which Windows looks for as LoadLibraryW does, from the current directory and the environment of rt.foreign.open
+entry	ForeignFunctions	rt.foreign.functions	Os	call	read	-	other	-	-	-	linux,macos,wasi	() -> count: how many C functions of the program's foreign types its code can reach, the rows of g.foreignFunctions
+entry	ForeignLookUp	rt.foreign.lookUp	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, owner String, row) -> status: finds the C function of a row of g.foreignFunctions in the libraries loaded, the first that has it, where the row is of the foreign type that owner names; the name of one that is not found is what rt.foreign.resultText then gives
+entry	ForeignBegin	rt.foreign.begin	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, arguments) -> status: begins the request of a call with that many arguments, each then given by rt.foreign.word, rt.foreign.text or rt.foreign.bytes
+entry	ForeignWord	rt.foreign.word	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, index, value): gives the call that rt.foreign.begin began the word of an argument, a float as the bits of its double
+entry	ForeignText	rt.foreign.text	Os	call	read	-	other	-	-	-	linux,macos,wasi	(worker, index, text String) -> status: lends the call a text as an argument, its bytes and a zero byte
+entry	ForeignBytes	rt.foreign.bytes	Os	call	read	-	other	-	-	-	linux,macos,wasi	(worker, index, bytes ByteArray) -> status: lends the call the bytes of an array as an argument, as they are, their terminator among them
+entry	ForeignCall	rt.foreign.call	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker, index, givesText) -> status: makes the call that rt.foreign.begin began of the function of an index, whose result is a text where givesText is 1 and a word where it is 0, and waits until the function has returned or the worker has died
+entry	ForeignResult	rt.foreign.result	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> word: the result of the last call that was done, a float as the bits of its double, which only its type bounds
+entry	ForeignResultText	rt.foreign.resultText	Os	call	change	-	other	fresh	-	-	linux,macos,wasi	(worker) -> String: the text that the last call gave, copied, its bytes whatever C wrote; only after a call for a text whose status was done, or the name that rt.foreign.lookUp did not find
+entry	ForeignDetail	rt.foreign.detail	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> code: what the last status that has a detail says: the system's error of a library or function that was not found, or the code the worker ended with
+entry	ForeignLastError	rt.foreign.lastError	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> code: GetLastError as the last call that was done left it
+entry	ForeignErrno	rt.foreign.errno	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker) -> code: the C runtime's errno as the last call that was done left it
+entry	ForeignClose	rt.foreign.close	Os	call	change	-	other	-	-	-	linux,macos,wasi	(worker): asks the worker to end by C's exit(0), ends it where it has not within 5 seconds, and gives back all that the worker's word holds
 entry	DescendantsTrackedAlways	rt.descendantsTrackedAlways	Source	internal	change	-	other	-	-	-	wasi	() -> bool: true, whether the program tracks its descendants whatever its environment says, which the link puts rt.descendantsTrackedOnToken in place of where nothing reaches rt.descendantsEnded (maxon-bin/backend/start.maxon)
 entry	DescendantsTrackedOnToken	rt.descendantsTrackedOnToken	Source	internal	change	-	other	-	-	-	wasi	() -> bool: false, the form of rt.descendantsTrackedAlways of a program that does not end its descendants, which tracks them only where a token of its environment asks
 entry	DescendantsAtStart	rt.descendantsAtStart	Source	internal	change	-	other	-	-	-	wasi	(): decides the tracking of the process's descendants before main runs, which the link puts rt.unbracketed in place of where nothing reaches rt.descendantTracking (maxon-bin/backend/start.maxon)
@@ -585,6 +601,7 @@ entry	ReaperAtStart	rt.reaperAtStart	Source	internal	change	-	other	-	-	-	-	(): 
 entry	ServeRun	rt.serveRun	Source	internal	change	-	other	-	-	-	-	(): the life of a process that the start of a run made for the run, a Linux run's reaper or a macOS anchor, which rt.reaperAtStart calls: it never returns in one and returns at once in any other; the link puts rt.unbracketed in place of it where nothing reaches rt.startRequest, since only an image that starts a run is ever started as one
 entry	LaunchServed	rt.launchServed	Source	call	change	-	other	-	-	-	-	(): nothing, which Wsl.serveLaunch calls, whose reach links the launcher's life (rt.serveLaunch)
 entry	ServeLaunch	rt.serveLaunch	Source	internal	change	-	other	-	-	-	-	(): the life of a process that Wsl.maxonRun started as WSL's launcher or its asker, on Linux, which rt.reaperAtStart calls: it never returns in one and returns at once in any other; the link puts rt.unbracketed in place of it where nothing reaches rt.launchServed
+entry	ServeForeign	rt.serveForeign	Source	internal	change	-	other	-	-	-	linux,macos,wasi	(unwind, console): the life of a foreign library's worker, which the entry stub of a program that declares a foreign type calls before it registers its fault handlers, with the address of the unwind data of the program's frames and that of the worker's console handler: it never returns in a process started as one and returns at once in any other
 entry	StartRequest	rt.startRequest	Source	internal	change	-	other	-	-	-	wasi	(request Count, run Count) -> Count: the start of a child that a request describes, every run's and spawn's, whose reach links the reaper's life (rt.serveRun)
 entry	HashEnvironmentHonoured	rt.hashEnvironmentHonoured	Source	internal	change	-	other	-	-	-	-	() -> bool: true, whether the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which the link puts rt.hashEnvironmentIgnored in place of where the build was not given --hash-env (maxon-bin/backend/start.maxon)
 entry	HashEnvironmentIgnored	rt.hashEnvironmentIgnored	Source	internal	change	-	other	-	-	-	-	() -> bool: false, the form of rt.hashEnvironmentHonoured of a program built without --hash-env, which reads neither variable
@@ -1202,6 +1219,21 @@ function	ShmRelease	shmRelease(handle Count, base Count, bytes Count)
 function	ShmHoldName	shmHoldName(name String) Count
 function	ShmUnpublish	shmUnpublish(name String)
 function	ShmDrop	shmDrop(box Count)
+function	ForeignOpen	foreignOpen() Count
+function	ForeignLoad	foreignLoad(worker Count, library String) Count
+function	ForeignFunctions	foreignFunctions() Count
+function	ForeignLookUp	foreignLookUpRow(worker Count, owner String, row Count) Count
+function	ForeignBegin	foreignBegin(worker Count, arguments Count) Count
+function	ForeignWord	foreignWord(worker Count, index Count, value Count)
+function	ForeignText	foreignText(worker Count, index Count, text String) Count
+function	ForeignBytes	foreignBytes(worker Count, index Count, bytes Count) Count
+function	ForeignCall	foreignCall(worker Count, index Count, givesText Count) Count
+function	ForeignResult	foreignResult(worker Count) Count
+function	ForeignResultText	foreignResultText(worker Count) String
+function	ForeignDetail	foreignDetail(worker Count) Count
+function	ForeignLastError	foreignLastError(worker Count) Count
+function	ForeignErrno	foreignErrno(worker Count) Count
+function	ForeignClose	foreignClose(worker Count)
 function	DescendantsTrackedAlways	descendantsTrackedAlways() Bool
 function	DescendantsTrackedOnToken	descendantsTrackedOnToken() Bool
 function	DescendantsAtStart	descendantsAtStart()
@@ -1223,6 +1255,7 @@ function	ReaperAtStart	reaperAtStart()
 function	ServeRun	serveRun()
 function	LaunchServed	launchServed()
 function	ServeLaunch	serveLaunch()
+function	ServeForeign	serveForeign(unwind Count, console Count)
 function	StartRequest	startRequest(request Count, run Count) Count
 function	HashEnvironmentHonoured	hashEnvironmentHonoured() Bool
 function	HashEnvironmentIgnored	hashEnvironmentIgnored() Bool
@@ -1434,6 +1467,7 @@ fixed	HashState	rt.hashAtStart alone writes the seed, in both starts (runMainGre
 
 starts	StartRequest	starts the child of every run and spawn, on each system as its startChild does
 starts	DebugLaunch	creates the debuggee itself, with the Win32 debug flags no run's start takes
+starts	ForeignOpen	starts the program's own image as a foreign library's worker
 
 # The entries that handle key material, which wipe what they leave of it. The library hands the keyed hash entries every
 # block that holds a secret or is made of one, HMAC's and HKDF's among them.
@@ -1557,6 +1591,7 @@ reason	foreignProgram	starts or looks for a program that the machine does not ho
 reason	depth	starts a child deeper in a tree of processes than the interpreter's host stack allows
 reason	debugger	drives a debuggee or samples a process of the system's, which the interpreter does not model
 reason	sharedMemory	maps a shared section of the system's, which the interpreter does not model
+reason	foreignLibrary	runs the code of a C library in a process of its own, which the interpreter does not model
 reason	instructions	runs the processor's own AES, SHA or ChaCha instructions, which the interpreter does not have
 reason	rawMemory	reads or writes memory outside a page reservation, or across two words of one, which the interpreter does not model
 reason	sanitizer	reports what --sanitize found, which only the checks of a sanitized native build make
@@ -1686,6 +1721,22 @@ interp	ShmClose	run=SharedMemory
 interp	ShmRelease	run=SharedMemory
 interp	ShmHoldName	run=SharedMemory
 interp	ShmUnpublish	run=SharedMemory
+family	ForeignLibrary	-	any	foreignLibrary
+interp	ForeignOpen	run=ForeignLibrary
+interp	ForeignLoad	run=ForeignLibrary
+interp	ForeignFunctions	run=ForeignLibrary
+interp	ForeignLookUp	run=ForeignLibrary
+interp	ForeignBegin	run=ForeignLibrary
+interp	ForeignWord	run=ForeignLibrary
+interp	ForeignText	run=ForeignLibrary
+interp	ForeignBytes	run=ForeignLibrary
+interp	ForeignCall	run=ForeignLibrary
+interp	ForeignResult	run=ForeignLibrary
+interp	ForeignResultText	run=ForeignLibrary
+interp	ForeignDetail	run=ForeignLibrary
+interp	ForeignLastError	run=ForeignLibrary
+interp	ForeignErrno	run=ForeignLibrary
+interp	ForeignClose	run=ForeignLibrary
 family	Instructions	-	any	instructions
 interp	AesExpandKey	run=Instructions
 interp	AesEncryptBlock	run=Instructions

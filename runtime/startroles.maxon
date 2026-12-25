@@ -1,7 +1,8 @@
 // A process started to serve a role in place of its program has a reserved marker as its first argument: the control byte 0x01,
 // which no typed argument begins with, then the role's name. The roles are a Linux run's reaper and WSL's launcher and
-// asker (linux_reaper.maxon), and a macOS anchor (macos_anchor.maxon). The dispatch here is in every image, and the life of a role
-// only in one whose live code reaches the role's witness: elsewhere the link puts rt.unbracketed in place of rt.serveRun and of
+// asker (linux_reaper.maxon), a macOS anchor (macos_anchor.maxon), and on Windows a foreign library's worker (foreign.maxon), which the
+// entry stub of a program that has one serves before it registers its fault handlers. The dispatch of the others here is in every
+// image, and the life of a role only in one whose live code reaches the role's witness: elsewhere the link puts rt.unbracketed in place of rt.serveRun and of
 // rt.serveLaunch (ir.linkOptions). A role's life never returns in a process started for it, so a first argument that both leave and
 // that begins with the control byte and `maxon-`, the start of every role's name, asks for a role that this image does not have, and
 // is refused: main never runs in a role's place. A first argument that begins with the control byte and anything else reaches main.
@@ -11,27 +12,11 @@
 function launchServed()
 end 'launchServed'
 
-#if os(Linux) or os(macOS)
+#if os(Windows) or os(Linux) or os(macOS)
 	let startMarkByte = 0x01 as Byte
-
-	// Where a role's argument vector has the marker, after the program's path.
-	let startMarkerIndex = 1 as Count
 
 	// What every role's name begins with.
 	let reservedNamePrefix = "maxon-"
-
-	let reaperName = "maxon-reaper"
-
-	let anchorName = "maxon-anchor"
-
-	// Wsl.maxonRun writes the markers of the launcher's forms and of its asker.
-	let launcherName = "maxon-launch"
-
-	let endingLauncherName = "maxon-launch-end"
-
-	let deadlineLauncherName = "maxon-launch-deadline"
-
-	let askLauncherName = "maxon-launch-ask"
 
 	// The exit of a process started with a marker that it cannot serve.
 	let startRefusedExitCode = 127 as Count
@@ -48,8 +33,26 @@ end 'launchServed'
 
 	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
 	function isMarker(argument Count, name String) returns bool
-		return beginsMarked(argument, text: name) and __Raw.loadByte(argument, offset: __Raw.wrappingAdd(__Raw.stringLength(name), right: 1)) == terminatorByte
+		return beginsMarked(argument, text: name) and __Raw.loadByte(argument, offset: __Raw.wrappingAdd(__Raw.stringLength(name), right: 1)) == 0
 	end 'isMarker'
+#endif
+
+#if os(Linux) or os(macOS)
+	// Where a role's argument vector has the marker, after the program's path.
+	let startMarkerIndex = 1 as Count
+
+	let reaperName = "maxon-reaper"
+
+	let anchorName = "maxon-anchor"
+
+	// Wsl.maxonRun writes the markers of the launcher's forms and of its asker.
+	let launcherName = "maxon-launch"
+
+	let endingLauncherName = "maxon-launch-end"
+
+	let deadlineLauncherName = "maxon-launch-deadline"
+
+	let askLauncherName = "maxon-launch-ask"
 
 	// reaperAtStart serves the role of a process started with a marker, and never returns, or refuses a reserved first argument that
 	// no role of the image served. Any other process goes on, with SIGPIPE ignored whatever it inherited, so that a write to a pipe or
@@ -68,11 +71,24 @@ end 'launchServed'
 		end 'arguments'
 		_ = setAction(brokenPipeSignal, handler: signalIgnore, flags: noFlags)
 	end 'reaperAtStart'
+#endif
 
+#if os(Windows)
+	// reaperAtStart has nothing to do: the one role there is, a foreign library's worker, is served before the runtime starts.
+	function reaperAtStart()
+	end 'reaperAtStart'
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
 	function refuseUnserved(marker Count)
 		let name = __Raw.wrappingAdd(marker, right: 1)
 		writeText(standardError(), text: unservedMarkerPrefix)
-		_ = writeSlot(standardError(), data: name, length: cLength(name))
+		// Each system's images hold the one of the two functions that the rest of its runtime reads such a text by.
+		#if os(Windows)
+			_ = writeSlot(standardError(), data: name, length: terminatedLength(name))
+		#else
+			_ = writeSlot(standardError(), data: name, length: cLength(name))
+		#endif
 		refuse(unservedMarkerSuffix)
 	end 'refuseUnserved'
 
@@ -81,10 +97,4 @@ end 'launchServed'
 		writeText(standardError(), text: message)
 		exitProcess(startRefusedExitCode)
 	end 'refuse'
-#endif
-
-#if os(Windows)
-	// reaperAtStart has nothing to do: Windows starts no process of the program's image under a reserved marker.
-	function reaperAtStart()
-	end 'reaperAtStart'
 #endif

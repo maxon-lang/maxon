@@ -1,0 +1,232 @@
+// Whatever becomes of a foreign type's `open` and of the calls of its value, the process is left with the handles, the views of a worker's
+// section and the child processes that it had: a value that is closed, one whose worker crashed, an open that finds no library or no
+// function, a call that fails while its arguments are written, a result out of its type, a coroutine that is cancelled while it holds a
+// value, whose calls go on, or before it begins, a service that is stopped, and an open that the system refuses a process.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> closed: Four
+//> crashed: crashed(3221225477)
+//> no library: libraryNotFound(no-such-library.dll, os error 126)
+//> no function: symbolNotFound(no_such_function)
+//> a text with a zero byte: textHoldsZero
+//> out of its type: outOfRange(strlen)
+//> cancelled with a value open: 4
+//> cancelled before it began: 0
+//> held by a service: 4
+//> handles, views and children left behind by 160 workers: none, 0, 0
+//> a process that the system refuses: workerNotStarted(os error 1816), 0 views, 0 children
+
+#if os(Windows)
+	typealias ShortLength = int(0 to 4) implements CUint64
+
+	typealias Address = int(0 to u64.max) implements CUint64
+
+	foreign type Crt has library ["ucrtbase.dll", "kernel32.dll"]
+		foreign function strlen(text String) returns ShortLength
+		foreign function strnlen(address Address, most CUint64) returns CUint64
+		foreign function Sleep(ms CUint32)
+	end 'Crt'
+
+	foreign type Missing has library ["ucrtbase.dll", "no-such-library.dll"]
+		foreign function strlen(text String) returns CUint64
+	end 'Missing'
+
+	foreign type Lacking has library "ucrtbase.dll"
+		foreign function no_such_function() returns CInt
+	end 'Lacking'
+
+	let napMs = 600000
+
+	let rounds = 20 as Count
+
+	// The workers of one round: each way but the two opens that have no worker by their end counts one, and those had one too.
+	let workersOfARound = 8 as Count
+
+	// What the runtime may open of its own meanwhile, as another thread's: a worker that kept one handle a round would keep more.
+	let handlesOfTheRuntime = 12 as Count
+
+	// What a region of a file's view is by a MEMORY_BASIC_INFORMATION's Type, and where that says it.
+	let regionTypeOffset = 40 as Count
+
+	let regionBytesOffset = 24 as Count
+
+	let regionMapped = 0x40000 as Count
+
+	function closed() returns String
+		var c = try Crt.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let length = try c.strlen("four") otherwise 0
+		c.close()
+		return "Four" if length == 4 else "wrong"
+	end 'closed'
+
+	function crashed() returns String
+		var c = try Crt.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		_ = try c.strnlen(8, most: 8) otherwise (e) 'failed'
+			c.close()
+			return callText(e)
+		end 'failed'
+		c.close()
+		return "returned"
+	end 'crashed'
+
+	function noLibrary() returns String
+		var c = try Missing.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let length = try c.strlen("a") otherwise 0
+		c.close()
+		return "opened, {length}"
+	end 'noLibrary'
+
+	function noFunction() returns String
+		var c = try Lacking.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let given = try c.no_such_function() otherwise 0
+		c.close()
+		return "opened, {given}"
+	end 'noFunction'
+
+	function lengthOf(text String) returns String
+		var c = try Crt.open() otherwise (e) 'failed'
+			return openText(e)
+		end 'failed'
+		let length = try c.strlen(text) otherwise (e) 'failed'
+			c.close()
+			return callText(e)
+		end 'failed'
+		c.close()
+		return "{length}"
+	end 'lengthOf'
+
+	// naps opens a value, waits for longer than the test may take, and then gives the length that a call of the value gives.
+	function naps(mutates length CUint64)
+		var c = try Crt.open() otherwise panic("a worker did not start")
+		sleep(napMs)
+		length = try c.strlen("four") otherwise 0
+		c.close()
+	end 'naps'
+
+	function cancelled(begun bool) returns CUint64
+		var length = 0 as CUint64
+		let nap = async naps(length)
+		if begun then Scheduler.yield()
+		nap.cancel()
+		return length
+	end 'cancelled'
+
+	service Holder implements Ends has stopPolicy Drain
+		var c as Crt
+
+		static function create() returns Self
+			return Self{c: try Crt.open() otherwise panic("a worker did not start")}
+		end 'create'
+
+		export function length(mutates self, text String) returns CUint64
+			return try c.strlen(text) otherwise 0
+		end 'length'
+
+		function finish(consumes self)
+			c.close()
+		end 'finish'
+	end 'Holder'
+
+	function served() returns CUint64
+		let holder = spawn Holder.create()
+		let length = try await holder.length("four") otherwise 0
+		holder.stop()
+		return length
+	end 'served'
+
+	function handlesOpen() returns Count
+		var count = 0 as Count
+		if dword(__Raw.callImport2("GetProcessHandleCount", arg1: currentProcess, arg2: __Raw.addressOf(count))) == 0 then panic("the handles of the test were not counted")
+		return count
+	end 'handlesOpen'
+
+	// viewsMapped is how many views the process has of sections as long as a worker's, by a walk over its whole address space.
+	function viewsMapped() returns Count
+		let region = __Raw.frameBuffer(windowsRegionBytes)
+		var address = 0 as Count
+		var views = 0 as Count
+		var viewBase = 0 as Count
+		var viewBytes = 0 as Count
+		while __Raw.callImport3("VirtualQuery", arg1: address, arg2: region, arg3: windowsRegionBytes) != 0 'regions'
+			let bytes = __Raw.loadWord(region, offset: regionBytesOffset)
+			if dword(__Raw.loadWord32(region, offset: regionTypeOffset)) == regionMapped 'mapped'
+				let base = __Raw.loadWord(region, offset: wordBytes)
+				if base != viewBase then viewBytes = 0
+				viewBase = base
+				viewBytes = __Raw.wrappingAdd(viewBytes, right: bytes)
+				if viewBytes == foreignSectionBytes then views = __Raw.wrappingAdd(views, right: 1)
+			end 'mapped'
+			address = __Raw.wrappingAdd(address, right: bytes)
+		end 'regions'
+		return views
+	end 'viewsMapped'
+
+	function children() returns Count
+		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: windowsTh32csSnapProcess, arg2: 0)
+		if snapshot == invalidHandle then panic("the processes were not listed")
+		let entry = allocUncounted(windowsProcessEntry32Bytes)
+		__Raw.storeWord32(entry, offset: 0, value: windowsProcessEntry32Bytes)
+		var found = 0 as Count
+		var present = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
+		while present 'entries'
+			if dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset)) == osProcessId() then found = __Raw.wrappingAdd(found, right: 1)
+			present = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+		end 'entries'
+		closeHandle(snapshot)
+		freeUncounted(entry)
+		return found
+	end 'children'
+
+	function harness() returns ExitCode
+		print("closed: {closed()}\n")
+		print("crashed: {crashed()}\n")
+		print("no library: {noLibrary()}\n")
+		print("no function: {noFunction()}\n")
+		print("a text with a zero byte: {lengthOf("a\0b")}\n")
+		print("out of its type: {lengthOf("fifth")}\n")
+		print("cancelled with a value open: {cancelled(true)}\n")
+		print("cancelled before it began: {cancelled(false)}\n")
+		print("held by a service: {served()}\n")
+		let handles = handlesOpen()
+		let views = viewsMapped()
+		let already = children()
+		for _ in 0 upto rounds 'rounds'
+			_ = closed()
+			_ = crashed()
+			_ = noLibrary()
+			_ = noFunction()
+			_ = lengthOf("a\0b")
+			_ = lengthOf("fifth")
+			_ = cancelled(true)
+			_ = served()
+		end 'rounds'
+		let after = handlesOpen()
+		let shown = "none" if after < __Raw.wrappingAdd(handles, right: handlesOfTheRuntime) else "{after} from {handles}"
+		print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {__Raw.wrappingSub(children(), right: already)}\n")
+		joinJobOfOne()
+		var c = try Crt.open() otherwise (e) 'refused'
+			print("a process that the system refuses: {openText(e)}, {viewsMapped()} views, {children()} children\n")
+			return 0
+		end 'refused'
+		c.close()
+		return 1
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

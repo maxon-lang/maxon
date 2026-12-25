@@ -174,8 +174,13 @@ export enum ResultConv
 end 'ResultConv'
 
 // hasWord opens the clause of a declaration that names a policy or a setting: a service's `has stopPolicy`, a message's
-// `has backlogPolicy` and a parallel loop's `has workers`.
+// `has backlogPolicy`, a parallel loop's `has workers` and a foreign type's `has library`.
 export let hasWord = "has"
+
+export let libraryWord = "library"
+
+// foreignWord stands before the `type` of a C library and before each `function` of it.
+export let foreignWord = "foreign"
 
 export let stopPolicyWord = "stopPolicy"
 
@@ -753,6 +758,9 @@ export type TypeEntry
 	export var isNoncopyable as bool
 	// isService is whether the type was declared with `service`, whose export and public instance methods are messages by declaration.
 	export var isService as bool
+	// isForeign is whether the type was declared with `foreign`: a value of it holds the word of its worker after its fields
+	// (ir.foreignWorkerOffset).
+	export var isForeign as bool
 	// stopEnd is the end that the stop policy of the service gives what is queued, drains where none was accepted, and stopPolicy
 	// and stopField are the policy of one that asks: its type at the service's own parameters, and the field of the service that
 	// holds it plus 1, noPolicyField where the header names the type. The declaring module's declare fills them
@@ -856,7 +864,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, stopEnd: StopEnd.drains, stopPolicy: noType, stopField: noPolicyField, stopUnsettled: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, isForeign: false, stopEnd: StopEnd.drains, stopPolicy: noType, stopField: noPolicyField, stopUnsettled: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -1216,11 +1224,9 @@ export type FuncEntry
 	export var witnesses as WitnessList
 	export var intrinsic as Intrinsic
 	export var linkName as String
-	var bodyRef as diag.U32
-	var requiresRef as diag.U32
-	// endNode is the node of the `end` of a declared function: its nodes, those of its closures included, are the ones from
-	// nodeID to it. It is 0 for a function with no declaration of its own, and for one a syntax error kept by name.
-	var endNode as NodeID
+	// declaredBody is what a call runs. A written body's `closer` ends the function's nodes, those of its closures included, which
+	// are the ones from nodeID to it.
+	var declaredBody as DeclaredBody
 	// isTest is whether the function is a test, which is checked but never compiled into a program.
 	export var isTest as bool
 	// extendedIface is, for a method that an extension of an interface adds, that interface's declaration: the method is
@@ -1273,7 +1279,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, requiresRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", declaredBody: DeclaredBody.written(WrittenBody.make(0 as diag.U32, requiresList: 0 as diag.U32, closer: 0 as NodeID)), isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	// isStub is whether the compiler writes the function's code, which lowers no body of a declaration (ir.lowerFunction).
@@ -1294,43 +1300,67 @@ export type FuncEntry
 		return nodeID
 	end 'declNode'
 
-	// declBody is the function's body, which a reader outside this module takes from a door that admits it (exports.maxon).
+	// declBody is the function's body, which a reader outside this module takes from a door that admits it (exports.maxon). It
+	// stops the compile for a member of a foreign type, which has none: a reader that may meet one asks foreignMember first.
 	function declBody() returns FuncBody
 		self.requireDeclared()
-		return FuncBody.make(module, node: nodeID, closer: endNode, statements: bodyRef, clauses: requiresRef)
+		return match declaredBody 'body'
+			written(text) gives FuncBody.make(module, node: nodeID, closer: text.closer, statements: text.statements, clauses: text.requiresList)
+			foreign(_) gives panic("ast: '{name}', a member of a foreign type, is asked for its body, which it has not (foreignMember)")
+		end 'body'
 	end 'declBody'
 
 	// hasBody is whether the declaration has statements.
 	export function hasBody() returns bool
 		self.requireDeclared()
-		return bodyRef != 0
+		return match declaredBody 'body'
+			written(text) gives text.statements != 0
+			foreign(_) gives false
+		end 'body'
 	end 'hasBody'
 
 	// hasEnd is whether the declaration has an 'end'.
 	export function hasEnd() returns bool
 		self.requireDeclared()
-		return endNode != 0
+		return match declaredBody 'body'
+			written(text) gives text.closer != 0
+			foreign(_) gives false
+		end 'body'
 	end 'hasEnd'
 
 	export function hasRequires() returns bool
 		self.requireDeclared()
-		return requiresRef != 0
+		return match declaredBody 'body'
+			written(text) gives text.requiresList != 0
+			foreign(_) gives false
+		end 'body'
 	end 'hasRequires'
 
 	// endOffset is where the 'end' of a declaration that has one stands in tree, its module's.
 	export function endOffset(tree Tree) returns diag.U32
-		self.requireDeclared()
-		return tree.startOf(endNode)
+		return tree.startOf(self.declBody().closer)
 	end 'endOffset'
 
-	export function setBody(mutates self, body diag.U32, end_ NodeID)
-		bodyRef = body
-		endNode = end_
-	end 'setBody'
+	// foreignMember is the member of a foreign type that the function is, or none for any other function, an instance among them:
+	// a foreign type is never generic.
+	export function foreignMember() returns Option with ForeignMember
+		return match declaredBody 'body'
+			foreign(member) gives Option.some(member)
+			written(_) gives Option.none
+		end 'body'
+	end 'foreignMember'
 
-	export function setRequires(mutates self, clauses diag.U32)
-		requiresRef = clauses
-	end 'setRequires'
+	// isCFunction is whether the function is a C function of a foreign type.
+	export function isCFunction() returns bool
+		return match self.foreignMember() 'member'
+			some(member) gives member == ForeignMember.cFunction
+			none gives false
+		end 'member'
+	end 'isCFunction'
+
+	export function setDeclared(mutates self, consumes body DeclaredBody)
+		declaredBody = body
+	end 'setDeclared'
 
 	function requireDeclared()
 		if genericOrigin != noFunc then panic("ast: '{name}', an instance, is asked for a node of its declaration, which its generic function holds")
@@ -5381,13 +5411,8 @@ function storedKey(code StoredCode) returns String
 	return "{code.module};{code.node};{code.args.joined(separator: ",")}"
 end 'storedKey'
 
-// isStub is whether f is a function that the compiler makes in the place of one: a send stub, an adapter's or a value's.
-export function isStub(f FuncEntry) returns bool
-	return f.sendsTo != noFunc or f.adapts != noFunc or f.holds.isSome()
-end 'isStub'
-
 // isLinkedOnce is whether the code of a function is made by every module that needs it, as an instance's or a stub's is, so
 // that the link keeps one definition of its name.
 export function isLinkedOnce(f FuncEntry) returns bool
-	return f.genericOrigin != noFunc or isStub(f)
+	return f.genericOrigin != noFunc or f.isStub()
 end 'isLinkedOnce'

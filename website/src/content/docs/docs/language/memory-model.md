@@ -27,6 +27,7 @@ stepped by one atomic add.
 | Out-of-range access | A compile error unless the range analysis proves the index inside, or a `try` handles the failure |
 | Integer overflow, integer division by zero | A compile error unless proved impossible or handled with `try` (**E3057**); arithmetic never wraps |
 | Raw memory | Reachable only from the library tier (**E3185**) |
+| A crash or an `exit` in a C library | C runs in a worker process, and the call fails with `ForeignError` ([Foreign Libraries](/docs/language/foreign-libraries/)) |
 | Forged values | No integer-to-enum or integer-to-union cast (**E3009**) |
 | Null | There is none: every variable, field and element holds a value |
 | Uninitialized memory | A field must be given in its struct literal (**E3086**), and a variable assigned before it is read (**E3902**) |
@@ -171,4 +172,6 @@ Optimizations never change a program's behaviour, including its panics and range
 
 - The runtime — memory management, the scheduler, string and arithmetic helpers — is written in Maxon and
   compiled into each program.
-- There is no C runtime dependency and nothing to ship beside the executable.
+- There is no C runtime dependency and nothing to ship beside the executable. A program with a
+  [foreign type](/docs/language/foreign-libraries/) loads `ucrtbase.dll`, which Windows has, in its workers, and needs the libraries it
+  names.

@@ -1,0 +1,124 @@
+// Each value of a foreign type has a process of its own, and a call holds up its green thread alone. The green threads of two
+// services are inside a call at once: each signals the other and waits for it there, which would never end if one call waited for the
+// other to return. While a call waits, main counts, and the crash of another value's worker during its call leaves the call that waits
+// as it is.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> two values, two processes, neither the program's: true
+//> each met the other inside its call: 0, 0
+//> main counted while a call waited: 0, 1000
+//> a call that crashed beside it: crashed(3221225477)
+//> the call that waited: 1, 0
+
+typealias Handle = int(0 to u64.max) implements CUint64
+
+typealias Tally = int(0 to 1000000)
+
+foreign type Kernel has library "kernel32.dll"
+	foreign function GetCurrentProcessId() returns CUint32
+	foreign function CreateEventW(security Handle, manual CInt, signalled CInt, name WideText) returns Handle
+	foreign function SetEvent(event Handle) returns CInt
+	foreign function SignalObjectAndWait(signalled Handle, waited Handle, ms CUint32, alertable CInt) returns CUint32
+	foreign function WaitForSingleObject(waited Handle, ms CUint32) returns CUint32
+	foreign function RaiseException(code CUint32, flags CUint32, count CUint32, arguments Handle)
+end 'Kernel'
+
+// What a wait gives that never ends, and what ends one that a fault of the test would leave.
+let boundMs = 60000
+
+let accessViolation = 0xC0000005
+
+let countedRounds = 1000 as Tally
+
+function opened() returns Kernel
+	return try Kernel.open() otherwise panic("a worker did not start")
+end 'opened'
+
+function eventName(which String) returns WideText
+	return WideText.from("Local\\mx-foreign-{Process.id()}-{which}")
+end 'eventName'
+
+service Caller has stopPolicy Drain
+	var calls as Tally
+
+	static function create() returns Self
+		return Self{calls: 0}
+	end 'create'
+
+	// meets signals the event own from inside a call and waits there for the event other.
+	export function meets(mutates self, own String, other String) returns String
+		calls = try calls + 1 otherwise panic("a count past its range")
+		var k = opened()
+		let ended = try met(k, own: own, other: other) otherwise (e) 'failed'
+			k.close()
+			return callText(e)
+		end 'failed'
+		k.close()
+		return "{ended}"
+	end 'meets'
+
+	export function crashes(mutates self) returns String
+		calls = try calls + 1 otherwise panic("a count past its range")
+		var k = opened()
+		try k.RaiseException(accessViolation, flags: 0, count: 0, arguments: 0) otherwise (e) 'failed'
+			k.close()
+			return callText(e)
+		end 'failed'
+		k.close()
+		return "returned"
+	end 'crashes'
+end 'Caller'
+
+function met(mutates k Kernel, own String, other String) returns CUint32 throws ForeignError
+	let signalled = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(own))
+	let waited = try k.CreateEventW(0, manual: 1, signalled: 0, name: eventName(other))
+	return try k.SignalObjectAndWait(signalled, waited: waited, ms: boundMs, alertable: 0)
+end 'met'
+
+function apart() returns bool throws ForeignError
+	var one = opened()
+	var other = opened()
+	let first = try one.GetCurrentProcessId() otherwise 0
+	let second = try other.GetCurrentProcessId() otherwise 0
+	one.close()
+	other.close()
+	let own = Process.id() as CUint32
+	return first != second and first != own and second != own and first != 0 and second != 0
+end 'apart'
+
+function run(mutates signaller Kernel) throws ForeignError
+	print("two values, two processes, neither the program's: {try apart()}\n")
+	let inside = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("inside"))
+	let gate = try signaller.CreateEventW(0, manual: 1, signalled: 0, name: eventName("gate"))
+	let first = spawn Caller.create()
+	let second = spawn Caller.create()
+	let here = try first.meets("here", other: "there") otherwise panic("a service took no message")
+	let there = try second.meets("there", other: "here") otherwise panic("a service took no message")
+	let metHere = await here
+	let metThere = await there
+	print("each met the other inside its call: {metHere}, {metThere}\n")
+	let waiting = try first.meets("inside", other: "gate") otherwise panic("a service took no message")
+	let entered = try signaller.WaitForSingleObject(inside, ms: boundMs) otherwise 1
+	var counted = 0 as Tally
+	for _ in 0 upto countedRounds 'rounds'
+		counted = try counted + 1 otherwise panic("a count past its range")
+		sleep(0)
+	end 'rounds'
+	print("main counted while a call waited: {entered}, {counted}\n")
+	print("a call that crashed beside it: {try await second.crashes() otherwise "no answer"}\n")
+	let released = try signaller.SetEvent(gate) otherwise 0
+	let ended = await waiting
+	print("the call that waited: {released}, {ended}\n")
+	first.stop()
+	second.stop()
+end 'run'
+
+function main() returns ExitCode
+	var signaller = opened()
+	try run(signaller) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	signaller.close()
+	return 0
+end 'main'

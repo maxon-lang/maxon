@@ -331,6 +331,40 @@ let ctrlHandled = 1
 
 let ctrlUnhandled = 0
 
+// emitIfConsoleKey goes to a label where the event that the system gives a console control handler (Win64: in rcx) is Ctrl-C or
+// Ctrl-Break. The event is a DWORD, whose upper half Win64 leaves undefined. It changes r8.
+function emitIfConsoleKey(mutates u CodeUnit, key LabelID)
+	let event = target.X64Register.rcx
+	u.asm.movImm(target.X64Register.r8, imm: dwordMask)
+	u.asm.bitAnd(event, src: target.X64Register.r8)
+	u.asm.cmpImm(event, imm: windowsCtrlCEvent)
+	u.asm.jcc(MCond.equal, label: key)
+	u.asm.cmpImm(event, imm: windowsCtrlBreakEvent)
+	u.asm.jcc(MCond.equal, label: key)
+end 'emitIfConsoleKey'
+
+// emitConsoleAnswer ends a console control handler with its answer.
+function emitConsoleAnswer(mutates u CodeUnit, answer FullRangeInt)
+	u.asm.movImm(x64WindowsHostResult, imm: answer)
+	u.asm.ret()
+end 'emitConsoleAnswer'
+
+// workerConsoleSymbol names the console control handler of a foreign library's worker (consoleKeysTaken in runtime/foreign.maxon).
+let workerConsoleSymbol = "foreign worker's console handler"
+
+// emitWorkerConsoleHandler writes it: Ctrl-C and Ctrl-Break are handled, by nothing, and the close of the console, a logoff and a
+// shutdown are left to the system's default, which ends the worker. The system runs it on a thread of its own, which has no context of
+// the runtime's, so it is code of the stub and calls none of the runtime's.
+function emitWorkerConsoleHandler(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(workerConsoleSymbol)
+	let key = u.asm.newLabel()
+	emitIfConsoleKey(u, key: key)
+	emitConsoleAnswer(u, answer: ctrlUnhandled)
+	u.asm.bind(key)
+	emitConsoleAnswer(u, answer: ctrlHandled)
+end 'emitWorkerConsoleHandler'
+
 // emitWindowsInterruptHandler writes the console's control handler (Win64: the event in rcx, the answer in rax), which the system
 // runs on a thread of its own: it takes Ctrl-C and Ctrl-Break as interruptConsoleSignal and the close of the console, a logoff and a
 // shutdown as interruptCloseSignal, as Go's does, and answers FALSE for an event whose number no watch has, as it comes or once the
@@ -350,13 +384,7 @@ function emitWindowsInterruptHandler(mutates u CodeUnit)
 	let refused = u.asm.newLabel()
 	let answered = u.asm.newLabel()
 	u.asm.subImm(target.X64Register.rsp, imm: interruptFrameSize)
-	// The event is a DWORD, whose upper half Win64 leaves undefined.
-	u.asm.movImm(target.X64Register.r8, imm: dwordMask)
-	u.asm.bitAnd(event, src: target.X64Register.r8)
-	u.asm.cmpImm(event, imm: windowsCtrlCEvent)
-	u.asm.jcc(MCond.equal, label: console)
-	u.asm.cmpImm(event, imm: windowsCtrlBreakEvent)
-	u.asm.jcc(MCond.equal, label: console)
+	emitIfConsoleKey(u, key: console)
 	u.asm.movImm(signal, imm: interruptCloseSignal)
 	u.asm.cmpImm(event, imm: windowsCtrlCloseEvent)
 	u.asm.jcc(MCond.equal, label: mapped)

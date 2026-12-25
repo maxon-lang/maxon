@@ -97,7 +97,7 @@ tokens { FileEnd, /** an indented line */ Indent, /** the end of the indented li
 decl
     : funcDecl
     | constDecl
-    | typeDeclNode
+    | {atTypeDeclaration}? typeDeclNode
     | extensionDecl
     ;
 
@@ -204,11 +204,23 @@ constDecl
 // `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
 // A service's `has stopPolicy T`, or `has stopPolicy self.field` with a policy that a field of the service holds, declares
 // what a stop does with the messages still queued (docs/SUBSET.md, "Stops").
+// A foreign type is a C library, which the compiler runs in a worker process: each function marked `foreign` names a C
+// function of it, and the library's name is the constant of the clause `has library`. `foreign` is a word only before
+// `type` and `function`, and `library` only in that clause.
 typeDecl
-    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
+    : {atForeignType}? visibility=('export' | 'public')? foreignWord=Name 'type' name=Name{declares} Name{namesHas} libraryWord=Name{namesLibrary} library=expr Newline{opensMembers}
+      (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl | {atForeignFunc}? methods+=foreignFuncDecl) Newline{passesMembers})+ Dedent)?
+      closer=blockEnd end=endLabel?
+    | visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
       ({atServiceHas}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
+    ;
+
+// A function of a foreign type, which names a C function of its library and has no body and no `end`.
+foreignFuncDecl builds FuncDecl
+    : visibility=('export' | 'public')? foreignWord=Name 'function' name=(Name | Keyword){declares}
+      ^'(' (params+=param (',' params+=param)*)? ')' ('returns' returns=typeRef)?
     ;
 
 // A static let is one constant of its type, which the rest of the program names as Type.name.

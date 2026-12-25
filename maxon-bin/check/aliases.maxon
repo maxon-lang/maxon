@@ -446,44 +446,58 @@ function declareSupertype(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		some(t) then own = t
 		none then return
 	end 'own'
+	match consumes implementedAlias(c, p: p, ms: ms, a: a, own: own, errs: errs) 'implemented'
+		some(parent) then ms.types.openEntry(own).supertype = parent
+		// Marked refused, so that what needs the link the typealias lacks is a consequence (restsOnRefusal).
+		none then ast.refuseDecl(ms, ref: ref)
+	end 'implemented'
+end 'declareSupertype'
+
+// implementedAlias is the ranged typealias that a, whose type is own, implements, or none where the clause is refused.
+function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, own ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
 	let off = ms.tree().startOf(a.parent)
 	if ast.typeRefIsTuple(ms.tree(), id: a.parent) 'tuple'
 		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(ast.typeRefWritten(ms.tree(), tr: a.parent)), errs: errs)
-		return
+		return Option.none
 	end 'tuple'
 	let parentName = ast.typeRefWritten(ms.tree(), tr: a.parent)
 	var parent = ast.noType
 	if not ast.nodeDecl(p, ms: ms, node: a.parent as Count).isSome() 'unbound'
-		// A qualified name the resolve did not bind was reported there; a bare one names nothing this module sees.
+		// A qualified name the resolve did not bind was reported there; a bare one is a primitive, which no declaration
+		// binds, or names nothing this module sees.
 		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: a.parent)) == 0 'bare'
-			failUnknownType(c, p: p, ms: ms, tr: a.parent, errs: errs)
+			if ast.primitiveNamed(parentName).isSome() 'primitive'
+				checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
+			end 'primitive' else 'unknown'
+				failUnknownType(c, p: p, ms: ms, tr: a.parent, errs: errs)
+			end 'unknown'
 		end 'bare'
-		return
+		return Option.none
 	end 'unbound'
 	match ast.nodeDecl(p, ms: ms, node: a.parent as Count) 'named'
 		some(pref) then parent = declTypeOrNone(p, ms: ms, ref: pref)
-		none then return
+		none then return Option.none
 	end 'named'
 	if parent == ast.noType or not isRangedAlias(p, ms: ms, t: parent) 'notRanged'
 		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
-		return
+		return Option.none
 	end 'notRanged'
 	let ownKind = rangePrimitiveName(p, ms: ms, t: own)
 	let parentKind = rangePrimitiveName(p, ms: ms, t: parent)
 	if ownKind != parentKind 'primitive'
 		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: diag.implementsPrimitiveDiffers(a.name, parentName: parentName, own: ownKind, parents: parentKind), errs: errs)
-		return
+		return Option.none
 	end 'primitive'
 	if not rangeInside(p, ms: ms, inner: own, outer: parent, targetReads: c.reads) 'outside'
 		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: diag.implementsRangeDoesNotFit(a.name, parentName: parentName), errs: errs)
-		return
+		return Option.none
 	end 'outside'
 	if parent == own or ast.isSubtypeOf(ms.types, reads: p.types, sub: parent, sup: own) 'cycle'
 		checkFail(c.modID, off: ms.tree().reportStartOf(a.id), code: diag.errResolutionCycle, msg: diag.aliasCycle(a.name), errs: errs)
-		return
+		return Option.none
 	end 'cycle'
-	ms.types.openEntry(own).supertype = parent
-end 'declareSupertype'
+	return Option.some(parent)
+end 'implementedAlias'
 
 // declTypeOrNone is the type a declaration declares, or noType for one that declares none.
 function declTypeOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID

@@ -1,0 +1,86 @@
+// What the compiler's code of a foreign type's members calls (maxon-bin/ir/foreign.maxon): the runtime does a request to the
+// type's worker and gives a status, and this file makes of it the error that a program meets. A worker is the word that
+// __Builtins.foreignOpen gave, which the foreign value holds. The type is the library tiers' (E3185).
+
+#if os(Windows)
+	/// The worker process of a foreign value, which the code of its members asks to do what C does.
+	public type __ForeignWorker
+		/// A started worker with no library yet.
+		public static function opened() returns Count throws ForeignOpenError
+			let worker = __Builtins.foreignOpen()
+			// A request of no argument only tells whether the worker runs.
+			if statusOf(__Builtins.foreignBegin(worker, 0)) == WorkerStatus.done then return worker
+			let refused = __Builtins.foreignDetail(worker)
+			__Builtins.foreignClose(worker)
+			throw ForeignOpenError.workerNotStarted(systemReason(refused))
+		end 'opened'
+
+		/// Load the library `name` after those loaded before it. A failure ends the worker.
+		public static function loaded(worker Count, name String) throws ForeignOpenError
+			let status = statusOf(__Builtins.foreignLoad(worker, name))
+			if status == WorkerStatus.done then return
+			let failure = openFailure(status, detail: __Builtins.foreignDetail(worker), missing: ForeignOpenError.libraryNotFound(name.clone(), reason: missingReason(status, detail: __Builtins.foreignDetail(worker))), during: "while it loaded the library '{name}'")
+			__Builtins.foreignClose(worker)
+			throw failure
+		end 'loaded'
+
+		/// Find each C function of the foreign type `owner` that the program can reach in the libraries. A failure ends
+		/// the worker.
+		public static function lookedUp(worker Count, owner String) throws ForeignOpenError
+			for row in 0 upto __Builtins.foreignFunctions() 'functions'
+				let status = statusOf(__Builtins.foreignLookUp(worker, owner, row))
+				if status == WorkerStatus.done then continue 'functions'
+				let failure = openFailure(status, detail: __Builtins.foreignDetail(worker), missing: ForeignOpenError.symbolNotFound(__Builtins.foreignResultText(worker)), during: "while it looked up a function")
+				__Builtins.foreignClose(worker)
+				throw failure
+			end 'functions'
+		end 'lookedUp'
+
+		/// Begin a call of `cName` with a number of arguments.
+		public static function begin(worker Count, arguments Count, cName String) throws ForeignError
+			try held(worker, status: __Builtins.foreignBegin(worker, arguments), cName: cName)
+		end 'begin'
+
+		/// Lend the call `text` as its argument at `index`.
+		public static function lendText(worker Count, index Count, text String, cName String) throws ForeignError
+			try held(worker, status: __Builtins.foreignText(worker, index, text), cName: cName)
+		end 'lendText'
+
+		/// Lend the call `text` as its argument at `index`.
+		public static function lendWide(worker Count, index Count, text WideText, cName String) throws ForeignError
+			if holdsZero(text) then throw ForeignError.textHoldsZero
+			try held(worker, status: __Builtins.foreignBytes(worker, index, text.units), cName: cName)
+		end 'lendWide'
+
+		/// Make the call that was begun, of the C function at `index` of its type, whose result is no text.
+		public static function called(worker Count, index Count, cName String) throws ForeignError
+			try held(worker, status: __Builtins.foreignCall(worker, index, 0), cName: cName)
+		end 'called'
+
+		/// Make the call that was begun, whose result is a text.
+		public static function text(worker Count, index Count, cName String) returns String throws ForeignError
+			return match consumes try optionalText(worker, index: index, cName: cName) 'given'
+				some(given) gives given
+				none throws ForeignError.nullPointer(cName.clone())
+			end 'given'
+		end 'text'
+
+		/// Make the call that was begun, whose result is a text or a null pointer.
+		public static function optionalText(worker Count, index Count, cName String) returns core.Option with String throws ForeignError
+			let status = __Builtins.foreignCall(worker, index, 1)
+			if statusOf(status) == WorkerStatus.nullText then return core.Option.none
+			try held(worker, status: status, cName: cName)
+			return core.Option.some(__Builtins.foreignResultText(worker))
+		end 'optionalText'
+
+		/// The failure of a call whose result is outside its declared type.
+		public static function outOfRange(cName String) returns ForeignError
+			return ForeignError.outOfRange(cName.clone())
+		end 'outOfRange'
+
+		/// What the last call left.
+		public static function lastCall(worker Count) returns ForeignLastError
+			return ForeignLastError.of(doubleWord(__Builtins.foreignErrno(worker)), windowsError: doubleWord(__Builtins.foreignLastError(worker)))
+		end 'lastCall'
+	end '__ForeignWorker'
+#endif

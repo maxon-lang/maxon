@@ -1,0 +1,251 @@
+// DLLs that a test writes from bytes, since no test has a C compiler: each a PE32+ image for x64 of one section, with one function,
+// `which_copy`, that returns a number of the test's choice, which tells one copy from another, or that is another DLL's. What runs when
+// Windows loads it is the test's choice too.
+
+// DllStart is what the entry point of a DLL does as it is loaded.
+export union DllStart
+	// The DLL has no entry point.
+	nothing
+	// It says that the DLL cannot be used, which fails the load.
+	refuses
+	// It reads the address 0, a fault that Windows' own handler around an entry point takes, which fails the load.
+	faults
+	// It ends the process by __fastfail, which no handler, Windows' own around an entry point among them, takes.
+	fails
+	// It ends the process with a code of ExitProcess.
+	exits(code DllNumber)
+end 'DllStart'
+
+export typealias DllNumber = int(0 to 255)
+
+typealias ImageWord = int(0 to u64.max)
+
+// The headers of the file and its one section, each of a page of the image and of one block of the file.
+let fileBlock = 0x200
+
+let pageBytes = 0x1000
+
+let codeAddress = 0x1000
+
+let imageBytes = 0x2000
+
+let preferredBase = 0x5A0000000
+
+// The DOS header is its mark and where the PE signature is.
+let signaturePlaceAt = 0x3C
+
+let signatureAt = 0x40
+
+let fileHeaderAt = 0x44
+
+let machineX64 = 0x8664
+
+let optionalHeaderBytes = 0xF0
+
+// An executable image, of 64-bit addresses, that is a DLL.
+let dllCharacteristics = 0x2022
+
+let optionalHeaderAt = 0x58
+
+let pe32PlusMark = 0x20B
+
+let consoleSubsystem = 3
+
+let systemVersion = 6
+
+// The image may be loaded anywhere, and its data is not run.
+let loadCharacteristics = 0x140
+
+let directoryCount = 16
+
+let exportDirectoryAt = 0xC8
+
+let importDirectoryAt = 0xD0
+
+let sectionHeaderAt = 0x148
+
+// Code that is run, read and, for the addresses that Windows fills in, written.
+let sectionCharacteristics = 0xE0000020
+
+// Where the parts of the section are in it.
+let functionAt = 0x00
+
+let entryAt = 0x10
+
+let exportsAt = 0x40
+
+let exportAddressesAt = 0x68
+
+let exportNamesAt = 0x6C
+
+let exportOrdinalsAt = 0x70
+
+let importsAt = 0x80
+
+let importLookupsAt = 0xB0
+
+let importAddressesAt = 0xC0
+
+let exitNameAt = 0xD0
+
+let kernelNameAt = 0xE0
+
+let dllNameAt = 0xF0
+
+let functionNameAt = 0x100
+
+let forwarderAt = 0x140
+
+let exportDirectoryBytes = 0x28
+
+let importDirectoryBytes = 0x28
+
+// dllOf is the image of a DLL whose which_copy returns a number.
+export function dllOf(number DllNumber, start DllStart = DllStart.nothing) returns ByteArray
+	var image = imageOf(start)
+	// mov eax, number; ret
+	putCode(image, at: functionAt, code: [0xB8, number as Byte, 0, 0, 0, 0xC3])
+	return image
+end 'dllOf'
+
+// forwardingDllOf is the image of a DLL whose which_copy is a function of another DLL, `name.function`, which Windows loads when it is
+// asked for which_copy and not before.
+export function forwardingDllOf(target String) returns ByteArray
+	var image = imageOf(DllStart.nothing)
+	// An export is a forwarder where its address is in the export directory, which therefore goes on to the end of the section.
+	put(image, at: exportDirectoryAt + 4, bytes: 4, value: fileBlock - exportsAt)
+	put(image, at: fileBlock + exportAddressesAt, bytes: 4, value: codeAddress + forwarderAt)
+	putText(image, at: fileBlock + forwarderAt, text: target)
+	return image
+end 'forwardingDllOf'
+
+// imageOf is the image of a DLL whose which_copy has no code yet.
+function imageOf(start DllStart) returns ByteArray
+	var image = ByteArray.create(fileBlock * 2)
+	putText(image, at: 0, text: "MZ")
+	put(image, at: signaturePlaceAt, bytes: 4, value: signatureAt)
+	putText(image, at: signatureAt, text: "PE")
+	put(image, at: fileHeaderAt, bytes: 2, value: machineX64)
+	put(image, at: fileHeaderAt + 2, bytes: 2, value: 1)
+	put(image, at: fileHeaderAt + 16, bytes: 2, value: optionalHeaderBytes)
+	put(image, at: fileHeaderAt + 18, bytes: 2, value: dllCharacteristics)
+	putOptionalHeader(image, entry: runsAtLoad(start))
+	putText(image, at: sectionHeaderAt, text: ".text")
+	put(image, at: sectionHeaderAt + 8, bytes: 4, value: fileBlock)
+	put(image, at: sectionHeaderAt + 12, bytes: 4, value: codeAddress)
+	put(image, at: sectionHeaderAt + 16, bytes: 4, value: fileBlock)
+	put(image, at: sectionHeaderAt + 20, bytes: 4, value: fileBlock)
+	put(image, at: sectionHeaderAt + 36, bytes: 4, value: sectionCharacteristics)
+	putStart(image, start: start)
+	putExports(image)
+	putImports(image)
+	return image
+end 'imageOf'
+
+function putOptionalHeader(mutates image ByteArray, entry bool)
+	put(image, at: optionalHeaderAt, bytes: 2, value: pe32PlusMark)
+	put(image, at: optionalHeaderAt + 4, bytes: 4, value: fileBlock)
+	if entry then put(image, at: optionalHeaderAt + 16, bytes: 4, value: codeAddress + entryAt)
+	put(image, at: optionalHeaderAt + 20, bytes: 4, value: codeAddress)
+	put(image, at: optionalHeaderAt + 24, bytes: 8, value: preferredBase)
+	put(image, at: optionalHeaderAt + 32, bytes: 4, value: pageBytes)
+	put(image, at: optionalHeaderAt + 36, bytes: 4, value: fileBlock)
+	put(image, at: optionalHeaderAt + 40, bytes: 2, value: systemVersion)
+	put(image, at: optionalHeaderAt + 48, bytes: 2, value: systemVersion)
+	put(image, at: optionalHeaderAt + 56, bytes: 4, value: imageBytes)
+	put(image, at: optionalHeaderAt + 60, bytes: 4, value: fileBlock)
+	put(image, at: optionalHeaderAt + 68, bytes: 2, value: consoleSubsystem)
+	put(image, at: optionalHeaderAt + 70, bytes: 2, value: loadCharacteristics)
+	// The room that a thread's stack and the heap would have, which a DLL's loader does not read.
+	put(image, at: optionalHeaderAt + 108, bytes: 4, value: directoryCount)
+	put(image, at: exportDirectoryAt, bytes: 4, value: codeAddress + exportsAt)
+	put(image, at: exportDirectoryAt + 4, bytes: 4, value: exportDirectoryBytes)
+	put(image, at: importDirectoryAt, bytes: 4, value: codeAddress + importsAt)
+	put(image, at: importDirectoryAt + 4, bytes: 4, value: importDirectoryBytes)
+end 'putOptionalHeader'
+
+function runsAtLoad(start DllStart) returns bool
+	return match start 'start'
+		nothing gives false
+		refuses or
+		faults or
+		fails gives true
+		exits(_) gives true
+	end 'start'
+end 'runsAtLoad'
+
+function putStart(mutates image ByteArray, start DllStart)
+	match start 'start'
+		nothing then return
+		// xor eax, eax; ret
+		refuses then putCode(image, at: entryAt, code: [0x31, 0xC0, 0xC3])
+		// xor eax, eax; mov eax, [rax]; ret
+		faults then putCode(image, at: entryAt, code: [0x31, 0xC0, 0x8B, 0x00, 0xC3])
+		// mov ecx, 7; int 0x29
+		fails then putCode(image, at: entryAt, code: [0xB9, 7, 0, 0, 0, 0xCD, 0x29])
+		exits(code) then putExit(image, code: code)
+	end 'start'
+end 'putStart'
+
+// putExit writes an entry point that calls ExitProcess(code) by its slot among the import addresses.
+function putExit(mutates image ByteArray, code DllNumber)
+	// sub rsp, 0x28; mov ecx, code; call [rip + the slot]
+	let head = [0x48, 0x83, 0xEC, 0x28, 0xB9, code as Byte, 0, 0, 0, 0xFF, 0x15] as ByteArray
+	putCode(image, at: entryAt, code: head)
+	let field = entryAt + 11
+	put(image, at: fileBlock + field, bytes: 4, value: importAddressesAt - (field + 4))
+end 'putExit'
+
+function putExports(mutates image ByteArray)
+	let at = fileBlock + exportsAt
+	put(image, at: at + 12, bytes: 4, value: codeAddress + dllNameAt)
+	put(image, at: at + 16, bytes: 4, value: 1)
+	put(image, at: at + 20, bytes: 4, value: 1)
+	put(image, at: at + 24, bytes: 4, value: 1)
+	put(image, at: at + 28, bytes: 4, value: codeAddress + exportAddressesAt)
+	put(image, at: at + 32, bytes: 4, value: codeAddress + exportNamesAt)
+	put(image, at: at + 36, bytes: 4, value: codeAddress + exportOrdinalsAt)
+	put(image, at: fileBlock + exportAddressesAt, bytes: 4, value: codeAddress + functionAt)
+	put(image, at: fileBlock + exportNamesAt, bytes: 4, value: codeAddress + functionNameAt)
+	putText(image, at: fileBlock + dllNameAt, text: "which.dll")
+	putText(image, at: fileBlock + functionNameAt, text: "which_copy")
+end 'putExports'
+
+function putImports(mutates image ByteArray)
+	let at = fileBlock + importsAt
+	put(image, at: at, bytes: 4, value: codeAddress + importLookupsAt)
+	put(image, at: at + 12, bytes: 4, value: codeAddress + kernelNameAt)
+	put(image, at: at + 16, bytes: 4, value: codeAddress + importAddressesAt)
+	put(image, at: fileBlock + importLookupsAt, bytes: 8, value: codeAddress + exitNameAt)
+	put(image, at: fileBlock + importAddressesAt, bytes: 8, value: codeAddress + exitNameAt)
+	// The name of an import stands after a hint of two bytes.
+	putText(image, at: fileBlock + exitNameAt + 2, text: "ExitProcess")
+	putText(image, at: fileBlock + kernelNameAt, text: "kernel32.dll")
+end 'putImports'
+
+function putCode(mutates image ByteArray, at Count, code ByteArray)
+	putBytes(image, at: past(fileBlock, by: at), bytes: code)
+end 'putCode'
+
+function putText(mutates image ByteArray, at Count, text String)
+	putBytes(image, at: at, bytes: text.toByteArray())
+end 'putText'
+
+function putBytes(mutates image ByteArray, at Count, bytes ByteArray)
+	for (i, b) in bytes.enumerated() 'bytes'
+		put(image, at: past(at, by: i as Count), bytes: 1, value: b as ImageWord)
+	end 'bytes'
+end 'putBytes'
+
+// put writes a number at a place of the image, its lowest byte first.
+function put(mutates image ByteArray, at Count, bytes Count, value ImageWord)
+	var rest = value
+	for i in 0 upto bytes 'bytes'
+		try image.set(past(at, by: i), value: (rest and 0xFF) as Byte) otherwise panic("a part of the image is past its end")
+		rest = rest shr 8
+	end 'bytes'
+end 'put'
+
+function past(at Count, by Count) returns Count
+	return try at + by otherwise panic("a part of the image is past its end")
+end 'past'

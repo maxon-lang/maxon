@@ -50,6 +50,10 @@ function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.Typ
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
 		return true
 	end 'companion'
+	if ast.isForeignType(p, ms: ms, t: t) and ast.suppliedForeignMember(name).isSome() 'foreign'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is supplied by the compiler for every foreign type; name the {ast.declaredNoun(declared)} something else", errs: errs)
+		return true
+	end 'foreign'
 	let throughType = declared == ast.DeclaredMember.staticFunction or declared == ast.DeclaredMember.staticLet or declared == ast.DeclaredMember.typeAlias
 	if throughType and ast.isServiceType(ms.types, reads: p.types, t: t) 'service'
 		let member = ast.serviceMemberWord(name, ofMessage: false)
@@ -1244,12 +1248,14 @@ function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let mark = errs.count()
 	// An abandoned declaration stands by its name alone, and its type is refused (project.refuseAbandonedTypes).
 	if ms.tree().isAbandoned(td.id) then return
+	if td.foreignWord != "" then _ = refusesForeignTarget(c, p: p, ms: ms, td: td, errs: errs)
 	if paramsOk then declareRecordMembers(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
 	if not paramsOk then refuseBounds(p, ms: ms, tid: tid)
 	for field in td.fields 'fields'
 		if not ast.typeEntry(ms.types, reads: p.types, t: tid).findField(field.name).isSome() then ms.types.openEntry(tid).refusedParts.addName(field.name)
 	end 'fields'
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: td.methods, mark: mark, declared: declared, errs: errs)
+	if td.foreignWord != "" then supplyForeignEnd(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 end 'declareTypeDecl'
 
 function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -1362,6 +1368,7 @@ function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'decls'
 	declareMessageCases(c, p: p, ms: ms)
 	declareDefaults(c, p: p, ms: ms, errs: errs)
+	supplyForeignOpens(c, p: p, ms: ms, declared: declared)
 	// Every walk of a type's instances after this one relies on it: they run out only where no type grows.
 	refuseGrowingTypes(c, p: p, ms: ms, declared: declared, errs: errs)
 	noteOpenUnions(c, p: p, ms: ms)

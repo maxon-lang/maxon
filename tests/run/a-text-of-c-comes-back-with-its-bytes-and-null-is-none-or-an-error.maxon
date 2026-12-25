@@ -1,0 +1,110 @@
+// A text that C returns is copied: null is none where the function gives an 'Option with String', and nullPointer where it gives a
+// 'String'. Its bytes are what C wrote, well-formed UTF-8 or not. A lent text with a zero byte in it, in UTF-8 or in UTF-16, never
+// reaches C, which would read half of it, and one of 100 MiB does whole.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> set: some(value one)
+//> set to nothing: some()
+//> unset: none
+//> set, as a text: value one
+//> unset, as a text: nullPointer(getenv)
+//> a zero byte: textHoldsZero
+//> a zero unit: textHoldsZero
+//> errno after the calls that did not happen: 34
+//> from the second byte of a letter: 2 characters, bytes a9 21
+//> 100 MiB: 104857600
+
+foreign type Asked has library "ucrtbase.dll"
+	foreign function getenv(name String) returns Option with String
+	foreign function atoi(text String) returns CInt
+	foreign function wcslen(text WideText) returns CSize
+	foreign function strlen(text String) returns CSize
+	// The first of two bytes past the range of a long leaves errno at ERANGE.
+	foreign function strtol(text String, end CUint64, base CInt) returns CLong
+	foreign function strrchr(text String, byte CInt) returns String
+end 'Asked'
+
+foreign type Trusted has library "ucrtbase.dll"
+	foreign function getenv(name String) returns String
+end 'Trusted'
+
+let probe = "MX_FOREIGN_TEXT_PROBE"
+
+let emptyProbe = "MX_FOREIGN_EMPTY_PROBE"
+
+let missingProbe = "MX_FOREIGN_MISSING_PROBE"
+
+let hugeBytes = 104857600
+
+function shown(given Option with String) returns String
+	return match given 'given'
+		some(text) gives "some({text})"
+		none gives "none"
+	end 'given'
+end 'shown'
+
+function asks(mutates c Asked) throws ForeignError
+	print("set: {shown(try c.getenv(probe))}\n")
+	print("set to nothing: {shown(try c.getenv(emptyProbe))}\n")
+	print("unset: {shown(try c.getenv(missingProbe))}\n")
+end 'asks'
+
+function trusts(mutates c Trusted) throws ForeignError
+	print("set, as a text: {try c.getenv(probe)}\n")
+	_ = try c.getenv(missingProbe)
+end 'trusts'
+
+function narrow(mutates c Asked) returns String
+	let n = try c.atoi("12\u000034") otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{n}"
+end 'narrow'
+
+function wide(mutates c Asked) returns String
+	let n = try c.wcslen(WideText.from("12\u000034")) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{n}"
+end 'wide'
+
+function halves(mutates c Asked) throws ForeignError
+	_ = try c.strtol("99999999999", end: 0, base: 10)
+	print("a zero byte: {narrow(c)}\n")
+	print("a zero unit: {wide(c)}\n")
+	print("errno after the calls that did not happen: {c.lastError().errno}\n")
+end 'halves'
+
+function letters(mutates c Asked) throws ForeignError
+	let rest = try c.strrchr("caf\u00E9!", byte: 0xA9)
+	var shown = ""
+	for b in rest.toByteArray() 'bytes'
+		shown = "{shown} {b:x}"
+	end 'bytes'
+	print("from the second byte of a letter: {rest.count()} characters, bytes{shown}\n")
+	let huge = try c.strlen("x".repeated(hugeBytes))
+	print("100 MiB: {huge}\n")
+end 'letters'
+
+function main() returns ExitCode
+	try Process.setEnvironmentVariable(probe, value: "value one") otherwise panic("a variable was not set")
+	try Process.setEnvironmentVariable(emptyProbe, value: "") otherwise panic("a variable was not set")
+	var asked = try Asked.open() otherwise panic("a worker did not start")
+	var trusted = try Trusted.open() otherwise panic("a worker did not start")
+	try asks(asked) otherwise (e) 'failed'
+		print("asks: {callText(e)}\n")
+	end 'failed'
+	try trusts(trusted) otherwise (e) 'failed'
+		print("unset, as a text: {callText(e)}\n")
+	end 'failed'
+	try halves(asked) otherwise (e) 'failed'
+		print("halves: {callText(e)}\n")
+	end 'failed'
+	try letters(asked) otherwise (e) 'failed'
+		print("letters: {callText(e)}\n")
+	end 'failed'
+	trusted.close()
+	asked.close()
+	return 0
+end 'main'

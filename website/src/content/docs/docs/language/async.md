@@ -1424,7 +1424,7 @@ blocking calls, during which the runtime hands the processor to another OS threa
 any other function (`try await` for the throwing ones such as `File.readText`). A service is told of a timer, a
 socket's readiness or a process's end by a posted message (`Timer.notifyAfter`, `self.handle.post(...)`), so an idle
 service holds no green thread. The [standard library reference](/docs/stdlib/) documents the file, network and
-process APIs.
+process APIs. A call of a [foreign function](/docs/language/foreign-libraries/) blocks in the same way.
 
 A failed operation reports the reason its own call into the operating system gave, even when its green thread ran on
 another OS thread between that call and the report.

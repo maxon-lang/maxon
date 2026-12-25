@@ -1,0 +1,244 @@
+// The code of the members of a foreign type, which no source writes: each asks the type's worker (runtime/foreign.maxon) through
+// the library's __ForeignWorker, whose functions make the errors a program meets.
+
+// OwnedSlots are the slot that owns each parameter of a function, noSlot for one it does not own.
+typealias OwnedSlots = Array with Index
+
+// ForeignFunctionRow is a C function of a foreign type as the link's table names it (backend, ForeignFunctionTable): the type's key
+// (foreignTypeKey), the function's index in the type, by which a call names it to the worker, and what its stub passes.
+export type ForeignFunctionRow
+	export var owner as String
+	export var index as Count
+	export var name as String
+	export var signature as ast.ForeignSignature
+
+	export static function make(consumes owner String, index Count, consumes name String, consumes signature ast.ForeignSignature) returns ForeignFunctionRow
+		return ForeignFunctionRow{owner: owner, index: index, name: name, signature: signature}
+	end 'make'
+end 'ForeignFunctionRow'
+
+// foreignFunctionRow is the row of the function fn, or none where fn is no C function of a foreign type.
+export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Option with ForeignFunctionRow
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isCFunction() then return Option.none
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let owner = foreignTypeKey(p, ms: ms, t: entry.ownerTy)
+	return Option.some(ForeignFunctionRow.make(owner, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn)))
+end 'foreignFunctionRow'
+
+// foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
+function foreignTypeKey(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
+	let open = methodNamed(p, ms: ms, t: t, name: ast.ForeignMember.open.name)
+	return ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: open)
+end 'foreignTypeKey'
+
+// foreignFunctionIndex is the place of fn among the C functions of the foreign type t.
+function foreignFunctionIndex(p ast.Project, ms ast.ModuleState, t ast.TypeID, fn ast.FuncID) returns Count
+	var index = 0 as Count
+	for method in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).methods 'methods'
+		if method.func == fn then return index
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.func).isCFunction() then index = table.successor(index)
+	end 'methods'
+	panic("ir: a foreign function that its type does not have")
+end 'foreignFunctionIndex'
+
+function methodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	return match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'method'
+		some(f) gives f
+		none gives panic("ir: a type without the member '{name}'")
+	end 'method'
+end 'methodNamed'
+
+// lowerForeignMember is the IR of fn, the member of a foreign type that member says.
+function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, member ast.ForeignMember, mutates instances LoweringSet) returns IrFunction
+	var l = startStub(p, ms: ms, fn: fn, instances: instances)
+	pushScope(l, block: true)
+	match member 'member'
+		cFunction then lowerForeignCall(l, p: p, ms: ms, fn: fn)
+		open then lowerForeignOpen(l, p: p, ms: ms, fn: fn)
+		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
+		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
+	end 'member'
+	var f = finishLeft(l, p: p, ms: ms, fn: fn, instances: instances)
+	// The link looks up the C functions whose own code is live: a copy of the code elsewhere would hide one from it.
+	f.linkReplaced = member == ast.ForeignMember.cFunction
+	return f
+end 'lowerForeignMember'
+
+// workerCall calls the static function name of __ForeignWorker and gives its result, noReg for nothing; a failure is the
+// function's own.
+function workerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name String, args RegList) returns Reg
+	let target = methodNamed(p, ms: ms, t: ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignWorkerName), name: name)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
+	let result = noReg if entry.retTy == p.builtins.voidTy else newReg(l, kind: kindOf(l, p: p, ms: ms, t: entry.retTy))
+	emitCallHandingOn(l, p: p, ms: ms, dst: result, target: target, args: args, errTy: entry.errTy)
+	return result
+end 'workerCall'
+
+// workerOf is the word of the worker of the foreign value self, of the type owner.
+function workerOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, owner ast.TypeID) returns Reg
+	return readField(l, obj: value, offset: foreignWorkerOffset(ms.types, reads: p.types, owner: owner), kind: IrKind.kindScalar)
+end 'workerOf'
+
+function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let owner = ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)
+	var owned = OwnedSlots.create(0)
+	for (i, param) in entry.params.enumerated() 'params'
+		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
+	end 'params'
+	let worker = workerCall(l, p: p, ms: ms, name: "opened", args: RegList.create(0))
+	for library in declaredLibraries(p, ms: ms, owner: owner) 'libraries'
+		let name = strReg(l, value: library.name.clone().unwrap())
+		_ = workerCall(l, p: p, ms: ms, name: "loaded", args: argsOf2(worker, b: name))
+	end 'libraries'
+	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
+	_ = workerCall(l, p: p, ms: ms, name: "lookedUp", args: argsOf2(worker, b: key))
+	let box = recordAlloc(l, p: p, ms: ms, t: owner)
+	emit(l, i: newStoreField(box, offset: foreignWorkerOffset(ms.types, reads: p.types, owner: owner), src: worker, borrow: false))
+	for (i, param) in entry.params.enumerated() 'fields'
+		let index = i as Count
+		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
+		let value = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
+		placeField(l, p: p, ms: ms, obj: box, owner: owner, index: index, t: param.ty, v: value, borrow: false)
+	end 'fields'
+	leaveGiving(l, p: p, ms: ms, v: box, t: entry.retTy)
+end 'lowerForeignOpen'
+
+// movedOut is the value of a slot, taken out of it where the slot owns what it holds.
+function movedOut(mutates l Lowerer, slot Count) returns Reg
+	let kind = slotKind(l, slot: slot)
+	if not owning(kind) then return load(l, slot: slot)
+	let d = newReg(l, kind: kind)
+	emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
+	return d
+end 'movedOut'
+
+// declaredLibraries are the libraries that the clause of the foreign type owner names, whose names the check held to a text.
+function declaredLibraries(p ast.Project, ms ast.ModuleState, owner ast.TypeID) returns ast.ForeignLibraries
+	return match ast.moduleDecl(p, ref: ast.typeEntry(ms.types, reads: p.types, t: owner).decl) 'declaration'
+		typeDecl(td) gives ast.foreignLibraries(p, ms: ms, td: td).unwrap()
+		funcDecl or
+		constDecl or
+		enumDecl or
+		unionDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl panic("ir: a foreign type that no type declaration declares")
+	end 'declaration'
+end 'declaredLibraries'
+
+// lowerForeignClose ends the worker, and then drops self, whose fields and box go as any record's.
+function lowerForeignClose(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
+	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 0, t: owner))
+	let value = load(l, slot: slot)
+	let worker = workerOf(l, p: p, ms: ms, value: value, owner: owner)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignClose, args: argsOf1(worker), routine: ast.noFunc)
+	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+end 'lowerForeignClose'
+
+function lowerForeignLastError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	let last = workerCall(l, p: p, ms: ms, name: "lastCall", args: argsOf1(worker))
+	leaveGiving(l, p: p, ms: ms, v: last, t: entry.retTy)
+end 'lowerForeignLastError'
+
+// workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
+function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
+	let value = passedParam(l, p: p, ms: ms, index: 0, conv: entry.selfConv, byAddress: false, t: entry.ownerTy)
+	return workerOf(l, p: p, ms: ms, value: value, owner: entry.ownerTy)
+end 'workerOfSelf'
+
+// lowerForeignCall begins the request of a call, gives it each argument, makes the call and gives its result.
+function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	let count = countReg(l, value: entry.params.count())
+	let name = strReg(l, value: entry.name)
+	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf3(worker, b: count, c: name))
+	for (i, param) in entry.params.enumerated() 'params'
+		let index = i as Count
+		// A receiver comes before the parameters.
+		let v = passedParam(l, p: p, ms: ms, index: table.successor(index), conv: param.conv, byAddress: false, t: param.ty)
+		let place = countReg(l, value: index)
+		if ast.parameterCType(p, ms: ms, t: param.ty).unwrap() != ast.CType.pointer 'word'
+			emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(worker, b: place, c: v), routine: ast.noFunc)
+			continue 'params'
+		end 'word'
+		let lend = "lendText" if param.ty == p.builtins.stringTy else "lendWide"
+		_ = workerCall(l, p: p, ms: ms, name: lend, args: argsOf4(worker, b: place, c: v, d: name))
+	end 'params'
+	let index = countReg(l, value: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn))
+	let args = argsOf3(worker, b: index, c: name)
+	match consumes ast.foreignSignature(p, ms: ms, f: fn).result.clone() 'result'
+		some(crossed) then giveForeignResult(l, p: p, ms: ms, entry: entry, crossed: crossed, worker: worker, name: name, args: args)
+		none then giveNothing(l, p: p, ms: ms, args: args)
+	end 'result'
+end 'lowerForeignCall'
+
+function giveNothing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, args RegList)
+	_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
+	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+end 'giveNothing'
+
+// giveForeignResult makes the call of args, of the C function entry, and gives its result, which crossed as the C type crossed.
+function giveForeignResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, crossed ast.CType, worker Reg, name Reg, args RegList)
+	if crossed == ast.CType.pointer 'text'
+		let text = workerCall(l, p: p, ms: ms, name: "text" if entry.retTy == p.builtins.stringTy else "optionalText", args: args)
+		leaveGiving(l, p: p, ms: ms, v: text, t: entry.retTy)
+		return
+	end 'text'
+	_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
+	let word = runtime(l, symbol: Rt.rtForeignResult, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let outside = l.b.newBlock()
+	let result = foreignResult(l, p: p, ms: ms, word: word, t: entry.retTy, crossed: crossed, outside: outside)
+	leaveGiving(l, p: p, ms: ms, v: result, t: entry.retTy)
+	l.cur = outside
+	let failure = workerCall(l, p: p, ms: ms, name: "outOfRange", args: argsOf1(name))
+	throwValue(l, p: p, ms: ms, value: failure, thrown: entry.errTy, at: 0 as ast.NodeID)
+	let none = konst(l, value: 0 as Word)
+	l.b.terminate(l.cur, t: newRet(none))
+end 'giveForeignResult'
+
+function countReg(mutates l Lowerer, value Count) returns Reg
+	return konst(l, value: wordOf(ast.I128.fromCount(value)))
+end 'countReg'
+
+// foreignResult is the word that a C function gave as a value of its declared type t, which crossed as the C type crossed.
+// It goes to outside where the word is no value of t: the worker, whose C code may write anywhere, wrote it.
+function foreignResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, t ast.TypeID, crossed ast.CType, outside BlockID) returns Reg
+	match crossed 'crossed'
+		int8 or
+		int16 or
+		int32 or
+		int64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: false, fails: ast.failBelow or ast.failAbove, fail: outside)
+		uint8 or
+		uint16 or
+		uint32 or
+		uint64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: true, fails: ast.failBelow or ast.failAbove, fail: outside)
+		byteBool then return compareWith(l, op: CmpOp.cmpNe, a: word, value: 0 as Word, unsigned: true)
+		float32 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.f32MaxBits, outside: outside)
+		float64 then requireFloat(l, p: p, ms: ms, v: word, t: t, largest: ast.floatMaxBits, outside: outside)
+		pointer panic("ir: a text that crossed as a word")
+	end 'crossed'
+	return word
+end 'foreignResult'
+
+// requireFloat goes to outside where the double v is no value of t, which crossed as the C type whose largest number is
+// largest. A type of all its numbers takes its infinities and NaNs too, which C's own functions give; one of fewer does not.
+function requireFloat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID, largest Count, outside BlockID)
+	if ast.floatLowBits(ms.types, reads: p.types, t: t) != ast.floatNegate(largest) or ast.floatHighBits(ms.types, reads: p.types, t: t) != largest 'bounded'
+		let inRange = floatInside(l, p: p, ms: ms, d: v, target: t)
+		branchUnless(l, cond: inRange, fail: outside)
+		return
+	end 'bounded'
+	let past = table.successor(largest)
+	if past == ast.floatInfinityBits then return
+	let magnitude = binConst(l, op: BinOp.binAnd, a: v, value: floatWord(ast.floatMagnitudeMask), unsigned: true)
+	// What is larger than the C type holds and still finite starts at past: less past, it is below the span up to infinity.
+	let over = binConst(l, op: BinOp.binSub, a: magnitude, value: floatWord(past), unsigned: true)
+	let span = try ast.floatInfinityBits - past otherwise panic("ir: a C type whose largest number is past infinity")
+	let inside = compareWith(l, op: CmpOp.cmpGe, a: over, value: floatWord(span), unsigned: true)
+	branchUnless(l, cond: inside, fail: outside)
+end 'requireFloat'

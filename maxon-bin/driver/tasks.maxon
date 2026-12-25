@@ -2322,7 +2322,8 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 		return backend.LinkFacts.none()
 	end 'unnamed'
 	let delivery = c.options.deliveryTo(c.output)
-	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: linkOptionsOf(c, p: p), delivery: delivery, version: c.options.productVersion)
+	let options = linkOptionsOf(c, p: p, units: units)
+	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
 	delivered = Option.some(delivery)
 	for refused in facts.refused 'refused'
 		diag.pushUnplacedError(errs, code: diag.errTargetUnsupported, message: refused.clone())
@@ -2333,8 +2334,8 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	return facts
 end 'linkUnits'
 
-// linkOptionsOf are the options of the entry and the link of the program of the compile c, of the project p.
-function linkOptionsOf(c Compile, p ast.Project) returns backend.RuntimeOptions
+// linkOptionsOf are the options of the entry and the link of the program of the compile c, of the project p and its modules' units.
+function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns backend.RuntimeOptions
 	// --sanitize reports a box still live at the end of the program as a leak, which only the entry's check at exit finds.
 	var options = backend.RuntimeOptions.make(c.options.checksLiveness())
 	options.countsInstanceCopies = c.options.timings
@@ -2342,15 +2343,37 @@ function linkOptionsOf(c Compile, p ast.Project) returns backend.RuntimeOptions
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
+	options.servesForeign = declaresForeign(p) or testOpensForeign(p, units: units)
 	return options
 end 'linkOptionsOf'
+
+// declaresForeign is whether a module of the project declares a foreign type, whose worker is the program's own image.
+function declaresForeign(p ast.Project) returns bool
+	for m in 0 upto p.moduleCount() 'modules'
+		if ast.declaresForeignType(p.moduleAt(m).decls) then return true
+	end 'modules'
+	return false
+end 'declaresForeign'
+
+// testOpensForeign is whether the program is a test of the runtime that calls rt.foreign.open, which starts the program's own image: such
+// a test need not declare a foreign type, and its main would run in the worker where the entry served none.
+function testOpensForeign(p ast.Project, units backend.UnitList) returns bool
+	if not p.moduleAt(ast.modIndex(p.rootModule)).tier.testsRuntime then return false
+	let open = ir.rtSymbol(ir.Rt.rtForeignOpen)
+	for unit in units 'units'
+		for fixup in unit.asm.symbolFixups 'fixups'
+			if fixup.symbol == open then return true
+		end 'fixups'
+	end 'units'
+	return false
+end 'testOpensForeign'
 
 // linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
 // each module's unit was made of (madeCode). A module that the build cache restored has none, so the compile uses no cache.
 function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known) returns ModelImage
 	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
-	var options = linkOptionsOf(c, p: p)
+	var options = linkOptionsOf(c, p: p, units: units)
 	options.forModel = true
 	let linked = backend.linkProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, mapsSymbols: false, describes: true)
 	return ModelImage.make(linked, lowered: madeCode(known.products()))

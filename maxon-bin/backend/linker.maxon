@@ -18,10 +18,11 @@ enum LinkTargetKind
 	linkCodeStart
 	linkCodeEnd
 	linkTraceFacts
+	linkForeignFunctions
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
-// map of the code, the table of wait names, the record of the trace facts, or the first byte of the code (rt.codeStart)
+// map of the code, the table of wait names, that of foreign functions, the record of the trace facts, or the first byte of the code (rt.codeStart)
 // or the byte past its last (rt.codeEnd), whichever sections the layout puts there.
 type LinkTarget
 	var kind as LinkTargetKind
@@ -356,7 +357,8 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
-		linkTraceFacts gives false
+		linkTraceFacts or
+		linkForeignFunctions gives false
 	end 'kind'
 end 'reaches'
 
@@ -426,7 +428,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
 	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
-	// code's start and end and the record of the trace facts.
+	// code's start and end, the record of the trace facts and the table of foreign functions.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
@@ -437,8 +439,9 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	let codeStart = table.successor(waitNames)
 	let codeEnd = table.successor(codeStart)
 	let traceFacts = table.successor(codeEnd)
+	let foreignFunctions = table.successor(traceFacts)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(traceFacts), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(foreignFunctions), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
@@ -452,6 +455,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	_ = defineSymbol(symbols, id: codeEnd, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd), repeatable: false)
 	try defined.set(traceFacts, value: LinkTarget.make(LinkTargetKind.linkTraceFacts, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: traceFacts, symbol: ir.rtSymbol(ir.Rt.rtTraceFacts), repeatable: false)
+	try defined.set(foreignFunctions, value: LinkTarget.make(LinkTargetKind.linkForeignFunctions, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: foreignFunctions, symbol: ir.rtSymbol(ir.Rt.rtForeignFunctionsTable), repeatable: false)
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
@@ -509,7 +514,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	end 'wasm'
 	let sizes = layOut(links, arch: platform.arch)
 	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
-	let waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
+	var waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
 	let dataSize = try tableAt + map.bytes() otherwise panic("link: data past memory")
 	let waitsAt = target.alignUp(sizes.constant, alignment: linkDataAlignment)
@@ -517,6 +522,9 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	let factsAt = target.alignUp(try waitsAt + waits.bytes() otherwise panic("link: data past memory"), alignment: linkDataAlignment)
 	var constSize = factsAt
 	if factsWanted then constSize = try factsAt + traceFactsBytes otherwise panic("link: data past memory")
+	var foreigners = ForeignFunctionTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: foreignFunctions))
+	let foreignAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	if foreigners.wanted then constSize = try foreignAt + foreigners.bytes() otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
 	let imports = LinkImports.of(platform.system, links: links, units: units)
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
@@ -526,12 +534,13 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
-	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, codeSize: sizes.code)
+	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
 	map.write(parts.data, at: tableAt, image: image)
 	waits.write(parts.constants, at: waitsAt, image: image)
+	foreigners.write(parts.constants, at: foreignAt, image: image)
 	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
 	// The code is patched, so its hash is what a reader of the executable finds.
 	let buildId = codeBuildId(code)
@@ -772,7 +781,8 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			linkUndefined then continue 'symbols'
 			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
-			linkTraceFacts then reachListing(links, work: work, symbols: symbols, defined: defined)
+			linkTraceFacts then reachNamed(links, work: work, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
+			linkForeignFunctions then reachForeignStubs(links, work: work, symbols: symbols, defined: defined)
 			linkCodeMap or
 			linkWaitNames or
 			linkCodeStart or
@@ -780,6 +790,20 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 		end 'kind'
 	end 'symbols'
 end 'markSection'
+
+// foreignStubTable is where the table of the stubs of foreign functions is defined: none in a program that declares no foreign type,
+// though a test of the runtime there may ask for the table of the functions.
+function foreignStubTable(symbols SymbolIds, defined LinkTargetList) returns Option with LinkTarget
+	if lookupSymbol(symbols, symbol: foreignStubTableSymbol) == 0 then return Option.none
+	return Option.some(codeTarget(symbols, defined: defined, symbol: foreignStubTableSymbol))
+end 'foreignStubTable'
+
+function reachForeignStubs(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList)
+	match consumes foreignStubTable(symbols, defined: defined) 'stubs'
+		some(t) then reachCode(links, work: work, unit: t.unit, part: t.part)
+		none then return
+	end 'stubs'
+end 'reachForeignStubs'
 
 // codeTarget is where the code that symbol names is defined, which some unit of the link defines.
 function codeTarget(symbols SymbolIds, defined LinkTargetList, symbol String) returns LinkTarget
@@ -794,12 +818,13 @@ function reachCode(mutates links LinkUnitList, mutates work LiveSectionList, uni
 	work.push(LiveSection.make(unit, index: part))
 end 'reachCode'
 
-// reachListing reaches the listing that the record of the trace facts stands for, which no fixup names. What it is defined as
-// in this mark is what is kept, so that the form of one thread does not bring the scheduler in.
-function reachListing(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList)
-	let listing = codeTarget(symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
-	reachCode(links, work: work, unit: listing.unit, part: listing.part)
-end 'reachListing'
+// reachNamed reaches the code that symbol names, whose place a record or a table of the link's own holds, so that no fixup names it. What it
+// is defined as in this mark is what is kept, so that the form of the listing (rt.fatalTraceback) for one thread does not bring
+// the scheduler in.
+function reachNamed(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList, symbol String)
+	let named = codeTarget(symbols, defined: defined, symbol: symbol)
+	reachCode(links, work: work, unit: named.unit, part: named.part)
+end 'reachNamed'
 
 // LinkSizes are how much code, read-only data and data the live parts of every unit take.
 type LinkSizes
@@ -1155,16 +1180,17 @@ function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target
 end 'patchLinkRel32'
 
 // TablePlaces are where the link puts what it lays out past the units' parts: the map of the code in the data, the
-// table of wait names and the record of the trace facts in the read-only data, as offsets of them, and the code's size, which
+// table of wait names, the record of the trace facts and the table of foreign functions in the read-only data, as offsets of them, and the code's size, which
 // rt.codeEnd is past.
 type TablePlaces
 	var tableAt as Count
 	var waitsAt as Count
 	var factsAt as Count
+	var foreignAt as Count
 	var codeSize as Count
 
-	static function make(tableAt Count, waitsAt Count, factsAt Count, codeSize Count) returns TablePlaces
-		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, codeSize: codeSize}
+	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, codeSize Count) returns TablePlaces
+		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, codeSize: codeSize}
 	end 'make'
 end 'TablePlaces'
 
@@ -1179,6 +1205,7 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkCodeStart gives image.textRva
 		linkCodeEnd gives target.sum(image.textRva, b: places.codeSize)
 		linkTraceFacts gives target.sum(image.constRva, b: places.factsAt)
+		linkForeignFunctions gives target.sum(image.constRva, b: places.foreignAt)
 	end 'kind'
 end 'targetRva'
 
@@ -1193,7 +1220,8 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkWaitNames or
 		linkCodeStart or
 		linkCodeEnd or
-		linkTraceFacts gives true
+		linkTraceFacts or
+		linkForeignFunctions gives true
 	end 'kind'
 end 'isLiveTarget'
 
@@ -1344,13 +1372,66 @@ function namedByLiveCode(links LinkUnitList, id Count) returns bool
 	return false
 end 'namedByLiveCode'
 
-// belowTable is how far an address of the code is below a table that the link puts after it: the map of the code or
-// of wait names.
+// belowTable is how far an address of the code is below a table that the link puts after it: the map of the code, or the table
+// of wait names or of foreign functions.
 function belowTable(address Count, table Count) returns Count
 	return try table - address otherwise panic("link: the image's code is not below its data")
 end 'belowTable'
 
 typealias TextIndexes = table.StringMap with Count
+
+// TextPool is the texts that the rows of a table name, whose bytes the table holds once each, after its rows.
+type TextPool
+	var texts as ast.StringList
+	var known as TextIndexes
+	// offsets are where each text is in the table, which write says.
+	var offsets as project.CountList
+
+	static function empty() returns TextPool
+		return TextPool{texts: ast.StringList.create(0), known: TextIndexes.new(), offsets: project.CountList.create(0)}
+	end 'empty'
+
+	// add is the index of a text in the pool.
+	function add(mutates self, text String) returns Count
+		var slot as Count
+		if known.find(text, slot: slot) then return known.valueAt(slot)
+		let index = texts.count()
+		known.insert(text.clone(), value: index)
+		texts.push(text.clone())
+		return index
+	end 'add'
+
+	// tableBytes is the room of a table of head bytes before the texts.
+	function tableBytes(head Count) returns Count
+		var total = head
+		for text in texts 'texts'
+			total = try total + text.byteLength() otherwise panic("link: data past memory")
+		end 'texts'
+		return target.alignUp(total, alignment: wordBytes)
+	end 'tableBytes'
+
+	// write puts the count of the rows of the table at an offset of data, and the bytes of the texts after its head bytes.
+	function write(mutates self, mutates data ByteArray, at Count, rows Count, head Count)
+		target.writeLittle(data, at: at, width: wordBytes, value: rows)
+		var next = head
+		for text in texts 'texts'
+			offsets.push(next)
+			copyRange(data, at: try at + next otherwise panic("link: data past memory"), src: text.toByteArray(), begin: 0, finish: text.byteLength())
+			next = try next + text.byteLength() otherwise panic("link: data past memory")
+		end 'texts'
+	end 'write'
+
+	// writeInRow writes where the text index is, at offset of the row that starts at row of data, and its length at lengthOffset.
+	function writeInRow(mutates data ByteArray, row Count, offset Count, lengthOffset Count, index Count)
+		writeRowWord(data, row: row, offset: offset, value: try offsets.get(index) otherwise panic("offsets: index out of range"))
+		writeRowWord(data, row: row, offset: lengthOffset, value: (try texts.get(index) otherwise panic("texts: index out of range")).byteLength())
+	end 'writeInRow'
+end 'TextPool'
+
+// writeRowWord writes the word at offset of the row that starts at row of data.
+function writeRowWord(mutates data ByteArray, row Count, offset Count, value Count)
+	target.writeLittle(data, at: try row + offset otherwise panic("link: data past memory"), width: wordBytes, value: value)
+end 'writeRowWord'
 
 // WaitNameTable is the table of the names of the green threads by the code they start in (rt.waitNames; Go's pclntab, narrowed
 // to the code a green thread starts at): a row for each name that the units give (CodeUnit.waitNames) to code that the link
@@ -1363,16 +1444,15 @@ type WaitNameTable
 	// codes are where the code of each row is in the image's code, and names which of the texts is its name.
 	var codes as project.CountList
 	var names as project.CountList
-	var texts as ast.StringList
+	var texts as TextPool
 
 	static function of(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, wanted bool) returns WaitNameTable
-		var rows = WaitNameTable{wanted: wanted, codes: project.CountList.create(0), names: project.CountList.create(0), texts: ast.StringList.create(0)}
+		var rows = WaitNameTable{wanted: wanted, codes: project.CountList.create(0), names: project.CountList.create(0), texts: TextPool.empty()}
 		if not wanted then return rows
-		var known = TextIndexes.new()
 		for u in 0 upto units.count() 'units'
 			for row in units.at(u).waitNames 'rows'
 				match consumes keptCodeOffset(links, symbols: symbols, defined: defined, symbol: row.symbol, unit: u) 'kept'
-					some(at) then rows.add(at, name: row.name, known: known)
+					some(at) then rows.add(at, name: row.name)
 					none then continue 'rows'
 				end 'kept'
 			end 'rows'
@@ -1380,16 +1460,9 @@ type WaitNameTable
 		return rows
 	end 'of'
 
-	// add puts the row of the code at the offset code in the code, named name, whose bytes the table holds once.
-	function add(mutates self, code Count, name String, mutates known TextIndexes)
-		var slot as Count
-		if known.find(name, slot: slot) 'known'
-			names.push(known.valueAt(slot))
-		end 'known' else 'new'
-			known.insert(name.clone(), value: texts.count())
-			names.push(texts.count())
-			texts.push(name.clone())
-		end 'new'
+	// add puts the row of the code at the offset code in the code, named name.
+	function add(mutates self, code Count, name String)
+		names.push(texts.add(name))
 		codes.push(code)
 	end 'add'
 
@@ -1400,35 +1473,89 @@ type WaitNameTable
 
 	// bytes is the room the table takes in the read-only data: none when no code names it.
 	function bytes() returns Count
-		if not wanted then return 0
-		var total = self.head()
-		for text in texts 'texts'
-			total = try total + text.byteLength() otherwise panic("link: data past memory")
-		end 'texts'
-		return target.alignUp(total, alignment: wordBytes)
+		return texts.tableBytes(self.head()) if wanted else 0
 	end 'bytes'
 
 	// write puts the table at an offset of the image's read-only data.
-	function write(mutates data ByteArray, at Count, image Image)
+	function write(mutates self, mutates data ByteArray, at Count, image Image)
 		if not wanted then return
 		let tableRva = try image.constRva + at otherwise panic("link: an address past the image")
-		target.writeLittle(data, at: at, width: wordBytes, value: codes.count())
-		var offsets = project.CountList.create(0)
-		var next = self.head()
-		for text in texts 'texts'
-			offsets.push(next)
-			copyRange(data, at: try at + next otherwise panic("link: data past memory"), src: text.toByteArray(), begin: 0, finish: text.byteLength())
-			next = try next + text.byteLength() otherwise panic("link: data past memory")
-		end 'texts'
+		texts.write(data, at: at, rows: codes.count(), head: self.head())
 		for i in 0 upto codes.count() 'rows'
 			let row = try at + wordBytes + i * waitNameRowBytes otherwise panic("link: data past memory")
 			let name = try names.get(i) otherwise panic("names: index out of range")
-			target.writeLittle(data, at: row + waitNameCodeOffset, width: wordBytes, value: belowTable(try image.textRva + codes.get(i) otherwise panic("link: an address past the image"), table: tableRva))
-			target.writeLittle(data, at: try row + waitNameTextOffset otherwise panic("link: data past memory"), width: wordBytes, value: try offsets.get(name) otherwise panic("offsets: index out of range"))
-			target.writeLittle(data, at: try row + waitNameLengthOffset otherwise panic("link: data past memory"), width: wordBytes, value: (try texts.get(name) otherwise panic("texts: index out of range")).byteLength())
+			writeRowWord(data, row: row, offset: waitNameCodeOffset, value: belowTable(try image.textRva + codes.get(i) otherwise panic("link: an address past the image"), table: tableRva))
+			texts.writeInRow(data, row: row, offset: waitNameTextOffset, lengthOffset: waitNameLengthOffset, index: name)
 		end 'rows'
 	end 'write'
 end 'WaitNameTable'
+
+// ForeignTableRow is a row of ForeignFunctionTable: which of its texts are the names of the type and of the function, the
+// function's index in its type, and where its stub is in the image's code.
+type ForeignTableRow
+	var owner as Count
+	var name as Count
+	var index as Count
+	var stub as Count
+
+	static function make(owner Count, name Count, index Count, stub Count) returns ForeignTableRow
+		return ForeignTableRow{owner: owner, name: name, index: index, stub: stub}
+	end 'make'
+end 'ForeignTableRow'
+
+typealias ForeignTableRows = Array with ForeignTableRow
+
+// ForeignFunctionTable is the table of the C functions that the program can call (g.foreignFunctions): a row for each foreign
+// function that the units define (CodeUnit.foreignFunctions) and whose code the link keeps, so that the open of a foreign type
+// looks up no function that nothing calls. It is laid out as WaitNameTable is, last in the read-only data, and only where live
+// code names it, so that a program without a foreign type has none.
+type ForeignFunctionTable
+	var wanted as bool
+	var rows as ForeignTableRows
+	var texts as TextPool
+
+	static function of(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, wanted bool) returns ForeignFunctionTable
+		var made = ForeignFunctionTable{wanted: wanted, rows: ForeignTableRows.create(0), texts: TextPool.empty()}
+		if not wanted then return made
+		// The entries of the table of stubs are in the order of the units' functions, the dropped ones among them (foreignSignaturesOf).
+		let stubs = foreignStubTable(symbols, defined: defined)
+		var stub = codeOffset(links, t: stubs.clone().unwrap()) if stubs.isSome() else 0
+		for u in 0 upto units.count() 'units'
+			for foreigner in units.at(u).foreignFunctions 'functions'
+				if keptCodeOffset(links, symbols: symbols, defined: defined, symbol: foreigner.symbol, unit: u).isSome() 'kept'
+					if not stubs.isSome() then panic("link: the program has a foreign function and no table of the stubs")
+					let owner = made.texts.add(foreigner.row.owner)
+					let name = made.texts.add(foreigner.row.name)
+					made.rows.push(ForeignTableRow.make(owner, name: name, index: foreigner.row.index, stub: stub))
+				end 'kept'
+				stub = addCounts(stub, b: foreignStubEntryBytes)
+			end 'functions'
+		end 'units'
+		return made
+	end 'of'
+
+	function head() returns Count
+		return try wordBytes + rows.count() * foreignRowBytes otherwise panic("link: data past memory")
+	end 'head'
+
+	function bytes() returns Count
+		return texts.tableBytes(self.head())
+	end 'bytes'
+
+	function write(mutates self, mutates data ByteArray, at Count, image Image)
+		if not wanted then return
+		let tableRva = try image.constRva + at otherwise panic("link: an address past the image")
+		texts.write(data, at: at, rows: rows.count(), head: self.head())
+		var row = try at + wordBytes otherwise panic("link: data past memory")
+		for foreigner in rows 'rows'
+			texts.writeInRow(data, row: row, offset: foreignRowOwnerOffset, lengthOffset: foreignRowOwnerLengthOffset, index: foreigner.owner)
+			texts.writeInRow(data, row: row, offset: foreignRowNameOffset, lengthOffset: foreignRowNameLengthOffset, index: foreigner.name)
+			writeRowWord(data, row: row, offset: foreignRowIndexOffset, value: foreigner.index)
+			writeRowWord(data, row: row, offset: foreignRowStubOffset, value: belowTable(target.sum(image.textRva, b: foreigner.stub), table: tableRva))
+			row = try row + foreignRowBytes otherwise panic("link: data past memory")
+		end 'rows'
+	end 'write'
+end 'ForeignFunctionTable'
 
 // keptCodeOffset is the offset in the code of the definition of symbol that the unit unit made, none where the link drops it
 // or keeps another unit's, which defines it too.

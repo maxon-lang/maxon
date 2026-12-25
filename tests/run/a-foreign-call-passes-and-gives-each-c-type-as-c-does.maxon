@@ -1,0 +1,104 @@
+// Each argument goes where C looks for one of its type, by its position: a double and an int side by side, a 32-bit float, two UTF-16
+// texts with a fifth argument on the stack, and eight arguments of words, doubles and texts. A 32-bit result keeps its sign, and a
+// bool is any byte but 0. Two foreign types of one program each find their own functions.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> pow: 1024.0
+//> ldexp: 48.0
+//> fma: 10.0
+//> powf: 0.25
+//> atoi: -5
+//> abs: 7
+//> isdigit of a digit and of a letter: true, false
+//> sqrt of -1: nan
+//> exp of 1000: inf
+//> rand after srand, twice: true
+//> eight arguments: -3 2.50 mid -0.125 left 9
+//> one text, two of one text: 2, 1
+//> not the program: true
+
+typealias Address = int(0 to u64.max) implements CUint64
+
+foreign type C has library "ucrtbase.dll"
+	foreign function pow(x CDouble, y CDouble) returns CDouble
+	foreign function ldexp(x CDouble, exponent CInt) returns CDouble
+	foreign function fma(x CDouble, y CDouble, z CDouble) returns CDouble
+	foreign function powf(x CFloat, y CFloat) returns CFloat
+	foreign function atoi(text String) returns CInt
+	foreign function abs(n CInt) returns CInt
+	foreign function isdigit(c CInt) returns bool
+	foreign function sqrt(x CDouble) returns CDouble
+	foreign function exp(x CDouble) returns CDouble
+	foreign function srand(seed CUint)
+	foreign function rand() returns CInt
+end 'C'
+
+// The older C runtime has the formatting functions as functions of a DLL.
+foreign type Formatter has library "msvcrt.dll"
+	foreign function malloc(bytes CSize) returns Address
+	foreign function _snprintf(out Address, room CSize, format String, a CInt, b CDouble, c String, d CDouble, e WideText, f CInt) returns CInt
+	foreign function _strdup(text Address) returns String
+end 'Formatter'
+
+foreign type Kernel has library "kernel32.dll"
+	foreign function CompareStringOrdinal(a WideText, aUnits CInt, b WideText, bUnits CInt, ignoreCase CInt) returns CInt
+	foreign function GetCurrentProcessId() returns CUint32
+end 'Kernel'
+
+let room = 256
+
+// A text with this length ends at its terminator.
+let toTheEnd = -1
+
+function calls(mutates c C) throws ForeignError
+	print("pow: {try c.pow(2.0, y: 10.0)}\n")
+	print("ldexp: {try c.ldexp(1.5, exponent: 5)}\n")
+	print("fma: {try c.fma(2.0, y: 3.0, z: 4.0)}\n")
+	print("powf: {try c.powf(0.5, y: 2.0)}\n")
+	print("atoi: {try c.atoi("-5")}\n")
+	print("abs: {try c.abs(-7)}\n")
+	print("isdigit of a digit and of a letter: {try c.isdigit(48)}, {try c.isdigit(65)}\n")
+	print("sqrt of -1: {try c.sqrt(-1.0)}\n")
+	print("exp of 1000: {try c.exp(1000.0)}\n")
+	try c.srand(7)
+	let first = try c.rand()
+	try c.srand(7)
+	let again = try c.rand()
+	print("rand after srand, twice: {first == again}\n")
+end 'calls'
+
+function formats(mutates f Formatter) throws ForeignError
+	let out = try f.malloc(room)
+	_ = try f._snprintf(out, room: room, format: "%d %.2f %s %g %ls %d", a: -3, b: 2.5, c: "mid", d: -0.125, e: WideText.from("left"), f: 9)
+	print("eight arguments: {try f._strdup(out)}\n")
+end 'formats'
+
+function compares(mutates k Kernel) throws ForeignError
+	let one = WideText.from("na\u00EFve")
+	let other = WideText.from("native")
+	let same = try k.CompareStringOrdinal(one, aUnits: toTheEnd, b: one, bUnits: toTheEnd, ignoreCase: 0)
+	let apart = try k.CompareStringOrdinal(other, aUnits: toTheEnd, b: one, bUnits: toTheEnd, ignoreCase: 0)
+	print("one text, two of one text: {same}, {apart}\n")
+	let pid = try k.GetCurrentProcessId()
+	print("not the program: {pid != (Process.id() as CUint32)}\n")
+end 'compares'
+
+function main() returns ExitCode
+	var c = try C.open() otherwise panic("C did not open")
+	var f = try Formatter.open() otherwise panic("Formatter did not open")
+	var k = try Kernel.open() otherwise panic("Kernel did not open")
+	try calls(c) otherwise (e) 'failed'
+		print("calls: {callText(e)}\n")
+	end 'failed'
+	try formats(f) otherwise (e) 'failed'
+		print("formats: {callText(e)}\n")
+	end 'failed'
+	try compares(k) otherwise (e) 'failed'
+		print("compares: {callText(e)}\n")
+	end 'failed'
+	k.close()
+	f.close()
+	c.close()
+	return 0
+end 'main'

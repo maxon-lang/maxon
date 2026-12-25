@@ -1738,9 +1738,9 @@ rules. The normal form:
   around `.`. No trailing whitespace, no tab inside a line.
 - A line breaks only where the grammar has a break: `fmt` writes a long call on one line, and joins what a bracket holds across lines.
 - A header ends with its clauses: `has` (a service's stop policy, a message's backlog policy, a `parallel` loop's
-  workers, before its label) and then `requires` (a function's, an interface requirement's, a `while`'s). `fmt` writes
-  them on its line where that is at most 120 columns, a tab counted as four, and else each on a line of its own one tab
-  deeper, with one blank line after the last unless `end` follows.
+  workers, before its label, a foreign type's library) and then `requires` (a function's, an interface requirement's, a
+  `while`'s). `fmt` writes them on its line where that is at most 120 columns, a tab counted as four, and else each on a
+  line of its own one tab deeper, with one blank line after the last unless `end` follows.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
   function (unless it is the first line of the body). There are no other blank lines but the one after clauses above and,
   for a requirement of an interface written so, one before it (unless it is the first line of the body): none between

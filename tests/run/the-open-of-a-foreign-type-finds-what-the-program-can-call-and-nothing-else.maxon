@@ -1,0 +1,123 @@
+// The open of a foreign type fails with the name of a library that is not there, and of a C function that no library of the type has,
+// where the program can call it: directly, only from a function value, or only through an interface that it implements. A function that nothing
+// calls is not looked for, so its absence is no failure. The fields of the type are given to the open.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> no library: libraryNotFound(mx-no-such-library.dll, os error 126)
+//> a called function: symbolNotFound(mx_called)
+//> a function value: symbolNotFound(mx_valued)
+//> a requirement: symbolNotFound(mx_required)
+//> one that nothing calls: opened, abs 4
+//> the second library: 5 of first and 2
+
+typealias Taken = int(0 to 100)
+
+interface Counts
+	function mx_required(mutates self, n CInt) returns CInt throws ForeignError
+end 'Counts'
+
+foreign type NoLibrary has library ["ucrtbase.dll", "mx-no-such-library.dll"]
+	foreign function abs(n CInt) returns CInt
+end 'NoLibrary'
+
+foreign type Called has library "ucrtbase.dll"
+	foreign function mx_called(n CInt) returns CInt
+end 'Called'
+
+foreign type Valued has library "ucrtbase.dll"
+	foreign function mx_valued(n CInt) returns CInt
+end 'Valued'
+
+foreign type Required has library "ucrtbase.dll"
+	foreign function mx_required(n CInt) returns CInt
+end 'Required'
+
+extension Required implements Counts
+end 'Required'
+
+foreign type Uncalled has library "ucrtbase.dll"
+	foreign function mx_uncalled(n CInt) returns CInt
+	foreign function abs(n CInt) returns CInt
+end 'Uncalled'
+
+foreign type Named has library ["kernel32.dll", "ucrtbase.dll"]
+	export let name as String
+	export var taken as Taken
+	foreign function labs(n CLong) returns CLong
+end 'Named'
+
+typealias Asking = function(mutates Valued, CInt) returns CInt
+
+function counted(mutates counts T) uses T returns String where T implements Counts
+	let given = try counts.mx_required(1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'counted'
+
+function valued(asking Asking) returns String
+	var c = try Valued.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = asking(c, 1)
+	c.close()
+	return "opened, {n}"
+end 'valued'
+
+function noLibrary() returns String
+	var c = try NoLibrary.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.abs(1) otherwise 0
+	c.close()
+	return "opened, {n}"
+end 'noLibrary'
+
+function called() returns String
+	var c = try Called.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.mx_called(1) otherwise 0
+	c.close()
+	return "opened, {n}"
+end 'called'
+
+function required() returns String
+	var c = try Required.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let text = counted(c)
+	c.close()
+	return "opened, {text}"
+end 'required'
+
+function uncalled() returns String
+	var c = try Uncalled.open() otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.abs(-4) otherwise 0
+	c.close()
+	return "opened, abs {n}"
+end 'uncalled'
+
+function named(name String) returns String
+	var c = try Named.open(name.clone(), taken: 1) otherwise (e) 'failed'
+		return openText(e)
+	end 'failed'
+	let n = try c.labs(-5) otherwise 0
+	c.taken = try c.taken + 1 otherwise panic("a count of 1 has a next")
+	let text = "{n} of {c.name} and {c.taken}"
+	c.close()
+	return text
+end 'named'
+
+function main() returns ExitCode
+	print("no library: {noLibrary()}\n")
+	print("a called function: {called()}\n")
+	print("a function value: {valued(function(c, n) gives try c.mx_valued(n) otherwise 0)}\n")
+	print("a requirement: {required()}\n")
+	print("one that nothing calls: {uncalled()}\n")
+	print("the second library: {named("first")}\n")
+	return 0
+end 'main'

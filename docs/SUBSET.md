@@ -13,7 +13,9 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   `is noncopyable` right after its name (`type Socket is noncopyable`; never an `enum`), which takes `Copyable` from it,
   and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
   destructors"). A `service` is a `type` written with `service` in place of `type`
-  (see "Services").
+  (see "Services"). A `foreign type`, on x64-windows, is a C library that a worker process runs: its `foreign function`s
+  have no body, the compiler supplies its `open`, `close` and `lastError`, and every call of C waits (LANGUAGE_REFERENCE.md,
+  "Foreign Libraries").
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.
 - Function values (see "Function values"): a function type, named by a typealias
@@ -4969,9 +4971,9 @@ whitespace, more blank lines anywhere, CRLF line endings, a missing final newlin
   of them in the order of the text, and one before the code of its line goes on the line above, as does one between the
   `export`, `public` and `static` that open the line.
 - A header ends with its clauses: a `has` clause (a service's stop policy, a message's backlog policy, a parallel loop's
-  workers) and then any `requires` clauses (a function's, an interface requirement's, a `while`'s). The lexer makes no
-  `Newline` and no `Indent` for a line that begins with `requires`, or with `has` and a name, so it continues the line
-  before it: a clause is the same tokens on its declaration's line and on a line of its own one tab deeper (a continuing
+  workers, a foreign type's library) and then any `requires` clauses (a function's, an interface requirement's, a
+  `while`'s). The lexer makes no `Newline` and no `Indent` for a line that begins with `requires`, or with `has` and a
+  name, so it continues the line before it: a clause is the same tokens on its declaration's line and on a line of its own one tab deeper (a continuing
   line deeper than that is `E2001`, and one no deeper than its declaration is the parser's generic `E2010`), and a
   declaration may use both. `fmt` writes the clauses on the declaration's line where that line is at most 120 columns:
   its indentation (a tab as four), the declaration, every clause and a loop's label, a comment at its end not counted. Else it writes each clause on a line of its own, a loop's label after the last. It decides

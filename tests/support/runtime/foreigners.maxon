@@ -1,0 +1,152 @@
+// What a test of a foreign library's worker (runtime/foreign.maxon) calls C functions with: stubs written by hand, each of a number of
+// words, as the compiler writes one for each signature of a foreign function, and the steps of a call.
+
+// Windows alone has the worker: what follows is compiled for it alone, as the runtime's own file is.
+#if os(Windows)
+	// JOBOBJECT_BASIC_LIMIT_INFORMATION's ActiveProcessLimit, in the record that jobLimitsSet writes, and the flag that says it is given.
+	let jobActiveProcess = 8 as Count
+
+	let jobActiveProcessOffset = 40 as Count
+
+	// The indexes that addressInC looks its two functions up as, past those of a test.
+	let moduleIndex = 100 as Count
+
+	let addressIndex = 101 as Count
+
+	// stubArgument is an argument word of the record that a stub is called with.
+	export function stubArgument(record Count, index Count) returns Count
+		return __Raw.loadWord(record, offset: headedBytes(foreignCallArgumentsOffset, count: index, each: wordBytes))
+	end 'stubArgument'
+
+	// calledFunction is the address of the function that a stub calls, with errno cleared.
+	export function calledFunction(record Count) returns Count
+		__Raw.storeWord32(__Raw.loadWord(record, offset: foreignCallErrnoPlaceOffset), offset: 0, value: 0)
+		return __Raw.loadWord(record, offset: foreignCallFunctionOffset)
+	end 'calledFunction'
+
+	// answered leaves the errors of a call that gave result in the record, and gives the result.
+	export function answered(record Count, result Count) returns Count
+		__Raw.storeWord(record, offset: foreignCallLastErrorOffset, value: win32Error())
+		__Raw.storeWord(record, offset: foreignCallErrnoOffset, value: __Raw.loadWord32(__Raw.loadWord(record, offset: foreignCallErrnoPlaceOffset), offset: 0))
+		return result
+	end 'answered'
+
+	function stubOfNone(record Count) returns Count
+		return answered(record, result: __Raw.callHost0(calledFunction(record)))
+	end 'stubOfNone'
+
+	function stubOfOne(record Count) returns Count
+		return answered(record, result: __Raw.callHost1(calledFunction(record), arg1: stubArgument(record, index: 0)))
+	end 'stubOfOne'
+
+	function stubOfTwo(record Count) returns Count
+		return answered(record, result: __Raw.callHost2(calledFunction(record), arg1: stubArgument(record, index: 0), arg2: stubArgument(record, index: 1)))
+	end 'stubOfTwo'
+
+	function stubOfThree(record Count) returns Count
+		return answered(record, result: __Raw.callHost3(calledFunction(record), arg1: stubArgument(record, index: 0), arg2: stubArgument(record, index: 1), arg3: stubArgument(record, index: 2)))
+	end 'stubOfThree'
+
+	function stubOfFour(record Count) returns Count
+		return answered(record, result: __Raw.callHost4(calledFunction(record), arg1: stubArgument(record, index: 0), arg2: stubArgument(record, index: 1), arg3: stubArgument(record, index: 2), arg4: stubArgument(record, index: 3)))
+	end 'stubOfFour'
+
+	// stubOf is the stub of a function of a number of words.
+	export function stubOf(words Count) returns Count
+		if words == 0 then return __Raw.codeAddress("stubOfNone")
+		if words == 1 then return __Raw.codeAddress("stubOfOne")
+		if words == 2 then return __Raw.codeAddress("stubOfTwo")
+		if words == 3 then return __Raw.codeAddress("stubOfThree")
+		if words == 4 then return __Raw.codeAddress("stubOfFour")
+		panic("the test has no stub of {words} words")
+	end 'stubOf'
+
+	// done fails the test unless a step gave foreignOk.
+	export function done(worker Count, status Count, step String)
+		if status != foreignOk then panic("{step} gave the status {status} and the detail {foreignDetail(worker)}")
+	end 'done'
+
+	// workerOf is a worker with a library loaded.
+	export function workerOf(library String) returns Count
+		let worker = foreignOpen()
+		done(worker, status: foreignLoad(worker, library: library), step: "the load of {library}")
+		return worker
+	end 'workerOf'
+
+	// lookUpNamed looks up the function of a name as the function of an index, and gives the status.
+	export function lookUpNamed(worker Count, index Count, name String, stub Count) returns Count
+		return foreignLookUp(worker, index: index, name: __Raw.stringBytes(name), length: __Raw.stringLength(name), stub: stub)
+	end 'lookUpNamed'
+
+	// known looks up the function of a name and of a number of words as the function of an index.
+	export function known(worker Count, index Count, name String, words Count)
+		done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stubOf(words)), step: "the look up of {name}")
+	end 'known'
+
+	// callOfWords calls the function of an index with a number of words, the first two given and the others 0, and gives the status.
+	export function callOfWords(worker Count, index Count, words Count, first Count = 0, second Count = 0) returns Count
+		let begun = foreignBegin(worker, arguments: words)
+		if begun != foreignOk then return begun
+		for i in 0 upto words 'words'
+			foreignWord(worker, index: i, value: first if i == 0 else second if i == 1 else 0)
+		end 'words'
+		return foreignCall(worker, index: index, givesText: 0)
+	end 'callOfWords'
+
+	// callOfTexts calls the function of an index for a text, with one text or two lent, and gives the status.
+	export function callOfTexts(worker Count, index Count, first String, second String) returns Count
+		done(worker, status: foreignBegin(worker, arguments: 2), step: "the begin of a call of two texts")
+		done(worker, status: foreignText(worker, index: 0, text: first), step: "the first text")
+		done(worker, status: foreignText(worker, index: 1, text: second), step: "the second text")
+		return foreignCall(worker, index: index, givesText: 1)
+	end 'callOfTexts'
+
+	// addressInC is the address that a function of ucrtbase.dll has in a worker that loaded kernel32.dll.
+	export function addressInC(worker Count, name String) returns Count
+		known(worker, index: moduleIndex, name: "GetModuleHandleA", words: 1)
+		known(worker, index: addressIndex, name: "GetProcAddress", words: 2)
+		return wordOfText(worker, index: addressIndex, word: wordOfText(worker, index: moduleIndex, word: 0, text: "ucrtbase.dll"), text: name)
+	end 'addressInC'
+
+	// wordOfText calls the function of an index with a word and a text, or with a text alone where the word is 0, and gives the result word.
+	function wordOfText(worker Count, index Count, word Count, text String) returns Count
+		let words = 1 if word == 0 else 2
+		done(worker, status: foreignBegin(worker, arguments: words), step: "the begin of a call of a text")
+		if word != 0 then foreignWord(worker, index: 0, value: word)
+		done(worker, status: foreignText(worker, index: words - 1, text: text), step: "the text of a call")
+		done(worker, status: foreignCall(worker, index: index, givesText: 0), step: "the call with {text}")
+		return foreignResult(worker)
+	end 'wordOfText'
+
+	// endingName says how a worker ended by the status of a request.
+	export function endingName(worker Count, status Count) returns String
+		if status == foreignCrashed then return "crashed {foreignDetail(worker)}"
+		if status == foreignExited then return "exited {foreignDetail(worker)}"
+		if status == foreignEnded then return "ended"
+		if status == foreignNotStarted then return "not started"
+		return "the status {status}"
+	end 'endingName'
+
+	// processKept is a handle of a worker's process that stays when the worker's record is given back.
+	export function processKept(worker Count) returns Count
+		var kept = 0 as Count
+		if dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: __Raw.loadWord(worker, offset: foreignProcess), arg3: thisProcessHandle, arg4: __Raw.addressOf(kept), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 then panic("the handle of a worker's process was not given again")
+		return kept
+	end 'processKept'
+
+	// endedAlready is whether the process of a handle has ended by now, without a wait.
+	export function endedAlready(process Count) returns bool
+		return dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: 0)) == waitObjectSignalled
+	end 'endedAlready'
+
+	// joinJobOfOne puts this process in a job that holds one process, so that the system refuses it every start of another.
+	export function joinJobOfOne()
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		let record = allocUncounted(jobRecordBytes)
+		__Raw.storeWord32(record, offset: jobLimitFlagsOffset, value: jobActiveProcess)
+		__Raw.storeWord32(record, offset: jobActiveProcessOffset, value: 1)
+		if dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobExtendedLimitInformation, arg3: record, arg4: jobRecordBytes)) == 0 then panic("the job of one process was not made")
+		freeUncounted(record)
+		if not ntSuccess(jobJoinStatus(job, process: currentProcess)) then panic("the test did not join its job")
+	end 'joinJobOfOne'
+#endif

@@ -1549,6 +1549,36 @@ function storeDeclSurface(mutates w table.CacheWriter, mutates held HeldPlaces, 
 	storePlace(w, held: held, v: v.at as Count, field: "ast.DeclSurface.at")
 end 'storeDeclSurface'
 
+function storeDeclaredBody(mutates w table.CacheWriter, mutates held HeldPlaces, v DeclaredBody)
+	match v 'v'
+		written(p0) then storeDeclaredBodyWritten(w, held: held, p0: p0)
+		foreign(p0) then storeDeclaredBodyForeign(w, p0: p0)
+	end 'v'
+end 'storeDeclaredBody'
+
+function storeDeclaredBodyWritten(mutates w table.CacheWriter, mutates held HeldPlaces, p0 WrittenBody)
+	w.word8(0 as Word64)
+	storeWrittenBody(w, held: held, v: p0)
+end 'storeDeclaredBodyWritten'
+
+function storeDeclaredBodyForeign(mutates w table.CacheWriter, p0 ForeignMember)
+	w.word8(1 as Word64)
+	w.word8(p0.ordinal as Word64)
+end 'storeDeclaredBodyForeign'
+
+function loadDeclaredBody(mutates r table.CacheReader) returns DeclaredBody
+	let tag = r.word8()
+	if tag == 0 'written'
+		let theText = WrittenBody.cacheLoad(r)
+		return DeclaredBody.written(theText)
+	end 'written'
+	if tag == 1 'foreign'
+		let theMember = try ForeignMember.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ForeignMember is out of its range")
+		return DeclaredBody.foreign(theMember)
+	end 'foreign'
+	panic("cache: a stored DeclaredBody has no case {tag}")
+end 'loadDeclaredBody'
+
 function storeDefaultKeeps(mutates w table.CacheWriter, v DefaultKeeps)
 	storeKeptPlaces(w, v: v.place)
 	storeKeptPlaces(w, v: v.borrows)
@@ -1736,9 +1766,7 @@ function storeFuncEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeArrayOfWitness(w, held: held, v: v.witnesses)
 	w.word16(v.intrinsic.ordinal as Word64)
 	w.text(v.linkName)
-	storePlace(w, held: held, v: v.bodyRef as Count, field: "ast.FuncEntry.bodyRef")
-	storePlace(w, held: held, v: v.requiresRef as Count, field: "ast.FuncEntry.requiresRef")
-	storePlace(w, held: held, v: v.endNode as Count, field: "ast.FuncEntry.endNode")
+	storeDeclaredBody(w, held: held, v: v.declaredBody)
 	w.flag(v.isTest)
 	storeTypePlace(w, held: held, v: v.extendedIface, field: "ast.FuncEntry.extendedIface")
 	w.word64(v.conditionalBounds as Word64)
@@ -1797,9 +1825,7 @@ extension FuncEntry
 		let theWitnesses = loadArrayOfWitness(r)
 		let theIntrinsic = try Intrinsic.fromRawValue(r.word16() as Count) otherwise panic("cache: a stored Intrinsic is out of its range")
 		let theLinkName = r.text()
-		let theBodyRef = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
-		let theRequiresRef = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
-		let theEndNode = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theDeclaredBody = loadDeclaredBody(r)
 		let theIsTest = r.flag()
 		let theExtendedIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theConditionalBounds = r.word64() as Count
@@ -1818,7 +1844,7 @@ extension FuncEntry
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theParamNames = MemberRoster.of(theParams)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, requiresRef: theRequiresRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, holds: theHolds, heldParams: theHeldParams, holdsDefault: theHoldsDefault, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, declaredBody: theDeclaredBody, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, holds: theHolds, heldParams: theHeldParams, holdsDefault: theHoldsDefault, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -4941,6 +4967,7 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeDeclRef(w, v: v.decl)
 	w.flag(v.isNoncopyable)
 	w.flag(v.isService)
+	w.flag(v.isForeign)
 	w.word8(v.stopEnd.ordinal as Word64)
 	storeTypePlace(w, held: held, v: v.stopPolicy, field: "ast.TypeEntry.stopPolicy")
 	w.word64(v.stopField as Word64)
@@ -5004,6 +5031,7 @@ extension TypeEntry
 		let theDecl = DeclRef.cacheLoad(r)
 		let theIsNoncopyable = r.flag()
 		let theIsService = r.flag()
+		let theIsForeign = r.flag()
 		let theStopEnd = try StopEnd.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored StopEnd is out of its range")
 		let theStopPolicy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theStopField = r.word64() as Count
@@ -5050,7 +5078,7 @@ extension TypeEntry
 		let theCaseRoster = MemberRoster.of(theCases)
 		let theMethodRoster = MemberRoster.of(theMethods)
 		let theSigRoster = MemberRoster.of(theSigs)
-		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestTy: theRequestTy, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
+		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, isForeign: theIsForeign, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestTy: theRequestTy, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
 
@@ -5197,6 +5225,21 @@ extension Witness
 		return Witness{argTy: theArgTy, ifaceTy: theIfaceTy, module: theModule, carries: theCarries}
 	end 'cacheLoad'
 end 'Witness'
+
+function storeWrittenBody(mutates w table.CacheWriter, mutates held HeldPlaces, v WrittenBody)
+	storePlace(w, held: held, v: v.statements as Count, field: "ast.WrittenBody.statements")
+	storePlace(w, held: held, v: v.requiresList as Count, field: "ast.WrittenBody.requiresList")
+	storePlace(w, held: held, v: v.closer as Count, field: "ast.WrittenBody.closer")
+end 'storeWrittenBody'
+
+extension WrittenBody
+	static function cacheLoad(mutates r table.CacheReader) returns WrittenBody
+		let theStatements = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theRequiresList = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theCloser = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		return WrittenBody{statements: theStatements, requiresList: theRequiresList, closer: theCloser}
+	end 'cacheLoad'
+end 'WrittenBody'
 
 function storeWrittenOver(mutates w table.CacheWriter, mutates held HeldPlaces, v WrittenOver)
 	storePlace(w, held: held, v: v.node as Count, field: "ast.WrittenOver.node")

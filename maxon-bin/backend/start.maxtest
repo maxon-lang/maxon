@@ -68,6 +68,43 @@ test 'the start unit of a build given --heap-profile holds the path of its .mxhe
 	if dataSymbolAt(plain, symbol: heapProfileBuildIdSymbol).isSome() or dataSymbolAt(plain, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath)).isSome() then panic("a plain build has the heap profile's data")
 end
 
+// fixupOf is where the unit's code first names a symbol.
+function fixupOf(u CodeUnit, symbol String) returns Option with Count
+	for fixup in u.asm.symbolFixups 'fixups'
+		if fixup.symbol == symbol then return Option.some(fixup.pos)
+	end 'fixups'
+	return Option.none
+end 'fixupOf'
+
+// codeDefined is whether the unit defines the code of a symbol.
+function codeDefined(u CodeUnit, symbol String) returns bool
+	for def in u.codeSymbols 'symbols'
+		if def.symbol == symbol then return true
+	end 'symbols'
+	return false
+end 'codeDefined'
+
+test 'the entry calls the life of a worker of a foreign library where the program has one alone, before it names its fault handler'
+	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
+	let serve = ir.rtSymbol(ir.Rt.rtServeForeign)
+	let plain = startUnitOf(windows, coverage: Option.none, heapProfile: Option.none)
+	if fixupOf(plain, symbol: serve).isSome() then panic("the entry of a plain build calls {serve}")
+	if codeDefined(plain, symbol: workerConsoleSymbol) then panic("a plain build has the console handler of a worker")
+	var options = RuntimeOptions.make(false)
+	options.servesForeign = true
+	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none), options: options, target: windows)
+	let call = match consumes fixupOf(u, symbol: serve) 'call'
+		some(at) gives at
+		none gives panic("the entry does not call {serve}")
+	end 'call'
+	let handler = match consumes fixupOf(u, symbol: faultSymbol) 'handler'
+		some(at) gives at
+		none gives panic("the entry does not name its fault handler")
+	end 'handler'
+	if call >= handler then panic("the entry names its fault handler before it calls {serve}")
+	if not fixupOf(u, symbol: workerConsoleSymbol).isSome() or not codeDefined(u, symbol: workerConsoleSymbol) then panic("the entry does not give {serve} the worker's console handler")
+end
+
 test 'the path of a coverage build follows the last counter of its image'
 	let linux = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)
 	var runs = CoverageRunList.create(0)

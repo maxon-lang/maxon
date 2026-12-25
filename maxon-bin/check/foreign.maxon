@@ -1,0 +1,197 @@
+// A foreign type: the members the compiler supplies it, what of its C functions crosses, and the rules of its fields and of
+// the clause that names its libraries. Its C functions have no body to check.
+
+// refusesForeignTarget refuses td, a foreign type, where the target calls into no C library (E3104), once at its
+// declaration, and is whether it did.
+function refusesForeignTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList) returns bool
+	if ast.foreignCallsAvailable(p, reads: c.reads) then return false
+	let compiled = p.targetReadBy(c.reads).clone()
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errTargetUnsupported, cause: diag.ErrorCause.targetLacksEntry, msg: "'{td.name}' is a foreign type, whose calls into a C library run only on x64-windows, not on {compiled.name()}: declare it inside '#if os(Windows) and arch(x64)'", errs: errs)
+	return true
+end 'refusesForeignTarget'
+
+// supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, and its `lastError`.
+// Both stand before the other types' declarations ask what a value of it lacks.
+function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	var close = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close)
+	close.isDestructor = true
+	close.hasReceiver = true
+	close.selfConv = ast.Convention.convDestructs
+	close.retTy = p.builtins.voidTy
+	let closeId = keepForeignEntry(c, ms: ms, tid: tid, entry: close, waits: true, declared: declared)
+	ms.types.openEntry(tid).dropFunc = closeId
+	var lastError = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError)
+	lastError.hasReceiver = true
+	lastError.selfConv = ast.Convention.convLet
+	lastError.retTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignLastErrorName)
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: lastError, waits: false, declared: declared)
+end 'supplyForeignEnd'
+
+// supplyForeignOpens gives each foreign type of the module its `open`, whose parameters are its fields in order, once every
+// field has its type, one that its default gives it included.
+function supplyForeignOpens(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates declared ast.FuncIDList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		match p.moduleAt(c.modIdx).declAt(i as Count) 'k'
+			typeDecl(td) then supplyForeignOpen(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), declared: declared)
+			funcDecl or
+			constDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl or
+			extensionDecl then break
+		end 'k'
+	end 'decls'
+end 'supplyForeignOpens'
+
+function supplyForeignOpen(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	// A type that has no `close` was refused before it was given its members.
+	if td.foreignWord == "" or not ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.ForeignMember.close.name).isSome() then return
+	var open = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.open)
+	open.isStatic = true
+	open.retTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	open.errTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignOpenErrorName)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'fields'
+		let field = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).clone()
+		let conv = ast.Convention.convConsumes if ast.isManagedType(ms.types, reads: p.types, t: field.ty) else ast.Convention.convLet
+		var spec = ast.ParamSpec.withDefault(field.name.clone(), ty: field.ty, conv: conv, defaultExpr: field.defaultExpr if field.hasDefault else 0 as ast.NodeID, callerLocation: ast.CallerLocation.none)
+		spec.brand = field.brand
+		open.paramTypes.push(field.ty)
+		open.addParam(spec)
+	end 'fields'
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: open, waits: true, declared: declared)
+end 'supplyForeignOpen'
+
+// foreignEntry is the entry of the member that the compiler supplies the foreign type tid, which has no declaration.
+function foreignEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember) returns ast.FuncEntry
+	var entry = ast.FuncEntry.make(member.name.clone(), visibility: td.visibility.clone(), module: c.modID, nodeID: 0 as ast.NodeID)
+	entry.ownerTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	entry.setDeclared(ast.DeclaredBody.foreign(member))
+	entry.paramsKnown = true
+	return entry
+end 'foreignEntry'
+
+// keepForeignEntry gives the foreign type tid the member entry, which waits where waits says, as the runtime's call that it
+// becomes does.
+function keepForeignEntry(mutates c Checker, mutates ms ast.ModuleState, tid ast.TypeID, consumes entry ast.FuncEntry, waits bool, mutates declared ast.FuncIDList) returns ast.FuncID
+	let name = entry.name.clone()
+	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
+	ms.types.openEntry(tid).addMethod(ast.MethodRef.make(name, func: fid))
+	c.waits.insert(fid as Count, value: WaitFact.make(waits, calls: WaitCallList.create(0), bounds: WaitBoundList.create(0)))
+	declared.push(fid)
+	return fid
+end 'keepForeignEntry'
+
+// refusesForeignConventions refuses each parameter of the C function f that writes a convention, since C takes values alone
+// (E3934), and is whether it did.
+function refusesForeignConventions(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, mutates errs diag.ErrorList) returns bool
+	var refused = false
+	for param in f.params 'params'
+		let written = param.lazy.clone() if param.lazy != "" else param.convention.clone()
+		if written == "" then continue 'params'
+		failForeignCrossing(c, p: p, ms: ms, at: param.id, subject: "'{written}' on the parameter '{param.name}'", consequence: false, errs: errs)
+		refused = true
+	end 'params'
+	return refused
+end 'refusesForeignConventions'
+
+// refusesUncrossed refuses each parameter and the result of the C function f, of the types types and ret, that does not cross
+// to C (E3934), and is whether it did.
+function refusesUncrossed(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, ret ast.TypeID, mutates errs diag.ErrorList) returns bool
+	var refused = false
+	for (i, param) in f.params.enumerated() 'params'
+		let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i as Count)
+		if ast.parameterCType(p, ms: ms, t: t).isSome() then continue 'params'
+		failForeignCrossing(c, p: p, ms: ms, at: param.id, subject: "the type '{nameOfType(p, ms: ms, t: t)}' of the parameter '{param.name}'", consequence: restsOnRefusal(p, ms: ms, t: t), errs: errs)
+		refused = true
+	end 'params'
+	if ret != p.builtins.voidTy and not ast.resultCType(p, ms: ms, t: ret).isSome() 'result'
+		failForeignCrossing(c, p: p, ms: ms, at: f.id, subject: "the result type '{nameOfType(p, ms: ms, t: ret)}' of '{f.name}'", consequence: restsOnRefusal(p, ms: ms, t: ret), errs: errs)
+		refused = true
+	end 'result'
+	return refused
+end 'refusesUncrossed'
+
+// restsOnRefusal is whether an error refused the declaration of t or of a typealias it implements: a refused `implements`
+// leaves a typealias without the link that would carry it to a C type.
+function restsOnRefusal(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	var at = t
+	while at != ast.noType 'chain'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: at)
+		if entry.hasDecl and ast.declRefused(p, ms: ms, ref: entry.decl) then return true
+		at = entry.supertype
+	end 'chain'
+	return false
+end 'restsOnRefusal'
+
+// failForeignCrossing refuses at the node at what subject names, as a consequence of an error already reported where
+// consequence says so.
+function failForeignCrossing(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes subject String, consequence bool, mutates errs diag.ErrorList)
+	let scalars = ast.ForeignScalar.allCaseNames.joined(separator: ", ")
+	let off = offsetOf(c, p: p, ms: ms, node: at)
+	let msg = "{subject} does not cross to C: a parameter is passed by value, as one of {scalars} of module 'foreign' or a typealias that implements one, bool, String or WideText; a result is one of these C types, bool, String or 'Option with String'"
+	if consequence 'told'
+		diag.pushConsequence(errs, code: diag.errNotForeignCrossing, message: msg, module: c.modID, offset: off)
+		return
+	end 'told'
+	checkFail(c.modID, off: off, code: diag.errNotForeignCrossing, msg: msg, errs: errs)
+end 'failForeignCrossing'
+
+// checkForeignFunction declares the receiver and the parameters of the C function f, which has no body, as locals its
+// lowering takes, and notes that a call of it waits, as a call into the kernel does.
+function checkForeignFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	openFunctionCheck(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+	c.waitNotes.push(WaitNote.waits)
+	finishFunction(c, node: f.id)
+end 'checkForeignFunction'
+
+// checkForeignType holds the fields of the foreign type tid to what its `close` can end, and its clause to the libraries it
+// may name.
+function checkForeignType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'fields'
+		let field = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).clone()
+		if field.ty == ast.noType or not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: field.ty).missing then continue 'fields'
+		let written = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errForeignFieldEnded, msg: "the field '{field.name}' of the foreign type '{td.name}' holds a '{nameOfType(p, ms: ms, t: field.ty)}', which must be ended, and the 'close' of a foreign value ends its worker and nothing else: hold it outside '{td.name}'", errs: errs)
+	end 'fields'
+	if ast.foreignCallsAvailable(p, reads: c.reads) then checkForeignLibraries(c, p: p, ms: ms, td: td, errs: errs)
+end 'checkForeignType'
+
+function checkForeignLibraries(c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
+	var libraries as ast.ForeignLibraries
+	match consumes ast.foreignLibraries(p, ms: ms, td: td) 'named'
+		some(found) then libraries = found
+		none then return
+	end 'named'
+	if libraries.isEmpty() then failForeignLibraryName(c, p: p, ms: ms, at: td.library, errs: errs)
+	for library in libraries 'libraries'
+		var name as String
+		match library.name 'text'
+			some(text) then name = text.clone()
+			none then name = ""
+		end 'text'
+		if name == "" 'unnamed'
+			failForeignLibraryName(c, p: p, ms: ms, at: library.at, errs: errs)
+			continue 'libraries'
+		end 'unnamed'
+		if isStaticLibraryName(name) 'static'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: library.at), code: diag.errStaticForeignLibrary, msg: "'{name}' is a static library, which is not supported yet: name a dynamic library, a '.dll'", errs: errs)
+		end 'static'
+	end 'libraries'
+end 'checkForeignLibraries'
+
+function failForeignLibraryName(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errForeignLibraryName, msg: "the library of a foreign type is a String known at compile time, or an array of them: a literal or a constant, with at least one name and no empty one", errs: errs)
+end 'failForeignLibraryName'
+
+// The extensions of the static libraries of the target's linker and of the other systems', which no worker can load.
+let staticLibraryExtensions = [".lib", ".a"]
+
+function isStaticLibraryName(name String) returns bool
+	let lowered = name.toLower()
+	for suffix in staticLibraryExtensions 'extensions'
+		if lowered.endsWith(suffix) then return true
+	end 'extensions'
+	return false
+end 'isStaticLibraryName'

@@ -1,0 +1,76 @@
+// What the status of a request to a foreign type's worker says, and the errors that a program meets for it.
+
+#if os(Windows)
+	// WorkerStatus is the status of a request: the foreignOk to foreignNotStarted rows of maxon-bin/backend/abi.tsv, in the order
+	// of their values.
+	enum WorkerStatus
+		done
+		nullText
+		notFound
+		tooLarge
+		holdsZero
+		crashed
+		exited
+		ended
+		notStarted
+	end 'WorkerStatus'
+
+	let utf16UnitBytes = 2
+
+	function statusOf(status Count) returns WorkerStatus
+		return try WorkerStatus.fromRawValue(status) otherwise panic("a request to a foreign library's worker has a status of the runtime's")
+	end 'statusOf'
+
+	// held fails with the error of a request of a call that was not done.
+	function held(worker Count, status Count, cName String) throws ForeignError
+		match statusOf(status) 'status'
+			done then return
+			tooLarge then throw ForeignError.tooLarge(cName.clone())
+			holdsZero then throw ForeignError.textHoldsZero
+			crashed then throw ForeignError.crashed(doubleWord(__Builtins.foreignDetail(worker)) as WorkerExitCode)
+			exited then throw ForeignError.exited(doubleWord(__Builtins.foreignDetail(worker)) as WorkerExitCode)
+			ended then throw ForeignError.ended
+			nullText or
+			notFound or
+			notStarted panic("a call of a foreign function has a status that no call has")
+		end 'status'
+	end 'held'
+
+	function doubleWord(word Count) returns CUint32
+		return try word as CUint32 otherwise panic("a double word of the system's is past 32 bits")
+	end 'doubleWord'
+
+	// openFailure is the failure of an open whose request had a status: missing where what it asked for is not there, and else
+	// that the worker is none that calls can go to, whose end during says the time of.
+	function openFailure(status WorkerStatus, detail Count, consumes missing ForeignOpenError, during String) returns ForeignOpenError
+		return match status 'status'
+			notFound or
+			holdsZero gives missing
+			crashed gives ForeignOpenError.workerNotStarted("the worker process crashed with code {detail} {during}")
+			exited gives ForeignOpenError.workerNotStarted("the worker process exited with code {detail} {during}")
+			ended gives ForeignOpenError.workerNotStarted("the worker process had ended {during}")
+			tooLarge gives ForeignOpenError.workerNotStarted("the machine had no memory {during}")
+			done or
+			nullText or
+			notStarted gives panic("a request of the open of a foreign type has a status that none has")
+		end 'status'
+	end 'openFailure'
+
+	function missingReason(status WorkerStatus, detail Count) returns String
+		return "the name holds a zero byte" if status == WorkerStatus.holdsZero else systemReason(detail)
+	end 'missingReason'
+
+	function systemReason(code Count) returns String
+		return "os error {code}"
+	end 'systemReason'
+
+	// holdsZero is whether a U+0000 stands before the terminator of a text, where C would end it.
+	function holdsZero(text WideText) returns bool
+		var at = 0 as Count
+		while at + utf16UnitBytes < text.units.count() 'units'
+			if text.units.get(at) == 0 and text.units.get(at + 1) == 0 then return true
+			at = at + utf16UnitBytes
+		end 'units'
+		return false
+	end 'holdsZero'
+#endif

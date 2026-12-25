@@ -1,0 +1,65 @@
+// The close of a foreign library's worker asks for its end and gives it a time to end by itself, with C's exit code. A worker that a
+// library holds past that time, here by a function that C's exit runs and that never returns, is ended by force and has ended when the
+// close goes on, so that no file or library that it held is still in use. The steps of the close are called with a short time, and its own
+// is told.
+// Windows alone has the worker.
+// with: runtime/foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a worker that ends by itself: ended already: true, with 0, within its time: true
+//> a worker that never would: ended already: true, with 1, within its time: false
+//> the time that a close gives: 5000 ms
+
+#if os(Windows)
+	let atExitIndex = 0 as Count
+
+	let shortMs = 300 as Count
+
+	let longMs = 20000 as Count
+
+	let nanosOfAMs = 1000000 as Count
+
+	let foreverMs = 0xFFFFFFFF as Count
+
+	// staysAtExit is a stub of _crt_atexit that has C's exit call rests.
+	function staysAtExit(record Count) returns Count
+		return answered(record, result: __Raw.callHost1(calledFunction(record), arg1: __Raw.codeAddress("rests")))
+	end 'staysAtExit'
+
+	function rests() returns Count
+		return __Raw.callImport1("Sleep", arg1: foreverMs)
+	end 'rests'
+
+	// endOf ends a worker, which may hold its own end, in a time, and says how it ended.
+	function endOf(holds bool, ms Count) returns String
+		let worker = workerOf("ucrtbase.dll")
+		if holds 'held'
+			done(worker, status: lookUpNamed(worker, index: atExitIndex, name: "_crt_atexit", stub: __Raw.codeAddress("staysAtExit")), step: "the look up of _crt_atexit")
+			done(worker, status: callOfWords(worker, index: atExitIndex, words: 0), step: "_crt_atexit")
+		end 'held'
+		let process = processKept(worker)
+		let begun = monotonicNanos()
+		foreignLetEnd(worker, millis: ms)
+		let within = __Raw.wrappingSub(monotonicNanos(), right: begun) / nanosOfAMs < ms
+		let ended = endedAlready(process)
+		foreignClose(worker)
+		var code = 0 as Count
+		if dword(__Raw.callImport2("GetExitCodeProcess", arg1: process, arg2: __Raw.addressOf(code))) == 0 then panic("the worker has no exit code")
+		closeHandle(process)
+		return "ended already: {ended}, with {code}, within its time: {within}"
+	end 'endOf'
+
+	function harness() returns ExitCode
+		print("a worker that ends by itself: {endOf(false, ms: longMs)}\n")
+		print("a worker that never would: {endOf(true, ms: shortMs)}\n")
+		print("the time that a close gives: {foreignCloseMillis} ms\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

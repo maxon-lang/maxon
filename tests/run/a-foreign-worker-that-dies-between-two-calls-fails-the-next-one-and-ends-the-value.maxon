@@ -1,0 +1,47 @@
+// A foreign value's worker that dies while no call runs is found by the next call, which fails with the code that the worker ended with. The
+// calls after it say that the value has ended, a close ends it as any other, and a value opened after it works.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> before: 3
+//> the next call: exited(1)
+//> the one after it: ended
+//> a new value: 3
+
+foreign type C has library ["ucrtbase.dll", "kernel32.dll"]
+	foreign function abs(n CInt) returns CInt
+	foreign function GetCurrentProcessId() returns CUint32
+end 'C'
+
+let boundMs = 30000 as WaitDeadlineMs
+
+function asked(mutates c C) returns String
+	let given = try c.abs(-3) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given}"
+end 'asked'
+
+// killed ends the worker of a value from outside and waits until it has ended.
+function killed(mutates c C)
+	let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
+	let pid = try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+	var worker = try Process.open(pid) otherwise panic("the worker does not run")
+	try worker.kill() otherwise panic("the worker was not killed")
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker cannot be waited for")
+	if not (try worker.hasEnded() otherwise false) then panic("the worker did not end")
+	worker.close()
+end 'killed'
+
+function main() returns ExitCode
+	var c = try C.open() otherwise panic("a worker did not start")
+	print("before: {asked(c)}\n")
+	killed(c)
+	print("the next call: {asked(c)}\n")
+	print("the one after it: {asked(c)}\n")
+	c.close()
+	var other = try C.open() otherwise panic("a worker did not start")
+	print("a new value: {asked(other)}\n")
+	other.close()
+	return 0
+end 'main'

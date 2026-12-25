@@ -3,7 +3,7 @@
 title: Patterns & Common Errors
 description: Common code patterns, compile-time and runtime error examples, and best practices for writing Maxon.
 sidebar:
-  order: 17
+  order: 18
 ---
 
 ## Common Patterns

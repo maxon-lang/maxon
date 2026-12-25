@@ -1,0 +1,70 @@
+// A text that C returns and that does not fit in the 1 GiB that a call can pass fails the call with tooLarge and the function's name, after C
+// has run, and the value goes on. The text of 1 GiB is 4 MiB of memory that the worker maps again and again, one view beside the other, so
+// that the test needs those 4 MiB and no more: the program copies nothing of it.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the text of 4 MiB less one byte: 4194303 bytes
+//> the text of 1 GiB: tooLarge(strchr)
+//> the call after it: 3
+
+typealias Address = int(0 to u64.max) implements CUint64
+
+foreign type C has library ["ucrtbase.dll", "kernel32.dll"]
+	foreign function CreateFileMappingA(file Address, security Address, protect CUint32, sizeHigh CUint32, sizeLow CUint32, name Address) returns Address
+	foreign function VirtualAlloc(at Address, bytes CSize, kind CUint32, protect CUint32) returns Address
+	foreign function MapViewOfFileEx(section Address, access CUint32, offsetHigh CUint32, offsetLow CUint32, bytes CSize, at Address) returns Address
+	foreign function memset(at Address, byte CInt, bytes CSize) returns Address
+	foreign function strchr(text Address, sought CInt) returns String
+	foreign function abs(n CInt) returns CInt
+end 'C'
+
+// CreateFileMappingW's file for a section that is of no file, and the protection and the rights that read and write it.
+let noFile = 0xFFFFFFFFFFFFFFFF
+
+let readWrite = 4
+
+let mapReadWrite = 6
+
+let reserveAndCommit = 0x3000
+
+let viewBytes = 0x400000
+
+// As many views as 1 GiB takes.
+let views = 256
+
+// A place that Windows gives to nobody who does not ask for it.
+let place = 0x100000000000
+
+let letter = 0x61
+
+function lengthOf(mutates c C, address Address) returns String
+	let given = try c.strchr(address, sought: letter) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{given.byteLength()} bytes"
+end 'lengthOf'
+
+function run(mutates c C) throws ForeignError
+	let section = try c.CreateFileMappingA(noFile, security: 0, protect: readWrite, sizeHigh: 0, sizeLow: viewBytes, name: 0)
+	for i in 0 upto views 'views'
+		let at = place + i * viewBytes
+		if (try c.MapViewOfFileEx(section, access: mapReadWrite, offsetHigh: 0, offsetLow: 0, bytes: viewBytes, at: at)) != at then panic("the view {i} was not mapped")
+	end 'views'
+	// The text ends at the page after the last view, which is all zeros.
+	let terminator = place + views * viewBytes
+	if (try c.VirtualAlloc(terminator, bytes: 1, kind: reserveAndCommit, protect: readWrite)) != terminator then panic("the text has no end")
+	_ = try c.memset(place, byte: letter, bytes: viewBytes)
+	print("the text of 4 MiB less one byte: {lengthOf(c, address: terminator - viewBytes + 1)}\n")
+	print("the text of 1 GiB: {lengthOf(c, address: place)}\n")
+	print("the call after it: {try c.abs(-3)}\n")
+end 'run'
+
+function main() returns ExitCode
+	var c = try C.open() otherwise panic("a worker did not start")
+	try run(c) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

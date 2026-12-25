@@ -45,9 +45,12 @@ export type RuntimeOptions
 	export var attachable as bool
 	// forModel has the link keep the runtime's functions that the machine model calls and nothing of a program does (schedulerChoice).
 	export var forModel as bool
+	// servesForeign has the entry serve a process started as a foreign library's worker (emitForeignRole). It is set for a program that
+	// can open one alone, so that every other program's entry is without the call.
+	export var servesForeign as bool
 
 	export static function make(countAllocations bool) returns RuntimeOptions
-		return RuntimeOptions{countAllocations: countAllocations, countsInstanceCopies: false, honoursHashEnvironment: false, countsBoundsTests: false, debugStreamNames: "", attachable: false, forModel: false}
+		return RuntimeOptions{countAllocations: countAllocations, countsInstanceCopies: false, honoursHashEnvironment: false, countsBoundsTests: false, debugStreamNames: "", attachable: false, forModel: false, servesForeign: false}
 	end 'make'
 end 'RuntimeOptions'
 
@@ -143,6 +146,7 @@ end 'newRuntimeUnit'
 // functions the entry calls.
 function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
 	let stub = entryStubOf(target)
+	if options.servesForeign and stub != EntryStub.x64Windows then panic("backend: a foreign library's worker is served on x64 Windows alone")
 	if stub == EntryStub.wasm32Wasi then return emitWasmRuntime(calls, options: options, platform: target)
 	let count = options.countAllocations
 	var u = newRuntimeUnit(stub, options: options)
@@ -151,7 +155,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	let entryStart = u.asm.pos()
 	keepDebugStreamNames(u, options: options, a: target.arch)
 	match stub 'entry'
-		x64Windows then emitEntry(u, start: entryStart, count: count)
+		x64Windows then emitEntry(u, start: entryStart, options: options)
 		x64Linux then emitLinuxEntry(u, count: count)
 		arm64Linux then emitArm64LinuxEntry(u, count: count)
 		arm64Macos then emitArm64MacosEntry(u, count: count)
@@ -189,6 +193,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		arm64Macos then emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'interrupt'
+	if options.servesForeign then emitWorkerConsoleHandler(u)
 	if hasSignals(target.system) 'dump'
 		match target.arch 'arch'
 			x64 then emitX64DumpHandler(u)
@@ -247,7 +252,7 @@ end 'callRuntime'
 // into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
 // keepDebugStreamNames may come before the record. The context comes first, so that TlsAlloc is the one call the thread makes
 // with no record of it (callRecordedImport).
-function emitEntry(mutates u CodeUnit, start Count, count bool)
+function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions)
 	x64EnterFrame(u, start: start, below: windowsStubFrameBytes(x64FrameRecordPushes))
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
@@ -262,10 +267,12 @@ function emitEntry(mutates u CodeUnit, start Count, count bool)
 	u.asm.movImm(rcx, imm: stdErrorHandle)
 	callRecordedImport(u, host: ast.HostImport.getStdHandle)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
+	emitPreventErrorDialogs(u)
+	if options.servesForeign then emitForeignRole(u)
 	emitFaultHandlerSetup(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
-	emitRunMainAndExit(u, count: count)
+	emitRunMainAndExit(u, count: options.countAllocations)
 	emitStubPanic(u, at: pastTheTeb, message: tlsSlotPastTheTeb)
 end 'emitEntry'
 
@@ -701,12 +708,11 @@ export let hexDigits = "0123456789abcdef"
 // writes the flags.
 let guaranteeSlot = 32
 
-// emitFaultHandlerSetup keeps the system's dialogs from the program, keeps stack for the fault handler and registers it and the
+// emitFaultHandlerSetup keeps stack for the fault handler and registers it and the
 // last handler, before main runs and after the thread's context is in its slot (callRecordedImport). The last handler is the
 // top-level filter too, as Go's lastcontinuehandler is on windows/386: the system unwinds an exception that no frame takes on a
 // thread's own stack to the thread's start, whose filter ends the process with no continue handler called.
 function emitFaultHandlerSetup(mutates u CodeUnit)
-	emitPreventErrorDialogs(u)
 	emitStackGuarantee(u)
 	u.asm.movImm(rcx, imm: vectoredHandlerFirst)
 	u.asm.leaSymbol(rdx, symbol: faultSymbol)
@@ -717,6 +723,23 @@ function emitFaultHandlerSetup(mutates u CodeUnit)
 	u.asm.leaSymbol(rcx, symbol: lastFaultSymbol)
 	callRecordedImport(u, host: ast.HostImport.setUnhandledExceptionFilter)
 end 'emitFaultHandlerSetup'
+
+// frameUnwindInfo is the UNWIND_INFO of code that keeps the chain of frame pointers, as one word: version 1, no prologue, two codes
+// and rbp the frame's register, then the codes, the last first undone: UWOP_SET_FPREG, which puts rsp at rbp, and UWOP_PUSH_NONVOL of
+// rbp. So the system unwinds a frame of the program's as its epilogue does, whatever the frame's size.
+let frameUnwindInfo = 0x5000030005020001
+
+// emitForeignRole calls the runtime's life of a foreign library's worker, which returns only in a process that was started as none. It
+// comes before the fault handlers are registered: a vectored handler runs ahead of C's own, whose exceptions it would take, and an
+// exception that C leaves is to end the worker with its code. It is given the address of the unwind data of the program's frames, and
+// that of the worker's console handler, whose code (emitWorkerConsoleHandler) is in no other program.
+function emitForeignRole(mutates u CodeUnit)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
+	u.asm.leaData(argWord(), dataOffset: u.data.wordOffset(frameUnwindInfo))
+	u.asm.leaSymbol(x64InternalArg(1), symbol: workerConsoleSymbol)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+end 'emitForeignRole'
 
 // emitPreventErrorDialogs keeps the system from showing a dialog of its own for a program that fails, Go's preventErrorDialogs:
 // the error mode's bits and Windows Error Reporting's flag, each added to what the process has, in a frame of the entry's shape.

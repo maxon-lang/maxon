@@ -2139,9 +2139,14 @@
   the end of its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in
   SUBSET.md); a method that meets a requirement has exactly the requirement's preconditions. Maxon has no such clause.
   Its codes, `E3975` to `E3978`, are this compiler's own.
+- **A program calls a C library** through a `foreign type`, on x64-windows, which runs it in a worker process
+  (LANGUAGE_REFERENCE.md, "Foreign Libraries"). Maxon has no way to call C. `foreign` is a word only before `type` and
+  `function`, so a Maxon name `foreign` stays a name.
 - **What a declaration has is a clause of it**, `has stopPolicy T` on a service, `has backlogPolicy T` on a message and
-  `has workers n` on a parallel loop, after `where` and before any `requires` clause. Maxon has none of the three.
-  `has`, `stopPolicy`, `backlogPolicy` and `workers` are words only there, so a Maxon name of one of them stays a name.
+  `has workers n` on a parallel loop, after `where` and before any `requires` clause, and `has library c` on a foreign
+  type. Maxon has none of the four.
+  `has`, `stopPolicy`, `backlogPolicy`, `workers` and `library` are words only there, so a Maxon name of one of them stays
+  a name.
 - A clause, `has` or `requires`, stands on its declaration's line or on a line of its own below it, and the two read as
   one line (see "Layout" in SUBSET.md). Where clauses stand below, the compiler requires a blank line after the last, one
   of the few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line

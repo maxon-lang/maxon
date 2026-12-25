@@ -92,6 +92,8 @@ type Resolver
 	export var declOrdinal as ast.DeclOrdinal
 	// compilerWritten is whether that declaration is one the compiler wrote into the program's files (ast.Project.compilerWrote).
 	var compilerWritten as bool
+	// foreignCalls is whether the target lets the module declare a foreign type, asked only of a module that declares one.
+	var foreignCalls as bool
 	// inTests is whether that declaration stands in a file of tests, which no build reads.
 	export var inTests as bool
 	// testNames are the names that the module's files of tests declare, and met is what a declaration that a build reads met of
@@ -127,7 +129,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(p ast.Project, modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new()}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new(), foreignCalls: false}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -1618,7 +1620,11 @@ end 'resolveInterfaceList'
 function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, s ast.DeclSurface, fieldNames BoolStrMap, isMethod bool, mutates errs diag.ErrorList)
 	r.compilerWritten = p.compilerWroteAt(r.modID, offset: r.tree.startOf(f.id), name: f.name)
 	let outer = enterTypeParams(r, p: p, owner: f.name, s: s, params: f.typeParams, constraints: f.whereList, errs: errs)
-	checkEnd(r, label: ast.sourceName(f), closer: f.closer, endNode: f.endRef, errs: errs)
+	// A foreign function has no 'end' and no body whose blocks its name would label.
+	match ast.bodyOf(f) 'end'
+		written(text) then checkEnd(r, label: ast.sourceName(f), closer: text.closer, endNode: f.endRef, errs: errs)
+		foreign(_) then break
+	end 'end'
 	openLabel(r, p: p, name: ast.sourceName(f), at: r.tree.declNameStart(f.id), errs: errs)
 	// An unrun body's parameters are its message's, whose types are resolved there.
 	if f.unrunLabel == "" then signature(r, p: p, s: s, params: f.params, returnsRef: f.returnsRef, throwsRef: f.throwsRef, errs: errs)
@@ -1626,7 +1632,10 @@ function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	// less visible than the message.
 	resolveResultType(r, p: p, tr: f.policy, errs: errs)
 	resolveParamDefaults(r, p: p, ms: ms, params: f.params, errs: errs)
-	resolveBodyOf(r, p: p, ms: ms, params: f.params, fieldNames: fieldNames, hasReceiver: isMethod and not f.isStatic, clauses: f.requiresList, body: f.body, errs: errs)
+	match ast.bodyOf(f) 'body'
+		written(text) then resolveBodyOf(r, p: p, ms: ms, params: f.params, fieldNames: fieldNames, hasReceiver: isMethod and not f.isStatic, clauses: text.requiresList, body: text.statements, errs: errs)
+		foreign(_) then break
+	end 'body'
 	closeLabel(r)
 	r.typeParams = outer
 	r.compilerWritten = false
@@ -1733,6 +1742,8 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	_ = r.members.remove(td.name)
 	resolveNestedAliases(r, p: p, ms: ms, owner: td.name, aliases: td.aliases, statics: td.statics, s: s, errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: td.conforms, errs: errs)
+	// A target that refuses the type does not resolve its libraries, so no second error stands beside E3104.
+	if td.foreignWord != "" and r.foreignCalls then resolveStandaloneExpr(r, p: p, ms: ms, e: td.library, errs: errs)
 	// A stop policy is read as a message's backlog policy is (resolveFuncDecl).
 	resolveResultType(r, p: p, tr: td.policy, errs: errs)
 	noteHiddenPolicyNames(r, p: p, td: td)
@@ -2428,6 +2439,16 @@ function noteTestingDependency(mutates r Resolver, p ast.Project)
 	end 'decls'
 end 'noteTestingDependency'
 
+// noteForeignDependency makes a module that declares a foreign type depend on the library's foreign module, whose errors its
+// calls throw, whether or not it names the module.
+function noteForeignDependency(mutates r Resolver, p ast.Project)
+	let found = ast.libraryModuleNamed(p, name: ast.libraryForeignModule)
+	if not found.isSome() then return
+	let foreign = found.unwrap()
+	if foreign == r.modID then return
+	if ast.declaresForeignType(p.moduleAt(ast.modIndex(r.modID)).decls) then r.res.addDep(foreign, offset: 0 as diag.U32, built: false)
+end 'noteForeignDependency'
+
 // noteStagedDependency makes a module staged in a module of the library (ast.ModuleTier.stagedModule) depend on that module, as
 // a file of it does: a module sees the members and the conformances that extensions add only of the modules it names, and the
 // library's table of members, which names the others, leaves out the unexported ones the staged module may call. A test of the
@@ -2525,6 +2546,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	let declCount = p.moduleAt(modIdx).decls.count()
 	enterTestNames(r, p: p)
 	let shadowed = shadowedAliases(r, p: p)
+	if ast.declaresForeignType(p.moduleAt(modIdx).decls) then r.foreignCalls = ast.foreignCallsAvailable(p, reads: ms.targetReads)
 	for i in 0 upto declCount 'eachD'
 		r.typeParams = TypeParamMap.new()
 		r.declOrdinal = try i as ast.DeclOrdinal otherwise panic("resolve: more declarations than an ordinal holds")
@@ -2540,6 +2562,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
+	noteForeignDependency(r, p: p)
 	noteStagedDependency(r, p: p)
 	ms.testsMet = r.met
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty()))

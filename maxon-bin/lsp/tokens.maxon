@@ -185,7 +185,11 @@ function colouredOf(text String, classes NameClasses) returns ColouredRuns
 		let at = token.start as Count
 		pushComments(text, from: after, until: at, into: runs)
 		after = token.endOffset()
-		let hasClause = opensHasClause(text, tokens: tokens, at: i as Count)
+		if leadsAsWord(text, tokens: tokens, at: i as Count, word: ast.foreignWord, followers: foreignFollowers) 'foreign'
+			runs.push(Coloured.of(at, until: after, tokenClass: TokenClass.keyword))
+			continue 'tokens'
+		end 'foreign'
+		let hasClause = leadsAsWord(text, tokens: tokens, at: i as Count, word: ast.hasWord, followers: hasFollowers)
 		if hasClause or afterHas 'clause'
 			runs.push(Coloured.of(at, until: after, tokenClass: TokenClass.keyword))
 			afterHas = hasClause
@@ -200,14 +204,22 @@ function colouredOf(text String, classes NameClasses) returns ColouredRuns
 	return runs
 end 'colouredOf'
 
-// opensHasClause is whether the token at at is the `has` of a clause: a name follows it, as none follows a name anywhere
-// else. It and that name are words of the clause.
-function opensHasClause(text String, tokens syntax.Tokens, at Count) returns bool
+typealias FollowerKinds = Array with syntax.TokenKind
+
+// The tokens that stand after a contextual word and after no name anywhere else: a name after the `has` of a clause, and
+// `type` or `function` after the `foreign` of a foreign type or function.
+let hasFollowers = [syntax.TokenKind.name]
+
+let foreignFollowers = [syntax.TokenKind.kw_type, syntax.TokenKind.kw_function]
+
+// leadsAsWord is whether the token at at is the contextual word, which one of followers makes it. The name after a `has`
+// is a word of the clause too.
+function leadsAsWord(text String, tokens syntax.Tokens, at Count, word String, followers FollowerKinds) returns bool
 	let next = try tokens.get(table.successor(at)) otherwise return false
-	if next.kind != syntax.TokenKind.name then return false
+	if not followers.contains(next.kind) then return false
 	let token = try tokens.get(at) otherwise panic("tokens: index out of range")
-	return token.kind == syntax.TokenKind.name and token.text(text) == ast.hasWord
-end 'opensHasClause'
+	return token.kind == syntax.TokenKind.name and token.text(text) == word
+end 'leadsAsWord'
 
 // tokenClassOf is the class of a token, which punctuation and layout have none of. A reserved word is a keyword except
 // where it names a case or is a type; a capability word and a primitive's name are names the check classes.

@@ -1,0 +1,91 @@
+// A value that holds a foreign value has no `close` of its own, so the fix names the type that has one. A foreign value
+// that is not ended is told to close itself.
+// expect-error: E3919 at 49:2 containing 'Holder' holds 'C' in its field 'c'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 54:2 containing 'Outer' holds 'Holder' in its field 'holder'; 'Holder' holds 'C' in its field 'c'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 60:2 containing 'Option with C' holds 'C' in the payload 'value' of its case 'some'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 66:2 containing 'Slot' holds 'C' in the payload 'c' of its case 'full'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 72:2 containing 'Box with C' holds 'C' in its field 'item'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 78:2 containing '(C, bool)' holds 'C' in its field '0'; 'C' has a destructor); end the 'C' it holds with 'close()', which ends its worker, or move it on
+// expect-error: E3919 at 83:2 containing 'C' cannot be dropped ('C' has a destructor); end it with 'close()', which ends its worker, or move it on
+foreign type C has library "ucrtbase.dll"
+	foreign function abs(n CInt) returns CInt
+end 'C'
+
+type Holder
+	var c as C
+
+	static function of() returns Holder throws ForeignOpenError
+		return Self{c: try C.open()}
+	end 'of'
+end 'Holder'
+
+type Outer
+	var holder as Holder
+
+	static function of() returns Outer throws ForeignOpenError
+		return Self{holder: try Holder.of()}
+	end 'of'
+end 'Outer'
+
+union Slot
+	full(c C)
+	empty
+end 'Slot'
+
+type Box uses T
+	var item as T
+
+	static function of(consumes item T) returns Self
+		return Self{item: item}
+	end 'of'
+end 'Box'
+
+typealias CBox = Box with C
+
+typealias MaybeC = Option with C
+
+function field() returns ExitCode
+	var holder = try Holder.of() otherwise return 1
+	return 0
+end 'field'
+
+function nested() returns ExitCode
+	var outer = try Outer.of() otherwise return 1
+	return 0
+end 'nested'
+
+function optional() returns ExitCode
+	var c = try C.open() otherwise return 1
+	var maybe = MaybeC.some(c)
+	return 0
+end 'optional'
+
+function payload() returns ExitCode
+	var c = try C.open() otherwise return 1
+	var slot = Slot.full(c)
+	return 0
+end 'payload'
+
+function argument() returns ExitCode
+	var c = try C.open() otherwise return 1
+	var box = CBox.of(c)
+	return 0
+end 'argument'
+
+function tuple() returns ExitCode
+	var c = try C.open() otherwise return 1
+	var pair = (c, true)
+	return 0
+end 'tuple'
+
+function itself() returns ExitCode
+	var c = try C.open() otherwise return 1
+	return 0
+end 'itself'
+
+function main() returns ExitCode
+	print("{field()} {nested()} {optional()} {payload()} {argument()} {tuple()} {itself()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

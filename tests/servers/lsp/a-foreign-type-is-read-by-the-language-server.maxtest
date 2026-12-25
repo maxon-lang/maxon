@@ -1,0 +1,48 @@
+// A foreign function is one line that no `end` closes: it folds nothing, its type closes over it, and its hover reads it
+// as the function it is. The hovers ask of declarations, which answer on every target.
+
+test 'a foreign type folds as one region and is in the outline'
+	var client = LspClient.start()
+	if let found = try foreignTypeBlocksOf(client) 'answered'
+		client.release()
+		assertForeignTypeBlocks(found)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the folding or outline request did not complete")
+	end 'failed'
+end 'a foreign type folds as one region and is in the outline'
+
+test 'a hover on a foreign function shows it as one'
+	let rendering = try hoverRendering(foreignTypeFixture(), line: 1, character: 19)
+	try Expect.contains(rendering, needle: "foreign function cos(x CDouble) returns CDouble", message: "the hover did not show a foreign function. It rendered: {rendering}")
+end 'a hover on a foreign function shows it as one'
+
+type ForeignTypeBlocks
+	var ranges as FoldingRangeArray
+	var symbols as DocumentSymbolArray
+
+	static function make(consumes ranges FoldingRangeArray, consumes symbols DocumentSymbolArray) returns Self
+		return Self{ranges: ranges, symbols: symbols}
+	end 'make'
+end 'ForeignTypeBlocks'
+
+function foreignTypeBlocksOf(mutates client LspClient) returns ForeignTypeBlocks throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: foreignTypeFixture())
+	let folded = try client.foldingRange(TestDocumentUri)
+	let outline = try client.documentSymbols(TestDocumentUri)
+	return ForeignTypeBlocks.make(folded.ranges.clone(), symbols: outline.symbols.clone())
+end 'foreignTypeBlocksOf'
+
+function assertForeignTypeBlocks(found ForeignTypeBlocks) throws TestFailure
+	try Expect.equal(found.ranges.count(), expected: 2, message: "the foreign type and `main` are two regions, and the answer held {found.ranges.count()}.")
+	var names = ""
+	for symbol in found.symbols 'symbols'
+		names = "{names}{symbol.name};"
+	end 'symbols'
+	try Expect.equal(names, expected: "Maths;main;", message: "the outline names {names}")
+end 'assertForeignTypeBlocks'
+
+function foreignTypeFixture() returns String
+	return String.from(b"foreign type Maths has library \"ucrtbase.dll\"\n	foreign function cos(x CDouble) returns CDouble\n	foreign function sin(x CDouble) returns CDouble\nend 'Maths'\n\nfunction main() returns ExitCode\n	return 0\nend 'main'\n")
+end 'foreignTypeFixture'

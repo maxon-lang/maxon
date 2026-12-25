@@ -1379,7 +1379,7 @@ Directives in comments say what the program must do:
 | `// expect-free: label` | the program is built with `--sanitize` on every run and run with `MAXON_SANITIZE=frees=1`; the lines of its free log (`sanitizer free: <label>`, standard error) must be these lines, in order, one free each: a String freed by its drop is named by its text as `Strconv.quote` writes it (`String "a1-held-on-the-heap"`), any other box by its type or kind (`array buffer`, `Item`); the log holds the frees of the program alone, from before `main` to the end of what it started; a String of 15 bytes or fewer owns no box and is never in the log, though a room the runtime wrote such a text into before it held it in the String's words (an argument of `CommandLine.args`) is freed as a `string` |
 | `// memory-limit: N` | the interpreter's run, under each schedule, may hold at most N megabytes (of 1048576 bytes) at once, or the case fails naming the limit and what was held. What it holds is the interpreter's own count of its heap (the objects and cells, the texts and the byte buffers) and of the rows of its threads, messages, promises and the like, which the program and the seed decide and the machine does not. The native run is not held to it: on Linux the peak resident memory that the system gives for a child counts the runner's own |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, or 30000, `hostProcessDeadlineMs`, for an executable whose link starts a process of the host: `runDeadlineMs`, which the corpus, its behaviours and the spec tests share); for a test of that deadline, whose program never ends |
-| `// native-only` | do not run the program under the interpreter. Written `// native-only: <word>` and optionally ` on <system>[, <system>]` (`windows`, `linux`, `macos`); several lines for different systems are allowed, none naming a system twice, and a line without `on` stands alone. The word is a halt reason of the interpreter (`streams`, `manages`, `hostProcesses`, `crossProcessWait`, `foreignProgram`, `depth`, `debugger`, `sharedMemory`, `instructions`, `rawMemory`, `sanitizer`, `outsideMachine`, `executable`, `directorySize`, `pathRules`, `signal`, `scheduler`, `heapCounts`: the program reaches a row the interpreter halts at) or one of the runner's own: `steps` (the program runs past the step limit and the run times out) and `platform` (it depends on the system's own trust answer), each of which the runner requires to show as a different exit code or standard output, a timeout for `steps`. A bare `// native-only`, an unknown word and a marker in a runtime test are refused. Wherever the host holds the target's path rules the runner interprets a marked program after its native run and fails the test where the first schedule that does not pass is not what the marker names, saying what it saw and the line to write instead (see "The interpreter"). A program of files, sockets on the loopback, a child run to its end, the environment, the hostname or a signal it sends itself needs none: the interpreter runs a file system of its own, a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution |
+| `// native-only` | do not run the program under the interpreter. Written `// native-only: <word>` and optionally ` on <system>[, <system>]` (`windows`, `linux`, `macos`); several lines for different systems are allowed, none naming a system twice, and a line without `on` stands alone. The word is a halt reason of the interpreter (`streams`, `manages`, `hostProcesses`, `crossProcessWait`, `foreignProgram`, `foreignLibrary`, `depth`, `debugger`, `sharedMemory`, `instructions`, `rawMemory`, `sanitizer`, `outsideMachine`, `executable`, `directorySize`, `pathRules`, `signal`, `scheduler`, `heapCounts`: the program reaches a row the interpreter halts at) or one of the runner's own: `steps` (the program runs past the step limit and the run times out) and `platform` (it depends on the system's own trust answer), each of which the runner requires to show as a different exit code or standard output, a timeout for `steps`. A bare `// native-only`, an unknown word and a marker in a runtime test are refused. Wherever the host holds the target's path rules the runner interprets a marked program after its native run and fails the test where the first schedule that does not pass is not what the marker names, saying what it saw and the line to write instead (see "The interpreter"). A program of files, sockets on the loopback, a child run to its end, the environment, the hostname or a signal it sends itself needs none: the interpreter runs a file system of its own, a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution |
 | `// runs: alone` | the program's executable runs with the machine to itself, as a spec test of maxon's with `runs: alone` does: the runner starts it once every other test has ended (no executable and no compile of another test goes on beside it), and each program that says so after the one before it, so that the run drains once for all of them and not once for each. For a program that holds every processor, as the preemption tests of `tests/runtime/` do: beside it a program whose run is a chain of short waits on the system, such as `green-events-children.maxon`, which starts a hundred children one after another, waits a scheduling slice at each and outlives its deadline |
 | `// runs: long` | a program that takes so long to run that a run of the corpus would end late if the runner reached it in its turn: the runner compiles it, and runs its executable, before the others, and prints and counts its result in its turn like any other, so the output does not depend on it. For the few programs that would set the end of the run, which `--slowest=N` finds; a program that runs alone, or by hand, keeps its turn |
 | `// runs: manual` | a test that is run by hand: it runs for longer than the gate may spend on one test (over 2 seconds a run on a quiet machine, on any target, which `--slowest=N` finds: it ends a run of the corpus or of the spec tests with the N tests that passed and took longest, the milliseconds of a run of each one's executable, the runs it had, and, for a program of the corpus, the interpreter's milliseconds, so that each machine finds its own list by measuring), so no run of a directory runs it unless it is given `--manual`, and the gate gives none. The run names what it left out in its summary, `1477 passed, 0 failed, 16 unsupported on this target, 4 manual, left out: runtime/a.maxon, ...`, so that a test that is never run is never one that nobody knows is not. A run of its own path (`maxon corpus tests/runtime/a.maxon`) runs it, in the corpus that holds it, and so does `corpus --compile-only`, which runs nothing. Run them when a change touches what they test (the subprocess rows, the process tree, the runtime's timers) |
@@ -2892,7 +2892,7 @@ The discards and the unused declarations of the later target's program are judge
 those made again, which name a function by its link name and a declaration by its module's path, never by a handle. A link name
 spells a range whose bounds are the target's without them (`ExitCode=int`), so a module of either target names an instance over it alike. The
 program is compiled whole for the target where the first target's check or this one found what a build refuses, since an error leaves facts
-out, but not where this one found a call that the target cannot run (`E3104`, `diag.ErrorCause.targetLacksEntry`), whatever else it found,
+out, but not where this one found a call or a foreign type that the target cannot run (`E3104`, `diag.ErrorCause.targetLacksEntry`), whatever else it found,
 which ends its verdict: the first target's check found nothing a build refuses, so the program runs there, and no finding of a target that cannot run it is reported
 (`driver.errorsOfTargetsThatRun`). The check ends at the module whose task found the refusal, by the predicate that drops its findings
 (`driver.refusesForTarget`, `driver.endsAtRefusal`): the tasks after it of that module, and those of each module that names it, are
@@ -6050,6 +6050,55 @@ as it does any record. A frame box is a record its frame makes the first time it
 that names it and that ends with the frame: it is no heap allocation, so it is in no order of frees, and a use of it after its frame has returned is a
 use after free.
 
+### Foreign types
+
+No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
+`close`, of `lastError` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
+word more, which its layout places (`foreignWorkerOffset`): the worker that `rt.foreign.open` gave. The word map of the box has the word as
+opaque, and the debugger does not name it.
+
+The code asks the worker through static functions of the library's `__ForeignWorker` (`stdlib/foreign/foreignWorker.maxon`), which
+call the `foreign*` rows of `builtins_library.tsv` and make a `ForeignError` or a `ForeignOpenError` of the status that each gives. A C
+function is `begin`, one `rt.foreign.word` for each argument that is a scalar and one `lendText` or `lendWide` for each that is a text,
+`called` or, where the result is a text, `text` or `optionalText`, and then the check of the result: the word is in the program's own memory by then, and the range
+of its declared type is asked of it as of any number from outside (`rangeCheck`, `floatInside`), a miss being `outOfRange`. A NaN and an
+infinity pass only where the declared type is all of `CFloat` or `CDouble`. A `bool` is false where its byte is 0. A text is a `String` of the
+bytes C gave, whether or not they are UTF-8.
+
+`open` starts the worker, has it load the libraries of the type's clause in their order, and has it look up the type's C functions
+that the program can reach. Which those are is the link's to say. The code of a C function carries a row, `ForeignFunctionRow`, in
+its unit (`CodeUnit.foreignFunctions`), and the link writes the rows of the functions whose own code is live as the table
+`g.foreignFunctions`, last in the read-only data (`ForeignFunctionTable`, laid out by the `foreignRow` rows of `abi.tsv`): the type's key, which is the link name of its `open`, the
+function's index in its type, its C name, and where its stub is. A function that is called, that is taken as a value, or that an
+interface's table names is live; one that is only declared has no row, so a library without it opens. The inliner makes no copy of such
+a function's code (`IrFunction.linkReplaced`), since the link would not see the function in the copy.
+
+A program that declares a foreign type, or a test of the runtime that calls `rt.foreign.open`, is linked with two things more
+(`RuntimeOptions.servesForeign`): the entry's branch into `rt.serveForeign` with the worker's console handler, and the table of the stubs that the worker calls C
+through, one stub for each signature (`maxon-bin/backend/foreignstubs.maxon`). Both are made at each link of the kept units and hold no key
+of the build cache, so a program that gains or loses its last foreign type is linked anew and no other module of it is compiled again.
+A program without one has neither, and its image has the bytes that it would have if the language had no foreign types.
+
+The worker is told a library by the name that the clause has and passes it to `LoadLibraryExW` with no flag, so Windows looks where it does
+for any program: the program's directory, the system's directories, the current directory, and `PATH`. The worker is started by the
+`open`, with the current directory and the environment that the program has at that moment. A name with a directory in it is a file under
+the current directory, or that file alone where the path is absolute. The bare name `ucrtbase.dll` is always the system's, which the
+worker has loaded by then for C's `exit` and `errno`; a path to another file of that name loads that file. A library that ends the
+worker while it is loaded, or while a function is looked up, makes the `open` fail with `workerNotStarted`, which says how the worker
+ended.
+
+The worker is in a job whose one handle the program holds. A process that a library starts is in it too and ends when the handle is
+closed: at `close` at the latest, or at the program's end. `close` waits until the worker has ended, one that it ends by force too.
+
+Ctrl-C and Ctrl-Break go to every process of the console. Before it loads a library the worker sets a console handler, which the entry
+stub's unit holds where the program can open a worker (`emitWorkerConsoleHandler`, `maxon-bin/backend/interrupt.maxon`) and which
+says of both that they are handled, so that they are the program's to act on. A handler that a library sets later is asked first. The
+close of the console, a logoff and a shutdown end the worker as they do any process.
+
+The worker is the program's own image, but it runs none of the program and starts no runtime: it writes no coverage, no heap profile and no
+trace, and a build with `--sanitize`, `--coverage`, `--heap-profile` or `--debugstream` differs in the program's side alone. A
+debugger is attached to the program and not to the worker. The interpreter stops at the open (`foreignLibrary`).
+
 ### Drops
 
 The IR says where every owner dies. Lowering emits a drop wherever the rules of "Ownership" free a value, and both the
@@ -6775,6 +6824,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 | `depth` | a child nested deeper than the nesting limit (16 levels): a tree's steps are one budget, and the limit keeps a program that starts itself from running without end |
 | `debugger` | the rows of the sampler and the process trace, `DebugLaunch` and the debug port, and a held table that takes over a machine pin (`maxon-bin/interp/pages.maxon`): a debugger, a profiler and a trace act on a process other than the program, and the interpreter's machine has none |
 | `sharedMemory` | the `Shm*` rows, which map a shared section of the system's memory: the point of shared memory is a second process that sees the same bytes, and the machine's processes share nothing but their descriptors |
+| `foreignLibrary` | the `Foreign*` rows, from the open of a foreign library's worker on: they run the code of a C library in a process of its own, which the machine holds neither of |
 | `instructions` | the rows of the processor's AES, SHA-256 and ChaCha instructions: the interpreter answers `false` to the `CpuHas*` rows, so the library takes its own code, and a program that calls one of these rows directly runs only natively |
 | `rawMemory` | a raw read or write of memory outside a page reservation, and a word read or written across two words of one: this is the machine's own surface, which the interpreter runs only inside the reservations it models |
 | `sanitizer` | the rows of `--sanitize` (`rt.sanitizeOutside` and the rest of its report): the interpreter has its own memory model and its own findings, and the sanitizer's report is of the executable |
@@ -8850,8 +8900,11 @@ descendants is decided before `main`, and the gate that the decision arms run at
 start only where it ends its descendants (`rt.descendantsEnded`). A process started to serve a role in place of its program is told
 by a reserved first argument (`runtime/startroles.maxon`), and an image holds the role's life only where it can need it: a run's
 reaper or a macOS anchor (`rt.serveRun`) where the program starts a child (`rt.startRequest`), and WSL's launcher and its asker
-(`rt.serveLaunch`) where it calls `Wsl.serveLaunch()` (`rt.launchServed`). A first argument that begins with the control byte
-0x01 then `maxon-` is reserved: one that no role of the image serves is refused with 127 before `main`. WSL's launcher ends its program's tree by the walk of a tree's end, which waits on its own
+(`rt.serveLaunch`) where it calls `Wsl.serveLaunch()` (`rt.launchServed`). On Windows the one role is a foreign library's worker
+(`rt.serveForeign`), which the entry stub calls before it registers its fault handlers where the program can open one
+(`RuntimeOptions.servesForeign`). A first argument that begins with the control byte
+0x01 then `maxon-` is reserved: one that no role of the image serves is refused with 127 before `main`, on Windows by an image
+that has the worker's role. WSL's launcher ends its program's tree by the walk of a tree's end, which waits on its own
 thread and keeps no record in the handle table: the walk's parked forms (`rt.descendantGreenPause`, `rt.rootParked`, the waiters'
 wake `rt.kickWaiters`, and the handle table's `rt.setLastError` and `rt.processRecordsOfSame`) stand in their single-thread forms
 until live code reaches `rt.greenWalk`, `rt.waiterAdd` or `rt.handleTable`, so that a launcher with no other need of the scheduler

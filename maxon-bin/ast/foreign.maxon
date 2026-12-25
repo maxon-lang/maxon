@@ -1,0 +1,233 @@
+// A foreign type is a C library that a worker process runs. Here: the body its members have not, what of a value crosses to
+// C, and the libraries its clause names.
+
+// ForeignMember is a member of a foreign type that has no body: a C function of its library, or one that the compiler
+// supplies.
+export enum ForeignMember
+	cFunction
+	open
+	close
+	lastError
+end 'ForeignMember'
+
+// WrittenBody is the statements and the 'requires' clauses of a declaration and the node of its `end`, each 0 where there
+// is none, as for a function the compiler makes and one a syntax error kept by name. A closure's has statements alone.
+export type WrittenBody
+	export var statements as diag.U32
+	export var requiresList as diag.U32
+	export var closer as NodeID
+
+	export static function make(statements diag.U32, requiresList diag.U32, closer NodeID) returns WrittenBody
+		return WrittenBody{statements: statements, requiresList: requiresList, closer: closer}
+	end 'make'
+end 'WrittenBody'
+
+// DeclaredBody is what a declaration holds in the place of a body: what it writes, or, for a member of a foreign type, no
+// statement at all. A stage reads a written one as the FuncBody that a door gives (exports.maxon).
+export union DeclaredBody
+	written(text WrittenBody)
+	foreign(member ForeignMember)
+end 'DeclaredBody'
+
+// declaresForeignType is whether one of decls, a module's, is a foreign type.
+export function declaresForeignType(decls DeclList) returns bool
+	for d in decls 'decls'
+		if d.declaresForeignType() then return true
+	end 'decls'
+	return false
+end 'declaresForeignType'
+
+// bodyOf is what the declaration f writes of the body of its function.
+export function bodyOf(f FuncDecl) returns DeclaredBody
+	if f.foreignWord != "" then return DeclaredBody.foreign(ForeignMember.cFunction)
+	return DeclaredBody.written(WrittenBody.make(f.body, requiresList: f.requiresList, closer: f.closer))
+end 'bodyOf'
+
+export let libraryForeignModule = "foreign"
+
+export let foreignErrorName = "ForeignError"
+
+export let foreignOpenErrorName = "ForeignOpenError"
+
+export let foreignLastErrorName = "ForeignLastError"
+
+// foreignWorkerName names the library's type whose static functions the code of a foreign type's members calls.
+export let foreignWorkerName = "__ForeignWorker"
+
+let wideTextName = "WideText"
+
+export let libraryOptionName = "Option"
+
+// suppliedForeignMember is the member of a foreign type that the compiler supplies under the name, or none.
+export function suppliedForeignMember(name String) returns Option with ForeignMember
+	for member in ForeignMember.allCases 'members'
+		if member != ForeignMember.cFunction and member.name == name then return Option.some(member)
+	end 'members'
+	return Option.none
+end 'suppliedForeignMember'
+
+// foreignCallsAvailable is whether a program for the target of p may declare a foreign type, read by the module whose
+// record reads is.
+export function foreignCallsAvailable(p Project, mutates reads TargetReads) returns bool
+	return p.targetAnswerBy(reads, test: function(target Target) gives target.arch == TargetArch.x64 and target.system == TargetSystem.windows)
+end 'foreignCallsAvailable'
+
+// isForeignType is whether a value of t is of a foreign type.
+export function isForeignType(p Project, ms ModuleState, t TypeID) returns bool
+	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).isForeign
+end 'isForeignType'
+
+// ForeignScalar is a C scalar alias of the library's module 'foreign', named by its case.
+export enum ForeignScalar
+	CInt8
+	CInt16
+	CInt32
+	CInt64
+	CUint8
+	CUint16
+	CUint32
+	CUint64
+	CInt
+	CUint
+	CLong
+	CUlong
+	CSize
+	CFloat
+	CDouble
+
+	// cType is the C type of the alias on x64-windows, the one target that calls C, where `long` has 32 bits.
+	export function cType() returns CType
+		return match self 'scalar'
+			CInt8 gives CType.int8
+			CInt16 gives CType.int16
+			CInt32 or
+			CInt or
+			CLong gives CType.int32
+			CInt64 gives CType.int64
+			CUint8 gives CType.uint8
+			CUint16 gives CType.uint16
+			CUint32 or
+			CUint or
+			CUlong gives CType.uint32
+			CUint64 or
+			CSize gives CType.uint64
+			CFloat gives CType.float32
+			CDouble gives CType.float64
+		end 'scalar'
+	end 'cType'
+end 'ForeignScalar'
+
+// scalarCType is the C type of t where t is a scalar alias of 'foreign' or a subtype of one, by its declaration and never by
+// its range.
+function scalarCType(p Project, ms ModuleState, t TypeID) returns Option with CType
+	for scalar in ForeignScalar.allCases 'scalars'
+		let alias = libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: scalar.name)
+		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar.cType())
+	end 'scalars'
+	return Option.none
+end 'scalarCType'
+
+// isOptionalString is whether t is 'Option with String', which a C function that may give null returns.
+function isOptionalString(p Project, ms ModuleState, t TypeID) returns bool
+	let option = libraryTypeNamed(p, ms: ms, module: libraryCoreModule, name: libraryOptionName)
+	if option == noType or originOf(ms.types, reads: p.types, t: t) != option or typeArgCount(ms.types, reads: p.types, t: t) != 1 then return false
+	return typeArgAt(ms.types, reads: p.types, t: t, index: 0) == p.builtins.stringTy
+end 'isOptionalString'
+
+// parameterCType is the C type a parameter of the type t is passed as, or none where t does not cross to C.
+export function parameterCType(p Project, ms ModuleState, t TypeID) returns Option with CType
+	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
+	if t == p.builtins.stringTy or t == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName) then return Option.some(CType.pointer)
+	return scalarCType(p, ms: ms, t: t)
+end 'parameterCType'
+
+// resultCType is the C type a result of the type t comes back as, or none where t does not cross from C.
+export function resultCType(p Project, ms ModuleState, t TypeID) returns Option with CType
+	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
+	if t == p.builtins.stringTy or isOptionalString(p, ms: ms, t: t) then return Option.some(CType.pointer)
+	return scalarCType(p, ms: ms, t: t)
+end 'resultCType'
+
+// foreignSignature is the C types of the parameters and of the result of f, a C function of a foreign type that checked
+// clean.
+export function foreignSignature(p Project, ms ModuleState, f FuncID) returns ForeignSignature
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	var args = CTypeList.create(0)
+	for t in entry.paramTypes 'params'
+		match parameterCType(p, ms: ms, t: t) 'param'
+			some(c) then args.push(c)
+			none then panic("ast: a parameter of the foreign function '{entry.name}' does not cross to C")
+		end 'param'
+	end 'params'
+	var result as Option with CType
+	result = Option.none
+	if entry.retTy != p.builtins.voidTy 'returns'
+		result = resultCType(p, ms: ms, t: entry.retTy)
+		if not result.isSome() then panic("ast: the result of the foreign function '{entry.name}' does not cross from C")
+	end 'returns'
+	return ForeignSignature.make(args, result: result)
+end 'foreignSignature'
+
+// ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
+// that element is no text the compile knows.
+export type ForeignLibrary
+	export var at as NodeID
+	export var name as Option with String
+
+	static function make(at NodeID, consumes name Option with String) returns ForeignLibrary
+		return ForeignLibrary{at: at, name: name}
+	end 'make'
+end 'ForeignLibrary'
+
+export typealias ForeignLibraries = Array with ForeignLibrary
+
+// foreignLibraries are the libraries that the clause of td, a foreign type of the module of ms, names, in order, or none
+// where a name in it binds nothing, which the resolve reported. The clause, and each element of an array in it, is a String
+// literal or a constant that is one, and the clause may be an array of them, or a constant that is one.
+export function foreignLibraries(p Project, ms ModuleState, td TypeDecl) returns Option with ForeignLibraries
+	var out = ForeignLibraries.create(0)
+	var seen = DeclRefList.create(0)
+	if not readClause(p, ms: ms, module: ms.module, e: td.library, at: td.library, inArray: false, seen: seen, out: out) then return Option.none
+	return Option.some(out)
+end 'foreignLibraries'
+
+// readClause adds to out what e, an expression of module, names, and is false where a name of it binds nothing. at is the
+// node of the declaring module that a refusal of it points at.
+function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, at NodeID, inArray bool, mutates seen DeclRefList, mutates out ForeignLibraries) returns bool
+	let tree = treeOf(p, ms: ms, module: module)
+	let kind = tree.kindOf(e)
+	if kind == NodeKind.strLit and tree.strIsPlain(strLitPartsRef(tree, id: e)) 'literal'
+		out.push(ForeignLibrary.make(at, name: Option.some(strPartsText(tree, partsRef: strLitPartsRef(tree, id: e)))))
+		return true
+	end 'literal'
+	if kind == NodeKind.castExpr then return readClause(p, ms: ms, module: module, e: castExprE(tree, id: e), at: at, inArray: inArray, seen: seen, out: out)
+	if kind == NodeKind.collectionLitExpr and not inArray and tree.listLen(collectionLitExprValuesRef(tree, id: e)) == 0 'array'
+		let elements = collectionLitExprElemsRef(tree, id: e)
+		for i in 0 upto tree.listLen(elements) 'elements'
+			let element = tree.listAt(elements, index: i) as NodeID
+			if not readClause(p, ms: ms, module: module, e: element, at: element if module == ms.module else at, inArray: true, seen: seen, out: out) then return false
+		end 'elements'
+		return true
+	end 'array'
+	if kind == NodeKind.nameExpr or kind == NodeKind.memberExpr 'name'
+		let bound = nodeDecl(p, ms: ms, node: e as Count) if module == ms.module else p.resolutionAt(modIndex(module)).decls.copied(e as Count)
+		if not bound.isSome() then return false
+		let ref = bound.unwrap()
+		if ref.module != diag.stdlibID and declKindOf(p, ref: ref) == DeclKind.constDecl and not holdsRef(seen, ref: ref) 'constant'
+			// seen holds the constants on the way to this one, so that a constant may stand twice in an array.
+			seen.push(ref.clone())
+			let read = readClause(p, ms: ms, module: ref.module, e: constantValueNode(p, ref: ref), at: at, inArray: inArray, seen: seen, out: out)
+			_ = try seen.pop() otherwise panic("readClause: the constant just pushed")
+			return read
+		end 'constant'
+	end 'name'
+	out.push(ForeignLibrary.make(at, name: Option.none))
+	return true
+end 'readClause'
+
+function holdsRef(refs DeclRefList, ref DeclRef) returns bool
+	for held in refs 'refs'
+		if held.module == ref.module and held.ordinal == ref.ordinal then return true
+	end 'refs'
+	return false
+end 'holdsRef'
