@@ -1,0 +1,328 @@
+// What a loop's pushes put in a union's payload is in the union at every point of the loop: for a read of it between two
+// pushes, for a call that takes the union, borrowed or to change it, and for a `return`, a `throw` or a `break` that
+// leaves the loop, after which the union is read, moved or dropped. The calls that take the union hold loops of their own,
+// so they stay calls.
+//> start
+//> borrowed between pushes: 0 none
+//> changed by a call between pushes: [some 2/1118/109] [other 32/110126/119] [none] [some 2/1178/139] -> some 2/1178/139
+//> read between pushes: 0 none
+//> last read between pushes: 0 none
+//> read between pushes of a lent union: 0 none
+//> returned from the arm at 0
+//> returned from the arm at 0
+//> returned from the other arm: 999 none
+//> returned union: none | none
+//> dropped by a return: 30
+//> thrown out: 4444 0
+//> thrown with an empty union: none
+//> thrown with an empty union: none
+//> broken out: other 1/800/800 | kept none
+//> broken out: none | kept none
+//> borrowed between pushes: 506 some 24/2222/11
+//> changed by a call between pushes: [other 29/86684/109] [none] [some 2/1158/129] [other 31/109138/139] -> other 31/109138/139
+//> read between pushes: 300 some 24/2378/12
+//> last read between pushes: 66 some 12/572/11
+//> read between pushes of a lent union: 171 some 18/1014/9
+//> returned at 6: some 7/112/6
+//> returned ran out: some 4/20/3
+//> returned from the other arm: 999 some 7/112/6
+//> returned union: some 9/240/8 | some 6/4240/700
+//> dropped by a return: 5
+//> thrown out: 4444 28
+//> thrown with a full union: some 7/112/6
+//> not thrown: some 3/8/2
+//> broken out: other 1/800/800 | kept some 7/5677/801
+//> broken out: some 5/4020/800 | kept none
+//> borrowed between pushes: 506 other 24/2222/11
+//> changed by a call between pushes: [none] [some 2/1138/119] [other 33/129852/129] [none] -> none
+//> read between pushes: 300 other 24/2378/12
+//> last read between pushes: 66 other 12/572/11
+//> read between pushes of a lent union: 171 other 18/1014/9
+//> returned at 6: other 7/112/6
+//> returned ran out: other 4/20/3
+//> returned from the other arm: 0 other 0/0/0
+//> returned union: other 9/240/8 | other 6/4240/700
+//> dropped by a return: 5
+//> thrown out: 4444 28
+//> thrown with a full union: other 7/112/6
+//> not thrown: other 3/8/2
+//> broken out: other 1/800/800 | kept other 7/5677/801
+//> broken out: other 5/4020/800 | kept none
+
+typealias Counts = Array with Count
+
+union Held
+	some(xs Counts)
+	other(ys Counts)
+	none
+end 'Held'
+
+enum Stop implements Error
+	full
+	empty
+end 'Stop'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("overflow")
+end 'plus'
+
+function digest(xs Counts) returns String
+	var sum = 0 as Count
+	var last = 0 as Count
+	var place = 0 as Count
+	for x in xs 'each'
+		place = plus(place, b: 1)
+		sum = plus(sum, b: try x * place otherwise panic("overflow"))
+		last = x
+	end 'each'
+	return "{xs.count()}/{sum}/{last}"
+end 'digest'
+
+function shown(h Held) returns String
+	return match h 'h'
+		some(xs) gives "some {digest(xs)}"
+		other(ys) gives "other {digest(ys)}"
+		none gives "none"
+	end 'h'
+end 'shown'
+
+function add(mutates h Held, n Count)
+	match h 'h'
+		some(mutates xs) then xs.push(n)
+		other(mutates ys) then ys.push(n)
+		none then break
+	end 'h'
+end 'add'
+
+// The sum of the payload, taken from a borrowed union.
+function total(h Held) returns Count
+	var sum = 0 as Count
+	match h 'h'
+		some(xs) then sum = sumOf(xs)
+		other(ys) then sum = sumOf(ys)
+		none then break
+	end 'h'
+	return sum
+end 'total'
+
+function sumOf(xs Counts) returns Count
+	var sum = 0 as Count
+	for x in xs 'each'
+		sum = plus(sum, b: x)
+	end 'each'
+	return sum
+end 'sumOf'
+
+// The count of the payload, small enough to be copied into a loop.
+function sizeOf(h Held) returns Count
+	return match h 'h'
+		some(xs) gives xs.count()
+		other(ys) gives ys.count()
+		none gives 0
+	end 'h'
+end 'sizeOf'
+
+// Pushes to the union it is given, and turns it to the next case when its argument is 9 more than a multiple of 10.
+function spill(mutates h Held, n Count)
+	for k in 0 upto n mod 3 'some'
+		add(h, n: plus(k, b: 500))
+	end 'some'
+	if n mod 10 == 9 then h = turned(h)
+end 'spill'
+
+function turned(h Held) returns Held
+	return match h 'h'
+		some(xs) gives Held.other(xs.clone())
+		other(_) gives Held.none
+		none gives Held.some([900] as Counts)
+	end 'h'
+end 'turned'
+
+function made(which Count) returns Held
+	if which == 1 then return Held.some(Counts.create(0))
+	if which == 2 then return Held.other(Counts.create(0))
+	return Held.none
+end 'made'
+
+function borrowedBetween(which Count, n Count)
+	var h = made(which)
+	var sums = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		sums = plus(sums, b: total(h))
+		add(h, n: i)
+	end 'each'
+	print("borrowed between pushes: {sums} {shown(h)}\n")
+end 'borrowedBetween'
+
+function changedByACallBetween(which Count, n Count)
+	var h = made(which)
+	var line = "changed by a call between pushes:"
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		spill(h, n: i)
+		add(h, n: plus(i, b: 100))
+		if i mod 10 == 9 then line = "{line} [{shown(h)}]"
+	end 'each'
+	print("{line} -> {shown(h)}\n")
+end 'changedByACallBetween'
+
+// The loop reads the union between its pushes by functions small enough to be copied into it.
+function readBetween(which Count, n Count)
+	var h = made(which)
+	var seen = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		seen = plus(seen, b: sizeOf(h))
+		add(h, n: plus(i, b: 1))
+		seen = plus(seen, b: sizeOf(h))
+	end 'each'
+	print("read between pushes: {seen} {shown(h)}\n")
+end 'readBetween'
+
+// The same reads by an arm in the loop itself, of the element that the last push put.
+function lastBetween(which Count, n Count)
+	var h = made(which)
+	var seen = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		match h 'read'
+			some(xs) then seen = plus(seen, b: try xs.get(i) otherwise 1000)
+			other(ys) then seen = plus(seen, b: try ys.get(i) otherwise 2000)
+			none then break
+		end 'read'
+	end 'each'
+	print("last read between pushes: {seen} {shown(h)}\n")
+end 'lastBetween'
+
+function readBetweenLent(mutates h Held, n Count)
+	var seen = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		seen = plus(seen, b: sizeOf(h))
+		add(h, n: plus(i, b: 1))
+		seen = plus(seen, b: sizeOf(h))
+	end 'each'
+	print("read between pushes of a lent union: {seen} {shown(h)}\n")
+end 'readBetweenLent'
+
+// The arm of a union with no payload returns, so the loop runs its pushes or leaves.
+function returnedFromAnArm(which Count, n Count, stop Count) returns String
+	var h = made(which)
+	for i in 0 upto n 'each'
+		match h 'h'
+			some(mutates xs) then xs.push(i)
+			other(mutates ys) then ys.push(i)
+			none then return "from the arm at {i}"
+		end 'h'
+		if i == stop then return "at {i}: {shown(h)}"
+	end 'each'
+	return "ran out: {shown(h)}"
+end 'returnedFromAnArm'
+
+// The arm of one case returns while the other pushes.
+function returnedFromTheOtherArm(mutates h Held, n Count) returns Count
+	for i in 0 upto n 'each'
+		match h 'h'
+			some(mutates xs) then xs.push(i)
+			other(ys) then return ys.count()
+			none then break 'each'
+		end 'h'
+	end 'each'
+	return 999
+end 'returnedFromTheOtherArm'
+
+function returnedUnion(which Count, n Count, stop Count) returns Held
+	var h = made(which)
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == stop then return h
+	end 'each'
+	add(h, n: 700)
+	return h
+end 'returnedUnion'
+
+// The union is dropped by the return from inside the loop.
+function droppedByAReturn(which Count, n Count) returns Count
+	var h = made(which)
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if sizeOf(h) > 5 then return i
+	end 'each'
+	return n
+end 'droppedByAReturn'
+
+function thrownOut(which Count, n Count, stop Count) returns Count throws Stop
+	var h = made(which)
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == stop then throw Stop.full
+	end 'each'
+	return total(h)
+end 'thrownOut'
+
+function thrownFromAnArm(mutates h Held, n Count) throws Stop
+	for i in 0 upto n 'each'
+		match h 'h'
+			some(mutates xs) then xs.push(i)
+			other(mutates ys) then ys.push(i)
+			none then throw Stop.empty
+		end 'h'
+		if i == 6 then throw Stop.full
+	end 'each'
+end 'thrownFromAnArm'
+
+function caughtLent(which Count, n Count)
+	var h = made(which)
+	try thrownFromAnArm(h, n: n) otherwise (e) 'stopped'
+		match e 'e'
+			full then print("thrown with a full union: {shown(h)}\n")
+			empty then print("thrown with an empty union: {shown(h)}\n")
+		end 'e'
+		return
+	end 'stopped'
+	print("not thrown: {shown(h)}\n")
+end 'caughtLent'
+
+function brokenOut(which Count, n Count, stop Count)
+	var h = made(which)
+	var kept = Held.none
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == stop 'out'
+			kept = h
+			h = made(2)
+			break 'each'
+		end 'out'
+	end 'each'
+	add(h, n: 800)
+	add(kept, n: 801)
+	print("broken out: {shown(h)} | kept {shown(kept)}\n")
+end 'brokenOut'
+
+function main() returns ExitCode
+	print("start\n")
+	for which in 0 upto 3 'which'
+		borrowedBetween(which, n: 12)
+		changedByACallBetween(which, n: 40)
+		readBetween(which, n: 12)
+		lastBetween(which, n: 12)
+		var lent = made(which)
+		readBetweenLent(lent, n: 9)
+		print("returned {returnedFromAnArm(which, n: 10, stop: 6)}\n")
+		print("returned {returnedFromAnArm(which, n: 4, stop: 6)}\n")
+		var other = made(which)
+		let at = returnedFromTheOtherArm(other, n: 7)
+		print("returned from the other arm: {at} {shown(other)}\n")
+		print("returned union: {shown(returnedUnion(which, n: 20, stop: 8))} | {shown(returnedUnion(which, n: 5, stop: 8))}\n")
+		print("dropped by a return: {droppedByAReturn(which, n: 30)}\n")
+		let thrown = try thrownOut(which, n: 20, stop: 9) otherwise 4444
+		let ran = try thrownOut(which, n: 8, stop: 9) otherwise 4444
+		print("thrown out: {thrown} {ran}\n")
+		caughtLent(which, n: 10)
+		caughtLent(which, n: 3)
+		brokenOut(which, n: 10, stop: 5)
+		brokenOut(which, n: 4, stop: 5)
+	end 'which'
+	return 0
+end 'main'

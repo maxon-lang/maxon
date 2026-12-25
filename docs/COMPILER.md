@@ -5111,13 +5111,19 @@ what a later pass such as reference counting or an optimization changes.
     element (a length, a buffer, a slot, a word of a box: `opt.readsBeyondElements`), and the first iteration runs it anyway (its segment
     dominates every exit and every edge back), when a read of the same array's box moved before it, or when it reads one
     of the function's slots or the place a parameter lends, which are always there to read; the read of a place moves too
-    from a loop whose only writes are pushes, inserts and reservations of room to the array that place holds
+    from a loop whose only writes are pushes, inserts and reservations of room to the array of words or bytes that place holds
     (`opt.boxWritePlace`): they write the array's box and buffer, never the place, since a box never holds itself. Where an
     `ownat` comes before the push, which may store a new box in the place ("Arrays of their own"), the read does not move but the
     place is carried: the loop reads it once, in the preheader, into a slot that each `ownat` sets, and SSA construction makes the slot
     registers (`Licm.findCarried`; the outermost such loop of a nest, and only of a place that a parameter lends or the first
     iteration reads). The `ownat` stays in the loop, so a loop that pushes nothing makes no box, and the place itself holds
-    the box at every point. And a check or a
+    the box at every point. A place may also hold a tagged word, the union in a local or a lent place whose payloads a `match`
+    in the loop pushes to (`ownat` with a `key`). Such a loop writes no other key into the word, so the key leaves it (the
+    `wordtag`, with its load), and the array of each case that the loop unpacks is carried in a slot of that case, unpacked
+    once in the preheader (`untagword`). The word stays in memory and is always current, since each `ownat` stores there. The
+    slot of a key that the word does not hold has a value that is no address: nothing may read through it outside the arm
+    that tests that key. A loop with any other write is not carried (a store, a move, an exchange or a drop of the union, a
+    call that may write, a push to an array of String), nor is a place written both with a key and without. And a check or a
     division only from the prefix, the operations from the header on before the first that stays and has an effect or can
     fail, through the blocks a jump or a guard goes on to, so it fails in the preheader exactly when it would have at the
     start of the first iteration, and only when its failure path reads nothing the loop defines (and, after a store of an
@@ -5941,7 +5947,8 @@ may be the shared one.
   there: a push in a loop is then a parameter of the loop's header and no memory at all. The passes that make slots of places
   (`slotaddrs.maxon`, `boxes.maxon`, `frameareas.maxon`) make an `ownat` of one an `ownslot`, except an `ownat` with a key, whose
   place holds no array: a local union held as a tagged word whose payload a `match` in the same function grows, its own or one
-  inlined into it, stays in its slot, and each pass of a loop reads it there. An `own` of an `own` is the first.
+  inlined into it, stays in its slot, and a loop reads it there but for what loop-invariant code motion carries. An `own` of an `own` is
+  the first.
 - *Memory.* An `own` ends no read, as an allocation does none; an `ownslot` and an `ownat` are writes, which stay in their loop.
 - *Frame areas.* An array made a frame area (`arrayframes.maxon`) has a box of its own already: its `own` is its address.
 - *Size.* None of the three counts in the size of a function to inline or of a loop to unroll, since it costs the path that
@@ -5949,7 +5956,8 @@ may be the shared one.
 - *Selection.* The shared array has no room, so where the operation comes right before an entry written in place that adds an
   element (`ownedBefore`), its code is in the slow arm of that entry, which a full array takes anyway, and the arm with room is
   what it is with no `own`. So, in native code, is the address of an element that is the operation's place and that nothing else
-  reads (`placeAddressOf`), as that of a row a `for mutates` lends. The slow arm of a push of a word or a byte is one call, `rt.array.push` or `rt.bytes.push`, which
+  reads (`placeAddressOf`), as that of a row a `for mutates` lends. In native code an `ownat` at a slot's address stores to the slot
+  in the frame, so that address costs no code where nothing else reads it. The slow arm of a push of a word or a byte is one call, `rt.array.push` or `rt.bytes.push`, which
   gives the array back; the others ask `rt.array.own` or `rt.bytes.own` first. What the call gives is stored in the slot or the
   place, and is the array from there on. Anywhere else
   the operation is a test of the capacity against 0 and, in a seldom block ("The machine IR"), the call of `rt.array.own`, which compares the address.
@@ -7313,9 +7321,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   it, a map's value, each form of union payload, a closure that changes or owns it, a `mutates` parameter, a `mutates self`
   method, an interface value, a lent place, an async call, a coroutine, a table, a service's state and messages), are grown by
   the built-ins that grow an array and by methods that call them, are emptied and given new empty ones, and after each step the
-  program prints the arrays of the scene (of the closures that own theirs, the ones lent on to be printed). Empty arrays may be
-  one box (`sharesEmptyArrays` in `runtime/arrays.maxon`), so a growth that does not give its place a box of its own stops the
-  executable, leaks a box or shows in the output: it takes `--native` to see one, the interpreter's arrays being its own objects.
+  program prints the arrays of the scene (of the closures that own theirs, the ones lent on to be printed). The scene of the
+  tagged word also has loops that push to the payloads of a union (two arrays of numbers, one of String, and a case with none)
+  and read them under its match, the union local or lent, with its case changed within the loop, in a loop around it or
+  nowhere. Empty arrays may be one box (`sharesEmptyArrays` in `runtime/arrays.maxon`), so a growth that does not give its
+  place a box of its own stops the executable, leaks a box or shows in the output: it takes `--native` to see one, the
+  interpreter's arrays being its own objects.
   The program starts services and coroutines and gives one output under every schedule. It is written to be accepted, so a
   refusal, a broken rule or a stop of it fails the seed, and it is no program of the run's counts. `--keep` holds that of a
   failed seed as `seed<N>-emptied.maxon`.

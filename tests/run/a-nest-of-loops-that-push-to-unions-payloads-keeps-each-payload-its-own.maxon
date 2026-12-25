@@ -1,0 +1,208 @@
+// A nest of loops whose only writes are pushes to the payloads of one union may take each case's array out of the union
+// before the outermost loop: every loop of the nest then pushes to that one array and reads it, whichever arm runs, and
+// no arm may see the array of another case. One arm pushes while another reads its own payload; a second union is read
+// beside the one that is pushed to; and unions in an array are each pushed to by a loop of their own inside the walk.
+//> start
+//> nest: some 27/896/5
+//> local nest: some 44/1164/3
+//> one case each: some 16/224/3
+//> push and read own: 40 some 16/224/3
+//> beside a read: 0 some 16/508/6 | some 0/0/0
+//> nest: other 27/896/5
+//> local nest: other 44/1164/3
+//> one case each: other 16/508/6
+//> push and read own: 1624 other 4/20/3
+//> beside a read: 160 some 16/508/6 | other 0/0/0
+//> nest: named first.second
+//> local nest: named first.second
+//> one case each: named first.second
+//> push and read own: 40 named first.second
+//> beside a read: 32 some 16/508/6 | named first.second
+//> nest: none
+//> local nest: none
+//> one case each: none
+//> push and read own: 20 none
+//> beside a read: 16 some 16/508/6 | none
+//> in an array: [some 10/180/5] [other 10/180/5] [named first.second] [none] [some 10/180/5]
+
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+union Held
+	some(xs Counts)
+	other(ys Counts)
+	named(ts Texts)
+	none
+end 'Held'
+
+typealias Helds = Array with Held
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("overflow")
+end 'plus'
+
+function digest(xs Counts) returns String
+	var sum = 0 as Count
+	var last = 0 as Count
+	var place = 0 as Count
+	for x in xs 'each'
+		place = plus(place, b: 1)
+		sum = plus(sum, b: try x * place otherwise panic("overflow"))
+		last = x
+	end 'each'
+	return "{xs.count()}/{sum}/{last}"
+end 'digest'
+
+function shown(h Held) returns String
+	return match h 'h'
+		some(xs) gives "some {digest(xs)}"
+		other(ys) gives "other {digest(ys)}"
+		named(ts) gives "named {ts.joined(separator: ".")}"
+		none gives "none"
+	end 'h'
+end 'shown'
+
+function made(which Count) returns Held
+	if which == 0 then return Held.some(Counts.create(0))
+	if which == 1 then return Held.other(Counts.create(0))
+	if which == 2 then return Held.named(["first", "second"] as Texts)
+	return Held.none
+end 'made'
+
+function add(mutates h Held, n Count)
+	match h 'h'
+		some(mutates xs) then xs.push(n)
+		other(mutates ys) then ys.push(n)
+		named(_) then break
+		none then break
+	end 'h'
+end 'add'
+
+// Each loop of the nest pushes. The first inner loop runs no pass in the first pass of the outer one.
+function nest(mutates h Held, n Count)
+	for j in 0 upto n 'rows'
+		add(h, n: j)
+		for i in 0 upto j 'cells'
+			add(h, n: i)
+		end 'cells'
+		add(h, n: j)
+	end 'rows'
+end 'nest'
+
+function localNest(which Count, n Count)
+	var h = made(which)
+	for j in 0 upto n 'rows'
+		add(h, n: j)
+		for i in 0 upto n 'cells'
+			for k in 0 upto i 'deep'
+				add(h, n: k)
+			end 'deep'
+			add(h, n: i)
+		end 'cells'
+	end 'rows'
+	print("local nest: {shown(h)}\n")
+end 'localNest'
+
+// Two inner loops one after the other, each pushing to the payload of another case.
+function oneCaseEach(mutates h Held, n Count)
+	for j in 0 upto n 'rows'
+		for i in 0 upto n 'first'
+			match h 'h'
+				some(mutates xs) then xs.push(i)
+				other(_) then break
+				named(_) then break
+				none then break
+			end 'h'
+		end 'first'
+		for i in 0 upto n 'second'
+			match h 'h'
+				other(mutates ys) then ys.push(plus(j, b: i))
+				some(_) then break
+				named(_) then break
+				none then break
+			end 'h'
+		end 'second'
+	end 'rows'
+end 'oneCaseEach'
+
+// One arm pushes, and the arms of the other cases add what their own payloads hold to a tally.
+function pushAndReadOwn(mutates h Held, n Count) returns Count
+	var tally = 0 as Count
+	for j in 0 upto n 'rows'
+		for i in 0 upto n 'cells'
+			match h 'h'
+				some(mutates xs) then xs.push(i)
+				other(ys) then tally = plus(tally, b: plus(ys.count(), b: 100))
+				named(ts) then tally = plus(tally, b: ts.count())
+				none then tally = plus(tally, b: 1)
+			end 'h'
+		end 'cells'
+		match h 'h'
+			other(mutates ys) then ys.push(j)
+			some(xs) then tally = plus(tally, b: xs.count())
+			named(ts) then tally = plus(tally, b: ts.count())
+			none then tally = plus(tally, b: 1)
+		end 'h'
+	end 'rows'
+	return tally
+end 'pushAndReadOwn'
+
+// One union is pushed to while another, of another case, is read.
+function pushBesideARead(mutates h Held, beside Held, n Count) returns Count
+	var tally = 0 as Count
+	for j in 0 upto n 'rows'
+		for i in 0 upto n 'cells'
+			add(h, n: plus(j, b: i))
+			match beside 'beside'
+				some(xs) then tally = plus(tally, b: xs.count())
+				other(ys) then tally = plus(tally, b: plus(ys.count(), b: 10))
+				named(ts) then tally = plus(tally, b: ts.count())
+				none then tally = plus(tally, b: 1)
+			end 'beside'
+		end 'cells'
+	end 'rows'
+	return tally
+end 'pushBesideARead'
+
+function eachInAnArray(mutates rows Helds, n Count)
+	for mutates row in rows 'rows'
+		for i in 0 upto n 'cells'
+			for k in 0 upto 2 'twice'
+				add(row, n: plus(i, b: k))
+			end 'twice'
+		end 'cells'
+	end 'rows'
+end 'eachInAnArray'
+
+function main() returns ExitCode
+	print("start\n")
+	for which in 0 upto 4 'which'
+		var h = made(which)
+		nest(h, n: 6)
+		print("nest: {shown(h)}\n")
+		localNest(which, n: 4)
+		var split = made(which)
+		oneCaseEach(split, n: 4)
+		print("one case each: {shown(split)}\n")
+		var own = made(which)
+		let tally = pushAndReadOwn(own, n: 4)
+		print("push and read own: {tally} {shown(own)}\n")
+		var pushed = made(0)
+		let beside = made(which)
+		let read = pushBesideARead(pushed, beside: beside, n: 4)
+		print("beside a read: {read} {shown(pushed)} | {shown(beside)}\n")
+	end 'which'
+	var rows = Helds.create(0)
+	for which in 0 upto 4 'fill'
+		rows.push(made(which))
+	end 'fill'
+	rows.push(made(0))
+	eachInAnArray(rows, n: 5)
+	var line = "in an array:"
+	for row in rows 'rows'
+		line = "{line} [{shown(row)}]"
+	end 'rows'
+	print("{line}\n")
+	return 0
+end 'main'

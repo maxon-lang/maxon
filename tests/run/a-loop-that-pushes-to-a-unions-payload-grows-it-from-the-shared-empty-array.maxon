@@ -1,0 +1,352 @@
+// A new array is the one empty array that every new array is, until something is put in it. A loop that pushes to the
+// payload of a union may take that array out of the union before its first pass, so the array that the first push makes
+// must reach every later push of the loop and everything that reads, copies, moves or drops the union after it, and no
+// other array may get an element. Each digest is the count, the sum of each element times its place, and the last
+// element, so a lost push, a push to the wrong payload or a case read as another changes what is printed.
+//> read each: n=80 sum=84500 last=39
+//> pushes seen by a read in the loop: 1620
+//> other: n=60 sum=26295 last=14 | idle some n=0 sum=0 last=0
+//> copy: some n=41 sum=62279 last=999 | clone some n=40 sum=21320 last=39
+//> moved: some n=42 sum=104237 last=999
+//> dropped: none
+//> late first push: some n=4 sum=240 last=34
+//> no push: some n=0 sum=0 last=0 | 0
+//> lent: other n=26 sum=5500 last=24
+//> counts: n=23 sum=4048 last=22
+//> bytes: n=23 sum=4048 last=22
+//> grid: n=23 sum=1656 last=6
+//> mixed none: none
+//> texts: n=23 first=a word long enough to live on the heap last=a word long enough to live on the heap letters=874
+//> points: n=23 sum=4048 last=22
+//> worded none: none
+//> two places: some n=19 sum=2280 last=18 | other n=19 sum=4560 last=36
+//> record: some n=12 sum=572 last=11 | other n=15 sum=1120 last=14
+//> self: other n=17 sum=1632 last=16
+//> element: some n=9 sum=240 last=8 | none | other n=9 sum=240 last=8 |
+//> still empty: 0 0
+
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+typealias Grid = Array with Counts
+
+type Point
+	export var x as Count
+
+	static function at(x Count) returns Self
+		return Self{x: x}
+	end 'at'
+end 'Point'
+
+typealias Points = Array with Point
+
+union Held
+	some(xs Counts)
+	other(ys Counts)
+	none
+
+	function fillSelf(mutates self, n Count)
+		for i in 0 upto n 'each'
+			match self 'h'
+				some(mutates xs) then xs.push(i)
+				other(mutates ys) then ys.push(i)
+				none then break
+			end 'h'
+		end 'each'
+	end 'fillSelf'
+end 'Held'
+
+union Mixed
+	counts(xs Counts)
+	bytes(bs ByteArray)
+	grid(rows Grid)
+	none
+end 'Mixed'
+
+// A push of a String or of a record held in line writes more than the array's box, so these have a union of their own.
+union Worded
+	texts(ts Texts)
+	points(ps Points)
+	none
+end 'Worded'
+
+typealias Helds = Array with Held
+
+type Bag
+	export var first as Held
+	export var second as Held
+
+	static function new() returns Self
+		return Self{first: Held.some(Counts.create(0)), second: Held.other(Counts.create(0))}
+	end 'new'
+
+	function fill(mutates self, n Count)
+		for i in 0 upto n 'each'
+			add(self.first, n: i)
+		end 'each'
+		for i in 0 upto plus(n, b: 3) 'more'
+			add(self.second, n: i)
+		end 'more'
+	end 'fill'
+end 'Bag'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("overflow")
+end 'plus'
+
+function times(a Count, b Count) returns Count
+	return try a * b otherwise panic("overflow")
+end 'times'
+
+function digest(xs Counts) returns String
+	var sum = 0 as Count
+	var last = 0 as Count
+	var place = 0 as Count
+	for x in xs 'each'
+		place = plus(place, b: 1)
+		sum = plus(sum, b: times(x, b: place))
+		last = x
+	end 'each'
+	return "n={xs.count()} sum={sum} last={last}"
+end 'digest'
+
+function shown(h Held) returns String
+	return match h 'h'
+		some(xs) gives "some {digest(xs)}"
+		other(ys) gives "other {digest(ys)}"
+		none gives "none"
+	end 'h'
+end 'shown'
+
+function sizeOf(h Held) returns Count
+	return match h 'h'
+		some(xs) gives xs.count()
+		other(ys) gives ys.count()
+		none gives 0
+	end 'h'
+end 'sizeOf'
+
+function add(mutates h Held, n Count)
+	match h 'h'
+		some(mutates xs) then xs.push(n)
+		other(mutates ys) then ys.push(n)
+		none then break
+	end 'h'
+end 'add'
+
+// The local loops: each union is made with the shared empty array and pushed to by the loop alone.
+function readEach(n Count)
+	var h = Held.some(Counts.create(0))
+	var seen = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		seen = plus(seen, b: sizeOf(h))
+		add(h, n: i)
+		seen = plus(seen, b: sizeOf(h))
+	end 'each'
+	print("read each: {digest(payloadOf(h))}\n")
+	print("pushes seen by a read in the loop: {seen / 2}\n")
+end 'readEach'
+
+function payloadOf(h Held) returns Counts
+	return match h 'h'
+		some(xs) gives xs.clone()
+		other(ys) gives ys.clone()
+		none gives Counts.create(0)
+	end 'h'
+end 'payloadOf'
+
+function builtOther(n Count) returns Held
+	var h = Held.other(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		add(h, n: i / 2)
+	end 'each'
+	return h
+end 'builtOther'
+
+function readCopiedMovedAndDropped(n Count)
+	var h = Held.some(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+	end 'each'
+	var copy = h.clone()
+	add(h, n: 999)
+	print("copy: {shown(h)} | clone {shown(copy)}\n")
+	var moved = h
+	add(moved, n: 999)
+	print("moved: {shown(moved)}\n")
+	moved = Held.none
+	print("dropped: {shown(moved)}\n")
+end 'readCopiedMovedAndDropped'
+
+// The first push of these comes late or never, after passes that already held the payload.
+function pushLate(mutates h Held, n Count)
+	for i in 0 upto n 'each'
+		if i mod 10 == 4 then add(h, n: i)
+	end 'each'
+end 'pushLate'
+
+function pushNever(mutates h Held, n Count)
+	for i in 0 upto n 'each'
+		if i > n then add(h, n: i)
+	end 'each'
+end 'pushNever'
+
+function fill(mutates h Held, n Count)
+	for i in 0 upto n 'each'
+		add(h, n: i)
+	end 'each'
+end 'fill'
+
+function fillBoth(mutates a Held, mutates b Held, n Count)
+	for i in 0 upto n 'each'
+		add(a, n: i)
+		add(b, n: times(i, b: 2))
+	end 'each'
+end 'fillBoth'
+
+function lowByte(n Count) returns Byte
+	return (n mod 200) as Byte
+end 'lowByte'
+
+function fillMixed(mutates m Mixed, n Count, row Counts)
+	for i in 0 upto n 'each'
+		match m 'm'
+			counts(mutates xs) then xs.push(i)
+			bytes(mutates bs) then bs.push(lowByte(i))
+			grid(mutates rows) then rows.push(row.clone())
+			none then break
+		end 'm'
+	end 'each'
+end 'fillMixed'
+
+function fillWorded(mutates w Worded, n Count, word String)
+	for i in 0 upto n 'each'
+		match w 'w'
+			texts(mutates ts) then ts.push(word.clone())
+			points(mutates ps) then ps.push(Point.at(i))
+			none then break
+		end 'w'
+	end 'each'
+end 'fillWorded'
+
+function shownMixed(m Mixed)
+	match m 'm'
+		counts(xs) then print("counts: {digest(xs)}\n")
+		bytes(bs) then shownBytes(bs)
+		grid(rows) then shownGrid(rows)
+		none then print("mixed none: none\n")
+	end 'm'
+end 'shownMixed'
+
+function shownWorded(w Worded)
+	match w 'w'
+		texts(ts) then shownTexts(ts)
+		points(ps) then shownPoints(ps)
+		none then print("worded none: none\n")
+	end 'w'
+end 'shownWorded'
+
+function shownTexts(ts Texts)
+	var letters = 0 as Count
+	var first = ""
+	var last = ""
+	for t in ts 'each'
+		if letters == 0 then first = t.clone()
+		last = t.clone()
+		letters = plus(letters, b: t.count())
+	end 'each'
+	print("texts: n={ts.count()} first={first} last={last} letters={letters}\n")
+end 'shownTexts'
+
+function shownBytes(bs ByteArray)
+	var xs = Counts.create(0)
+	for b in bs 'each'
+		xs.push(b as Count)
+	end 'each'
+	print("bytes: {digest(xs)}\n")
+end 'shownBytes'
+
+function shownGrid(rows Grid)
+	var xs = Counts.create(0)
+	for row in rows 'each'
+		var sum = 0 as Count
+		for x in row 'row'
+			sum = plus(sum, b: x)
+		end 'row'
+		xs.push(sum)
+	end 'each'
+	print("grid: {digest(xs)}\n")
+end 'shownGrid'
+
+function shownPoints(ps Points)
+	var xs = Counts.create(0)
+	for p in ps 'each'
+		xs.push(p.x)
+	end 'each'
+	print("points: {digest(xs)}\n")
+end 'shownPoints'
+
+function mixedRun(consumes made Mixed, n Count)
+	var m = made
+	let row = [1, 2, 3] as Counts
+	fillMixed(m, n: n, row: row)
+	shownMixed(m)
+end 'mixedRun'
+
+function wordedRun(consumes made Worded, n Count)
+	var w = made
+	fillWorded(w, n: n, word: "a word long enough to live on the heap")
+	shownWorded(w)
+end 'wordedRun'
+
+function main() returns ExitCode
+	let still = Counts.create(0)
+	let idle = Held.some(Counts.create(0))
+	readEach(40)
+	print("other: {digest(payloadOf(builtOther(30)))} | idle {shown(idle)}\n")
+	readCopiedMovedAndDropped(40)
+	var late = Held.some(Counts.create(0))
+	pushLate(late, n: 40)
+	print("late first push: {shown(late)}\n")
+	var never = Held.some(Counts.create(0))
+	pushNever(never, n: 40)
+	print("no push: {shown(never)} | {still.count()}\n")
+	var lent = Held.other(Counts.create(0))
+	fill(lent, n: 1)
+	fill(lent, n: 25)
+	print("lent: {shown(lent)}\n")
+	mixedRun(Mixed.counts(Counts.create(0)), n: 23)
+	mixedRun(Mixed.bytes(ByteArray.create(0)), n: 23)
+	mixedRun(Mixed.grid(Grid.create(0)), n: 23)
+	mixedRun(Mixed.none, n: 23)
+	wordedRun(Worded.texts(Texts.create(0)), n: 23)
+	wordedRun(Worded.points(Points.create(0)), n: 23)
+	wordedRun(Worded.none, n: 23)
+	var a = Held.some(Counts.create(0))
+	var b = Held.other(Counts.create(0))
+	fillBoth(a, b: b, n: 19)
+	print("two places: {shown(a)} | {shown(b)}\n")
+	var bag = Bag.new()
+	bag.fill(12)
+	print("record: {shown(bag.first)} | {shown(bag.second)}\n")
+	var own = Held.other(Counts.create(0))
+	own.fillSelf(17)
+	print("self: {shown(own)}\n")
+	var rows = Helds.create(0)
+	rows.push(Held.some(Counts.create(0)))
+	rows.push(Held.none)
+	rows.push(Held.other(Counts.create(0)))
+	fill(rows.get(0), n: 9)
+	fill(rows.get(1), n: 9)
+	fill(rows.get(2), n: 9)
+	var line = "element:"
+	for row in rows 'rows'
+		line = "{line} {shown(row)} |"
+	end 'rows'
+	print("{line}\n")
+	print("still empty: {still.count()} {sizeOf(idle)}\n")
+	return 0
+end 'main'

@@ -1791,3 +1791,40 @@ test 'arm64 takes a carry or a borrow from the flag only in a chain of one direc
 	let carriesBorrow = arm64ComparesInChain(ir.CarryOp.carryDifference, out: ir.CarryOp.carryBorrowOut, next: ir.CarryOp.carrySum)
 	if borrowsCarry == 0 or carriesBorrow == 0 then panic("a chain that turns takes the flag: {borrowsCarry} compares where a carry is a borrow in, {carriesBorrow} where a borrow is a carry in")
 end 'arm64 takes a carry or a borrow from the flag only in a chain of one direction'
+
+// slotPusher stores the array it is given in a slot, makes the slot's array its own, and pushes the value to it at the
+// index, the last two parameters: through the slot's address with an OwnAt where addressed, and with an OwnSlot
+// otherwise.
+function slotPusher(decl ast.FuncID, addressed bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "pusher", paramCount: 3)
+	let array = b.regOf(ir.IrKind.kindManaged)
+	b.emit(ir.newLoadParam(array, param: 0))
+	let index = loadedParam(b, param: 1)
+	let value = loadedParam(b, param: 2)
+	let slot = b.slot(ir.IrKind.kindManaged)
+	b.emit(ir.newStoreSlot(slot, src: array, borrow: true))
+	let owned = b.regOf(ir.IrKind.kindManaged)
+	if addressed 'address'
+		let at = b.reg()
+		b.emit(ir.newSlotAddr(at, slot: slot))
+		b.emit(ir.newOwnAt(owned, base: at, offset: 0, src: array, packed: false, key: 0))
+	end 'address' else 'slot'
+		b.emit(ir.newOwnSlot(owned, slot: slot, src: array, packed: false))
+	end 'slot'
+	let start = b.pushArgs([owned, index, value] as ir.RegList)
+	b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtArrayInsert, argsStart: start, argsCount: 3 as ir.Reg, routine: ir.noRoutine, proven: false, ownedResult: false))
+	b.finish(ir.newRet(value))
+	return b.f
+end 'slotPusher'
+
+// An own stores to a slot's address as to the slot, so the address is computed by nothing and held by nothing.
+test 'the address of a slot that only an own reads costs no code'
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		var p = ir.irProject(target: target.clone())
+		let slot = addFunction(p, name: "slot", errTy: ast.noType)
+		let address = addFunction(p, name: "address", errTy: ast.noType)
+		let slotUnit = unitOf(p, f: slotPusher(slot, addressed: false))
+		let addressUnit = unitOf(p, f: slotPusher(address, addressed: true))
+		if addressUnit.asm.code != slotUnit.asm.code then panic("{target.name()}: a push through the slot's address is {addressUnit.asm.code.count()} bytes of code, and through the slot {slotUnit.asm.code.count()}, not the same code")
+	end 'targets'
+end 'the address of a slot that only an own reads costs no code'

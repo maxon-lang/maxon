@@ -1,0 +1,331 @@
+// A loop that pushes to a union's payload may keep the arrays of the union out of it only while nothing of the loop
+// writes the union. Here the union is written: between two pushes of one loop, by an outer loop round a pushing one, on
+// the way out of a pushing loop, at a join before one, and by a consuming match and an exchange. Each union is shown with
+// the case it then holds, its count, the sum of each element times its place and its last element.
+//> start
+//> changed between pushes: [some 2/200/100] [other 16/7844/107] [none] [some 4/1287/121] [other 18/13824/128] -> other 20/16955/129
+//> stored in the loop: other 19/20112/111
+//> stored at the end: some 12/10010/219
+//> changed round a pushing loop: [some 5/40/4] [other 6/2003/96] [none] [none] [some 5/6040/404] [other 6/10007/496] [none] [none] [some 5/12040/804]
+//> turned on the way out: [some 0/0/0] [other 1/0/0] [none] [some 1/500/500] [other 5/526/3] [none] [some 1/500/500] -> other 8/633/6
+//> before the way out: some 7/112/6
+//> stored on the way out: other 12/572/11
+//> joined with none: some 9/240/8 skipped=0
+//> joined with none: none skipped=9
+//> joined from three: none
+//> joined from three: some 8/123/5
+//> joined from three: other 6/70/5
+//> joined and lent: other 8/168/7
+//> joined and lent: none
+//> passed round: [other 5/40/4] [some 10/462/14] [other 15/1782/16] [some 20/4364/26]
+//> consumed in the loop: other 34/36992/116
+//> made anew each lap: [some 4/20/3] [other 5/25/2] [none] [some 4/10/0] [other 5/86/7]
+//> consumed on the way out: other 10/330/9
+//> after it: some 1/3/3
+//> exchanged in the loop: [some 11/3205/5] [other 12/4297/11] -> other 9/3125/115
+//> exchanged round a pushing loop: [some 4/20/3] [other 8/264/9] [none] [some 5/910/29] [other 9/2160/43] -> none
+//> payload exchanged: taken=23 some 5/1088/113
+
+typealias Counts = Array with Count
+
+union Held
+	some(xs Counts)
+	other(ys Counts)
+	none
+end 'Held'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("overflow")
+end 'plus'
+
+function times(a Count, b Count) returns Count
+	return try a * b otherwise panic("overflow")
+end 'times'
+
+function digest(xs Counts) returns String
+	var sum = 0 as Count
+	var last = 0 as Count
+	var place = 0 as Count
+	for x in xs 'each'
+		place = plus(place, b: 1)
+		sum = plus(sum, b: times(x, b: place))
+		last = x
+	end 'each'
+	return "{xs.count()}/{sum}/{last}"
+end 'digest'
+
+function shown(h Held) returns String
+	return match h 'h'
+		some(xs) gives "some {digest(xs)}"
+		other(ys) gives "other {digest(ys)}"
+		none gives "none"
+	end 'h'
+end 'shown'
+
+function add(mutates h Held, n Count)
+	match h 'h'
+		some(mutates xs) then xs.push(n)
+		other(mutates ys) then ys.push(n)
+		none then break
+	end 'h'
+end 'add'
+
+// The next case in the order some, other, none, with a copy of what the last one held.
+function turned(h Held) returns Held
+	return match h 'h'
+		some(xs) gives Held.other(xs.clone())
+		other(_) gives Held.none
+		none gives Held.some([500] as Counts)
+	end 'h'
+end 'turned'
+
+function take(consumes h Held) returns String
+	return shown(h)
+end 'take'
+
+function changedBetweenPushes(n Count)
+	var h = Held.some(Counts.create(0))
+	var line = "changed between pushes:"
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i mod 7 == 6 then h = turned(h)
+		add(h, n: plus(i, b: 100))
+		if i mod 7 == 0 then line = "{line} [{shown(h)}]"
+	end 'each'
+	print("{line} -> {shown(h)}\n")
+end 'changedBetweenPushes'
+
+function storedBetweenPushes(n Count)
+	var h = Held.some(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == 5 then h = Held.other(Counts.create(0))
+		add(h, n: plus(i, b: 100))
+		if i == 11 then print("stored in the loop: {shown(h)}\n")
+		if i == 11 then h = Held.none
+		add(h, n: plus(i, b: 200))
+		if i == 15 then h = Held.some(Counts.create(0))
+	end 'each'
+	print("stored at the end: {shown(h)}\n")
+end 'storedBetweenPushes'
+
+function changedRound(rounds Count, n Count)
+	var h = Held.none
+	var line = "changed round a pushing loop:"
+	for j in 0 upto rounds 'turn'
+		match j mod 4 'write'
+			0 then h = Held.some(Counts.create(0))
+			1 then h = Held.other([j] as Counts)
+			2 then h = Held.none
+			default then break
+		end 'write'
+		let mark = times(j, b: 100)
+		for i in 0 upto n 'each'
+			add(h, n: i xor mark)
+		end 'each'
+		line = "{line} [{shown(h)}]"
+	end 'turn'
+	print("{line}\n")
+end 'changedRound'
+
+function turnedOnTheWayOut(rounds Count, n Count)
+	var h = Held.some(Counts.create(0))
+	var line = "turned on the way out:"
+	for j in 0 upto rounds 'outer'
+		line = "{line} [{shown(h)}]"
+		for i in 0 upto n 'inner'
+			add(h, n: i)
+			if i == j 'turn'
+				h = turned(h)
+				continue 'outer'
+			end 'turn'
+		end 'inner'
+	end 'outer'
+	print("{line} -> {shown(h)}\n")
+end 'turnedOnTheWayOut'
+
+function storedOnTheWayOut(n Count, stop Count)
+	var h = Held.some(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == stop 'out'
+			print("before the way out: {shown(h)}\n")
+			h = Held.other(Counts.create(0))
+			break 'each'
+		end 'out'
+	end 'each'
+	for i in 0 upto n 'again'
+		add(h, n: i)
+	end 'again'
+	print("stored on the way out: {shown(h)}\n")
+end 'storedOnTheWayOut'
+
+// A case with no payload meets one with an array, and the loop pushes after the join.
+function joinedWithNone(lost bool, n Count)
+	var h = Held.some(Counts.create(0))
+	if lost then h = Held.none
+	var skipped = 0 as Count
+	for i in 0 upto n 'each'
+		match h 'h'
+			some(mutates xs) then xs.push(i)
+			other(mutates ys) then ys.push(i)
+			none then skipped = plus(skipped, b: 1)
+		end 'h'
+	end 'each'
+	print("joined with none: {shown(h)} skipped={skipped}\n")
+end 'joinedWithNone'
+
+function joinedFromThree(which Count, n Count)
+	var h = Held.none
+	if which == 1 then h = Held.some([7, 8] as Counts)
+	if which == 2 then h = Held.other(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+	end 'each'
+	print("joined from three: {shown(h)}\n")
+end 'joinedFromThree'
+
+function pushJoinedPayload(mutates h Held, n Count)
+	for i in 0 upto n 'each'
+		add(h, n: i)
+	end 'each'
+end 'pushJoinedPayload'
+
+function joinedAndLent(lost bool, n Count)
+	var h = Held.other(Counts.create(0))
+	if lost then h = Held.none
+	pushJoinedPayload(h, n: n)
+	print("joined and lent: {shown(h)}\n")
+end 'joinedAndLent'
+
+// The payload moves into a union of the other case after each pushing loop.
+function passedRound(rounds Count, n Count)
+	var h = Held.some(Counts.create(0))
+	var line = "passed round:"
+	for j in 0 upto rounds 'turn'
+		let mark = times(j, b: 10)
+		for i in 0 upto n 'each'
+			add(h, n: i xor mark)
+		end 'each'
+		match consumes h 'c'
+			some(xs) then h = Held.other(xs)
+			other(ys) then h = Held.some(ys)
+			none then h = Held.none
+		end 'c'
+		line = "{line} [{shown(h)}]"
+	end 'turn'
+	print("{line}\n")
+end 'passedRound'
+
+function consumedInLoop(n Count)
+	var h = Held.some(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i mod 5 == 4 'swap'
+			match consumes h 'c'
+				some(xs) then h = Held.other(xs)
+				other(ys) then h = Held.some(ys)
+				none then h = Held.none
+			end 'c'
+		end 'swap'
+		add(h, n: plus(i, b: 100))
+	end 'each'
+	print("consumed in the loop: {shown(h)}\n")
+end 'consumedInLoop'
+
+function madeAnewEachLap(rounds Count, n Count)
+	var line = "made anew each lap:"
+	for j in 0 upto rounds 'turn'
+		var h = Held.some(Counts.create(0))
+		if j mod 3 == 1 then h = Held.other([j] as Counts)
+		if j mod 3 == 2 then h = Held.none
+		for i in 0 upto n 'each'
+			add(h, n: i xor j)
+		end 'each'
+		line = "{line} [{take(h)}]"
+	end 'turn'
+	print("{line}\n")
+end 'madeAnewEachLap'
+
+function consumedOnTheWayOut(n Count, stop Count)
+	var h = Held.other(Counts.create(0))
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i == stop 'out'
+			print("consumed on the way out: {take(h)}\n")
+			h = Held.some(Counts.create(0))
+			break 'each'
+		end 'out'
+	end 'each'
+	add(h, n: 3)
+	print("after it: {shown(h)}\n")
+end 'consumedOnTheWayOut'
+
+function exchangedInLoop(n Count)
+	var h = Held.some(Counts.create(0))
+	var line = "exchanged in the loop:"
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i mod 6 == 5 'swap'
+			let old = exchange(h, value: Held.other(Counts.create(0)))
+			line = "{line} [{shown(old)}]"
+		end 'swap'
+		add(h, n: plus(i, b: 100))
+	end 'each'
+	print("{line} -> {shown(h)}\n")
+end 'exchangedInLoop'
+
+function exchangedRound(rounds Count, n Count)
+	var h = Held.some(Counts.create(0))
+	var line = "exchanged round a pushing loop:"
+	for j in 0 upto rounds 'turn'
+		let mark = times(j, b: 10)
+		for i in 0 upto n 'each'
+			add(h, n: i xor mark)
+		end 'each'
+		let old = exchange(h, value: turned(h))
+		line = "{line} [{shown(old)}]"
+	end 'turn'
+	print("{line} -> {shown(h)}\n")
+end 'exchangedRound'
+
+function payloadExchangedInLoop(n Count)
+	var h = Held.some(Counts.create(0))
+	var taken = 0 as Count
+	for i in 0 upto n 'each'
+		add(h, n: i)
+		if i mod 4 == 3 'swap'
+			match h 'h'
+				some(mutates xs) then taken = plus(taken, b: (exchange(xs, value: Counts.create(0))).count())
+				other(_) then break
+				none then break
+			end 'h'
+		end 'swap'
+		add(h, n: plus(i, b: 100))
+	end 'each'
+	print("payload exchanged: taken={taken} {shown(h)}\n")
+end 'payloadExchangedInLoop'
+
+function main() returns ExitCode
+	print("start\n")
+	changedBetweenPushes(30)
+	storedBetweenPushes(20)
+	changedRound(9, n: 5)
+	turnedOnTheWayOut(7, n: 10)
+	storedOnTheWayOut(12, stop: 6)
+	joinedWithNone(false, n: 9)
+	joinedWithNone(true, n: 9)
+	joinedFromThree(0, n: 6)
+	joinedFromThree(1, n: 6)
+	joinedFromThree(2, n: 6)
+	joinedAndLent(false, n: 8)
+	joinedAndLent(true, n: 8)
+	passedRound(4, n: 5)
+	consumedInLoop(17)
+	madeAnewEachLap(5, n: 4)
+	consumedOnTheWayOut(20, stop: 9)
+	exchangedInLoop(16)
+	exchangedRound(5, n: 4)
+	payloadExchangedInLoop(14)
+	return 0
+end 'main'

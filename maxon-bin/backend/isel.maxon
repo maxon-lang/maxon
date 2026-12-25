@@ -773,7 +773,7 @@ export type Selector
 
 	// ownInto is the array that ins, which makes one its own (ir.makesOwned), reads, or a new one, which the slot or the place
 	// that ins names then holds: only an array of capacity 0 asks the entry, whose block seldom runs.
-	function ownInto(mutates self, ins ir.Instr) returns MReg
+	function ownInto(mutates self, f ir.IrFunction, ins ir.Instr) returns MReg
 		let array = vregOf(ir.ownedArray(ins))
 		let empty = mir.addBlock()
 		let ready = mir.addBlock()
@@ -784,7 +784,7 @@ export type Selector
 		mir.blockAt(empty as Count).likelihood = Likelihood.seldom
 		self.callOwn(ins)
 		let made = self.returned()
-		self.storeOwned(ins, made: made)
+		self.storeOwned(f, ins: ins, made: made)
 		self.jumpWith(ready, value: made)
 		mir.writeBlock(ready)
 		let owned = self.newTemp()
@@ -798,18 +798,33 @@ export type Selector
 		self.callSymbol(ir.rtSymbol(ir.ownedEntry(ins)))
 	end 'callOwn'
 
-	// storeOwned stores the array made, which a call gave for ins, in the slot or the place that ins names.
-	function storeOwned(mutates self, ins ir.Instr, made MReg)
-		if ins.op == ir.Opcode.opOwnSlot then self.store(self.frameBase(), disp: self.slotOffset(ir.ownSlotSlot(ins)), src: made)
-		if ins.op == ir.Opcode.opOwnAt then self.storeOwnedAt(ins, made: made)
+	// storeOwned stores the array made, which a call gave for ins, an instruction of f, in the slot or the place that ins
+	// names.
+	function storeOwned(mutates self, f ir.IrFunction, ins ir.Instr, made MReg)
+		if ins.op == ir.Opcode.opOwnSlot then self.storeInSlot(ir.ownSlotSlot(ins), offset: 0, src: made)
+		if ins.op == ir.Opcode.opOwnAt then self.storeOwnedAt(f, ins: ins, made: made)
 	end 'storeOwned'
 
-	// storeOwnedAt stores the array made in the place of ins, an OwnAt: with its key where the place is a tagged word.
-	function storeOwnedAt(mutates self, ins ir.Instr, made MReg)
+	// storeOwnedAt stores the array made in the place of ins, an OwnAt: with its key where the place is a tagged word. A
+	// place at a slot's address is in the frame, so it is stored to as the slot is, wherever the addr stands: the address
+	// is then read by no own, and where nothing else reads it the dead code removal leaves it out, so that a loop that
+	// pushes computes none.
+	function storeOwnedAt(mutates self, f ir.IrFunction, ins ir.Instr, made MReg)
 		var stored = made
 		if ir.ownAtHasKey(ins) then stored = self.offset(made, disp: imm32Of(ir.ownAtKey(ins).unwrap()))
-		self.store(vregOf(ir.ownAtBase(ins)), disp: imm32Of(ir.ownAtOffset(ins)), src: stored)
+		let base = ir.ownAtBase(ins)
+		if self.definedBy(f, r: base, op: ir.Opcode.opSlotAddr) 'frame'
+			self.storeInSlot(ir.slotAddrSlot(f.instrAt(self.defOf(base))), offset: ir.ownAtOffset(ins), src: stored)
+		end 'frame' else 'place'
+			self.store(vregOf(base), disp: imm32Of(ir.ownAtOffset(ins)), src: stored)
+		end 'place'
 	end 'storeOwnedAt'
+
+	// storeInSlot stores a word offset bytes into a slot of the IR.
+	function storeInSlot(mutates self, slot Count, offset Count, src MReg)
+		let disp = try (self.slotOffset(slot) + imm32Of(offset)) as Imm32 otherwise panic("backend: a slot past 2 GiB")
+		self.store(self.frameBase(), disp: disp, src: src)
+	end 'storeInSlot'
 
 	// closureBox allocates the box of a closure into box and fills in what its stores say (closureStores), the captures from the
 	// IR registers values, one for each of its places.
@@ -1917,7 +1932,7 @@ function storeOwnedLate(mutates sel Selector, fn ir.IrFunction, own ir.Instr, ma
 		end 'address'
 		sel.irAt = selecting
 	end 'place'
-	sel.storeOwned(own, made: made)
+	sel.storeOwned(fn, ins: own, made: made)
 end 'storeOwnedLate'
 
 // ownedBefore is the instruction that makes the array its own that the call at at of fn, a runtime entry written in place,
@@ -2025,7 +2040,7 @@ end 'growsInPlace'
 // emitOwn makes the array that ins reads one that may be written, unless the call after it does so in its slow arm.
 function emitOwn(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if isOwnedLater(fn, defs: sel.defs, own: sel.irAt, endAt: fn.blockAt(sel.irBlock).endAt) then return
-	let array = sel.ownInto(ins)
+	let array = sel.ownInto(fn, ins: ins)
 	sel.copy(vregOf(ins.dst), src: array)
 end 'emitOwn'
 

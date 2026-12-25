@@ -12,7 +12,8 @@
 //   iteration runs it anyway: its segment dominates every way out of the loop and every edge back to the header, or it
 //   is in the header's prefix (below). A loop that holds a call of any kind, or a store other than of an element, keeps
 //   every read where it is, but for the read of the place of the one array it pushes to, which moves, or, where an OwnAt before a
-//   push may set the place, is carried round the loop (findCarried); one that stores elements keeps its element reads. Where no write reaches
+//   push may set the place, is carried round the loop (findCarried), as are the key and the arrays of a tagged word that
+//   holds it; one that stores elements keeps its element reads. Where no write reaches
 //   it, a read of one of the function's slots may move from anywhere, since the frame is always there to read, and so may a read of the place a parameter lends. The read of an array's buffer (buffers.maxon
 //   split it off each element access) may also move when the length of the same array has moved to the preheader
 //   before it: that read proved the box there, and nothing frees a box that the loop still names, so reading another
@@ -32,8 +33,11 @@
 //
 // A constant and an element's address are never moved, nor is a sum that folds into its access (motion.maxon,
 // foldsIntoAccess): a reader that leaves takes a copy of the constant or the address along, the address only where its
-// operands are defined outside the loop or are constants, and the one in the loop stays for its other readers. A loop entered from one block whose only edge is to the header has that block as its preheader;
-// otherwise one is made on the edges into the header from outside the loop, laid out right before it.
+// operands are defined outside the loop or are constants, and the one in the loop stays for its other readers. A wordtag
+// takes the load of its word along the same way where the loop may change no key of the word (invariant), and a preheader
+// loads that word once for all that reads it there. A loop entered from one block whose only edge is to the header has that
+// block as its preheader; otherwise one is made on the edges into the header from outside the loop, laid out right before
+// it.
 //
 // The cost is linear in the instructions and the sum of the loops' sizes: one analysis, one decision per instruction of
 // each loop that holds it, and one copy of the function when something moved.
@@ -45,17 +49,30 @@ let maxFailPathSegments = 8 as Count
 // noTarget is an instruction's target when no loop moved it.
 let noTarget = 0 as Count
 
+// noMove is an instruction's lastAt when it goes to no preheader.
+let noMove = 0 as Count
+
+// arrayItself is the key of a carried place that holds the array itself: every case's key is above it.
+let arrayItself = 0 as Count
+
 export type Licm
 	// hoisted is how many instructions the pass moved out of a loop, over every function it was given, once for each loop.
 	export var hoisted as Count
-	// carried is whether the last function keeps the place of an array that a loop of it pushes to in a slot (findCarried),
-	// which SSA construction then makes registers.
+	// carried is whether the last function keeps an array that a loop of it pushes to in a slot (findCarried), which SSA
+	// construction then makes registers.
 	var carried as bool
-	// The loops that carry a place, the slot of each, and each instruction that sets one with its slot.
+	// By carried slot: its loop, the key of the case whose array it holds, or arrayItself, and the slot. Then each
+	// instruction that sets one with its slot, and each load of a tagged word that nothing reads once the word is carried.
 	var carryLoop as Array with Count
+	var carryKey as Array with Count
 	var carrySlot as Array with Count
 	var carryOwn as Array with Count
 	var carryOwnSlot as Array with Count
+	var carryDead as Array with Count
+	// The place of the tagged word of the loop being decided whose load may go with a wordtag (carriablePlace), or noReg.
+	var keyPlace as ir.Reg
+	// By loop: the register that its preheader chain loads the tagged word of its place into, or noReg before it does.
+	var loopWord as ir.RegList
 	var editor as Editor
 	var joinNames as ir.JoinNames
 	// By register: the segment where it is defined as far as the loops are concerned; for a value moved out of a loop, the
@@ -112,7 +129,7 @@ export type Licm
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Licm
-		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+		return Licm{arch: arch, joinNames: ir.JoinNames.new(), hoisted: 0, carried: false, carryLoop: Array.create(0), carryKey: Array.create(0), carrySlot: Array.create(0), carryOwn: Array.create(0), carryOwnSlot: Array.create(0), carryDead: Array.create(0), keyPlace: ir.noReg, loopWord: ir.RegList.create(0), editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
 	end 'new'
 
 	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
@@ -165,6 +182,10 @@ export type Licm
 		guardArgsCount.clear()
 		table.resetCounts(chainOf, n: f.instrs.count())
 		chain = 0
+		loopWord.clear()
+		for _ in 0 upto facts.loops.loopCount() 'words'
+			loopWord.push(ir.noReg)
+		end 'words'
 		ir.countReads(f, counts: readCount, scratch: regs)
 	end 'start'
 
@@ -175,6 +196,7 @@ export type Licm
 		self.findMustSeg(l, analysis: analysis, facts: facts)
 		try guardFirst.set(l, value: guardBlock.count()) otherwise panic("guardFirst: index out of range")
 		chain = 0
+		keyPlace = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
 		// The prefix first, from the header's block on.
 		var b = analysis.flow.segBlockAt(head)
 		var prefix = true
@@ -210,6 +232,7 @@ export type Licm
 		if (try guardCount.get(l) otherwise panic("guardCount: index out of range")) > 0 'guarded'
 			try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
 			self.findMustSeg(l, analysis: analysis, facts: facts)
+			keyPlace = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
 		end 'guarded'
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let s = facts.members.entryAt(m)
@@ -366,15 +389,26 @@ export type Licm
 		return x.op == ir.Opcode.opBuffer and (try witness.get(ir.regIndex(ir.bufferSrc(x))) otherwise panic("witness: index out of range")) == table.successor(l)
 	end 'witnessed'
 
-	// invariant is whether every operand of x is defined outside loop l, or travels with x (travels).
+	// invariant is whether every operand of x is defined outside loop l, or travels with x: as travels says, and for a
+	// wordtag also the word that l loads from keyPlace. All that l writes there is what an OwnAt stores, with the key the
+	// word had, and a push writes only the box of an array, which never holds its own word. So the word loaded before l has
+	// the key of the word that every iteration loads.
 	function invariant(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
 		for i in 0 upto regs.count() 'reads'
-			if not self.travels(f, r: regs.get(i), l: l, analysis: analysis, facts: facts) then return false
+			let r = regs.get(i)
+			if x.op == ir.Opcode.opWordTag and self.loadsPlace(f, r: r, l: l, place: keyPlace, analysis: analysis, facts: facts) then continue 'reads'
+			if not self.travels(f, r: r, l: l, analysis: analysis, facts: facts) then return false
 		end 'reads'
 		return true
 	end 'invariant'
+
+	// loadsPlace is whether an instruction of loop l loads r, a tagged word, from place; never where place is noReg.
+	function loadsPlace(f ir.IrFunction, r ir.Reg, l Count, place ir.Reg, analysis Analysis, facts LoopFacts) returns bool
+		if place == ir.noReg or not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) then return false
+		return definingOp(f, defs: analysis.flow.defs, r: r) == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(defOf(analysis.flow.defs, r: r))), b: place)
+	end 'loadsPlace'
 
 	// travels is whether a reader of r that leaves loop l finds r outside it, or takes a copy of r's definition along
 	// (copyAlong): a constant, or an element's address whose operands travel too.
@@ -425,7 +459,7 @@ export type Licm
 	end 'readsOutside'
 
 	// place makes the preheaders and moves each instruction to the preheader of the last loop it left, in the order it
-	// left that loop, with a copy of each constant it reads from inside that loop.
+	// left that loop, with a copy of what it reads from inside that loop and travels with it.
 	function place(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
 		editor.begin(f)
 		table.resetCounts(chainStart, n: facts.loops.loopCount())
@@ -441,6 +475,7 @@ export type Licm
 		for r in 0 upto f.regs.count() 'names'
 			names.push(ir.regOf(r))
 		end 'names'
+		self.dropDeadLoads(f)
 		for i in 0 upto order.count() 'order'
 			let k = try order.get(i) otherwise panic("order: index out of range")
 			if (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == table.successor(i) 'last'
@@ -448,45 +483,146 @@ export type Licm
 				self.move(f, k: k, l: l, analysis: analysis, facts: facts)
 			end 'last'
 		end 'order'
-		self.placeCarried(f, facts: facts)
+		self.placeCarried(f, analysis: analysis, facts: facts)
 		if f.keepsSpans then joinNames.give(f)
 		editor.finish(f)
 	end 'place'
 
-	// findCarried finds the loops that push to the array of one place and write nothing else but, by an OwnAt, that place
-	// (LoopFacts.ownedPlaceOf), the outermost of a nest, and keeps the place of each in a slot: every read of the place in the
-	// loop is one of the slot. The read before the loop that placeCarried makes is one the first iteration makes too, or one
-	// of a place that a parameter lends, as that of a read that moves is (consider). An OwnAt stays where it is, so a loop
-	// that pushes nothing makes no array, and stores in the place what it makes, so the place holds the array on every way
-	// out of the loop.
+	// findCarried finds the loops that push to the arrays of one place and write nothing else but, by an OwnAt, that place
+	// (LoopFacts.ownedPlaceOf), the outermost of a nest, and keeps the arrays of each in slots: the place's array
+	// (carryArray), or each case's of the tagged word there (carryPayloads). The load before the loop that placeCarried
+	// makes is one the first iteration makes too, or one of a place that a parameter lends, as that of a read that moves is
+	// (consider). An OwnAt stays where it is, so a loop that pushes nothing makes no array, and stores in the place what it
+	// makes, so the place is right at every point.
 	function findCarried(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
 		carryLoop.clear()
+		carryKey.clear()
 		carrySlot.clear()
 		carryOwn.clear()
 		carryOwnSlot.clear()
+		carryDead.clear()
 		for l in 0 upto facts.loops.loopCount() 'loops'
-			let place = facts.ownedPlaceOf(l)
-			if place == ir.noReg or facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(place))) or self.isInCarried(l, facts: facts) then continue 'loops'
+			if self.isInCarried(l, facts: facts) then continue 'loops'
 			self.findMustSeg(l, analysis: analysis, facts: facts)
-			if not self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) then continue 'loops'
-			let slot = f.newSlot(ir.IrKind.kindManaged)
-			carryLoop.push(l)
-			carrySlot.push(slot)
-			for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
-				let s = facts.members.entryAt(m)
-				for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-					let x = f.instrAt(k).clone()
-					if x.op == ir.Opcode.opLoadAt and sameValue(f, defs: analysis.flow.defs, a: ir.loadAtAddr(x), b: place) 'read'
-						ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
-					end 'read' else if x.op == ir.Opcode.opOwnAt 'own'
-						carryOwn.push(k)
-						carryOwnSlot.push(slot)
-					end 'own'
-				end 'instrs'
-			end 'members'
+			let array = self.carriablePlace(f, l: l, tagged: false, analysis: analysis, facts: facts)
+			if array != ir.noReg then self.carryArray(f, l: l, place: array, analysis: analysis, facts: facts)
+			let word = self.carriablePlace(f, l: l, tagged: true, analysis: analysis, facts: facts)
+			if word != ir.noReg then self.carryPayloads(f, l: l, place: word, analysis: analysis, facts: facts)
 		end 'loops'
 		return carryLoop.count() > 0
 	end 'findCarried'
+
+	// carriablePlace is the place that loop l may carry (LoopFacts.ownedPlaceOf), of an array or, where tagged, of a tagged
+	// word, where it may be loaded before l: its address is known there (knownBefore), and a parameter lends it or the first
+	// iteration loads it (readsPlaceFirst). Or noReg. mustSeg is that of l.
+	function carriablePlace(f ir.IrFunction, l Count, tagged bool, analysis Analysis, facts LoopFacts) returns ir.Reg
+		let place = facts.ownedPlaceOf(l, tagged: tagged)
+		if place == ir.noReg or not self.knownBefore(f, r: place, l: l, tagged: tagged, analysis: analysis, facts: facts) then return ir.noReg
+		return place if self.readsPlaceFirst(f, l: l, place: place, analysis: analysis, facts: facts) else ir.noReg
+	end 'carriablePlace'
+
+	// knownBefore is whether the address r is known before loop l, by what it is and not by what has left l so far: it is
+	// defined outside l, or it is one that a copy takes along (copyAlong), a parameter's, a field's of such an address, or,
+	// where tagged, a constant such as a slot's.
+	function knownBefore(f ir.IrFunction, r ir.Reg, l Count, tagged bool, analysis Analysis, facts LoopFacts) returns bool
+		if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(r))) then return true
+		let op = definingOp(f, defs: analysis.flow.defs, r: r)
+		if op == ir.Opcode.opLoadParam then return true
+		if op == ir.Opcode.opFieldAddr then return self.knownBefore(f, r: ir.fieldAddrObj(f.instrAt(defOf(analysis.flow.defs, r: r))), l: l, tagged: tagged, analysis: analysis, facts: facts)
+		return tagged and definedByConstant(f, defs: analysis.flow.defs, r: r)
+	end 'knownBefore'
+
+	// carryArray keeps the array at place in a slot through loop l: every load of the place in l is one of the slot.
+	function carryArray(mutates self, mutates f ir.IrFunction, l Count, place ir.Reg, analysis Analysis, facts LoopFacts)
+		let slot = self.carry(f, l: l, key: arrayItself)
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				let x = f.instrAt(k).clone()
+				if x.op == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(x), b: place) 'read'
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
+				end 'read' else if x.op == ir.Opcode.opOwnAt 'own'
+					carryOwn.push(k)
+					carryOwnSlot.push(slot)
+				end 'own'
+			end 'instrs'
+		end 'members'
+	end 'carryArray'
+
+	// carryPayloads keeps, for each case that loop l unpacks from the tagged word at place, the case's array in a slot: each
+	// untagword of a word that l loads there is a load of the slot of its key, and each OwnAt of that key sets it. A load of
+	// the word itself stays for whatever else reads it, since each OwnAt stores to the place.
+	//
+	// The slot of a key that the word does not hold has what untagword makes of another case's word, or of 0, which is no
+	// address: nothing may read through it. Every reader of it is in the arm under the test of its key, and stays there,
+	// since a read leaves only a loop whose first iteration runs it anyway (consider), and then after that test.
+	function carryPayloads(mutates self, mutates f ir.IrFunction, l Count, place ir.Reg, analysis Analysis, facts LoopFacts)
+		let first = carryLoop.count()
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				let x = f.instrAt(k).clone()
+				if x.op == ir.Opcode.opWordTag 'key'
+					// A wordtag that left l reads a copy of the load.
+					if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(x.dst))) then self.unread(ir.wordTagWord(x))
+					continue 'instrs'
+				end 'key'
+				if x.op != ir.Opcode.opUntagWord then continue 'instrs'
+				let word = ir.untagWordWord(x)
+				if not self.loadsPlace(f, r: word, l: l, place: place, analysis: analysis, facts: facts) then continue 'instrs'
+				let key = ir.untagWordKey(x)
+				let slot = match self.carriedSlot(key, from: first) 'slot'
+					some(made) gives made
+					none gives self.carry(f, l: l, key: key)
+				end 'slot'
+				ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
+				self.unread(word)
+			end 'instrs'
+		end 'members'
+		if carryLoop.count() == first then return
+		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+			let s = facts.members.entryAt(m)
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				let x = f.instrAt(k)
+				if x.op == ir.Opcode.opLoadAt and self.loadsPlace(f, r: x.dst, l: l, place: place, analysis: analysis, facts: facts) 'word'
+					if table.itemAt(readCount, at: ir.regIndex(x.dst)) == 0 then carryDead.push(k)
+				end 'word' else if x.op == ir.Opcode.opOwnAt 'own'
+					let key = match ir.ownAtKey(x) 'key'
+						some(of) gives of
+						none gives panic("opt: an OwnAt with no key in a loop that writes a tagged word")
+					end 'key'
+					let slot = self.carriedSlot(key, from: first)
+					if slot.isSome() 'set'
+						carryOwn.push(k)
+						carryOwnSlot.push(slot.unwrap())
+					end 'set'
+				end 'own'
+			end 'instrs'
+		end 'members'
+	end 'carryPayloads'
+
+	// unread takes one read off the count of r, which a reader no longer reads.
+	function unread(mutates self, r ir.Reg)
+		let at = ir.regIndex(r)
+		table.setItemAt(readCount, at: at, value: table.predecessor(table.itemAt(readCount, at: at)))
+	end 'unread'
+
+	// carry is a new slot of loop l that holds the array of the case of key.
+	function carry(mutates self, mutates f ir.IrFunction, l Count, key Count) returns Count
+		let slot = f.newSlot(ir.IrKind.kindManaged)
+		carryLoop.push(l)
+		carryKey.push(key)
+		carrySlot.push(slot)
+		return slot
+	end 'carry'
+
+	// carriedSlot is the slot of the array of the case of key among those carried from from on.
+	function carriedSlot(key Count, from Count) returns Option with Count
+		for i in from upto carryKey.count() 'carried'
+			if table.itemAt(carryKey, at: i) == key then return Option.some(table.itemAt(carrySlot, at: i))
+		end 'carried'
+		return Option.none
+	end 'carriedSlot'
 
 	// isInCarried is whether a loop around loop l carries its place already, which is that of l then.
 	function isInCarried(l Count, facts LoopFacts) returns bool
@@ -505,23 +641,35 @@ export type Licm
 			let s = facts.members.entryAt(m)
 			if not analysis.flow.graph.dominates(s, b: mustSeg) then continue 'members'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-				if f.instrAt(k).op == ir.Opcode.opLoadAt and sameValue(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(k)), b: place) then return true
+				if f.instrAt(k).op == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(f.instrAt(k)), b: place) then return true
 			end 'instrs'
 		end 'members'
 		return false
 	end 'readsPlaceFirst'
 
-	// placeCarried reads the place of each loop that carries one into its slot, at the end of the loop's preheader chain, and
-	// has each OwnAt of the loop give the slot the array it gives.
-	function placeCarried(mutates self, mutates f ir.IrFunction, facts LoopFacts)
-		for i in 0 upto carryLoop.count() 'loops'
+	// placeCarried loads what each carried slot holds into it at the end of its loop's preheader chain, from the loop's place
+	// or from the tagged word there, and has each OwnAt that sets one give the slot the array it gives.
+	function placeCarried(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		for i in 0 upto carryLoop.count() 'slots'
 			let l = table.itemAt(carryLoop, at: i)
+			let key = table.itemAt(carryKey, at: i)
 			let into = table.itemAt(chainBlock, at: sum(table.itemAt(chainStart, at: l), b: table.itemAt(guardCount, at: l)))
-			let held = f.newReg(ir.IrKind.kindManaged)
-			names.push(held)
-			editor.append(into, x: ir.newLoadAt(held, addr: facts.ownedPlaceOf(l), filled: false), span: ir.noSpan)
+			let place = facts.ownedPlaceOf(l, tagged: key != arrayItself)
+			var loaded = table.itemAt(loopWord, at: l)
+			if key == arrayItself or loaded == ir.noReg 'load'
+				loaded = f.newReg(ir.IrKind.kindManaged if key == arrayItself else ir.IrKind.kindTagged)
+				names.push(loaded)
+				self.appendToPreheader(f, x: ir.newLoadAt(loaded, addr: place, filled: false), span: ir.noSpan, l: l, into: into, analysis: analysis, facts: facts)
+			end 'load'
+			var held = loaded
+			if key != arrayItself 'payload'
+				table.setItemAt(loopWord, at: l, value: loaded)
+				held = f.newReg(ir.IrKind.kindManaged)
+				names.push(held)
+				editor.append(into, x: ir.newUntagWord(held, word: loaded, key: key), span: ir.noSpan)
+			end 'payload'
 			editor.append(into, x: ir.newStoreSlot(table.itemAt(carrySlot, at: i), src: held, borrow: true), span: ir.noSpan)
-		end 'loops'
+		end 'slots'
 		for i in 0 upto carryOwn.count() 'owns'
 			let k = table.itemAt(carryOwn, at: i)
 			let own = f.instrAt(k).clone()
@@ -529,6 +677,20 @@ export type Licm
 			editor.replace(k, x: ir.newStoreSlot(table.itemAt(carryOwnSlot, at: i), src: own.dst, borrow: true))
 		end 'owns'
 	end 'placeCarried'
+
+	// dropDeadLoads removes each load of a tagged word that carrying left unread, and ends what the debug list knows from it.
+	// A load that left an inner loop goes to no preheader.
+	function dropDeadLoads(mutates self, mutates f ir.IrFunction)
+		for i in 0 upto carryDead.count() 'loads'
+			let k = table.itemAt(carryDead, at: i)
+			try lastAt.set(k, value: noMove) otherwise panic("lastAt: index out of range")
+			editor.remove(k)
+			let word = f.instrAt(k).dst
+			for e in 0 upto f.debug.count() 'entries'
+				if f.debugAt(e).holdsRegister() and f.debugAt(e).reg == word then ir.endValue(f, i: e)
+			end 'entries'
+		end 'loads'
+	end 'dropDeadLoads'
 
 	// chainGuards makes the preheader chain of loop l from its preheader ph: each guard that moved ends the block before
 	// it, going on to a new block laid out before the header that ends as ph did, and the loop's own branch of it becomes
@@ -568,9 +730,9 @@ export type Licm
 		editor.remove(k)
 	end 'move'
 
-	// appendToPreheader writes x, which leaves loop l, in the block into of its preheader chain, after a copy of each
-	// definition it reads from inside l (copyAlong). Each keeps the span of what it moves or copies, x's being span, marked
-	// as moved.
+	// appendToPreheader writes x, which leaves loop l or is made for its preheader, in the block into of its preheader
+	// chain, after a copy of each definition it reads from inside l (copyAlong). Each keeps the span of what it moves or
+	// copies, x's being span, marked as moved.
 	function appendToPreheader(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, span ir.Word, l Count, into Count, analysis Analysis, facts LoopFacts)
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
@@ -590,23 +752,34 @@ export type Licm
 	end 'appendToPreheader'
 
 	// copyAlong writes in the block into a copy of the definition of r where a reader leaving loop l reads r from inside it,
-	// which travels says it may, after copies of what that definition reads from inside l; r is named by its copy until
-	// appendToPreheader has written the reader. The definition itself stays in the loop for its other readers.
+	// which invariant says it may, after copies of what that definition reads from inside l; r is named by its copy until
+	// appendToPreheader has written the reader. The definition itself stays in the loop for its other readers. A load is of
+	// the tagged word of l's place, which the preheader chain makes once: its blocks take what leaves l in their order, so
+	// the block of the first reader dominates those of the later ones.
 	function copyAlong(mutates self, mutates f ir.IrFunction, r ir.Reg, l Count, into Count, analysis Analysis, facts LoopFacts)
 		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) or (try names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) != r 'found'
 			return
 		end 'found'
 		let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a value that travels with no definition")
 		var c = f.instrAt(def).clone()
-		if c.op == ir.Opcode.opElemAddrAt 'address'
-			self.copyAlong(f, r: ir.elemAddrAtData(c), l: l, into: into, analysis: analysis, facts: facts)
-			self.copyAlong(f, r: ir.elemAddrAtIndex(c), l: l, into: into, analysis: analysis, facts: facts)
+		let loads = c.op == ir.Opcode.opLoadAt
+		var copy = table.itemAt(loopWord, at: l) if loads else ir.noReg
+		if copy == ir.noReg 'first'
+			if c.op == ir.Opcode.opElemAddrAt 'element'
+				self.copyAlong(f, r: ir.elemAddrAtData(c), l: l, into: into, analysis: analysis, facts: facts)
+				self.copyAlong(f, r: ir.elemAddrAtIndex(c), l: l, into: into, analysis: analysis, facts: facts)
+			end 'element' else if c.op == ir.Opcode.opFieldAddr 'field'
+				self.copyAlong(f, r: ir.fieldAddrObj(c), l: l, into: into, analysis: analysis, facts: facts)
+			end 'field' else if loads 'word'
+				self.copyAlong(f, r: ir.loadAtAddr(c), l: l, into: into, analysis: analysis, facts: facts)
+			end 'word'
 			ir.renameInstrReads(c, args: f.args, names: names)
-		end 'address'
-		let copy = f.newReg(f.regAt(ir.regIndex(r)))
-		names.push(copy)
-		c.dst = copy
-		editor.append(into, x: c, span: ir.aheadSpan(ir.spanAt(f, k: def)))
+			copy = f.newReg(f.regAt(ir.regIndex(r)))
+			names.push(copy)
+			c.dst = copy
+			editor.append(into, x: c, span: ir.aheadSpan(ir.spanAt(f, k: def)))
+			if loads then table.setItemAt(loopWord, at: l, value: copy)
+		end 'first'
 		try names.set(ir.regIndex(r), value: copy) otherwise panic("names: index out of range")
 		params.push(r)
 	end 'copyAlong'

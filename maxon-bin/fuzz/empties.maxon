@@ -3,7 +3,9 @@
 // scene printed after each step. Empty arrays may all be one box (runtime/arrays.maxon), so a growth must first give its place
 // a box of its own: one that does not stops the executable, and one that writes a box that another place holds shows there.
 // The interpreter's arrays are its own objects, so it is the executable that differs from it. The program is written to be
-// accepted, and draws from a stream of its own, so that the main program is what its seed makes without it.
+// accepted, and draws from a stream of its own, so that the main program is what its seed makes without it. The tagged holder
+// also has loops that push to the payloads of one union and read them under its match, with the union's case changed within
+// the loop, in a loop around it or nowhere: a loop may keep the payloads in registers only in the last.
 
 // emptiesSeedOffset keeps the stream apart from those of the programs' other parts.
 let emptiesSeedOffset = 1299709 as Count
@@ -25,6 +27,26 @@ let emptiesEmptyingChance = 35 as Count
 let emptiesRenewChance = 60 as Count
 
 let emptiesStraightChance = 50 as Count
+
+let emptiesCarriedLeast = 6 as Count
+
+let emptiesCarriedExtra = 6 as Count
+
+// emptiesLentChance is how often the loops over a union stand in a function that is lent it.
+let emptiesLentChance = 30 as Count
+
+// emptiesNumbersReadChance and emptiesTextsReadChance are how often an arm reads its payload rather than grows it, and
+// emptiesPlainGrowthChance how often a growth of numbers is one that a loop keeping them in a register can hold. No growth
+// of an array of String is one, so its arm mostly reads.
+let emptiesNumbersReadChance = 15 as Count
+
+let emptiesTextsReadChance = 85 as Count
+
+let emptiesPlainGrowthChance = 85 as Count
+
+let emptiesSkippedMatchChance = 25 as Count
+
+let emptiesReadMatchChance = 50 as Count
 
 // EmptiesElement is what an array of the program holds, by the letter that ends the names of its declarations.
 enum EmptiesElement
@@ -155,6 +177,46 @@ enum EmptiesFlow
 	stepped
 	alternate
 end 'EmptiesFlow'
+
+// EmptiesChange is where the union that a loop pushes to has its case changed.
+enum EmptiesChange
+	nowhere
+	within
+	around
+end 'EmptiesChange'
+
+// EmptiesCase is a case of that union, by its name.
+enum EmptiesCase
+	words = "words"
+	more = "more"
+	texts = "texts"
+	empty = "none"
+
+	function payload() returns Option with EmptiesElement
+		return match self 'case'
+			words or
+			more gives Option.some(EmptiesElement.word)
+			texts gives Option.some(EmptiesElement.text)
+			empty gives Option.none
+		end 'case'
+	end 'payload'
+
+	// member is the case as the union declares it.
+	function member() returns String
+		return match self.payload() 'payload'
+			some(element) gives "{self.rawValue}(a {element.arrayName()})"
+			none gives self.rawValue
+		end 'payload'
+	end 'member'
+
+	// seen is the arm of a 'match' that gives the text of the case.
+	function seen() returns String
+		return match self.payload() 'payload'
+			some(element) gives "{self.rawValue}(a) {kwGives} \"{self.rawValue} {braced("zShow{element.rawValue}(a)")}\""
+			none gives "{self.rawValue} {kwGives} {quoted(self.rawValue)}"
+		end 'payload'
+	end 'seen'
+end 'EmptiesCase'
 
 // EmptiesPlace is one array of a scene: what a statement on it names, the lines and the arm's head that such a statement
 // stands between and after, and the text around the new empty array that a renewal gives the place.
@@ -971,7 +1033,143 @@ type EmptiesWriter
 			place.after = arms
 			scene.places.push(place)
 		end 'two'
+		self.carriedDeclarations()
+		for _ in 0 upto rng.atLeast(emptiesCarriedLeast, extra: emptiesCarriedExtra) 'unions'
+			scene.body.push("{tabs(1)}{self.carriedFunction()}")
+		end 'unions'
 	end 'taggedHolders'
+
+	function carriedDeclarations(mutates self)
+		if not self.once("carried") then return
+		self.elementDeclarations(EmptiesElement.word)
+		self.elementDeclarations(EmptiesElement.text)
+		var members = StringList.create(0)
+		var arms = StringList.create(0)
+		for held in EmptiesCase.allCases 'cases'
+			members.push(held.member())
+			arms.push(held.seen())
+		end 'cases'
+		declarations.append(block("{kwUnion} ZCarried", label: "ZCarried", body: members))
+		declarations.push("")
+		declarations.append(seeing("zSeeCarried", subject: "ZCarried", arms: arms))
+	end 'carriedDeclarations'
+
+	// carriedValue is a union of the case, with a new array where it has one.
+	function carriedValue(mutates self, held EmptiesCase) returns String
+		return match held.payload() 'payload'
+			some(element) gives "ZCarried.{held.rawValue}({self.maker(element, kept: Option.none)})"
+			none gives "ZCarried.{held.rawValue}"
+		end 'payload'
+	end 'carriedValue'
+
+	// carriedFunction writes a function with a union of its own and its loop, there or in a function that is lent the union,
+	// and gives the call of it.
+	function carriedFunction(mutates self) returns String
+		let n = self.next()
+		let change = chosen(rng, from: [EmptiesChange.nowhere, EmptiesChange.nowhere, EmptiesChange.within, EmptiesChange.around])
+		var body = ["{kwVar} c = {self.carriedValue(chosen(rng, from: EmptiesCase.allCases))}"]
+		let loops = self.carriedLoops(change)
+		if rng.chance(emptiesLentChance) 'lentOn'
+			let inner = "zCarriedIn{n}"
+			scenes.append(block("{kwFunction} {inner}({kwMutates} c ZCarried, s Count)", label: inner, body: loops))
+			scenes.push("")
+			body.append(["{inner}(c, s: s)", printed("zSeeCarried(c)")])
+		end 'lentOn' else 'local'
+			body.append(loops)
+		end 'local'
+		let name = "zCarried{n}"
+		scenes.append(block("{kwFunction} {name}(s Count)", label: name, body: body))
+		scenes.push("")
+		return "{name}(s)"
+	end 'carriedFunction'
+
+	// carriedLoops is a loop that pushes to the payloads of c, with its total and a print of both, inside a loop that changes
+	// the case of c where the change stands around it.
+	function carriedLoops(mutates self, change EmptiesChange) returns StringList
+		let n = self.next()
+		let index = "i{n}"
+		var pushing = self.carriedMatch(index, grows: true)
+		if rng.chance(emptiesSkippedMatchChance) then pushing = block("{kwIf} {index} mod 2 == 1 'o{n}'", label: "o{n}", body: pushing)
+		var changed = StringList.create(0)
+		if change == EmptiesChange.within 'within'
+			let once = rng.pick(6)
+			let divisor = rng.atLeast(2, extra: 3)
+			let at = chosen(rng, from: ["{index} == {once}", "{index} mod {divisor} == {once mod 2}"])
+			changed.push(self.caseChange(at))
+		end 'within'
+		var body = StringList.create(0)
+		let changesFirst = rng.chance(50)
+		if changesFirst then body.append(changed.clone())
+		body.append(pushing)
+		if not changesFirst then body.append(changed)
+		if rng.chance(emptiesReadMatchChance) then body.append(self.carriedMatch(index, grows: false))
+		// s is emptiesWord, which no analysis of the function knows, so the loop runs some multiple of it or no time.
+		let times = "(s {kwAnd} 7) * {rng.atLeast(2, extra: 8)}"
+		let count = chosen(rng, from: ["s", times.clone(), times.clone(), "s {kwXor} s"])
+		var loop = block("{kwFor} {index} {kwIn} 0 {kwUpto} {count} 'l{n}'", label: "l{n}", body: body)
+		let shown = "{printCall}\"{n} {braced("zSeeCarried(c)")} {braced("t")}\\n\"{printClose}"
+		loop.push(shown)
+		var out = ["{kwVar} t = 0 {kwAs} Count"]
+		if change != EmptiesChange.around 'alone'
+			out.append(loop)
+			return out
+		end 'alone'
+		let round = "r{n}"
+		var rounds = StringList.create(0)
+		for _ in 0 upto 2 'renewals'
+			let turn = rng.pick(3)
+			rounds.push(self.caseChange("{round} mod 3 == {turn}"))
+		end 'renewals'
+		rounds.append(loop)
+		let turns = rng.atLeast(2, extra: 4)
+		out.append(block("{kwFor} {round} {kwIn} 0 {kwUpto} {turns} 'a{n}'", label: "a{n}", body: rounds))
+		return out
+	end 'carriedLoops'
+
+	// caseChange gives c a drawn case where the condition holds.
+	function caseChange(mutates self, condition String) returns String
+		let value = self.carriedValue(chosen(rng, from: EmptiesCase.allCases))
+		return "{kwIf} {condition} {kwThen} c = {value}"
+	end 'caseChange'
+
+	// carriedMatch is a match of c, each arm of which adds to the total of the loop at index: one that lends each payload to
+	// grow or read it, or one that reads it borrowed.
+	function carriedMatch(mutates self, index String, grows bool) returns StringList
+		let label = "m{self.next()}"
+		var arms = StringList.create(0)
+		for held in EmptiesCase.allCases 'cases'
+			arms.push(match held.payload() 'payload'
+				some(element) gives self.payloadArm(held, element: element, index: index, grows: grows)
+				none gives "{held.rawValue} {kwThen} {tallied(index)}"
+			end 'payload')
+		end 'cases'
+		return block("{kwMatch} c '{label}'", label: label, body: arms)
+	end 'carriedMatch'
+
+	function payloadArm(mutates self, held EmptiesCase, element EmptiesElement, index String, grows bool) returns String
+		if not grows then return "{held.rawValue}(p) {kwThen} {self.payloadRead(element, index: index)}"
+		return "{held.rawValue}({kwMutates} p) {kwThen} {self.carriedArm(element, index: index)}"
+	end 'payloadArm'
+
+	// carriedArm is what the arm of a payload does in the pushing match: a read, a growth that writes only the array, or any
+	// growth.
+	function carriedArm(mutates self, element EmptiesElement, index String) returns String
+		let reads = emptiesNumbersReadChance if element == EmptiesElement.word else emptiesTextsReadChance
+		if rng.chance(reads) then return self.payloadRead(element, index: index)
+		if element == EmptiesElement.word and rng.chance(emptiesPlainGrowthChance) 'plain'
+			return chosen(rng, from: ["p.push({index})", "p.push({index})", "p.insert(0, value: {index})", "p.reserve({index} {kwAnd} 31)"])
+		end 'plain'
+		let growth = chosen(rng, from: self.growths(EmptiesDialect.direct, element: element))
+		return self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "p")
+	end 'carriedArm'
+
+	// payloadRead adds the count of the payload p, or a number of it, to the total.
+	function payloadRead(mutates self, element EmptiesElement, index String) returns String
+		if element == EmptiesElement.word and rng.chance(50) 'element'
+			return tallied("(try p.get({index} {kwAnd} 3) {kwOtherwise} {rng.pick(9)})")
+		end 'element'
+		return tallied("p.count()")
+	end 'payloadRead'
 
 	function interfaceHolders(mutates self, mutates scene EmptiesScene)
 		let k = scene.element.rawValue
@@ -1106,6 +1304,11 @@ export function generateEmpties(seed Count) returns Option with GeneratedProgram
 	end 'holders'
 	return Option.some(GeneratedProgram.oneFile(writer.program()))
 end 'generateEmpties'
+
+// tallied adds a number to the total of a loop over a union, which stays small enough to add to.
+function tallied(number String) returns String
+	return "t = (t {kwAnd} 65535) + ({number} {kwAnd} 65535)"
+end 'tallied'
 
 // seeing is a function that gives the text of what a union holds.
 function seeing(name String, subject String, arms StringList) returns StringList

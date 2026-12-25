@@ -1,0 +1,351 @@
+// A loop that pushes to the payload of a union may take the payload of every case it unpacks out of the word before its
+// first pass, though the union holds one case at most. What stands for the payload of another case is no array and no
+// record: the arms of those cases count, take the first element, take an element by a checked index and read a field,
+// and none of that may run or be read before its arm's key is met. Each union holds each of its cases in turn, the cases
+// with no payload among them, for loops that run no pass, one and several.
+//> start
+//> lent 0 5310 52169 counts 5:40,40,41,42,43,
+//> lent 0 158882 821919 counts 7:100,101,40,40,41,42,43,
+//> lent 0 100288 7558 texts 3
+//> lent 0 6944 818020 texts 0
+//> lent 0 9239 431715 more 5:60,60,61,62,63,
+//> lent 0 961031 686705 tally 31
+//> lent 0 31810 255349 none
+//> local 0 none
+//> local 817211 none
+//> local 0 counts 0:
+//> local 31810 counts 5:0,1,2,3,4,
+//> local 0 texts 2
+//> local 493353 texts 2
+//> local 0 more 2:8,9,
+//> local 656299 more 7:8,9,0,1,2,3,4,
+//> local 0 tally 77
+//> local 744748 tally 77
+//> full 0 33 841054 none
+//> full 0 0 837149 first 6:0,0,1,2,3,4,
+//> full 0 156 484521 second 6:10,10,11,12,13,14,
+//> full 0 65 689534 bytes 6
+//> full 0 406 810334 grid 6
+//> full 0 280 473377 fifth 6:50,50,51,52,53,54,
+//> full 0 60 168161 sixth 6:60,60,61,62,63,64,
+//> only first: counts 3:0,1,2, | none | tally 5
+//> some empty inner loops: counts 6:0,1,2,0,1,2, | none
+//> up to 0: 0 passes, counts 0:
+//> up to 4: 4 passes, counts 4:0,1,2,3,
+//> up to 4: 0 passes, counts 4:0,1,2,3,
+//> up to 3: 20 passes, none
+//> up to 3: 0 passes, more 5:1,2,3,4,5,
+
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+typealias Grid = Array with Counts
+
+typealias Seen = int(0 to 1000002)
+
+type Tally
+	export var size as Count
+	export var name as String
+
+	static function of(size Count) returns Self
+		return Self{size: size, name: "a name long enough to live on the heap"}
+	end 'of'
+end 'Tally'
+
+union Mixed
+	counts(xs Counts)
+	texts(ts Texts)
+	more(ys Counts)
+	tally(t Tally)
+	none
+end 'Mixed'
+
+// The case with no payload comes first, so the last array case has the highest key there is.
+union Full
+	none
+	first(a Counts)
+	second(b Counts)
+	bytes(c ByteArray)
+	grid(d Grid)
+	fifth(e Counts)
+	sixth(f Counts)
+end 'Full'
+
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("overflow")
+end 'plus'
+
+function mix(seen Seen, v Count) returns Seen
+	let grown = try (seen as Count) * 31 + v otherwise panic("mix")
+	return (grown mod 1000003) as Seen
+end 'mix'
+
+function textAt(ts Texts, at Count) returns Count
+	return match try ts.get(at) otherwise "" 'at'
+		"" gives 7
+		default gives 11
+	end 'at'
+end 'textAt'
+
+function byteOr(xs ByteArray, at Count, other Byte) returns Count
+	return (try xs.get(at) otherwise other) as Count
+end 'byteOr'
+
+function rowOr(rows Grid, at Count) returns Count
+	let row = try rows.get(at) otherwise return 13
+	return row.count()
+end 'rowOr'
+
+// Every arm that has an array reads it and two of them push to it: `texts` and `tally` are never pushed to. The reads
+// come first, so the first pass reads an empty payload.
+function scanMixed(mutates m Mixed, n Count) returns Seen
+	var seen = 0 as Seen
+	for i in 0 upto n 'each'
+		match m 'count'
+			counts(xs) then seen = mix(seen, v: xs.count())
+			texts(ts) then seen = mix(seen, v: ts.count())
+			more(ys) then seen = mix(seen, v: ys.count())
+			tally(t) then seen = mix(seen, v: t.size)
+			none then seen = mix(seen, v: 1)
+		end 'count'
+		match m 'first'
+			counts(mutates xs) then seen = mix(seen, v: try xs.get(0) otherwise 5)
+			texts(mutates ts) then seen = mix(seen, v: textAt(ts, at: 0))
+			more(mutates ys) then seen = mix(seen, v: try ys.get(0) otherwise 9)
+			tally(mutates t) then seen = mix(seen, v: t.name.count())
+			none then seen = mix(seen, v: 2)
+		end 'first'
+		match m 'indexed'
+			counts(xs) then seen = mix(seen, v: try xs.get(i) otherwise 15)
+			texts(ts) then seen = mix(seen, v: textAt(ts, at: i))
+			more(ys) then seen = mix(seen, v: try ys.get(plus(i, b: 1)) otherwise 19)
+			tally(t) then seen = mix(seen, v: plus(t.size, b: i))
+			none then seen = mix(seen, v: 3)
+		end 'indexed'
+		match m 'push'
+			counts(mutates xs) then xs.push(plus(i, b: 40))
+			more(mutates ys) then ys.push(plus(i, b: 60))
+			texts(_) then break
+			tally(_) then break
+			none then break
+		end 'push'
+		match m 'after'
+			counts(xs) then seen = mix(seen, v: try xs.get(i) otherwise 25)
+			texts(ts) then seen = mix(seen, v: ts.count())
+			more(ys) then seen = mix(seen, v: ys.count())
+			tally(t) then seen = mix(seen, v: t.size)
+			none then seen = mix(seen, v: 4)
+		end 'after'
+	end 'each'
+	return seen
+end 'scanMixed'
+
+function shownCounts(xs Counts) returns String
+	var out = "{xs.count()}:"
+	for x in xs 'each'
+		out = "{out}{x},"
+	end 'each'
+	return out
+end 'shownCounts'
+
+function shownMixed(m Mixed) returns String
+	return match m 'm'
+		counts(xs) gives "counts {shownCounts(xs)}"
+		texts(ts) gives "texts {ts.count()}"
+		more(ys) gives "more {shownCounts(ys)}"
+		tally(t) gives "tally {t.size}"
+		none gives "none"
+	end 'm'
+end 'shownMixed'
+
+function mixedRun(consumes made Mixed)
+	var m = made
+	let zero = scanMixed(m, n: 0)
+	let one = scanMixed(m, n: 1)
+	let four = scanMixed(m, n: 4)
+	print("lent {zero} {one} {four} {shownMixed(m)}\n")
+end 'mixedRun'
+
+// A local union in the same loop, the push first, so that the place is read before anything that may fail.
+function localMixed(which Count, n Count)
+	var m = Mixed.none
+	if which == 1 then m = Mixed.counts(Counts.create(0))
+	if which == 2 then m = Mixed.texts(["one", "two"] as Texts)
+	if which == 3 then m = Mixed.more([8, 9] as Counts)
+	if which == 4 then m = Mixed.tally(Tally.of(77))
+	var seen = 0 as Seen
+	for i in 0 upto n 'each'
+		match m 'push'
+			counts(mutates xs) then xs.push(i)
+			more(mutates ys) then ys.push(i)
+			texts(_) then break
+			tally(_) then break
+			none then break
+		end 'push'
+		match m 'read'
+			counts(mutates xs) then seen = mix(seen, v: try xs.get(i) otherwise 25)
+			texts(mutates ts) then seen = mix(seen, v: textAt(ts, at: i))
+			more(mutates ys) then seen = mix(seen, v: try ys.get(i) otherwise 29)
+			tally(mutates t) then seen = mix(seen, v: plus(t.size, b: t.name.count()))
+			none then seen = mix(seen, v: 4)
+		end 'read'
+	end 'each'
+	print("local {seen} {shownMixed(m)}\n")
+end 'localMixed'
+
+// Every array case pushes to its own payload, and reads it before and after.
+function scanFull(mutates u Full, n Count, row Counts) returns Seen
+	var seen = 0 as Seen
+	for i in 0 upto n 'each'
+		match u 'count'
+			none then seen = mix(seen, v: 1)
+			first(a) then seen = mix(seen, v: a.count())
+			second(b) then seen = mix(seen, v: try b.get(0) otherwise 5)
+			bytes(c) then seen = mix(seen, v: c.count())
+			grid(d) then seen = mix(seen, v: rowOr(d, at: 0))
+			fifth(e) then seen = mix(seen, v: try e.get(i) otherwise 9)
+			sixth(f) then seen = mix(seen, v: f.count())
+		end 'count'
+		match u 'push'
+			none then break
+			first(mutates a) then a.push(i)
+			second(mutates b) then b.push(plus(i, b: 10))
+			bytes(mutates c) then c.push(65 as Byte)
+			grid(mutates d) then d.push(row.clone())
+			fifth(mutates e) then e.push(plus(i, b: 50))
+			sixth(mutates f) then f.push(plus(i, b: 60))
+		end 'push'
+		match u 'after'
+			none then seen = mix(seen, v: 2)
+			first(a) then seen = mix(seen, v: try a.get(i) otherwise 21)
+			second(b) then seen = mix(seen, v: b.count())
+			bytes(c) then seen = mix(seen, v: byteOr(c, at: i, other: 22 as Byte))
+			grid(d) then seen = mix(seen, v: rowOr(d, at: i))
+			fifth(e) then seen = mix(seen, v: e.count())
+			sixth(f) then seen = mix(seen, v: try f.get(0) otherwise 23)
+		end 'after'
+	end 'each'
+	return seen
+end 'scanFull'
+
+function shownFull(u Full) returns String
+	return match u 'u'
+		none gives "none"
+		first(a) gives "first {shownCounts(a)}"
+		second(b) gives "second {shownCounts(b)}"
+		bytes(c) gives "bytes {c.count()}"
+		grid(d) gives "grid {d.count()}"
+		fifth(e) gives "fifth {shownCounts(e)}"
+		sixth(f) gives "sixth {shownCounts(f)}"
+	end 'u'
+end 'shownFull'
+
+function fullRun(consumes made Full)
+	var u = made
+	let row = [1, 2, 3] as Counts
+	let zero = scanFull(u, n: 0, row: row)
+	let one = scanFull(u, n: 1, row: row)
+	let five = scanFull(u, n: 5, row: row)
+	print("full {zero} {one} {five} {shownFull(u)}\n")
+end 'fullRun'
+
+// The arms of the cases the union does not hold panic, and their key tests may stand before the loop: a loop that runs
+// no pass must not reach them.
+function onlyFirst(mutates u Mixed, n Count)
+	for i in 0 upto n 'each'
+		match u 'u'
+			counts(mutates xs) then xs.push(i)
+			texts(_) then panic("texts")
+			more(_) then panic("more")
+			tally(_) then panic("tally")
+			none then panic("none")
+		end 'u'
+	end 'each'
+end 'onlyFirst'
+
+// The inner loop runs no pass on every other pass of the outer one.
+function someEmptyInner(mutates u Mixed, rounds Count, n Count)
+	for j in 0 upto rounds 'turn'
+		var passes = 0 as Count
+		if j mod 2 == 1 then passes = n
+		for i in 0 upto passes 'each'
+			match u 'u'
+				counts(mutates xs) then xs.push(i)
+				more(mutates ys) then ys.push(j)
+				texts(_) then break
+				tally(_) then break
+				none then break
+			end 'u'
+		end 'each'
+	end 'turn'
+end 'someEmptyInner'
+
+function sizeOf(u Mixed) returns Count
+	return match u 'u'
+		counts(xs) gives xs.count()
+		texts(ts) gives ts.count()
+		more(ys) gives ys.count()
+		tally(t) gives t.size
+		none gives 0
+	end 'u'
+end 'sizeOf'
+
+// The condition of the loop reads the union: it stops before the first pass where the payload is long enough already.
+function upTo(mutates u Mixed, limit Count)
+	var i = 0 as Count
+	while sizeOf(u) < limit and i < 20 'w'
+		match u 'u'
+			counts(mutates xs) then xs.push(i)
+			more(mutates ys) then ys.push(i)
+			texts(_) then break
+			tally(_) then break
+			none then break
+		end 'u'
+		i = plus(i, b: 1)
+	end 'w'
+	print("up to {limit}: {i} passes, {shownMixed(u)}\n")
+end 'upTo'
+
+function main() returns ExitCode
+	print("start\n")
+	mixedRun(Mixed.counts(Counts.create(0)))
+	mixedRun(Mixed.counts([100, 101] as Counts))
+	mixedRun(Mixed.texts(["one", "two", "three"] as Texts))
+	mixedRun(Mixed.texts(Texts.create(0)))
+	mixedRun(Mixed.more(Counts.create(0)))
+	mixedRun(Mixed.tally(Tally.of(31)))
+	mixedRun(Mixed.none)
+	for which in 0 upto 5 'which'
+		localMixed(which, n: 0)
+		localMixed(which, n: 5)
+	end 'which'
+	fullRun(Full.none)
+	fullRun(Full.first(Counts.create(0)))
+	fullRun(Full.second(Counts.create(0)))
+	fullRun(Full.bytes(ByteArray.create(0)))
+	fullRun(Full.grid(Grid.create(0)))
+	fullRun(Full.fifth(Counts.create(0)))
+	fullRun(Full.sixth(Counts.create(0)))
+	var held = Mixed.counts(Counts.create(0))
+	onlyFirst(held, n: 3)
+	var unheld = Mixed.none
+	onlyFirst(unheld, n: 0)
+	var other = Mixed.tally(Tally.of(5))
+	onlyFirst(other, n: 0)
+	print("only first: {shownMixed(held)} | {shownMixed(unheld)} | {shownMixed(other)}\n")
+	var inner = Mixed.counts(Counts.create(0))
+	someEmptyInner(inner, rounds: 5, n: 3)
+	var innerNone = Mixed.none
+	someEmptyInner(innerNone, rounds: 5, n: 3)
+	print("some empty inner loops: {shownMixed(inner)} | {shownMixed(innerNone)}\n")
+	var grown = Mixed.counts(Counts.create(0))
+	upTo(grown, limit: 0)
+	upTo(grown, limit: 4)
+	upTo(grown, limit: 4)
+	var stuck = Mixed.none
+	upTo(stuck, limit: 3)
+	var long = Mixed.more([1, 2, 3, 4, 5] as Counts)
+	upTo(long, limit: 3)
+	return 0
+end 'main'

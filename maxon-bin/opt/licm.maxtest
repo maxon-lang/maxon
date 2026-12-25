@@ -88,3 +88,359 @@ test 'the sum that a raw access of a loop folds stays in the loop, and one that 
 		if keeps == accesses then panic("licm: an invariant sum stays in the loop")
 	end 'widths'
 end 'the sum that a raw access of a loop folds stays in the loop, and one that another instruction reads leaves it'
+
+// The blocks of a KeyedPushes: the entry, the loop's header, which reads the union's word and tests its key for the first
+// case, the arm of that case, the test for the second, its arm, the latch, and the exit. Where a match that only reads
+// comes first, it is in the header, then its arm, and the block of the match that pushes.
+let keyedEntry = 0 as Count
+
+let keyedHeader = 1 as Count
+
+let keyedFirst = 2 as Count
+
+let keyedTest = 3 as Count
+
+let keyedSecond = 4 as Count
+
+let keyedLatch = 5 as Count
+
+let keyedExit = 6 as Count
+
+let keyedBlocks = 7 as Count
+
+let keyedReadArm = 7 as Count
+
+let keyedSubject = 8 as Count
+
+let keyedBlocksReadFirst = 9 as Count
+
+// The keys of the two cases that carry an array, and noCaseKey, that of an OwnAt of a place that holds the array itself.
+let firstKey = 1 as Count
+
+let secondKey = 2 as Count
+
+let noCaseKey = 0 as Count
+
+// KeyedArms is what the two arms of a KeyedPushes do: each pushes to its case's array, through the union's place or the
+// second through an address of its own; the latch then stores a whole union; the second arm's OwnAt has no key; or the
+// second arm only reads its array's length.
+enum KeyedArms
+	bothPush
+	secondThroughItsOwnAddress
+	bothPushAndTheLatchStores
+	secondPushesWithNoKey
+	secondReadsTheLength
+end 'KeyedArms'
+
+// KeyedShape is what a KeyedPushes holds around the arms of its match that pushes: nothing, a match before it that only
+// reads the union, or an edge of its test that only fails.
+enum KeyedShape
+	matchAlone
+	afterAMatchThatReads
+	otherCasesFail
+end 'KeyedShape'
+
+// KeyedPushes is a loop being built around the match of a tagged union of two cases that carry an array, as a helper that
+// pushes to either is inlined into it. The union is in a local slot, whose address each match takes in the loop, or in a
+// place that a parameter lends, which each match loads there.
+type KeyedPushes
+	export var built as Counting
+	var lent as bool
+	var shape as KeyedShape
+	var subject as Count
+	var slot as Count
+	var place as ir.Reg
+	var word as ir.Reg
+	var i as ir.Reg
+
+	// open builds the entry, and the loop's blocks up to the arms of the match that pushes, the block of which is subject.
+	static function open(mutates p ast.Project, lent bool, shape KeyedShape) returns Self
+		var c = Counting.open(p, count: keyedBlocksReadFirst if shape == KeyedShape.afterAMatchThatReads else keyedBlocks)
+		let slot = c.bp.b.f.newSlot(ir.IrKind.kindTagged)
+		c.jump(keyedEntry, to: keyedHeader, args: ir.regs1(c.zero))
+		let header = c.block(keyedHeader)
+		let i = c.bp.param(header)
+		let subject = keyedSubject if shape == KeyedShape.afterAMatchThatReads else keyedHeader
+		var made = Self{built: c, lent: lent, shape: shape, subject: subject, slot: slot, place: ir.noReg, word: ir.noReg, i: i}
+		if shape == KeyedShape.afterAMatchThatReads then made.readsOnly()
+		made.readsAndTests()
+		return made
+	end 'open'
+
+	// placeIn is the place of the union as a match takes it in the block at at.
+	function placeIn(mutates self, at Count) returns ir.Reg
+		if not lent then return self.address(at)
+		let into = built.block(at)
+		return built.bp.loadedParam(into, param: 0)
+	end 'placeIn'
+
+	// readsOnly is the match in the header that reads the length of the first case's array.
+	function readsOnly(mutates self)
+		let from = self.placeIn(keyedHeader)
+		let read = self.read(keyedHeader, from: from)
+		let tag = self.tagOf(keyedHeader, of: read)
+		self.test(keyedHeader, tag: tag, key: firstKey, arm: keyedReadArm, other: keyedSubject)
+		_ = self.payload(keyedReadArm, of: read, key: firstKey)
+		built.jump(keyedReadArm, to: keyedSubject, args: ir.RegList.create(0))
+	end 'readsOnly'
+
+	function readsAndTests(mutates self)
+		let at = subject
+		let from = self.placeIn(at)
+		place = from
+		let read = self.read(at, from: from)
+		word = read
+		let first = self.tagOf(at, of: read)
+		self.test(at, tag: first, key: firstKey, arm: keyedFirst, other: keyedTest)
+		if shape == KeyedShape.otherCasesFail 'fails'
+			self.trap(keyedTest)
+			self.trap(keyedSecond)
+			return
+		end 'fails'
+		let second = self.tagOf(keyedTest, of: read)
+		self.test(keyedTest, tag: second, key: secondKey, arm: keyedSecond, other: keyedLatch)
+	end 'readsAndTests'
+
+	function trap(mutates self, at Count)
+		let from = built.block(at)
+		built.bp.b.terminate(from, t: ir.newTrap())
+	end 'trap'
+
+	// address is a new address of the union's slot, taken in the block at at.
+	function address(mutates self, at Count) returns ir.Reg
+		let r = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+		let into = built.block(at)
+		built.bp.b.emit(into, i: ir.newSlotAddr(r, slot: slot))
+		return r
+	end 'address'
+
+	// read is the union's word, read through from in the block at at.
+	function read(mutates self, at Count, from ir.Reg) returns ir.Reg
+		let r = built.bp.b.f.newReg(ir.IrKind.kindTagged)
+		let into = built.block(at)
+		built.bp.b.emit(into, i: ir.newLoadAt(r, addr: from, filled: false))
+		return r
+	end 'read'
+
+	// tagOf is the case of the word, which its key is one more than.
+	function tagOf(mutates self, at Count, of ir.Reg) returns ir.Reg
+		let key = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+		let into = built.block(at)
+		built.bp.b.emit(into, i: ir.newWordTag(key, word: of))
+		let one = built.one
+		return built.bp.bin(into, op: ir.BinOp.binSub, left: key, right: one, fail: ir.noBlock)
+	end 'tagOf'
+
+	// test ends the block at at in a branch to the block at arm where tag is that of the case of key, and to other.
+	function test(mutates self, at Count, tag ir.Reg, key Count, arm Count, other Count)
+		let from = built.block(at)
+		let wanted = built.bp.konst(from, value: try table.predecessor(key) as ir.Word otherwise panic("a case's key past a word"))
+		let ifTrue = built.block(arm)
+		let ifFalse = built.block(other)
+		built.bp.branchOn(from, op: ir.CmpOp.cmpEq, left: tag, right: wanted, ifTrue: ifTrue, ifFalse: ifFalse)
+	end 'test'
+
+	// payload is the array of the case of key, taken from the word of in the block at at, and its length.
+	function payload(mutates self, at Count, of ir.Reg, key Count) returns (ir.Reg, ir.Reg)
+		let into = built.block(at)
+		let array = built.bp.b.f.newReg(ir.IrKind.kindManaged)
+		built.bp.b.emit(into, i: ir.newUntagWord(array, word: of, key: key))
+		let length = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+		built.bp.b.emit(into, i: ir.newLength(length, src: array, of: ir.Collection.collectionArray))
+		return (array, length)
+	end 'payload'
+
+	// pushes is the arm in the block at at that pushes the count to the array of the case of key, through the place at
+	// through, which its OwnAt stores to with ownKey.
+	function pushes(mutates self, at Count, key Count, through ir.Reg, ownKey Count)
+		let read = word
+		let (array, length) = self.payload(at, of: read, key: key)
+		let into = built.block(at)
+		let owned = built.bp.b.f.newReg(ir.IrKind.kindManaged)
+		built.bp.b.emit(into, i: ir.newOwnAt(owned, base: through, offset: 0, src: array, packed: false, key: ownKey))
+		let start = ir.regOf(built.bp.b.f.args.count())
+		built.bp.b.f.args.push(owned)
+		built.bp.b.f.args.push(length)
+		built.bp.b.f.args.push(i)
+		built.bp.b.emit(into, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtArrayInsert, argsStart: start, argsCount: ir.regOf(3), routine: ir.noRoutine, proven: false, ownedResult: false))
+	end 'pushes'
+
+	// pushesWith is the two arms that push: the first through the union's place with its case's key, and the second
+	// through the address second with secondOwnKey.
+	function pushesWith(mutates self, second ir.Reg, secondOwnKey Count)
+		let first = place
+		self.pushes(keyedFirst, key: firstKey, through: first, ownKey: firstKey)
+		self.pushes(keyedSecond, key: secondKey, through: second, ownKey: secondOwnKey)
+	end 'pushesWith'
+
+	function pushesThroughTwoAddresses(mutates self)
+		let second = self.placeIn(keyedSecond)
+		self.pushesWith(second, secondOwnKey: secondKey)
+	end 'pushesThroughTwoAddresses'
+
+	function pushesAndStores(mutates self)
+		let second = place
+		self.pushesWith(second, secondOwnKey: secondKey)
+		self.stores()
+	end 'pushesAndStores'
+
+	// pushesAndReads is the first arm that pushes, and a second that only reads its array's length.
+	function pushesAndReads(mutates self)
+		let first = place
+		self.pushes(keyedFirst, key: firstKey, through: first, ownKey: firstKey)
+		let read = word
+		_ = self.payload(keyedSecond, of: read, key: secondKey)
+	end 'pushesAndReads'
+
+	// stores puts a whole union in the place, in the latch, as `h = Held.other(..)` does.
+	function stores(mutates self)
+		let into = built.block(keyedLatch)
+		let whole = built.bp.b.f.newReg(ir.IrKind.kindTagged)
+		let box = self.emptyBox(keyedLatch)
+		built.bp.b.emit(into, i: ir.newTagWord(whole, payload: box, key: secondKey))
+		built.bp.b.emit(into, i: ir.newStoreAt(place, src: whole))
+	end 'stores'
+
+	function emptyBox(mutates self, at Count) returns ir.Reg
+		let into = built.block(at)
+		let box = built.bp.b.f.newReg(ir.IrKind.kindManaged)
+		built.bp.b.emit(into, i: ir.newConst(box, value: 0))
+		return box
+	end 'emptyBox'
+
+	// finish ends the arms and the loop and gives the function, which the verifier keeps.
+	function finish(mutates self, p ast.Project) returns ir.IrFunction
+		built.jump(keyedFirst, to: keyedLatch, args: ir.RegList.create(0))
+		if shape != KeyedShape.otherCasesFail then built.jump(keyedSecond, to: keyedLatch, args: ir.RegList.create(0))
+		let next = built.added(keyedLatch, left: i, right: built.one)
+		let latch = built.block(keyedLatch)
+		let more = built.bp.cmp(latch, op: ir.CmpOp.cmpLt, left: next, right: built.ten)
+		let header = built.block(keyedHeader)
+		let exit = built.block(keyedExit)
+		built.bp.branchWith(latch, cond: more, ifTrue: header, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+		var f = built.found(keyedExit, result: next)
+		ir.expectVerified("a loop of keyed pushes", p: p, f: f, optimized: false)
+		return f
+	end 'finish'
+
+	// hoisted runs the pass on f and says whether it carries a place.
+	function hoisted(p ast.Project, mutates f ir.IrFunction) returns bool
+		var licm = Licm.new(ast.TargetArch.x64)
+		_ = licm.hoist(f, analysis: built.analysis, facts: built.facts)
+		ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+		return licm.carried
+	end 'hoisted'
+end 'KeyedPushes'
+
+// expectInLoop holds the blocks of f's loops to holding want instructions of op.
+function expectInLoop(f ir.IrFunction, op ir.Opcode, want Count, label String)
+	var analysis = Analysis.new()
+	analysis.dominance(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	var found = 0 as Count
+	for s in 0 upto analysis.flow.segCount() 'segs'
+		if facts.loops.loopOfAt(s) == ir.noLoop then continue 'segs'
+		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			if f.instrAt(k).op == op then found = table.successor(found)
+		end 'instrs'
+	end 'segs'
+	if found != want then panic("{label}: the loop holds {found} of {ir.opcodeName(op)}, not {want}")
+end 'expectInLoop'
+
+// expectReads holds the loop of f to reading the union's word, testing its key and unpacking it so many times.
+function expectReads(f ir.IrFunction, words Count, keys Count, payloads Count, label String)
+	expectInLoop(f, op: ir.Opcode.opLoadAt, want: words, label: label)
+	expectInLoop(f, op: ir.Opcode.opWordTag, want: keys, label: label)
+	expectInLoop(f, op: ir.Opcode.opUntagWord, want: payloads, label: label)
+end 'expectReads'
+
+// onlyOf is the one instruction of op that f holds.
+function onlyOf(f ir.IrFunction, op ir.Opcode, label String) returns Count
+	var found = Array.create(0) as Array with Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == op then found.push(k)
+	end 'instrs'
+	if found.count() != 1 then panic("{label}: the function holds {found.count()} of {ir.opcodeName(op)}, not 1")
+	return found.get(0)
+end 'onlyOf'
+
+// expectKeyed builds a loop of shape whose arms do arms, its union lent by a parameter where lent, runs the pass on it,
+// and holds the pass to carrying where arms says it may, and the loop to reading the union only where it does not; where it
+// does, the word is loaded once. It gives the function.
+function expectKeyed(arms KeyedArms, lent bool, shape KeyedShape) returns ir.IrFunction
+	var p = ir.irProject()
+	var loop = KeyedPushes.open(p, lent: lent, shape: shape)
+	let first = loop.place
+	match arms 'arms'
+		bothPush then loop.pushesWith(first, secondOwnKey: secondKey)
+		secondThroughItsOwnAddress then loop.pushesThroughTwoAddresses()
+		bothPushAndTheLatchStores then loop.pushesAndStores()
+		secondPushesWithNoKey then loop.pushesWith(first, secondOwnKey: noCaseKey)
+		secondReadsTheLength then loop.pushesAndReads()
+	end 'arms'
+	var f = loop.finish(p)
+	let carried = match arms 'carried'
+		bothPush or
+		secondThroughItsOwnAddress or
+		secondReadsTheLength gives true
+		bothPushAndTheLatchStores or
+		secondPushesWithNoKey gives false
+	end 'carried'
+	let label = "{arms.name}, {shape.name}, lent: {lent}"
+	if loop.hoisted(p, f: f) != carried then panic("{label}: the union's payloads are carried: {not carried}")
+	expectReads(f, words: 0 if carried else 1, keys: 0 if carried else 2, payloads: 0 if carried else 2, label: label)
+	if carried then _ = onlyOf(f, op: ir.Opcode.opLoadAt, label: label)
+	return f
+end 'expectKeyed'
+
+// expectKeyedLentOrNot is expectKeyed of a union that a parameter lends and of one in a local slot.
+function expectKeyedLentOrNot(arms KeyedArms, shape KeyedShape)
+	for lent in [true, false] 'places'
+		_ = expectKeyed(arms, lent: lent, shape: shape)
+	end 'places'
+end 'expectKeyedLentOrNot'
+
+test 'a loop that pushes to the payloads of one tagged union reads its key and its payloads before it'
+	expectKeyedLentOrNot(KeyedArms.bothPush, shape: KeyedShape.matchAlone)
+end 'a loop that pushes to the payloads of one tagged union reads its key and its payloads before it'
+
+test 'a match that only reads, before the one that pushes, has its key tested before the loop'
+	expectKeyedLentOrNot(KeyedArms.bothPush, shape: KeyedShape.afterAMatchThatReads)
+end 'a match that only reads, before the one that pushes, has its key tested before the loop'
+
+test 'each load of one parameter and each address of one slot is the one place of its union'
+	expectKeyedLentOrNot(KeyedArms.secondThroughItsOwnAddress, shape: KeyedShape.matchAlone)
+end 'each load of one parameter and each address of one slot is the one place of its union'
+
+test 'a loop with a further write of its tagged union keeps its reads of it'
+	expectKeyedLentOrNot(KeyedArms.bothPushAndTheLatchStores, shape: KeyedShape.matchAlone)
+end 'a loop with a further write of its tagged union keeps its reads of it'
+
+test 'a place that the loop writes with a key and without one is not carried'
+	_ = expectKeyed(KeyedArms.secondPushesWithNoKey, lent: false, shape: KeyedShape.matchAlone)
+end 'a place that the loop writes with a key and without one is not carried'
+
+// The payload of a key that the word does not hold is no array, so its length is read only under the test of that key.
+test 'the length of a payload that the loop does not push to stays under the test of its key'
+	let f = expectKeyed(KeyedArms.secondReadsTheLength, lent: false, shape: KeyedShape.matchAlone)
+	expectInLoop(f, op: ir.Opcode.opLength, want: 2, label: "another key")
+end 'the length of a payload that the loop does not push to stays under the test of its key'
+
+// The test of the key leaves as a guard, and the payload is taken from the word after it: the one load of the word is
+// before both.
+test 'the word is loaded once, before a guard on its key and the payload that follows it'
+	for lent in [true, false] 'places'
+		var p = ir.irProject()
+		var loop = KeyedPushes.open(p, lent: lent, shape: KeyedShape.otherCasesFail)
+		let through = loop.place
+		loop.pushes(keyedFirst, key: firstKey, through: through, ownKey: firstKey)
+		var f = loop.finish(p)
+		let label = "a guard, lent: {lent}"
+		if not loop.hoisted(p, f: f) then panic("{label}: the union's payload is not carried")
+		expectReads(f, words: 0, keys: 0, payloads: 0, label: label)
+		let loaded = blockHolding(f, k: onlyOf(f, op: ir.Opcode.opLoadAt, label: label), label: label)
+		let unpacked = blockHolding(f, k: onlyOf(f, op: ir.Opcode.opUntagWord, label: label), label: label)
+		if unpacked == loaded or f.blockAt(loaded).term.kind != ir.TermKind.termBranch then panic("{label}: no guard is between the load of the word and the payload")
+	end 'places'
+end 'the word is loaded once, before a guard on its key and the payload that follows it'
