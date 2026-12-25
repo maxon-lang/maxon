@@ -1,0 +1,59 @@
+// A service counts a message that a socket's readiness posted to it as it is queued, and takes it off the count as it starts, so none is
+// left once all have started. The marks of slowed senders and the end of behind read that count.
+//> 300 readinesses: no posted message is counted as queued
+
+let readinesses = 300 as Count
+
+service Echo implements Ends has stopPolicy Drain
+	var client as TcpClient
+	var arrived as ByteArray
+
+	static function create(consumes client TcpClient) returns Self
+		var state = Self{client: client, arrived: ByteArray.create(64, zeroed: false)}
+		state.client.notifyReadable(self.handle.post(Echo.Message.readable))
+		return state
+	end 'create'
+
+	export function readable(mutates self)
+		var over = false
+		while not over 'drain'
+			let got = try self.client.readAvailableInto(self.arrived, most: 64) otherwise return
+			match got 'read'
+				read(_) then self.arrived.truncate(0)
+				wouldBlock then over = true
+				ended then return
+			end 'read'
+		end 'drain'
+		self.client.notifyReadable(self.handle.post(Echo.Message.readable))
+		_ = try self.client.trySend("!") otherwise return
+	end 'readable'
+
+	export function posted() returns Count
+		return __Raw.loadAcquire(runningService(), offset: servicePostedOffset)
+	end 'posted'
+
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
+end 'Echo'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	var peer = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the peer connects")
+	let accepted = try listener.accept() otherwise panic("the connection is accepted")
+	let echo = spawn Echo.create(accepted)
+	for _ in 0 upto readinesses 'each'
+		_ = try peer.send("?") otherwise panic("the byte is sent")
+		_ = try peer.readSome(1) otherwise panic("the ack is read")
+	end 'each'
+	let posted = try await echo.posted() otherwise panic("a running service answers")
+	echo.stop()
+	try peer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	if posted != 0 then panic("{readinesses} readinesses leave the count of the posted messages queued at {posted}")
+	print("{readinesses} readinesses: no posted message is counted as queued\n")
+	return 0
+end 'main'
+
+// model-gap: files
+// unsupported-targets: wasm32-wasi

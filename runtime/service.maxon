@@ -1132,13 +1132,15 @@ end 'postedQueue'
 // postedEnqueue links a posted record on its service, and says whether the service was idle, so that the caller makes it runnable.
 // Its hold is the one it took when it was made: the service was idle, so the behaviour runs at once with it; or a behaviour is
 // ahead, whose release hands this one a hold with the service, so this one's is given back first, before the link,
-// while the behaviour ahead still holds one, so the count never reaches 0 here.
-function postedEnqueue(record Count) returns bool
+// while the behaviour ahead still holds one, so the count never reaches 0 here. A record queued behind another has the bits of behind
+// set in its mark before the link, after which its start may read it.
+function postedEnqueue(record Count, behind Count = 0) returns bool
 	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
 	// Counted before it is linked, as a send's place is, so a mark read meanwhile counts it (slowedMark).
 	_ = __Raw.atomicAdd(target, offset: servicePostedOffset, value: 1)
 	let prev = queueOn(record, svc: target, kind: requestPosted)
 	if prev == notQueued then return true
+	if behind != 0 then setPostedMark(record, bit: behind)
 	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
 	wordPublish(prev, offset: requestNextOffset, value: requestSlot(record))
 	return false
@@ -1406,17 +1408,10 @@ end 'clearPostedMark'
 // on an Apple M3, with the same instructions run.
 function armedDelivered(record Count, list Count) returns Count
 	_ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedEventWaitersOffset, value: stepDown)
-	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
-	let prev = queueOn(record, svc: target, kind: requestPosted)
-	if prev == notQueued 'idle'
-		let entry = behaviourEntry(record)
-		setEntryLink(entry, next: list)
-		return entry
-	end 'idle'
-	setPostedMark(record, bit: postedExcessLive)
-	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
-	wordPublish(prev, offset: requestNextOffset, value: requestSlot(record))
-	return list
+	if not postedEnqueue(record, behind: postedExcessLive) then return list
+	let entry = behaviourEntry(record)
+	setEntryLink(entry, next: list)
+	return entry
 end 'armedDelivered'
 
 // hasEnded is whether a service is closed and holds no message: none queued or being queued, and none that runs.
