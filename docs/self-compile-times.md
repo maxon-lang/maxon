@@ -1605,6 +1605,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 03:45:20 | cd3c9125 | Three red groups of tests: two fixed texts, a fuzz case's stage, and what a function parks on | 444513 | 8283 | 7145 | 6996 | 21099172 | 1665.1 | 1750.6 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4382 | 101425 | 0.1 | 2.0 | 1.7 | 30243 | — | 208653890995 (index 92.359029, 4365da01) |
 | 2026-12-25 03:53:57 | 20e237a1 | A stop that the Linux debugger takes for itself leaves the thread's step and its signal as they were | 444542 | 8346 | 7277 | 7083 | 21099556 | 1652.3 | 1734.5 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4349 | 101440 | 3.0 | 0.8 | 1.5 | 30507 | — | 208675672459 (index 92.327773, cd3c9125) |
 | 2026-12-25 04:13:41 | ef41e085 | A cancelled task's send is refused only where it would wait, and the pace of slowed tasks holds at half a turn | 444563 | 8385 | 7191 | 6972 | 21099556 | 1645.5 | 1728.4 | eric-pc x64-windows | Lint +59.1% since f6d02133 | 4346 | 101453 | 0.2 | 1.8 | 1.3 | 30263 | — | 208797336013 (index 92.421162, 20e237a1) |
+| 2026-12-25 04:22:31 | 3e3aa58d | maxon dap sends a program's output at once after a quiet time, and then at most once in 10 ms or 64 KiB | 444643 | 8405 | 7222 | 7058 | 21101028 | 1665.3 | 1752.4 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4372 | 101453 | 2.1 | 2.3 | 0.3 | 30195 | — | 208820284451 (index 92.329508, ef41e085) |
 
 ## Accepted rises
 
@@ -2369,6 +2370,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 03:45:20 | cd3c9125 | eric-pc x64-windows | 6 | 49142206 | 10679.1 | 14078 | 1105.3 | 1.998 | 2.08 | 1.83 | — | 32656503 | 2.000 |
 | 2026-12-25 03:53:57 | 20e237a1 | eric-pc x64-windows | 6 | 49142465 | 10679.3 | 14000 | 1107.5 | 1.998 | 2.12 | 1.84 | — | 32656503 | 2.000 |
 | 2026-12-25 04:13:41 | ef41e085 | eric-pc x64-windows | 6 | 49144203 | 10679.3 | 13968 | 1107.3 | 1.998 | 2.06 | 1.82 | — | 32656503 | 2.000 |
+| 2026-12-25 04:22:31 | 3e3aa58d | eric-pc x64-windows | 6 | 49144203 | 10679.3 | 14390 | 1108.7 | 1.998 | 2.00 | 1.83 | — | 32656503 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
