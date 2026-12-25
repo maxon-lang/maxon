@@ -18,7 +18,8 @@
 //
 // The slow path for the thread's own area needs some of that area itself, for what it calls, so the last areaReserveBytes of every
 // block of it are out of reach of all other code, and the slow path has them for as long as it runs. It leaves the error of the thread's
-// last call into the system as it was, which the code that called may still have to read.
+// last call into the system as it was, which the code that called may still have to read. For the area
+// of an entry from C, whose first block is small, it runs with the record of the thread's own stack in use instead (isEntryArea).
 //
 // MAXON_MOVE_STACKS=<n>, a testing aid as Go's stackForceMove is, has every take and give of an area come here (moveArea), and a give
 // fill what it gives back, so that a read of an object whose function has ended reads the fill.
@@ -53,8 +54,10 @@ let moveStacksRoomBytes = 32 as Count
 		let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
 		let past = areaPast(record)
 		if __Raw.wrappingAdd(__Raw.loadWord(record, offset: stackRecordAreaTopOffset), right: need) <= past then return areaCut(record, need: need)
-		let own = isOwnArea(context, record: record, past: past)
-		let reserve = areaReserveBytes if own else 0
+		let entry = isEntryArea(context, record: record)
+		if entry then _ = __Raw.useStackRecord(threadSwitch(context))
+		let own = entry or isOwnArea(context, record: record, past: past)
+		let reserve = areaReserveBytes if own and not entry else 0
 		let total = areaTotal(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset))
 		let bytes = nextAreaBytes(total, own: own, need: __Raw.wrappingAdd(need, right: reserve))
 		if __Raw.wrappingAdd(total, right: bytes) > areaLimitBytes then stackOverflowed()
@@ -68,6 +71,7 @@ let moveStacksRoomBytes = 32 as Count
 		let room = standOn(record, header: header, need: need, bytes: bytes)
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: reach)
 		if limit != past then moveArea(record)
+		if entry then _ = __Raw.useStackRecord(record)
 		return room
 	end 'areaGrown'
 
@@ -125,11 +129,14 @@ let moveStacksRoomBytes = 32 as Count
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
 		if __Raw.loadWord(header, offset: areaBytesOffset) == 0 then return 0
 		if __Raw.loadWord(record, offset: stackRecordAreaSpareOffset) != noAreaBlock 'kept'
-			let own = isOwnArea(context, record: record, past: areaPast(record))
+			let entry = isEntryArea(context, record: record)
+			if entry then _ = __Raw.useStackRecord(threadSwitch(context))
+			let own = entry or isOwnArea(context, record: record, past: areaPast(record))
 			let error = systemError()
 			freeSpare(record, own: own, words: __Raw.wrappingAdd(call, right: areaCallPagesOffset))
 			systemErrorIs(error)
 			__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
+			if entry then _ = __Raw.useStackRecord(record)
 		end 'kept'
 		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: block)
 		return 0
@@ -171,15 +178,33 @@ let moveStacksRoomBytes = 32 as Count
 		end 'words'
 	end 'fillRoom'
 
-	// isOwnArea is whether a record is of the stack that the slow path runs on, the thread's own or the one that C called on (an entry from C has a record
-	// of its own, backend/green.maxon): it then has the reserve of the block, up to its end, for what the slow path calls. An area that the slow
-	// path cannot grow, of the thread's handlers or of a thread with no context, ends the program, on the reserve.
+	// isOwnArea is whether a record is the one of the thread's own stack, which the slow path runs on: it then has the reserve of the
+	// block, up to its end, for what the slow path calls. An area that the slow path cannot grow ends the program, on the reserve.
 	function isOwnArea(context Count, record Count, past Count) returns bool
+		if context != 0 and record == threadSwitch(context) 'own'
+			__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(past, right: areaReserveBytes))
+			return true
+		end 'own'
 		if context != 0 and record == greenArea(__Raw.loadWord(context, offset: contextGreenOffset)) then return false
+		#if os(Windows) or os(macOS)
+			// The block of an entry from C on a thread that C made has no reserve, and the code there needs none (foreignEntered ends the worker).
+			if past == __Raw.wrappingAdd(record, right: stackRecordBytes + entryAreaBytes) then __Raw.exitProcess(fatalExitCode)
+		#endif
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(past, right: areaReserveBytes))
-		if context != 0 and record != __Raw.wrappingAdd(context, right: contextHandlerRecordOffset) then return true
 		runtimeFatal(areaOfHandler)
 	end 'isOwnArea'
+
+	// isEntryArea is whether a record is that of an entry from C (backend/green.maxon) on a thread that has a context: none of those that the context
+	// has or names. Its first block is small, so it has no reserve: the slow path runs with the record of the thread's own stack in use, and its
+	// further blocks are the system's mappings as that one's are. On Linux the worker of a foreign library, which C calls, has no context.
+	function isEntryArea(context Count, record Count) returns bool
+		#if os(Windows) or os(macOS)
+			if context == 0 or record == threadSwitch(context) or record == __Raw.wrappingAdd(context, right: contextHandlerRecordOffset) then return false
+			return record != greenArea(__Raw.loadWord(context, offset: contextGreenOffset))
+		#else
+			return false
+		#endif
+	end 'isEntryArea'
 
 	// greenArea is the record of a green thread's stack.
 	function greenArea(g Count) returns Count
