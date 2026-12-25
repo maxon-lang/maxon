@@ -34,12 +34,26 @@ function strandAcquire(root Count, g Count)
 	if not strandTaken(root, g: g) then waitForStrand(root, g: g)
 end 'strandAcquire'
 
-// strandTaken is whether the member g took the strand, which no member held; else g is in the strand's queue, and its caller is to wait
+// strandTakenForTag is added to the holder word of a strand that is taken for a member which has not run since (strandTakenFor).
+let strandTakenForTag = 1 as Count
+
+// strandTakenFor is whether a strand that no member held was taken for its member g, which waits parked and which the caller then readies: g is
+// so certain to run, whatever the other members do meanwhile, and finds the strand its own as its park ends (strandTaken). A strand that is
+// only seen to be free may be another's by then.
+function strandTakenFor(root Count, g Count) returns bool
+	lock(root, offset: greenStrandLockOffset)
+	let free = __Raw.loadWord(root, offset: greenStrandHolderOffset) == noGreen
+	if free then __Raw.storeWord(root, offset: greenStrandHolderOffset, value: __Raw.wrappingAdd(g, right: strandTakenForTag))
+	unlock(root, offset: greenStrandLockOffset)
+	return free
+end 'strandTakenFor'
+
+// strandTaken is whether the member g took the strand, which no member held or which was taken for g; else g is in the strand's queue, and its caller is to wait
 // for the strand (waitForStrand).
 function strandTaken(root Count, g Count) returns bool
 	lock(root, offset: greenStrandLockOffset)
 	let holder = __Raw.loadWord(root, offset: greenStrandHolderOffset)
-	if holder == noGreen 'free'
+	if holder == noGreen or holder == __Raw.wrappingAdd(g, right: strandTakenForTag) 'free'
 		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: g)
 		unlock(root, offset: greenStrandLockOffset)
 		return true

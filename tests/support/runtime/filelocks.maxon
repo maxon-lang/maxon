@@ -118,19 +118,24 @@
 
 	function queuedOf(file Count, kind Count) returns Count
 		if file == listEnd then return 0
+		let first = __Raw.loadWord(file, offset: fileLockWord(lockFileQueuesOffset, kind: kind))
+		return 0 if first == listEnd else queuedAt(first)
+	end 'queuedOf'
+
+	// queuedAt counts a wait of a queue with those behind it and those after it in line.
+	function queuedAt(record Count) returns Count
+		return __Raw.wrappingAdd(1, right: __Raw.wrappingAdd(queuedOn(record, list: fileLockFollowersOffset), right: queuedOn(record, list: fileLockChildrenOffset)))
+	end 'queuedAt'
+
+	function queuedOn(record Count, list Count) returns Count
 		var count = 0 as Count
-		var at = __Raw.loadWord(file, offset: fileLockWord(lockFileHeadsOffset, kind: kind))
+		var at = __Raw.loadWord(record, offset: list)
 		while at != listEnd 'each'
-			count = __Raw.wrappingAdd(count, right: 1)
-			var behind = __Raw.loadWord(at, offset: fileLockFollowersOffset)
-			while behind != listEnd 'follow'
-				count = __Raw.wrappingAdd(count, right: 1)
-				behind = __Raw.loadWord(behind, offset: fileLockNextOffset)
-			end 'follow'
+			count = __Raw.wrappingAdd(count, right: queuedAt(at))
 			at = __Raw.loadWord(at, offset: fileLockNextOffset)
 		end 'each'
 		return count
-	end 'queuedOf'
+	end 'queuedOn'
 
 	// The first byte of the line of a member that holds a lock, before the path: the lock's kind.
 	let exclusiveKind = 0x78 as Byte

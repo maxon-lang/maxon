@@ -1,0 +1,72 @@
+// Many green threads, each with a coroutine of its own, wait for the lock of one file that main holds, and each has it over a yield. The strand
+// of each is free while it waits, so a release takes it for the next in line, which keeps the others out as a wait with no coroutine does.
+// The slices that the scheduler starts until all are served are as few for each of many waits as for each of a few; after a release that
+// woke every wait whose strand another member may take they would grow with the square of the waits.
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 50 waits are served in few slices each: true
+//> 400 waits are served in few slices each: true
+
+let mostSlicesEach = 6 as Count
+
+function main() returns ExitCode
+	serves(50)
+	serves(400)
+	return 0
+end 'main'
+
+function serves(waitsCount Count)
+	let path = pathOfLocked("many-strands.lock")
+	let own = lockableFile(path)
+	let files = allocUncounted(placeOf(waitsCount))
+	let waits = allocUncounted(placeOf(waitsCount))
+	asksFor(own, exclusive: true)
+	for at in 0 upto waitsCount 'each'
+		let file = lockableFile(path)
+		__Raw.storeWord(files, offset: placeOf(at), value: file)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let party = startParty(__Raw.codeAddress("takesBesideACoroutine"), argument: file)
+		awaitLockParked(party)
+		__Raw.storeWord(waits, offset: placeOf(at), value: party)
+	end 'each'
+	testHoldsChange(schedulerOfThread(), clear: testWatch, add: 0)
+	let before = schedCounter(schedCounterSlices)
+	givesUp(own)
+	for at in 0 upto waitsCount 'served'
+		_ = greenAwait(__Raw.loadWord(waits, offset: placeOf(at)))
+	end 'served'
+	let slices = __Raw.wrappingSub(schedCounter(schedCounterSlices), right: before)
+	let few = slices / mostSlicesEach <= waitsCount
+	print("{waitsCount} waits are served in few slices each: {few}\n")
+	if not few then print("they took {slices} slices\n")
+	for at in 0 upto waitsCount 'closed'
+		closes(__Raw.loadWord(files, offset: placeOf(at)))
+	end 'closed'
+	closes(own)
+	freeUncounted(files)
+	freeUncounted(waits)
+	deletesLocked("many-strands.lock", path: path)
+end 'serves'
+
+function placeOf(index Count) returns Count
+	return shiftedUp(index, bits: wordBytesShift)
+end 'placeOf'
+
+function takesBesideACoroutine(g Count) returns Count
+	let file = greenArgument(g, index: 0)
+	let beside = asyncNew(__Raw.codeAddress("doesNothing"))
+	asyncStart(beside)
+	asksFor(file, exclusive: true)
+	greenYield()
+	givesUp(file)
+	_ = asyncAwait(beside)
+	return set
+end 'takesBesideACoroutine'
+
+function doesNothing(_ Count) returns Count
+	return set
+end 'doesNothing'

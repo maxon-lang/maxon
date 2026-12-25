@@ -9191,12 +9191,12 @@ refusal ends no wait, which goes into the system and gives its answer; a `tryAcq
 Release and close let the lock go in the system first and then end the hold in the table. The end of a hold, of a try or of a wait in the
 system picks the first wait in the queue that nothing keeps out, and with a shared one every other shared one, and wakes only those. Until a picked wait has made its try it gates: a
 wait that comes and that it would keep out queues behind it without asking the system, so the holder that lets go cannot take the lock back
-first. A wait of a green thread that is on a strand gates nobody, since another member of the strand may keep it from running for as long as it is in a call into the system or
-computes: the pick goes on past it to the next, up to one that gates. A strand does not say how many of its members are live, so the root of
-one whose coroutines have all ended counts as on it still. A wait that was picked and refused queues again by its ticket, its place among all
-the waits of the file, before those that came after it. The waits of one strand and kind stand in the queue as one, behind the first of them, and the
-next takes its place once that one's asking has ended, so a release wakes one of them. A release does wake a wait of every strand that waits,
-so where many green threads with coroutines wait for a lock that is held over a park, the wakes grow with the square of the waits. A wait that is only queued keeps none out, as `flock` has it: a shared lock is granted beside another while an exclusive wait is queued.
+first. A wait of a green thread that is on a strand can run only with the strand, so the pick takes a free strand for it (`strandTakenFor`), and it gates as
+any other. Where another member holds the strand, which it may for as long as it is in a call into the system or computes, the wait is woken but gates nobody: it is
+out, and the pick goes on past it to the next, up to one that gates. A wait that was picked and refused queues again by its ticket, its place among all
+the waits of the file, before those that came after it. Of the waits of one strand and kind one is out at a time: a later one that a pick meets meanwhile goes behind it, and
+takes its place in the queue once that one's asking has ended. So a release wakes the next in line and no other, but for one wait of each strand that is held just then
+and stands before it. The queue of a kind is a pairing heap by ticket, so a wait that comes or comes back queues in one step and a pick costs the logarithm of the waits. A wait that is only queued keeps none out, as `flock` has it: a shared lock is granted beside another while an exclusive wait is queued.
 
 A wait in the system can come to be behind the program's own lock: a wait there behind another process's lock when the program gets
 the lock by a shared lock beside the exclusive wait, by a `tryAcquire` or by a wait there of the other kind, one that goes there after such a wait has the lock and before the

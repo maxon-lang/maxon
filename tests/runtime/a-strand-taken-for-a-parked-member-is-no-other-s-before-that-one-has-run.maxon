@@ -1,0 +1,57 @@
+// Two members of a strand are parked, and main takes the strand for the first of them (strandTakenFor), as the release of a file's lock does for
+// the wait that it picks. Main can take it for nobody else then; and the second member, though it is readied first and asks for the strand
+// before the first has run, waits for it until the first gives it up.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> taken: true, again: false
+//> the first runs
+//> the second runs
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	let first = startParty(__Raw.codeAddress("startsTheSecond"), argument: 0)
+	watchUntil(__Raw.codeAddress("bothWait"), argument: first)
+	let second = greenArgument(first, index: 0)
+	let taken = strandTakenFor(first, g: first)
+	print("taken: {taken}, again: {strandTakenFor(first, g: second)}\n")
+	greenReady(second)
+	watchUntil(__Raw.codeAddress("waitsForStrand"), argument: second)
+	greenReady(first)
+	_ = greenAwait(first)
+	return 0
+end 'main'
+
+// startsTheSecond is the code of the root of the strand, which leaves the other member in its argument and parks.
+function startsTheSecond(g Count) returns Count
+	let second = asyncNew(__Raw.codeAddress("parksOnce"))
+	asyncStart(second)
+	greenSetArgument(g, index: 0, value: second)
+	greenPark(semaphoreWaitReason, subject: noParkSubject)
+	print("the first runs\n")
+	_ = asyncAwait(second)
+	return set
+end 'startsTheSecond'
+
+function parksOnce(_ Count) returns Count
+	greenPark(semaphoreWaitReason, subject: noParkSubject)
+	print("the second runs\n")
+	return set
+end 'parksOnce'
+
+// bothWait is whether both members of a strand are parked, for something other than the strand, which nobody then holds: the second had it from the
+// first, and a member gives the strand up before it is parked.
+function bothWait(first Count) returns Count
+	if not waitsInPark(first) then return unset
+	return set if waitsFor(greenArgument(first, index: 0), reason: semaphoreWaitReason) else unset
+end 'bothWait'
+
+function waitsForStrand(g Count) returns Count
+	return set if waitsFor(g, reason: strandWaitReason) else unset
+end 'waitsForStrand'
+
+function waitsFor(g Count, reason Count) returns bool
+	return waitsInPark(g) and __Raw.loadWord(g, offset: greenParkReasonOffset) == reason
+end 'waitsFor'
