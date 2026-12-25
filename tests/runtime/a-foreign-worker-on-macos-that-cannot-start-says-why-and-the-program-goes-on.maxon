@@ -1,5 +1,6 @@
 // An open on macOS that starts no worker fails with the reason, and every later request gets foreignNotStarted: the program's own file
-// removed, or replaced by a rename, while it runs; another image at its path, which is held at its entry and runs no instruction; a
+// removed, or replaced by a rename, while it runs; another image at its path, which is held at its entry and runs no instruction, as does a
+// script there whose interpreter is the program itself, which would run its main; a
 // worker that finds another build or another layout of the section than its own, and says so on standard error; a limit of a file's size
 // under the section; no descriptor to be had; a worker that has ended before its image is read, which is not taken for another image; and
 // the program's file overwritten in place, whose worker macOS kills before it answers, since a page does not match its signature, but
@@ -15,6 +16,7 @@
 //> removed: 0: 2, the program's file was replaced or removed while it ran: COPY; a later request: not started
 //> replaced by a rename: 0: 2, the program's file was replaced or removed while it ran: COPY; a later request: not started
 //> another image at the path: 0: 2, the program's file was replaced or removed while it ran: COPY.sh; a later request: not started; it ran: false
+//> a script of the program's at the path: 0: 2, the program's file was replaced or removed while it ran: COPY.sh; a later request: not started; it ran: false
 //> another build: 0: 0, the worker process runs another version of the program: its file was replaced while the program ran; a later request: not started; the next open: started; on standard error: maxon: a foreign library's worker is of another version than the program that started it
 //> another layout: 0: 0, the worker process runs another version of the program: its file was replaced while the program ran; a later request: not started; the next open: started; on standard error: maxon: a foreign library's worker is of another version than the program that started it
 //> file size: 0: 27, a file may not be as long here as what the worker process shares with the program, 1 GiB, although hardly any of it is ever stored: raise the limit of a file's size (ulimit -f, RLIMIT_FSIZE); a later request: not started; the next open: started
@@ -36,11 +38,15 @@ let reservedHeaderOffset = 28 as Count
 
 function main() returns ExitCode
 	if streq(ownArgument(1), right: stepVerb) then return step(ownArgument(2))
+	if stringLength(ownArgument(1)) != 0 'interprets'
+		written("{ownArgument(1)}.ran", text: "")
+		return 0
+	end 'interprets'
 	var refused = 0 as Count
 	let directory = "{ownPath()}-{osProcessId()}"
 	if not osCreateDirectory(directory) then panic("{directory} was not made")
 	let copy = "{directory}/program"
-	for name in ["removed", "replaced by a rename", "another image at the path", "another build", "another layout", "file size", "no descriptor to be had", "ended before its image is read", "overwritten in place"] 'steps'
+	for name in ["removed", "replaced by a rename", "another image at the path", "a script of the program's at the path", "another build", "another layout", "file size", "no descriptor to be had", "ended before its image is read", "overwritten in place"] 'steps'
 		ran("/bin/cp", second: ownPath(), third: copy)
 		let argv = bytesWithOwnBox()
 		token(argv, text: copy)
@@ -86,7 +92,8 @@ function step(name String) returns ExitCode
 		if refused != 0 then panic("{own} was not replaced: {refused}")
 		print(openRefused())
 	end 'replaced'
-	if streq(name, right: "another image at the path") then anotherImage("{own}.sh")
+	if streq(name, right: "another image at the path") then anotherImage("{own}.sh", text: "#!/bin/sh\necho ran > \"$0.ran\"\n")
+	if streq(name, right: "a script of the program's at the path") then anotherImage("{own}.sh", text: "#!{own}\n")
 	if streq(name, right: "another build") then anotherVersion(own, offset: foreignStampOffset)
 	if streq(name, right: "another layout") then anotherVersion(own, offset: foreignVersionOffset)
 	if streq(name, right: "file size") then fileSizeLimited()
@@ -147,9 +154,9 @@ function endedUnread(own String)
 	print("{told}; the next open: {nextOpen()}")
 end 'endedUnread'
 
-// anotherImage starts, as the worker, a script that would say by a file that it ran.
-function anotherImage(script String)
-	written(script, text: "#!/bin/sh\necho ran > \"$0.ran\"\n")
+// anotherImage starts, as the worker, a script of a text that would say by a file that it ran.
+function anotherImage(script String, text String)
+	written(script, text: text)
 	let worker = foreignRecord()
 	let path = cStringOf(script)
 	foreignGreeted(worker, refused: foreignStartedAs(worker, image: path))

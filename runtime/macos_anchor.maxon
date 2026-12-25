@@ -235,9 +235,10 @@
 
 	let volumeSeparator = 0x2F as Byte
 
-	// What a process that was started held at its entry runs: the program's image, another, nothing, since it has ended or is ending, or
-	// what the system does not tell of. A held process ends by a signal alone, which macOS sends by itself where a page of the image does
-	// not match its signature, as after the file was written over in place; its image cannot be read then, which makes it no other one.
+	// What a process that was started held at its entry runs: the program's image as it was started, another program, nothing, since it has
+	// ended or is ending, or what the system does not tell of. A held process ends by a signal alone, which macOS sends by itself where a
+	// page of the image does not match its signature, as after the file was written over in place; its image cannot be read then, which
+	// makes it no other one.
 	enum HeldImage
 		programs
 		another
@@ -245,12 +246,20 @@
 		untold
 	end 'HeldImage'
 
-	// heldImage is what the held process of an id runs, where the program's image is the one of an identity, with the errno of the read set,
-	// 0 where the image was read.
-	function heldImage(pid Count, identity Count, sets unread Count) returns HeldImage
+	// heldImage is what the held process of an id runs, which was started with a count of arguments, where the program's image is the one of
+	// an identity, with the errno of the read set, 0 where the image was read.
+	//
+	// A script whose interpreter is this program has its image too, and would run its main: the system puts words before those that a script
+	// is started with, so it has more. The image is the proof: a count that the system does not tell, as of a process that ends between the
+	// two reads, refuses nothing.
+	function heldImage(pid Count, identity Count, count Count, sets unread Count) returns HeldImage
 		let seen = __Raw.frameBuffer(fileIdentityBytes)
 		unread = imageIdentity(pid, identity: seen)
-		if unread == 0 then return HeldImage.programs if sameIdentity(seen, second: identity) else HeldImage.another
+		if unread == 0 'read'
+			let told = argumentCountOf(pid)
+			let asStarted = failed(told) or told == count
+			return HeldImage.programs if sameIdentity(seen, second: identity) and asStarted else HeldImage.another
+		end 'read'
 		let look = allocUncounted(stopLookBytes)
 		let live = lookLive(pidLook(pid, look: look))
 		freeUncounted(look)
@@ -292,10 +301,10 @@
 
 	// anchorImageStarted starts an anchor of this program's image and of no other, held at its entry (anchorLetRun). It is started by the
 	// image's identity (volumeRoot), and only where the system finds no file of that identity, the file replaced or deleted or on a
-	// volume that has no file ids, by the program's path, the vector's first word. Only what the path leads to may be another program,
-	// so only that one must not be resumed by this program's end (GroupHold); a start by the path stores 1 at byPathAddress. It stores
-	// the anchor's id at an address and gives 0, or the failure of the start.
-	function anchorImageStarted(identity Count, byIdentity Count, vector Count, input Count, start Count, output Count, pidAddress Count, byPathAddress Count) returns Count
+	// volume that has no file ids, by the program's path, the vector's first word, the count that of its arguments. Only what the path
+	// leads to may be another program, so only that one must not be resumed by this program's end (GroupHold); a start by the path stores 1
+	// at byPathAddress. It stores the anchor's id at an address and gives 0, or the failure of the start.
+	function anchorImageStarted(identity Count, byIdentity Count, vector Count, input Count, start Count, output Count, count Count, pidAddress Count, byPathAddress Count) returns Count
 		var pid = groupSpawn(byIdentity, vector: vector, input: input, start: start, group: leadsOwnGroup, output: output, hold: GroupHold.held)
 		if failed(pid) and errnoOf(pid) == macosEnoent 'unfiled'
 			let path = __Raw.loadWord(vector, offset: 0)
@@ -304,18 +313,18 @@
 			__Raw.storeWord(byPathAddress, offset: 0, value: 1)
 		end 'unfiled'
 		if failed(pid) then return setupFailure()
-		let refused = anchorLetRun(pid, identity: identity, path: __Raw.loadWord(vector, offset: 0) if __Raw.loadWord(byPathAddress, offset: 0) != 0 else byIdentity)
+		let refused = anchorLetRun(pid, identity: identity, count: count, path: __Raw.loadWord(vector, offset: 0) if __Raw.loadWord(byPathAddress, offset: 0) != 0 else byIdentity)
 		if refused == 0 then __Raw.storeWord(pidAddress, offset: 0, value: pid)
 		return refused
 	end 'anchorImageStarted'
 
-	// anchorLetRun lets a held anchor run whose image is the one of an identity, this program's, so that a program that has taken this
-	// one's path runs no instruction, and gives 0; or it ends and reaps the anchor and gives the failure of the start. One that has ended
-	// by then is as one that ends right after: its zombie holds the group, and the run goes on without it, unless the path it was started by
-	// leads to another program.
-	function anchorLetRun(pid Count, identity Count, path Count) returns Count
+	// anchorLetRun lets a held anchor run whose image is the one of an identity, this program's, and which has the count of arguments that it
+	// was started with, so that a program or a script that has taken this one's path runs no instruction, and gives 0; or it ends and reaps
+	// the anchor and gives the failure of the start. One that has ended by then is as one that ends right after: its zombie holds the group,
+	// and the run goes on without it, unless the path it was started by leads to another program.
+	function anchorLetRun(pid Count, identity Count, count Count, path Count) returns Count
 		var unread as Count
-		let failure = match heldImage(pid, identity: identity, unread: unread) 'image'
+		let failure = match heldImage(pid, identity: identity, count: count, unread: unread) 'image'
 			programs gives 0
 			another gives imageFailure()
 			ended gives imageFailure() if leadsElsewhere(path, identity: identity) else 0
@@ -370,7 +379,7 @@
 		let lend = lendNoted(channel) if brokers else noLend
 		var pid = 0 as Count
 		var byPath = 0 as Count
-		let failure = anchorImageStarted(identity, byIdentity: byIdentity, vector: vector, input: programEnd, start: anchorsEnd, output: notes, pidAddress: __Raw.addressOf(pid), byPathAddress: __Raw.addressOf(byPath))
+		let failure = anchorImageStarted(identity, byIdentity: byIdentity, vector: vector, input: programEnd, start: anchorsEnd, output: notes, count: anchorCount(brokers), pidAddress: __Raw.addressOf(pid), byPathAddress: __Raw.addressOf(byPath))
 		freeUncounted(vector)
 		freeUncounted(byIdentity)
 		closeFd(anchorsEnd)
@@ -481,13 +490,18 @@
 		return made
 	end 'pipeMade'
 
+	// anchorCount is how many arguments an anchor is started with.
+	function anchorCount(brokers bool) returns Count
+		return brokerArguments if brokers else anchorArguments
+	end 'anchorCount'
+
 	// anchorVector is a new block of an anchor's argument vector, the texts after its words, the first a name of the program.
 	function anchorVector(name String, brokers bool) returns Count
 		let nameLength = __Raw.stringLength(name)
 		let markerBytes = __Raw.wrappingAdd(__Raw.stringLength(anchorName), right: 2)
 		let wordLength = __Raw.stringLength(brokerWord)
 		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(nameLength, right: 1), right: markerBytes), right: __Raw.wrappingAdd(wordLength, right: 1))
-		let count = brokerArguments if brokers else anchorArguments
+		let count = anchorCount(brokers)
 		var at = 0 as Count
 		let vector = imageBlock(__Raw.wrappingAdd(count, right: 1), textBytes: textBytes, image: name, atAddress: __Raw.addressOf(at))
 		__Raw.storeWord(vector, offset: wordsBytes(startMarkerIndex), value: at)
