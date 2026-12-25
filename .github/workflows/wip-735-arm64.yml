@@ -1,0 +1,55 @@
+# Temporary: the focused arm64-linux cases of maxon-lang/maxon#1011. This file never lands.
+name: wip-735-arm64
+
+on:
+  push:
+    branches: ["wip/735-arm64*"]
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    uses: ./.github/workflows/cross-built-compiler.yml
+
+  cases:
+    needs: compiler
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: cross-built-compiler
+          path: bin
+      - name: The host
+        run: |
+          chmod +x bin/maxon
+          uname -a
+          cat /proc/sys/kernel/core_pattern
+      - name: The cases of the worker
+        run: >-
+          ./bin/maxon corpus --verify-ir
+          tests/runtime/a-foreign-worker-*linux*.maxon
+          tests/runtime/a-key-of-the-terminal-*.maxon
+          tests/runtime/a-run-s-reaper-*.maxon
+          tests/runtime/a-run-s-child-keeps-*.maxon
+      - name: The same at one, two and four workers
+        if: ${{ !cancelled() }}
+        run: >-
+          ./bin/maxon corpus --behaviours --worker-counts=1,2,4
+          tests/runtime/a-foreign-worker-*linux*.maxon
+          tests/runtime/a-key-of-the-terminal-*.maxon
+      - name: The back end's tests of the worker
+        if: ${{ !cancelled() }}
+        run: >-
+          ./bin/maxon test maxon-bin
+          --filter=start_arm64.maxtest
+          --filter=elfimports.maxtest
+          --filter=rolereach.maxtest
+          --filter=foreignstubs_arm64.maxtest
+          --filter=foreignstubs.maxtest
