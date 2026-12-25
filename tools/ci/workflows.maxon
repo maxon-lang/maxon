@@ -42,6 +42,11 @@ let versionTagsFilter = "tags: ['v*']"
 
 let verdictJobMinutes = 5
 
+let matrixKey = "matrix:"
+
+// GitHub ends the name of a matrix's lane with `...` at this many characters.
+let longestLaneName = 100 as Count
+
 // The role of the one target whose runner every job that is no target's lane spells as it is.
 let servicesSelector = "roles=services"
 
@@ -413,13 +418,37 @@ function requireLines(body StringArray, wanted StringArray, refusal String, muta
 	end 'wanted'
 end 'requireLines'
 
-function checkFreshClone(root String, table TargetTable, mutates findings Findings) throws CheckHalt
-	let ci = try readWorkflow(root, path: ciWorkflow)
+// checkMatrix holds ci.yml to making and using the matrix as ciMatrices has it.
+function checkMatrix(ci Workflow, matrix CiMatrix, mutates findings Findings)
+	let published = ["{matrix.output}=\"$(bin/ci {targetsName} {jsonMode} {matrix.words})\"", "echo \"{matrix.output}=${matrix.output}\"", "{matrix.output}: $\{\{ steps.matrix.outputs.{matrix.output} \}\}"]
+	requireLines(ci.jobBody("lanes"), wanted: published, refusal: "{ciWorkflow} job lanes must publish the matrix of {matrix.job}", findings: findings)
+	let used = ["matrix: $\{\{ fromJSON(needs.lanes.outputs.{matrix.output}) \}\}", "runs-on: $\{\{ matrix.runner \}\}"]
+	requireLines(ci.jobBody(matrix.job), wanted: used, refusal: "{ciWorkflow} job {matrix.job} must use its matrix", findings: findings)
+end 'checkMatrix'
+
+// checkRunLanes holds the names of the lanes of a run of ci.yml to what the verdict can require: a job with a matrix is one of
+// ciMatrices, and GitHub shows each name whole.
+function checkRunLanes(ci Workflow, table TargetTable, lanes WorkflowLanes, cap String, mutates findings Findings) throws CheckHalt
+	var crossed = StringArray.create(0)
+	for matrix in ciMatrices() 'matrices'
+		crossed.push(matrix.job.clone())
+	end 'matrices'
+	for id in ci.jobIds() 'jobs'
+		if crossed.contains(id) then continue 'jobs'
+		for line in ci.jobBody(id) 'body'
+			if line.startsWith(matrixKey) then findings.fail("the job {id} of {ciWorkflow} has a matrix that ciMatrices (tools/ci) does not make, so the verdict cannot name its lanes")
+		end 'body'
+	end 'jobs'
+	let names = try runLanes(table, lanes: lanes, cap: cap) otherwise (error) 'unmade'
+		throw CheckHalt.broken(error.text())
+	end 'unmade'
+	for name in names 'names'
+		if name.byteLength() > longestLaneName then findings.fail("the lane \"{name}\" has a name of {name.byteLength()} characters, and GitHub cuts one at {longestLaneName}, so the verdict could not tell it from a lane that did not run: shorten its cells in {tablePath}")
+	end 'names'
+end 'checkRunLanes'
+
+function checkFreshClone(table TargetTable, mutates findings Findings) throws CheckHalt
 	let columns = "{targetColumn},{runnerColumn}"
-	let published = ["fresh=\"$(bin/ci {targetsName} {jsonMode} {columnsFlag} {columns} {nativeSelector})\"", "echo \"fresh=$fresh\"", "fresh: $\{\{ steps.matrix.outputs.fresh \}\}"]
-	requireLines(ci.jobBody("lanes"), wanted: published, refusal: "{ciWorkflow} job lanes must publish every native target for fresh-clone", findings: findings)
-	let used = ["matrix: $\{\{ fromJSON(needs.lanes.outputs.fresh) \}\}", "runs-on: $\{\{ matrix.runner \}\}"]
-	requireLines(ci.jobBody("fresh-clone"), wanted: used, refusal: "{ciWorkflow} job fresh-clone must use the native matrix", findings: findings)
 	let actual = try jsonMatrix(table, args: [columnsFlag.clone(), columns.clone(), nativeSelector.clone()]) otherwise (error) 'unmade'
 		throw CheckHalt.broken(error.text())
 	end 'unmade'
@@ -436,7 +465,7 @@ function checkFreshClone(root String, table TargetTable, mutates findings Findin
 end 'checkFreshClone'
 
 // What ci.yml's own jobs must give the verdict: the gate jobs the one cap of the job `lanes`, and the lanes it must not lose.
-function checkCiLanes(root String, mutates findings Findings) throws CheckHalt
+function checkCiLanes(root String, table TargetTable, mutates findings Findings) throws CheckHalt
 	let lanes = try workflowLanes(root, path: ciWorkflow) otherwise (error) 'unread'
 		throw CheckHalt.broken(error.text())
 	end 'unread'
@@ -456,6 +485,7 @@ function checkCiLanes(root String, mutates findings Findings) throws CheckHalt
 	if not names.contains("cross-built-compiler / build") then findings.fail("the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: {shown}")
 	if not names.contains("fresh-clone") then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
 	if not rows.contains("{verdictJob}\t{verdictJobMinutes}") then findings.fail("the lanes of ci.yml have no '{verdictJob}' with its {verdictJobMinutes} minutes: {shown}")
+	if ci.caps.count() == 1 then try checkRunLanes(ci, table: table, lanes: lanes, cap: cap, findings: findings)
 end 'checkCiLanes'
 
 function checkActions(root String, mutates findings Findings) throws CheckHalt
@@ -488,7 +518,13 @@ function checkWorkflows(root String, args StringArray, mutates findings Findings
 	end 'unread'
 	let runner = try servicesRunner(table)
 	let freshCloneOnly = operand == freshCloneFlag
-	if args.count() == 0 or freshCloneOnly then try checkFreshClone(root, table: table, findings: findings)
+	if args.count() == 0 or freshCloneOnly 'matrices'
+		let ci = try readWorkflow(root, path: ciWorkflow)
+		for matrix in ciMatrices() 'each'
+			if not freshCloneOnly or matrix.job == freshCloneJob then checkMatrix(ci, matrix: matrix, findings: findings)
+		end 'each'
+		try checkFreshClone(table, findings: findings)
+	end 'matrices'
 	if freshCloneOnly 'only'
 		if findings.failures > 0 'failed'
 			findings.status = exitFailed
@@ -499,7 +535,7 @@ function checkWorkflows(root String, args StringArray, mutates findings Findings
 	end 'only'
 	if args.count() == 0 'repository'
 		try checkActions(root, findings: findings)
-		try checkCiLanes(root, findings: findings)
+		try checkCiLanes(root, table: table, findings: findings)
 	end 'repository'
 	var directory = operand.clone()
 	if directory.isEmpty() then directory = workflowDirectory

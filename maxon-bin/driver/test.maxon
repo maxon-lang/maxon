@@ -843,12 +843,14 @@ type CorpusOptions
 	var scheduled as ScheduledDir
 	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (workers.maxon).
 	var worker as Option with String
+	// shard is the part of the cases of its paths that the run takes (commandline.shardFlag).
+	var shard as SuiteShard
 	// runCache is the build cache of the run's scratch (Scratch.buildCache), which the tests of the runtime are compiled
 	// with, each of them compiling the runtime; "" where the run has none.
 	var runCache as String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, runCache: ""}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
 	end 'new'
 
 	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
@@ -993,7 +995,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
 			match consumes parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) 'part'
 				some(value) then options.shard = value
-				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag))
+				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag), command: command)
 			end 'part'
 		end 'shard' else 'positional'
 			paths.push(rest.get(i).clone())
@@ -1026,8 +1028,8 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'specs'
 	end 'paths'
 	let resultsFlagged = options.keepsResults() or resultsPathless
-	if mode == TestMode.corpus and (options.needsList() or options.hasSpecFlag() or options.selects() or resultsFlagged) 'listFlags'
-		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.updateErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
+	if mode == TestMode.corpus and (options.needsList() or options.hasSpecFlag() or options.namesTests() or resultsFlagged) 'listFlags'
+		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.updateErrorsFlag}, {commandline.onlyFlag} and {commandline.filterFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
 		return refused
 	end 'listFlags'
 	if options.lists 'listing'
@@ -1087,6 +1089,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return try runMode(mode, paths: paths, specs: options, corpus: corpus, width: width)
 	end 'specs'
 	corpus.verbose = options.verbose
+	corpus.shard = options.shard.clone()
 	if scheduledDir.isSome() 'scheduled'
 		if corpus.compilesOnly 'compileOnlyScheduled'
 			printError("{command}: {commandline.scheduledDirFlag} holds the executables of programs that run, and {commandline.compileOnlyFlag} runs none: give one\n")
@@ -1241,13 +1244,14 @@ type CorpusCollection
 		if isNamed then named.insert(file.clone(), value: setMember)
 	end 'take'
 
-	// entries are the files the run took, sorted by path.
-	function entries() returns CorpusEntries
+	// entries are the files the run took that are in the shard, sorted by path.
+	function entries(shard SuiteShard) returns CorpusEntries
 		var order = taken.clone()
 		order.sort()
 		var entries = CorpusEntries.create(0)
 		for file in order 'files'
-			entries.push(CorpusEntry.make(file.clone(), root: (try rootOf.get(file) otherwise panic("corpus: {file} was taken with no root")).clone(), named: named.has(file)))
+			let entry = CorpusEntry.make(file.clone(), root: (try rootOf.get(file) otherwise panic("corpus: {file} was taken with no root")).clone(), named: named.has(file))
+			if shard.holds(FilePath.toSlash(entry.name)) then entries.push(entry)
 		end 'files'
 		return entries
 	end 'entries'
@@ -1255,8 +1259,9 @@ end 'CorpusCollection'
 
 // corpusEntriesOf is the programs and projects that a run of the paths takes, each once and sorted by path: a program's path
 // takes it, in the corpus that holds it, and a directory's every program and project within it. A path in a directory whose
-// role the corpus refuses (refusalOfRole) refuses the run, and so does a directory the walk of a corpus refuses.
-function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
+// role the corpus refuses (refusalOfRole) refuses the run, and so does a directory the walk of a corpus refuses. The shard is
+// cut here alone, for a run and for its listing.
+function corpusEntriesOf(paths ast.StringList, shard SuiteShard) returns CorpusEntriesRead
 	var collection = CorpusCollection.new()
 	var errs = diag.ErrorList.create(0)
 	for path in paths 'paths'
@@ -1285,7 +1290,7 @@ function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
 		end 'files'
 		if errs.count() > 0 then return CorpusEntriesRead.unlisted(errs)
 	end 'paths'
-	return CorpusEntriesRead.entries(collection.entries())
+	return CorpusEntriesRead.entries(collection.entries(shard))
 end 'corpusEntriesOf'
 
 // runTests runs every program and project that the paths take (corpusEntriesOf), on the lanes of a run (runJobs), which print a
@@ -1298,7 +1303,7 @@ end 'corpusEntriesOf'
 function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	if not options.worker.isSome() and options.base.commandLine.count() > 0 then return try superviseCorpus(options)
 	var taken as CorpusEntries
-	match consumes corpusEntriesOf(paths) 'read'
+	match consumes corpusEntriesOf(paths, shard: options.shard) 'read'
 		entries(value) then taken = value
 		refused(reason) then return refusedCorpus(reason)
 		unlisted(refusals) then return refusedWalk(refusals)

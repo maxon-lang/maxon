@@ -1,0 +1,99 @@
+// The lanes of a run of ci.yml: the matrices that its job `lanes` makes from the table of targets, and with them the name of every
+// lane, which a green run has passed. A run that lost a lane, a part of the gate that no job ran, is not green (heldToLanes).
+
+// CiMatrix is a job of ci.yml whose matrix the job `lanes` publishes as output, made by `ci targets json` with the words.
+type CiMatrix
+	let job as String
+	let output as String
+	let words as String
+
+	static function make(consumes job String, consumes output String, consumes words String) returns Self
+		return Self{job: job, output: output, words: words}
+	end 'make'
+end 'CiMatrix'
+
+typealias CiMatrices = Array with CiMatrix
+
+let freshCloneJob = "fresh-clone"
+
+// capReference is how the words of a matrix name the one cap of the job `lanes`, as its shell step does.
+let capReference = "$cap"
+
+// ciMatrices are the matrices of ci.yml's jobs. `ci workflows` holds the lines of ci.yml to them (checkMatrix), so that the lanes the
+// verdict requires are those that the run made.
+function ciMatrices() returns CiMatrices
+	let gateColumns = "{columnsFlag} {targetColumn},{runnerColumn},roles"
+	return [CiMatrix.make("gate-main", output: "main", words: "{gateColumns} {eachFlag} part=gate-main {withFlag} cap={capReference} {nativeSelector} roles=gate"), CiMatrix.make("gate-parts", output: "parts", words: "{gateColumns} {eachFlag} part=gate-parts {withFlag} cap={capReference} {nativeSelector} roles=gate"), CiMatrix.make("cross-built-lanes", output: "crossbuilt", words: "{gateColumns} {eachFlag} part=gate-main,gate-parts {withFlag} cap={capReference} {nativeSelector} roles=cross-built-compiler"), CiMatrix.make(freshCloneJob.clone(), output: "fresh", words: "{columnsFlag} {targetColumn},{runnerColumn} {nativeSelector}")]
+end 'ciMatrices'
+
+// matrixLanes are the names that GitHub gives the lanes of the matrix over the table: the job's, and each entry's values in
+// parentheses.
+function matrixLanes(table TargetTable, matrix CiMatrix, cap String) returns StringArray throws Refusal
+	var names = StringArray.create(0)
+	for entry in try matrixEntries(table, args: matrix.words.replace(capReference, with: cap).split(" ")) 'entries'
+		var values = StringArray.create(0)
+		for assigned in entry 'values'
+			values.push(assigned.value.clone())
+		end 'values'
+		names.push("{matrix.job} ({values.joined(separator: ", ")})")
+	end 'entries'
+	return names
+end 'matrixLanes'
+
+// runLanes are the names of the lanes of a run of ci.yml, whose jobs are lanes, but for the job `verdict`, which is no lane of the
+// attempt that it judges.
+function runLanes(table TargetTable, lanes WorkflowLanes, cap String) returns StringArray throws Refusal
+	var names = StringArray.create(0)
+	for lane in lanes 'lanes'
+		if lane.name == verdictJob then continue 'lanes'
+		var crossed = false
+		for matrix in ciMatrices() 'matrices'
+			if matrix.job != lane.name then continue 'matrices'
+			names.append(try matrixLanes(table, matrix: matrix, cap: cap))
+			crossed = true
+		end 'matrices'
+		if not crossed then names.push(lane.name.clone())
+	end 'lanes'
+	return names
+end 'runLanes'
+
+// requiredLanesOf are the lanes that a run of the workflow at path must have passed to be green: all of ci.yml's, whose jobs have no
+// condition. Any other workflow may skip a job, and requires none.
+function requiredLanesOf(root String, path String) returns StringArray throws CiFault
+	if path != ciWorkflow then return StringArray.create(0)
+	let table = try TargetTable.read(root) otherwise (error) 'unread'
+		throw CiFault.failed(error.text())
+	end 'unread'
+	let lanes = try workflowLanes(root, path: path) otherwise (error) 'unlisted'
+		throw CiFault.failed(error.text())
+	end 'unlisted'
+	let workflow = try Workflow.read(root, path: path) otherwise (error) 'capless'
+		throw CiFault.failed(error.text())
+	end 'capless'
+	let cap = try workflow.caps.first() otherwise throw CiFault.failed("{path} gives no cap=<minutes>")
+	return try runLanes(table, lanes: lanes, cap: cap) otherwise (error) 'unmade'
+		throw CiFault.failed(error.text())
+	end 'unmade'
+end 'requiredLanesOf'
+
+// absentLanes are the required lanes that the jobs do not have as passed: GitHub skipped them, or no job of the run has the name.
+function absentLanes(jobs Jobs, required StringArray) returns StringArray
+	var passed = StringArray.create(0)
+	for job in jobs 'jobs'
+		if job.conclusion.holds(LaneConclusion.success.rawValue) then passed.push(job.name.clone())
+	end 'jobs'
+	var absent = StringArray.create(0)
+	for name in required 'required'
+		if not passed.contains(name) then absent.push(name.clone())
+	end 'required'
+	return absent
+end 'absentLanes'
+
+// heldToLanes is the attempt's state, red where its jobs alone make it green and a lane that its workflow requires did not pass. It
+// reads the checkout's workflow and table, which are the run's own only in the run's own job `verdict`.
+function heldToLanes(consumes state AttemptState, mutates workflows W) uses W returns AttemptState throws CiFault where W implements LaneReader
+	if state.judgement.state() != CommitState.success then return state
+	let absent = absentLanes(state.jobs, required: try workflows.requiredLanes(state.workflow))
+	if absent.isEmpty() then return state
+	return state.judgedAs(Judgement.red("did not run: {absent.joined(separator: ", ")}"))
+end 'heldToLanes'

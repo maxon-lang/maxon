@@ -100,7 +100,10 @@ let partCross = "cross"
 
 let partSpecs = "specs"
 
-let partRun = "run"
+// partRunFirst and partRunSecond are the parts that halve the corpus (corpusParts).
+let partRunFirst = "run1"
+
+let partRunSecond = "run2"
 
 let partWasm = "wasm"
 
@@ -125,15 +128,21 @@ end 'crossBuiltOnlyWhy'
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCross, partSpecs, partRun, partWasm]
+	return [partMain, partServers, partFuzz, partCross, partSpecs, partRunFirst, partRunSecond, partWasm]
 end 'allParts'
 
 // everyLaneParts are the parts that each lane of CI runs. A part of allParts that is not one of them is run by
 // the jobs of one lane alone, the row of targets.tsv that names it: its work needs no more of a host than any
 // native one has, and one host's run of it is every host's.
 function everyLaneParts() returns StringArray
-	return [partMain, partServers, partFuzz, partCross, partSpecs, partRun]
+	return [partMain, partServers, partFuzz, partCross, partSpecs, partRunFirst, partRunSecond]
 end 'everyLaneParts'
+
+// corpusParts are the parts that share the corpus of the host's own target, each running the shard of it that its place here gives
+// (corpusShard).
+function corpusParts() returns StringArray
+	return [partRunFirst, partRunSecond]
+end 'corpusParts'
 
 // targetRunFlags are the corpus runner's flags that run its cases for a target, their IR verified.
 export function targetRunFlags(t String) returns StringArray
@@ -164,41 +173,38 @@ function partNames(part String) returns StringArray
 	return part.split(partJoiner)
 end 'partNames'
 
-// lanePart is the part that runs the lane on the host, none for a lane the table names no part of: the other targets' lanes are the
-// host's own, found from its table.
-function lanePart(lane String, host Host) returns Option with String
-	if lane == fuzzLane then return Option.some(partFuzz.clone())
-	if lane == crossLane or lane == libraryLane or lane == buildsLane then return Option.some(partCross.clone())
-	if lane == checksLane or lane == debugInfoLane then return Option.some(partMain.clone())
-	// The corpus alone takes most of its job's budget on a slow runner, so its reruns are in a job that has room for them.
-	if lane == serversLane or lane == "{nativeLane}{behavioursSuffix}" then return Option.some(partServers.clone())
-	if lane == specsLane then return Option.some(partSpecs.clone())
-	if lane == nativeLane then return Option.some(partRun.clone())
-	if lane == wasmLane then return Option.some(partWasm.clone())
+// laneParts are the parts that run the lane on the host, none for a lane the table names no part of: the other targets' lanes are the
+// host's own, found from its table. The corpus is shared by corpusParts; every other lane has one part, which runs the whole of it.
+function laneParts(lane String, host Host) returns StringArray
+	if lane == fuzzLane then return [partFuzz]
+	if lane == crossLane or lane == libraryLane or lane == buildsLane then return [partCross]
+	if lane == checksLane or lane == debugInfoLane then return [partMain]
+	// A half of the corpus still takes most of its job's budget on a slow runner, so its reruns are in a job that has room for them.
+	if lane == serversLane or lane == "{nativeLane}{behavioursSuffix}" then return [partServers]
+	if lane == specsLane then return [partSpecs]
+	if lane == nativeLane then return corpusParts()
+	if lane == wasmLane then return [partWasm]
 	for t in otherRunTargets(host) 'others'
-		if lane == t or lane == "{t}{behavioursSuffix}" then return Option.some(partRun.clone())
+		if lane == t or lane == "{t}{behavioursSuffix}" then return [partRunFirst]
 	end 'others'
-	return Option.none
-end 'lanePart'
+	return StringArray.create(0)
+end 'laneParts'
 
-// partOf is the part that runs the lane on the host. A lane is placed here on purpose: one that is in no part is a panic, never
+// placedParts are the parts that run the lane on the host. A lane is placed here on purpose: one that is in no part is a panic, never
 // `main` by default, so a lane that grows or is added cannot slip into the job that is already longest.
-function partOf(lane String, host Host) returns String
-	match lanePart(lane, host: host) 'part'
-		some(p) then return p.clone()
-		none then break
-	end 'part'
-	panic("the lane {lane} is in no part of the gate: name its part in lanePart")
-end 'partOf'
+function placedParts(lane String, host Host) returns StringArray
+	let parts = laneParts(lane, host: host)
+	if parts.isEmpty() then panic("the lane {lane} is in no part of the gate: name its part in laneParts")
+	return parts
+end 'placedParts'
 
 // partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
 // run the lanes of each. Every lane it is asked of has a part.
 function partRuns(part Option with String, lane String, host Host) returns bool
-	let laneIn = partOf(lane, host: host)
-	return match part 'part'
-		none gives true
-		some(p) gives partNames(p).contains(laneIn)
-	end 'part'
+	for each in placedParts(lane, host: host) 'parts'
+		if partHas(part, name: each) then return true
+	end 'parts'
+	return false
 end 'partRuns'
 
 // partHas is whether the run's part is, or lists, the named part; none has them all.
@@ -208,6 +214,20 @@ export function partHas(part Option with String, name String) returns bool
 		some(p) gives partNames(p).contains(name)
 	end 'part'
 end 'partHas'
+
+// corpusShard is the shard of the corpus that a run of the part runs, as compilers.shardFlag names it: the place of the part's one
+// name among corpusParts, or none, the whole corpus, for a run that has them all. It is the one place that shares the corpus out, so
+// the shards that the parts run are all of its shards, each once.
+function corpusShard(part Option with String) returns Option with String
+	var held = StringArray.create(0)
+	for (i, name) in corpusParts().enumerated() 'parts'
+		let place = try i + 1 otherwise panic("gate: more parts of the corpus than a list holds")
+		if partHas(part, name: name) then held.push("{place}/{corpusParts().count()}")
+	end 'parts'
+	if held.count() == corpusParts().count() then return Option.none
+	if held.count() != 1 then panic("a run of the corpus has {held.count()} of its {corpusParts().count()} parts: one, or all of them")
+	return Option.some(held.first().clone())
+end 'corpusShard'
 
 // checkedPart is the part, or none for all parts, failing when a name of it is no part's.
 export function checkedPart(part String) returns Option with String throws sys.Failure
@@ -302,11 +322,15 @@ function crossBuiltLanes() returns StringArray
 	return [checksLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'crossBuiltLanes'
 
-// corpusStepArgs are the arguments of the corpus step of the host's own target. Source positions are verified only of programs
-// built with debug info, and one job of CI's pays for that: the cross-built compiler's.
+// corpusStepArgs are the arguments of the corpus step of the host's own target: the whole corpus, or the shard of the run's part.
+// Source positions are verified only of programs built with debug info, and one job of CI's pays for that: the cross-built compiler's.
 function corpusStepArgs(host Host) returns StringArray
 	var args = words("corpus {compilers.verifyIrFlag}")
 	if host.crossBuilt() then args.push(compilers.debugInfoFlag.clone())
+	match corpusShard(host.part) 'shard'
+		some(shard) then args.push("{compilers.shardFlag}{shard}")
+		none then break
+	end 'shard'
 	return args
 end 'corpusStepArgs'
 
@@ -596,7 +620,7 @@ export type Suite
 			debugInfo then try DebugInfoCheck.run(self)
 			specs then try specs.required(root, compiler: compiler, recording: false, sanitize: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
-			corpus then try self.corpusKeeping(corpusStepArgs(self.host), target: "")
+			corpus then try self.ownCorpus()
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
 			crossDigests then try digests.writeList(root, compiler: compiler, host: host.target, table: host.table)
@@ -744,6 +768,21 @@ export type Suite
 			try self.compile(withTarget(command, t: t))
 		end 'targets'
 	end 'eachCheckedTarget'
+
+	// ownCorpus runs the corpus of the host's own target, or the shard of it that the run's part has. A shard keeps no executables:
+	// the behaviours step runs every program that schedules, and is refused a directory that lacks some of them.
+	function ownCorpus(mutates self) throws sys.Failure
+		let args = corpusStepArgs(host)
+		match corpusShard(host.part) 'shard'
+			none then try self.corpusKeeping(args, target: "")
+			some(shard) then try self.corpusOfShard(args, shard: shard)
+		end 'shard'
+	end 'ownCorpus'
+
+	function corpusOfShard(args StringArray, shard String) throws sys.Failure
+		print("the part runs shard {shard} of the corpus, and {corpusParts().joined(separator: partJoiner)} is the whole of it\n")
+		try self.compile(self.withTestArgs(args))
+	end 'corpusOfShard'
 
 	// corpusKeeping runs the corpus with args and keeps, for the behaviours step of the target (empty for the host's own), the
 	// executables of the programs that schedule behaviours. A run that fails keeps none, and its behaviours step compiles.
@@ -1318,7 +1357,7 @@ end 'secondsOrNotAvailable'
 // budgetWarning starts the line that GitHub shows as a warning of the run, and budgetFix is what the part's author does about it.
 let budgetWarning = "::warning title=gate budget::"
 
-let budgetFix = "give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"
+let budgetFix = "give the longest lane a part of its own: name it in laneParts (or, for the corpus, add a part to corpusParts, which cuts it into one more shard), add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"
 
 let minuteNanos = 60000000000 as sys.Nanos
 

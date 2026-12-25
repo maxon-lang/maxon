@@ -133,9 +133,9 @@ test 'a cross-built host reaches what only it runs'
 	end 'crossBuilt'
 end 'a cross-built host reaches what only it runs'
 
-// The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
+// The parts of the gate (--part) are the whole of it, each lane in exactly one but the corpus, which corpusParts share, and the steps that make CI's jobs long are where
 // the parts put them: the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets with what is
-// compiled and not run in `cross`, the spec tests in `specs`, the corpus in `run`, the server tests and the behaviours in `servers`,
+// compiled and not run in `cross`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests and the behaviours in `servers`,
 // everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
@@ -145,7 +145,8 @@ test 'the parts of the gate are the whole of it'
 			for part in allParts() 'parts'
 				if partRuns(Option.some(part.clone()), lane: lane, host: h) then runBy = runBy + 1
 			end 'parts'
-			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
+			let wantBy = corpusParts().count() if lane == nativeLane else 1
+			if runBy != wantBy then panic("{h.target}: the lane {lane} is run by {runBy} parts, want {wantBy}")
 		end 'lanes'
 		if h.crossBuilt() then continue 'hosts'
 		let wantBuilds = [stressProgramsStep.clone(), "lint tools/stress", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone()]
@@ -166,11 +167,12 @@ test 'the parts of the gate are the whole of it'
 			wantRun.append(["selftest on {t}", "corpus on {t}", "behaviours on {t}"])
 		end 'others'
 		if reached(suite).contains(wslTarget) then wantRun.push(memcheckStep.clone())
-		let run = inPart(suite, part: partRun)
-		if run.count() != wantRun.count() then panic("{h.target}: the run part is {run.joined(separator: ",")}")
+		let run = inPart(suite, part: partRunFirst)
+		if run.count() != wantRun.count() then panic("{h.target}: the part {partRunFirst} is {run.joined(separator: ",")}")
 		for want in wantRun 'wantRun'
-			if not run.contains(want) then panic("{h.target}: the run part has no step {want}")
+			if not run.contains(want) then panic("{h.target}: the part {partRunFirst} has no step {want}")
 		end 'wantRun'
+		if inPart(suite, part: partRunSecond) != words("corpus") then panic("{h.target}: the part {partRunSecond} is {inPart(suite, part: partRunSecond).joined(separator: ",")}")
 		let wantWasm = "{corpusOnWasmStep},{specsOnWasmStep},{wasmRunsStep}" if h.runsLane(wasmLane) else ""
 		if inPart(suite, part: partWasm).joined(separator: ",") != wantWasm then panic("{h.target}: the wasm part is {inPart(suite, part: partWasm).joined(separator: ",")}")
 		let servers = inPart(suite, part: partServers)
@@ -185,26 +187,26 @@ test 'the parts of the gate are the whole of it'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
 
-// A lane no table names has no part, and partOf, which every run asks of every lane it reaches, panics on it where it would have
+// A lane no table names has no part, and placedParts, which every run asks of every lane it reaches, panics on it where it would have
 // sent it to `main` by default.
 test 'a lane that the table of parts does not name has no part'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		for lane in ["nonesuch", "specs-behaviours", "{wslTarget}x", "", preludeLane, focusedLane] 'lanes'
-			if lanePart(lane, host: h).isSome() then panic("{h.target}: the lane {lane} has the part {lanePart(lane, host: h).unwrap()}")
+			if not laneParts(lane, host: h).isEmpty() then panic("{h.target}: the lane {lane} has the parts {laneParts(lane, host: h).joined(separator: ",")}")
 		end 'lanes'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 		for lane in reached(suite) 'reached'
-			if not lanePart(lane, host: h).isSome() then panic("{h.target}: the lane {lane} has no part")
-			if partOf(lane, host: h) != lanePart(lane, host: h).unwrap() then panic("{h.target}: partOf and the table differ on the lane {lane}")
+			if laneParts(lane, host: h).isEmpty() then panic("{h.target}: the lane {lane} has no part")
+			if placedParts(lane, host: h) != laneParts(lane, host: h) then panic("{h.target}: placedParts and the table differ on the lane {lane}")
 		end 'reached'
 		for step in suite.steps() 'steps'
-			if step.lane != preludeLane and not step.focusedOnly() and not lanePart(step.lane, host: h).isSome() then panic("{h.target}: the step {step.name} is in the lane {step.lane}, which has no part")
+			if step.lane != preludeLane and not step.focusedOnly() and laneParts(step.lane, host: h).isEmpty() then panic("{h.target}: the step {step.name} is in the lane {step.lane}, which has no part")
 		end 'steps'
 	end 'hosts'
 end 'a lane that the table of parts does not name has no part'
 
 function expectPart(h Host, lane String, part String)
-	if partOf(lane, host: h) != part then panic("{h.target}: the lane {lane} is in the part {partOf(lane, host: h)}, want {part}")
+	if placedParts(lane, host: h) != [part.clone()] then panic("{h.target}: the lane {lane} is in the parts {placedParts(lane, host: h).joined(separator: ",")}, want {part}")
 end 'expectPart'
 
 test 'a lane is in the part the table names'
@@ -220,22 +222,33 @@ test 'a lane is in the part the table names'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
 		expectPart(h, lane: specsLane, part: partSpecs)
-		expectPart(h, lane: nativeLane, part: partRun)
+		if placedParts(nativeLane, host: h) != corpusParts() then panic("{h.target}: the corpus is in the parts {placedParts(nativeLane, host: h).joined(separator: ",")}")
 		expectPart(h, lane: wasmLane, part: partWasm)
 		for t in otherRunTargets(h) 'others'
-			expectPart(h, lane: t, part: partRun)
-			expectPart(h, lane: "{t}{behavioursSuffix}", part: partRun)
+			expectPart(h, lane: t, part: partRunFirst)
+			expectPart(h, lane: "{t}{behavioursSuffix}", part: partRunFirst)
 		end 'others'
 	end 'hosts'
 end 'a lane is in the part the table names'
 
+// A run of the gate that has each part of the corpus, in whatever order its part joins them, runs the corpus whole, and any other
+// has one shard of it.
+test 'the parts of the corpus run each of its shards once, and a run of them all the whole'
+	if corpusShard(Option.none).isSome() then panic("a run of every part has a shard")
+	for whole in ["run1+run2", "run2+run1", "main+run2+fuzz+run1"] 'whole'
+		if corpusShard(Option.some(whole.clone())).isSome() then panic("a run of {whole} has a shard")
+	end 'whole'
+	if not corpusShard(Option.some("run1")).holds("1/2") then panic("run1 does not run the first shard")
+	if not corpusShard(Option.some("servers+run2")).holds("2/2") then panic("servers+run2 does not run the second shard")
+end 'the parts of the corpus run each of its shards once, and a run of them all the whole'
+
 test 'a part that is no part fails'
 	if not (try checkedPart("main+fuzz") otherwise Option.none).holds("main+fuzz") then panic("main+fuzz is refused")
-	if not (try checkedPart("fuzz+cross") otherwise Option.none).holds("fuzz+cross") or not (try checkedPart("run") otherwise Option.none).holds("run") then panic("a part is refused")
+	if not (try checkedPart("fuzz+cross") otherwise Option.none).holds("fuzz+cross") or not (try checkedPart("run1+run2") otherwise Option.none).holds("run1+run2") then panic("a part is refused")
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
-	for refused in ["main+fast", "fuzz,cross"] 'refused'
+	for refused in ["main+fast", "fuzz,cross", "run"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, servers, fuzz, cross, specs, run, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, servers, fuzz, cross, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")
@@ -289,7 +302,7 @@ end 'a part under its budget says its wall against the cap and its budget and wa
 
 test 'a part over its budget is warned of with its lanes by wall and the fix'
 	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1860))
-	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"])
+	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in laneParts (or, for the corpus, add a part to corpusParts, which cuts it into one more shard), add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"])
 	var lines = 0 as Count
 	for line in text.split("\n") 'lines'
 		if line.startsWith("::warning") then lines = lines + 1
@@ -486,6 +499,19 @@ test 'a corpus step that fails keeps no directory'
 	if suite.scheduled.count() != 0 then panic("a corpus step that failed kept a directory")
 	sys.removeTree(suite.root)
 end 'a corpus step that fails keeps no directory'
+
+// A shard's executables are not all that schedule, so a run that has the behaviours step and one shard hands it none.
+test 'a corpus step of one shard runs its cases alone and keeps no directory'
+	let root = plainTree(["tests/run/a-sleeper.maxon", "tests/run/b.maxon"], texts: [scheduledProgram("slept"), scheduledProgram("slept")])
+	for part in corpusParts() 'parts'
+		var suite = suiteAt(root, hostOnly: true)
+		suite.host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.some("servers+{part}"))
+		suite.testArgs.push("{root}/tests")
+		if not verdictOfStep(suite, name: "corpus").isPassed() then panic("the corpus step of {part} failed")
+		if suite.scheduled.count() != 0 then panic("the corpus step of {part} kept a directory")
+	end 'parts'
+	sys.removeTree(root)
+end 'a corpus step of one shard runs its cases alone and keeps no directory'
 
 // The source positions of the corpus's programs are verified by the focused gate and by one job of CI's, that of the cross-built
 // compiler: no other host pays for it.

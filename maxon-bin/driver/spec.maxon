@@ -178,17 +178,17 @@ type SpecOptions
 	// updatesErrors has the run write the compiler's text into the maxoncstderr block of each test that fails only on that text
 	// (commandline.updateErrorsFlag, errorsMint), and count the test as passed.
 	var updatesErrors as bool
-	// filters are the patterns of commandline.filterFlag, one of which the label of a test that runs holds, and shard the part of the spec
-	// files the run takes (commandline.shardFlag).
+	// filters are the patterns of commandline.filterFlag, one of which the label of a test that runs holds, and shard the part of the
+	// suite the run takes (commandline.shardFlag).
 	var filters as ast.StringList
-	var shard as SpecShard
+	var shard as SuiteShard
 	// lists has the run print the tests it selects and run none (commandline.testListFlag), as one JSON document with json.
 	var lists as bool
 	var json as bool
 
 	// new is a run that does what a bare `spec-test` does.
 	static function new() returns SpecOptions
-		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, updatesErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole(), lists: false, json: false}
+		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, updatesErrors: false, filters: ast.StringList.create(0), shard: SuiteShard.whole(), lists: false, json: false}
 	end 'new'
 
 	// resultFlags are the flags given that keep, read or judge the results of a run, which a listing runs no test to give.
@@ -265,8 +265,13 @@ type SpecOptions
 	// selects is whether the run takes a part of the spec files rather than all of them. Such a run writes every row of the
 	// list outside its part back as it was (SpecRun.unselected).
 	function selects() returns bool
-		return only.count() > 0 or filters.count() > 0 or shard.count > 1
+		return self.namesTests() or shard.count > 1
 	end 'selects'
+
+	// namesTests is whether the run is given names or patterns of the spec files' tests.
+	function namesTests() returns bool
+		return only.count() > 0 or filters.count() > 0
+	end 'namesTests'
 
 	// namesFile is whether the spec file of that name is one the run names: any, when it names none. The filters are judged
 	// against the named files before the shard cuts them (commandline.shardFlag).
@@ -1973,23 +1978,26 @@ let mostShards = 256 as Count
 
 let shardSeparator = "/"
 
-// SpecShard is the part of the spec files a run takes (commandline.shardFlag): part index of count, the whole when count is 1.
-type SpecShard
+// SuiteShard is the part of a suite, the spec files or the cases of the corpus, that a run takes (commandline.shardFlag): part
+// index of count, the whole when count is 1.
+type SuiteShard
 	var index as ShardNumber
 	var count as ShardNumber
 
-	static function whole() returns SpecShard
-		return SpecShard{index: 1, count: 1}
+	static function whole() returns SuiteShard
+		return SuiteShard{index: 1, count: 1}
 	end 'whole'
 
-	static function of(index ShardNumber, count ShardNumber) returns SpecShard
-		return SpecShard{index: index, count: count}
+	static function of(index ShardNumber, count ShardNumber) returns SuiteShard
+		return SuiteShard{index: index, count: count}
 	end 'of'
 
-	// holds is whether the spec file of the name stem is in the part.
-	function holds(stem String) returns bool
+	// holds is whether the member of the suite with the name is in the part: a spec file by its name without its extension, a case
+	// of the corpus by its path below the directory of tests, with slashes. The name alone decides it, so a member that is
+	// added or taken away moves no other from its part.
+	function holds(name String) returns bool
 		if self.count == 1 then return true
-		let digest = sha256(stem.toByteArray())
+		let digest = sha256(name.toByteArray())
 		var part = 0 as Count
 		for at in 0 upto shardDigestBytes 'bytes'
 			let b = try digest.get(at) otherwise panic("test: a SHA-256 digest has 32 bytes")
@@ -1998,18 +2006,18 @@ type SpecShard
 		end 'bytes'
 		return part == (self.index as Count) - 1
 	end 'holds'
-end 'SpecShard'
+end 'SuiteShard'
 
-// ShardNumber is a part, or a count of parts, of the spec files.
+// ShardNumber is a part, or a count of parts, of a suite.
 typealias ShardNumber = int(1 to 256)
 
-// shardDigestBytes are the bytes of the digest that place a spec file, its first 64 bits; byteValues is what a byte can be.
+// shardDigestBytes are the bytes of the digest that place a member of the suite, its first 64 bits; byteValues is what a byte can be.
 let shardDigestBytes = 8 as Count
 
 let byteValues = 256 as Count
 
 // parseShard is the part that a value of commandline.shardFlag names, `K/N`, or nothing for a value that names none.
-function parseShard(value String) returns Option with SpecShard
+function parseShard(value String) returns Option with SuiteShard
 	let split = findText(value, needle: shardSeparator)
 	if not split.isSome() then return Option.none
 	let at = split.unwrap()
@@ -2019,12 +2027,12 @@ function parseShard(value String) returns Option with SpecShard
 	let k = index.unwrap()
 	let n = count.unwrap()
 	if k < 1 or n > mostShards or k > n then return Option.none
-	return Option.some(SpecShard.of(k as ShardNumber, count: n as ShardNumber))
+	return Option.some(SuiteShard.of(k as ShardNumber, count: n as ShardNumber))
 end 'parseShard'
 
-function refusedShard(value String) returns ExitCode
-	printError("{commandline.specTestCommandName}: {commandline.shardFlag}{value} names no part: give K/N with 1 <= K <= N <= {mostShards}\n")
-	return commandline.refusedExitCodeOf(commandline.specTestCommandName)
+function refusedShard(value String, command String) returns ExitCode
+	printError("{command}: {commandline.shardFlag}{value} names no part: give K/N with 1 <= K <= N <= {mostShards}\n")
+	return commandline.refusedExitCodeOf(command)
 end 'refusedShard'
 
 // chosenByFilters is whether a run with the filters runs the test of the spec file of the name stem: every test, with none.

@@ -1,5 +1,6 @@
-// `corpus --list --reaching=<module>[,<module>...] [path...]`: the cases of the corpus whose module graph after resolve holds a
-// named module of the standard library, directly or through the library's own edges. Maxon has no imports, so the resolved graph
+// `corpus --list [--reaching=<module>[,<module>...]] [--shard=K/N] [path...]`: the cases that a run of the paths on the target
+// takes. With --reaching=, the cases of any target whose module graph after resolve holds a named
+// module of the standard library, directly or through the library's own edges. Maxon has no imports, so the resolved graph
 // is the one record of what a program uses of the library: the gate selects by it the cases a change of a library module reaches.
 // The library's base, which every module depends on, is no module to name.
 
@@ -9,12 +10,12 @@ union ReachListing
 	refused(reason String)
 end 'ReachListing'
 
-// corpusListCommand is `corpus --list`, which runs nothing: it prints each case that reaches a named module, one a line, in the
-// order of the corpus.
+// corpusListCommand is `corpus --list`, which runs nothing: it prints each case it lists, one a line, in the order of the corpus.
 function corpusListCommand(rest StringArray, given Options) returns ExitCode
 	var modules = ast.StringList.create(0)
 	var paths = ast.StringList.create(0)
 	var includesNetwork = false
+	var shard = SuiteShard.whole()
 	for i in 1 upto rest.count() 'arguments'
 		let arg = rest.get(i)
 		if arg == commandline.testListFlag then continue 'arguments'
@@ -24,17 +25,18 @@ function corpusListCommand(rest StringArray, given Options) returns ExitCode
 			for name in afterPrefix(arg, prefix: commandline.reachingFlag).split(commaText) 'names'
 				if name != "" and not modules.contains(name) then modules.push(name.clone())
 			end 'names'
-		end 'reaching' else if arg.startsWith(optionPrefix) 'other'
-			printError("{commandline.corpusCommandName}: {commandline.testListFlag} takes {commandline.reachingFlag}<module>,..., {commandline.networkFlag} and the paths of the corpus, not {arg}\n")
+		end 'reaching' else if arg.startsWith(commandline.shardFlag) 'shard'
+			match consumes parseShard(afterPrefix(arg, prefix: commandline.shardFlag)) 'part'
+				some(value) then shard = value
+				none then return refusedShard(afterPrefix(arg, prefix: commandline.shardFlag), command: commandline.corpusCommandName)
+			end 'part'
+		end 'shard' else if arg.startsWith(optionPrefix) 'other'
+			printError("{commandline.corpusCommandName}: {commandline.testListFlag} takes {commandline.reachingFlag}<module>,..., {commandline.shardFlag}<k>/<n>, {commandline.networkFlag} and the paths of the corpus, not {arg}\n")
 			return commandline.refusedExitCodeOf(commandline.corpusCommandName)
 		end 'other' else 'path'
 			paths.push(arg.clone())
 		end 'path'
 	end 'arguments'
-	if modules.count() == 0 'unnamed'
-		printError("{commandline.corpusCommandName}: {commandline.testListFlag} lists the cases that reach the library modules {commandline.reachingFlag} names, as {commandline.reachingFlag}net/http\n")
-		return commandline.refusedExitCodeOf(commandline.corpusCommandName)
-	end 'unnamed'
 	if paths.count() == 0 'nearest'
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'
@@ -43,7 +45,10 @@ function corpusListCommand(rest StringArray, given Options) returns ExitCode
 		end 'none'
 		paths.push(nearest.unwrap())
 	end 'nearest'
-	match consumes casesReaching(paths, modules: modules, includesNetwork: includesNetwork, options: given) 'listing'
+	var run = CorpusOptions.new(given.blank())
+	run.target = given.target.clone()
+	let listing = casesRunning(paths, shard: shard, includesNetwork: includesNetwork, run: run) if modules.count() == 0 else casesReaching(paths, modules: modules, shard: shard, includesNetwork: includesNetwork, options: given)
+	match consumes listing 'listing'
 		listed(cases) then printCases(cases)
 		refused(reason) then return refusedCorpus(reason)
 	end 'listing'
@@ -61,13 +66,68 @@ function printCases(cases ast.StringList)
 	print(String.from(out))
 end 'printCases'
 
-// casesReaching is the cases that the paths take (corpusEntriesOf) whose resolved module graph holds one of the modules, each
+// TakenCases are the cases of a listing before their modules are asked for, or why the paths are refused.
+union TakenCases
+	taken(entries CorpusEntries)
+	refused(reason String)
+end 'TakenCases'
+
+// takenCases are the cases of the shard that the paths take (corpusEntriesOf). A case that a run of the paths leaves out as run by
+// hand is not among them, since the gate runs a listing's cases by their paths, which would run it. One that reaches a real
+// external host is only where includesNetwork is set, since a run of its path without the flag skips it, and one
+// that the run, where one is given, only skips for its target is not.
+function takenCases(paths ast.StringList, shard SuiteShard, includesNetwork bool, run Option with CorpusOptions) returns TakenCases
+	var taken = CorpusEntries.create(0)
+	match consumes corpusEntriesOf(paths, shard: shard) 'read'
+		entries(value) then taken = value
+		refused(reason) then return TakenCases.refused(reason)
+		unlisted(refusals) then return TakenCases.refused(refusedWalkText(refusals))
+	end 'read'
+	var kept = CorpusEntries.create(0)
+	for entry in taken 'cases'
+		var walkErrs = diag.ErrorList.create(0)
+		let expect = readExpectation(entry.file, errs: walkErrs)
+		if walkErrs.count() > 0 then return TakenCases.refused(refusedWalkText(walkErrs))
+		if entry.leftForHand(expect, includesManual: false) then continue 'cases'
+		if expect.reachesNetwork and not includesNetwork then continue 'cases'
+		let runs = match run 'run'
+			some(options) gives runsFor(entry, expect: expect, options: options)
+			none gives true
+		end 'run'
+		if not runs then continue 'cases'
+		kept.push(entry.clone())
+	end 'cases'
+	return TakenCases.taken(kept)
+end 'takenCases'
+
+// runsFor is whether the run takes the case for its target or, a test of the runtime, on the machine model.
+function runsFor(entry CorpusEntry, expect Expectation, options CorpusOptions) returns bool
+	if corpusRunsOn(expect, target: options.target) then return true
+	var placed = expect.clone()
+	var places = project.Places.new()
+	placed.runtimeTier = project.tierOf(options.base.home, path: entry.file, places: places).isRuntimeTest()
+	return holdsModelRun(placed, options: options)
+end 'runsFor'
+
+// casesRunning is the listing of the cases that the run of the paths takes, whatever they reach.
+function casesRunning(paths ast.StringList, shard SuiteShard, includesNetwork bool, run CorpusOptions) returns ReachListing
+	var taken as CorpusEntries
+	match consumes takenCases(paths, shard: shard, includesNetwork: includesNetwork, run: Option.some(run.clone())) 'read'
+		taken(entries) then taken = entries
+		refused(reason) then return ReachListing.refused(reason)
+	end 'read'
+	var cases = ast.StringList.create(0)
+	for entry in taken 'cases'
+		cases.push(casePath(entry.file))
+	end 'cases'
+	return ReachListing.listed(cases)
+end 'casesRunning'
+
+// casesReaching is the cases that the paths take (takenCases) whose resolved module graph holds one of the modules, each
 // named by its directory below the library's root (`net/http`). The library is parsed and resolved once, and each case is added to
 // a copy of it and resolved, and compiled no further. A case that does not parse reaches nothing, and neither does a program of the
-// runtime's tier, which is compiled without the library. A case that a run of the paths leaves out as run by hand is not listed,
-// since the gate runs the listing's cases by their paths, which would run it. One that reaches a real external host is listed
-// only where includesNetwork is set, since a run of its path without the flag skips it.
-function casesReaching(paths ast.StringList, modules ast.StringList, includesNetwork bool, options Options) returns ReachListing
+// runtime's tier, which is compiled without the library.
+function casesReaching(paths ast.StringList, modules ast.StringList, shard SuiteShard, includesNetwork bool, options Options) returns ReachListing
 	let dir = match consumes options.home.library.clone() 'library'
 		some(found) gives found
 		none gives ""
@@ -87,21 +147,15 @@ function casesReaching(paths ast.StringList, modules ast.StringList, includesNet
 		end 'module'
 	end 'modules'
 	var taken as CorpusEntries
-	match consumes corpusEntriesOf(paths) 'read'
-		entries(value) then taken = value
+	match consumes takenCases(paths, shard: shard, includesNetwork: includesNetwork, run: Option.none) 'read'
+		taken(entries) then taken = entries
 		refused(reason) then return ReachListing.refused(reason)
-		unlisted(refusals) then return ReachListing.refused(refusedWalkText(refusals))
 	end 'read'
 	let frozenBase = freeze(base)
 	var cases = ast.StringList.create(0)
 	var places = project.Places.new()
 	for entry in taken 'cases'
 		if project.tierOf(options.home, path: entry.file, places: places).isRuntimeTest() then continue 'cases'
-		var walkErrs = diag.ErrorList.create(0)
-		let expect = readExpectation(entry.file, errs: walkErrs)
-		if walkErrs.count() > 0 then return ReachListing.refused(refusedWalkText(walkErrs))
-		if entry.leftForHand(expect, includesManual: false) then continue 'cases'
-		if expect.reachesNetwork and not includesNetwork then continue 'cases'
 		if caseReaches(frozenBase, entry: entry, targets: targets, libraryDir: dir, options: options) then cases.push(casePath(entry.file))
 	end 'cases'
 	return ReachListing.listed(cases)

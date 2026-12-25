@@ -387,6 +387,11 @@ type AttemptState
 	static function make(consumes judgement Judgement, consumes event String, consumes sha String, consumes runUrl String, consumes workflow String, consumes jobs Jobs) returns Self
 		return Self{judgement: judgement, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs}
 	end 'make'
+
+	// judgedAs is the attempt with another judgement.
+	function judgedAs(consumes self, consumes other Judgement) returns Self
+		return Self{judgement: other, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs}
+	end 'judgedAs'
 end 'AttemptState'
 
 // A newer run on the run's branch would be displaced by a re-run, which joins the branch's concurrency group, and a newer
@@ -445,14 +450,14 @@ function announce(judgement Judgement, mutates log L) uses L throws CiFault wher
 end 'announce'
 
 function report(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
-	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+	let state = try heldToLanes(try attemptState(github, repository: repository, id: id, attempt: attempt), workflows: workflows)
 	try announce(state.judgement, log: log)
 	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
 end 'report'
 
 // The status is posted before the margins are weighed, so that nothing the margins meet can keep a verdict from its readers.
 function publish(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
-	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+	let state = try heldToLanes(try attemptState(github, repository: repository, id: id, attempt: attempt), workflows: workflows)
 	try announce(state.judgement, log: log)
 	if state.event == "pull_request" 'merge'
 		log.complain("No {VerdictContext} for a pull request's run")

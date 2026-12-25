@@ -11,18 +11,23 @@ end 'reachCorpus'
 
 // reachingNames are the cases below tests that reach the modules, each as its path below tests with slashes.
 function reachingNames(tests String, modules String, includesNetwork bool = false) returns String
+	return namesBelow(tests, listing: reachListingOf(tests, modules: modules, includesNetwork: includesNetwork)).joined(separator: ", ")
+end 'reachingNames'
+
+// namesBelow are the cases of the listing, which was not refused, each as its path below tests with slashes.
+function namesBelow(tests String, consumes listing ReachListing) returns ast.StringList
 	let below = "{FilePath.toSlash(tests)}/"
-	let names = match consumes reachListingOf(tests, modules: modules, includesNetwork: includesNetwork) 'listing'
+	let names = match consumes listing 'listing'
 		listed(cases) gives cases
-		refused(reason) panic("corpus: --reaching={modules} is refused: {reason}")
+		refused(reason) panic("corpus: the listing is refused: {reason}")
 	end 'listing'
 	var out = ast.StringList.create(0)
 	for name in names 'names'
 		if not name.startsWith(below) then panic("corpus: {name} is listed outside {below}")
 		out.push(name.sliceBytes(below.byteLength(), endPos: name.byteLength()).clone())
 	end 'names'
-	return out.joined(separator: ", ")
-end 'reachingNames'
+	return out
+end 'namesBelow'
 
 // reachListingOf is the listing of the cases below tests that reach the modules, named apart by commas, in a process of its own.
 function reachListingOf(tests String, modules String, includesNetwork bool = false) returns ReachListing
@@ -33,7 +38,7 @@ function reachListingOf(tests String, modules String, includesNetwork bool = fal
 		named.push(module.clone())
 	end 'modules'
 	var process = TestProcess.start()
-	let listing = casesReaching(paths, modules: named, includesNetwork: includesNetwork, options: process.options(project.findHome()))
+	let listing = casesReaching(paths, modules: named, shard: SuiteShard.whole(), includesNetwork: includesNetwork, options: process.options(project.findHome()))
 	process.ended()
 	return listing
 end 'reachListingOf'
@@ -75,6 +80,71 @@ test 'corpus --list lists a case that reaches a real external host only with --n
 	if online != "run/live.maxon, run/serving.maxon" then panic("corpus: --reaching=net/http lists \"{online}\" with --network")
 	corpus.ended()
 end 'corpus --list lists a case that reaches a real external host only with --network'
+
+// shardedNames are the cases below tests that a run on target of the shard takes, each as its path below tests with slashes.
+function shardedNames(tests String, shard SuiteShard, target String) returns ast.StringList
+	var process = TestProcess.start()
+	var run = CorpusOptions.new(process.options(project.findHome()))
+	run.target = targetOrPanic(target)
+	let listing = casesRunning([tests.clone()], shard: shard, includesNetwork: false, run: run)
+	process.ended()
+	return namesBelow(tests, listing: listing)
+end 'shardedNames'
+
+test 'corpus --list with no module lists the cases that a run on the target takes'
+	var corpus = reachCorpus("running", files: ["run/plain.maxon", plainProgram, "run/manual.maxon", "// runs: manual\n{plainProgram}", "run/not-linux.maxon", "// unsupported-targets: x64-linux\n{plainProgram}", "run/broken.maxon", brokenProgram])
+	try Expect.equal(shardedNames(corpus.path, shard: SuiteShard.whole(), target: "x64-linux").joined(separator: ", "), expected: "run/broken.maxon, run/plain.maxon")
+	try Expect.equal(shardedNames(corpus.path, shard: SuiteShard.whole(), target: "x64-windows").joined(separator: ", "), expected: "run/broken.maxon, run/not-linux.maxon, run/plain.maxon")
+	corpus.ended()
+end 'corpus --list with no module lists the cases that a run on the target takes'
+
+// The cases of the checkout itself, so a shard that loses one, or a cut that has grown lopsided, fails here and not in the
+// time of a job of CI.
+test 'the shards of the corpus hold each of its cases once, about as many each'
+	let tests = match consumes project.findHome().tests.clone() 'tests'
+		some(path) gives path
+		none panic("corpus: the compiler's home holds no directory of tests")
+	end 'tests'
+	let entries = match consumes corpusEntriesOf([tests.clone()], shard: SuiteShard.whole()) 'read'
+		entries(value) gives value
+		refused(reason) panic("corpus: the repository's own is refused: {reason}")
+		unlisted(refusals) panic("corpus: the walk of the repository's own refused {refusals.count()} directories")
+	end 'read'
+	let halves = [SuiteShard.of(1, count: 2), SuiteShard.of(2, count: 2)]
+	var first = 0 as Count
+	for entry in entries 'cases'
+		let name = FilePath.toSlash(entry.name)
+		var holders = 0 as Count
+		for half in halves 'halves'
+			if half.holds(name) then holders = holders + 1
+		end 'halves'
+		if holders != 1 then panic("corpus: {name} is in {holders} of the two halves")
+		if halves.get(0).holds(name) then first = first + 1
+	end 'cases'
+	let share = first * 100 / entries.count()
+	if share < 40 or share > 60 then panic("corpus: the first half holds {share}% of {entries.count()} cases")
+end 'the shards of the corpus hold each of its cases once, about as many each'
+
+test 'a shard holds a case by its path below the directory of tests, whatever paths a run names'
+	var corpus = reachCorpus("placed", files: ["run/a.maxon", plainProgram, "run/b.maxon", plainProgram, "check/c.maxon", plainProgram, "modules/a-case/main.maxon", plainProgram])
+	for k in 1 to 2 'shards'
+		let shard = SuiteShard.of(k as ShardNumber, count: 2)
+		var want = ast.StringList.create(0)
+		for name in ["check/c.maxon", "modules/a-case", "run/a.maxon", "run/b.maxon"] 'names'
+			if shard.holds(name) then want.push(name.clone())
+		end 'names'
+		try Expect.equal(shardedNames(corpus.path, shard: shard, target: "x64-linux").joined(separator: ", "), expected: want.joined(separator: ", "))
+		let alone = match consumes corpusEntriesOf([FilePath.joinedSpelling(corpus.path, name: "run")], shard: shard) 'read'
+			entries(value) gives value
+			refused(reason) panic("corpus: tests/run is refused: {reason}")
+			unlisted(refusals) panic("corpus: the walk of tests/run refused {refusals.count()} directories")
+		end 'read'
+		for entry in alone 'alone'
+			if not want.contains(FilePath.toSlash(entry.name)) then panic("corpus: {entry.name} moves to shard {k} where a run names its directory")
+		end 'alone'
+	end 'shards'
+	corpus.ended()
+end 'a shard holds a case by its path below the directory of tests, whatever paths a run names'
 
 // expectReachRefused holds a listing that names the module to being refused with a reason that mentions what.
 function expectReachRefused(tests String, module String, mentions String)

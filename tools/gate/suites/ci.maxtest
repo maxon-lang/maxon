@@ -110,7 +110,35 @@ test 'one job of CI gate of each listing host, and no other, makes a list of dig
 	if listing.joined(separator: ",") != want.joined(separator: ",") then panic("the jobs of these hosts make a list: '{listing.joined(separator: ",")}', want one of each of '{want.joined(separator: ",")}'")
 end 'one job of CI gate of each listing host, and no other, makes a list of digests'
 
-test 'the corpus step verifies source positions in one job of CI gate'
+// laneShards are the corpus' shards that the jobs of CI's gate on the target run, "" for the whole corpus.
+function laneShards(target String) returns StringArray
+	var shards = StringArray.create(0)
+	for suite in suitesReaching(nativeLane) 'suites'
+		if suite.host.target != target then continue 'suites'
+		match corpusShard(suite.host.part) 'shard'
+			some(shard) then shards.push(shard.clone())
+			none then shards.push("")
+		end 'shard'
+	end 'suites'
+	shards.sort()
+	return shards
+end 'laneShards'
+
+test 'the jobs of every gate lane run the corpus once, whole or as all its shards'
+	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	var cut = StringArray.create(0)
+	for i in 1 to corpusParts().count() 'shards'
+		cut.push("{i}/{corpusParts().count()}")
+	end 'shards'
+	for lane in lanes 'lanes'
+		let shards = laneShards(lane.target)
+		if shards != [""] and shards != cut then panic("{lane.target}'s jobs run the shards {shards.joined(separator: ",")} of the corpus, want the whole or {cut.joined(separator: ",")}")
+	end 'lanes'
+end 'the jobs of every gate lane run the corpus once, whole or as all its shards'
+
+test 'the corpus step verifies source positions on one lane of CI gate, on the whole corpus'
 	var verifying = StringArray.create(0)
 	for job in try suites.ciJobs(repositoryRoot, table: hosts.fixtureTargets()) otherwise (error) 'unread'
 		panic("{error.text()}")
@@ -120,4 +148,6 @@ test 'the corpus step verifies source positions in one job of CI gate'
 		if corpusStepArgs(job.host).contains(compilers.debugInfoFlag) then verifying.push(job.host.target.clone())
 	end 'jobs'
 	if verifying.count() != 1 then panic("the corpus step of {verifying.count()} jobs verifies source positions: {verifying.joined(separator: ",")}")
-end 'the corpus step verifies source positions in one job of CI gate'
+	let shards = laneShards(verifying.first().clone())
+	if shards != [""] then panic("the lane that verifies source positions runs the shards {shards.joined(separator: ",")} of the corpus")
+end 'the corpus step verifies source positions on one lane of CI gate, on the whole corpus'

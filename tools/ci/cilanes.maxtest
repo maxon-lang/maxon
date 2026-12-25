@@ -1,0 +1,107 @@
+// The lanes that a run of ci.yml must have passed to be green, over the repository's own workflow and table of targets.
+
+let checkoutRoot = "../.."
+
+function requiredOfCi() returns StringArray
+	return try requiredLanesOf(checkoutRoot, path: ciWorkflow) otherwise (fault) 'unread'
+		panic("{fault.message()}")
+	end 'unread'
+end 'requiredOfCi'
+
+// passedJobs are the jobs of a run whose lanes all passed, but that the one lane, where a conclusion is given, ended so, and is no job
+// of the run where none is.
+function passedJobs(lanes StringArray, but String, ended Option with String) returns String
+	var jobs = StringArray.create(0)
+	for name in lanes 'lanes'
+		if name != but 'passed'
+			jobs.push(laneJson(name, conclusion: "success", runner: 1000023739, steps: 6))
+			continue 'lanes'
+		end 'passed'
+		match ended 'ended'
+			some(word) then jobs.push(laneJson(name, conclusion: word, runner: 0, steps: 0))
+			none then break
+		end 'ended'
+	end 'lanes'
+	jobs.push(verdictRunning())
+	return jobsJson(jobs)
+end 'passedJobs'
+
+// published is what `publish` posts and says of the run of ci.yml with the jobs, which must have passed the lanes.
+function published(jobs String, required StringArray) returns CommandOutcome
+	var workflows = ciLanes()
+	workflows.required = required.clone()
+	return commandOutcome(["publish", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: jobs), workflows: workflows)
+end 'published'
+
+test 'a run of ci.yml has a lane for each part of the gate, both halves of the corpus among them'
+	let lanes = requiredOfCi()
+	for target in ["x64-windows", "x64-linux"] 'targets'
+		for part in ["servers", "fuzz", "cross", "specs", "run1", "run2"] 'parts'
+			var named = 0 as Count
+			for lane in lanes 'lanes'
+				if lane.startsWith("gate-parts ({target}, ") and lane.endsWith(", {part}, 40)") then named = named + 1
+			end 'lanes'
+			try Expect.equal(named, expected: 1, message: "{target} {part}")
+		end 'parts'
+	end 'targets'
+	for lane in ["lanes", "scripts", "cross-digests", "cross-built-compiler / build", "fresh-clone (x64-linux, ubuntu-latest)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, run1+run2, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, main+fuzz, 40)"] 'named'
+		try Expect.isTrue(lanes.contains(lane), message: lane)
+	end 'named'
+	try Expect.isFalse(lanes.contains(verdictJob))
+end 'a run of ci.yml has a lane for each part of the gate, both halves of the corpus among them'
+
+test 'a run whose lanes all passed is green'
+	let lanes = requiredOfCi()
+	let outcome = published(passedJobs(lanes, but: "", ended: Option.none), required: lanes)
+	try Expect.equal(outcome.log.outputs, expected: "state=success\n")
+	try Expect.isTrue(outcome.posts.contains("\"state\":\"success\""), message: outcome.posts)
+end 'a run whose lanes all passed is green'
+
+test 'a run that lacks a lane, or whose lane GitHub skipped, is red and names it'
+	let lanes = requiredOfCi()
+	for lane in lanes 'lanes'
+		for ended in [Option.none, Option.some("skipped"), Option.some("neutral")] 'ended'
+			let outcome = published(passedJobs(lanes, but: lane, ended: ended.clone()), required: lanes)
+			try Expect.isTrue(outcome.log.firstLine().startsWith("::error title=Red::red: did not run: {lane}"), message: outcome.log.firstLine())
+			try Expect.isTrue(outcome.posts.contains("\"state\":\"failure\""), message: outcome.posts)
+		end 'ended'
+	end 'lanes'
+end 'a run that lacks a lane, or whose lane GitHub skipped, is red and names it'
+
+test 'a lane that got no runner leaves the run undecided, whatever it kept from running'
+	let lanes = requiredOfCi()
+	let outcome = published(passedJobs(lanes, but: "cross-built-compiler / build", ended: Option.some("cancelled")).replace("cross-built-lanes", with: "other-lanes"), required: lanes)
+	try Expect.isTrue(outcome.log.firstLine().startsWith("::warning title=Never placed::undecided: cross-built-compiler / build"), message: outcome.log.firstLine())
+end 'a lane that got no runner leaves the run undecided, whatever it kept from running'
+
+test 'a workflow other than ci.yml requires no lane'
+	try Expect.equal((try requiredLanesOf(checkoutRoot, path: ".github/workflows/website.yml") otherwise panic("website.yml requires lanes")).count(), expected: 0)
+end 'a workflow other than ci.yml requires no lane'
+
+// complaintsOfLanes are the complaints of checkRunLanes over a ci.yml of the job lines and a row of the table with the parts.
+function complaintsOfLanes(jobs StringArray, parts String) returns String
+	let root = temporaryRoot()
+	writeUnder(root, name: ciWorkflow, text: "name: ci\n\njobs:\n{jobs.joined(separator: "\n")}\n")
+	let table = tableOf("target\trunner\troles\tgate-main\tgate-parts\nalpha\trun-a\tgate\tmain\t{parts}\nbeta\trun-b\tcross-built-compiler\tmain\tservers\n")
+	var findings = Findings.empty()
+	let ci = try readWorkflow(root.path, path: ciWorkflow) otherwise (halt) 'unread'
+		panic("{halt.text()}")
+	end 'unread'
+	let lanes = try workflowLanes(root.path, path: ciWorkflow) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+	try checkRunLanes(ci, table: table, lanes: lanes, cap: "40", findings: findings) otherwise (halt) 'halted'
+		panic("{halt.text()}")
+	end 'halted'
+	removeRoot(root)
+	return findings.complaints.joined(separator: "\n")
+end 'complaintsOfLanes'
+
+test 'a lane whose name GitHub would cut, and a matrix that the verdict does not know, are refused'
+	let job = ["  gate-parts:", "    strategy:", "      matrix: $\{\{ fromJSON(needs.lanes.outputs.parts) \}\}", "    runs-on: ubuntu-latest"]
+	try Expect.equal(complaintsOfLanes(job, parts: "run1,run2"), expected: "")
+	let long = "a-part-of-a-name-that-goes-on+and-on-and-on-and-on-and-on-and-on-and-on"
+	try Expect.isTrue(complaintsOfLanes(job, parts: long).contains("GitHub cuts one at 100"), message: complaintsOfLanes(job, parts: long))
+	let other = ["  more:", "    strategy:", "      matrix:", "        os: [a, b]", "    runs-on: ubuntu-latest"]
+	try Expect.isTrue(complaintsOfLanes(other, parts: "run1").contains("the job more of {ciWorkflow} has a matrix that ciMatrices"), message: complaintsOfLanes(other, parts: "run1"))
+end 'a lane whose name GitHub would cut, and a matrix that the verdict does not know, are refused'
