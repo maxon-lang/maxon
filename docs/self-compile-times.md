@@ -1673,6 +1673,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 16:24:31 | 9101d661 | The interpreter gives an array another box each time it is owned for growth | 457011 | 8735 | 7424 | 7248 | 21636324 | 1683.2 | 1770.0 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4435 | 105534 | 1.9 | 0.8 | 0.4 | 31110 | — | 214636243058 (index 92.643209, fd8d0639) |
 | 2026-12-25 16:33:44 | 2ce39103 | On Linux an execve in another thread of a foreign library is no end of the thread that serves it | 457017 | 8744 | 7378 | 7385 | 21636388 | 1684.6 | 1772.5 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4418 | 105545 | 3.4 | 1.7 | 1.5 | 31138 | — | 214723101640 (index 92.677899, per 1000 lines) |
 | 2026-12-25 16:46:10 | 2fcb6459 | The language reference's pages of the site say what a self that a call holds by its value allows | 457017 | 8581 | 7422 | 7213 | 21636388 | 1684.5 | 1773.9 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4406 | 105545 | 1.5 | 1.5 | 1.3 | 31100 | — | 214743946499 (index 92.783032, 2ce39103) |
+| 2026-12-25 16:58:14 | e39ce3fc | A push to a tagged payload of a union tests and unpacks the union once, before the loop | 457402 | 8622 | 7345 | 7154 | 21663908 | 1709.8 | 1796.6 | eric-pc x64-windows | Lint +58.7% since f6d02133 | 4434 | 105545 | 5.7 | 0.8 | 2.2 | 31119 | — | 214792710986 (index 92.917878, 2fcb6459) |
 
 ## Accepted rises
 
@@ -2505,6 +2506,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 16:24:31 | 9101d661 | eric-pc x64-windows | 6 | 49471347 | 10731.3 | 14093 | 1119.0 | 1.998 | 2.00 | 1.78 | — | 32863773 | 2.000 |
 | 2026-12-25 16:33:44 | 2ce39103 | eric-pc x64-windows | 6 | 49471350 | 10731.4 | 14031 | 1113.4 | 1.998 | 2.15 | 1.84 | — | 32863773 | 2.000 |
 | 2026-12-25 16:46:10 | 2fcb6459 | eric-pc x64-windows | 6 | 49471350 | 10731.4 | 14359 | 1108.8 | 1.998 | 2.22 | 1.88 | — | 32863773 | 2.000 |
+| 2026-12-25 16:58:14 | e39ce3fc | eric-pc x64-windows | 6 | 49472967 | 10731.4 | 13921 | 1115.6 | 1.998 | 2.11 | 1.84 | — | 32863773 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
