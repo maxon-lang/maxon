@@ -5,7 +5,7 @@
 
 // recordWords are the words of the runtime's records that hold a stack pointer, a frame pointer or a bound of a stack, and the
 // functions that give such a word to their callers.
-let recordWords = ["switchSpOffset", "switchRbpOffset", "switchStackBaseOffset", "switchStackLimitOffset", "switchStackLowOffset", "systemRecordSpOffset", "systemRecordFpOffset", "greenReturnSlotOffset", "contextStackRootOffset", "contextStackGuardOffset", "contextSignalStackOffset", "stackRecordLimitOffset", "stackRecordSpanOffset", "pooledStackHighOffset", "pooledStackLowOffset", "pooledStackLimitOffset", "switchedStackSpan", "switchedStackTop", "pooledStackSpan", "spanFloor", "spanLow", "spanTop", "stackLimit", "pooledStackFloor", "workerFrame", "stackReadLow", "threadStack", "stackHolds", "greenStackHolds", "runningStack"]
+let recordWords = ["switchSpOffset", "switchRbpOffset", "switchStackBaseOffset", "switchStackLowOffset", "systemRecordSpOffset", "systemRecordFpOffset", "greenReturnSlotOffset", "contextStackRootOffset", "contextStackGuardOffset", "contextSignalStackOffset", "stackRecordLimitOffset", "stackRecordSpanOffset", "switchedStackSpan", "spanEnd", "spanLow", "stackLimit", "workerFrame", "threadStack", "greenStackHolds", "runningStack"]
 
 // The functions of the runtime that name one of recordWords, but for their own name. A stack that moves leaves an address read before the
 // move pointing at what it held, so a function joins a list only for the reason that the list gives.
@@ -13,18 +13,18 @@ let recordWords = ["switchSpOffset", "switchRbpOffset", "switchStackBaseOffset",
 // boundReaders read a bound of a green thread's stack out of the one word that has both (switchedStackSpan), compare an address with it or
 // give one of the two on, and keep none: what they say holds for the stack that the word had. The callers that hold on to it are in the
 // other lists.
-let boundReaders = ["greenStackHolds", "limitStack", "onStackOf", "spanFloor", "stackLimit", "stopHasRoom", "switchedStackSpan", "switchedStackTop"]
+let boundReaders = ["greenStackHolds", "limitStack", "movedLimit", "onStackOf", "spanLow", "stackLimit", "stopHasRoom", "switchedStackSpan"]
 
 // offStackReaders read of the running green thread's stack while its thread is off it: in a call on the thread's own stack or in a handler,
 // neither of which any function of the green thread runs in, so no check moves the stack before they are done.
-let offStackReaders = ["capturedStack", "dumpThreads", "failingStart", "leftGreenStack", "listFatally", "nextFrameRecord", "offGreenStack", "runningFrames", "runningStack", "stackReadLow", "stopAtReturn", "stopFinding", "switchedOnto", "underAsked"]
+let offStackReaders = ["capturedStack", "dumpThreads", "failingStart", "leftGreenStack", "listFatally", "nextFrameRecord", "offGreenStack", "runningFrames", "runningStack", "stopAtReturn", "stopFinding", "switchedOnto", "underAsked"]
 
 // restingReaders read of the stack of a green thread that does not run: one that starts or has finished, or one that waits as the world is
 // frozen, where a thread that the freeze has missed gives no stack back that it moves (stacksStand).
-let restingReaders = ["dumpGreenStack", "finished", "giveStack", "hasRoom", "pooledStackFloor", "putFreeStack", "releaseStack", "releaseStackPages", "stackGrew", "stackRecord", "closeStack"]
+let restingReaders = ["closeStack", "dumpGreenStack", "finished", "giveStack", "hasRoom", "keepStack", "releaseStack", "shareStack"]
 
 // moveWriters are the move itself, which changes every word that names a place in the stack.
-let moveWriters = ["grownBytes", "stackGrown", "stackIs", "stackMoved"]
+let moveWriters = ["grownClass", "stackGrown", "stackIs", "stackMoved"]
 
 // fixedReaders read of a stack that never moves: a thread's own, or its signals'.
 let fixedReaders = ["listAlone", "startThread", "threadStack", "unmapSignalStack", "workerFrame"]
@@ -157,13 +157,42 @@ test 'the words of a stack in the records are read by the functions listed and n
 	end 'gone'
 end 'the words of a stack in the records are read by the functions listed and no other'
 
-// lockTakers are the functions that take a lock of the runtime's, and endingCalls those that end the program or stop the thread for good.
-let lockTakers = ["lock", "lock2", "tryLock", "lockHeap", "tryLockHeap", "enterBlocking", "park", "greenPark"]
+// sleepCalls sleep on the running thread's sema, which a wait for a lock sleeps on too. sleepersOffStack call one where no check has a stack
+// grow, on the thread's own stack: a function that calls callWithWords gives the address of each.
+let sleepCalls = ["semasleep", "semasleepFor"]
 
-let endingCalls = ["runtimeFatal", "stackOverflowed", "lockFatal", "freezeStop"]
+let sleepersOffStack = ["noteSleptFor"]
 
-test 'the growth of a stack takes no lock and never waits'
-	// The function whose stack grows may be the one that waits for a lock, on the one place that its thread has to wait on.
+test 'a function that sleeps on its thread s sema asks for its whole depth at its entry'
+	// The words by which others know of a wait are written before the sleep. A stack that grew between would take a lock, and wait for it by the
+	// same words and the same sema.
+	let lines = runtimeLines()
+	var asks = StringArray.create(0)
+	for line in lines 'asks'
+		if namesWord(line.code, name: "askWholeStack") then asks.push(line.within.clone())
+	end 'asks'
+	var sleeps = 0 as Count
+	for line in lines 'sleepers'
+		for name in sleepCalls 'names'
+			if line.within == "" or sleepCalls.contains(line.within) or not namesWord(line.code, name: name) then continue 'names'
+			sleeps = sleeps + 1
+			if not asks.contains(line.within) and not sleepersOffStack.contains(line.within) then panic("runtime stacks: {line.file}, {line.within} calls {name} and does not say __Raw.askWholeStack")
+		end 'names'
+		for name in sleepersOffStack 'off'
+			if namesWord(line.code, name: name) and line.within != name and not line.code.contains("callWithWords(__Raw.codeAddress(\"{name}\")") then panic("runtime stacks: {line.file}, {line.within} calls {name} on the stack that it runs on")
+		end 'off'
+	end 'sleepers'
+	if sleeps < sleepCalls.count() then panic("runtime stacks: the runtime sleeps on a thread's sema at {sleeps} places")
+end 'a function that sleeps on its thread s sema asks for its whole depth at its entry'
+
+// growthLeavesOut are functions that the growth of a stack may not reach. The function whose stack grows may be one of them, half way
+// through what only its thread writes: the heap's lists, the timespec of the thread's block, a park. endingCalls are those that end the
+// program or stop the thread for good.
+let growthLeavesOut = ["alloc", "allocUncounted", "free", "freeUncounted", "nanotime", "sleepMicros", "enterBlocking", "park", "greenPark"]
+
+let endingCalls = ["runtimeFatal", "stackOverflowed", "lockFatal", "freezeStop", "pagesOutOfMemory", "pagesRefused"]
+
+test 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
 	let lines = runtimeLines()
 	for system in hostSystems 'systems'
 		var declared = StringArray.create(0)
@@ -178,10 +207,10 @@ test 'the growth of a stack takes no lock and never waits'
 			let way = ways.get(next).clone()
 			next = next + 1
 			if endingCalls.contains(within) then continue 'walk'
-			if lockTakers.contains(within) then panic("runtime stacks: {system}: {within} is reached from the growth of a stack: {way}")
+			if growthLeavesOut.contains(within) then panic("runtime stacks: {system}: {within} is reached from the growth of a stack: {way}")
 			for line in lines 'calls'
 				if line.within != within or not line.systems.contains(system) or line.code.trim().startsWith(functionKeyword) then continue 'calls'
-				for part in line.code.split("(") 'parts'
+				for part in line.code.replace("__Raw.codeAddress(\"", with: "").replace("\")", with: "(").split("(") 'parts'
 					let name = lastWord(part)
 					if declared.contains(name) and not part.endsWith(".{name}") and not reached.contains(name) 'called'
 						ways.push("{way} {name}")
@@ -190,9 +219,11 @@ test 'the growth of a stack takes no lock and never waits'
 				end 'parts'
 			end 'calls'
 		end 'walk'
-		if not reached.contains("newWholeStack") or not reached.contains("releaseStack") then panic("runtime stacks: {system}: the growth of a stack reaches only {reached.joined(separator: " ")}")
+		for name in ["mappedStack", "releaseStack", "countedAlloc", "countedFree", "lock2"] 'must'
+			if not reached.contains(name) then panic("runtime stacks: {system}: the growth of a stack reaches only {reached.joined(separator: " ")}, not {name}")
+		end 'must'
 	end 'systems'
-end 'the growth of a stack takes no lock and never waits'
+end 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
 
 // lastWord is the name that a text ends with, "" for none.
 function lastWord(text String) returns String
@@ -221,12 +252,12 @@ let doorCallers = 3 as Count
 
 let doorNotEntered = 4 as ExitCode
 
-// stackProbe is a test of the runtime in which main, on a green thread, runs warm, fills its stack below it, clears the frame
+// stackProbe is a test of the runtime in which main, on a green thread, has its stack grow until it holds what is filled, runs warm, fills its stack below it, clears the frame
 // pointer of its thread's system record, which a door writes and never clears, and runs measured. It ends with doorNotEntered
 // where the record then names no frame that a call of main's made, and else prints how far below main's frame record anything
 // was written.
 function stackProbe(warm String, measured String) returns String
-	return "let fillStart = {fillStart} as Count\n\nlet filledBytes = {filledBytes} as Count\n\nlet fillWord = 0x5A5A5A5A5A5A5A as Count\n\nfunction main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n{warm}\tlet own = callersFrame()\n\tlet record = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)\n\tlet start = __Raw.wrappingSub(own, right: fillStart)\n\tvar filled = 0 as Count\n\twhile filled < filledBytes 'fill'\n\t\tfilled = __Raw.wrappingAdd(filled, right: wordBytes)\n\t\t__Raw.storeWord(__Raw.wrappingSub(start, right: filled), offset: 0, value: fillWord)\n\tend 'fill'\n\t__Raw.storeWord(record, offset: systemRecordFpOffset, value: 0)\n{measured}\tvar frame = __Raw.loadWord(record, offset: systemRecordFpOffset)\n\tfor _ in 0 upto {doorCallers} 'callers'\n\t\tif frame != 0 and frame != own then frame = __Raw.loadWord(frame, offset: 0)\n\tend 'callers'\n\tif frame != own then exitProcess({doorNotEntered})\n\tvar deepest = filledBytes\n\twhile deepest > 0 and __Raw.loadWord(__Raw.wrappingSub(start, right: deepest), offset: 0) == fillWord 'look'\n\t\tdeepest = __Raw.wrappingSub(deepest, right: wordBytes)\n\tend 'look'\n\twriteNumber(__Raw.stdoutAddress(), n: __Raw.wrappingAdd(fillStart, right: deepest), unsigned: true)\n\texitProcess(0)\n\treturn 0\nend 'main'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
+	return "let fillStart = {fillStart} as Count\n\nlet filledBytes = {filledBytes} as Count\n\nlet fillWord = 0x5A5A5A5A5A5A5A as Count\n\nfunction main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n\t_ = deepened(filledBytes / wordBytes)\n{warm}\tlet own = callersFrame()\n\tlet record = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)\n\tlet start = __Raw.wrappingSub(own, right: fillStart)\n\tvar filled = 0 as Count\n\twhile filled < filledBytes 'fill'\n\t\tfilled = __Raw.wrappingAdd(filled, right: wordBytes)\n\t\t__Raw.storeWord(__Raw.wrappingSub(start, right: filled), offset: 0, value: fillWord)\n\tend 'fill'\n\t__Raw.storeWord(record, offset: systemRecordFpOffset, value: 0)\n{measured}\tvar frame = __Raw.loadWord(record, offset: systemRecordFpOffset)\n\tfor _ in 0 upto {doorCallers} 'callers'\n\t\tif frame != 0 and frame != own then frame = __Raw.loadWord(frame, offset: 0)\n\tend 'callers'\n\tif frame != own then exitProcess({doorNotEntered})\n\tvar deepest = filledBytes\n\twhile deepest > 0 and __Raw.loadWord(__Raw.wrappingSub(start, right: deepest), offset: 0) == fillWord 'look'\n\t\tdeepest = __Raw.wrappingSub(deepest, right: wordBytes)\n\tend 'look'\n\twriteNumber(__Raw.stdoutAddress(), n: __Raw.wrappingAdd(fillStart, right: deepest), unsigned: true)\n\texitProcess(0)\n\treturn 0\nend 'main'\n\nfunction deepened(n Count) returns Count\n\tif n == 0 then return 0\n\treturn __Raw.wrappingAdd(deepened(__Raw.wrappingSub(n, right: 1)), right: n)\nend 'deepened'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
 end 'stackProbe'
 
 // expectOffStack holds the run of a stackProbe to a call of the door below main and to writes no deeper than doorReach.

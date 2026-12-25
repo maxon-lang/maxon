@@ -1,0 +1,51 @@
+// Green threads start on one processor and end on another, more of them at one time than a processor caches stacks for. What the caches spill
+// goes over the scheduler's lists, two stacks to a page, and a page goes back to the page heap as its second is free, while others take from the
+// same list. Each green thread holds a word of its own on its stack over its waits, which nobody else may write.
+// model-harness: processors 1 2 3, steps 1230017
+//> 40 green threads kept their words, twice
+
+let testGreens = 40 as Count
+
+let testLot = testGreens * wordBytes
+
+function main() returns ExitCode
+	#if not os(Wasi)
+		// Stacks of 4 KiB, of which two lie in a page: the machine model starts with one that no page is shared by.
+		if stackDoublings() != 0 then __Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 1)
+	#endif
+	let list = alloc(testLot)
+	for _ in 0 upto 2 'rounds'
+		for i in 0 upto testGreens 'start'
+			let g = greenSpawn(__Raw.codeAddress("testHolds"))
+			greenSetArgument(g, index: 0, value: __Raw.wrappingAdd(i, right: 1))
+			__Raw.storeWord(list, offset: i * wordBytes, value: g)
+			greenReady(g)
+		end 'start'
+		for i in 0 upto testGreens 'ends'
+			let g = __Raw.loadWord(list, offset: i * wordBytes)
+			greenReady(g)
+			if greenAwait(g) != __Raw.wrappingAdd(i, right: 1) then panic("a green thread's stack was written over")
+		end 'ends'
+	end 'rounds'
+	free(list)
+	print("{testGreens} green threads kept their words, twice\n")
+	return 0
+end 'main'
+
+function testHolds(g Count) returns Count
+	let number = greenArgument(g, index: 0)
+	let held = testDown(number, left: 3)
+	return held
+end 'testHolds'
+
+// testDown has a frame for each of a few levels, and parks at the deepest.
+function testDown(number Count, left Count) returns Count
+	if left == 0 'deepest'
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		return number
+	end 'deepest'
+	let below = testDown(number, left: __Raw.wrappingSub(left, right: 1))
+	return below if below == number else 0
+end 'testDown'
+
+// unsupported-targets: wasm32-wasi

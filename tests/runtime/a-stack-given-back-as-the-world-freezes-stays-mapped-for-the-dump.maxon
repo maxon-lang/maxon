@@ -1,13 +1,13 @@
-// No stack is given back to the system once the world is frozen (unmapStack): the dump sees that a green thread runs and then reads its
-// stack, while a thread that the freeze missed may finish it and put the stack in a pool that has no room for it. Main claims the freeze
-// as the fatal door does, while a green thread on another processor waits to put more stacks than the pools hold. The thread of that one
-// has to stop at the first stack that has no room, every stack still readable. A thread that is stopped so clears its park's note again
+// No stack leaves a processor's cache once the world is frozen (putFreeStack): the dump sees that a green thread runs and then reads its
+// stack, while a thread that the freeze missed may finish it and put the stack in a cache that has no room for it. Main claims the freeze
+// as the fatal door does, while a green thread on another processor waits to put more stacks than the cache holds. The thread of that one
+// has to stop at the first stack that has no room, every stack still as it was left. A thread that is stopped so clears its park's note again
 // where it is woken (freezeStop), by which main knows that it has stopped. Main writes as the fatal door does, in no blocking call: one
 // that lost its processor there would wait in the frozen scheduler for good.
-//> the thread stopped, and every stack is still mapped
+//> the thread stopped, and every stack is as it was left
 
-// testStacks is more stacks than a processor and the scheduler keep.
-let testStacks = schedStacksKept + freeStacksKept + freeStacksKept
+// testStacks is more stacks than a processor caches of one size.
+let testStacks = 64 as Count
 
 // The words shared with the green thread that puts the stacks: its thread's context, whether it may begin, whether it is done, and
 // the stacks.
@@ -24,7 +24,7 @@ let testRecordBytes = testStacksOffset + testStacks * wordBytes
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	if procCount(scheduler) >= 2 then testFreeze(scheduler)
-	writeText(standardSlot(standardOutputStream), text: "the thread stopped, and every stack is still mapped\n")
+	writeText(standardSlot(standardOutputStream), text: "the thread stopped, and every stack is as it was left\n")
 	// The other thread holds its processor for good.
 	__Raw.exitProcess(0)
 end 'main'
@@ -47,12 +47,12 @@ function testFreeze(scheduler Count)
 	__Raw.storeRelease(shared, offset: testBeginOffset, value: set)
 	notewakeup(block, offset: threadBlockParkOffset)
 	while __Raw.loadAcquire(block, offset: threadBlockParkOffset) == noteWoken 'stops'
-		if __Raw.loadAcquire(shared, offset: testDoneOffset) == set then testFail("a stack was given back to the system while the world was frozen\n")
+		if __Raw.loadAcquire(shared, offset: testDoneOffset) == set then testFail("a stack was given away while the world was frozen\n")
 		__Raw.spinPause()
 	end 'stops'
 	for i in 0 upto testStacks 'stacks'
-		let stack = __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes)
-		if spanLow(pooledStackSpan(stack)) != __Raw.loadWord(stack, offset: pooledStackLowOffset) then testFail("a pooled stack's record is not its own\n")
+		let span = __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes)
+		if __Raw.loadWord(testTopWord(span), offset: 0) != span then testFail("the top of a stack was written over\n")
 	end 'stacks'
 end 'testFreeze'
 
@@ -62,22 +62,38 @@ function testFail(text String)
 	__Raw.exitProcess(1)
 end 'testFail'
 
+// testTopWord is the topmost word of a stack, where its first calls lie.
+function testTopWord(span Count) returns Count
+	return __Raw.wrappingSub(spanEnd(span), right: wordBytes)
+end 'testTopWord'
+
 function testPutter(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let context = __Raw.threadContext()
-	let scheduler = schedulerOfThread()
 	for i in 0 upto testStacks 'make'
-		__Raw.storeWord(shared, offset: testStacksOffset + i * wordBytes, value: newStack())
+		let span = __Raw.onWorkerStack(__Raw.codeAddress("testTaken"), arg1: context)
+		__Raw.storeWord(testTopWord(span), offset: 0, value: span)
+		__Raw.storeWord(shared, offset: testStacksOffset + i * wordBytes, value: span)
 	end 'make'
 	__Raw.storeRelease(shared, offset: testContextOffset, value: context)
 	while __Raw.loadAcquire(shared, offset: testBeginOffset) == unset 'waits'
 		__Raw.spinPause()
 	end 'waits'
-	for i in 0 upto testStacks 'put'
-		putFreeStack(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset), stack: __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes))
-	end 'put'
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testPut"), arg1: shared)
 	__Raw.storeRelease(shared, offset: testDoneOffset, value: set)
 	return 0
 end 'testPutter'
+
+// Stacks are taken and put on a thread's own stack alone.
+function testTaken(context Count) returns Count
+	return takeStack(context, scheduler: schedulerOfThread(), class: firstStackClass())
+end 'testTaken'
+
+function testPut(shared Count) returns Count
+	for i in 0 upto testStacks 'put'
+		putFreeStack(__Raw.threadContext(), scheduler: schedulerOfThread(), span: __Raw.loadWord(shared, offset: testStacksOffset + i * wordBytes))
+	end 'put'
+	return 0
+end 'testPut'
 
 // unsupported-targets: wasm32-wasi

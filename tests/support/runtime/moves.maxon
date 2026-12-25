@@ -1,0 +1,40 @@
+// A green thread whose stack a test moves by hand. The memory of a stack that moves is a mapping of its own only where MAXON_MOVE_STACKS was set
+// as the green thread started (takeStack), so the test runs on a green thread of its own, and the one that starts it has no stack of the
+// other kind left to give up from then on.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// movesDepth is how many calls of movesDescend need more of a stack than any function of a test does.
+	let movesDepth = 2000 as Count
+
+	// onMovingStack runs a function of the test, given its green thread, with stacks that move at a check, once it has set a limit that no
+	// stack pointer is above (everyCheck), and gives what it gives.
+	export function onMovingStack(code Count) returns Count
+		_ = movesDescend(movesDepth)
+		moveStacksReady(schedulerOfThread(), moves: 1)
+		emptyStackCaches(schedulerOfThread())
+		let g = greenSpawn(__Raw.codeAddress("movesStart"))
+		greenSetArgument(g, index: 0, value: code)
+		greenReady(g)
+		return greenAwait(g)
+	end 'onMovingStack'
+
+	// emptyStackCaches has no processor keep a free stack, for good, as where the variable was set from the start.
+	export function emptyStackCaches(scheduler Count)
+		for i in 0 upto procCount(scheduler) 'processors'
+			let proc = __Raw.loadAcquire(scheduler, offset: __Raw.wrappingAdd(schedProcessorsOffset, right: frameWordsBytes(i)))
+			if proc == noProc then continue 'processors'
+			fillWords(__Raw.wrappingAdd(proc, right: procStacksOffset), bytes: stackCaches * stackCacheBytes, word: 0)
+		end 'processors'
+	end 'emptyStackCaches'
+
+	function movesStart(g Count) returns Count
+		_ = movesDescend(movesDepth)
+		_ = __Raw.setStackLimit(stackLimit(switchedStackSpan(g)))
+		return __Raw.callCode1(greenArgument(g, index: 0), arg1: g)
+	end 'movesStart'
+
+	function movesDescend(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(movesDescend(__Raw.wrappingSub(n, right: 1)), right: n)
+	end 'movesDescend'
+#endif

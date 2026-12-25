@@ -4,6 +4,7 @@
 // sample are, ends with the callers of the function. And an ask of the monitor's that comes at any one of them stops the green thread
 // there, at a return, or not at all, and it goes on as if nothing had come. Only while the records change, which is a few stores, is there
 // no walk: the listing says that the stack is unavailable.
+// with: runtime/moves
 // with: runtime/frames
 // with: runtime/signals
 // Only x64 has steps that a program can ask for itself.
@@ -58,17 +59,21 @@ let testMostFound = 64 as Count
 
 function main() returns ExitCode
 	#if os(Linux)
-		sleepMs(0)
+		_ = onMovingStack(__Raw.codeAddress("testMoved"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testMoved(g Count) returns Count
 		// The thread stays the green thread's, whose context the test changes.
 		_ = schedPin()
 		let context = __Raw.threadContext()
-		let scheduler = schedulerOfThread()
 		let room = keep(testRoomBytes)
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: room)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testStep"))
 		// No other signal comes in the handler of a trap, which would have the processor trap in it.
 		if not setAction(linuxSigtrap, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action was not taken")
-		moveStacksReady(scheduler, moves: 1)
 		_ = testRound(room, askAt: 0)
 		let failed = __Raw.loadWord(room, offset: testFailedOffset)
 		print("every walk ends with the callers: {"yes" if failed == 0 else "no"}\n")
@@ -81,11 +86,9 @@ function main() returns ExitCode
 		end 'rounds'
 		schedUnpin()
 		print("a stop at each instruction: every sum is {"right" if right else "wrong"}, a changed return moves along {"yes" if __Raw.loadWord(room, offset: testFailedOffset) == 0 and __Raw.loadWord(room, offset: testSeenOffset) > 0 else "no"}, {"some" if __Raw.loadWord(room, offset: testAskedOffset) > 0 else "none"} were asked at a return, {"some" if __Raw.loadWord(room, offset: testRefusedOffset) > 0 else "none"} not at all\n")
-	#endif
-	return 0
-end 'main'
+		return 0
+	end 'testMoved'
 
-#if os(Linux)
 	// testRound has the processor step through a call whose check moves the stack, and gives how many steps it took.
 	function testRound(room Count, askAt Count) returns Count
 		let count = runningFrames(callersFrame(), into: __Raw.wrappingAdd(room, right: testReturnsOffset), most: testMostReturns)

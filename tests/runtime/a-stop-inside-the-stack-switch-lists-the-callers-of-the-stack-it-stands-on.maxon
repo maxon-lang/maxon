@@ -24,7 +24,7 @@
 //> the green thread that no thread names: yes
 //> the green thread that another thread names: yes
 //> the green thread that two threads name: yes
-//> the bounds of a green thread's stack without the stack's own record: yes
+//> the bounds of a green thread's stack that it is about to give up: yes
 //> a dump leaves out the thread's own stack: yes
 // expect-stderr: runtime stack: 0x
 
@@ -68,7 +68,7 @@ function main() returns ExitCode
 	report("the green thread that no thread names", ok: testNaming(noGreen, text: " changing threads, its stack unavailable"))
 	report("the green thread that another thread names", ok: testElsewhere(scheduler, offset: schedAllThreadsOffset, named: noGreen))
 	report("the green thread that two threads name", ok: testAlsoElsewhere(scheduler))
-	report("the bounds of a green thread's stack without the stack's own record", ok: testBounded())
+	report("the bounds of a green thread's stack that it is about to give up", ok: testBounded())
 	report("a dump leaves out the thread's own stack", ok: testDumped(scheduler))
 	// Every other thread stops for good at the freeze of that dump, so the program ends without them.
 	lastActs(schedulerOfThread())
@@ -100,7 +100,7 @@ function testOwnRecord() returns Count
 	return __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
 end 'testOwnRecord'
 
-// testCommitted has the system commit the stack that the slots lie in, which Windows does a page at a time.
+// testCommitted has the stack grow until it holds the slots.
 function testCommitted(levels Count) returns Count
 	return 0 if levels == 0 else __Raw.wrappingAdd(testCommitted(levels - 1), right: 1)
 end 'testCommitted'
@@ -275,18 +275,18 @@ function testAlsoElsewhere(scheduler Count) returns bool
 	return testElsewhere(scheduler, offset: schedAllThreadsOffset, named: g) and testElsewhere(__Raw.threadContext(), offset: contextAllNextOffset, named: g)
 end 'testAlsoElsewhere'
 
-// testBounded is whether the running stack is found, from its guard up to its record, the top included, with that record out of reach, as where another
-// thread has given the stack back.
+// testBounded is whether the running stack is found from its low end up to its top, that included, where the green thread's own word names it no
+// more, as where another thread ends it.
 function testBounded() returns bool
 	let g = greenCurrent()
-	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
-	let guard = __Raw.loadWord(stack, offset: pooledStackLowOffset)
-	let floor = pooledStackFloor(stack)
-	__Raw.storeRelease(g, offset: greenStackOffset, value: keep(pooledStackBytes))
+	let span = __Raw.loadAcquire(g, offset: greenStackOffset)
+	let low = spanLow(span)
+	let top = spanEnd(span)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: noStack)
 	let live = callersFrame()
-	let bounded = testInGreen(live, green: true, low: live, high: stack) and testInGreen(guard, green: true, low: floor, high: stack) and testInGreen(stack, green: true, low: stack, high: stack)
-	let outside = testInGreen(__Raw.wrappingSub(guard, right: 1), green: false, low: 0, high: 0) and testInGreen(__Raw.wrappingAdd(stack, right: 1), green: false, low: 0, high: 0)
-	__Raw.storeRelease(g, offset: greenStackOffset, value: stack)
+	let bounded = testInGreen(live, green: true, low: live, high: top) and testInGreen(low, green: true, low: low, high: top) and testInGreen(top, green: true, low: top, high: top)
+	let outside = testInGreen(__Raw.wrappingSub(low, right: 1), green: false, low: 0, high: 0) and testInGreen(__Raw.wrappingAdd(top, right: 1), green: false, low: 0, high: 0)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: span)
 	return bounded and outside
 end 'testBounded'
 

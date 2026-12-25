@@ -87,19 +87,19 @@ function lackedFigure(mutates lacks bool) returns Count
 end 'lackedFigure'
 
 // StackGuards are what a host holds a memory fault to, to tell a stack overflow from another fault as the program's own
-// fault handler does (target.isStackOverflow): the paths to the guards of the stacks a thread knows, by the figures of the
+// fault handler does (target.isStackOverflow): where a thread's context holds the guard of its own stack, by the figures of the
 // program's sidecar, and the route to a thread's context (ContextRoute).
 type StackGuards
-	var paths as target.GuardPaths
+	var guard as Count
 	var route as ContextRoute
 
 	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the route to a context.
 	static function read(reader mxdbg.MxdbgReader) returns Option with StackGuards
 		var lacks = false
-		let paths = target.stackGuardPaths(figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenStackLow: plus(figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.SwitchStackLowOffsetFigureName, lacks: lacks)))
+		let guard = figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks)
 		if lacks then return Option.none
 		return match consumes ContextRoute.of(reader) 'route'
-			some(r) gives Option.some(StackGuards{paths: paths, route: r})
+			some(r) gives Option.some(StackGuards{guard: guard, route: r})
 			none gives Option.none
 		end 'route'
 	end 'read'
@@ -108,18 +108,7 @@ type StackGuards
 	// stackPointer, is a stack overflow.
 	function isOverflow(host H, thread Count, address Count, stackPointer Count) uses H returns bool where H implements DebugHost
 		let context = route.contextAt(host, base: host.threadBase(thread), imageBase: host.imageBase())
-		var guards = project.CountList.create(0)
-		if context != 0 'context'
-			for path in paths 'paths'
-				var at = context
-				for offset in path.pointers 'pointers'
-					at = host.knownWord(plus(at, by: offset))
-					if at == 0 then continue 'paths'
-				end 'pointers'
-				guards.push(host.knownWord(plus(at, by: path.guard)))
-			end 'paths'
-		end 'context'
-		return target.isStackOverflow(address, stackPointer: stackPointer, guards: guards)
+		return context != 0 and target.isStackOverflow(address, stackPointer: stackPointer, guard: host.knownWord(plus(context, by: guard)))
 	end 'isOverflow'
 end 'StackGuards'
 

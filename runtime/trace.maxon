@@ -136,15 +136,11 @@ end 'stoppedRegister'
 // tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
 // is into the program's code.
 function threadStack(live Count, sets low Count, sets high Count) returns bool
-	let context = __Raw.threadContext()
-	return stackHolds(live, guard: __Raw.loadWord(context, offset: contextStackGuardOffset), top: __Raw.loadWord(context, offset: contextStackRootOffset), low: low, high: high)
-end 'threadStack'
-
-// stackHolds is threadStack of the stack whose guard's lowest address and top are given. The top is the stack's too: on arm64 the
-// stack pointer of a green thread that has yet to run stands there until its first function makes a frame.
-function stackHolds(live Count, guard Count, top Count, sets low Count, sets high Count) returns bool
 	#if os(Windows) or os(Linux) or os(macOS)
+		let context = __Raw.threadContext()
+		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
 		let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
+		let top = __Raw.loadWord(context, offset: contextStackRootOffset)
 		let held = live >= guard and live <= top
 		low = live if live > floor else floor
 		high = top if held else noStackTop
@@ -153,7 +149,7 @@ function stackHolds(live Count, guard Count, top Count, sets low Count, sets hig
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
-end 'stackHolds'
+end 'threadStack'
 
 // RunningStack is which of the running thread's stacks holds an address: its green thread's, with what a call of the green thread uses
 // of the thread's own (rt.hostCall, rt.onWorkerStack), or its own.
@@ -163,11 +159,15 @@ enum RunningStack
 	neither
 end 'RunningStack'
 
-// greenStackHolds is stackHolds of the stack of the green thread g. Its bounds are its switch record's (switchedStackSpan), since
-// the thread that runs it may be off that stack.
+// greenStackHolds is threadStack of the stack of the green thread g. Its bounds are its switch record's (switchedStackSpan), since
+// the thread that runs it may be off that stack. The top is the stack's too: on arm64 the stack pointer of a green thread that has yet to
+// run stands there until its first function makes a frame.
 function greenStackHolds(g Count, live Count, sets low Count, sets high Count) returns bool
 	let span = switchedStackSpan(g)
-	return stackHolds(live, guard: spanLow(span), top: spanTop(span), low: low, high: high)
+	let held = live >= spanLow(span) and live <= spanEnd(span)
+	low = live
+	high = spanEnd(span) if held else noStackTop
+	return held
 end 'greenStackHolds'
 
 // runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own.
@@ -200,10 +200,10 @@ function leftGreenStack(context Count, g Count) returns bool
 	return recordedCall(context) and onStackOf(g, address: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset))
 end 'leftGreenStack'
 
-// onStackOf is whether an address is of a green thread's stack, its guard among it.
+// onStackOf is whether an address is of a green thread's stack.
 function onStackOf(g Count, address Count) returns bool
 	let span = switchedStackSpan(g)
-	return address >= spanLow(span) and address <= spanTop(span)
+	return address >= spanLow(span) and address <= spanEnd(span)
 end 'onStackOf'
 
 // workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
@@ -221,9 +221,8 @@ end 'workerFrame'
 // that is live. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
 // starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
 // after it would write over its frame.
-// On Windows a stack is committed in one run down from its base, and a stack pointer that is broken is bounded by the lowest address
-// that may be read. A fault's handler leaves a green thread's stack for the worker's (rt.fault), so there that is the lowest
-// address committed (stackReadLow); on the thread's own stack the handler stays, and it is own, below the fault.
+// On Windows a thread's own stack is committed in one run down from its base, and a stack pointer that is broken is bounded there by own, below
+// the fault, since the handler stays on that stack. A green thread's stack may be read whole.
 function failingStart(registers Count, own Count, sets first Count, sets fp Count) returns Count
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if registers == noRegisters 'called'
@@ -236,13 +235,7 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 	fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
 	let sp = stoppedStackPointer(registers)
 	#if os(Windows)
-		var readable = own
-		if g != noGreen 'green'
-			var low as Count
-			var high as Count
-			if greenStackHolds(g, live: sp, low: low, high: high) then readable = stackReadLow(g, stack: __Raw.loadWord(g, offset: greenStackOffset))
-		end 'green'
-		if sp < readable then return readable
+		if sp < own and (g == noGreen or not onStackOf(g, address: sp)) then return own
 	#endif
 	return sp
 end 'failingStart'
@@ -632,7 +625,7 @@ function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutate
 		slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
 		frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
 		low = __Raw.loadWord(left, offset: systemRecordSpOffset)
-		high = switchedStackTop(g)
+		high = spanEnd(switchedStackSpan(g))
 		return true
 	end 'ended'
 	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)

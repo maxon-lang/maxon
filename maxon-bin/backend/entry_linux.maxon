@@ -418,14 +418,13 @@ end 'emitSignalSyscall'
 // emitLinuxFaultHandler writes the handler of the signals it catches (System V: the signal in rdi, the siginfo in rsi, the
 // context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
 // error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals), making nothing but system calls, and goes through the fatal door (emitFaultExit), as the Windows one does. A memory fault is a stack
-// overflow when it is beside the stack pointer and the stack pointer is beside the guard of a stack the thread knows
+// overflow when it is beside the stack pointer and the stack pointer is beside the guard of the thread's own stack
 // (isStackOverflow).
 function emitLinuxFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
 	let wild = u.asm.newLabel()
 	let overflowed = u.asm.newLabel()
-	let spent = u.asm.newLabel()
 	let start = u.asm.pos()
 	u.asm.subImm(rsp, imm: signalFaultFrameSize)
 	_ = describeWrittenFrame(u, start: start, size: signalFaultFrameSize)
@@ -447,22 +446,13 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.bind(memory)
 	u.asm.load(rax, base: rsi, disp: linuxSiginfoAddressOffset)
 	u.asm.load(rcx, base: rdx, disp: linuxUcontextSpOffset)
-	emitReachTest(u, value: rax, less: rcx, within: false, to: wild)
+	u.asm.sub(rax, src: rcx)
+	emitReachTest(u, value: rax, to: wild)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: r8)
 	u.asm.jumpIfZero(r8, label: wild)
-	for path in runtimeStackGuardPaths() 'paths'
-		let next = u.asm.newLabel()
-		u.asm.mov(r10, src: r8)
-		for offset in path.pointers 'pointers'
-			u.asm.load(r10, base: r10, disp: imm32Of(offset))
-			u.asm.jumpIfZero(r10, label: next)
-		end 'pointers'
-		u.asm.load(rax, base: r10, disp: imm32Of(path.guard))
-		emitBesideGuard(u, guard: rax, overflow: spent)
-		u.asm.bind(next)
-	end 'paths'
-	u.asm.jmp(wild)
-	u.asm.bind(spent)
+	u.asm.load(rax, base: r8, disp: imm32Of(contextStackGuardOffset))
+	u.asm.sub(rcx, src: rax)
+	emitReachTest(u, value: rcx, to: wild)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.stackOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(wild)
@@ -479,20 +469,12 @@ function emitUnblockFaults(mutates u CodeUnit)
 	emitSignalSyscall(u, number: linuxSysRtSigprocmask, first: linuxSigUnblock, record: imm32Of(faultDigitsSlot))
 end 'emitUnblockFaults'
 
-// emitBesideGuard goes to overflow when the faulting stack pointer in rcx is within stackFaultReach of the guard whose
-// lowest address is in guard, a register other than r9, which it works in; a guard of 0 is no stack's, and never near it.
-function emitBesideGuard(mutates u CodeUnit, guard target.X64Register, overflow LabelID)
-	u.asm.mov(r9, src: rcx)
-	emitReachTest(u, value: r9, less: guard, within: true, to: overflow)
-end 'emitBesideGuard'
-
-// emitReachTest goes to `to` when value less less lies within stackFaultReach on either side of 0, or when it lies beyond
-// that if within is not set, working in value.
-function emitReachTest(mutates u CodeUnit, value target.X64Register, less target.X64Register, within bool, to LabelID)
-	u.asm.sub(value, src: less)
+// emitReachTest goes to `to` when a distance in value, which it works in, is more than stackFaultReach on either side of 0. A guard of
+// 0 is no stack's, and nothing is near it.
+function emitReachTest(mutates u CodeUnit, value target.X64Register, to LabelID)
 	u.asm.addImm(value, imm: target.stackFaultReach)
 	u.asm.cmpImm(value, imm: 2 * target.stackFaultReach)
-	u.asm.jcc(MCond.below if within else MCond.aboveEqual, label: to)
+	u.asm.jcc(MCond.aboveEqual, label: to)
 end 'emitReachTest'
 
 // emitStderrSyscall writes the rdx bytes at rsi to standard error.

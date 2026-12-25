@@ -221,36 +221,44 @@ test 'a leaf that does nothing is copied into a cold block and one that does som
 	if calls != 2 then panic("the cold block holds {calls} calls, not 2")
 end 'a leaf that does nothing is copied into a cold block and one that does something is not'
 
-// depthReader is a function of handle decl that calls each of callees and then reads the depth of the stack its calls take
-// where readsDepth says so, as an entry of the runtime that wipes what its calls left does, and the thread's context otherwise.
-function depthReader(decl ast.FuncID, callees ast.FuncIDList, readsDepth bool) returns ir.IrFunction
+// DepthRead is what a function does with the depth of the stack its calls take: gives it on, as an entry of the runtime that wipes what its
+// calls left does, reads it for the entry check alone (__Raw.askWholeStack), or reads the thread's context in its place.
+enum DepthRead
+	used
+	asked
+	none
+end 'DepthRead'
+
+// depthReader is a function of handle decl that calls each of callees and then does what read says.
+function depthReader(decl ast.FuncID, callees ast.FuncIDList, read DepthRead) returns ir.IrFunction
 	var b = ir.Builder.new()
 	var given as ir.Reg
 	let entry = startGiven(b, decl: decl, name: "reader", given: given)
 	emitCalls(b, block: entry, callees: callees, given: given)
 	let value = b.f.newReg(ir.IrKind.kindScalar)
-	if readsDepth 'depth'
-		b.emit(entry, i: ir.newCalleeStackDepth(value))
-	end 'depth' else 'context'
+	if read == DepthRead.none 'context'
 		b.emit(entry, i: ir.newThreadContext(value))
-	end 'context'
-	b.terminate(entry, t: ir.newRet(value))
+	end 'context' else 'depth'
+		b.emit(entry, i: ir.newCalleeStackDepth(value))
+	end 'depth'
+	b.terminate(entry, t: ir.newRet(given if read == DepthRead.asked else value))
 	return b.finish()
 end 'depthReader'
 
-// copiesInto is whether a plan of the first round copies a leaf or a body into depthReader(readsDepth).
-function copiesInto(readsDepth bool, kind InlineKind) returns bool
+// copiesInto is whether a plan of the first round copies a leaf or a body into depthReader(read).
+function copiesInto(read DepthRead, kind InlineKind) returns bool
 	var fns = ir.IrFunctionList.create(0)
 	fns.push(emptyLeaf(1 as ast.FuncID))
 	var o = Optimizer.new(false, arch: ast.TargetArch.x64)
-	return plansCopies(o, caller: depthReader(2 as ast.FuncID, callees: [1 as ast.FuncID] as ast.FuncIDList, readsDepth: readsDepth), callees: fns, kind: kind, bodies: true)
+	return plansCopies(o, caller: depthReader(2 as ast.FuncID, callees: [1 as ast.FuncID] as ast.FuncIDList, read: read), callees: fns, kind: kind, bodies: true)
 end 'copiesInto'
 
 // A copy into a function that reads its calls' stack depth would keep what the callee held in that function's own frame,
-// which its wipe does not reach.
-test 'nothing is copied into a function that reads its calls stack depth'
+// which its wipe does not reach. One that only asks for the depth clears nothing: a copy's frame is its own, and it asks for that too.
+test 'nothing is copied into a function that uses its calls stack depth, and what is cheap into one that only asks for it'
 	for kind in [InlineKind.leaf, InlineKind.body] 'kinds'
-		if copiesInto(true, kind: kind) then panic("a function is copied into one that reads its calls' stack depth")
-		if not copiesInto(false, kind: kind) then panic("a function is not copied into one that reads the thread's context")
+		if copiesInto(DepthRead.used, kind: kind) then panic("a function is copied into one that uses its calls' stack depth")
+		if not copiesInto(DepthRead.asked, kind: kind) then panic("a function is not copied into one that only asks for its calls' stack depth")
+		if not copiesInto(DepthRead.none, kind: kind) then panic("a function is not copied into one that reads the thread's context")
 	end 'kinds'
-end 'nothing is copied into a function that reads its calls stack depth'
+end 'nothing is copied into a function that uses its calls stack depth, and what is cheap into one that only asks for it'

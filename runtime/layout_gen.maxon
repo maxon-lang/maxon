@@ -471,7 +471,7 @@ let asyncPreemptArm64PrologueBytes = 132 as Count
 // asyncPreemptArm64EpilogueBytes is how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
 let asyncPreemptArm64EpilogueBytes = 8 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+// asyncPreemptStackBytes is the room above the low end of a green thread's stack that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer that, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
 let asyncPreemptStackBytes = 512 as Count
 
 // intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
@@ -792,13 +792,10 @@ let switchRbpOffset = 64 as Count
 // switchR12Offset is where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
 let switchR12Offset = 72 as Count
 
-// switchStackBaseOffset is where a switch record holds the top of its stack, the TEB's StackBase on Windows.
+// switchStackBaseOffset is where the switch record of a green thread holds the end of its stack, past its top.
 let switchStackBaseOffset = 104 as Count
 
-// switchStackLimitOffset is where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
-let switchStackLimitOffset = 112 as Count
-
-// switchStackLowOffset is where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
+// switchStackLowOffset is where the switch record of a green thread holds the lowest address of its stack.
 let switchStackLowOffset = 120 as Count
 
 // switchXmmOffset is where a switch record holds xmm6 to xmm15, two words each.
@@ -1143,9 +1140,6 @@ let schedAllThreadsOffset = 104 as Count
 // schedFreeGreensOffset is where the scheduler's record holds the green threads' records that are free beyond what the processors keep, linked through greenLinkOffset, under the lock.
 let schedFreeGreensOffset = 112 as Count
 
-// schedFreeStacksOffset is where the scheduler's record holds the stacks that are free beyond what the processors keep, linked through pooledStackNextOffset, under the lock.
-let schedFreeStacksOffset = 120 as Count
-
 // schedCountsSlowedOffset is where the scheduler's record holds 1 when MAXON_COUNT_SLOWED_SENDS is on, so that each slowed send is counted in schedSlowedSendsOffset and the count is written at the end, resolved before main runs.
 let schedCountsSlowedOffset = 128 as Count
 
@@ -1185,7 +1179,7 @@ let schedMainThreadOffset = 216 as Count
 // schedMonitorOffset is where the scheduler's record holds the monitor's context (Go's sysmon).
 let schedMonitorOffset = 224 as Count
 
-// schedRegistersOffset is where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows, and after it the MEMORY_BASIC_INFORMATION the monitor asks of the page of the word a stop writes.
+// schedRegistersOffset is where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows.
 let schedRegistersOffset = 232 as Count
 
 // schedCarveNextOffset is where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
@@ -1199,9 +1193,6 @@ let schedCarveBytesOffset = 256 as Count
 
 // schedFreeVectorsOffset is where the scheduler's record holds the rooms of stopped green threads' vector registers (preemptVectorsBytes) that are free, each linked to the next by its first word, 0 for none, under the lock (Go's xRegAlloc).
 let schedFreeVectorsOffset = 288 as Count
-
-// schedFreeStackCountOffset is where the scheduler's record holds how many stacks its list of free ones holds, under the lock.
-let schedFreeStackCountOffset = 264 as Count
 
 // schedPinnedOffset is where the scheduler's record holds how many green threads are pinned to their threads, stepped atomically, so a scheduler with none never reads a green thread's pin.
 let schedPinnedOffset = 272 as Count
@@ -1401,9 +1392,6 @@ let schedPieceHoldCodeOffset = 904 as Count
 // schedNewThreadsNoteOffset is where the scheduler's record holds the note that the template thread sleeps on (Go's newmHandoff.wake).
 let schedNewThreadsNoteOffset = 880 as Count
 
-// schedStackGuardBytesOffset is where the scheduler's record holds, on Windows, the bytes of guard pages a new green stack lays under its committed page (stackGuardBytesOfHost), set once as the scheduler is made and read only after.
-let schedStackGuardBytesOffset = 448 as Count
-
 // schedStealOrderOffset is where the scheduler's record holds the address of the order a round of a steal looks at the processors in (Go's stealOrder), a record past the processors' addresses, written once as the scheduler is made.
 let schedStealOrderOffset = 456 as Count
 
@@ -1527,8 +1515,14 @@ let schedMoveStacksOffset = 1216 as Count
 // schedRetiredStacksOffset is where the scheduler's record holds the address of the ring of the stacks that a move left last, which nobody may touch any more, or 0 where MAXON_MOVE_STACKS is not set (retireStack).
 let schedRetiredStacksOffset = 1224 as Count
 
+// schedStackLockOffset is where the scheduler's record holds the lock of its lists of free stacks, under which no other is taken.
+let schedStackLockOffset = 1280 as Count
+
+// schedStackListsOffset is where the scheduler's record holds the first free stack of each size below a page of the page heap, a word each, under schedStackLockOffset.
+let schedStackListsOffset = 1288 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 1232 as Count
+let schedProcessorsOffset = 1344 as Count
 
 // owedSkippedNoScheduler is schedOwed's answer where the program has made no scheduler.
 let owedSkippedNoScheduler = 1 as Count
@@ -1635,12 +1629,6 @@ let procFreeGreensOffset = 80 as Count
 // procFreeGreenCountOffset is where a processor holds how many free green threads it keeps.
 let procFreeGreenCountOffset = 88 as Count
 
-// procFreeStacksOffset is where a processor holds its free stacks, linked through pooledStackNextOffset, which only its owner reads and writes.
-let procFreeStacksOffset = 96 as Count
-
-// procFreeStackCountOffset is where a processor holds how many free stacks it keeps.
-let procFreeStackCountOffset = 104 as Count
-
 // procLiveOffset is where a processor holds how many behaviours and green threads its threads made live, less those that finished on it, a wrapping word that only the thread holding it writes: the sum over the processors is how many are left, exact while every processor is idle.
 let procLiveOffset = 112 as Count
 
@@ -1728,6 +1716,9 @@ let procGreenIdNextOffset = 2440 as Count
 // procGreenIdEndOffset is where a processor holds the id past its batch: the batch is spent when procGreenIdNextOffset reaches it, and both are 0 before the first.
 let procGreenIdEndOffset = 2448 as Count
 
+// procStacksOffset is where a processor holds its caches of free stacks (stackCaches of stackCacheBytes each), which only the thread that holds the processor reads and writes.
+let procStacksOffset = 2496 as Count
+
 // procBytes is the size of a processor.
 let procBytes = 2560 as Count
 
@@ -1737,7 +1728,7 @@ let greenStatusOffset = 0 as Count
 // greenLinkOffset is where a green thread holds the next of the list it is on: the global run queue or a list of free records.
 let greenLinkOffset = 8 as Count
 
-// greenStackOffset is where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
+// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
 let greenStackOffset = 16 as Count
 
 // greenCodeOffset is where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
@@ -2388,32 +2379,26 @@ let foreignAnswerTextBytesOffset = 40 as Count
 // foreignAnswerBytes is the size of an answer.
 let foreignAnswerBytes = 48 as Count
 
-// pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
-let pooledStackLowOffset = 0 as Count
+// freeStackNextOffset is where a free stack holds the lowest address of the next one of the list it is on, 0 for none.
+let freeStackNextOffset = 0 as Count
 
-// pooledStackHighOffset is where a pooled stack holds the address past its top, which is its record's.
-let pooledStackHighOffset = 8 as Count
+// freeStackBeforeOffset is where a free stack on one of the scheduler's lists holds the word that names it, the head of the list or the next word of the one before.
+let freeStackBeforeOffset = 8 as Count
 
-// pooledStackLimitOffset is where a pooled stack holds the lowest address committed, the TEB's StackLimit on Windows, as its last green thread left it.
-let pooledStackLimitOffset = 16 as Count
+// freeStackSpanOffset is where a free stack that a processor caches holds its span (stackRecordSpanOffset), in the same word.
+let freeStackSpanOffset = 8 as Count
 
-// pooledStackNextOffset is where a pooled stack holds the next free stack of the list it is on.
-let pooledStackNextOffset = 24 as Count
+// stackCacheFirstOffset is where a processor's cache of the free stacks of one size holds the first of them, linked through freeStackNextOffset.
+let stackCacheFirstOffset = 0 as Count
 
-// pooledStackTrimmedOffset is where a pooled stack holds whether the pages below its kept part have been given back since its last green thread ended: unset when it is put in a pool, set by its processor's trim (trimFreeStacks) or a spill past its processor's room.
-let pooledStackTrimmedOffset = 32 as Count
+// stackCacheCountOffset is where such a cache holds how many it has.
+let stackCacheCountOffset = 8 as Count
 
-// pooledStackSpanOffset is where a pooled stack holds its span (stackRecordSpanOffset), which its green thread's record gets.
-let pooledStackSpanOffset = 40 as Count
+// stackCacheBytes is the size of such a cache.
+let stackCacheBytes = 16 as Count
 
-// pooledStackCheckOffset is where a pooled stack holds the limit that its green thread's record gets (stackRecordLimitOffset).
-let pooledStackCheckOffset = 48 as Count
-
-// pooledStackReusedOffset is where a pooled stack holds whether it goes back to a pool when its green thread ends: set for one of the size that a stack starts with, unset for one that has grown from a small one and for every one that MAXON_MOVE_STACKS moves.
-let pooledStackReusedOffset = 56 as Count
-
-// pooledStackBytes is the size of a pooled stack's record, a whole number of 16 bytes, which the first frame of a green thread on the stack below it is aligned by.
-let pooledStackBytes = 64 as Count
+// stackCaches is how many sizes of stacks a processor caches: a green thread's first and the three above it.
+let stackCaches = 4 as Count
 
 // codeMapRowsOffset is where the map of the code holds how many rows it has.
 let codeMapRowsOffset = 0 as Count
@@ -2487,14 +2472,11 @@ let preemptCountTakenOffset = 56 as Count
 // preemptCountStopNanosOffset is where the counts hold the nanoseconds the stops of threads took: the signal's handler on Linux and macOS, from the suspension to the resumption on Windows.
 let preemptCountStopNanosOffset = 64 as Count
 
-// preemptCountGuardedOffset is where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
-let preemptCountGuardedOffset = 72 as Count
-
 // preemptCountArmedOffset is where the counts hold how many asks changed a return of the green thread into rt.returnPreempt, since they landed where no stop is made.
-let preemptCountArmedOffset = 80 as Count
+let preemptCountArmedOffset = 72 as Count
 
 // preemptCountsBytes is the size of the counts of preemption.
-let preemptCountsBytes = 88 as Count
+let preemptCountsBytes = 80 as Count
 
 // runSegmentGreenOffset is where a run record holds the id of the green thread that ran (greenIdOffset).
 let runSegmentGreenOffset = 0 as Count
@@ -2820,7 +2802,7 @@ let arenaHintOffset = 16 as Count
 // pagesLockOffset is where the page heap's first arena holds the page heap's lock, a word taken by a compare-exchange from 0 to 1.
 let pagesLockOffset = 24 as Count
 
-// pagesInUseOffset is where the page heap's first arena holds how many pages of every arena are given out.
+// pagesInUseOffset is where the page heap's first arena holds how many pages of every arena are given out, but for the ones that pagesStacksOffset counts.
 let pagesInUseOffset = 32 as Count
 
 // pagesRetainedOffset is where the page heap's first arena holds how many free pages are committed: given back to the page heap and not yet to the system.
@@ -2922,10 +2904,13 @@ let pagesAwayOffset = 288 as Count
 // pagesReleasePiecesOffset is where the page heap's first arena holds how many pieces its releases have given back since it was made, which the tests of the runtime read; a word under the page heap's lock.
 let pagesReleasePiecesOffset = 296 as Count
 
-// arenaBitmapsOffset is where an arena's header ends and its bitmaps start, each the size of a bit per page: the pages given out, those written since the system zeroed them, those the system holds no memory for, those freed since the last release pass began, a bit per group of releasePages pages, the groups a release may give back (no page given out, some committed), and the pages freed in the period before the last pass began, which that pass leaves. After them come 16 bits per page, the bytes of it that free slots of the central record and abandoned ends of chunks cover.
-let arenaBitmapsOffset = 304 as Count
+// pagesStacksOffset is where the page heap's first arena holds how many pages of every arena the stacks of green threads and the blocks of their areas take, which no goal of a release counts (Go's stacks_inuse).
+let pagesStacksOffset = 304 as Count
 
-// stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
+// arenaBitmapsOffset is where an arena's header ends and its bitmaps start, each the size of a bit per page: the pages given out, those written since the system zeroed them, those the system holds no memory for, those freed since the last release pass began, a bit per group of releasePages pages, the groups a release may give back (no page given out, some committed), and the pages freed in the period before the last pass began, which that pass leaves. After them come 16 bits per page, the bytes of it that free slots of the central record and abandoned ends of chunks cover.
+let arenaBitmapsOffset = 312 as Count
+
+// stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, and the most that the stack of a green thread grows to. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
 let stackReserveBytes = 268435456 as Count
 
 // byteBytes is the size of an element of a byte array.
@@ -6498,9 +6483,6 @@ let testHoldPieceAway = 144115462953762816 as Count
 
 // testPieceAwayHeld is a bit of schedTestHoldsOffset: set by the thread testHoldPieceAway holds, and cleared by the test to let it give its piece back; while it is set no other release is held.
 let testPieceAwayHeld = 144115737831669760 as Count
-
-// testHoldSmallStacks is a bit of schedTestHoldsOffset: gives each green thread that starts a stack of smallStackBytes (takeFreeStack), which grows as the ones of MAXON_MOVE_STACKS do.
-let testHoldSmallStacks = 144116287587483648 as Count
 
 // workerImportLibcStartMain is the place of __libc_start_main among the functions that the worker of a foreign type calls of the system's libraries.
 let workerImportLibcStartMain = 0 as Count

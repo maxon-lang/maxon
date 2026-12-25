@@ -1,0 +1,45 @@
+// A hundred thousand green threads are parked at one time: a stack is a piece of the page heap's memory, not a mapping of its own, of
+// which Linux gives a process 65,530 (vm.max_map_count).
+// The memory of all of them is more than a run of the machine model may hold.
+// model-gap: memory
+// runs: alone
+// unsupported-targets: wasm32-wasi
+//> 100000 green threads were parked, and each went on
+
+let testGreens = 100000 as Count
+
+// What the green threads share: how many have come to their park.
+let testParkedOffset = 0 as Count
+
+let testBytes = 8 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let shared = keep(testBytes)
+	let list = alloc(testGreens * wordBytes)
+	for i in 0 upto testGreens 'start'
+		let g = greenSpawn(__Raw.codeAddress("testParks"))
+		greenSetArgument(g, index: 0, value: shared)
+		__Raw.storeWord(list, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'start'
+	while __Raw.loadAcquire(shared, offset: testParkedOffset) != testGreens 'parks'
+		greenYield()
+	end 'parks'
+	var went = 0 as Count
+	for i in 0 upto testGreens 'goOn'
+		let g = __Raw.loadWord(list, offset: i * wordBytes)
+		greenReady(g)
+		went = __Raw.wrappingAdd(went, right: greenAwait(g))
+	end 'goOn'
+	free(list)
+	print("{went} green threads were parked, and each went on\n")
+	return 0
+end 'main'
+
+function testParks(g Count) returns Count
+	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: testParkedOffset, value: 1)
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	return 1
+end 'testParks'

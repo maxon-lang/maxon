@@ -9,8 +9,9 @@
 // and four bitmaps of a bit per page: the pages given out, those written since the system last zeroed them (dirty), those
 // the system holds no memory for (released: never committed, or given back), and those freed since the last release pass began
 // (recent); a fifth of a bit per group of pages, those a release may give back (releasable); a sixth of a bit per page, those
-// freed in the period before that pass, which it leaves; and a count of 16 bits per page,
-// the bytes of it that the central record's counted free slots cover (heap.maxon, addCovered). A group is the system's page
+// freed in the period before that pass, which it leaves; a count of 16 bits per page,
+// the bytes of it that the central record's counted free slots cover (heap.maxon, addCovered); and one of 8 bits, the free pieces for
+// stacks in it that the scheduler's lists have (stackpool.maxon, countPiece). A group is the system's page
 // size in pages, and at least releasePages, so a release never splits a system page. A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
 //
 // The system's protocol is Go's (mem_linux.go, mem_darwin.go and mem_windows.go): an arena's address space is reserved with no
@@ -290,13 +291,30 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 end 'pageAlloc'
 
 function pageAllocOnWorker(call Count) returns Count
+	return countedAlloc(call, counted: pagesInUseOffset)
+end 'pageAllocOnWorker'
+
+// stackPagesOnWorker is pageAllocOnWorker, and freeStackPagesOnWorker pageFreeOnWorker, of the pages of a stack or its area, which are
+// counted apart from those that the program's boxes take, as Go's stacks_inuse: the free pages that a release leaves are a tenth of the
+// boxes' alone (retainGoal).
+function stackPagesOnWorker(call Count) returns Count
+	return countedAlloc(call, counted: pagesStacksOffset)
+end 'stackPagesOnWorker'
+
+function freeStackPagesOnWorker(call Count) returns Count
+	return countedFree(call, counted: pagesStacksOffset)
+end 'freeStackPagesOnWorker'
+
+// countedAlloc takes the run that pageAlloc's words ask for, with its pages counted at counted of the page heap, and countedFree gives back
+// the one that pageFree's name.
+function countedAlloc(call Count, counted Count) returns Count
 	let pages = __Raw.loadWord(call, offset: callFirstOffset)
 	let count = __Raw.loadWord(call, offset: callSecondOffset)
 	lockHeap(pages, offset: pagesLockOffset)
 	var arena as Count
 	let first = lowestRun(pages, count: count, arena: arena)
-	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: __Raw.loadWord(call, offset: callThirdOffset), zeroTo: __Raw.loadWord(call, offset: callFourthOffset))
-end 'pageAllocOnWorker'
+	return runTaken(pages, arena: arena, first: first, count: count, counted: counted, zeroFrom: __Raw.loadWord(call, offset: callThirdOffset), zeroTo: __Raw.loadWord(call, offset: callFourthOffset))
+end 'countedAlloc'
 
 // chunkAlloc is the address of a new zeroed run of least to most pages, whose length it sets in count: the lowest free run that
 // holds least of them, as long as it is up to most. A run of just most pages would pass over every hole that a trim leaves
@@ -321,7 +339,7 @@ function chunkAllocOnWorker(call Count) returns Count
 		count = __Raw.wrappingSub(firstBit(arena, bitmap: bitmapUsed, first: first, count: count), right: first)
 	end 'bounded'
 	__Raw.storeWord(__Raw.loadWord(call, offset: callFourthOffset), offset: 0, value: count)
-	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: 0, zeroTo: runBytes(count))
+	return runTaken(pages, arena: arena, first: first, count: count, counted: pagesInUseOffset, zeroFrom: 0, zeroTo: runBytes(count))
 end 'chunkAllocOnWorker'
 
 // lowestRun is the first page of the lowest free run of count pages of the first arena that has one, a new arena where none has,
@@ -347,10 +365,10 @@ end 'lowestRun'
 
 // runTaken takes the free run of count pages at an arena's page first, lets the lock go, releases for the growth that the run
 // made and gives the run's address, its bytes from zeroFrom to zeroTo zeroed.
-function runTaken(pages Count, arena Count, first Count, count Count, zeroFrom Count, zeroTo Count) returns Count
+function runTaken(pages Count, arena Count, first Count, count Count, counted Count, zeroFrom Count, zeroTo Count) returns Count
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
-	let released = takeRun(pages, arena: arena, first: first, count: count)
+	let released = takeRun(pages, arena: arena, first: first, count: count, counted: counted)
 	unlockHeap(pages, offset: pagesLockOffset)
 	if released != 0 then releaseForGrowth(pages, grew: released)
 	let run = pageAddress(arena, page: first)
@@ -367,6 +385,10 @@ function pageFree(pages Count, run Count, count Count)
 end 'pageFree'
 
 function pageFreeOnWorker(call Count) returns Count
+	return countedFree(call, counted: pagesInUseOffset)
+end 'pageFreeOnWorker'
+
+function countedFree(call Count, counted Count) returns Count
 	let pages = __Raw.loadWord(call, offset: callFirstOffset)
 	let run = __Raw.loadWord(call, offset: callSecondOffset)
 	let count = __Raw.loadWord(call, offset: callThirdOffset)
@@ -376,7 +398,7 @@ function pageFreeOnWorker(call Count) returns Count
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: true)
 	markFreed(arena, first: first, count: count)
-	_ = addShared(pages, offset: pagesInUseOffset, change: __Raw.wrappingSub(0, right: count))
+	_ = addShared(pages, offset: counted, change: __Raw.wrappingSub(0, right: count))
 	_ = addShared(pages, offset: pagesRetainedOffset, change: count)
 	if first < __Raw.loadWord(arena, offset: arenaHintOffset) 'lower'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: first)
@@ -393,7 +415,7 @@ function pageFreeOnWorker(call Count) returns Count
 	end 'unmonitored'
 	unlockHeap(pages, offset: pagesLockOffset)
 	return 0
-end 'pageFreeOnWorker'
+end 'countedFree'
 
 // pageExtend grows a run of count pages by more pages in place, when the pages after it are free, and says whether it grew
 // the run. It zeroes nothing: its one caller, growInPlace, grows a buffer whose room past its length is not zeroed (grownBox).
@@ -415,7 +437,7 @@ function pageExtendOnWorker(call Count) returns Count
 		unlockHeap(pages, offset: pagesLockOffset)
 		return 0
 	end 'taken'
-	let released = takeRun(pages, arena: arena, first: at, count: more)
+	let released = takeRun(pages, arena: arena, first: at, count: more, counted: pagesInUseOffset)
 	unlockHeap(pages, offset: pagesLockOffset)
 	if released != 0 then releaseForGrowth(pages, grew: released)
 	return 1
@@ -613,12 +635,12 @@ function pagesRefused(pages Count, errno Count, reason String)
 	runtimeFatal(reason)
 end 'pagesRefused'
 
-// headerPages is how many pages the header of an arena of a number of pages takes: its words, its bitmaps and the counts of its
-// pages' covered bytes.
+// headerPages is how many pages the header of an arena of a number of pages takes: its words, its bitmaps, the counts of its
+// pages' covered bytes and those of their free pieces.
 function headerPages(total Count) returns Count
 	let bitmaps = try arenaBitmaps * (total shr bitsPerByteShift) otherwise panic("an arena past the address space")
 	let counts = try total shl coveredCountShift otherwise panic("an arena past the address space")
-	return pagesFor(__Raw.wrappingAdd(__Raw.wrappingAdd(arenaBitmapsOffset, right: bitmaps), right: counts))
+	return pagesFor(__Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(arenaBitmapsOffset, right: bitmaps), right: counts), right: total))
 end 'headerPages'
 
 // findRun is the first page of the lowest free run of count pages of an arena, or noPage. It walks the bitmap of used
@@ -661,9 +683,9 @@ function findRun(arena Count, count Count) returns Count
 end 'findRun'
 
 // takeRun marks a free run of an arena given out: it makes the pages of it that are released usable, which are zero, and marks
-// every page of it in use and dirty, under the lock. It gives how many pages it made usable, by which the run grew what the
+// every page of it in use, dirty and counted, under the lock. It gives how many pages it made usable, by which the run grew what the
 // program holds (releaseForGrowth).
-function takeRun(pages Count, arena Count, first Count, count Count) returns Count
+function takeRun(pages Count, arena Count, first Count, count Count, counted Count) returns Count
 	let released = countBits(arena, bitmap: bitmapReleased, first: first, count: count)
 	if released != 0 'use'
 		let low = firstBit(arena, bitmap: bitmapReleased, first: first, count: count)
@@ -675,7 +697,7 @@ function takeRun(pages Count, arena Count, first Count, count Count) returns Cou
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: false)
 	clearReleasable(arena, first: first, count: count)
-	_ = addShared(pages, offset: pagesInUseOffset, change: count)
+	_ = addShared(pages, offset: counted, change: count)
 	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: __Raw.wrappingSub(count, right: released)))
 	if first == __Raw.loadWord(arena, offset: arenaHintOffset) 'past'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: __Raw.wrappingAdd(first, right: count))
@@ -1124,6 +1146,12 @@ function coveredPlace(arena Count, page Count) returns Count
 	return __Raw.wrappingAdd(bitmapOf(arena, bitmap: arenaBitmaps), right: __Raw.wrappingAdd(page, right: page))
 end 'coveredPlace'
 
+// piecesOffset is where in an arena the count of a page's free pieces lies, a byte (stackpool.maxon): the counts follow those of the covered
+// bytes.
+function piecesOffset(arena Count, page Count) returns Count
+	return __Raw.wrappingAdd(__Raw.wrappingSub(coveredPlace(arena, page: __Raw.loadWord(arena, offset: arenaPagesOffset)), right: arena), right: page)
+end 'piecesOffset'
+
 function bitAt(arena Count, bitmap Count, page Count) returns bool
 	let word = __Raw.loadAcquire(bitmapOf(arena, bitmap: bitmap), offset: bitmapWord(page))
 	return ((word shr (page and bitmapBitMask)) and 1) != 0
@@ -1224,11 +1252,12 @@ end 'setRecentAside'
 
 	let memDecommit = 0x4000 as Count
 
+	// memTopDown has a reservation lie as high as there is room.
+	let memTopDown = 0x100000 as Count
+
 	let memRelease = 0x8000 as Count
 
 	let pageReadWrite = 4 as Count
-
-	let pageGuard = 0x100 as Count
 
 	// The Win32 errors that mean the system has no more memory to commit: ERROR_NOT_ENOUGH_MEMORY and ERROR_COMMITMENT_LIMIT,
 	// the two Go's sysUsedOS names.
@@ -1242,7 +1271,7 @@ end 'setRecentAside'
 	let systemInfoPageOffset = 4 as Count
 
 	function reservePages(bytes Count, sets block Count) returns Count
-		block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve, arg4: pageReadWrite)
+		block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memTopDown, arg4: pageReadWrite)
 		if block == 0 then return lastSystemError()
 		return 0
 	end 'reservePages'

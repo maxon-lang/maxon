@@ -953,12 +953,21 @@ type InlinePlan
 	end 'forgetRound'
 end 'InlinePlan'
 
+// usesDepth is whether anything reads the depth of the stack that f's calls take, which the function that only asks for its room
+// (__Raw.askWholeStack) drops. Few functions of the runtime come here.
+function usesDepth(f ir.IrFunction, depth ir.Reg) returns bool
+	var counts = PlaceList.create(0)
+	var scratch = ir.RegList.create(0)
+	ir.countReads(f, counts: counts, scratch: scratch)
+	return table.itemAt(counts, at: ir.regIndex(depth)) > 0
+end 'usesDepth'
+
 // planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, of one
 // that does nothing inside one too, and
 // where bodies, the calls of bodies that the call makes cheap (see the top of this file) while copied, what the copies of
 // bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything. Nothing is copied into a
-// function that reads the depth of the stack its calls take: it clears what they left below its own frame, and a copy would
-// keep a callee's values in that frame.
+// function that uses the depth of the stack its calls take (usesDepth): it clears what they left below its own frame, and a copy
+// would keep a callee's values in that frame.
 function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
 	ir.resetFlags(o.plan.copies, n: f.instrs.count())
 	o.plan.copiesCalls = false
@@ -969,7 +978,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	for b in 0 upto f.blocks.count() 'leaves'
 		let cold = isColdBlock(f, b: b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth then return false
+			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth and usesDepth(f, depth: f.instrAt(k).dst) then return false
 			var list as Count
 			var place as Count
 			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks, list: list, place: place)

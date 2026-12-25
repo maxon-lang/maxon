@@ -105,7 +105,7 @@ let asyncPreemptX64FrameBytes = 384 as Count
 // returnPreemptX64FrameBytes is how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
 let returnPreemptX64FrameBytes = 24 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+// asyncPreemptStackBytes is the room above the low end of a green thread's stack that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer that, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
 let asyncPreemptStackBytes = 512 as Count
 
 // intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
@@ -207,10 +207,10 @@ let switchSpOffset = 48 as Count
 // switchRbpOffset is where a switch record holds rbp.
 let switchRbpOffset = 64 as Count
 
-// switchStackBaseOffset is where a switch record holds the top of its stack, the TEB's StackBase on Windows.
+// switchStackBaseOffset is where the switch record of a green thread holds the end of its stack, past its top.
 let switchStackBaseOffset = 104 as Count
 
-// switchStackLowOffset is where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
+// switchStackLowOffset is where the switch record of a green thread holds the lowest address of its stack.
 let switchStackLowOffset = 120 as Count
 
 // switchKeptGprs is how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
@@ -238,7 +238,7 @@ let schedAllGreensOffset = 808 as Count
 let schedDumpCodeOffset = 992 as Count
 
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 1232 as Count
+let schedProcessorsOffset = 1344 as Count
 
 // owedSkippedNoScheduler is schedOwed's answer where the program has made no scheduler.
 let owedSkippedNoScheduler = 1 as Count
@@ -312,7 +312,7 @@ let owedPassedOver = 256 as Count
 // procBytes is the size of a processor.
 let procBytes = 2560 as Count
 
-// greenStackOffset is where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
+// greenStackOffset is where a green thread holds the span of its stack (stackRecordSpanOffset), 0 until it first runs and after it finishes.
 let greenStackOffset = 16 as Count
 
 // greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
@@ -336,12 +336,6 @@ let greenBytes = 1392 as Count
 // noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
 let noReturnSlot = 0 as Count
 
-// pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
-let pooledStackLowOffset = 0 as Count
-
-// pooledStackHighOffset is where a pooled stack holds the address past its top, which is its record's.
-let pooledStackHighOffset = 8 as Count
-
 // heapPagesOffset is where a heap's record holds the process's page heap, its first arena, which every heap's record names.
 let heapPagesOffset = 2176 as Count
 
@@ -364,9 +358,9 @@ let arenaPagesOffset = 8 as Count
 let pagesCentralOffset = 104 as Count
 
 // arenaBitmapsOffset is where an arena's header ends and its bitmaps start, each the size of a bit per page: the pages given out, those written since the system zeroed them, those the system holds no memory for, those freed since the last release pass began, a bit per group of releasePages pages, the groups a release may give back (no page given out, some committed), and the pages freed in the period before the last pass began, which that pass leaves. After them come 16 bits per page, the bytes of it that free slots of the central record and abandoned ends of chunks cover.
-let arenaBitmapsOffset = 304 as Count
+let arenaBitmapsOffset = 312 as Count
 
-// stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
+// stackReserveBytes is the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, and the most that the stack of a green thread grows to. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
 let stackReserveBytes = 268435456 as Count
 
 // linuxSysRead is read(fd, buffer, count).
@@ -1281,7 +1275,6 @@ function schedWordName(word Count) returns Option with String
 		12 gives Option.some("schedSpinningOffset")
 		13 gives Option.some("schedAllThreadsOffset")
 		14 gives Option.some("schedFreeGreensOffset")
-		15 gives Option.some("schedFreeStacksOffset")
 		16 gives Option.some("schedCountsSlowedOffset")
 		17 gives Option.some("schedSlowedSendsOffset")
 		18 gives Option.some("schedPreemptCountsOffset")
@@ -1300,7 +1293,6 @@ function schedWordName(word Count) returns Option with String
 		31 gives Option.some("schedCarveEndOffset")
 		32 gives Option.some("schedCarveBytesOffset")
 		36 gives Option.some("schedFreeVectorsOffset")
-		33 gives Option.some("schedFreeStackCountOffset")
 		34 gives Option.some("schedPinnedOffset")
 		35 gives Option.some("schedPreemptAsksOffset")
 		37 gives Option.some("schedPreemptStopsOffset")
@@ -1367,7 +1359,6 @@ function schedWordName(word Count) returns Option with String
 		112 gives Option.some("schedEndedOffset")
 		113 gives Option.some("schedPieceHoldCodeOffset")
 		110 gives Option.some("schedNewThreadsNoteOffset")
-		56 gives Option.some("schedStackGuardBytesOffset")
 		57 gives Option.some("schedStealOrderOffset")
 		132 gives Option.some("schedExitingOffset")
 		133 gives Option.some("schedHoldSleepersOffset")
@@ -1409,7 +1400,9 @@ function schedWordName(word Count) returns Option with String
 		151 gives Option.some("schedTraceHubOffset")
 		152 gives Option.some("schedMoveStacksOffset")
 		153 gives Option.some("schedRetiredStacksOffset")
-		154 gives Option.some("schedProcessorsOffset")
+		160 gives Option.some("schedStackLockOffset")
+		161 gives Option.some("schedStackListsOffset")
+		168 gives Option.some("schedProcessorsOffset")
 		default gives Option.none
 	end 'word'
 end 'schedWordName'
@@ -1429,8 +1422,6 @@ function procWordName(word Count) returns Option with String
 		9 gives Option.some("procSeenSyscallWhenOffset")
 		10 gives Option.some("procFreeGreensOffset")
 		11 gives Option.some("procFreeGreenCountOffset")
-		12 gives Option.some("procFreeStacksOffset")
-		13 gives Option.some("procFreeStackCountOffset")
 		14 gives Option.some("procLiveOffset")
 		15 gives Option.some("procRunNextOffset")
 		16 gives Option.some("procRunqHeadOffset")
@@ -1459,6 +1450,7 @@ function procWordName(word Count) returns Option with String
 		304 gives Option.some("procProgressOffset")
 		305 gives Option.some("procGreenIdNextOffset")
 		306 gives Option.some("procGreenIdEndOffset")
+		312 gives Option.some("procStacksOffset")
 		default gives Option.none
 	end 'word'
 end 'procWordName'
@@ -1665,7 +1657,8 @@ function arenaWordName(word Count) returns Option with String
 		35 gives Option.some("pagesPassGroupOffset")
 		36 gives Option.some("pagesAwayOffset")
 		37 gives Option.some("pagesReleasePiecesOffset")
-		38 gives Option.some("arenaBitmapsOffset")
+		38 gives Option.some("pagesStacksOffset")
+		39 gives Option.some("arenaBitmapsOffset")
 		default gives Option.none
 	end 'word'
 end 'arenaWordName'

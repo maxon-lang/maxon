@@ -342,7 +342,7 @@ end 'letsGo'
 
 // faultOf is the fault the handler names for a signal: one it throws by the signal's words, SIGFPE's by its si_code, and a
 // memory fault, which is a stack overflow where the address is beside the stack pointer and the stack pointer beside the
-// guard of a stack the thread's context knows (target.isStackOverflow).
+// guard of the thread's own stack (target.isStackOverflow).
 function faultOf(mutates m Machine, signal Count, info Count, signalContext Count) returns target.Fault
 	for s in backend.thrownSignals(ast.TargetSystem.linux) 'thrown'
 		if signal == ir.bitsOfWord(backend.signalImm(s, system: ast.TargetSystem.linux) as ir.Word) then return target.Fault.thrown(s.words.clone())
@@ -355,16 +355,8 @@ function faultOf(mutates m Machine, signal Count, info Count, signalContext Coun
 	let sp = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextSpOffset))
 	let context = m.threadContext()
 	if context == 0 then return target.Fault.accessViolation
-	var guards = project.CountList.create(0)
-	for path in backend.runtimeStackGuardPaths() 'paths'
-		var record = context
-		for offset in path.pointers 'pointers'
-			if record == 0 then break 'pointers'
-			record = m.loadWord(ir.wrapAdd(record, b: offset))
-		end 'pointers'
-		if record != 0 then guards.push(m.loadWord(ir.wrapAdd(record, b: path.guard)))
-	end 'paths'
-	return target.Fault.stackOverflow if target.isStackOverflow(address, stackPointer: sp, guards: guards) else target.Fault.accessViolation
+	let guard = m.loadWord(ir.wrapAdd(context, b: contextStackGuardOffset))
+	return target.Fault.stackOverflow if target.isStackOverflow(address, stackPointer: sp, guard: guard) else target.Fault.accessViolation
 end 'faultOf'
 
 // fatalDoorGate counts the fault among the running thread's, in its context or in g.contextlessFaults, and lets the caught signals
