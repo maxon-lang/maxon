@@ -1,0 +1,21 @@
+let TargetCaseDirName = "cli-safeffi-check-takes-a-target-of-a-project-as-lint-does"
+
+let TargetProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let TargetMain = "foreign type Totals has library \"total.dll\"\n\tforeign function total() returns CInt\nend 'Totals'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let TargetStray = "foreign type Stray has library \"nowhere.dll\"\n\tforeign function total() returns CInt\nend 'Stray'\n"
+
+test 'safeffi check with no path or with the word of a target checks the sources of the target as lint reads them'
+	let files = [harness.TreeFile.make("app/app.maxproj", content: TargetProject), harness.TreeFile.make("app/src/main.maxon", content: TargetMain), harness.TreeFile.make("app/stray/stray.maxon", content: TargetStray)]
+	let treeCase = harness.TreeCase.staged(TargetCaseDirName, files: files)
+	harness.writeStagedBytes(treeCase.root.join("total.dll"), content: checkedLibraryBytes("total.dll"))
+	let app = treeCase.tree.join("app")
+	for word in [StringArray.create(0), ["build"]] 'word'
+		var arguments = [SafeffiCommandWord, SafeffiVerb]
+		arguments.append(word.clone())
+		arguments.append([X64WindowsFlag, "--library=../../total.dll"])
+		harness.expectRun(harness.spawnCompiler(arguments, staged: app), staged: treeCase.tree, exitCode: 0, stdout: "total.dll (../../total.dll): 1 of 1 function found\n", stderr: "", tree: files, what: "`maxon safeffi check` in a project whose target's sources leave the stray directory out")
+	end 'word'
+	treeCase.discard()
+end 'safeffi check with no path or with the word of a target checks the sources of the target as lint reads them'

@@ -1,0 +1,1443 @@
+// `maxon safeffi check`: each `foreign function` of the program's foreign types is looked up in the files of the libraries that
+// its type names. A library is read, never loaded or run.
+
+// safeffiCommand is `safeffi check [<file|directory|target>] [--library=<file>]... [--json]`: the program compiled as `check`
+// compiles it, then each of its C functions looked up. rest holds the command's name, then its words.
+function safeffiCommand(rest StringArray, options Options) returns ExitCode
+	var named = StringArray.create(0)
+	var words = StringArray.create(0)
+	var json = false
+	for word in wordsFrom(rest, first: 1) 'words'
+		if word.startsWith(commandline.libraryFlag) 'library'
+			named.push(afterPrefix(word, prefix: commandline.libraryFlag).clone())
+		end 'library' else if word == commandline.jsonFlag 'json'
+			json = true
+		end 'json' else 'word'
+			words.push(word.clone())
+		end 'word'
+	end 'words'
+	// The first word is the verb.
+	var paths = StringArray.create(0)
+	for (i, word) in words.enumerated() 'paths'
+		if i > 0 then paths.push(word.clone())
+	end 'paths'
+	return match consumes namedProgramOf(paths, options: options) 'program'
+		placed(place, subject) gives checkedForeignFunctions(place, subject: subject, named: named, json: json, options: options)
+		refused(code) gives code
+	end 'program'
+end 'safeffiCommand'
+
+// checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
+// an error.
+function checkedForeignFunctions(place ProgramPlace, subject String, named StringArray, json bool, options Options) returns ExitCode
+	let checked = checkedOptionsOf(place, options: options)
+	var p = projectFor(checked)
+	var errs = diag.ErrorList.create(0)
+	var walk = project.Walk.new()
+	var testsBesideSources as bool
+	match consumes discoverChecked(p, rootPath: place.path, files: project.SourceFiles.disk(), goal: goalOf("", options: checked), options: checked, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
+		some(memory) then _ = compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: checked, errs: errs)
+		none then break
+	end 'found'
+	if errs.count() > 0 then return report(errs)
+	let types = declaredLibraryTypes(p)
+	if types.isEmpty() then return printedRefusal("{commandline.safeffiCommandName} check: '{subject}' declares no foreign type", code: diagnosticsExitCode)
+	let host = hostTarget()
+	let findings = checkDeclarations(types, named: named, target: checked.target, host: host, places: hostPlaces(host))
+	print(findings.json() if json else findings.text())
+	for refusal in findings.optionErrors 'refusals'
+		_ = printedRefusal(refusal, code: diagnosticsExitCode)
+	end 'refusals'
+	if findings.complete() then return 0
+	return diagnosticsExitCode
+end 'checkedForeignFunctions'
+
+// DeclaredFunction is a `foreign function` of the program and where it stands.
+type DeclaredFunction
+	var name as String
+	var at as ast.ErrorLocation
+
+	static function make(consumes name String, consumes at ast.ErrorLocation) returns Self
+		return Self{name: name, at: at}
+	end 'make'
+end 'DeclaredFunction'
+
+typealias DeclaredFunctions = Array with DeclaredFunction
+
+// DeclaredLibraryType is a foreign type of the program that names libraries: its name and place, the libraries that its clause
+// names, in order, and its functions.
+type DeclaredLibraryType
+	var name as String
+	var at as ast.ErrorLocation
+	var libraries as StringArray
+	var functions as DeclaredFunctions
+
+	static function make(consumes name String, consumes at ast.ErrorLocation, consumes libraries StringArray, consumes functions DeclaredFunctions) returns Self
+		return Self{name: name, at: at, libraries: libraries, functions: functions}
+	end 'make'
+end 'DeclaredLibraryType'
+
+typealias DeclaredLibraryTypes = Array with DeclaredLibraryType
+
+// declaredLibraryTypes are the foreign types of the program's own modules that name libraries, in the order of their places. p is
+// a compile of the program that found no error.
+function declaredLibraryTypes(p ast.Project) returns DeclaredLibraryTypes
+	var types = DeclaredLibraryTypes.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if not holdsTheProgram(p.moduleAt(m).tier) then continue 'modules'
+		for d in p.moduleAt(m).decls 'decls'
+			match consumes d.record() 'record'
+				some(td) then addLibraryType(types, p: p, m: m, td: td)
+				none then break
+			end 'record'
+		end 'decls'
+	end 'modules'
+	types.sortBy(function(a DeclaredLibraryType, b DeclaredLibraryType) gives placeOrder(a.at, b: b.at))
+	return types
+end 'declaredLibraryTypes'
+
+function holdsTheProgram(tier ast.ModuleTier) returns bool
+	return not tier.isRuntime and not tier.isLibrary and not tier.isScriptlib and not tier.addsUsesOnly
+end 'holdsTheProgram'
+
+// addLibraryType adds the declaration td of the module at m to types where it is a foreign type that names libraries.
+function addLibraryType(mutates types DeclaredLibraryTypes, p ast.Project, m Count, td ast.TypeDecl)
+	if ast.declaredForeignKind(td) != ast.ForeignKind.library then return
+	let ms = ast.ModuleState.idle(p.moduleAt(m).id)
+	var libraries = StringArray.create(0)
+	let clause = ast.foreignLibraries(p, ms: ms, td: td)
+	if not clause.isSome() then panic("driver: a program with no error names a library by a name that binds nothing")
+	for library in clause.unwrap() 'libraries'
+		if not library.name.isSome() then panic("driver: a program with no error names a library by what the compile does not know")
+		libraries.push(library.name.clone().unwrap())
+	end 'libraries'
+	var functions = DeclaredFunctions.create(0)
+	for f in td.methods 'methods'
+		match ast.bodyOf(f) 'body'
+			foreign(_) then functions.push(DeclaredFunction.make(f.name.clone(), at: declaredAt(p, m: m, node: f.id)))
+			written(_) then break
+		end 'body'
+	end 'methods'
+	types.push(DeclaredLibraryType.make(td.name.clone(), at: declaredAt(p, m: m, node: td.id), libraries: libraries, functions: functions))
+end 'addLibraryType'
+
+function declaredAt(p ast.Project, m Count, node ast.NodeID) returns ast.ErrorLocation
+	return ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
+end 'declaredAt'
+
+function placeOrder(a ast.ErrorLocation, b ast.ErrorLocation) returns Ordering
+	if a.file != b.file then return Ordering.lessThan if diag.stringLess(a.file, b: b.file) else Ordering.greaterThan
+	if a.line != b.line then return Ordering.lessThan if a.line < b.line else Ordering.greaterThan
+	if a.col != b.col then return Ordering.lessThan if a.col < b.col else Ordering.greaterThan
+	return Ordering.equalTo
+end 'placeOrder'
+
+let windowsSystemDirectory = "System32"
+
+let linuxLibraryPathVariable = "LD_LIBRARY_PATH"
+
+// The loader of glibc parts its search path at either.
+let linuxLibraryPathOtherSeparator = ";"
+
+let linuxLibraryDirectories = ["/lib", "/usr/lib", "/usr/local/lib"]
+
+let linuxWideLibraryDirectories = ["/lib64", "/usr/lib64", "/usr/local/lib64"]
+
+let macosLibraryDirectories = ["/usr/local/lib", "/usr/lib"]
+
+let currentDirectoryName = "."
+
+// hostPlaces are the directories where the system of host looks for a library of a plain name, in its order.
+function hostPlaces(host ast.Target) returns StringArray
+	return match host.system 'system'
+		windows gives windowsPlaces()
+		linux gives linuxPlaces(host.arch)
+		macos gives macosLibraryDirectories.clone()
+		wasi gives StringArray.create(0)
+	end 'system'
+end 'hostPlaces'
+
+function windowsPlaces() returns StringArray
+	var places = StringArray.create(0)
+	let windows = try Process.environmentVariable(systemRootVariable) otherwise ""
+	if windows != "" 'windows'
+		places.push(FilePath.joinedSpelling(windows, name: windowsSystemDirectory))
+		places.push(windows.clone())
+	end 'windows'
+	places.push(currentDirectoryName)
+	let search = try Process.environmentVariable(linuxSearchPathVariable) otherwise ""
+	for directory in search.split(windowsSearchPathSeparator) 'directories'
+		if directory != "" then places.push(directory.clone())
+	end 'directories'
+	return places
+end 'windowsPlaces'
+
+function linuxPlaces(arch ast.TargetArch) returns StringArray
+	var places = StringArray.create(0)
+	let search = try Process.environmentVariable(linuxLibraryPathVariable) otherwise ""
+	if search != "" 'named'
+		for directory in search.replace(linuxLibraryPathOtherSeparator, with: linuxSearchPathSeparator).split(linuxSearchPathSeparator) 'directories'
+			// An empty entry of the search path is the working directory.
+			places.push(directory.clone() if directory != "" else currentDirectoryName)
+		end 'directories'
+	end 'named'
+	places.append(linuxLibraryDirectories.clone())
+	places.append(linuxWideLibraryDirectories.clone())
+	let triplet = linuxTripletOf(arch)
+	if not triplet.isSome() then return places
+	let name = triplet.unwrap()
+	for directory in linuxLibraryDirectories 'bases'
+		places.push(FilePath.joinedSpelling(directory, name: name))
+	end 'bases'
+	return places
+end 'linuxPlaces'
+
+function linuxTripletOf(arch ast.TargetArch) returns Option with String
+	return match arch 'arch'
+		x64 gives Option.some("x86_64-linux-gnu")
+		arm64 gives Option.some("aarch64-linux-gnu")
+		wasm32 gives Option.none
+	end 'arch'
+end 'linuxTripletOf'
+
+// ExportedNames are the names that the files of a declared library give, each once, to look one up in.
+type ExportedNames
+	var held as table.StringMap with bool
+	var listed as ast.StringList
+
+	static function new() returns Self
+		return Self{held: table.StringMap.new(), listed: ast.StringList.create(0)}
+	end 'new'
+
+	function add(mutates self, names ast.StringList)
+		for name in names 'names'
+			if held.has(name) then continue 'names'
+			held.insert(name.clone(), value: true)
+			listed.push(name.clone())
+		end 'names'
+	end 'add'
+
+	function has(name String) returns bool
+		return held.has(name)
+	end 'has'
+end 'ExportedNames'
+
+// Reexport is a library that a file read re-exports: followed to its own file, or not read.
+union Reexport
+	followed(name String, file String)
+	notRead(name String, reason String)
+end 'Reexport'
+
+typealias Reexports = Array with Reexport
+
+// LibraryAnswer is what answers for a declared library: a file read for the target; a file for another target, which a Linux
+// loader passes over; nothing, and why; or nothing because more than one `--library=` file would.
+union LibraryAnswer
+	read(file String, exported ExportedNames, reexports Reexports)
+	otherTarget(file String, reason String)
+	unread(file Option with String, reason String)
+	contested(reason String)
+
+	function file() returns Option with String
+		return match self 'answer'
+			read(file, _, _) gives Option.some(file.clone())
+			otherTarget(file, _) gives Option.some(file.clone())
+			unread(file, _) gives file.clone()
+			contested gives Option.none
+		end 'answer'
+	end 'file'
+
+	function reason() returns Option with String
+		return match self 'answer'
+			read gives Option.none
+			otherTarget(_, reason) gives Option.some(reason.clone())
+			unread(_, reason) gives Option.some(reason.clone())
+			contested(reason) gives Option.some(reason.clone())
+		end 'answer'
+	end 'reason'
+
+	// holds is whether the file was read and gives names for the target.
+	function holds() returns bool
+		return match self 'answer'
+			read gives true
+			otherTarget gives false
+			unread gives false
+			contested gives false
+		end 'answer'
+	end 'holds'
+
+	function holdingOf(name String) returns Holding
+		return match self 'answer'
+			read(_, exported, reexports) gives holdingIn(exported, reexports: reexports, name: name)
+			otherTarget gives Holding.unread
+			unread gives Holding.unread
+			contested gives Holding.contested
+		end 'answer'
+	end 'holdingOf'
+end 'LibraryAnswer'
+
+// Holding is what a declared library says of a name: it has it; it has it not; it has it not itself and re-exports a library
+// that was not read; it was not read; or more than one file would be read for it.
+enum Holding
+	present
+	absent
+	behindUnread
+	unread
+	contested
+end 'Holding'
+
+function holdingIn(exported ExportedNames, reexports Reexports, name String) returns Holding
+	if exported.has(name) then return Holding.present
+	for reexport in reexports 'reexports'
+		match reexport 'reexport'
+			notRead then return Holding.behindUnread
+			followed then continue 'reexports'
+		end 'reexport'
+	end 'reexports'
+	return Holding.absent
+end 'holdingIn'
+
+// LibraryReport is what a report says of a declared library: what answers for it, the functions looked up in it and those found.
+type LibraryReport
+	var declared as String
+	var answer as LibraryAnswer
+	var asked as Count
+	var found as Count
+
+	static function make(consumes declared String, consumes answer LibraryAnswer) returns Self
+		return Self{declared: declared, answer: answer, asked: 0, found: 0}
+	end 'make'
+end 'LibraryReport'
+
+typealias LibraryReports = Array with LibraryReport
+
+function reportAt(reports LibraryReports, place Count) returns borrowed LibraryReport
+	return try reports.get(place) otherwise panic("driver: a place past the reports of the libraries")
+end 'reportAt'
+
+function countLookUp(mutates report LibraryReport, has bool)
+	report.asked = table.successor(report.asked)
+	if has then report.found = table.successor(report.found)
+end 'countLookUp'
+
+// Blocker is why a function is not checked: the library that would be asked for it next was not read, re-exports one that was
+// not, or has more than one `--library=` file.
+enum Blocker
+	libraryUnread
+	reexportUnread
+	libraryContested
+end 'Blocker'
+
+// NearestNames are what a library has in the place of a name that it has not: names that it exports, and the symbol of a C++
+// function of the name.
+type NearestNames
+	var exported as ast.StringList
+	var cppSymbol as Option with String
+
+	static function make(consumes exported ast.StringList, consumes cppSymbol Option with String) returns Self
+		return Self{exported: exported, cppSymbol: cppSymbol}
+	end 'make'
+end 'NearestNames'
+
+union LibraryVerdict
+	found(library String)
+	missing(nearest NearestNames)
+	notChecked(library String, blocker Blocker)
+end 'LibraryVerdict'
+
+type FunctionFinding
+	var declared as DeclaredFunction
+	var verdict as LibraryVerdict
+
+	static function make(consumes declared DeclaredFunction, consumes verdict LibraryVerdict) returns Self
+		return Self{declared: declared, verdict: verdict}
+	end 'make'
+end 'FunctionFinding'
+
+typealias FunctionFindings = Array with FunctionFinding
+
+// TypeFinding is what was found of a declared type: the places of its libraries among the reports, and its functions.
+type TypeFinding
+	var name as String
+	var at as ast.ErrorLocation
+	var libraries as project.CountList
+	var functions as FunctionFindings
+
+	static function make(consumes name String, consumes at ast.ErrorLocation, consumes libraries project.CountList, consumes functions FunctionFindings) returns Self
+		return Self{name: name, at: at, libraries: libraries, functions: functions}
+	end 'make'
+end 'TypeFinding'
+
+typealias TypeFindings = Array with TypeFinding
+
+union LibraryContent
+	read(file objects.LibraryFile)
+	unread(reason String)
+end 'LibraryContent'
+
+// NamedLibrary is a file that `--library=` names, read.
+type NamedLibrary
+	var spelled as String
+	var content as LibraryContent
+
+	static function make(consumes spelled String, consumes content LibraryContent) returns Self
+		return Self{spelled: spelled, content: content}
+	end 'make'
+end 'NamedLibrary'
+
+typealias NamedLibraries = Array with NamedLibrary
+
+// What a file is refused with that no system call gave.
+let noFileThere = "there is no file at that path"
+
+function unreadable(failure FileAccessError) returns LibraryContent
+	if failure == FileAccessError.notFound then return LibraryContent.unread(noFileThere)
+	return LibraryContent.unread("it could not be read: {failure.name}")
+end 'unreadable'
+
+// libraryContentOf reads the file at path, no further than the size that the system gives of it. A FIFO and a device have
+// none, and the open of one can wait, or its read not end, so such a file is refused unopened.
+function libraryContentOf(path String) returns LibraryContent
+	let named = try FilePath.from(path) otherwise return LibraryContent.unread("it is no path of this system")
+	let info = try File.info(named) otherwise (e) 'unseen'
+		return unreadable(e)
+	end 'unseen'
+	if info.isDirectory then return LibraryContent.unread("it is a directory")
+	if info.size == 0 then return LibraryContent.unread("it is empty or no ordinary file")
+	let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
+		return unreadable(e)
+	end 'unread'
+	let file = try objects.readLibrary(bytes) otherwise (refusal) 'refused'
+		return LibraryContent.unread(refusal.describe())
+	end 'refused'
+	return LibraryContent.read(file)
+end 'libraryContentOf'
+
+// pathIn is the path of name in the directory dir, which a name in the working directory needs none of.
+function pathIn(dir String, name String) returns String
+	if dir == currentDirectoryName then return name.clone()
+	return spelledAsDirectory(FilePath.joinedSpelling(dir, name: name), dir: dir, separator: FilePath.separator())
+end 'pathIn'
+
+// spelledAsDirectory is joined, a path that separator joins, with the one separator that its directory dir is written with: a
+// directory written with `/` alone keeps it where the host joins with another.
+function spelledAsDirectory(joined String, dir String, separator String) returns String
+	if not dir.contains(portableSeparator) or dir.contains(separator) then return joined.clone()
+	return joined.replace(separator, with: portableSeparator)
+end 'spelledAsDirectory'
+
+let windowsLibraryExtension = ".dll"
+
+let windowsOtherSeparator = "\\"
+
+let driveMark = 58 as Byte
+
+// askedNameOf is the name that the loader of a system opens for the declared one. Windows' LoadLibraryExW gives a name with no
+// extension `.dll`, and takes the dot off a name that ends in one in its place.
+function askedNameOf(declared String, system ast.TargetSystem) returns String
+	if system != ast.TargetSystem.windows then return declared.clone()
+	if declared.endsWith(".") then return declared.sliceBytes(0, endPos: table.predecessor(declared.byteLength())).clone()
+	if fileNameOf(declared, system: system).contains(".") then return declared.clone()
+	return "{declared}{windowsLibraryExtension}"
+end 'askedNameOf'
+
+// fileNameOf is the last name of path, which `\` parts too where the system is Windows.
+function fileNameOf(path String, system ast.TargetSystem) returns String
+	if system != ast.TargetSystem.windows then return ast.lastComponent(path).clone()
+	let parted = path.replace(windowsOtherSeparator, with: FilePath.separator())
+	return ast.lastComponent(parted).clone()
+end 'fileNameOf'
+
+function namesAPath(declared String, system ast.TargetSystem) returns bool
+	if declared.contains("/") then return true
+	if system != ast.TargetSystem.windows then return false
+	return declared.contains(windowsOtherSeparator) or (declared.byteLength() > 1 and declared.byteAt(1) == driveMark)
+end 'namesAPath'
+
+// nameItsFile ends the reason that a library was not read with the way out.
+function nameItsFile() returns String
+	return "; name its file with {commandline.libraryFlag}"
+end 'nameItsFile'
+
+function imageTargetName(image objects.LibraryImage) returns String
+	return "{image.processor.name()}-{image.system.name()}".toLower()
+end 'imageTargetName'
+
+// loaderPathMarks start an install name of Mach-O that is relative to the file that names it.
+let loaderPathMarks = ["@loader_path/", "@rpath/", "@executable_path/"]
+
+// NamedUse is what the lookups made of the `--library=` files: those that fit a name that was asked for, by their spelling,
+// and the errors of those that answer for one name, each once.
+type NamedUse
+	var fitted as table.StringMap with bool
+	var told as table.StringMap with bool
+	var clashes as StringArray
+
+	static function new() returns Self
+		return Self{fitted: table.StringMap.new(), told: table.StringMap.new(), clashes: StringArray.create(0)}
+	end 'new'
+
+	function fit(mutates self, spelled String)
+		fitted.insert(spelled.clone(), value: true)
+	end 'fit'
+
+	function fitsSomething(spelled String) returns bool
+		return fitted.has(spelled)
+	end 'fitsSomething'
+
+	// clash keeps the error that more than one file answers for name, and gives what the report says in the name's place.
+	function clash(mutates self, name String, files StringArray) returns String
+		var options = StringArray.create(0)
+		for file in files 'files'
+			options.push("{commandline.libraryFlag}{file}")
+		end 'files'
+		let answering = "{commandline.joinedWords(options)} answer for"
+		let error = "{answering} {name}; name one of them"
+		if not told.has(error) 'untold'
+			told.insert(error.clone(), value: true)
+			clashes.push(error)
+		end 'untold'
+		return "{answering} it; name one of them"
+	end 'clash'
+end 'NamedUse'
+
+// LibrarySearch finds the file that answers for a declared library, for a target.
+type LibrarySearch
+	var target as ast.Target
+	var host as ast.Target
+	var places as StringArray
+	var named as NamedLibraries
+
+	static function make(target ast.Target, host ast.Target, places StringArray, named StringArray) returns Self
+		var libraries = NamedLibraries.create(0)
+		for spelled in named 'named'
+			libraries.push(NamedLibrary.make(spelled.clone(), content: libraryContentOf(spelled)))
+		end 'named'
+		return Self{target: target.clone(), host: host.clone(), places: places.clone(), named: libraries}
+	end 'make'
+
+	function sameName(a String, b String) returns bool
+		if target.system == ast.TargetSystem.windows then return a.toLower() == b.toLower()
+		return a == b
+	end 'sameName'
+
+	// answerFor is what answers for declared: a `--library=` file that fits it; else its path; else its name beside the source and
+	// then, for the host's own target, where the system looks.
+	function answerFor(declared String, dir String, mutates use NamedUse) returns LibraryAnswer
+		let asked = askedNameOf(declared, system: target.system)
+		let given = self.namedAnswer(declared, asked: asked, use: use)
+		if given.isSome() then return given.unwrap()
+		if namesAPath(declared, system: target.system) then return self.answerOfPath(asked, declared: declared, asked: asked, use: use)
+		let beside = pathIn(dir, name: asked)
+		if fileIsThere(beside) then return self.answerOfPath(beside, declared: declared, asked: asked, use: use)
+		if target.name() != host.name() then return self.missing("no file of this name is beside the source file, and the system's directories are searched for the host's own target alone")
+		var passed = Option.none as Option with LibraryAnswer
+		for directory in places 'places'
+			let candidate = pathIn(directory, name: asked)
+			if not fileIsThere(candidate) then continue 'places'
+			var answer = self.answerOfPath(candidate, declared: declared, asked: asked, use: use)
+			// Linux's loader goes on past a library of another processor.
+			let passes = match answer 'answer'
+				otherTarget gives target.system == ast.TargetSystem.linux
+				read gives false
+				unread gives false
+				contested gives false
+			end 'answer'
+			if not passes then return answer
+			if not passed.isSome() then passed = Option.some(answer)
+		end 'places'
+		if passed.isSome() then return passed.unwrap()
+		return self.missing("no file of this name is beside the source file or where the system looks")
+	end 'answerFor'
+
+	// missing is the answer of a library that no file was found for.
+	function missing(reason String) returns LibraryAnswer
+		var fix = nameItsFile()
+		if target.system == ast.TargetSystem.macos then fix = "{fix}, for a system library of macOS the SDK's `.tbd`"
+		return LibraryAnswer.unread(Option.none as Option with String, reason: "{reason}{fix}")
+	end 'missing'
+
+	// namedAnswer is the answer of the `--library=` files that fit declared, none where none fits. One that holds it for the
+	// target answers, whatever else fits; two that do are an error, and neither answers.
+	function namedAnswer(declared String, asked String, mutates use NamedUse) returns Option with LibraryAnswer
+		var holding = StringArray.create(0)
+		var chosen = Option.none as Option with LibraryAnswer
+		var refused = Option.none as Option with LibraryAnswer
+		for library in named 'named'
+			if not self.fits(library, declared: declared, asked: asked) then continue 'named'
+			use.fit(library.spelled)
+			var answer = self.answerOf(library.spelled, content: library.content, declared: declared, asked: asked, advice: "", use: use)
+			if answer.holds() 'holds'
+				if holding.contains(library.spelled) then continue 'named'
+				holding.push(library.spelled.clone())
+				chosen = Option.some(answer)
+			end 'holds' else 'holdsNothing'
+				if not refused.isSome() then refused = Option.some(answer)
+			end 'holdsNothing'
+		end 'named'
+		if holding.count() > 1 then return Option.some(LibraryAnswer.contested(use.clash(declared, files: holding)))
+		if chosen.isSome() then return chosen
+		return refused
+	end 'namedAnswer'
+
+	// fits is whether the `--library=` file is for the declared library: by its file name, which an archive has no say with, or by a
+	// name that it gives itself.
+	function fits(library NamedLibrary, declared String, asked String) returns bool
+		let fileName = fileNameOf(library.spelled, system: target.system)
+		let byFileName = self.sameName(fileName, b: declared) or self.sameName(fileName, b: asked) or library.spelled == declared
+		return match library.content 'content'
+			unread gives byFileName
+			read(file) gives (byFileName and file.format != objects.LibraryFormat.archive) or self.givesItself(file, declared: declared, asked: asked)
+		end 'content'
+	end 'fits'
+
+	function givesItself(file objects.LibraryFile, declared String, asked String) returns bool
+		for image in file.images 'images'
+			if self.ownNameIs(image, declared: declared, asked: asked) then return true
+		end 'images'
+		return false
+	end 'givesItself'
+
+	// ownNameIs is whether the name that an image gives itself is the declared one. An install name of Mach-O is a path, whose
+	// last name a declared plain name is.
+	function ownNameIs(image objects.LibraryImage, declared String, asked String) returns bool
+		if not image.ownName.isSome() then return false
+		let own = image.ownName.clone().unwrap()
+		let last = ast.lastComponent(own)
+		return self.sameName(own, b: declared) or self.sameName(own, b: asked) or self.sameName(last, b: declared) or self.sameName(last, b: asked)
+	end 'ownNameIs'
+
+	// answerOfPath is the answer of a file that no `--library=` named, whose refusal says how to name one.
+	function answerOfPath(path String, declared String, asked String, mutates use NamedUse) returns LibraryAnswer
+		let content = libraryContentOf(path)
+		return self.answerOf(path, content: content, declared: declared, asked: asked, advice: nameItsFile(), use: use)
+	end 'answerOfPath'
+
+	// answerOf is what the file at path says of the declared library for the target, where advice ends the reason that it gives
+	// no names. An archive says it of the DLLs that it imports, and not of its objects.
+	function answerOf(path String, content LibraryContent, declared String, asked String, advice String, mutates use NamedUse) returns LibraryAnswer
+		return match content 'content'
+			unread(reason) gives LibraryAnswer.unread(Option.some(path.clone()), reason: "{reason}{advice}")
+			read(file) gives self.answerOfRead(path, file: file, declared: declared, asked: asked, advice: advice, use: use)
+		end 'content'
+	end 'answerOf'
+
+	function answerOfRead(path String, file objects.LibraryFile, declared String, asked String, advice String, mutates use NamedUse) returns LibraryAnswer
+		var exported = ExportedNames.new()
+		var reexported = ast.StringList.create(0)
+		var kinds = ast.StringList.create(0)
+		var matched = false
+		for image in file.images 'images'
+			if file.format == objects.LibraryFormat.archive and not self.ownNameIs(image, declared: declared, asked: asked) then continue 'images'
+			let kind = imageTargetName(image)
+			if kind != target.name() 'other'
+				if not kinds.contains(kind) then kinds.push(kind)
+				continue 'images'
+			end 'other'
+			matched = true
+			exported.add(image.names)
+			reexported.append(image.reexports.clone())
+		end 'images'
+		if not matched then return LibraryAnswer.otherTarget(path.clone(), reason: "{self.otherTargetReason(file, kinds: kinds)}{advice}")
+		var reexports = Reexports.create(0)
+		var seen = table.StringMap.new() as table.StringMap with bool
+		self.follow(reexported, source: path, exported: exported, reexports: reexports, seen: seen, use: use)
+		return LibraryAnswer.read(path.clone(), exported: exported, reexports: reexports)
+	end 'answerOfRead'
+
+	// otherTargetReason is why a file holds nothing for the target, where kinds are the targets of its images that are of the
+	// declared library.
+	function otherTargetReason(file objects.LibraryFile, kinds ast.StringList) returns String
+		if not kinds.isEmpty() then return "it is for {commandline.joinedWords(kinds)}, not {target.name()}"
+		if file.format == objects.LibraryFormat.archive then return "it is an archive that holds no dynamic library of this name"
+		var processors = ast.StringList.create(0)
+		for processor in file.processors 'processors'
+			processors.push(processor.name())
+		end 'processors'
+		if processors.isEmpty() then return "it holds no code for {target.name()}"
+		return "it is for {commandline.joinedWords(processors)}, not {target.name()}"
+	end 'otherTargetReason'
+
+	// follow adds what each library of names exports, which the file at source re-exports, and what those re-export in turn.
+	function follow(names ast.StringList, source String, mutates exported ExportedNames, mutates reexports Reexports, mutates seen table.StringMap with bool, mutates use NamedUse)
+		for name in names 'names'
+			if seen.has(name) then continue 'names'
+			seen.insert(name.clone(), value: true)
+			let given = self.namedReexports(name, use: use)
+			if given.count() > 1 'contested'
+				reexports.push(Reexport.notRead(name.clone(), reason: use.clash(name, files: given)))
+				continue 'names'
+			end 'contested'
+			var found = self.reexportPath(name, source: source)
+			if not given.isEmpty() then found = Option.some(given.get(0).clone())
+			if not found.isSome() 'gone'
+				reexports.push(Reexport.notRead(name.clone(), reason: "it is not at hand"))
+				continue 'names'
+			end 'gone'
+			let path = found.clone().unwrap()
+			match libraryContentOf(path) 'content'
+				unread(reason) then reexports.push(Reexport.notRead(name.clone(), reason: reason.clone()))
+				read(file) then self.followInto(name, path: path, file: file, exported: exported, reexports: reexports, seen: seen, use: use)
+			end 'content'
+		end 'names'
+	end 'follow'
+
+	// followInto adds what the file at path, the re-exported library name, exports for the target.
+	function followInto(name String, path String, file objects.LibraryFile, mutates exported ExportedNames, mutates reexports Reexports, mutates seen table.StringMap with bool, mutates use NamedUse)
+		var matched = false
+		var further = ast.StringList.create(0)
+		for image in file.images 'images'
+			if imageTargetName(image) != target.name() then continue 'images'
+			matched = true
+			exported.add(image.names)
+			further.append(image.reexports.clone())
+		end 'images'
+		if not matched 'other'
+			reexports.push(Reexport.notRead(name.clone(), reason: "'{path}' holds nothing for {target.name()}"))
+			return
+		end 'other'
+		reexports.push(Reexport.followed(name.clone(), file: path.clone()))
+		self.follow(further, source: path, exported: exported, reexports: reexports, seen: seen, use: use)
+	end 'followInto'
+
+	// namedReexports are the `--library=` files that answer for a re-exported library, each having its file name or giving
+	// itself that name: those that hold it for the target, or, where none does, the first of them.
+	function namedReexports(name String, mutates use NamedUse) returns StringArray
+		let fileName = fileNameOf(name, system: target.system)
+		var holding = StringArray.create(0)
+		var first = Option.none as Option with String
+		for library in named 'named'
+			let namesItself = match library.content 'content'
+				read(file) gives self.givesItself(file, declared: name, asked: name)
+				unread gives false
+			end 'content'
+			if not namesItself and not self.sameName(fileNameOf(library.spelled, system: target.system), b: fileName) then continue 'named'
+			use.fit(library.spelled)
+			if not first.isSome() then first = Option.some(library.spelled.clone())
+			if self.holdsTarget(library.content) and not holding.contains(library.spelled) then holding.push(library.spelled.clone())
+		end 'named'
+		if holding.isEmpty() and first.isSome() then holding.push(first.unwrap())
+		return holding
+	end 'namedReexports'
+
+	// holdsTarget is whether a file was read and has an image for the target.
+	function holdsTarget(content LibraryContent) returns bool
+		return match content 'content'
+			read(file) gives self.hasImageForTarget(file)
+			unread gives false
+		end 'content'
+	end 'holdsTarget'
+
+	function hasImageForTarget(file objects.LibraryFile) returns bool
+		for image in file.images 'images'
+			if imageTargetName(image) == target.name() then return true
+		end 'images'
+		return false
+	end 'hasImageForTarget'
+
+	// reexportPath is the file of the library that the file at source re-exports as name, where no `--library=` names it: a file
+	// beside source where the name says so; else, for the host's own target, the file at the name.
+	function reexportPath(name String, source String) returns Option with String
+		for mark in loaderPathMarks 'marks'
+			if not name.startsWith(mark) then continue 'marks'
+			let beside = pathIn(project.parentDir(source), name: afterPrefix(name, prefix: mark))
+			if fileIsThere(beside) then return Option.some(beside)
+			return Option.none
+		end 'marks'
+		if target.name() == host.name() and project.isAbsolutePath(name) and fileIsThere(name) then return Option.some(name.clone())
+		return Option.none
+	end 'reexportPath'
+end 'LibrarySearch'
+
+// Lookup asks the declared libraries, and keeps what its search answered for each.
+type Lookup
+	var search as LibrarySearch
+	var reports as LibraryReports
+	// resolved is the place of the report of a declared name asked from a directory.
+	var resolved as table.StringMap with Count
+	// said is the place of the report of a declared name and what answered for it.
+	var said as table.StringMap with Count
+	var use as NamedUse
+
+	static function make(consumes search LibrarySearch) returns Self
+		return Self{search: search, reports: LibraryReports.create(0), resolved: table.StringMap.new(), said: table.StringMap.new(), use: NamedUse.new()}
+	end 'make'
+
+	// reportFor is the place of the report of the library declared as declared by a type in the directory dir.
+	function reportFor(mutates self, declared String, dir String) returns Count
+		let key = "{declared}\n{dir}"
+		var slot as Count
+		if resolved.find(key, slot: slot) then return resolved.valueAt(slot)
+		var answer = search.answerFor(declared, dir: dir, use: use)
+		let file = answer.file()
+		let reason = answer.reason()
+		let answered = "{declared}\n{heldText(file, absent: "")}\n{heldText(reason, absent: "")}"
+		var earlier as Count
+		if said.find(answered, slot: earlier) 'saidAlready'
+			let place = said.valueAt(earlier)
+			resolved.insert(key, value: place)
+			return place
+		end 'saidAlready'
+		let place = reports.count()
+		reports.push(LibraryReport.make(declared.clone(), answer: answer))
+		said.insert(answered, value: place)
+		resolved.insert(key, value: place)
+		return place
+	end 'reportFor'
+
+	// verdictOf is the verdict of the function name, asked of the libraries at the places of the reports, in their order. known
+	// holds the names of all of them once a function of the type is in none, to find the nearest of each such function in.
+	function verdictOf(mutates self, name String, libraries project.CountList, mutates known ExportedNames) returns LibraryVerdict
+		for place in libraries 'libraries'
+			let declared = reportAt(reports, place: place).declared.clone()
+			let holding = reportAt(reports, place: place).answer.holdingOf(name)
+			if holding == Holding.unread then return LibraryVerdict.notChecked(declared, blocker: Blocker.libraryUnread)
+			if holding == Holding.contested then return LibraryVerdict.notChecked(declared, blocker: Blocker.libraryContested)
+			countLookUp(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: holding == Holding.present)
+			if holding == Holding.present then return LibraryVerdict.found(declared)
+			if holding == Holding.behindUnread then return LibraryVerdict.notChecked(declared, blocker: Blocker.reexportUnread)
+		end 'libraries'
+		if known.listed.isEmpty() then addExports(known, reports: reports, libraries: libraries)
+		return LibraryVerdict.missing(nearestNames(name, known: known))
+	end 'verdictOf'
+end 'Lookup'
+
+// LibraryFindings are what `safeffi check` found: a report of each library, the findings of each type, and the errors of the
+// `--library=` files.
+type LibraryFindings
+	var target as ast.Target
+	var reports as LibraryReports
+	var types as TypeFindings
+	var optionErrors as StringArray
+
+	static function make(consumes target ast.Target, consumes reports LibraryReports, consumes types TypeFindings, consumes optionErrors StringArray) returns Self
+		return Self{target: target, reports: reports, types: types, optionErrors: optionErrors}
+	end 'make'
+
+	// complete is whether every library was read, every function found and no `--library=` file is in error.
+	function complete() returns bool
+		if not optionErrors.isEmpty() then return false
+		for entry in reports 'reports'
+			match entry.answer 'answer'
+				read then continue 'reports'
+				otherTarget then return false
+				unread then return false
+				contested then return false
+			end 'answer'
+		end 'reports'
+		for declaredType in types 'types'
+			for finding in declaredType.functions 'functions'
+				match finding.verdict 'verdict'
+					found then continue 'functions'
+					missing then return false
+					notChecked then return false
+				end 'verdict'
+			end 'functions'
+		end 'types'
+		return true
+	end 'complete'
+
+	// text is the report as the command prints it: the functions that are not found, then the libraries.
+	function text() returns String
+		var lines = StringArray.create(0)
+		for declaredType in types 'types'
+			for finding in declaredType.functions 'functions'
+				let at = finding.declared.at.clone()
+				let place = "{at.file}:{at.line}:{at.col}: "
+				match finding.verdict 'verdict'
+					found then continue 'functions'
+					missing(nearest) then lines.push("{place}{missingText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), nearest: nearest)}\n")
+					notChecked(library, blocker) then lines.push("{place}'{finding.declared.name}' is not checked: {blockedText(library, blocker: blocker)}\n")
+				end 'verdict'
+			end 'functions'
+		end 'types'
+		for entry in reports 'reports'
+			lines.push(libraryReportText(entry))
+		end 'reports'
+		return lines.joined(separator: "")
+	end 'text'
+
+	function declaredNamesAt(places project.CountList) returns StringArray
+		var names = StringArray.create(0)
+		for place in places 'places'
+			names.push(reportAt(reports, place: place).declared.clone())
+		end 'places'
+		return names
+	end 'declaredNamesAt'
+
+	// json is the findings as one document.
+	function json() returns String
+		var doc = JsonDoc.create()
+		var fields = JsonFields.new()
+		fields.text(doc, key: "target", value: target.name())
+		var items = JsonNodeIdArray.create(0)
+		for declaredType in types 'types'
+			var entry = JsonFields.new()
+			entry.text(doc, key: "name", value: declaredType.name)
+			addPlace(entry, doc: doc, at: declaredType.at)
+			var libraries = JsonNodeIdArray.create(0)
+			for place in declaredType.libraries 'libraries'
+				libraries.push(libraryJson(reportAt(reports, place: place), doc: doc))
+			end 'libraries'
+			entry.array(doc, key: "libraries", items: libraries)
+			var functions = JsonNodeIdArray.create(0)
+			for finding in declaredType.functions 'functions'
+				functions.push(functionJson(finding, doc: doc))
+			end 'functions'
+			entry.array(doc, key: "functions", items: functions)
+			items.push(entry.object(doc))
+		end 'types'
+		fields.array(doc, key: "types", items: items)
+		return "{fields.root(doc)}\n"
+	end 'json'
+end 'LibraryFindings'
+
+function missingText(name String, libraries StringArray, nearest NearestNames) returns String
+	let one = libraries.count() == 1
+	let text = "{commandline.joinedWords(libraries)} {"has" if one else "have"} no '{name}'"
+	var has = ast.StringList.create(0)
+	for exported in nearest.exported 'exported'
+		has.push("'{exported}'")
+	end 'exported'
+	if nearest.cppSymbol.isSome() then has.push("a C++ function '{name}'")
+	if has.isEmpty() then return text
+	let offered = "{text}; {"it has" if one else "they have"} {has.joined(separator: ", ")}"
+	if not nearest.cppSymbol.isSome() then return offered
+	return "{offered}; declare it extern \"C\" in the library"
+end 'missingText'
+
+function blockedText(library String, blocker Blocker) returns String
+	return match blocker 'blocker'
+		libraryUnread gives "{library} was not read"
+		reexportUnread gives "{library} re-exports a library that was not read"
+		libraryContested gives "more than one {commandline.libraryFlag} file answers for {library}"
+	end 'blocker'
+end 'blockedText'
+
+// libraryReportText is the lines of a library's report.
+function libraryReportText(entry LibraryReport) returns String
+	return match entry.answer 'answer'
+		read(file, _, reexports) gives readReportText(entry, file: file, reexports: reexports)
+		otherTarget(file, reason) gives "{entry.declared} ({file}): not checked: {reason}\n"
+		unread(file, reason) gives unreadReportText(entry.declared, file: file, reason: reason)
+		contested(reason) gives unreadReportText(entry.declared, file: Option.none, reason: reason)
+	end 'answer'
+end 'libraryReportText'
+
+function readReportText(entry LibraryReport, file String, reexports Reexports) returns String
+	var looked = "no function was looked up in it"
+	if entry.asked > 0 then looked = "{entry.found} of {counted(entry.asked, one: "function", many: "functions")} found"
+	var lines = "{entry.declared} ({file}): {looked}\n"
+	for reexport in reexports 'reexports'
+		let line = match reexport 'reexport'
+			followed(name, followedFile) gives "  re-exports {name} ({followedFile})"
+			notRead(name, reason) gives "  re-exports {name}, which was not read: {reason}"
+		end 'reexport'
+		lines = "{lines}{line}\n"
+	end 'reexports'
+	return lines
+end 'readReportText'
+
+function unreadReportText(declared String, file Option with String, reason String) returns String
+	if not file.isSome() then return "{declared}: not checked: {reason}\n"
+	return "{declared} ({file.clone().unwrap()}): not checked: {reason}\n"
+end 'unreadReportText'
+
+function addPlace(mutates fields JsonFields, mutates doc JsonDoc, at ast.ErrorLocation)
+	fields.text(doc, key: "file", value: at.file)
+	fields.number(doc, key: "line", value: at.line)
+	fields.number(doc, key: "col", value: at.col)
+end 'addPlace'
+
+function libraryJson(entry LibraryReport, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "name", value: entry.declared)
+	match entry.answer.file() 'file'
+		some(file) then fields.text(doc, key: "file", value: file)
+		none then break
+	end 'file'
+	match entry.answer.reason() 'reason'
+		some(reason) then fields.text(doc, key: "reason", value: reason)
+		none then break
+	end 'reason'
+	match entry.answer 'answer'
+		read(_, _, reexports) then addReexports(fields, doc: doc, reexports: reexports)
+		otherTarget then break
+		unread then break
+		contested then break
+	end 'answer'
+	return fields.object(doc)
+end 'libraryJson'
+
+function addReexports(mutates fields JsonFields, mutates doc JsonDoc, reexports Reexports)
+	if reexports.isEmpty() then return
+	let items = reexportsJson(reexports, doc: doc)
+	fields.array(doc, key: "reexports", items: items)
+end 'addReexports'
+
+function reexportsJson(reexports Reexports, mutates doc JsonDoc) returns JsonNodeIdArray
+	var items = JsonNodeIdArray.create(0)
+	for reexport in reexports 'reexports'
+		let node = match reexport 'reexport'
+			followed(name, file) gives namedJson(name, key: "file", value: file, doc: doc)
+			notRead(name, reason) gives namedJson(name, key: "reason", value: reason, doc: doc)
+		end 'reexport'
+		items.push(node)
+	end 'reexports'
+	return items
+end 'reexportsJson'
+
+// namedJson is an object of a name and one more text.
+function namedJson(name String, key String, value String, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "name", value: name)
+	fields.text(doc, key: key, value: value)
+	return fields.object(doc)
+end 'namedJson'
+
+function functionJson(finding FunctionFinding, mutates doc JsonDoc) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "name", value: finding.declared.name)
+	addPlace(fields, doc: doc, at: finding.declared.at)
+	match finding.verdict 'verdict'
+		found(library) then addStatus(fields, doc: doc, status: "found", library: library)
+		missing(nearest) then addNearest(fields, doc: doc, nearest: nearest)
+		notChecked(library, _) then addStatus(fields, doc: doc, status: "notChecked", library: library)
+	end 'verdict'
+	return fields.object(doc)
+end 'functionJson'
+
+function addStatus(mutates fields JsonFields, mutates doc JsonDoc, status String, library String)
+	fields.text(doc, key: "status", value: status)
+	fields.text(doc, key: "library", value: library)
+end 'addStatus'
+
+function addNearest(mutates fields JsonFields, mutates doc JsonDoc, nearest NearestNames)
+	fields.text(doc, key: "status", value: "missing")
+	var names = JsonNodeIdArray.create(0)
+	for exported in nearest.exported 'exported'
+		names.push(namedJson(exported, key: "kind", value: "export", doc: doc))
+	end 'exported'
+	if nearest.cppSymbol.isSome() then names.push(namedJson(nearest.cppSymbol.clone().unwrap(), key: "kind", value: "c++", doc: doc))
+	fields.array(doc, key: "nearest", items: names)
+end 'addNearest'
+
+// checkDeclarations looks up each function of types for target on host, where named are the `--library=` files and places the
+// directories that the host's system searches.
+function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target ast.Target, host ast.Target, places StringArray) returns LibraryFindings
+	var lookup = Lookup.make(LibrarySearch.make(target, host: host, places: places, named: named))
+	var findings = TypeFindings.create(0)
+	for declaredType in types 'types'
+		let dir = project.parentDir(declaredType.at.file)
+		var libraries = project.CountList.create(0)
+		for declared in declaredType.libraries 'libraries'
+			libraries.push(lookup.reportFor(declared, dir: dir))
+		end 'libraries'
+		var functions = FunctionFindings.create(0)
+		var known = ExportedNames.new()
+		for declared in declaredType.functions 'functions'
+			let verdict = lookup.verdictOf(declared.name, libraries: libraries, known: known)
+			functions.push(FunctionFinding.make(declared.clone(), verdict: verdict))
+		end 'functions'
+		findings.push(TypeFinding.make(declaredType.name.clone(), at: declaredType.at.clone(), libraries: libraries, functions: functions))
+	end 'types'
+	let optionErrors = optionErrorsOf(lookup.search.named, use: lookup.use)
+	let reports = exchange(lookup.reports, value: LibraryReports.create(0))
+	return LibraryFindings.make(target.clone(), reports: reports, types: findings, optionErrors: optionErrors)
+end 'checkDeclarations'
+
+// optionErrorsOf are the errors of the `--library=` files: each that was not read, or fits nothing that was asked for, and each
+// name that more than one answers for.
+function optionErrorsOf(named NamedLibraries, use NamedUse) returns StringArray
+	let command = "{commandline.safeffiCommandName} check: "
+	var errors = StringArray.create(0)
+	for library in named 'named'
+		let option = "{command}{commandline.libraryFlag}{library.spelled}"
+		match library.content 'content'
+			unread(reason) then errors.push("{option}: {reason}")
+			read then pushUnfitting(errors, option: option, fits: use.fitsSomething(library.spelled))
+		end 'content'
+	end 'named'
+	for clash in use.clashes 'clashes'
+		errors.push("{command}{clash}")
+	end 'clashes'
+	return errors
+end 'optionErrorsOf'
+
+function pushUnfitting(mutates errors StringArray, option String, fits bool)
+	if not fits then errors.push("{option} fits no library that the program declares")
+end 'pushUnfitting'
+
+let mostNearestNames = 3 as Count
+
+// A name is near by its letters where they differ by no more than this part of the wanted name's length.
+let lettersPerChange = 3 as Count
+
+// The names that Windows gives the narrow and the wide form of a function.
+let characterSetSuffixes = ["A", "W"]
+
+let linkerUnderscore = "_"
+
+// A decorated name of Windows x86's stdcall ends in this and the bytes of its parameters.
+let decorationMark = "@"
+
+// addExports adds to known what the libraries at the places of the reports export.
+function addExports(mutates known ExportedNames, reports LibraryReports, libraries project.CountList)
+	for place in libraries 'libraries'
+		match reportAt(reports, place: place).answer 'answer'
+			read(_, exported, _) then known.add(exported.listed)
+			otherTarget then continue 'libraries'
+			unread then continue 'libraries'
+			contested then continue 'libraries'
+		end 'answer'
+	end 'libraries'
+end 'addExports'
+
+// nearestNames are the names of known that are offered in the place of wanted, which it does not hold.
+function nearestNames(wanted String, known ExportedNames) returns NearestNames
+	var near = ast.StringList.create(0)
+	for suffix in characterSetSuffixes 'suffixes'
+		let suffixed = "{wanted}{suffix}"
+		if known.has(suffixed) then near.push(suffixed)
+	end 'suffixes'
+	let underscored = "{linkerUnderscore}{wanted}"
+	if known.has(underscored) then near.push(underscored)
+	if wanted.startsWith(linkerUnderscore) 'bare'
+		let bare = afterPrefix(wanted, prefix: linkerUnderscore)
+		if known.has(bare) then near.push(bare.clone())
+	end 'bare'
+	var decorated = ast.StringList.create(0)
+	var cpp = ast.StringList.create(0)
+	for name in known.listed 'names'
+		if isDecorationOf(name, wanted: wanted) then decorated.push(name.clone())
+		if name.contains(wanted) and cppFunctionName(name).holds(wanted) then cpp.push(name.clone())
+	end 'names'
+	decorated.sort()
+	near.append(decorated)
+	if near.isEmpty() and cpp.isEmpty() then near = closestNames(wanted, names: known.listed)
+	while near.count() > mostNearestNames 'most'
+		_ = near.pop()
+	end 'most'
+	var symbol = Option.none as Option with String
+	cpp.sort()
+	for first in cpp 'symbols'
+		if near.count() < mostNearestNames then symbol = Option.some(first.clone())
+		break 'symbols'
+	end 'symbols'
+	return NearestNames.make(near, cppSymbol: symbol)
+end 'nearestNames'
+
+function isDecorationOf(name String, wanted String) returns bool
+	let rest = try name.cutPrefix(wanted) otherwise return false
+	let digits = try rest.cutPrefix(decorationMark) otherwise return false
+	if digits == "" then return false
+	for i in 0 upto digits.byteLength() 'digits'
+		if not isDigitByte(digits.byteAt(i)) then return false
+	end 'digits'
+	return true
+end 'isDecorationOf'
+
+function isDigitByte(b Byte) returns bool
+	return b >= '0' and b <= '9'
+end 'isDigitByte'
+
+// NearName is a name and how many letters it is from the wanted one.
+type NearName
+	var name as String
+	var changes as Count
+
+	static function make(consumes name String, changes Count) returns Self
+		return Self{name: name, changes: changes}
+	end 'make'
+end 'NearName'
+
+typealias NearNames = Array with NearName
+
+function nearer(a NearName, changes Count, name String) returns bool
+	if a.changes != changes then return a.changes < changes
+	return diag.stringLess(a.name, b: name)
+end 'nearer'
+
+// closestNames are the names, at most mostNearestNames, that are fewest letters from wanted and no more than a part of its
+// length, the nearer first and names as near in their order. A C++ symbol is none of them.
+function closestNames(wanted String, names ast.StringList) returns ast.StringList
+	var closest = NearNames.create(0)
+	var limit = wanted.byteLength() / lettersPerChange
+	var row = project.CountList.create(0)
+	for name in names 'names'
+		if isMangled(name) then continue 'names'
+		let within = changesWithin(wanted, b: name, limit: limit, row: row)
+		if not within.isSome() then continue 'names'
+		let changes = within.unwrap()
+		var at = 0 as Count
+		while at < closest.count() and nearer(closest.get(at), changes: changes, name: name) 'place'
+			at = table.successor(at)
+		end 'place'
+		closest.insert(at, value: NearName.make(name.clone(), changes: changes))
+		if closest.count() > mostNearestNames then _ = closest.pop()
+		if closest.count() == mostNearestNames then limit = closest.last().changes
+	end 'names'
+	var listed = ast.StringList.create(0)
+	for near in closest 'closest'
+		listed.push(near.name.clone())
+	end 'closest'
+	return listed
+end 'closestNames'
+
+// changesWithin is how many letters are added, dropped or changed to make b of a, or none where that is more than limit. row is
+// the room of the work, kept from one name to the next.
+function changesWithin(a String, b String, limit Count, mutates row project.CountList) returns Option with Count
+	let lengthA = a.byteLength()
+	let lengthB = b.byteLength()
+	let apart = try lengthA - lengthB otherwise try lengthB - lengthA otherwise panic("driver: two counts of which neither is the greater")
+	if apart > limit then return Option.none
+	row.clear()
+	for j in 0 to lengthB 'first'
+		row.push(j)
+	end 'first'
+	for i in 1 to lengthA 'rows'
+		let letter = a.byteAt(table.predecessor(i))
+		var diagonal = table.predecessor(i)
+		var left = i
+		var least = i
+		for j in 1 to lengthB 'columns'
+			let above = try row.get(j) otherwise panic("driver: a column past the row")
+			var best = diagonal if letter == b.byteAt(table.predecessor(j)) else table.successor(diagonal)
+			if table.successor(above) < best then best = table.successor(above)
+			if table.successor(left) < best then best = table.successor(left)
+			try row.set(j, value: best) otherwise panic("driver: a column past the row")
+			diagonal = above
+			left = best
+			if best < least then least = best
+		end 'columns'
+		if least > limit then return Option.none
+	end 'rows'
+	let changes = try row.last() otherwise panic("driver: a row that holds no column")
+	if changes > limit then return Option.none
+	return Option.some(changes)
+end 'changesWithin'
+
+let itaniumPrefix = "_Z"
+
+let microsoftPrefix = "?"
+
+// After the prefix, `?$` starts a template's name.
+let microsoftTemplateMark = "$"
+
+let microsoftNameEnd = "@"
+
+let microsoftScopeEnd = "@@"
+
+function isMangled(symbol String) returns bool
+	return symbol.startsWith(itaniumPrefix) or symbol.startsWith(microsoftPrefix)
+end 'isMangled'
+
+// cppFunctionName is the name of the function that a C++ symbol names, or none for a symbol of data, of an operator, of a
+// constructor or of a destructor, and for one that is not C++.
+function cppFunctionName(symbol String) returns Option with String
+	if symbol.startsWith(itaniumPrefix) then return itaniumFunctionName(symbol)
+	if symbol.startsWith(microsoftPrefix) then return microsoftFunctionName(symbol)
+	return Option.none
+end 'cppFunctionName'
+
+// microsoftFunctionName reads `?name@scope@@<code>`: the code of a function is a capital letter, and of data a digit. A
+// template's name follows `??$`, and its arguments stand before the end of its scope.
+function microsoftFunctionName(symbol String) returns Option with String
+	var rest = afterPrefix(symbol, prefix: microsoftPrefix).clone()
+	var template = false
+	if rest.startsWith(microsoftPrefix) 'special'
+		let after = afterPrefix(rest, prefix: microsoftPrefix).clone()
+		if not after.startsWith(microsoftTemplateMark) then return Option.none
+		rest = afterPrefix(after, prefix: microsoftTemplateMark).clone()
+		template = true
+	end 'special'
+	let parts = rest.split(microsoftNameEnd)
+	let name = (try parts.first() otherwise return Option.none).clone()
+	if name == "" then return Option.none
+	let scopes = rest.split(microsoftScopeEnd)
+	for (i, piece) in scopes.enumerated() 'pieces'
+		if i == 0 then continue 'pieces'
+		if piece.byteLength() > 0 and piece.byteAt(0) >= 'A' and piece.byteAt(0) <= 'Z' then return Option.some(name)
+		if not template then return Option.none
+	end 'pieces'
+	return Option.none
+end 'microsoftFunctionName'
+
+// `_` ends an index of the Itanium C++ ABI, and `E` a part that holds others.
+let indexEndByte = 95 as Byte
+
+let partEndByte = 69 as Byte
+
+// Mangled reads a name of the Itanium C++ ABI from a place in it.
+type Mangled
+	var text as String
+	var at as Count
+
+	static function make(consumes text String, at Count) returns Self
+		return Self{text: text, at: at}
+	end 'make'
+
+	// peek is the byte at the place, or 0 past the end.
+	function peek() returns Byte
+		if at >= text.byteLength() then return 0
+		return text.byteAt(at)
+	end 'peek'
+
+	function ended() returns bool
+		return at >= text.byteLength()
+	end 'ended'
+
+	function advance(mutates self)
+		at = table.successor(at)
+	end 'advance'
+
+	// number is the decimal number at the place. It grows no further than the length of the text, past which no name's length is.
+	function number(mutates self) returns Count
+		var value = 0 as Count
+		while isDigitByte(self.peek()) 'digits'
+			if value <= text.byteLength() then value = try value * 10 + (self.peek() - '0') as Count otherwise panic("driver: a length past a Count")
+			self.advance()
+		end 'digits'
+		return value
+	end 'number'
+
+	// sourceName is `<length><name>`, or none where the length runs past the end. A number that `_` ends is no name's length.
+	function sourceName(mutates self) returns Option with String
+		let length = self.number()
+		if self.peek() == '_' 'index'
+			self.advance()
+			return Option.some("")
+		end 'index'
+		let finish = try at + length otherwise panic("driver: a name past a Count")
+		if finish > text.byteLength() then return Option.none
+		let name = text.sliceBytes(at, endPos: finish).clone()
+		at = finish
+		return Option.some(name)
+	end 'sourceName'
+
+	function skipPast(mutates self, last Byte)
+		while not self.ended() 'skip'
+			let b = self.peek()
+			self.advance()
+			if b == last then return
+		end 'skip'
+	end 'skipPast'
+
+	// skipSubstitution passes `S_`, `S<seq>_` or the two letters of a standard one.
+	function skipSubstitution(mutates self)
+		self.advance()
+		let b = self.peek()
+		if b == '_' or isDigitByte(b) or (b >= 'A' and b <= 'Z') 'numbered'
+			self.skipPast(indexEndByte)
+			return
+		end 'numbered'
+		self.advance()
+	end 'skipSubstitution'
+
+	// skipArguments passes the template arguments that open at the place, with all that they hold, and is false where they do not
+	// close.
+	function skipArguments(mutates self) returns bool
+		var depth = 0 as Count
+		while not self.ended() 'arguments'
+			let b = self.peek()
+			if isDigitByte(b) 'named'
+				if not self.sourceName().isSome() then return false
+				continue 'arguments'
+			end 'named'
+			if b == 'S' 'substitution'
+				self.skipSubstitution()
+				continue 'arguments'
+			end 'substitution'
+			self.advance()
+			if b == 'T' 'parameter'
+				self.skipPast(indexEndByte)
+			end 'parameter' else if b == 'L' 'literal'
+				// `L_Z` holds a whole name, which `E` closes.
+				if self.peek() == '_' 'external'
+					depth = table.successor(depth)
+					continue 'arguments'
+				end 'external'
+				if isDigitByte(self.peek()) and not self.sourceName().isSome() then return false
+				self.skipPast(partEndByte)
+			end 'literal' else if b == 'D' 'builtin'
+				// `Dt` and `DT` open a `decltype` that `E` closes; every other letter after `D` names a type.
+				if self.peek() == 't' or self.peek() == 'T' then depth = table.successor(depth)
+				self.advance()
+			end 'builtin' else if opensToE(b) 'opens'
+				depth = table.successor(depth)
+			end 'opens' else if b == 'E' 'closes'
+				depth = try depth - 1 otherwise return false
+				if depth == 0 then return true
+			end 'closes'
+		end 'arguments'
+		return false
+	end 'skipArguments'
+end 'Mangled'
+
+// opensToE is whether the letter opens a part of a mangled name that `E` closes.
+function opensToE(b Byte) returns bool
+	return b == 'I' or b == 'N' or b == 'X' or b == 'J' or b == 'F' or b == 'Z'
+end 'opensToE'
+
+// itaniumFunctionName reads the name of `_Z<name><parameters>`, whose parameters only a function has: the last name of a nested
+// one, `_ZN<scopes><name>E`.
+function itaniumFunctionName(symbol String) returns Option with String
+	var read = Mangled.make(symbol.clone(), at: itaniumPrefix.byteLength())
+	// `L` marks a name of one translation unit.
+	if read.peek() == 'L' then read.advance()
+	if read.peek() == 'N' then return nestedFunctionName(read)
+	if read.peek() == 'S' 'standard'
+		read.advance()
+		if read.peek() != 't' then return Option.none
+		read.advance()
+	end 'standard'
+	if not isDigitByte(read.peek()) then return Option.none
+	var name as String
+	match consumes read.sourceName() 'name'
+		some(found) then name = found
+		none then return Option.none
+	end 'name'
+	while read.peek() == 'B' 'tags'
+		read.advance()
+		if not read.sourceName().isSome() then return Option.none
+	end 'tags'
+	if read.peek() == 'I' and not read.skipArguments() then return Option.none
+	if read.ended() then return Option.none
+	return Option.some(name)
+end 'itaniumFunctionName'
+
+function nestedFunctionName(consumes reading Mangled) returns Option with String
+	var read = reading
+	read.advance()
+	// The qualifiers of a member function.
+	while read.peek() == 'r' or read.peek() == 'V' or read.peek() == 'K' or read.peek() == 'R' or read.peek() == 'O' 'qualifiers'
+		read.advance()
+	end 'qualifiers'
+	var last = Option.none as Option with String
+	while not read.ended() 'parts'
+		let b = read.peek()
+		if b == 'E' 'closes'
+			read.advance()
+			if read.ended() then return Option.none
+			return last
+		end 'closes'
+		if isDigitByte(b) 'named'
+			last = read.sourceName()
+			if not last.isSome() then return Option.none
+		end 'named' else if b == 'I' 'arguments'
+			if not read.skipArguments() then return Option.none
+		end 'arguments' else if b == 'B' 'tag'
+			read.advance()
+			if not read.sourceName().isSome() then return Option.none
+		end 'tag' else if b == 'S' 'substitution'
+			read.skipSubstitution()
+			last = Option.none as Option with String
+		end 'substitution' else if b == 'T' 'parameter'
+			read.skipPast(indexEndByte)
+			last = Option.none as Option with String
+		end 'parameter' else 'other'
+			return Option.none
+		end 'other'
+	end 'parts'
+	return Option.none
+end 'nestedFunctionName'

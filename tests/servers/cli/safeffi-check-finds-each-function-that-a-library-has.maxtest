@@ -1,0 +1,31 @@
+let FoundCaseDirName = "cli-safeffi-check-finds-each-function-that-a-library-has"
+
+function twoFunctions() returns String
+	return safeffiProgram(foreignTypeLines("Totals", libraries: "\"total.dll\"", functions: ["total", "total_of_every_row"]))
+end 'twoFunctions'
+
+test 'safeffi check of a program whose library has every function says so and exits 0'
+	let checking = SafeffiCase.staged("{FoundCaseDirName}-named", program: twoFunctions(), libraries: ["total.dll"])
+	checking.expect(checking.run([librarySpelledBeside("total.dll")]), exitCode: 0, stdout: "total.dll (../total.dll): 2 of 2 functions found\n", stderr: "", what: "`maxon safeffi check` of a library that has every function")
+	checking.discard()
+end 'safeffi check of a program whose library has every function says so and exits 0'
+
+test 'safeffi check reads a plain name from beside the source file'
+	let checking = SafeffiCase.staged("{FoundCaseDirName}-beside", program: twoFunctions(), libraries: StringArray.create(0))
+	checking.stageWithin("total.dll", content: checkedLibraryBytes("total.dll"))
+	let ran = checking.run(StringArray.create(0))
+	checking.removeWithin("total.dll")
+	checking.expect(ran, exitCode: 0, stdout: "total.dll (total.dll): 2 of 2 functions found\n", stderr: "", what: "`maxon safeffi check` of a library beside the source file")
+	checking.discard()
+end 'safeffi check reads a plain name from beside the source file'
+
+#if os(Windows)
+	test 'safeffi check of the system C runtime finds cos and atoi'
+		let program = safeffiProgram(foreignTypeLines("Crt", libraries: "\"ucrtbase.dll\"", functions: ["cos", "atoi"]))
+		let checking = SafeffiCase.staged("{FoundCaseDirName}-crt", program: program, libraries: StringArray.create(0))
+		let systemRoot = try Process.environmentVariable("SystemRoot") otherwise panic("the gate could not run — SystemRoot is not set")
+		let found = FilePath.toSlash("{systemRoot}/System32/ucrtbase.dll")
+		checking.expect(checking.run(StringArray.create(0)), exitCode: 0, stdout: "ucrtbase.dll ({found}): 2 of 2 functions found\n", stderr: "", what: "`maxon safeffi check` of ucrtbase.dll")
+		checking.discard()
+	end 'safeffi check of the system C runtime finds cos and atoi'
+#endif

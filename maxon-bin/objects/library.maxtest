@@ -15,6 +15,10 @@ let machoCpp = "librow-cpp-macho-arm64.dylib"
 
 let machoForward = "libforward-macho-arm64.dylib"
 
+let machoData = "libtotal-macho-arm64-data.dylib"
+
+let machoDataArchive = "libtotal-macho-arm64-data.a"
+
 let elfVersions = "libtotal-elf-arm64-versions.so"
 
 let peX64 = "total.dll"
@@ -120,6 +124,13 @@ test 'a Mach-O library without an export trie answers by its symbol table'
 	Expect.equal(answerOf(withoutTrie(fixture(machoForward))), expected: "macho for arm64 | arm64/macOS @rpath/libforward-macho-arm64.dylib: total_again total_of_every_row_forward + @rpath/librow-cpp-macho-arm64.dylib")
 end 'a Mach-O library without an export trie answers by its symbol table'
 
+test 'a Mach-O variable is no name, and a function in a section that the source names is one'
+	let library = "macho for arm64 | arm64/macOS @rpath/libtotal-macho-arm64-data.dylib: total total_in_env"
+	try expectAnswer(machoData, expected: library)
+	Expect.equal(answerOf(withoutTrie(fixture(machoData))), expected: library)
+	try expectAnswer(machoDataArchive, expected: "archive for arm64 | arm64/macOS -: total total_in_env")
+end 'a Mach-O variable is no name, and a function in a section that the source names is one'
+
 test 'the sections of an ELF file, none where it has no section headers'
 	let file = fixture(elfX64)
 	var table = try elfSectionsOf(file, image: target.wholeFile(file)) otherwise panic("objects test: the sections are not read")
@@ -139,16 +150,23 @@ test 'an ELF name is one that dlsym gives the address of a function for'
 	try expectAnswer(elfVersions, expected: "elf for arm64 | arm64/Linux libtotal-elf-arm64-versions.so: total_both total_default total_untyped")
 end 'an ELF name is one that dlsym gives the address of a function for'
 
-test 'a Mach-O export of a thread\'s variable, or of a constant, is no name'
-	Expect.equal(answerOf(dylibOfTrie(trieOfKinds())), expected: "macho for arm64 | arm64/macOS -: call")
-end 'a Mach-O export of a thread\'s variable, or of a constant, is no name'
+test 'a Mach-O export of a variable, or of a constant, is no name'
+	Expect.equal(answerOf(dylibOfTrie(trieOfKinds())), expected: "macho for arm64 | arm64/macOS -: call resolved")
+end 'a Mach-O export of a variable, or of a constant, is no name'
 
 test 'a Mach-O common symbol, or an absolute one, is no name'
-	let library = dylibOfKinds()
+	let library = dylibOfKinds(1)
 	Expect.equal(answerOf(library), expected: "macho for arm64 | arm64/macOS -: here")
 	let object = patched(library, at: machoFileTypeAt, width: 4, value: machoTypeObject)
 	Expect.equal(answerOf(archiveOf(object)), expected: "archive for arm64 | arm64/macOS -: here")
 end 'a Mach-O common symbol, or an absolute one, is no name'
+
+test 'a Mach-O symbol of a section that the file does not have is damaged'
+	for number in [0, 3] 'numbers'
+		let answer = answerOf(dylibOfKinds(number))
+		Expect.equal(answer.contains("a symbol's section, which the file does not have"), expected: true)
+	end 'numbers'
+end 'a Mach-O symbol of a section that the file does not have is damaged'
 
 test 'an import of a variable or a constant is no name'
 	let file = fixture(importX64)
@@ -341,17 +359,189 @@ test 'a damaged file is refused with its place'
 	Expect.equal(answerOf(cut), expected: "it is damaged: at offset 64, past the end of what holds it: the program headers")
 end 'a damaged file is refused with its place'
 
+test 'a Mach-O file of more sections than a symbol numbers is damaged'
+	let sections = 256
+	var command = ByteArray.create(0)
+	target.pushU32(command, v: target.lcSegment64)
+	target.pushU32(command, v: target.segmentCommandBaseSize + sections * target.sectionHeaderSize)
+	pushName(command, name: target.machoTextSegment)
+	for _ in 0 upto 4 'memory'
+		target.pushU64(command, v: 0)
+	end 'memory'
+	for word in [5, 5, sections, 0] 'rest'
+		target.pushU32(command, v: word)
+	end 'rest'
+	for _ in 0 upto sections 'headers'
+		pushSection(command, name: "__text", address: craftedCodeAt, flags: 0)
+	end 'headers'
+	let answer = answerOf(dylib(command, contents: ByteArray.create(0)))
+	Expect.equal(answer.contains("more segments or sections than a symbol can number"), expected: true)
+end 'a Mach-O file of more sections than a symbol numbers is damaged'
+
 test 'an export trie that points into itself ends'
 	// A root that is no name and has one edge, "a", back to the root.
 	let answer = answerOf(dylibOfTrie(trieBytes([0, 1, 0x61, 0, 0])))
-	Expect.equal(answer, expected: "it is damaged: at offset 48, not as a file can have it: a second way to a node of the export trie")
+	Expect.equal(answer, expected: "it is damaged: at offset {craftedContentsAt(trieCommandBytes)}, not as a file can have it: a second way to a node of the export trie")
 end 'an export trie that points into itself ends'
 
 test 'names that outgrow the file are refused, from a symbol table and from an export trie'
-	let tooLong = "a name that makes the file's names longer than the file allows"
 	Expect.equal(answerOf(dylibOfOneName(100, length: 1000)).contains(tooLong), expected: true)
 	Expect.equal(answerOf(dylibOfTrie(forkedTrie(1000, names: 200))).contains(tooLong), expected: true)
 end 'names that outgrow the file are refused, from a symbol table and from an export trie'
+
+test 'the names of the members of an archive are charged, those that start as a symbol map does too'
+	var long = "__.SYMDEF".toByteArray()
+	for _ in 0 upto 2000 'letters'
+		long.push('x')
+	end 'letters'
+	long.append("/\n".toByteArray())
+	var file = archiveMagic.toByteArray()
+	appendMember(file, name: longNamesMember, data: long)
+	for _ in 0 upto 100 'members'
+		appendMember(file, name: "/0", data: ByteArray.create(0))
+	end 'members'
+	Expect.equal(answerOf(file).contains(tooLong), expected: true)
+end 'the names of the members of an archive are charged, those that start as a symbol map does too'
+
+test 'an import library of GNU form charges the name of its DLL for each import of it'
+	Expect.equal(answerOf(gnuImportLibrary(20, functions: 100)).contains("x64/Windows dddddddddddddddddddd.dll: f000000"), expected: true)
+	Expect.equal(answerOf(gnuImportLibrary(10000, functions: 100)).contains(tooLong), expected: true)
+end 'an import library of GNU form charges the name of its DLL for each import of it'
+
+test 'the names of a text stub are charged for each target that they are gathered for'
+	var targets = ast.StringList.create(0)
+	for i in 0 upto 64 'targets'
+		targets.push("a{i}-macos")
+	end 'targets'
+	var symbols = ast.StringList.create(0)
+	for i in 0 upto 500 'symbols'
+		symbols.push("_s{i}")
+	end 'symbols'
+	let all = targets.joined(separator: ", ")
+	let head = "--- !tapi-tbd\ntbd-version: 4\ntargets: [ {all} ]\ninstall-name: total.dll\n"
+	for block in ["exports:\n  - targets: [ {all} ]\n    symbols", "reexported-libraries:\n  - targets: [ {all} ]\n    libraries"] 'blocks'
+		let answer = answerOf(stub("{head}{block}: [ {symbols.joined(separator: ", ")} ]\n...\n"))
+		Expect.equal(answer, expected: "it is damaged: at line 6: {tooLong}")
+	end 'blocks'
+end 'the names of a text stub are charged for each target that they are gathered for'
+
+let tooLong = "a name that makes the file's names longer than the file allows"
+
+// appendMember puts a member at the end of an archive.
+function appendMember(mutates file ByteArray, name String, data ByteArray)
+	for (field, width) in [(name.clone(), memberNameBytes), ("0", 12), ("0", 6), ("0", 6), ("644", 8), ("{data.count()}", memberSizeBytes)] 'fields'
+		var padded = field.clone()
+		while padded.byteLength() < width 'padding'
+			padded = "{padded} "
+		end 'padding'
+		file.append(padded.toByteArray())
+	end 'fields'
+	file.append("`\n".toByteArray())
+	file.append(data.clone())
+	if data.count() mod 2 == 1 then file.append("\n".toByteArray())
+end 'appendMember'
+
+// appendShortName puts a name of at most eight bytes into a field of a COFF object, padded with NULs.
+function appendShortName(mutates object ByteArray, name String)
+	object.append(name.toByteArray())
+	for _ in name.byteLength() upto coffSectionNameBytes 'padding'
+		object.push(0)
+	end 'padding'
+end 'appendShortName'
+
+type CraftedSection
+	var name as String
+	var bytes as ByteArray
+
+	static function make(name String, consumes bytes ByteArray) returns CraftedSection
+		return CraftedSection{name: name.clone(), bytes: bytes}
+	end 'make'
+end 'CraftedSection'
+
+typealias CraftedSections = Array with CraftedSection
+
+// CraftedSymbol is an external symbol, in the section of a number that counts from 1, or in none.
+type CraftedSymbol
+	var name as String
+	var section as Count
+
+	static function make(name String, section Count) returns CraftedSymbol
+		return CraftedSymbol{name: name.clone(), section: section}
+	end 'make'
+end 'CraftedSymbol'
+
+typealias CraftedSymbols = Array with CraftedSymbol
+
+// coffObjectOf is a COFF object of x64.
+function coffObjectOf(sections CraftedSections, symbols CraftedSymbols) returns ByteArray
+	var object = ByteArray.create(0)
+	var dataAt = target.sum(coffHeaderBytes, b: target.product(sections.count(), b: target.peSectionHeaderSize))
+	var symbolsAt = dataAt
+	for section in sections 'sizes'
+		symbolsAt = target.sum(symbolsAt, b: section.bytes.count())
+	end 'sizes'
+	target.pushU16(object, v: target.peMachineX64)
+	target.pushU16(object, v: sections.count())
+	target.pushU32(object, v: 0)
+	target.pushU32(object, v: symbolsAt)
+	target.pushU32(object, v: symbols.count())
+	target.pushU32(object, v: 0)
+	for section in sections 'headers'
+		appendShortName(object, name: section.name)
+		for word in [0, 0, section.bytes.count(), dataAt, 0, 0, 0, 0] 'words'
+			target.pushU32(object, v: word)
+		end 'words'
+		dataAt = target.sum(dataAt, b: section.bytes.count())
+	end 'headers'
+	for section in sections 'bytes'
+		object.append(section.bytes.clone())
+	end 'bytes'
+	for symbol in symbols 'symbols'
+		appendShortName(object, name: symbol.name)
+		target.pushU32(object, v: 0)
+		target.pushU16(object, v: symbol.section)
+		target.pushU16(object, v: 0)
+		object.push(coffClassExternal as Byte)
+		object.push(0)
+	end 'symbols'
+	// A string table of nothing but its own size.
+	target.pushU32(object, v: 4)
+	return object
+end 'coffObjectOf'
+
+// gnuImportLibrary is an import library of GNU's form of a DLL whose name has length letters before `.dll`, and of a count of
+// functions.
+function gnuImportLibrary(length Count, functions Count) returns ByteArray
+	var dll = ByteArray.create(0)
+	for _ in 0 upto length 'letters'
+		dll.push('d')
+	end 'letters'
+	dll.append(".dll".toByteArray())
+	dll.push(0)
+	var file = archiveMagic.toByteArray()
+	appendMember(file, name: "h.o/", data: coffObjectOf([CraftedSection.make(".idata$2", bytes: zeros(20))], symbols: [CraftedSymbol.make("__head_x", section: 1), CraftedSymbol.make("x_iname", section: 0)]))
+	appendMember(file, name: "t.o/", data: coffObjectOf([CraftedSection.make(".idata$7", bytes: dll)], symbols: [CraftedSymbol.make("x_iname", section: 1)]))
+	for i in 0 upto functions 'functions'
+		var name = "f{i}"
+		while name.byteLength() < 7 'padding'
+			name = "f0{name.sliceBytes(1, endPos: name.byteLength())}"
+		end 'padding'
+		var imported = ByteArray.create(0)
+		imported.push(0)
+		imported.push(0)
+		imported.append(name.toByteArray())
+		imported.push(0)
+		let sections = [CraftedSection.make(".idata$7", bytes: zeros(4)), CraftedSection.make(".idata$6", bytes: imported)]
+		appendMember(file, name: "f.o/", data: coffObjectOf(sections, symbols: [CraftedSymbol.make(name, section: 1), CraftedSymbol.make("__head_x", section: 0)]))
+	end 'functions'
+	return file
+end 'gnuImportLibrary'
+
+function zeros(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(count)
+	return bytes
+end 'zeros'
 
 // patched is a copy of a file with one field written.
 function patched(file ByteArray, at Count, width Count, value Count) returns ByteArray
@@ -441,12 +631,57 @@ end 'pushBig'
 
 let fixtureCpuArm64 = 0x0100000C as Count
 
-// dylib is a Mach-O library of arm64 with one load command, followed by what that command names.
+// Where a crafted library's constants and its code are loaded, and how much each takes.
+let craftedConstantsAt = 0 as Count
+
+let craftedCodeAt = 64 as Count
+
+let craftedSectionBytes = 64 as Count
+
+let craftedSegmentBytes = target.segmentCommandBaseSize + 2 * target.sectionHeaderSize
+
+// textSegment is the command of a __TEXT segment with a section of code and one of constants.
+function textSegment() returns ByteArray
+	var command = ByteArray.create(0)
+	target.pushU32(command, v: target.lcSegment64)
+	target.pushU32(command, v: craftedSegmentBytes)
+	pushName(command, name: target.machoTextSegment)
+	// Its address and size, its place and size in the file, the protections, the count of sections and no flags.
+	for quad in [0, 0x4000, 0, 0] 'memory'
+		target.pushU64(command, v: quad)
+	end 'memory'
+	for word in [5, 5, 2, 0] 'rest'
+		target.pushU32(command, v: word)
+	end 'rest'
+	pushSection(command, name: "__text", address: craftedCodeAt, flags: machoSectionInstructions)
+	pushSection(command, name: "__const", address: craftedConstantsAt, flags: 0)
+	return command
+end 'textSegment'
+
+function pushName(mutates bytes ByteArray, name String)
+	bytes.append(name.toByteArray())
+	for _ in name.byteLength() upto target.machoNameFieldBytes 'padding'
+		bytes.push(0)
+	end 'padding'
+end 'pushName'
+
+function pushSection(mutates bytes ByteArray, name String, address Count, flags Count)
+	pushName(bytes, name: name)
+	pushName(bytes, name: target.machoTextSegment)
+	target.pushU64(bytes, v: address)
+	target.pushU64(bytes, v: craftedSectionBytes)
+	for word in [0, 0, 0, 0, flags, 0, 0, 0] 'words'
+		target.pushU32(bytes, v: word)
+	end 'words'
+end 'pushSection'
+
+// dylib is a Mach-O library of arm64 with a segment of code and one other load command, followed by what that command names.
 function dylib(command ByteArray, contents ByteArray) returns ByteArray
 	var file = ByteArray.create(0)
-	for word in [target.mhMagic64, fixtureCpuArm64, 0, machoTypeDylib, 1, command.count(), 0, 0] 'header'
+	for word in [target.mhMagic64, fixtureCpuArm64, 0, machoTypeDylib, 2, target.sum(craftedSegmentBytes, b: command.count()), 0, 0] 'header'
 		target.pushU32(file, v: word)
 	end 'header'
+	file.append(textSegment())
 	file.append(command.clone())
 	file.append(contents.clone())
 	return file
@@ -454,9 +689,14 @@ end 'dylib'
 
 let trieCommandBytes = 16 as Count
 
+// Where what a crafted library's one other command names starts, past a command of a size.
+function craftedContentsAt(commandBytes Count) returns Count
+	return target.sum(target.sum(target.machHeaderSize, b: craftedSegmentBytes), b: commandBytes)
+end 'craftedContentsAt'
+
 function dylibOfTrie(trie ByteArray) returns ByteArray
 	var command = ByteArray.create(0)
-	for word in [lcDyldExportsTrie, trieCommandBytes, target.sum(target.machHeaderSize, b: trieCommandBytes), trie.count()] 'words'
+	for word in [lcDyldExportsTrie, trieCommandBytes, craftedContentsAt(trieCommandBytes), trie.count()] 'words'
 		target.pushU32(command, v: word)
 	end 'words'
 	return dylib(command, contents: trie)
@@ -506,12 +746,13 @@ function forkedTrie(prefix Count, names Count) returns ByteArray
 	for i in 0 upto names 'edges'
 		trie.push(try target.sum(1, b: i) as Byte otherwise panic("objects test: an edge past a byte"))
 		trie.push(0)
-		pushPaddedUleb(trie, value: target.sum(leavesAt, b: target.product(i, b: 3)))
+		pushPaddedUleb(trie, value: target.sum(leavesAt, b: target.product(i, b: trieLeafBytes)))
 	end 'edges'
 	for _ in 0 upto names 'leaves'
-		// A terminal of one byte, then no child.
-		trie.push(1)
+		// A terminal of two bytes, its flags and its address, then no child.
+		trie.push(2)
 		trie.push(0)
+		trie.push(craftedCodeAt as Byte)
 		trie.push(0)
 	end 'leaves'
 	return trie
@@ -521,7 +762,7 @@ let symtabCommandBytes = 24 as Count
 
 // dylibOfOneName is a library whose symbol table gives one long name again and again.
 function dylibOfOneName(symbols Count, length Count) returns ByteArray
-	let symbolsAt = target.sum(target.machHeaderSize, b: symtabCommandBytes)
+	let symbolsAt = craftedContentsAt(symtabCommandBytes)
 	let stringsAt = target.sum(symbolsAt, b: target.product(symbols, b: machoSymbolBytes))
 	var command = ByteArray.create(0)
 	for word in [lcSymtab, symtabCommandBytes, symbolsAt, symbols, stringsAt, target.sum(length, b: 1)] 'words'
@@ -624,17 +865,7 @@ end 'exportHeaderAt'
 // archiveOf is an archive of one member, x.o.
 function archiveOf(data ByteArray) returns ByteArray
 	var file = archiveMagic.toByteArray()
-	for field in ["x.o/            ", "0           ", "0     ", "0     ", "644     "] 'fields'
-		file.append(field.toByteArray())
-	end 'fields'
-	var size = "{data.count()}"
-	while size.byteLength() < memberSizeBytes 'padded'
-		size = "{size} "
-	end 'padded'
-	file.append(size.toByteArray())
-	file.append("`\n".toByteArray())
-	file.append(data.clone())
-	if data.count() mod 2 == 1 then file.append("\n".toByteArray())
+	appendMember(file, name: "x.o/", data: data)
 	return file
 end 'archiveOf'
 
@@ -668,18 +899,19 @@ function coffWithLongSection(name String) returns ByteArray
 	return bytes
 end 'coffWithLongSection'
 
-// trieOfKinds is a root with an edge to a leaf for a symbol of each kind: a function, a thread's variable and a constant.
+// trieOfKinds is a root with an edge to a leaf for a symbol of each kind: a function, a variable among the constants, one
+// behind a resolver, whose stub's place is not looked at, a thread's variable and a constant of no place.
 function trieOfKinds() returns ByteArray
-	let labels = ["_call", "_thread", "_fixed"]
+	let labels = ["_call", "_table", "_resolved", "_thread", "_fixed"]
 	// The kinds as a terminal's flags say them, and each one's value.
-	let flags = [0, 1, 2]
-	let values = [1, 1, 5]
+	let flags = [0, 0, machoExportStubAndResolver, 1, 2]
+	let values = [craftedCodeAt, craftedConstantsAt, craftedConstantsAt, craftedCodeAt, craftedCodeAt]
 	// The root has no terminal, then its edges: each its letters, a NUL and the leaf's offset.
 	var leafAt = 2 as Count
 	for label in labels 'sizes'
 		leafAt = target.sum(leafAt, b: target.sum(label.byteLength(), b: 2))
 	end 'sizes'
-	var trie = trieBytes([0, 3])
+	var trie = trieBytes([0, 5])
 	for label in labels 'edges'
 		trie.append(label.toByteArray())
 		trie.push(0)
@@ -691,8 +923,8 @@ function trieOfKinds() returns ByteArray
 		let flag = try flags.get(i) otherwise panic("objects test: a leaf without flags")
 		let value = try values.get(i) otherwise panic("objects test: a leaf without a value")
 		trie.push(2)
-		trie.push(flag as Byte)
-		trie.push(value as Byte)
+		trie.push(try flag as Byte otherwise panic("objects test: flags past a byte"))
+		trie.push(try value as Byte otherwise panic("objects test: a value past a byte"))
 		trie.push(0)
 	end 'leaves'
 	return trie
@@ -702,7 +934,7 @@ let trieLeafBytes = 4 as Count
 
 // dylibOfKinds is a library without an export trie whose symbol table holds a function, two absolute symbols, of value zero
 // and of another, and a common one.
-function dylibOfKinds() returns ByteArray
+function dylibOfKinds(sectionNumber Count) returns ByteArray
 	let names = ["_here", "_zero", "_fixed", "_common"]
 	// External ones: of a section, absolute, absolute, and undefined with the size of a common one.
 	let types = [0x0F, 0x03, 0x03, 0x01]
@@ -712,13 +944,13 @@ function dylibOfKinds() returns ByteArray
 	for i in 0 upto names.count() 'symbols'
 		target.pushU32(symbols, v: strings.count())
 		target.pushU8(symbols, v: try types.get(i) otherwise panic("objects test: a symbol without a type"))
-		target.pushU8(symbols, v: 1)
+		target.pushU8(symbols, v: sectionNumber)
 		target.pushU16(symbols, v: 0)
 		target.pushU64(symbols, v: try values.get(i) otherwise panic("objects test: a symbol without a value"))
 		strings.append(names.get(i).toByteArray())
 		strings.push(0)
 	end 'symbols'
-	let symbolsAt = target.sum(target.machHeaderSize, b: symtabCommandBytes)
+	let symbolsAt = craftedContentsAt(symtabCommandBytes)
 	let stringsAt = target.sum(symbolsAt, b: symbols.count())
 	var command = ByteArray.create(0)
 	for word in [lcSymtab, symtabCommandBytes, symbolsAt, names.count(), stringsAt, strings.count()] 'words'

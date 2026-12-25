@@ -1,0 +1,126 @@
+let CheckedLibrariesDir = "tests/support/objects"
+
+let SafeffiProgramName = "window.maxon"
+
+let SafeffiCommandWord = "safeffi"
+
+let SafeffiVerb = "check"
+
+let X64WindowsFlag = "--target=x64-windows"
+
+let JsonOutputFlag = "--json"
+
+let NameEnd = 0 as Byte
+
+// OtherLetter is the digit `1`.
+let OtherLetter = 49 as Byte
+
+// NowhereReason is why a library that the x64-windows program declares and no file of the case gives is not read: a Windows host
+// searches the system's directories for that target.
+#if os(Windows)
+	let NowhereReason = "no file of this name is beside the source file or where the system looks"
+#else
+	let NowhereReason = "no file of this name is beside the source file, and the system's directories are searched for the host's own target alone"
+#endif
+
+// librarySpelledBeside is how a command run in the tree of a case names a library that is beside the tree.
+function librarySpelledBeside(name String) returns String
+	return "--library=../{name}"
+end 'librarySpelledBeside'
+
+function checkedLibraryBytes(name String) returns ByteArray
+	return harness.fileBytes(harness.checkoutFile("{CheckedLibrariesDir}/{name}"))
+end 'checkedLibraryBytes'
+
+// safeffiProgram is a program of one file that declares the foreign types, each a block of lines, and does nothing.
+function safeffiProgram(types StringArray) returns String
+	var lines = types.clone()
+	lines.append(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+	return harness.sourceText(lines)
+end 'safeffiProgram'
+
+// foreignTypeLines declares one foreign type over the libraries, as `has library` writes them, with each function taking nothing.
+function foreignTypeLines(name String, libraries String, functions StringArray) returns StringArray
+	var lines = ["foreign type {name} has library {libraries}"]
+	for called in functions 'functions'
+		lines.push("\tforeign function {called}() returns CInt")
+	end 'functions'
+	lines.push("end '{name}'")
+	lines.push("")
+	return lines
+end 'foreignTypeLines'
+
+// SafeffiCase is a program in a case's tree and the libraries that the command line names beside the tree.
+type SafeffiCase
+	let treeCase as harness.TreeCase
+	let files as harness.TreeFileArray
+
+	static function staged(caseDirName String, program String, libraries StringArray) returns SafeffiCase
+		let files = [harness.TreeFile.make(SafeffiProgramName, content: program)]
+		let treeCase = harness.TreeCase.staged(caseDirName, files: files)
+		let made = Self{treeCase: treeCase.clone(), files: files}
+		for library in libraries 'libraries'
+			made.stageBeside(library, content: checkedLibraryBytes(library))
+		end 'libraries'
+		return made
+	end 'staged'
+
+	// stageBeside writes a library beside the tree, where `librarySpelledBeside` names it.
+	function stageBeside(name String, content ByteArray)
+		harness.writeStagedBytes(treeCase.root.join(name), content: content)
+	end 'stageBeside'
+
+	// stageWithin writes a library beside the program, where a plain name is looked for first.
+	function stageWithin(name String, content ByteArray)
+		harness.writeStagedBytes(treeCase.tree.join(name), content: content)
+	end 'stageWithin'
+
+	function removeWithin(name String)
+		harness.removeFile(treeCase.tree.join(name))
+	end 'removeWithin'
+
+	// run is `maxon safeffi check window.maxon` for x64-windows with the flags after it.
+	function run(flags StringArray, target String = X64WindowsFlag) returns MxCollectedOutput
+		var arguments = [SafeffiCommandWord, SafeffiVerb, SafeffiProgramName, target.clone()]
+		arguments.append(flags.clone())
+		return harness.spawnCompiler(arguments, staged: treeCase.tree)
+	end 'run'
+
+	function expect(ran MxCollectedOutput, exitCode Count, stdout String, stderr String, what String)
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: files, what: what)
+	end 'expect'
+
+	function discard()
+		treeCase.discard()
+	end 'discard'
+end 'SafeffiCase'
+
+// withExportRenamed is the bytes with the last letter of the one export name `name` changed to `1`, so that the library no longer
+// exports it and every offset of the file stays.
+function withExportRenamed(library ByteArray, name String) returns ByteArray
+	var wanted = ByteArray.create(0)
+	wanted.push(NameEnd)
+	for b in name.toByteArray() 'name'
+		wanted.push(b)
+	end 'name'
+	wanted.push(NameEnd)
+	var found = Option.none as Option with Count
+	for at in 0 upto library.count() 'places'
+		if not bytesAt(library, at: at, wanted: wanted) then continue 'places'
+		if found.isSome() then panic("the gate could not run — {name} is written twice in the library")
+		found = Option.some(at)
+	end 'places'
+	var renamed = library.clone()
+	let lastLetter = try found.unwrap() + name.byteLength() otherwise panic("the gate could not run — a place past a Count")
+	try renamed.set(lastLetter, value: OtherLetter) otherwise panic("the gate could not run — a name past the end of the library")
+	return renamed
+end 'withExportRenamed'
+
+function bytesAt(library ByteArray, at Count, wanted ByteArray) returns bool
+	for i in 0 upto wanted.count() 'wanted'
+		let place = try at + i otherwise panic("the gate could not run — a place past a Count")
+		let b = try library.get(place) otherwise return false
+		if b != wanted.get(i) then return false
+	end 'wanted'
+	return true
+end 'bytesAt'

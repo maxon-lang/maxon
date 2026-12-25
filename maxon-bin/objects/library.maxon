@@ -1,7 +1,7 @@
 // What a library's file says of itself, one answer for every format. The file is input from outside: whatever it holds, the
 // answer is a list, a refusal or a place where it is damaged.
 
-enum LibraryFormat
+export enum LibraryFormat
 	elf
 	macho
 	pe
@@ -10,11 +10,11 @@ enum LibraryFormat
 end 'LibraryFormat'
 
 // LibraryProcessor is the processor that code is for: one the compiler targets, or the name of another.
-union LibraryProcessor
+export union LibraryProcessor
 	targeted(arch ast.TargetArch)
 	other(called String)
 
-	function name() returns String
+	export function name() returns String
 		return match self 'processor'
 			targeted(arch) gives ast.archName(arch)
 			other(called) gives called.clone()
@@ -23,11 +23,11 @@ union LibraryProcessor
 end 'LibraryProcessor'
 
 // LibrarySystem is the system that code is built for, in the same two ways.
-union LibrarySystem
+export union LibrarySystem
 	targeted(system ast.TargetSystem)
 	other(called String)
 
-	function name() returns String
+	export function name() returns String
 		return match self 'system'
 			targeted(system) gives ast.systemName(system)
 			other(called) gives called.clone()
@@ -39,27 +39,27 @@ end 'LibrarySystem'
 // it exports once, in order, and the libraries that it re-exports and the file does not hold. A file of more than one library,
 // as a universal file or an import library of two DLLs, has an image for each. In an archive an image with a name of its own is
 // what an import library says of that DLL, and one without is what the archive's objects define.
-type LibraryImage
-	var processor as LibraryProcessor
-	var system as LibrarySystem
-	var ownName as Option with String
-	var names as ast.StringList
-	var reexports as ast.StringList
+export type LibraryImage
+	export var processor as LibraryProcessor
+	export var system as LibrarySystem
+	export var ownName as Option with String
+	export var names as ast.StringList
+	export var reexports as ast.StringList
 
 	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String, consumes names ast.StringList, consumes reexports ast.StringList) returns LibraryImage
 		return LibraryImage{processor: processor, system: system, ownName: ownName, names: names, reexports: reexports}
 	end 'make'
 end 'LibraryImage'
 
-typealias LibraryImages = Array with LibraryImage
+export typealias LibraryImages = Array with LibraryImage
 
-typealias LibraryProcessors = Array with LibraryProcessor
+export typealias LibraryProcessors = Array with LibraryProcessor
 
 // LibraryFile is a library's file: its format, every processor it holds code for, and the images whose names are read.
-type LibraryFile
-	var format as LibraryFormat
-	var processors as LibraryProcessors
-	var images as LibraryImages
+export type LibraryFile
+	export var format as LibraryFormat
+	export var processors as LibraryProcessors
+	export var images as LibraryImages
 
 	static function make(format LibraryFormat, consumes processors LibraryProcessors, consumes images LibraryImages) returns LibraryFile
 		return LibraryFile{format: format, processors: processors, images: images}
@@ -76,12 +76,12 @@ end 'LibraryFile'
 
 // LibraryRefusal is why a file answers with no names: it is something else than a library that is read, said as what follows
 // "it is", or it is damaged, at an offset of a binary file or at a line of a text one.
-union LibraryRefusal implements Error
+export union LibraryRefusal implements Error
 	notALibrary(what String)
 	damaged(fault target.FieldError)
 	damagedText(what String, line Count)
 
-	function describe() returns String
+	export function describe() returns String
 		return match self 'refusal'
 			notALibrary(what) gives "it is {what}"
 			damaged(fault) gives "it is damaged: {fault.describe()}"
@@ -104,6 +104,9 @@ end 'ImageRead'
 // than itself: the names of a file together may be this many times its size.
 let nameBytesPerFileByte = 16 as Count
 
+// What a file is refused with that spells more bytes of names than the budget holds.
+let namesTooLong = "a name that makes the file's names longer than the file allows"
+
 // NameBudget is how many more bytes of names a file may give.
 type NameBudget
 	var left as Count
@@ -112,11 +115,17 @@ type NameBudget
 		return NameBudget{left: try bytes * nameBytesPerFileByte otherwise panic("objects: a file too long to hold in memory")}
 	end 'forFile'
 
-	// charge takes a name read at a place of the file, with the NUL that ends it.
-	function charge(mutates self, name String, at Count) throws target.FieldError
+	// take takes a name, with the NUL that ends it, and is false where less is left than that.
+	function take(mutates self, name String) returns bool
 		let length = name.byteLength()
-		if length >= left then throw target.FieldError.impossible("a name that makes the file's names longer than the file allows", at: at)
+		if length >= left then return false
 		left = left - length - 1
+		return true
+	end 'take'
+
+	// charge takes a name read at a place of the file.
+	function charge(mutates self, name String, at Count) throws target.FieldError
+		if not self.take(name) then throw target.FieldError.impossible(namesTooLong, at: at)
 	end 'charge'
 end 'NameBudget'
 
@@ -287,9 +296,9 @@ let bitcodeWrapperMagic = 0x0B17C0DE as Count
 let bitcodeRefusal = "LLVM bitcode, an object for link-time optimisation"
 
 // readLibrary is what a library's file says of itself, by the format its first bytes show.
-function readLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal
+export function readLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal
 	var budget = NameBudget.forFile(file.count())
-	if isTextStub(file) then return try textStubLibrary(file)
+	if isTextStub(file) then return try textStubLibrary(file, budget: budget)
 	var read = try formatOf(file, budget: budget) otherwise (fault) 'damaged'
 		throw LibraryRefusal.damaged(fault)
 	end 'damaged'

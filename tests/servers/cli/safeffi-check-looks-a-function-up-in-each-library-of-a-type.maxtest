@@ -1,0 +1,23 @@
+let ListedCaseDirName = "cli-safeffi-check-looks-a-function-up-in-each-library-of-a-type"
+
+function rowsOver(libraries String) returns String
+	return safeffiProgram(foreignTypeLines("Rows", libraries: libraries, functions: ["total", "total_of_every_row"]))
+end 'rowsOver'
+
+test 'safeffi check finds in the second library of a type what the first does not have'
+	let checking = SafeffiCase.staged("{ListedCaseDirName}-second", program: rowsOver("[\"partial.dll\", \"total.dll\"]"), libraries: ["total.dll"])
+	let partial = withExportRenamed(withExportRenamed(checkedLibraryBytes("total.dll"), name: "total"), name: "total.dll")
+	checking.stageBeside("partial.dll", content: partial)
+	checking.expect(checking.run([librarySpelledBeside("total.dll"), librarySpelledBeside("partial.dll")]), exitCode: 0, stdout: "partial.dll (../partial.dll): 1 of 2 functions found\ntotal.dll (../total.dll): 1 of 1 function found\n", stderr: "", what: "`maxon safeffi check` of a function that the second library has")
+	checking.discard()
+end 'safeffi check finds in the second library of a type what the first does not have'
+
+test 'safeffi check does not check a function whose earlier library is not at hand'
+	let checking = SafeffiCase.staged("{ListedCaseDirName}-absent", program: rowsOver("[\"missing.dll\", \"total.dll\"]"), libraries: ["total.dll"])
+	let ran = checking.run([librarySpelledBeside("total.dll")])
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon safeffi check` with a library not at hand {ran.status.description()}")
+	let report = harness.normalizedOutput(ran.stdout, staged: checking.treeCase.tree)
+	try Expect.contains(report, needle: "window.maxon:2:2: 'total' is not checked: missing.dll was not read\nwindow.maxon:3:2: 'total_of_every_row' is not checked: missing.dll was not read\n", message: "`maxon safeffi check` did not leave both functions unchecked: {report}")
+	try Expect.contains(report, needle: "total.dll (../total.dll): no function was looked up in it\n", message: "`maxon safeffi check` did not report the library it read: {report}")
+	checking.discard()
+end 'safeffi check does not check a function whose earlier library is not at hand'

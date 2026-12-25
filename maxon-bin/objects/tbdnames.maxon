@@ -42,14 +42,16 @@ end 'TbdTarget'
 
 typealias TbdTargets = Array with TbdTarget
 
-// TbdSection is what a row says for its targets: the names that a library exports and the libraries that it re-exports.
+// TbdSection is what a row says for its targets: the names that a library exports and the libraries that it re-exports, and
+// the line that the row is at.
 type TbdSection
 	var targets as TbdTargetSet
 	var names as NameList
 	var libraries as ast.StringList
+	var line as Count
 
-	static function make(consumes targets TbdTargetSet) returns TbdSection
-		return TbdSection{targets: targets, names: NameList.new(), libraries: ast.StringList.create(0)}
+	static function make(consumes targets TbdTargetSet, line Count) returns TbdSection
+		return TbdSection{targets: targets, names: NameList.new(), libraries: ast.StringList.create(0), line: line}
 	end 'make'
 end 'TbdSection'
 
@@ -193,7 +195,7 @@ function tbdDocument3(source TbdSource) returns TbdDocument throws LibraryRefusa
 	if keyed.has("exports") 'exports'
 		for row in try tbdRowsValue(try tbdNeeded(keyed, key: "exports", line: source.line)) 'rows'
 			let fields = try tbdKeyed(row.entries, allowed: tbdExportKeys3)
-			var section = TbdSection.make(try tbdTargets3(try tbdNeeded(fields, key: "archs", line: row.line), platform: platform))
+			var section = TbdSection.make(try tbdTargets3(try tbdNeeded(fields, key: "archs", line: row.line), platform: platform), line: row.line)
 			try tbdSectionNames(fields, line: row.line, section: section)
 			if fields.has("re-exports") then section.libraries = try tbdListValue(try tbdNeeded(fields, key: "re-exports", line: row.line))
 			sections.push(section)
@@ -213,7 +215,7 @@ function tbdDocument4(source TbdSource) returns TbdDocument throws LibraryRefusa
 		if not keyed.has(key) then continue 'exporting'
 		for row in try tbdRowsValue(try tbdNeeded(keyed, key: key, line: source.line)) 'rows'
 			let fields = try tbdKeyed(row.entries, allowed: tbdExportKeys4)
-			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)))
+			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)), line: row.line)
 			try tbdSectionNames(fields, line: row.line, section: section)
 			sections.push(section)
 		end 'rows'
@@ -221,7 +223,7 @@ function tbdDocument4(source TbdSource) returns TbdDocument throws LibraryRefusa
 	if keyed.has("reexported-libraries") 'libraries'
 		for row in try tbdRowsValue(try tbdNeeded(keyed, key: "reexported-libraries", line: source.line)) 'rows'
 			let fields = try tbdKeyed(row.entries, allowed: tbdLibraryKeys4)
-			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)))
+			var section = TbdSection.make(try tbdTargets4(try tbdNeeded(fields, key: "targets", line: row.line)), line: row.line)
 			section.libraries = try tbdListValue(try tbdNeeded(fields, key: "libraries", line: row.line))
 			sections.push(section)
 		end 'rows'
@@ -239,7 +241,7 @@ function isTextStub(file ByteArray) returns bool
 	return startsAt(file, span: target.wholeFile(file), at: 0, prefix: tbdDocumentStart)
 end 'isTextStub'
 
-function textStubLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal
+function textStubLibrary(file ByteArray, mutates budget NameBudget) returns LibraryFile throws LibraryRefusal
 	var documents = TbdDocuments.create(0)
 	var places = table.StringMap.new() as table.StringMap with Count
 	for source in try tbdSourcesOf(file) 'sources'
@@ -252,15 +254,20 @@ function textStubLibrary(file ByteArray) returns LibraryFile throws LibraryRefus
 	var set = ImageSet.new()
 	for target in first.targets.targets 'targets'
 		let at = set.draftAt(target.processor, system: target.system, ownName: Option.some(first.installName.clone()))
-		addTbdImage(documents, places: places, target: target, set: set, at: at)
+		try addTbdImage(documents, places: places, target: target, set: set, at: at, budget: budget)
 	end 'targets'
 	return set.finished(LibraryFormat.tbd)
 end 'textStubLibrary'
 
 typealias TbdPlaces = Array with Count
 
+// chargeTbdName takes a name that an image gathers from the row at a line: each target of a stub gathers its own.
+function chargeTbdName(name String, line Count, mutates budget NameBudget) throws LibraryRefusal
+	if not budget.take(name) then throw tbdFault(namesTooLong, line: line)
+end 'chargeTbdName'
+
 // addTbdImage adds what the first document and the documents that it re-exports, each once, say for a target.
-function addTbdImage(documents TbdDocuments, places table.StringMap with Count, target TbdTarget, mutates set ImageSet, at Count)
+function addTbdImage(documents TbdDocuments, places table.StringMap with Count, target TbdTarget, mutates set ImageSet, at Count, mutates budget NameBudget) throws LibraryRefusal
 	var taken = table.IntMap.new() as table.IntMap with bool
 	taken.insert(0, value: true)
 	var waiting = TbdPlaces.create(0)
@@ -271,9 +278,11 @@ function addTbdImage(documents TbdDocuments, places table.StringMap with Count, 
 		for section in document.sections 'sections'
 			if not section.targets.has(target) then continue 'sections'
 			for name in section.names.names 'names'
+				try chargeTbdName(name, line: section.line, budget: budget)
 				set.addName(at, name: name)
 			end 'names'
 			for library in section.libraries 'libraries'
+				try chargeTbdName(library, line: section.line, budget: budget)
 				if not places.has(library) 'elsewhere'
 					set.addReexport(at, name: library)
 					continue 'libraries'

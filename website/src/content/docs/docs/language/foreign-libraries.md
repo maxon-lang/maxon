@@ -50,6 +50,9 @@ from the first of them that has it.
 The compiler cannot check a declaration against the C code. A `foreign function` that differs from the C function it
 names gives wrong values or crashes the worker.
 
+[`maxon safeffi check`](/docs/cli/#checking-foreign-declarations) finds a name that its library does not have before
+the program runs, by reading the library's file. It checks the names alone, not the parameters or the result.
+
 ## Opening and Closing
 
 The compiler supplies three members of every foreign type:

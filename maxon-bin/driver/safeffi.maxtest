@@ -1,0 +1,337 @@
+// The lookup of `safeffi check` over the checked-in libraries, for targets and hosts that need not be this one.
+
+let checkedLibraries = "../../tests/support/objects"
+
+let declaringFile = "../../tests/support/objects/window.maxon"
+
+function mustRead(actual String, wanted String)
+	if actual != wanted then panic("read:\n{actual}\nwanted:\n{wanted}")
+end 'mustRead'
+
+function mustHold(condition bool, what String)
+	if not condition then panic("{what}")
+end 'mustHold'
+
+// A type that a file beside no library declares, so that a library is found only by name, by path or where the system looks.
+let farFile = "window.maxon"
+
+// declaring is one foreign type in file that names libraries and declares functions, the first on line 2.
+function declaring(libraries StringArray, functions StringArray, file String) returns DeclaredLibraryTypes
+	var declared = DeclaredFunctions.create(0)
+	var line = 2 as Count
+	for name in functions 'functions'
+		declared.push(DeclaredFunction.make(name.clone(), at: ast.ErrorLocation.make(file.clone(), line: line, col: 2)))
+		line = table.successor(line)
+	end 'functions'
+	var types = DeclaredLibraryTypes.create(0)
+	types.push(DeclaredLibraryType.make("Totals", at: ast.ErrorLocation.make(file.clone(), line: 1, col: 1), libraries: libraries.clone(), functions: declared))
+	return types
+end 'declaring'
+
+function checkedFor(target ast.Target, types DeclaredLibraryTypes, named StringArray, places StringArray) returns String
+	let findings = checkDeclarations(types, named: named, target: target, host: ast.Target.linuxX64(), places: places)
+	return findings.text()
+end 'checkedFor'
+
+function besideSource(target ast.Target, library String, functions StringArray) returns String
+	let types = declaring([library.clone()], functions: functions, file: declaringFile)
+	return checkedFor(target, types: types, named: StringArray.create(0), places: StringArray.create(0))
+end 'besideSource'
+
+function macosOn(arch ast.TargetArch) returns ast.Target
+	return ast.Target.make(arch, system: ast.TargetSystem.macos)
+end 'macosOn'
+
+test 'an ELF library has one function and not another, whose nearest names are said'
+	let text = besideSource(ast.Target.linuxX64(), library: "libtotal-elf-x64.so", functions: ["total", "totals", "total_hidden"])
+	mustRead(text, wanted: "{declaringFile}:3:2: libtotal-elf-x64.so has no 'totals'; it has 'total'\n{declaringFile}:4:2: libtotal-elf-x64.so has no 'total_hidden'\nlibtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 3 functions found\n")
+end
+
+test 'the same declarations are answered for each target that they are asked for'
+	let types = declaring(["total.dll"], functions: ["total"], file: declaringFile)
+	let windows = checkedFor(ast.Target.windowsX64(), types: types, named: StringArray.create(0), places: StringArray.create(0))
+	mustRead(windows, wanted: "total.dll ({checkedLibraries}/total.dll): 1 of 1 function found\n")
+	let linux = checkedFor(ast.Target.linuxX64(), types: types, named: StringArray.create(0), places: StringArray.create(0))
+	mustRead(linux, wanted: "{declaringFile}:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({checkedLibraries}/total.dll): not checked: it is for x64-windows, not x64-linux; name its file with --library=\n")
+end
+
+test 'a Mach-O library answers for its processor, and a universal one for each of its two'
+	let arm64 = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-macho-arm64.dylib", functions: ["total", "total_weak"])
+	mustRead(arm64, wanted: "libtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): 2 of 2 functions found\n")
+	let x64 = besideSource(macosOn(ast.TargetArch.x64), library: "libtotal-macho-arm64.dylib", functions: ["total"])
+	mustRead(x64, wanted: "{declaringFile}:2:2: 'total' is not checked: libtotal-macho-arm64.dylib was not read\nlibtotal-macho-arm64.dylib ({checkedLibraries}/libtotal-macho-arm64.dylib): not checked: it is for arm64-macos, not x64-macos; name its file with --library=\n")
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let universal = besideSource(macosOn(arch), library: "libtotal-macho-universal.dylib", functions: ["total"])
+		mustRead(universal, wanted: "libtotal-macho-universal.dylib ({checkedLibraries}/libtotal-macho-universal.dylib): 1 of 1 function found\n")
+	end 'arches'
+end
+
+test 'a .tbd answers with what it inlines, and says which re-exported library was not read'
+	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libtotal-v4.tbd", functions: ["total", "total_inside", "total_of_nothing"])
+	let library = "libtotal-v4.tbd ({checkedLibraries}/libtotal-v4.tbd): 2 of 3 functions found\n  re-exports /usr/lib/libelsewhere.dylib, which was not read: it is not at hand\n"
+	mustRead(text, wanted: "{declaringFile}:4:2: 'total_of_nothing' is not checked: libtotal-v4.tbd re-exports a library that was not read\n{library}")
+end
+
+test 'a library that another re-exports is read from beside it'
+	let text = besideSource(macosOn(ast.TargetArch.arm64), library: "libforward-macho-arm64.dylib", functions: ["total_of_every_row_forward", "total_of_every_row", "total_again"])
+	let followed = "  re-exports @rpath/librow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib)\n"
+	mustRead(text, wanted: "libforward-macho-arm64.dylib ({checkedLibraries}/libforward-macho-arm64.dylib): 3 of 3 functions found\n{followed}")
+end
+
+test 'a C++ function of the name is said to be one, in either mangling'
+	let itanium = besideSource(macosOn(ast.TargetArch.arm64), library: "librow-cpp-macho-arm64.dylib", functions: ["total"])
+	mustRead(itanium, wanted: "{declaringFile}:2:2: librow-cpp-macho-arm64.dylib has no 'total'; it has a C++ function 'total'; declare it extern \"C\" in the library\nlibrow-cpp-macho-arm64.dylib ({checkedLibraries}/librow-cpp-macho-arm64.dylib): 0 of 1 function found\n")
+	let microsoft = besideSource(ast.Target.windowsX64(), library: "total.dll", functions: ["scale"])
+	mustRead(microsoft, wanted: "{declaringFile}:2:2: total.dll has no 'scale'; it has a C++ function 'scale'; declare it extern \"C\" in the library\ntotal.dll ({checkedLibraries}/total.dll): 0 of 1 function found\n")
+end
+
+test 'a C++ symbol gives the name of the function that it names, and of data none'
+	for symbol in ["_Z5totalii", "_ZN4rows5totalEii", "_ZNK4rows3Row5totalEv", "_ZL5totali", "_Z5totalIiET_S0_", "_ZN4rows5totalIiEEvT_", "_ZSt5totali", "_Z5totalB5cxx11v", "?total@@YAHHH@Z", "?total@rows@@QEAAHXZ", "??$total@H@@YAHH@Z", "??$total@H@rows@@YAHH@Z"] 'functions'
+		mustHold(cppFunctionName(symbol).holds("total"), what: "'{symbol}' names the function total")
+	end 'functions'
+	for symbol in ["total", "_total", "_ZN4rows5totalE", "?total@@3HA", "??0total@@QEAA@XZ", "??_7total@@6B@", "_ZN5totalC1Ev", "_ZTV5total", "_Z99totali", "_ZN", "_Z", "?", "_ZN4rows5totalI"] 'others'
+		mustHold(not cppFunctionName(symbol).holds("total"), what: "'{symbol}' names no function total")
+	end 'others'
+end
+
+test 'the near misses of a name are said in their order, and the names fewest letters apart where there is none'
+	let known = exporting(["Open", "OpenA", "OpenW", "_Open", "Open@8", "Opem", "Close", "Spell", "Spelt", "Shell", "Spa"])
+	mustRead(nearestNames("Open", known: known).exported.joined(separator: " "), wanted: "OpenA OpenW _Open")
+	mustRead(nearestNames("Spel", known: known).exported.joined(separator: " "), wanted: "Spell Spelt")
+	mustRead(nearestNames("Spellbound", known: known).exported.joined(separator: " "), wanted: "")
+end
+
+function exporting(names StringArray) returns ExportedNames
+	var listed = ast.StringList.create(0)
+	for name in names 'names'
+		listed.push(name.clone())
+	end 'names'
+	var exported = ExportedNames.new()
+	exported.add(listed)
+	return exported
+end 'exporting'
+
+test 'the system is searched for the host target alone, and a Linux search goes past a library of another processor'
+	let elsewhere = declaring(["libtotal-elf-arm64.so"], functions: ["total"], file: farFile)
+	let places = [checkedLibraries.clone()]
+	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	let cross = checkedFor(arm64, types: elsewhere, named: StringArray.create(0), places: places)
+	mustRead(cross, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so: not checked: no file of this name is beside the source file, and the system's directories are searched for the host's own target alone; name its file with --library=\n")
+	let passed = checkedFor(ast.Target.linuxX64(), types: elsewhere, named: StringArray.create(0), places: places)
+	mustRead(passed, wanted: "window.maxon:2:2: 'total' is not checked: libtotal-elf-arm64.so was not read\nlibtotal-elf-arm64.so ({checkedLibraries}/libtotal-elf-arm64.so): not checked: it is for arm64-linux, not x64-linux; name its file with --library=\n")
+	let present = declaring(["libtotal-elf-x64.so"], functions: ["total"], file: farFile)
+	let found = checkedFor(ast.Target.linuxX64(), types: present, named: StringArray.create(0), places: places)
+	mustRead(found, wanted: "libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\n")
+end
+
+test 'on Windows a name with no ending is opened with .dll, and one that ends in a dot without the dot'
+	let windows = ast.TargetSystem.windows
+	mustRead(askedNameOf("total", system: windows), wanted: "total.dll")
+	mustRead(askedNameOf("total.drv", system: windows), wanted: "total.drv")
+	mustRead(askedNameOf("total.", system: windows), wanted: "total")
+	mustRead(askedNameOf("lib.d\\total", system: windows), wanted: "lib.d\\total.dll")
+	for (declared, asked) in [("C:\\v1.2\\probelib", "C:\\v1.2\\probelib.dll"), ("C:\\v1.2\\api.v2", "C:\\v1.2\\api.v2"), ("C:\\v1.2\\probelib.", "C:\\v1.2\\probelib"), ("./v1.2/probelib", "./v1.2/probelib.dll"), ("probelib.", "probelib")] 'paths'
+		mustRead(askedNameOf(declared, system: windows), wanted: asked)
+	end 'paths'
+	mustRead(askedNameOf("total", system: ast.TargetSystem.linux), wanted: "total")
+	let text = besideSource(ast.Target.windowsX64(), library: "total", functions: ["total"])
+	mustRead(text, wanted: "total ({checkedLibraries}/total.dll): 1 of 1 function found\n")
+end
+
+test 'a declared path with no ending is opened with .dll on Windows'
+	let declared = "{checkedLibraries}/total"
+	let types = declaring([declared.clone()], functions: ["total"], file: farFile)
+	let text = checkedFor(ast.Target.windowsX64(), types: types, named: StringArray.create(0), places: StringArray.create(0))
+	mustRead(text, wanted: "{declared} ({declared}.dll): 1 of 1 function found\n")
+end
+
+test 'a joined path keeps the one separator that its directory is written with'
+	let joinedByBackslash = "\\"
+	mustRead(spelledAsDirectory("../lib\\total.dll", dir: "../lib", separator: joinedByBackslash), wanted: "../lib/total.dll")
+	mustRead(spelledAsDirectory("a/b\\sub\\lib.dylib", dir: "a/b", separator: joinedByBackslash), wanted: "a/b/sub/lib.dylib")
+	mustRead(spelledAsDirectory("C:\\app\\total.dll", dir: "C:\\app", separator: joinedByBackslash), wanted: "C:\\app\\total.dll")
+	mustRead(spelledAsDirectory("app\\total.dll", dir: "app", separator: joinedByBackslash), wanted: "app\\total.dll")
+	mustRead(spelledAsDirectory("C:/a\\b\\total.dll", dir: "C:/a\\b", separator: joinedByBackslash), wanted: "C:/a\\b\\total.dll")
+	mustRead(spelledAsDirectory("a/b/total.dll", dir: "a/b", separator: "/"), wanted: "a/b/total.dll")
+end
+
+test 'a declared path is read as it is, and no other place is tried for it'
+	let types = declaring(["no/such/total.dll"], functions: ["total"], file: declaringFile)
+	let text = checkedFor(ast.Target.windowsX64(), types: types, named: StringArray.create(0), places: [checkedLibraries.clone()])
+	mustRead(text, wanted: "{declaringFile}:2:2: 'total' is not checked: no/such/total.dll was not read\nno/such/total.dll (no/such/total.dll): not checked: there is no file at that path; name its file with --library=\n")
+end
+
+test 'an archive answers for the DLLs that it imports and not for its objects'
+	let types = declaring(["total_gnu"], functions: ["total"], file: farFile)
+	let imports = ["{checkedLibraries}/libtotal_gnu.dll.a"]
+	let found = checkedFor(ast.Target.windowsX64(), types: types, named: imports, places: StringArray.create(0))
+	mustRead(found, wanted: "total_gnu ({checkedLibraries}/libtotal_gnu.dll.a): 1 of 1 function found\n")
+	let objectsAlone = ["{checkedLibraries}/total_big.lib"]
+	let findings = checkDeclarations(types, named: objectsAlone, target: ast.Target.windowsX64(), host: ast.Target.linuxX64(), places: StringArray.create(0))
+	mustRead(findings.optionErrors.joined(separator: "; "), wanted: "safeffi check: --library={checkedLibraries}/total_big.lib fits no library that the program declares")
+	mustHold(not findings.complete(), what: "a library that no file answers for is not checked")
+end
+
+test 'a .tbd given by --library= answers for the library that its install name ends in'
+	let types = declaring(["libtotal.dylib"], functions: ["total"], file: farFile)
+	let named = ["{checkedLibraries}/libtotal-v4.tbd"]
+	let text = checkedFor(macosOn(ast.TargetArch.arm64), types: types, named: named, places: StringArray.create(0))
+	mustHold(text.startsWith("libtotal.dylib ({checkedLibraries}/libtotal-v4.tbd): 1 of 1 function found\n"), what: text)
+end
+
+// libraryWritten writes bytes as the file name of the directory dir, and gives its path.
+function libraryWritten(dir String, name String, consumes bytes ByteArray) returns String
+	let path = FilePath.joinedSpelling(dir, name: name)
+	try File.writeBinary(FilePath.init(path), content: bytes) otherwise panic("safeffi test: {path} cannot be written")
+	return path
+end 'libraryWritten'
+
+function checkedBytes(library String) returns ByteArray
+	return try File.readBinary(FilePath.init("{checkedLibraries}/{library}")) otherwise panic("safeffi test: {library} cannot be read")
+end 'checkedBytes'
+
+// copyOf is a checked-in library put into a directory as name.
+function copyOf(library String, directory String, name String) returns String
+	return libraryWritten(directory, name: name, bytes: checkedBytes(library))
+end 'copyOf'
+
+// findingsOf are the findings of a type that declares libraries and functions in a file that is beside no library, on a Linux
+// host.
+function findingsOf(target ast.Target, libraries StringArray, functions StringArray, named StringArray, places StringArray) returns LibraryFindings
+	return checkDeclarations(declaring(libraries, functions: functions, file: farFile), named: named, target: target, host: ast.Target.linuxX64(), places: places)
+end 'findingsOf'
+
+// saidBy is the report and the errors of the `--library=` files.
+function saidBy(findings LibraryFindings) returns String
+	return "{findings.text()}{findings.optionErrors.joined(separator: "\n")}"
+end 'saidBy'
+
+// totalFindings are the findings of a Windows program that declares `total` in library, with no place to search.
+function totalFindings(library String, named StringArray) returns LibraryFindings
+	return findingsOf(ast.Target.windowsX64(), libraries: [library.clone()], functions: ["total"], named: named, places: StringArray.create(0))
+end 'totalFindings'
+
+// expectFound holds that answering, of the files named, answers alone for library.
+function expectFound(library String, answering String, named StringArray)
+	let findings = totalFindings(library, named: named)
+	mustRead(saidBy(findings), wanted: "{library} ({answering}): 1 of 1 function found\n")
+	mustHold(findings.complete(), what: "one file answers for {library}")
+end 'expectFound'
+
+function expectContested(first String, second String)
+	let findings = totalFindings("total.dll", named: [first.clone(), second.clone()])
+	let files = "--library={first} and --library={second} answer for"
+	mustRead(saidBy(findings), wanted: "window.maxon:2:2: 'total' is not checked: more than one --library= file answers for total.dll\ntotal.dll: not checked: {files} it; name one of them\nsafeffi check: {files} total.dll; name one of them")
+	mustHold(not findings.complete(), what: "two files that answer for one library")
+end 'expectContested'
+
+test 'two --library= files that answer for one library are an error that names both, in either order'
+	var made = TestDirectory.make("safeffi", of: "contested")
+	let other = copyOf("total.dll", directory: made.path, name: "names.dll")
+	let own = "{checkedLibraries}/total.dll"
+	expectContested(own, second: other)
+	expectContested(other, second: own)
+	made.ended()
+end
+
+test 'a --library= file for another processor beside the right one, or one named twice, is no conflict'
+	var made = TestDirectory.make("safeffi", of: "narrow")
+	let narrow = copyOf("total32.dll", directory: made.path, name: "total.dll")
+	let own = "{checkedLibraries}/total.dll"
+	expectFound("total.dll", answering: own, named: [narrow.clone(), own.clone(), own.clone()])
+	let alone = totalFindings("total.dll", named: [narrow.clone()])
+	mustRead(saidBy(alone), wanted: "window.maxon:2:2: 'total' is not checked: total.dll was not read\ntotal.dll ({narrow}): not checked: it is for x86-windows, not x64-windows\n")
+	made.ended()
+end
+
+test 'a --library= file that is damaged or not there is an error, whether or not another answers'
+	var bytes = checkedBytes("total.dll")
+	bytes.truncate(700)
+	var made = TestDirectory.make("safeffi", of: "damaged")
+	let cut = libraryWritten(made.path, name: "total.dll", bytes: bytes)
+	let absent = "{checkedLibraries}/no-such.dll"
+	let own = "{checkedLibraries}/total.dll"
+	let findings = totalFindings("total.dll", named: [cut.clone(), own.clone(), absent.clone()])
+	let said = saidBy(findings)
+	mustHold(said.startsWith("total.dll ({own}): 1 of 1 function found\nsafeffi check: --library={cut}: it is damaged: "), what: said)
+	mustHold(said.endsWith("\nsafeffi check: --library={absent}: there is no file at that path"), what: said)
+	mustHold(not findings.complete(), what: "a file that cannot be read")
+	let alone = saidBy(totalFindings("total.dll", named: [cut.clone()]))
+	mustHold(alone.contains("total.dll ({cut}): not checked: it is damaged: ") and not alone.contains("name its file"), what: alone)
+	made.ended()
+end
+
+function expectRefusedFile(path String, reason String)
+	let findings = totalFindings("total.dll", named: [path.clone()])
+	mustRead(findings.optionErrors.joined(separator: "; "), wanted: "safeffi check: --library={path}: {reason}")
+end 'expectRefusedFile'
+
+test 'a --library= file that is a directory or empty is refused before it is read'
+	var made = TestDirectory.make("safeffi", of: "special")
+	expectRefusedFile(made.path, reason: "it is a directory")
+	expectRefusedFile(libraryWritten(made.path, name: "empty.dll", bytes: ByteArray.create(0)), reason: "it is empty or no ordinary file")
+	made.ended()
+end
+
+#if not os(Windows)
+	test 'a --library= file that is a device or a FIFO is refused before it is opened'
+		expectRefusedFile("/dev/null", reason: "it is empty or no ordinary file")
+		var made = TestDirectory.make("safeffi", of: "fifo")
+		let fifo = FilePath.joinedSpelling(made.path, name: "total.dll")
+		let ran = try Subprocess.run(Executable.name("mkfifo"), arguments: [fifo.clone()], deadline: 10000) otherwise panic("safeffi test: mkfifo cannot be run")
+		mustHold(ran.status.exitCode().holds(0), what: "mkfifo made no FIFO")
+		expectRefusedFile(fifo, reason: "it is empty or no ordinary file")
+		made.ended()
+	end
+#endif
+
+test 'a library that was not read fails the check though every function is found'
+	for other in ["libnowhere.so", "libtotal-elf-arm64.so"] 'others'
+		let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal-elf-x64.so", other.clone()], functions: ["total"], named: StringArray.create(0), places: [checkedLibraries.clone()])
+		mustHold(findings.text().startsWith("libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\n"), what: findings.text())
+		mustHold(not findings.complete(), what: "{other} was not read")
+	end 'others'
+end
+
+test 'a --library= file that fits nothing fails the check though every function is found'
+	let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal-elf-x64.so"], functions: ["total"], named: ["{checkedLibraries}/total.dll"], places: [checkedLibraries.clone()])
+	mustRead(saidBy(findings), wanted: "libtotal-elf-x64.so ({checkedLibraries}/libtotal-elf-x64.so): 1 of 1 function found\nsafeffi check: --library={checkedLibraries}/total.dll fits no library that the program declares")
+	mustHold(not findings.complete(), what: "a file that fits nothing")
+end
+
+test 'a --library= file answers for a Windows library whatever the case of the letters'
+	let own = "{checkedLibraries}/total.dll"
+	expectFound("TOTAL.DLL", answering: own, named: [own.clone()])
+end
+
+test 'a Linux search goes past a library of another processor to the next directory'
+	var made = TestDirectory.make("safeffi", of: "passed")
+	let foreign = made.madeBelow("arm64")
+	_ = libraryWritten(foreign, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-arm64.so"))
+	let native = made.madeBelow("x64")
+	let wanted = libraryWritten(native, name: "libtotal.so", bytes: checkedBytes("libtotal-elf-x64.so"))
+	let findings = findingsOf(ast.Target.linuxX64(), libraries: ["libtotal.so"], functions: ["total"], named: StringArray.create(0), places: [foreign.clone(), native.clone()])
+	mustRead(saidBy(findings), wanted: "libtotal.so ({wanted}): 1 of 1 function found\n")
+	made.ended()
+end
+
+test 'two --library= files that answer for a re-exported library are an error, and neither is followed'
+	let forward = "{checkedLibraries}/libforward-macho-arm64.dylib"
+	let row = "{checkedLibraries}/librow-cpp-macho-arm64.dylib"
+	var made = TestDirectory.make("safeffi", of: "row")
+	let other = copyOf("librow-cpp-macho-arm64.dylib", directory: made.path, name: "librow-cpp-macho-arm64.dylib")
+	let findings = findingsOf(macosOn(ast.TargetArch.arm64), libraries: ["libforward-macho-arm64.dylib"], functions: ["total_again", "total_of_every_row"], named: [forward.clone(), row.clone(), other.clone()], places: StringArray.create(0))
+	let files = "--library={row} and --library={other} answer for"
+	let reexport = "@rpath/librow-cpp-macho-arm64.dylib"
+	mustRead(saidBy(findings), wanted: "window.maxon:3:2: 'total_of_every_row' is not checked: libforward-macho-arm64.dylib re-exports a library that was not read\nlibforward-macho-arm64.dylib ({forward}): 1 of 2 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\nsafeffi check: {files} {reexport}; name one of them")
+	mustHold(not findings.complete(), what: "two files that answer for a re-exported library")
+	made.ended()
+end
+
+test 'the letters between two names are counted up to the limit'
+	var row = project.CountList.create(0)
+	mustHold(changesWithin("kitten", b: "sitting", limit: 3, row: row).holds(3), what: "three changes")
+	mustHold(not changesWithin("kitten", b: "sitting", limit: 2, row: row).isSome(), what: "past the limit")
+	mustHold(changesWithin("total", b: "total", limit: 0, row: row).holds(0), what: "the same name")
+	mustHold(changesWithin("total", b: "totl", limit: 1, row: row).holds(1), what: "one dropped")
+end

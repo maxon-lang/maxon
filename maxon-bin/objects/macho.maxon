@@ -1,4 +1,5 @@
-// Mach-O's containers: a thin file's header and a universal file's slices. The load commands are target's.
+// Mach-O's containers: a thin file's header, its segments and sections, and a universal file's slices. The load commands are
+// target's.
 
 // The magic numbers of a 64-bit universal header and of the other one, read big-endian.
 let fatMagic = 0xCAFEBABE as Count
@@ -89,3 +90,147 @@ function machoSlicesOf(file ByteArray, count Count, wide bool) returns MachoSlic
 	end 'slices'
 	return slices
 end 'machoSlicesOf'
+
+// Where a segment's command keeps its name, address, size, initial protection and count of sections, whose headers follow it.
+let segmentNameAt = 8 as Count
+
+let segmentAddressAt = 24 as Count
+
+let segmentProtectionAt = 60 as Count
+
+let segmentSectionCountAt = 64 as Count
+
+// A section's header starts with its name and its segment's.
+let sectionSegmentAt = 16 as Count
+
+let sectionAddressAt = 32 as Count
+
+let sectionFlagsAt = 64 as Count
+
+// VM_PROT_EXECUTE.
+let machoProtectionExecute = 4 as Count
+
+// S_ATTR_PURE_INSTRUCTIONS and S_ATTR_SOME_INSTRUCTIONS.
+let machoSectionInstructions = 0x80000400 as Count
+
+// A symbol numbers its section in a byte, so a file has no more of them; nor does a loader take more segments.
+let machoMostSections = 255 as Count
+
+// The sections of __TEXT that hold constants.
+let machoConstantSections = ["__const", "__constg_swiftt", "__cstring"]
+
+// MachoSection is a section's header: its segment's name and its own, where it is loaded, how long it is and its flags.
+type MachoSection
+	var segment as String
+	var name as String
+	var address as Count
+	var size as Count
+	var flags as Count
+
+	static function make(consumes segment String, consumes name String, address Count, size Count, flags Count) returns MachoSection
+		return MachoSection{segment: segment, name: name, address: address, size: size, flags: flags}
+	end 'make'
+
+	// holdsCode is whether what is in the section can be called. A linker may leave the attributes that say so off a section
+	// that a source names, so every other section of __TEXT counts but those of constants.
+	function holdsCode() returns bool
+		if (flags and machoSectionInstructions) != 0 then return true
+		return segment == target.machoTextSegment and not machoConstantSections.contains(name)
+	end 'holdsCode'
+end 'MachoSection'
+
+typealias MachoSections = Array with MachoSection
+
+// MachoSegment is what a segment's command says of the memory it takes.
+type MachoSegment
+	var name as String
+	var address as Count
+	var size as Count
+	var protection as Count
+
+	static function make(consumes name String, address Count, size Count, protection Count) returns MachoSegment
+		return MachoSegment{name: name, address: address, size: size, protection: protection}
+	end 'make'
+end 'MachoSegment'
+
+typealias MachoSegments = Array with MachoSegment
+
+// MachoLayout is an image's segments, and its sections in the order that the symbols number them by.
+type MachoLayout
+	var segments as MachoSegments
+	var sections as MachoSections
+
+	static function make(consumes segments MachoSegments, consumes sections MachoSections) returns MachoLayout
+		return MachoLayout{segments: segments, sections: sections}
+	end 'make'
+
+	// hasCodeInSection is whether a section can be called into, by the number that the symbol at an offset gives it: its
+	// place in the file's sections, counted from 1.
+	function hasCodeInSection(number Count, symbolAt Count) returns bool throws target.FieldError
+		let what = "a symbol's section, which the file does not have"
+		let at = try number - 1 otherwise throw target.FieldError.impossible(what, at: symbolAt)
+		let section = try sections.get(at) otherwise throw target.FieldError.impossible(what, at: symbolAt)
+		return section.holdsCode()
+	end 'hasCodeInSection'
+
+	// hasCodeAt is whether what is loaded at an offset from the header can be called: its section says, or where the file
+	// lists none for it, whether its segment is executable.
+	function hasCodeAt(offset Count) returns bool
+		let address = try headerAddress() + offset otherwise return false
+		for section in sections 'sections'
+			let into = try address - section.address otherwise continue 'sections'
+			if into < section.size then return section.holdsCode()
+		end 'sections'
+		for segment in segments 'segments'
+			let into = try address - segment.address otherwise continue 'segments'
+			if into < segment.size then return (segment.protection and machoProtectionExecute) != 0
+		end 'segments'
+		return false
+	end 'hasCodeAt'
+
+	// headerAddress is where the image's header is loaded: at the start of __TEXT.
+	function headerAddress() returns Count
+		for segment in segments 'segments'
+			if segment.name == target.machoTextSegment then return segment.address
+		end 'segments'
+		return 0
+	end 'headerAddress'
+end 'MachoLayout'
+
+function machoLayoutOf(file ByteArray, commands target.MachOCommands) returns MachoLayout throws target.FieldError
+	var segments = MachoSegments.create(0)
+	var sections = MachoSections.create(0)
+	for command in commands 'commands'
+		if command.kind != target.lcSegment64 then continue 'commands'
+		let what = "a segment's command"
+		let body = try target.spanWithin(target.wholeFile(file), at: command.start, length: command.size, what: what)
+		let name = try machoNameWithin(file, holder: body, at: segmentNameAt, what: what)
+		let address = try littleWithin(file, span: body, at: segmentAddressAt, width: target.u64FieldBytes, what: what)
+		let size = try littleWithin(file, span: body, at: target.segVmsizeField, width: target.u64FieldBytes, what: what)
+		let protection = try littleWithin(file, span: body, at: segmentProtectionAt, width: target.u32FieldBytes, what: what)
+		segments.push(MachoSegment.make(name, address: address, size: size, protection: protection))
+		let count = try littleWithin(file, span: body, at: segmentSectionCountAt, width: target.u32FieldBytes, what: what)
+		let table = try target.tableWithin(body, at: target.segmentCommandBaseSize, count: count, entryBytes: target.sectionHeaderSize, what: "the section headers")
+		for i in 0 upto count 'sections'
+			let header = try target.entryWithin(table, index: i, entryBytes: target.sectionHeaderSize, what: "a section header")
+			sections.push(try machoSectionAt(file, header: header))
+		end 'sections'
+		if segments.count() > machoMostSections or sections.count() > machoMostSections then throw target.FieldError.impossible("more segments or sections than a symbol can number", at: command.start)
+	end 'commands'
+	return MachoLayout.make(segments, sections: sections)
+end 'machoLayoutOf'
+
+function machoSectionAt(file ByteArray, header target.FileSpan) returns MachoSection throws target.FieldError
+	let what = "a section header"
+	let name = try machoNameWithin(file, holder: header, at: 0, what: what)
+	let segment = try machoNameWithin(file, holder: header, at: sectionSegmentAt, what: what)
+	let address = try littleWithin(file, span: header, at: sectionAddressAt, width: target.u64FieldBytes, what: what)
+	let size = try littleWithin(file, span: header, at: target.sectSizeField, width: target.u64FieldBytes, what: what)
+	let flags = try littleWithin(file, span: header, at: sectionFlagsAt, width: target.u32FieldBytes, what: what)
+	return MachoSection.make(segment, name: name, address: address, size: size, flags: flags)
+end 'machoSectionAt'
+
+// machoNameWithin is a segment's or a section's name, in its field of a command or a header.
+function machoNameWithin(file ByteArray, holder target.FileSpan, at Count, what String) returns String throws target.FieldError
+	return try fixedText(file, field: try target.spanWithin(holder, at: at, length: target.machoNameFieldBytes, what: what))
+end 'machoNameWithin'

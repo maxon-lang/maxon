@@ -22,56 +22,55 @@ function lintCommand(rest StringArray, options Options) returns ExitCode throws 
 			paths.push(word.clone())
 		end 'path'
 	end 'words'
-	let dir = table.workingDirectory().path.clone()
-	return match consumes lintNamingOf(paths, dir: dir) 'naming'
-		sources(target) gives try lintedSources(dir, target: target, fixes: fixes, options: options)
-		path(spelled) gives try lintedPath(spelled, fixes: fixes, options: options)
-		refused(refusal) gives printRefusal(refusal)
-	end 'naming'
+	return match consumes namedProgramOf(paths, options: options) 'program'
+		placed(place, subject) gives try lintPlaced(place, subject: subject, fixes: fixes, options: options)
+		refused(code) gives code
+	end 'program'
 end 'lintCommand'
 
-// LintNaming is what the words of `lint` name: the sources of a project's target, the one the word spells or, with no word, the
-// project file's only target, or a path.
-union LintNaming
-	sources(target String)
-	path(spelled String)
-	refused(refusal projectfile.Refusal)
-end 'LintNaming'
+// NamedProgram is the program that the words of a command name as `lint` takes them, with what the command says it read, or the
+// code it exits with, its refusal printed.
+union NamedProgram
+	placed(place ProgramPlace, subject String)
+	refused(code ExitCode)
+end 'NamedProgram'
 
-// lintNamingOf is what paths name in the directory dir: a lone word that a target of dir's project file spells names it, since a
-// target also names an output (projectfile.buildNamingOf), and any other word is a path.
-function lintNamingOf(paths StringArray, dir String) returns LintNaming
-	let word = try paths.first() otherwise return LintNaming.sources("")
+// namedProgramOf is what paths name in the working directory: a lone word that a target of its project file spells names that
+// target's sources, since a target also names an output (projectfile.buildNamingOf), no word those of its one target, and any
+// other word is a path.
+function namedProgramOf(paths StringArray, options Options) returns NamedProgram
+	let dir = table.workingDirectory().path.clone()
+	let word = try paths.first() otherwise return programOfSources(dir, target: "", options: options)
 	var lone = ast.StringList.create(0)
 	lone.push(word.clone())
 	return match consumes projectfile.buildNamingOf(lone, dir: dir) 'naming'
-		byTarget(_, _) gives LintNaming.sources(word.clone())
-		byPaths gives LintNaming.path(word.clone())
-		byProject panic("lint: a word names no project")
-		refused(refusal) gives LintNaming.refused(refusal)
+		byTarget(_, _) gives programOfSources(dir, target: word, options: options)
+		byPaths gives programOfPath(word, options: options)
+		byProject panic("driver: a word names no project")
+		refused(refusal) gives NamedProgram.refused(printRefusal(refusal))
 	end 'naming'
-end 'lintNamingOf'
+end 'namedProgramOf'
 
-// lintedPath lints the program at the path spelled.
-function lintedPath(spelled String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
-	if refusesUnreadable(spelled) then return diagnosticsExitCode
+// programOfPath is the program at the path spelled.
+function programOfPath(spelled String, options Options) returns NamedProgram
+	if refusesUnreadable(spelled) then return NamedProgram.refused(diagnosticsExitCode)
 	return match consumes placedPathOf(spelled, options: options) 'placed'
-		found(place) gives try lintPlaced(place, subject: spelled, fixes: fixes, options: options)
-		refused(refusal) gives printRefusal(refusal)
+		found(place) gives NamedProgram.placed(place, subject: spelled.clone())
+		refused(refusal) gives NamedProgram.refused(printRefusal(refusal))
 	end 'placed'
-end 'lintedPath'
+end 'programOfPath'
 
-// lintedSources lints the sources of the target of dir's project file that target names ("" for its only one), which a clean lint
-// names as it was typed, or the working directory where there is no word. A directory with no project file is its own program.
-function lintedSources(dir String, target String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
+// programOfSources is the sources of the target of dir's project file that target names ("" for its only one), said as it was
+// typed, or the working directory where there is no word. A directory with no project file is its own program.
+function programOfSources(dir String, target String, options Options) returns NamedProgram
 	let subject = target.clone() if target != "" else dir.clone()
 	return match consumes sourcesOf(dir, target: target, command: projectfile.SourcesCommand.lint, options: options) 'sources'
-		walk gives try lintedPath(dir, fixes: fixes, options: options)
-		described(built, settings) gives try lintPlaced(ProgramPlace.make(projectfile.sourceOf(built), testsRoot: Option.none, settings: settings), subject: subject, fixes: fixes, options: options)
-		rooted(directory) gives try lintPlaced(ProgramPlace.make(directory.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed()), subject: subject, fixes: fixes, options: options)
-		refused(refusal) gives printRefusal(refusal)
+		walk gives programOfPath(dir, options: options)
+		described(built, settings) gives NamedProgram.placed(ProgramPlace.make(projectfile.sourceOf(built), testsRoot: Option.none, settings: settings), subject: subject)
+		rooted(directory) gives NamedProgram.placed(ProgramPlace.make(directory.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed()), subject: subject)
+		refused(refusal) gives NamedProgram.refused(printRefusal(refusal))
 	end 'sources'
-end 'lintedSources'
+end 'programOfSources'
 
 // lintPlaced lints the program at place, and with fixes repairs it first; subject is what a clean lint says it linted.
 function lintPlaced(place ProgramPlace, subject String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal

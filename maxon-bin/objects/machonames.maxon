@@ -80,6 +80,11 @@ let machoSymbolKind = 0x0E as Count
 
 let machoSymbolAbsolute = 0x02 as Count
 
+// The kind of a symbol that a section holds, whose number follows the type.
+let machoSymbolInSection = 0x0E as Count
+
+let machoSymbolSectionAt = 5 as Count
+
 // The flags of a terminal of the export trie: the kind of what is exported, and whether another library's symbol is.
 let machoExportKindMask = 3 as Count
 
@@ -87,6 +92,9 @@ let machoExportKindMask = 3 as Count
 let machoExportRegular = 0 as Count
 
 let machoExportReexported = 8 as Count
+
+// An export whose terminal gives a stub and the function that resolves it.
+let machoExportStubAndResolver = 16 as Count
 
 // machoProcessorOf is the processor a cputype names, with the name of one the compiler does not target.
 function machoProcessorOf(cpuType Count) returns LibraryProcessor
@@ -176,9 +184,10 @@ function machoImage(file ByteArray, image target.FileSpan, mutates budget NameBu
 		end 'reexport'
 	end 'commands'
 	var names = NameList.new()
+	let layout = try machoLayoutOf(file, commands: commands)
 	match consumes try machoExportTrie(file, image: image, commands: commands) 'trie'
-		some(trie) then try machoTrieNames(file, trie: trie, budget: budget, names: names)
-		none then try machoSymbolNames(file, image: image, commands: commands, scope: MachoSymbolScope.exported, budget: budget, names: names)
+		some(trie) then try machoTrieNames(file, trie: trie, layout: layout, budget: budget, names: names)
+		none then try machoSymbolNames(file, image: image, commands: commands, layout: layout, scope: MachoSymbolScope.exported, budget: budget, names: names)
 	end 'trie'
 	return ImageRead.image(LibraryImage.make(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: ownName, names: names.sorted(), reexports: reexports))
 end 'machoImage'
@@ -190,7 +199,7 @@ function machoMember(file ByteArray, image target.FileSpan, mutates budget NameB
 	let commands = try target.machoLoadCommands(file, image: image)
 	let at = set.draftAt(machoProcessorOf(header.cpuType), system: try machoSystemOf(file, commands: commands), ownName: Option.none as Option with String)
 	var names = NameList.new()
-	try machoSymbolNames(file, image: image, commands: commands, scope: MachoSymbolScope.linkable, budget: budget, names: names)
+	try machoSymbolNames(file, image: image, commands: commands, layout: try machoLayoutOf(file, commands: commands), scope: MachoSymbolScope.linkable, budget: budget, names: names)
 	for name in names.sorted() 'names'
 		set.addName(at, name: name)
 	end 'names'
@@ -271,7 +280,7 @@ typealias TrieSteps = Array with TrieStep
 // machoTrieNames adds the names that the export trie spells: a node with a terminal ends one. Each node is read once, and
 // the edges' letters with the NUL of each are together no longer than the trie, which also bounds how many edges wait to be
 // read, so that a damaged one ends.
-function machoTrieNames(file ByteArray, trie target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+function machoTrieNames(file ByteArray, trie target.FileSpan, layout MachoLayout, mutates budget NameBudget, mutates names NameList) throws target.FieldError
 	if trie.length == 0 then return
 	var reached = ByteArray.create(0)
 	reached.resize(trie.length)
@@ -288,7 +297,7 @@ function machoTrieNames(file ByteArray, trie target.FileSpan, mutates budget Nam
 		name.truncate(step.parentLength)
 		name.append(step.label.toByteArray())
 		let terminal = try target.readUleb(file, at: at, bound: trie.finish(), what: "a terminal's size in the export trie")
-		let exported = terminal.value > 0 and (try isMachoTrieFunction(file, flagsAt: terminal.next, bound: trie.finish()))
+		let exported = terminal.value > 0 and (try isMachoTrieFunction(file, layout: layout, flagsAt: terminal.next, bound: trie.finish()))
 		if exported 'exported'
 			let spelled = String.from(name)
 			try budget.charge(spelled, at: at)
@@ -310,10 +319,14 @@ function machoTrieNames(file ByteArray, trie target.FileSpan, mutates budget Nam
 	end 'nodes'
 end 'machoTrieNames'
 
-// isMachoTrieFunction is whether a terminal's export is one that may be a function.
-function isMachoTrieFunction(file ByteArray, flagsAt Count, bound Count) returns bool throws target.FieldError
+// isMachoTrieFunction is whether a terminal's export is one that may be a function: another library's, which this one cannot
+// tell of, one behind a resolver, or one whose address is in code.
+function isMachoTrieFunction(file ByteArray, layout MachoLayout, flagsAt Count, bound Count) returns bool throws target.FieldError
 	let flags = try target.readUleb(file, at: flagsAt, bound: bound, what: "a terminal's flags in the export trie")
-	return (flags.value and machoExportReexported) != 0 or (flags.value and machoExportKindMask) == machoExportRegular
+	if (flags.value and machoExportReexported) != 0 then return true
+	if (flags.value and machoExportKindMask) != machoExportRegular then return false
+	if (flags.value and machoExportStubAndResolver) != 0 then return true
+	return layout.hasCodeAt((try target.readUleb(file, at: flags.next, bound: bound, what: "a terminal's address in the export trie")).value)
 end 'isMachoTrieFunction'
 
 // MachoSymbolScope is which external symbols are names: those that a loaded library exports, or all that a link with an
@@ -324,7 +337,7 @@ enum MachoSymbolScope
 end 'MachoSymbolScope'
 
 // machoSymbolNames adds the names of the external symbols that the symbol table defines.
-function machoSymbolNames(file ByteArray, image target.FileSpan, commands target.MachOCommands, scope MachoSymbolScope, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+function machoSymbolNames(file ByteArray, image target.FileSpan, commands target.MachOCommands, layout MachoLayout, scope MachoSymbolScope, mutates budget NameBudget, mutates names NameList) throws target.FieldError
 	let found = target.machoFindCommand(commands, kind: lcSymtab)
 	// An object may define nothing and hold no table.
 	if not found.isSome() and scope == MachoSymbolScope.linkable then return
@@ -338,18 +351,23 @@ function machoSymbolNames(file ByteArray, image target.FileSpan, commands target
 	let strings = try target.spanWithin(image, at: try machoCommandField(file, command: symtab, at: symtabStringsAt), length: try machoCommandField(file, command: symtab, at: symtabStringBytesAt), what: "the string table")
 	for i in 0 upto count 'symbols'
 		let symbol = try target.entryWithin(table, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
-		let named = try isNamedMachoSymbol(file, symbol: symbol, scope: scope)
+		let named = try isNamedMachoSymbol(file, symbol: symbol, layout: layout, scope: scope)
 		if not named then continue 'symbols'
 		let nameAt = try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name")
 		addMachoName(try stringTableName(file, strings: strings, at: nameAt, budget: budget), names: names)
 	end 'symbols'
 end 'machoSymbolNames'
 
-function isNamedMachoSymbol(file ByteArray, symbol target.FileSpan, scope MachoSymbolScope) returns bool throws target.FieldError
+function isNamedMachoSymbol(file ByteArray, symbol target.FileSpan, layout MachoLayout, scope MachoSymbolScope) returns bool throws target.FieldError
 	let kind = try littleWithin(file, span: symbol, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: "a symbol's type")
 	if (kind and machoSymbolStab) != 0 or (kind and machoSymbolExternal) == 0 then return false
 	// An undefined symbol with a value is a common one, which is a variable, and an absolute one is a constant.
 	if (kind and machoSymbolKind) == 0 or (kind and machoSymbolKind) == machoSymbolAbsolute then return false
+	if (kind and machoSymbolKind) == machoSymbolInSection 'held'
+		let number = try littleWithin(file, span: symbol, at: machoSymbolSectionAt, width: target.u8FieldBytes, what: "a symbol's section")
+		let inCode = try layout.hasCodeInSection(number, symbolAt: symbol.start)
+		if not inCode then return false
+	end 'held'
 	match scope 'scope'
 		exported then return (kind and machoSymbolPrivate) == 0
 		linkable then return true
