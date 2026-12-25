@@ -1664,6 +1664,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 15:20:56 | 4993bcd5 | On Windows a debugger that a signal ends has its program gone before it exits | 456295 | 8595 | 7413 | 7233 | 21593892 | 1683.2 | 1770.2 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4429 | 105414 | 1.7 | 1.8 | 1.2 | 31114 | — | 214357974192 (index 92.541923, 67a2494f) |
 | 2026-12-25 15:24:04 | 8f2cb013 | A caller of a function whose end an error left unknown is not refused a missing return | 456401 | 8644 | 7420 | 7397 | 21597796 | 1682.6 | 1769.5 | eric-pc x64-windows | Lint +58.5% since f6d02133 | 4411 | 105414 | 2.8 | 0.7 | 1.5 | 31021 | — | 214234952050 (index 92.622541, 4993bcd5) |
 | 2026-12-25 15:26:21 | b3ada360 | A refusal of a value that is in use names only what compiles | 456471 | 8639 | 7454 | 7411 | 21601956 | 1676.9 | 1767.9 | eric-pc x64-windows | Lint +59.9% since f6d02133 | 4416 | 105414 | 2.7 | 1.8 | 0.2 | 31302 | — | 214436260688 (index 92.841421, 8f2cb013) |
+| 2026-12-25 15:31:02 | cb2249df | On the machine model the dump of a quit signal ends whatever the finding stood still | 456526 | 8690 | 7421 | 7225 | 21603492 | 1702.2 | 1789.5 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4383 | 105416 | 4.7 | 1.5 | 1.3 | 31109 | — | 214434882870 (index 92.833359, b3ada360) |
 
 ## Accepted rises
 
@@ -2487,6 +2488,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 15:20:56 | 4993bcd5 | eric-pc x64-windows | 6 | 49443284 | 10730.0 | 13843 | 1118.7 | 1.998 | 2.28 | 1.86 | — | 32845005 | 2.000 |
 | 2026-12-25 15:24:04 | 8f2cb013 | eric-pc x64-windows | 6 | 49443751 | 10730.4 | 14031 | 1108.9 | 1.998 | 2.07 | 1.82 | — | 32845469 | 2.000 |
 | 2026-12-25 15:26:21 | b3ada360 | eric-pc x64-windows | 6 | 49443751 | 10730.5 | 13984 | 1108.1 | 1.998 | 2.14 | 1.84 | — | 32845469 | 2.000 |
+| 2026-12-25 15:31:02 | cb2249df | eric-pc x64-windows | 6 | 49443751 | 10730.5 | 13984 | 1113.1 | 1.998 | 2.06 | 1.82 | — | 32845469 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
