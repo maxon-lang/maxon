@@ -1,7 +1,8 @@
 // A function that C calls runs on the green thread that made the call, which is in no blocking call then: at one processor another green thread runs
 // while it is parked, and takes the processor from one that computes. The other one here calls a library of its own, whose C calls back and
 // parks too. The function grows its stack by megabytes, yields, and then calls its library again, and C gets what each of them gives. A side
-// looks for a message for a while before it sleeps only where the other side has a processor to run on meanwhile.
+// looks for a message for a while before it sleeps only where the other side has a processor to run on meanwhile. A green thread that is cancelled
+// once two functions are bound to its call and before C starts makes the call: each function runs once, cancelled, and neither stays bound.
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
@@ -13,18 +14,22 @@
 //> computes until another has run: returned 5
 //> a hundred thousand calls deep: returned 100000
 //> yields and calls the library again: returned 24
+//> cancelled between the binding of two functions and the start of C: returned 11, each ran once: true, left bound: 0
 //> looks only with a processor for the other side: true
 //> at one processor:
 //> awaits another that is called back too: returned 23
 //> computes until another has run: returned 5
 //> a hundred thousand calls deep: returned 100000
 //> yields and calls the library again: returned 24
+//> cancelled between the binding of two functions and the start of C: returned 11, each ran once: true, left bound: 0
 //> looks only with a processor for the other side: true
 
 let oneProcessorMode = "one"
 
 #if os(Windows) or os(Linux)
 	let functionIndex = 0 as Count
+
+	let bothIndex = 1 as Count
 
 	// What the function of the program does, the word that C gives it.
 	let asksPlain = 0 as Count
@@ -36,6 +41,8 @@ let oneProcessorMode = "one"
 	let asksDepth = 3 as Count
 
 	let asksYield = 4 as Count
+
+	let asksCancelled = 5 as Count
 
 	let benchWorker = 0 as Count
 
@@ -57,6 +64,14 @@ let oneProcessorMode = "one"
 		__Raw.storeWord(words, offset: 0, value: handArgument(call, index: 1))
 		return handCalled(handArgument(call, index: 0), words: words, count: 1)
 	end 'calls'
+
+	// callsBoth is a C function that calls two callbacks with its third word.
+	function callsBoth(call Count) returns Count
+		let words = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(words, offset: 0, value: handArgument(call, index: 2))
+		let first = handCalled(handArgument(call, index: 0), words: words, count: 1)
+		return __Raw.wrappingAdd(first, right: handCalled(handArgument(call, index: 1), words: words, count: 1))
+	end 'callsBoth'
 
 	function thunk(box Count, library Count, area Count) returns Count
 		let bench = wordAt(library, offset: 0)
@@ -85,6 +100,10 @@ let oneProcessorMode = "one"
 			greenYield()
 			gives(area, result: __Raw.wrappingAdd(inner, right: 4))
 		end 'yields'
+		if asks == asksCancelled 'cancelled'
+			__Raw.storeWord(capturedBy(box), offset: 0, value: __Raw.wrappingAdd(wordAt(capturedBy(box), offset: 0), right: 1))
+			gives(area, result: wordAt(capturedBy(box), offset: wordBytes) if asyncCancelled() else 0)
+		end 'cancelled'
 		return foreignOk
 	end 'thunk'
 
@@ -120,10 +139,64 @@ let oneProcessorMode = "one"
 		return result
 	end 'called'
 
+	// ranOnce is new words of a function of bindsTwo: how often it ran, and what it gives.
+	function ranOnce(result Count) returns Count
+		let words = allocUncounted(2 * wordBytes)
+		__Raw.storeWord(words, offset: 0, value: 0)
+		__Raw.storeWord(words, offset: wordBytes, value: result)
+		return words
+	end 'ranOnce'
+
+	// cancels cancels the green thread that waits for it.
+	function cancels(g Count) returns Count
+		asyncRequestCancel(greenArgument(g, index: 0))
+		return 0
+	end 'cancels'
+
+	// bindsTwo binds two functions to a call, has another green thread cancel its own, and makes the call.
+	function bindsTwo(g Count) returns Count
+		let bench = greenArgument(g, index: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		let lentAs = wordAt(bench, offset: benchType)
+		let first = boxOf(0, captured: ranOnce(1))
+		let second = boxOf(0, captured: ranOnce(10))
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 3, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(0), box: first, library: bench, callbackType: lentAs), step: "the binding of a callback")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(1), box: second, library: bench, callbackType: lentAs), step: "the binding of another")
+		foreignWord(worker, at: argumentAt(2), value: asksCancelled)
+		let canceller = greenSpawn(__Raw.codeAddress("cancels"))
+		greenSetArgument(canceller, index: 0, value: g)
+		greenReady(canceller)
+		_ = greenAwait(canceller)
+		done(worker, status: foreignCall(worker, index: bothIndex, givesText: 0), step: "a call with two functions")
+		let result = foreignResult(worker)
+		foreignLeave(worker)
+		let once = wordAt(capturedBy(first), offset: 0) == 1 and wordAt(capturedBy(second), offset: 0) == 1
+		freeUncounted(capturedBy(first))
+		freeUncounted(capturedBy(second))
+		freeUncounted(first)
+		freeUncounted(second)
+		return __Raw.wrappingAdd(result, right: eachOnce if once else 0)
+	end 'bindsTwo'
+
+	// What bindsTwo adds to the result where each function ran once.
+	let eachOnce = 1000 as Count
+
+	function cancelledBetween(bench Count) returns String
+		let calling = greenSpawn(__Raw.codeAddress("bindsTwo"))
+		greenSetArgument(calling, index: 0, value: bench)
+		greenReady(calling)
+		let gave = greenAwait(calling)
+		let left = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksLentCount)
+		return "returned {gave mod eachOnce}, each ran once: {gave >= eachOnce}, left bound: {left}"
+	end 'cancelledBetween'
+
 	function benchOf(other Count) returns Count
 		let bench = allocUncounted(benchBytes)
 		let worker = handWorker()
 		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("calls"))
+		handKnown(worker, index: bothIndex, code: __Raw.codeAddress("callsBoth"))
 		__Raw.storeWord(bench, offset: benchWorker, value: worker)
 		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Waits"))
 		__Raw.storeWord(bench, offset: benchOther, value: other)
@@ -143,6 +216,7 @@ let oneProcessorMode = "one"
 		print("computes until another has run: returned {called(bench, asks: asksCompute)}\n")
 		print("a hundred thousand calls deep: returned {called(bench, asks: asksDepth)}\n")
 		print("yields and calls the library again: returned {called(bench, asks: asksYield)}\n")
+		print("cancelled between the binding of two functions and the start of C: {cancelledBetween(bench)}\n")
 		let looks = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksSpin) != 0
 		let workerLooks = wordAt(wordAt(wordAt(bench, offset: benchWorker), offset: foreignView), offset: foreignSpinOffset) != 0
 		let shared = availableProcessors() != 1 and not streq(ownArgument(1), right: oneProcessorMode)

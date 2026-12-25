@@ -10,28 +10,29 @@
 // Everything else of a callback asks foreignCallPlaces.
 
 // The entry's frame from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
-// arguments; below it the flags and the registers that Win64 has a callee keep and the internal convention does not, C's two words of
-// float modes, the word of its errors, and the record of its registers at the stack pointer.
+// arguments; below it the registers that Win64 has a callee keep and the internal convention does not, the flags, C's two words of
+// float modes, the word of its errors, the registers that both keep, and the record of its registers at the stack pointer.
 let slotStubReturn = 8
 
 let slotCallerStack = slotStubReturn + 8
 
 let slotHomeSpace = slotCallerStack + 8
 
-// entrySaves are the registers that the entry pushes below the flags, and entryRestores the same ones, the last pushed first.
+// entrySaves are the registers that the entry pushes before the flags, and entryRestores the same ones, the last pushed first.
 let entrySaves = [target.X64Register.rsi, target.X64Register.rdi]
 
 let entryRestores = [target.X64Register.rdi, target.X64Register.rsi]
 
 let slotSavedDisp = -24
 
+// The words below the flags, of C's float modes and of its errors.
+let slotStateBytes = wordBytes * 2 as Count
+
 let slotSseModes = slotSavedDisp - 4
 
 let slotX87Modes = slotSseModes - 4
 
 let slotErrors = slotX87Modes - 8
-
-let slotLocalBytes = 16 as Count
 
 // The state of the flags and of an exception record that the handler reads: EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_TARGET_UNWIND
 // and EXCEPTION_COLLIDED_UNWIND, any of which says that frames are being left, and the bit of a code that says a program raised it and not the system.
@@ -43,10 +44,75 @@ let exceptionOfProgram = 0x20000000
 
 let exceptionContinueSearch = 1
 
-// slotUnwindInfo is the UNWIND_INFO of the entry up to its handler: version 1 with a handler for both phases, a prologue of four bytes, three
-// codes and rbp the frame's register; then the codes, the last first undone: UWOP_SET_FPREG at the end of `mov rbp, rsp`, UWOP_PUSH_NONVOL of
-// rbp, and UWOP_ALLOC_SMALL of the stub's return address, so that the frame above the entry's is C's.
-let slotUnwindInfo = [0x19, 0x04, 0x03, 0x05, 0x04, 0x03, 0x01, 0x50, 0x00, 0x02, 0x00, 0x00]
+// SlotUnwind is the UNWIND_INFO of the entry up to its handler, which its writer tells of each instruction of the prologue as it has written it. No
+// register is the frame's: the stack pointer stays where the prologue leaves it up to the epilogue, and rbp, which the runtime walks the
+// frames by, lies no multiple of 16 above it, as unwind data would have to say it.
+type SlotUnwind
+	var start as Count
+	var prologueBytes as Count
+	// The last code first, as the system undoes them.
+	var codes as ByteArray
+
+	// at is that of the entry that starts at start, with the word of the stub's return address on the stack, so that the frame above is C's.
+	static function at(start Count) returns SlotUnwind
+		var unwind = SlotUnwind{start: start, prologueBytes: 0, codes: ByteArray.create(0)}
+		unwind.tells(start, operation: unwindWordTaken, info: 0)
+		return unwind
+	end 'at'
+
+	// tells adds the code of the instruction that ends at a place, an operation with its info, and tellsPast one that has an operand.
+	function tells(mutates self, past Count, operation Count, info Count)
+		self.prologueBytes = try past - start otherwise panic("backend: unwind data of an instruction before its function")
+		var code = ByteArray.create(0)
+		target.pushU8(code, v: prologueBytes)
+		target.pushU8(code, v: target.sum(operation, b: target.product(info, b: unwindInfoUnit)))
+		code.append(codes.clone())
+		self.codes = code
+	end 'tells'
+
+	function tellsPast(mutates self, past Count, operation Count, info Count, operand Count)
+		var later = ByteArray.create(0)
+		target.pushU16(later, v: operand)
+		later.append(codes.clone())
+		self.codes = later
+		self.tells(past, operation: operation, info: info)
+	end 'tellsPast'
+
+	// bytes is the data as the system reads it, with the offset of the handler after the codes.
+	function bytes() returns ByteArray
+		var out = ByteArray.create(0)
+		target.pushU8(out, v: unwindOfHandler)
+		target.pushU8(out, v: prologueBytes)
+		target.pushU8(out, v: codes.count() / unwindCodeBytes)
+		target.pushU8(out, v: 0)
+		out.append(codes.clone())
+		// A place without a code makes their number even.
+		if (codes.count() / unwindCodeBytes) mod 2 != 0 then target.pushU16(out, v: 0)
+		target.pushU32(out, v: foreignSlotHandlerOffset)
+		return out
+	end 'bytes'
+end 'SlotUnwind'
+
+// Version 1, with a handler for both phases.
+let unwindOfHandler = 0x19 as Count
+
+let unwindCodeBytes = 2 as Count
+
+// The info lies in the high four bits of the byte that has the operation in the low ones.
+let unwindInfoUnit = 16 as Count
+
+// UWOP_PUSH_NONVOL, whose info is the register's number, as that of the two that save is.
+let unwindPushed = 0 as Count
+
+// UWOP_ALLOC_LARGE, whose operand counts words, and UWOP_ALLOC_SMALL, which with an info of 0 is one word.
+let unwindRoomTaken = 1 as Count
+
+let unwindWordTaken = 2 as Count
+
+// UWOP_SAVE_NONVOL and UWOP_SAVE_XMM128, whose operands say how far above the stack pointer the register lies, in words and in units of 16 bytes.
+let unwindWordSaved = 4 as Count
+
+let unwindVectorSaved = 8 as Count
 
 // slotLeafUnwindInfo is that of code without a frame.
 let slotLeafUnwindInfo = [0x01, 0x00, 0x00, 0x00]
@@ -63,26 +129,15 @@ function emitWindowsForeignSlots(mutates u CodeUnit)
 	end 'stubs'
 	padWithTraps(u, start: start, until: foreignSlotEntryOffset)
 	u.asm.bind(entry)
-	emitSlotEntry(u)
+	let unwind = emitSlotEntry(u)
 	padWithTraps(u, start: start, until: foreignSlotHandlerOffset)
 	emitSlotHandler(u)
 	padWithTraps(u, start: start, until: foreignSlotUnwindOffset)
-	pushInfo(u, info: slotUnwindInfo)
-	for shift in [0, 8, 16, 24] as project.CountList 'handler'
-		u.asm.code.push((foreignSlotHandlerOffset shr shift) and lowByteMask as Byte)
-	end 'handler'
+	u.asm.code.append(unwind.bytes())
 	padWithTraps(u, start: start, until: foreignSlotLeafUnwindOffset)
-	pushInfo(u, info: slotLeafUnwindInfo)
+	u.asm.code.append(slotLeafUnwindInfo)
 	padWithTraps(u, start: start, until: foreignSlotCodeBytes)
 end 'emitWindowsForeignSlots'
-
-typealias InfoBytes = Array with Byte
-
-function pushInfo(mutates u CodeUnit, info InfoBytes)
-	for byte in info 'info'
-		u.asm.code.push(byte)
-	end 'info'
-end 'pushInfo'
 
 // padWithTraps fills the section, which starts at start, up to an offset that a constant of the runtime's says.
 function padWithTraps(mutates u CodeUnit, start Count, until Count)
@@ -93,22 +148,56 @@ function padWithTraps(mutates u CodeUnit, start Count, until Count)
 	end 'traps'
 end 'padWithTraps'
 
+// keptByBoth is the registers of a class that a convention of C has a callee keep and that the internal convention keeps too, by their numbers in the
+// register file. The entry changes none of them, so its end loads none; it stores them because an unwinder that comes from the program's frames, which
+// are told by their frame pointers alone, finds C's values nowhere else.
+function keptByBoth(host RegMask, class RegClass) returns project.CountList
+	let kept = host and x64InternalCalleeSaved() and classMask(x64Arch, class: class)
+	var numbers = project.CountList.create(0)
+	for r in 0 upto target.x64RegisterFileSize 'registers'
+		if maskHas(kept, number: regNumOfCount(r)) then numbers.push(r)
+	end 'registers'
+	return numbers
+end 'keptByBoth'
+
 // emitSlotEntry writes the entry, which a stub calls: it is a callee of Win64 to C, and calls the runtime by the internal convention, which keeps
 // rbx, r12 to r15 and all of xmm6 to xmm15 as Win64 does. The two words of float modes are C's again at the end, whatever a function
-// that the program called in between made of them.
-function emitSlotEntry(mutates u CodeUnit)
+// that the program called in between made of them. It gives its unwind data.
+function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 	let start = u.asm.pos()
+	let vectors = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.xmm)
+	let words = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.gpr)
+	let vectorsAt = foreignFrameBytes as Count
+	let wordsAt = addCounts(vectorsAt, b: target.product(vectors.count(), b: xmmSlotBytes))
+	// The flags end at a multiple of 16, as the return address of C's call and its rbp, rsi and rdi lie between.
+	let room = target.alignUp(addCounts(addCounts(wordsAt, b: target.product(words.count(), b: wordBytes)), b: slotStateBytes), alignment: xmmSlotBytes)
+	var unwind = SlotUnwind.at(start)
 	u.asm.push(rbp)
-	u.asm.mov(rbp, src: rsp)
-	u.asm.pushFlags()
+	unwind.tells(u.asm.pos(), operation: unwindPushed, info: regNumOf(rbp) as Count)
 	for register in entrySaves 'saves'
 		u.asm.push(register)
+		unwind.tells(u.asm.pos(), operation: unwindPushed, info: regNumOf(register) as Count)
 	end 'saves'
+	u.asm.pushFlags()
+	unwind.tells(u.asm.pos(), operation: unwindWordTaken, info: 0)
+	u.asm.subImm(rsp, imm: imm32Of(room))
+	unwind.tellsPast(u.asm.pos(), operation: unwindRoomTaken, info: 0, operand: room / wordBytes)
+	let below = addCounts(room, b: -slotSavedDisp)
+	u.asm.lea(rbp, base: rsp, disp: imm32Of(below))
 	u.asm.clearDirection()
-	let below = addCounts(foreignFrameBytes, b: slotLocalBytes)
-	u.asm.subImm(rsp, imm: imm32Of(below))
+	for (index, r) in words.enumerated() 'words'
+		let at = addCounts(wordsAt, b: target.product(index as Count, b: wordBytes))
+		u.asm.store(rsp, disp: imm32Of(at), src: target.x64RegisterOf(regNumOfCount(r)))
+		unwind.tellsPast(u.asm.pos(), operation: unwindWordSaved, info: r, operand: at / wordBytes)
+	end 'words'
+	for (index, r) in vectors.enumerated() 'vectors'
+		let at = addCounts(vectorsAt, b: target.product(index as Count, b: xmmSlotBytes))
+		let n = try r - target.x64FirstVector otherwise panic("backend: an xmm register before the first")
+		u.asm.storeVector(rsp, disp: imm32Of(at), n: n)
+		unwind.tellsPast(u.asm.pos(), operation: unwindVectorSaved, info: n, operand: at / xmmSlotBytes)
+	end 'vectors'
 	u.asm.storeFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
-	_ = describeWrittenFrame(u, start: start, size: addCounts(below, b: -slotSavedDisp as Count))
+	_ = describeWrittenFrame(u, start: start, size: below)
 	for index in 0 upto x64WindowsHostArgCount 'registers'
 		let past = target.product(index as Count, b: wordBytes)
 		u.asm.store(rsp, disp: imm32Of(addCounts(foreignFrameWordsOffset, b: past)), src: x64WindowsHostArg(index as Count))
@@ -134,14 +223,19 @@ function emitSlotEntry(mutates u CodeUnit)
 	u.asm.load(rax, base: rbp, disp: slotErrors)
 	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
 	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
-	u.asm.lea(rsp, base: rbp, disp: slotSavedDisp)
+	// popfq is no instruction of an epilogue, up to whose first one the system undoes the frame from where the prologue left the stack pointer. So the
+	// flags go to the word at the stack pointer, popfq takes that word, and the add that begins the epilogue goes past the one that they were pushed to.
+	u.asm.load(rcx, base: rbp, disp: slotSavedDisp)
+	u.asm.store(rsp, disp: 0, src: rcx)
+	u.asm.popFlags()
+	u.asm.addImm(rsp, imm: imm32Of(room))
 	for register in entryRestores 'restores'
 		u.asm.pop(register)
 	end 'restores'
-	u.asm.popFlags()
 	u.asm.pop(rbp)
 	u.asm.pop(rcx)
 	u.asm.ret()
+	return unwind
 end 'emitSlotEntry'
 
 // slotStubShift divides by foreignSlotStubBytes.
@@ -150,7 +244,8 @@ let slotStubShift = 3
 // emitSlotHandler writes the handler of the entry's frame, which the system calls by Win64 with the exception's record in rcx. A frame above C's is
 // never gone on in while the program still runs the function that C called, so what leaves the entry's frame ends the worker as broken: an unwind, by
 // whatever began it, and an exception that a program raises, as C++ does, whose handler lies past the frame if it has one. The search for a handler
-// of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does.
+// of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does, by its code: where nothing
+// takes it the system leaves the frames too.
 function emitSlotHandler(mutates u CodeUnit)
 	let leaves = u.asm.newLabel()
 	u.asm.loadWord32(rax, base: rcx, disp: exceptionFlagsDisp)
@@ -164,6 +259,7 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.bind(leaves)
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.loadWord32(argWord(), base: rcx, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSlotHandler'

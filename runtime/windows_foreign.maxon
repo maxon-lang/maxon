@@ -255,6 +255,11 @@
 
 	let servedReply = 16 as Count
 
+	// The C runtime's function that gives the place of errno.
+	let servedErrnoFunction = servedBytes
+
+	let servedWindowsBytes = servedErrnoFunction + wordBytes
+
 	// HANDLE_FLAG_PROTECT_FROM_CLOSE.
 	let handleFlagProtectFromClose = 2 as Count
 
@@ -301,7 +306,7 @@
 
 	// serveWorker opens what the numbers of the command line name, finds what the worker needs of C and serves the program's requests.
 	function serveWorker(line Count, length Count, numbers Count, scratch Count, unwind Count, console Count)
-		let served = servedPages(servedBytes)
+		let served = servedPages(servedWindowsBytes)
 		if served == 0 then refuse(foreignNoMemoryRefused)
 		var position = servedHandle(served, offset: foreignSection, line: line, length: length, position: numbers, scratch: scratch)
 		position = servedHandle(served, offset: servedRequest, line: line, length: length, position: position, scratch: scratch)
@@ -315,7 +320,8 @@
 		let errnoFunction = libraryFunction(universalC, name: "_errno")
 		let exitFunction = libraryFunction(universalC, name: "exit")
 		if errnoFunction == 0 or exitFunction == 0 then refuse("maxon: Windows has no ucrtbase.dll, which a foreign library's worker needs\n")
-		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callHost0(errnoFunction))
+		__Raw.storeWord(served, offset: servedErrnoFunction, value: errnoFunction)
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: foreignErrnoPlace(served))
 		__Raw.storeWord(served, offset: servedExit, value: exitFunction)
 		serveRequests(served)
 	end 'serveWorker'
@@ -360,7 +366,7 @@
 		let table = allocUncounted(functionTableBytes)
 		__Raw.storeWord32(table, offset: functionTableEnd, value: __Raw.wrappingSub(__Raw.codeEndAddress(), right: start))
 		__Raw.storeWord32(table, offset: functionTableUnwind, value: __Raw.wrappingSub(unwind, right: start))
-		if dword(__Raw.callImport3("RtlAddFunctionTable", arg1: table, arg2: 1, arg3: start)) == 0 then refuse("maxon: Windows refused the unwind data of a foreign library's worker\n")
+		functionsAdded(table, rows: 1, base: start)
 	end 'framesDescribed'
 
 	#if arch(x64)
@@ -459,6 +465,16 @@
 		return dword(__Raw.callImport0("GetCurrentThreadId"))
 	end 'foreignThread'
 
+	// foreignStackBounds writes the lowest address of the stack that runs and the one after its highest, which the system changes with the fiber.
+	function foreignStackBounds(served Count, bounds Count)
+		_ = __Raw.callImport2("GetCurrentThreadStackLimits", arg1: bounds, arg2: fieldAt(bounds, offset: wordBytes))
+	end 'foreignStackBounds'
+
+	// foreignErrnoPlace is the place of errno, of which every fiber has its own.
+	function foreignErrnoPlace(served Count) returns Count
+		return __Raw.callHost0(wordAt(served, offset: servedErrnoFunction))
+	end 'foreignErrnoPlace'
+
 	// servedEnded ends the worker for a reason that the program finds in the section, at once: C's exit would run code of the libraries, and so would
 	// Windows's own ExitProcess, by the DLLs' detach.
 	function servedEnded(served Count, reason Count)
@@ -466,13 +482,25 @@
 		_ = __Raw.callImport2("TerminateProcess", arg1: currentProcess, arg2: startRefusedExitCode)
 	end 'servedEnded'
 
+	// STATUS_UNWIND, by which RtlUnwind names an unwind that no exception began, and the bit of a code that a program raised.
+	let unwindOfNoException = 0xC0000027 as Count
+
+	let raisedByProgram = 0x20000000 as Count
+
+	// servedUnlessFaulted ends the worker by the code of a fault, as the system ends it where no callback is around the fault, and goes on for any
+	// other code.
+	function servedUnlessFaulted(code Count)
+		if foreignEndingOf(code) != foreignCrashed or code == unwindOfNoException or (code and raisedByProgram) != 0 then return
+		_ = __Raw.callImport2("TerminateProcess", arg1: currentProcess, arg2: code)
+	end 'servedUnlessFaulted'
+
 	function foreignErrorsHeld() returns Count
 		let lastError = win32Error() and foreignErrorBits
-		return (lastError shl foreignLastErrorShift) or __Raw.loadWord32(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedErrnoPlace), offset: 0)
+		return (lastError shl foreignLastErrorShift) or __Raw.loadWord32(foreignErrnoPlace(wordAt(__Raw.foreignWorkersAddress(), offset: 0)), offset: 0)
 	end 'foreignErrorsHeld'
 
 	function foreignErrorsPutBack(held Count)
-		__Raw.storeWord32(wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedErrnoPlace), offset: 0, value: held and foreignErrorBits)
+		__Raw.storeWord32(foreignErrnoPlace(wordAt(__Raw.foreignWorkersAddress(), offset: 0)), offset: 0, value: held and foreignErrorBits)
 		_ = __Raw.callImport1("SetLastError", arg1: held shr foreignLastErrorShift)
 	end 'foreignErrorsPutBack'
 

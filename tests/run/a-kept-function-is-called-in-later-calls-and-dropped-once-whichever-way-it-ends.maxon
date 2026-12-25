@@ -1,0 +1,241 @@
+// A library value keeps a function for C to call in any later call, by the address that the Kept gives. What the function captured is
+// dropped once: at its release, at the return of its last run where it is released while it runs, at once where it is not kept, at its
+// release on a worker that has ended, and at the close of the value where another value was asked to release it. The function of the
+// test's library calls its second argument with the first and the third.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a name: 8 9, one address for each keep: true, after one release: 10, boxes left: 0
+//> first told 1
+//> first told 2
+//> called and released: 1 2, boxes left: 0
+//> runs told 5
+//> released while it runs
+//> runs told 6
+//> the run that it was released in gave 6, boxes left: 0
+//> inner told 3
+//> kept within a call, called by the next: 3, boxes left: 0
+//> refused by another value: pointerOfAnother(release)
+//> another's told 4
+//> still called: 4
+//> its own value was closed, boxes left: 0
+//> a crash: crashed(3221225477)
+//> kept by a worker that has ended: ended
+//> released on a worker that has ended, boxes left: 0
+//> left behind: 0
+
+let calling = "mx-calling.dll"
+
+type Told
+	let name as String
+
+	static function named(name String) returns Self
+		return Self{name: "{name} told"}
+	end 'named'
+
+	function told(n CInt) returns CInt
+		print("{name} {n}\n")
+		return n
+	end 'told'
+end 'Told'
+
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+foreign type Keeper has library [calling, "ucrtbase.dll"]
+	foreign function which_copy(mutates f During, called ForeignPointer, n CInt) returns CInt
+	foreign function bsearch(key Cell, cells Cells, count CSize, width CSize, compare ForeignPointer) returns ForeignPointer
+	foreign function strlen(text ForeignPointer) returns CSize
+end 'Keeper'
+
+// During is a function that C has beside the kept one, which it calls by bsearch where the kept one asks for it.
+typealias During = function(mutates Keeper, Cell, Cell) returns CInt mutates captures
+
+// Named is a function that C calls with the address of the During and a number.
+typealias Named = function(mutates Keeper, ForeignPointer, CInt) returns CInt
+
+typealias KeptNamed = Kept with Named
+
+typealias Hold = Option with KeptNamed
+
+function opened() returns Keeper
+	return try Keeper.open() otherwise panic("open")
+end 'opened'
+
+// called has C call a function by its address.
+function called(mutates c Keeper, address ForeignPointer, n CInt) returns CInt
+	return try c.which_copy(function(_, _, _) gives 0, called: address, n: n) otherwise panic("a call failed")
+end 'called'
+
+function released(mutates c Keeper, consumes kept KeptNamed)
+	try c.release(kept) otherwise panic("a release failed")
+end 'released'
+
+function next(mutates _ Keeper, _ ForeignPointer, n CInt) returns CInt
+	return try n + 1 otherwise panic("past the greatest int")
+end 'next'
+
+// keptOf keeps a function that captured a Told of a name.
+function keptOf(mutates c Keeper, name String) returns KeptNamed throws ForeignError
+	let told = Told.named(name)
+	return try c.keep((function(mutates _ Keeper, _ ForeignPointer, n CInt) gives told.told(n)) as Named)
+end 'keptOf'
+
+function names(mutates c Keeper) returns String
+	let a = try c.keep(next as Named) otherwise panic("keep")
+	let b = try c.keep(next as Named) otherwise panic("keep")
+	let first = called(c, address: a.pointer(), n: 7)
+	let second = called(c, address: b.pointer(), n: 8)
+	let isOne = a.pointer() == b.pointer()
+	released(c, kept: a)
+	let third = called(c, address: b.pointer(), n: 9)
+	released(c, kept: b)
+	return "a name: {first} {second}, one address for each keep: {isOne}, after one release: {third}"
+end 'names'
+
+function closure(mutates c Keeper) returns String
+	let kept = try keptOf(c, name: "first") otherwise panic("keep")
+	let one = called(c, address: kept.pointer(), n: 1)
+	let two = called(c, address: kept.pointer(), n: 2)
+	released(c, kept: kept)
+	return "called and released: {one} {two}"
+end 'closure'
+
+// asked has C call the During once.
+function asked(mutates c Keeper, during ForeignPointer)
+	_ = try c.bsearch(Cell.of(0), cells: [Cell.of(0)], count: 1, width: 4, compare: during) otherwise panic("a search failed")
+end 'asked'
+
+function asks(mutates c Keeper, during ForeignPointer, n CInt) returns CInt
+	asked(c, during: during)
+	return n
+end 'asks'
+
+function toldAround(told Told, mutates c Keeper, during ForeignPointer, n CInt) returns CInt
+	_ = told.told(n)
+	asked(c, during: during)
+	return told.told(try n + 1 otherwise panic("past the greatest int"))
+end 'toldAround'
+
+// taken is what a hold has, which has nothing then.
+function taken(mutates held Hold) returns KeptNamed
+	return match consumes exchange(held, value: Hold.none) 'held'
+		some(kept) gives kept
+		none gives panic("nothing is held")
+	end 'held'
+end 'taken'
+
+// left ends a hold that has nothing, and one that has a kept function too.
+function left(mutates c Keeper, consumes held Hold)
+	match consumes held 'held'
+		some(kept) then released(c, kept: kept)
+		none then return
+	end 'held'
+end 'left'
+
+function releases(mutates c Keeper, mutates held Hold) returns CInt
+	released(c, kept: taken(held))
+	print("released while it runs\n")
+	return 0
+end 'releases'
+
+function whileItRuns(mutates c Keeper) returns String
+	let told = Told.named("runs")
+	let kept = try c.keep((function(mutates lib Keeper, during ForeignPointer, n CInt) gives toldAround(told, c: lib, during: during, n: n)) as Named) otherwise panic("keep")
+	let address = kept.pointer()
+	var held = Hold.some(kept)
+	let n = try c.which_copy(function(lib, _, _) gives releases(lib, held: held), called: address, n: 5) otherwise panic("the call failed")
+	left(c, held: held)
+	return "the run that it was released in gave {n}"
+end 'whileItRuns'
+
+function keepsInner(mutates c Keeper, mutates held Hold) returns CInt
+	let kept = try keptOf(c, name: "inner") otherwise panic("keep")
+	left(c, held: exchange(held, value: Hold.some(kept)))
+	return 0
+end 'keepsInner'
+
+function withinCall(mutates c Keeper) returns String
+	var held = Hold.none
+	let asking = try c.keep(asks as Named) otherwise panic("keep")
+	_ = try c.which_copy(function(lib, _, _) gives keepsInner(lib, held: held), called: asking.pointer(), n: 0) otherwise panic("the call failed")
+	released(c, kept: asking)
+	let kept = taken(held)
+	left(c, held: held)
+	let given = called(c, address: kept.pointer(), n: 3)
+	released(c, kept: kept)
+	return "kept within a call, called by the next: {given}"
+end 'withinCall'
+
+function byAnother(mutates other Keeper) returns String
+	var c = opened()
+	let kept = try keptOf(c, name: "another's") otherwise panic("keep")
+	let address = kept.pointer()
+	try other.release(kept) otherwise (e) 'refused'
+		print("refused by another value: {callText(e)}\n")
+	end 'refused'
+	print("still called: {called(c, address: address, n: 4)}\n")
+	c.close()
+	return "its own value was closed"
+end 'byAnother'
+
+function afterACrash() returns String
+	var c = opened()
+	let kept = try keptOf(c, name: "crashed") otherwise panic("keep")
+	print("a crash: {crashOf(c)}\n")
+	print("kept by a worker that has ended: {keptLate(c)}\n")
+	released(c, kept: kept)
+	c.close()
+	return "released on a worker that has ended"
+end 'afterACrash'
+
+function crashOf(mutates c Keeper) returns String
+	let length = try c.strlen(ForeignPointer.none) otherwise (e) 'crash'
+		return callText(e)
+	end 'crash'
+	return "none, {length}"
+end 'crashOf'
+
+function keptLate(mutates c Keeper) returns String
+	let late = try keptOf(c, name: "late") otherwise (e) 'ended'
+		return callText(e)
+	end 'ended'
+	released(c, kept: late)
+	return "kept"
+end 'keptLate'
+
+typealias Way = function(mutates Keeper) returns String
+
+// tell prints how a way went and how many boxes it left, but for the one of the text that says how it went.
+function tell(mutates c Keeper, way Way)
+	let before = HeapStats.allocationsLive()
+	let how = "{way(c)}, boxes left:"
+	let after = HeapStats.allocationsLive()
+	print("{how} {try after - before - 1 otherwise panic("fewer boxes than before")}\n")
+end 'tell'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(calling, image: dllRunning(callingSecondCode()))
+	var c = opened()
+	tell(c, way: names)
+	tell(c, way: closure)
+	tell(c, way: whileItRuns)
+	tell(c, way: withinCall)
+	tell(c, way: byAnother)
+	tell(c, way: function(_) gives afterACrash())
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

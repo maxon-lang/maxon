@@ -54,6 +54,8 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 	pushScope(l, block: true)
 	match member 'member'
 		cFunction then lowerForeignCall(l, p: p, ms: ms, fn: fn)
+		keep then lowerForeignKeep(l, p: p, ms: ms, fn: fn)
+		release then lowerForeignRelease(l, p: p, ms: ms, fn: fn)
 		open then lowerForeignOpen(l, p: p, ms: ms, fn: fn)
 		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
 		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
@@ -147,9 +149,14 @@ end 'lowerForeignLastError'
 
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
-	let value = passedParam(l, p: p, ms: ms, index: 0, conv: entry.selfConv, byAddress: false, t: entry.ownerTy)
+	let value = selfOf(l, p: p, ms: ms, entry: entry)
 	return readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
 end 'workerOfSelf'
+
+// selfOf is the box of the receiver of the member entry, which the caller keeps.
+function selfOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
+	return passedParam(l, p: p, ms: ms, index: 0, conv: entry.selfConv, byAddress: false, t: entry.ownerTy)
+end 'selfOf'
 
 // lowerForeignAbandon drops self, a foreign pointer, which is no more than its box: what C has at its address is C's.
 function lowerForeignAbandon(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
@@ -195,8 +202,21 @@ type ForeignArgument
 		return ForeignArgument{ty: param.ty, conv: param.conv, crossing: crossing, given: given, at: at, lent: LentBlock.none()}
 	end 'make'
 
+	function isCallback() returns bool
+		return match crossing 'crossing'
+			callback gives true
+			byValue or
+			address or
+			elements or
+			text or
+			pointer or
+			refused gives false
+		end 'crossing'
+	end 'isCallback'
+
+	// isWritten is whether C may write it. A function that writes its captures comes by address too, and C has another address for it.
 	function isWritten() returns bool
-		return ast.isByAddress(conv)
+		return ast.isByAddress(conv) and not self.isCallback()
 	end 'isWritten'
 
 	// places is how many words of the request point at a block for it, at the most.
@@ -207,7 +227,7 @@ type ForeignArgument
 			elements(_) gives 1
 			text(_, _) gives 1
 			pointer(_) gives 1 if isWritten() else 0
-			callback(fault) gives panic("ir: {fault.place} does not cross to C")
+			callback gives 0
 			refused(fault) gives panic("ir: {fault.place} does not cross to C")
 		end 'crossing'
 	end 'places'
@@ -256,7 +276,7 @@ function crossesPointer(crossing ast.ForeignCrossing) returns bool
 		elements(element) gives element.pointers() > 0
 		text(_, _) gives false
 		pointer(_) gives true
-		callback(fault) gives panic("ir: {fault.place} does not cross to C")
+		callback gives false
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'crossesPointer'
@@ -287,6 +307,10 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var arguments = foreignArguments(l, p: p, ms: ms, from: call.from, entry: entry)
 	let resultBytes = resultBlockBytes(result)
 	beginForeign(l, p: p, ms: ms, call: call, arguments: arguments, result: result, resultBytes: resultBytes)
+	// With no slot left the call fails here, before anything else of it is done. What is bound ends with the request, on every way out.
+	for argument in arguments 'callbacks'
+		if argument.isCallback() then lendCallback(l, p: p, ms: ms, call: call, entry: entry, argument: argument)
+	end 'callbacks'
 	// What comes back lies together, so that one copy takes it.
 	var first = noReg
 	for i in 0 upto arguments.count() 'written'
@@ -305,7 +329,7 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	// What is lent is read here and never after C is asked: the check lets it be a part of the receiver (ast.isReadBeforeCall),
 	// which may change while C runs.
 	for i in 0 upto arguments.count() 'others'
-		if arguments.get(i).lent.isGiven() then continue 'others'
+		if arguments.get(i).lent.isGiven() or arguments.get(i).isCallback() then continue 'others'
 		let lent = lendArgument(l, p: p, ms: ms, call: call, argument: arguments.get(i))
 		arguments.get(i).lent = lent
 	end 'others'
@@ -333,7 +357,7 @@ function foreignArguments(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let index = table.successor(i as Count)
 		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
 		let given = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot))
-		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: from, param: param), given: given, at: argumentAt(l, index: i as Count)))
+		arguments.push(ForeignArgument.make(param, crossing: ast.foreignParameter(p, ms: ms, from: from, library: entry.ownerTy, param: param), given: given, at: argumentAt(l, index: i as Count)))
 	end 'params'
 	return arguments
 end 'foreignArguments'
@@ -358,7 +382,7 @@ function recordBytes(crossing ast.ForeignCrossing) returns Option with Count
 		pointer(_) gives Option.none
 		address(_, _) gives panic("ir: a C function that gives an address of no foreign pointer")
 		elements(_) gives panic("ir: a C function that gives an array")
-		callback(fault) gives panic("ir: {fault.place} does not cross to C")
+		callback gives panic("ir: a C function that gives a function")
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'recordBytes'
@@ -395,7 +419,7 @@ function comesBack(p ast.Project, ms ast.ModuleState, call ForeignCall, argument
 		pointer(_) gives true
 		byValue(_) gives panic("ir: a parameter that C writes and gets by value")
 		text(_, _) gives panic("ir: a text that C writes")
-		callback(fault) gives panic("ir: {fault.place} does not cross to C")
+		callback gives panic("ir: a function that C writes")
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'comesBack'
@@ -434,7 +458,7 @@ function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			elements(_) gives panic("ir: an array that C sets")
 			byValue(_) gives panic("ir: a parameter that C writes and gets by value")
 			text(_, _) gives panic("ir: a text that C writes")
-			callback(fault) gives panic("ir: {fault.place} does not cross to C")
+			callback gives panic("ir: a function that C writes")
 			refused(fault) gives panic("ir: {fault.place} does not cross to C")
 		end 'crossing'
 		return LentBlock.one(lendOne(l, p: p, ms: ms, call: call, at: argument.at, bytes: bytes, cleared: true))
@@ -446,7 +470,7 @@ function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		pointer(_) gives panic("ir: a foreign pointer that C changes")
 		byValue(_) gives panic("ir: a parameter that C writes and gets by value")
 		text(_, _) gives panic("ir: a text that C writes")
-		callback(fault) gives panic("ir: {fault.place} does not cross to C")
+		callback gives panic("ir: a function that C writes")
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'lendWritten'
@@ -461,7 +485,7 @@ function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		elements(element) then _ = lendElements(l, p: p, ms: ms, call: call, at: argument.at, element: element, t: argument.ty, arr: argument.given)
 		text(wide, nullable) then lendTextAt(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, wide: wide, nullable: nullable)
 		pointer(nullable) then lendPointer(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
-		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		callback then panic("ir: a function given to C that no slot is bound to")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 	return LentBlock.none()
@@ -534,7 +558,7 @@ function givesText(crossing ast.ForeignCrossing) returns bool
 		pointer(_) gives false
 		address(_, _) gives panic("ir: a C function that gives an address of no foreign pointer")
 		elements(_) gives panic("ir: a C function that gives an array")
-		callback(fault) gives panic("ir: {fault.place} does not cross to C")
+		callback gives panic("ir: a C function that gives a function")
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'givesText'
@@ -548,7 +572,7 @@ function requireArgument(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		pointer(nullable) then requireWritten(l, call: call, place: place, nullable: nullable)
 		byValue(_) then panic("ir: a parameter that C writes and gets by value")
 		text(_, _) then panic("ir: a text that C writes")
-		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		callback then panic("ir: a function that C writes")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'requireArgument'
@@ -574,7 +598,7 @@ function giveArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		pointer(nullable) then givePointer(l, p: p, ms: ms, call: call, argument: argument, place: place, nullable: nullable)
 		byValue(_) then panic("ir: a parameter that C writes and gets by value")
 		text(_, _) then panic("ir: a text that C writes")
-		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		callback then panic("ir: a function that C writes")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'giveArgument'
@@ -620,7 +644,7 @@ function crossedResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		text(_, _) then panic("ir: a text of C's that no slot owns")
 		address(_, _) then panic("ir: a C function that gives an address of no foreign pointer")
 		elements(_) then panic("ir: a C function that gives an array")
-		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		callback then panic("ir: a C function that gives a function")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'crossedResult'

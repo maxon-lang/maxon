@@ -3,7 +3,7 @@
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
 // a reason that C wrote. A worker that ends in a call that a callback made tells that call how, once, and the call around it that it has ended,
-// also where the callback then refuses. One that is killed while the callback runs tells the call itself. After each of them the next call says that the worker has ended.
+// also where the callback then refuses. So does the end of the one thread that serves, while one of C's goes on. One that is killed while the callback runs tells the call itself. After each of them the next call says that the worker has ended.
 //
 // The process that a library forks is not the worker: a callback there ends it alone, and the worker's own call goes on.
 // with: runtime/foreigners
@@ -23,6 +23,7 @@
 //> C's own end with a reason of the worker's: exited 3, then ended
 //> the call in the callback: exited 3, the call around it: ended, then ended
 //> the call in the callback: exited 3, the call around it, whose callback refuses: ended, then ended
+//> the call in the callback, which ends the thread that serves: exited 3, the call around it: ended, then ended
 //> killed while the callback runs: by a kill true, then ended
 //> during a load: not started (a callback during the library's load), then ended
 //> during the close: within a second true
@@ -70,6 +71,8 @@
 
 	let kindClaims = 12 as Count
 
+	let kindThreadEnds = 13 as Count
+
 	// What the callback does, the first word that C gives it: to give the second plus 1, or one of these.
 	let asksAnswer = 0 as Count
 
@@ -80,6 +83,8 @@
 	let asksJump = 3 as Count
 
 	let asksEndAndRefuse = 4 as Count
+
+	let asksThreadEnd = 5 as Count
 
 	let benchWorker = 0 as Count
 
@@ -105,11 +110,12 @@
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
 		if kind == kindThread then startsThread()
+		if kind == kindThreadEnds then endsThread()
 		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
 		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
-		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(served, offset: servedFrame), right: word), words: words, count: 0)
+		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(levelNow(), offset: servedLevelFrame), right: word), words: words, count: 0)
 		if kind == kindDepth then __Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: 1))
-		if kind == kindUnwinds then foreignJumped()
+		if kind == kindUnwinds then foreignJumped(0)
 		if kind == kindLarge then return handCalled(address, words: words, count: largeCount)
 		if kind == kindClaims then __Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: foreignEndingBroken)
 		if kind == kindEnds or kind == kindClaims then __Raw.exitProcess(word)
@@ -153,6 +159,13 @@
 			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
 		end 'startsThread'
 
+		// endsThread ends the thread that serves, and starts one that sleeps past the test's deadline.
+		function endsThread()
+			let kernel = libraryLoaded("kernel32.dll")
+			_ = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: libraryFunction(kernel, name: "Sleep"), arg4: waitForever, arg5: 0, arg6: 0)
+			_ = __Raw.callHost1(libraryFunction(kernel, name: "ExitThread"), arg1: ownEnd)
+		end 'endsThread'
+
 		// callsAtLoad has the loader call callsLate for the next DLL that is loaded.
 		function callsAtLoad()
 			let name = wideOf("ntdll.dll")
@@ -187,19 +200,33 @@
 	#if os(Linux)
 		// startsThread starts a thread as C does, and waits for the end of the worker.
 		function startsThread()
+			threadStarted(__Raw.codeAddress("callsLate"))
+			_ = yieldsOn()
+		end 'startsThread'
+
+		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
+		function endsThread()
+			threadStarted(__Raw.codeAddress("yieldsOn"))
+			_ = __Raw.syscall1(linuxSysExit, arg1: ownEnd)
+		end 'endsThread'
+
+		function threadStarted(code Count)
 			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 			let create = foreignFunctionIn(served, library: 0, name: __Raw.stringBytes("thrd_create"))
 			let place = servedPages(servedBytes)
 			// The stub of dlsym gives C two words. The third, what the thread's function gets, is not read.
-			_ = roleCalled(served, kind: workerImportDlsym, address: create, first: place, second: __Raw.codeAddress("callsLate"))
-			while true 'waits'
+			_ = roleCalled(served, kind: workerImportDlsym, address: create, first: place, second: code)
+		end 'threadStarted'
+
+		function yieldsOn() returns Count
+			while true 'yields'
 				_ = __Raw.syscall0(linuxSysSchedYield)
-			end 'waits'
-		end 'startsThread'
+			end 'yields'
+		end 'yieldsOn'
 
 		// No library of the test has code that runs as it is loaded, so the worker says itself that no call of the program's runs.
 		function callsAtLoad()
-			__Raw.storeWord(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRunning, value: 0)
+			__Raw.storeWord(levelNow(), offset: servedLevelNumber, value: 0)
 			_ = callsLate()
 		end 'callsAtLoad'
 
@@ -239,6 +266,7 @@
 		let worker = wordAt(bench, offset: benchWorker)
 		let asks = given(area, index: 0)
 		if asks == asksEnd then print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it: ")
+		if asks == asksThreadEnd then print("the call in the callback, which ends the thread that serves: {outcomeOf(bench, kind: kindThreadEnds, word: 0)}, the call around it: ")
 		if asks == asksEndAndRefuse 'refuses'
 			print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it, whose callback refuses: ")
 			return foreignTooLarge
@@ -342,6 +370,7 @@
 		tells("C's own end with a reason of the worker's: ", kind: kindClaims, word: ownEnd)
 		tells("", kind: kindCalls, word: asksEnd)
 		tells("", kind: kindCalls, word: asksEndAndRefuse)
+		tells("", kind: kindCalls, word: asksThreadEnd)
 		tellsKill()
 		tellsLoad()
 		tellsClose()

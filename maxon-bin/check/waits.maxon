@@ -774,7 +774,7 @@ end 'notePassedValues'
 // at an instance (mayBeFunction). A closure is none, since its body is checked as the code that passes it. It is asked before a
 // PassedAt is made, which every argument of every call would otherwise allocate.
 function passesFunction(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns bool
-	return ms.tree().kindOf(ast.throughPlace(ms.tree(), typing: c.typing, e: value)) != ast.NodeKind.closureExpr and mayBeFunction(p, ms: ms, t: c.typing.types.at(value as Count))
+	return ms.tree().kindOf(functionWritten(c, ms: ms, value: value)) != ast.NodeKind.closureExpr and mayBeFunction(p, ms: ms, t: c.typing.types.at(value as Count))
 end 'passesFunction'
 
 // mayBeFunction is whether a value of the type t is a function value, or may be one at an instance, where t is a type parameter: no
@@ -790,7 +790,7 @@ end 'mayBeFunction'
 // own facts as stored code: every call that leaves the argument out runs that stored code (ast.storedCodeAt), by those facts
 // in its module and by what they published in another.
 function notePassedValue(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes at PassedAt, callee ast.FuncID, value ast.NodeID)
-	let given = ast.throughPlace(ms.tree(), typing: c.typing, e: value)
+	let given = functionWritten(c, ms: ms, value: value)
 	let named = namedFunction(c, ms: ms, value: given)
 	if named != ast.noFunc 'named'
 		noteCallee(c, p: p, ms: ms, callee: named, args: ast.TypeIDList.create(0), at: value)
@@ -803,6 +803,15 @@ function notePassedValue(mutates c Checker, p ast.Project, ms ast.ModuleState, c
 	end 'param'
 	c.waitPasses.push(PassedValue.make(at, callee: callee, value: value, isParam: false, param: 0 as Count))
 end 'notePassedValue'
+
+// functionWritten is the expression whose function value gives: value itself, or what the casts around it name another type of.
+function functionWritten(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.NodeID
+	var given = ast.throughPlace(ms.tree(), typing: c.typing, e: value)
+	while ms.tree().kindOf(given) == ast.NodeKind.castExpr 'casts'
+		given = ast.throughPlace(ms.tree(), typing: c.typing, e: ast.castExprE(ms.tree(), id: given))
+	end 'casts'
+	return given
+end 'functionWritten'
 
 // namedFunction is the function that value names, where it is a function named as a value, and noFunc otherwise.
 function namedFunction(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.FuncID
@@ -1319,6 +1328,19 @@ function closureVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f 
 	walk.why.noteUnseen(f, lies: ast.CallDepth.pastUnnamed)
 	return true
 end 'closureVerdict'
+
+// closureSends is sendsOf of a closure literal of the module, whose sends a publication counts to the code it is written in. The calls
+// nested too deep to follow are left out, since closureVerdict refuses one that makes any.
+function closureSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns UnpolicedSends
+	var walk = takeWalk(c, goal: WalkGoal.sends, looksPast: true)
+	let holder = c.closureHolders.expect(f as Count, what: "the code a closure literal is written in")
+	walk.chain = ChainPlace.of(holder)
+	let fact = c.closureWaits.expect(f as Count, what: "the facts of a closure literal")
+	_ = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: f, walk: walk)
+	let sends = sortedSends(p, ms: ms, sends: walk.found.sends.clone())
+	giveWalk(c, walk: walk)
+	return sends
+end 'closureSends'
 
 // judgeClosureWaits keeps in the module's typing what each closure literal may wait for: the cause of its wait on another party,
 // or none. Only a test asks for it (ast.Project.judgesClosureWaits).

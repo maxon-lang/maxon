@@ -1,0 +1,90 @@
+// A function that C calls for one call is the code of the caller. Outside a message it may await a service, and in one it may not,
+// however it reaches C: by its name, through a method that passes it on, as a function value or as a closure.
+// expect-error: E3221 at 56:2 containing the message 'named' may wait on another party while holding its own service
+// expect-error: E3221 at 60:2 containing the message 'wrapped' may wait on another party while holding its own service
+// expect-error: E3221 at 64:2 containing the message 'value' may wait on another party while holding its own service: it calls what the check cannot see
+// expect-error: E3221 at 68:2 containing the message 'closure' may wait on another party while holding its own service
+// expect-error: E3210 at 78:6 containing 'Direct.run' meets 'Runs.run', a requirement of an interface that requires service, so a message may call it and it may not wait on another party
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+service Teller has stopPolicy Drain
+	var told as CInt
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function tell() returns CInt has backlogPolicy Keep
+		return told
+	end 'tell'
+end 'Teller'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var teller as Teller.handle
+	foreign function each(f Plain) returns CInt
+
+	function through(mutates self, f Plain) returns CInt throws ForeignError
+		return try self.each(f)
+	end 'through'
+end 'Crt'
+
+function plain(mutates c Crt, n CInt) returns CInt
+	return n
+end 'plain'
+
+function asks(mutates c Crt, n CInt) returns CInt
+	return try await c.teller.tell() otherwise 0
+end 'asks'
+
+service Runner implements Ends has stopPolicy Drain
+	var crt as Crt
+	var hook as Plain
+	var teller as Teller.handle
+
+	static function create(consumes crt Crt, consumes hook Plain, consumes teller Teller.handle) returns Self
+		return Self{crt: crt, hook: hook, teller: teller}
+	end 'create'
+
+	function finish(consumes self)
+		crt.close()
+	end 'finish'
+
+	export function fine(mutates self) returns CInt
+		return try crt.each(plain) otherwise 0
+	end 'fine'
+
+	export function named(mutates self) returns CInt
+		return try crt.each(asks) otherwise 0
+	end 'named'
+
+	export function wrapped(mutates self) returns CInt
+		return try crt.through(asks) otherwise 0
+	end 'wrapped'
+
+	export function value(mutates self) returns CInt
+		return try crt.each(hook) otherwise 0
+	end 'value'
+
+	export function closure(mutates self) returns CInt
+		let t = teller
+		return try crt.each(function(_, _) gives try await t.tell() otherwise 0) otherwise 0
+	end 'closure'
+end 'Runner'
+
+interface Runs requires service
+	function run(mutates self) returns CInt
+end 'Runs'
+
+type Direct implements Runs
+	var crt as Crt
+
+	function run(mutates self) returns CInt
+		return try crt.each(asks) otherwise 0
+	end 'run'
+end 'Direct'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

@@ -1,0 +1,114 @@
+// A function of the program that C calls takes narrow numbers and a bool with other bytes past them in their registers, of which it sees nothing, and
+// gives C a narrow number, which C reads as an int: with its sign, or with zeros past one of no sign and past a bool. A kept function does the same.
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> bytes: -5 200 false, C reads -5
+//> halves: -30000 60000 -2000000000, C reads -30000
+//> a byte of no sign: C reads 200
+//> a half of no sign: C reads 60000
+//> a bool: C reads 1
+//> kept: -5 200 false, C reads -5
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+// The last byte of each is the number of 8 bits or the bool, and the last two or four that of 16 or 32.
+let minusFive = 0x0123456789ABCDFB as CInt64
+
+let twoHundred = 0x0123456789ABCDC8 as CInt64
+
+let falseByte = 0x0123456789ABCD00 as CInt64
+
+let minusThirtyThousand = 0x0123456789AB8AD0 as CInt64
+
+let sixtyThousand = 0x0123456789ABEA60 as CInt64
+
+let minusTwoBillion = 0x0123456788CA6C00 as CInt64
+
+typealias OfBytes = function(mutates Bytes, CInt8, CUint8, bool) returns CInt8
+
+foreign type Bytes has library passing
+	foreign function which_copy(f OfBytes, a CInt64, b CInt64, c CInt64) returns CInt
+end 'Bytes'
+
+typealias OfHalves = function(mutates Halves, CInt16, CUint16, CInt32) returns CInt16
+
+foreign type Halves has library passing
+	foreign function which_copy(f OfHalves, a CInt64, b CInt64, c CInt64) returns CInt
+end 'Halves'
+
+typealias GivesByte = function(mutates UnsignedByte) returns CUint8
+
+foreign type UnsignedByte has library passing
+	foreign function which_copy(f GivesByte) returns CInt
+end 'UnsignedByte'
+
+typealias GivesHalf = function(mutates UnsignedHalf) returns CUint16
+
+foreign type UnsignedHalf has library passing
+	foreign function which_copy(f GivesHalf) returns CInt
+end 'UnsignedHalf'
+
+typealias GivesTruth = function(mutates Truth) returns bool
+
+foreign type Truth has library passing
+	foreign function which_copy(f GivesTruth) returns CInt
+end 'Truth'
+
+typealias OfKeptBytes = function(mutates Keeping, CInt8, CUint8, bool) returns CInt8
+
+foreign type Keeping has library passing
+	foreign function which_copy(f ForeignPointer, a CInt64, b CInt64, c CInt64) returns CInt
+end 'Keeping'
+
+function ofBytes(mutates _ Bytes, a CInt8, b CUint8, c bool) returns CInt8
+	print("bytes: {a} {b} {c}")
+	return a
+end 'ofBytes'
+
+function ofHalves(mutates _ Halves, a CInt16, b CUint16, c CInt32) returns CInt16
+	print("halves: {a} {b} {c}")
+	return a
+end 'ofHalves'
+
+function ofKeptBytes(mutates _ Keeping, a CInt8, b CUint8, c bool) returns CInt8
+	print("kept: {a} {b} {c}")
+	return a
+end 'ofKeptBytes'
+
+function lent()
+	var bytes = try Bytes.open() otherwise panic("open")
+	print(", C reads {try bytes.which_copy(ofBytes, a: minusFive, b: twoHundred, c: falseByte) otherwise 99}\n")
+	bytes.close()
+	var halves = try Halves.open() otherwise panic("open")
+	print(", C reads {try halves.which_copy(ofHalves, a: minusThirtyThousand, b: sixtyThousand, c: minusTwoBillion) otherwise 99}\n")
+	halves.close()
+	var byte = try UnsignedByte.open() otherwise panic("open")
+	print("a byte of no sign: C reads {try byte.which_copy(function(_) gives 200) otherwise 99}\n")
+	byte.close()
+	var half = try UnsignedHalf.open() otherwise panic("open")
+	print("a half of no sign: C reads {try half.which_copy(function(_) gives 60000) otherwise 99}\n")
+	half.close()
+	var truth = try Truth.open() otherwise panic("open")
+	print("a bool: C reads {try truth.which_copy(function(_) gives true) otherwise 99}\n")
+	truth.close()
+end 'lent'
+
+function kept()
+	var c = try Keeping.open() otherwise panic("open")
+	let hold = try c.keep(ofKeptBytes as OfKeptBytes) otherwise panic("keep")
+	print(", C reads {try c.which_copy(hold.pointer(), a: minusFive, b: twoHundred, c: falseByte) otherwise 99}\n")
+	try c.release(hold) otherwise panic("release")
+	c.close()
+end 'kept'
+
+function main() returns ExitCode
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	lent()
+	kept()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

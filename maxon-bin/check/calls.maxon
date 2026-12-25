@@ -1514,7 +1514,7 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if failedSince(errs, mark: genericMark) then callsRefused(c, p: p, ms: ms, call: call, target: target, mark: genericMark, errs: errs)
 		return typed
 	end 'generic'
-	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).params.clone()
+	let specs = paramsOnInstance(p, ms: ms, target: target, given: given)
 	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target)
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
@@ -1547,6 +1547,15 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 end 'callFunction'
+
+// paramsOnInstance are the parameters of target, which has no type parameters of its own, where a call on an instance gives its type
+// the arguments given: those of a C function whose callback takes the library value name the type parameters of the foreign type.
+function paramsOnInstance(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, given ast.TypeIDList) returns ast.ParamSpecList
+	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).params.clone()
+	if given.isEmpty() or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).isCFunction() then return specs
+	let params = genericsOfOwner(p, ms: ms, f: target)
+	return ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: params, args: given)
+end 'paramsOnInstance'
 
 // callsRefused makes the errors that a call of target met since mark a consequence, where target's signature was refused
 // (ast.FuncEntry.refused) before its parameters were known (paramsKnown): its entry may lack what its declaration writes, so the call is judged against what is unknown,
@@ -1644,13 +1653,17 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var ordered as ast.NodeIDList
 	var parts = JoinedParts.create(0)
 	let mark = errs.count()
+	let around = exchange(c.keeping, value: keepCallOf(p, ms: ms, node: call, f: target, given: given))
+	var areArgumentsChecked = false
 	if instanced 'instance'
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
-		if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: ParamNames.declared(target), specs: specs, ordered: ordered, errs: errs) then return ast.noType
-		if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: ordered, parts: parts, errs: errs) then return ast.noType
-	end 'instance' else if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, names: ParamNames.declared(target), specs: filled, params: open, result: openResult, ordered: ordered, parts: parts, errs: errs) 'inferred'
-		return ast.noType
+		areArgumentsChecked = orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: ParamNames.declared(target), specs: specs, ordered: ordered, errs: errs)
+		areArgumentsChecked = areArgumentsChecked and checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: ordered, parts: parts, errs: errs)
+	end 'instance' else 'inferred'
+		areArgumentsChecked = checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, names: ParamNames.declared(target), specs: filled, params: open, result: openResult, ordered: ordered, parts: parts, errs: errs)
 	end 'inferred'
+	c.keeping = around
+	if not areArgumentsChecked then return ast.noType
 	let isFree = intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy == ast.noType
 	// A built-in is judged by the types of its arguments, so where one waits for its parameter the call is judged once that is read.
 	var judgesFirst = isFree
@@ -1706,6 +1719,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	bindCallArguments(p, ms: ms, info: info, args: args.clone())
 	info.intrinsic = intrinsic
 	info.ordered = ordered.clone()
+	if refusesKept(c, p: p, ms: ms, info: info, errs: errs) then return ast.noType
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	if intrinsic == ast.Intrinsic.intrNone 'user'
 		recordUse(c, call: call)

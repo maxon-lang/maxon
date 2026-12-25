@@ -1,0 +1,47 @@
+// A kept function ends only by `release` of the library value that keeps it, so one that is left over, or that is held in a value
+// left over, is refused with that.
+// expect-error: E3919 at 17:2 containing 'a' still holds its value when its scope ends, which drops it, but 'Kept with fn(mutates Crt, CInt) returns CInt' cannot be dropped
+// expect-error: E3919 at 22:6 containing this value is dropped by the discard, but 'Kept with fn(mutates Crt, CInt) returns CInt' cannot be dropped
+// expect-error: E3919 at 26:2 containing 'a' still holds its value when its scope ends, which drops it, but 'Kept with Plain' cannot be dropped ('Kept with Plain' has a destructor); end it with 'release' of the 'Crt' that kept it, or move it on
+// expect-error: E3919 at 39:2 containing end the 'Kept with Plain' it holds with 'release' of the 'Crt' that kept it, or move it on
+typealias Plain = function(mutates Crt, CInt) returns CInt
+
+foreign type Crt has library "ucrtbase.dll"
+end 'Crt'
+
+function plain(mutates c Crt, n CInt) returns CInt
+	return n
+end 'plain'
+
+function left(mutates c Crt) throws ForeignError
+	let a = try c.keep(plain)
+	print("kept\n")
+end 'left'
+
+function unbound(mutates c Crt) throws ForeignError
+	_ = try c.keep(plain)
+end 'unbound'
+
+function typed(mutates c Crt) throws ForeignError
+	let a = try c.keep(plain as Plain)
+	print("kept\n")
+end 'typed'
+
+type Holder
+	export let held as Kept with Plain
+
+	static function of(consumes held Kept with Plain) returns Self
+		return Self{held: held}
+	end 'of'
+end 'Holder'
+
+function holds(mutates c Crt) throws ForeignError
+	let h = Holder.of(try c.keep(plain as Plain))
+	print("kept\n")
+end 'holds'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

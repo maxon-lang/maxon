@@ -1,0 +1,97 @@
+// C may call a function of the program on any fiber of the thread of the call, and the function may call the library again: the first fiber calls while a
+// function that another called runs, and the other way round, so that neither is a matter of which stack lies higher. errno is that of the
+// fiber.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: library_search
+// with: fibers
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the first fiber calls within the other's: 1( 2 ) 3 4: a result of 4, inside nothing
+//> the other calls within the first's: 6( 5 ) 8 7 4: a result of 4, inside nothing
+//> a thread made a fiber while a function runs: 1 2 3: a result of 3, inside nothing
+//> errno on each fiber: -1, the errno of a file that is not there: true -1, the errno of a file that is not there: true 1: a result of 1, inside nothing
+//> left behind: 0
+
+let noSuchFile = 2 as CInt
+
+// asks calls a function of C that fails, and says the errno that it left.
+function asks(mutates c Fibers, _ ForeignPointer, _ CInt64, _ ForeignPointer) returns CInt64
+	let answer = try c._access("no such file", mode: 0) otherwise panic("access")
+	c.said = "{c.said} {answer}, the errno of a file that is not there: {c.lastError().errno == noSuchFile}"
+	return 0
+end 'asks'
+
+function errors()
+	var c = Fibers.opened()
+	let parts = Parts.of(c)
+	let asking = try c.keep(asks as OnStep) otherwise panic("keep")
+	let ofOther = c.list()
+	let other = c.fiber(ofOther)
+	let all = c.list()
+	c.lists(ofOther, steps: [Step.of(asking.pointer()), parts.to(parts.main)])
+	c.lists(all, steps: [Step.of(asking.pointer()), parts.to(other), parts.says(1)])
+	print("errno on each fiber:{told(c, steps: all)}\n")
+	try c.release(asking) otherwise panic("release")
+	parts.releasedFrom(c)
+	c.close()
+end 'errors'
+
+// converts makes a fiber of the thread while it runs, and has another call the program there.
+function converts(mutates c Fibers, saying ForeignPointer, _ CInt64, switching ForeignPointer) returns CInt64
+	let main = try c.ConvertThreadToFiber(ForeignPointer.none) otherwise panic("no fiber of the thread")
+	let ofOther = c.list()
+	let other = c.fiber(ofOther)
+	let there = c.list()
+	c.lists(ofOther, steps: [Step.of(saying, number: 1), Step.of(switching, first: main)])
+	c.lists(there, steps: [Step.of(switching, first: other), Step.of(saying, number: 2)])
+	return try c.which_copy(there) otherwise panic("the call on the other fiber")
+end 'converts'
+
+function midway()
+	var c = Fibers.opened()
+	let saying = try c.keep(says as OnStep) otherwise panic("keep")
+	let converting = try c.keep(converts as OnStep) otherwise panic("keep")
+	let switching = c.code("kernel32.dll", name: "SwitchToFiber")
+	let all = c.list()
+	c.lists(all, steps: [Step.of(converting.pointer(), first: saying.pointer(), last: switching), Step.of(saying.pointer(), number: 3)])
+	print("a thread made a fiber while a function runs:{told(c, steps: all)}\n")
+	try c.release(saying) otherwise panic("release")
+	try c.release(converting) otherwise panic("release")
+	c.close()
+end 'midway'
+
+// nested has the first fiber call while the function that another fiber called runs, and then the other way round.
+function nested()
+	var c = Fibers.opened()
+	let parts = Parts.of(c)
+	let ofOther = c.list()
+	let other = c.fiber(ofOther)
+	let inner = c.list()
+	let outer = c.list()
+	// other: 1( to main, where 2; back ) 3
+	c.lists(inner, steps: [parts.to(parts.main)])
+	c.lists(ofOther, steps: [parts.stays(1, does: inner), parts.says(3), parts.to(parts.main), parts.says(5), parts.to(parts.main), parts.says(7), parts.to(parts.main)])
+	c.lists(outer, steps: [parts.to(other), parts.says(2), parts.to(other), parts.says(4)])
+	print("the first fiber calls within the other's:{told(c, steps: outer)}\n")
+	c.said = ""
+	let within = c.list()
+	c.lists(within, steps: [parts.to(other)])
+	c.lists(outer, steps: [parts.stays(6, does: within), parts.says(8)])
+	print("the other calls within the first's:{told(c, steps: outer)}\n")
+	parts.releasedFrom(c)
+	c.close()
+end 'nested'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(stepsLibrary, image: dllRunning(stepsCode()))
+	writtenLibrary(top, name: jumpsLibrary, image: dllRunning(jumpingBackCode()))
+	nested()
+	midway()
+	errors()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

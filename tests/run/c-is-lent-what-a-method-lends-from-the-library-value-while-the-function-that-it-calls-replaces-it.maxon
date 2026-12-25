@@ -1,0 +1,229 @@
+// A `mutates self` method lends a place in a library value that it is given. C is lent that place by a call on the value, and reads it as it
+// stood before the call, though the function that C calls replaces the value's fields. In that function a method lends from the library value
+// that it is lent, and from what C gives it, and C is asked again with it.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> in the call: found true, C handed the title of the old/20 the title of the old/20 the title of the old/20, then the title of the new/20
+//> by a let: found true, C handed the title of the old/20 the title of the old/20 the title of the old/20, then the title of the new/20
+//> beside a closure that changes the method's value: found true, picked 4
+//> by a function that a method lends: found true, C handed a word/20 a word/20 a word/20, then the title of the new/20
+//> by a coroutine: found true, C handed the title of the old/20 the title of the old/20 the title of the old/20, then the title of the new/20
+//> kept: found true, then the title of the new, and again: found false
+//> beside a view of another argument: found true, the view 5 6, then 9
+
+typealias Compare = function(mutates Crt, String, Cell) returns CInt
+
+typealias CompareLate = function(mutates Late, String, Cell) returns CInt
+
+typealias Counting = function(mutates Counter, String, Cell) returns CInt mutates captures
+
+typealias Ids = Array with CInt
+
+typealias Num = int(0 to 1000)
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+let seven = 7 as CSize
+
+let width = 4 as CSize
+
+let wanted = 3 as CInt
+
+foreign type Crt has library "ucrtbase.dll"
+	export var title as String
+	export var said as String
+	export var hook as Compare
+	foreign function strlen(text String) returns CSize
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare Compare) returns ForeignPointer
+end 'Crt'
+
+foreign type Late has library "ucrtbase.dll"
+	export var title as String
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare ForeignPointer) returns ForeignPointer
+end 'Late'
+
+foreign type Counter has library "ucrtbase.dll"
+	export var title as String
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, mutates compare Counting) returns ForeignPointer
+end 'Counter'
+
+type Picker
+	export var at as Num
+
+	static function made() returns Self
+		return Self{at: 0}
+	end 'made'
+
+	function titleOf(mutates self, c Crt) returns borrowed String
+		at = 1
+		return c.title
+	end 'titleOf'
+
+	function same(mutates self, v T) uses T returns borrowed T
+		at = try at + 1 otherwise 0
+		return v
+	end 'same'
+
+	function ordered(mutates self, value CInt) returns CInt
+		at = try at + 1 otherwise 0
+		return ordering(value)
+	end 'ordered'
+end 'Picker'
+
+function ordering(value CInt) returns CInt
+	if value == wanted then return 0
+	return -1 if wanted < value else 1
+end 'ordering'
+
+function opened() returns Crt
+	return try Crt.open("the title of the old", said: "", hook: compared) otherwise panic("open")
+end 'opened'
+
+function numbers() returns Ids
+	return [1, 2, 3, 4, 5, 6, 7]
+end 'numbers'
+
+function compared(mutates c Crt, key String, cell Cell) returns CInt
+	var p = Picker.made()
+	let given = p.same(key)
+	c.title = "the title of the new"
+	let units = try c.strlen(p.titleOf(c)) otherwise panic("strlen")
+	c.said = "{c.said} {given}/{units}"
+	return ordering(cell.value)
+end 'compared'
+
+function says(name String, mutates c Crt, found ForeignPointer)
+	let units = try c.strlen(c.title) otherwise panic("strlen")
+	print("{name}: found {found != ForeignPointer.none}, C handed{c.said}, then {c.title}/{units}\n")
+end 'says'
+
+function inTheCall()
+	var c = opened()
+	var p = Picker.made()
+	let found = try c.bsearch(p.titleOf(c), base: numbers(), count: seven, width: width, compare: compared) otherwise panic("the call failed")
+	says("in the call", c: c, found: found)
+	c.close()
+end 'inTheCall'
+
+function byALet()
+	var c = opened()
+	var p = Picker.made()
+	let title = p.titleOf(c)
+	let found = try c.bsearch(title, base: numbers(), count: seven, width: width, compare: compared) otherwise panic("the call failed")
+	says("by a let", c: c, found: found)
+	c.close()
+end 'byALet'
+
+function besideAClosure()
+	var c = try Counter.open("the title of the old") otherwise panic("open")
+	var p = Picker.made()
+	let title = p.same(c.title)
+	let found = try c.bsearch(title, base: numbers(), count: seven, width: width, compare: function(d, key, cell) gives p.ordered(changed(d, key: key, value: cell.value))) otherwise panic("the call failed")
+	print("beside a closure that changes the method's value: found {found != ForeignPointer.none}, picked {p.at}\n")
+	c.close()
+end 'besideAClosure'
+
+// changed is the value where C handed on the title as it stood before the call, whose field it replaces, and else a value that C finds
+// too large.
+function changed(mutates c Counter, key String, value CInt) returns CInt
+	c.title = "the title of the new"
+	return value if key == "the title of the old" else 100
+end 'changed'
+
+function byAFunctionThatIsLent()
+	var c = opened()
+	var p = Picker.made()
+	let compare = compared as Compare
+	let found = try c.bsearch("a word", base: numbers(), count: seven, width: width, compare: p.same(compare)) otherwise panic("the call failed")
+	says("by a function that a method lends", c: c, found: found)
+	c.close()
+end 'byAFunctionThatIsLent'
+
+function byACoroutine()
+	var c = opened()
+	var p = Picker.made()
+	let finding = async c.bsearch(p.titleOf(c), base: numbers(), count: seven, width: width, compare: compared)
+	p.at = 3
+	let found = try await finding otherwise panic("the call failed")
+	says("by a coroutine", c: c, found: found)
+	c.close()
+end 'byACoroutine'
+
+function comparedLate(mutates c Late, key String, cell Cell) returns CInt
+	let isOld = key == "the title of the old"
+	c.title = "the title of the new"
+	return ordering(cell.value) if isOld else 1
+end 'comparedLate'
+
+function byAKept()
+	var c = try Late.open("the title of the old") otherwise panic("open")
+	var p = Picker.made()
+	let kept = try c.keep(comparedLate as CompareLate) otherwise panic("keep")
+	let lent = p.same(kept)
+	let found = try c.bsearch(p.same(c.title), base: numbers(), count: seven, width: width, compare: lent.pointer()) otherwise panic("the call failed")
+	let again = try c.bsearch(p.same(c.title), base: numbers(), count: seven, width: width, compare: p.same(kept).pointer()) otherwise panic("the call failed")
+	print("kept: found {found != ForeignPointer.none}, then {c.title}, and again: found {again != ForeignPointer.none}\n")
+	try c.release(kept) otherwise panic("release")
+	c.close()
+end 'byAKept'
+
+typealias CompareListed = function(mutates Listed, String, Cell) returns CInt
+
+typealias IdsView = ArrayView with CInt
+
+foreign type Listed has library "ucrtbase.dll"
+	export var ids as Ids
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare CompareListed) returns ForeignPointer
+end 'Listed'
+
+type Viewer
+	var at as Num
+
+	static function made() returns Self
+		return Self{at: 0}
+	end 'made'
+
+	function viewOf(mutates self, c Listed) returns borrowed IdsView
+		at = 1
+		return c.ids.slice(0, endIndex: c.ids.count())
+	end 'viewOf'
+
+	function viewBeside(mutates self, c Listed, other Ids) returns borrowed IdsView
+		at = 2
+		if c.ids.count() == 0 then panic("empty")
+		return other.slice(0, endIndex: other.count())
+	end 'viewBeside'
+end 'Viewer'
+
+function listed(mutates c Listed, _ String, cell Cell) returns CInt
+	c.ids = [9]
+	return ordering(cell.value)
+end 'listed'
+
+// besideAView holds over the call a view that a method given the library value lends of another argument alone.
+function besideAView()
+	var c = try Listed.open([1, 2]) otherwise panic("open")
+	var v = Viewer.made()
+	let others = [5, 6] as Ids
+	let view = v.viewBeside(c, other: others)
+	let found = try c.bsearch("a word", base: numbers(), count: seven, width: width, compare: listed) otherwise panic("the call failed")
+	print("beside a view of another argument: found {found != ForeignPointer.none}, the view")
+	for id in view 'ids'
+		print(" {id}")
+	end 'ids'
+	print(", then {try c.ids.get(0) otherwise panic("get")}\n")
+	c.close()
+end 'besideAView'
+
+function main() returns ExitCode
+	inTheCall()
+	byALet()
+	besideAClosure()
+	byAFunctionThatIsLent()
+	byACoroutine()
+	byAKept()
+	besideAView()
+	return 0
+end 'main'

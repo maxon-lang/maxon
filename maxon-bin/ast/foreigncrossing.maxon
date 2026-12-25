@@ -94,8 +94,8 @@ export union ForeignCrossing
 	// pointer is a foreign pointer, by its own value where it is lent, moved or returned, and by the address of one where it is
 	// set.
 	pointer(nullable bool)
-	// callback is a parameter of a function type, which C would call. No stub passes one: the check refuses it with fault.
-	callback(fault ForeignFault)
+	// callback is a function of the program's, which C calls by the address that it is given.
+	callback
 	refused(fault ForeignFault)
 
 	// passed is what the stub passes or gives back: the value itself, or an address.
@@ -105,11 +105,23 @@ export union ForeignCrossing
 			address or
 			elements or
 			text or
-			pointer gives CValue.scalar(CType.pointer)
-			callback(fault) gives panic("ast: {fault.place} does not cross to C")
+			pointer or
+			callback gives CValue.scalar(CType.pointer)
 			refused(fault) gives panic("ast: {fault.place} does not cross to C")
 		end 'crossing'
 	end 'passed'
+
+	function isRefused() returns bool
+		return match self 'crossing'
+			refused gives true
+			byValue or
+			address or
+			elements or
+			text or
+			pointer or
+			callback gives false
+		end 'crossing'
+	end 'isRefused'
 end 'ForeignCrossing'
 
 // isReadBeforeCall is whether the argument of the parameter at index of f, the function that a call names, is copied into the call
@@ -119,7 +131,7 @@ export function isReadBeforeCall(p Project, ms ModuleState, f FuncID, index Coun
 	if f == noFunc or not funcEntry(ms.funcs, funcReads: p.funcs, f: f).isCFunction() then return false
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 	let param = entry.paramAt(index)
-	return readBeforeCall(foreignParameter(p, ms: ms, from: ForeignScope.of(p, module: entry.module, reads: reads), param: param), conv: param.conv)
+	return readBeforeCall(foreignParameter(p, ms: ms, from: ForeignScope.of(p, module: entry.module, reads: reads), library: entry.ownerTy, param: param), conv: param.conv)
 end 'isReadBeforeCall'
 
 // readBeforeCall is whether what a C function is given through a parameter of the convention conv, which crosses as crossing,
@@ -151,6 +163,8 @@ export enum ForeignFaultKind
 	addressMoved
 	textChanged
 	textWritten
+	// textGiven is a text in a record that the program gives to C, which would hold it with nobody to end it.
+	textGiven
 	textElement
 	wideResult
 	arraySet
@@ -170,6 +184,18 @@ export enum ForeignFaultKind
 	largeMoved
 	largeResult
 	hiddenField
+	// functionHeld is a function where C would hold it past the call, or be given null for it.
+	functionHeld
+	keptItself
+	// callbackReceiver is a type that is no function of the library value that C runs in.
+	callbackReceiver
+	callbackWritten
+	callbackArray
+	callbackResult
+	callbackLargeResult
+	// callbackChanging is a function that writes its captures, lent where C could not have it write them.
+	callbackChanging
+	callbackReplaced
 end 'ForeignFaultKind'
 
 // maxBytesByValue is the largest record that C takes or gives by value: the stub of the call copies it into its own frame in the
@@ -183,9 +209,11 @@ export type ForeignFault
 	export var place as String
 	// hidden is the field of a hiddenField, or none where it does not exist for the module of the C function (isConcealed).
 	export var hidden as Option with RecordField
+	// library is the foreign type of a callbackReceiver, and noType for any other fault.
+	export var library as TypeID
 
 	static function make(kind ForeignFaultKind, ty TypeID, consumes place String) returns ForeignFault
-		return ForeignFault{kind: kind, ty: ty, place: place, hidden: Option.none}
+		return ForeignFault{kind: kind, ty: ty, place: place, hidden: Option.none, library: noType}
 	end 'make'
 end 'ForeignFault'
 
@@ -240,12 +268,23 @@ type CrossingWalk
 	end 'of'
 end 'CrossingWalk'
 
-// FieldTexts says whether a record may hold a text: only where the record goes to C and by itself, since C's text is C's to
-// free where C writes the record, and an array has no text to an element.
+// FieldTexts says whether a record may hold a text: only where the record goes to C for a call and by itself, since a text that C
+// writes into one is C's to free, one that a callback gives C has nobody to free it, and an array has no text to an element.
 enum FieldTexts
 	cross
 	written
+	given
 	inElement
+
+	// refusal is why a text in such a record does not cross, or none where it does.
+	function refusal() returns Option with ForeignFaultKind
+		return match self 'texts'
+			cross gives Option.none
+			written gives Option.some(ForeignFaultKind.textWritten)
+			given gives Option.some(ForeignFaultKind.textGiven)
+			inElement gives Option.some(ForeignFaultKind.textElement)
+		end 'texts'
+	end 'refusal'
 end 'FieldTexts'
 
 // scalarCType is the C type of t where t is a scalar alias of 'foreign' or a subtype of one, by its declaration and never by
@@ -312,13 +351,91 @@ function textOf(p Project, ms ModuleState, t TypeID) returns Option with Foreign
 	return Option.none
 end 'textOf'
 
-// foreignParameter is how the parameter param of a C function of the scope from crosses.
-export function foreignParameter(p Project, ms ModuleState, from ForeignScope, param ParamSpec) returns ForeignCrossing
-	let t = param.ty
+// foreignParameter is how the parameter param of a C function of the foreign type library, which the scope from declares, crosses.
+export function foreignParameter(p Project, ms ModuleState, from ForeignScope, library TypeID, param ParamSpec) returns ForeignCrossing
 	let place = "the parameter '{param.name}'"
-	if t == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: t)
-	if param.has(ParamFlag.lazy) then return refusedAt(place, kind: ForeignFaultKind.lazyArgument, t: t)
-	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.funcTy then return ForeignCrossing.callback(ForeignFault.make(ForeignFaultKind.otherKind, ty: t, place: place.clone()))
+	if param.ty == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: param.ty)
+	if param.has(ParamFlag.lazy) then return refusedAt(place, kind: ForeignFaultKind.lazyArgument, t: param.ty)
+	if isFunction(p, ms: ms, t: param.ty) then return callbackParameter(p, ms: ms, from: from, library: library, param: param, place: place)
+	return valueParameter(p, ms: ms, from: from, param: param, place: place)
+end 'foreignParameter'
+
+function isFunction(p Project, ms ModuleState, t TypeID) returns bool
+	return hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.funcTy)
+end 'isFunction'
+
+// callbackParameter is how param, a function that a C function of the foreign type library calls while it runs, crosses at place: its
+// convention says whether the function writes what it captured, as at a parameter of a function of Maxon's.
+function callbackParameter(p Project, ms ModuleState, from ForeignScope, library TypeID, param ParamSpec, place String) returns ForeignCrossing
+	let changing = funcMutatesCaptures(ms.types, reads: p.types, t: param.ty)
+	return match param.conv 'convention'
+		convLet gives refusedAt(place, kind: ForeignFaultKind.callbackChanging, t: param.ty) if changing else foreignCallback(p, ms: ms, from: from, library: library, t: param.ty, place: place)
+		convMutates gives foreignCallback(p, ms: ms, from: from, library: library, t: param.ty, place: place) if changing else refusedAt(place, kind: ForeignFaultKind.callbackReplaced, t: param.ty)
+		convSets or
+		convConsumes gives refusedAt(place, kind: ForeignFaultKind.functionHeld, t: param.ty)
+		convDestructs gives panic("ast: a parameter that ends its receiver")
+	end 'convention'
+end 'callbackParameter'
+
+// foreignCallback is how what is at place, of the type t, crosses as a function that the C of the foreign type library calls: a
+// function whose first parameter is the library value that C runs in, lent to be changed, and whose others and result C gives and
+// takes, as the scope from sees them. What C gives is lent to it.
+export function foreignCallback(p Project, ms ModuleState, from ForeignScope, library TypeID, t TypeID, place String) returns ForeignCrossing
+	return callbackOf(p, ms: ms, from: from, library: library, t: t, place: place, owns: false)
+end 'foreignCallback'
+
+// callbackOf is foreignCallback, where owns is whether the function may also own a record or a foreign pointer that C gives it: the runtime
+// can give it one (CallbackLayout), and no declaration of a program may ask for it.
+function callbackOf(p Project, ms ModuleState, from ForeignScope, library TypeID, t TypeID, place String, owns bool) returns ForeignCrossing
+	if not takesLibrary(p, ms: ms, library: library, t: t) 'notIts'
+		var fault = ForeignFault.make(ForeignFaultKind.callbackReceiver, ty: t, place: place.clone())
+		fault.library = library
+		return ForeignCrossing.refused(fault)
+	end 'notIts'
+	let ofType = "the function type of {place}"
+	for i in 1 upto funcParamCount(ms.types, reads: p.types, t: t) 'params'
+		let index = i as Count
+		let conv = funcParamConv(ms.types, reads: p.types, t: t, index: index)
+		let given = funcParamType(ms.types, reads: p.types, t: t, index: index)
+		let at = "parameter {table.successor(index)} of {ofType}"
+		let crossing = refusedAt(at, kind: ForeignFaultKind.callbackWritten, t: given) if conv == Convention.convConsumes and not owns else givenToCallback(p, ms: ms, from: from, t: given, conv: conv, place: at)
+		if crossing.isRefused() then return crossing
+	end 'params'
+	let given = callbackResult(p, ms: ms, from: from, t: funcResult(ms.types, reads: p.types, t: t), place: "the result of {ofType}")
+	if not given.isSome() then return ForeignCrossing.callback
+	let result = given.unwrap()
+	return result if result.isRefused() else ForeignCrossing.callback
+end 'callbackOf'
+
+// takesLibrary is whether t is a function whose first parameter is a value of the foreign type library, lent to be changed.
+function takesLibrary(p Project, ms ModuleState, library TypeID, t TypeID) returns bool
+	if not isFunction(p, ms: ms, t: t) or funcParamCount(ms.types, reads: p.types, t: t) == 0 then return false
+	return funcParamType(ms.types, reads: p.types, t: t, index: 0) == library and funcParamConv(ms.types, reads: p.types, t: t, index: 0) == Convention.convMutates
+end 'takesLibrary'
+
+// givenToCallback is how what C gives the parameter at place of a callback, of the type t and the convention conv, crosses: as what a
+// C function is lent does, but that an address of C's says no count of elements.
+function givenToCallback(p Project, ms ModuleState, from ForeignScope, t TypeID, conv Convention, place String) returns ForeignCrossing
+	if conv != Convention.convLet and conv != Convention.convConsumes then return refusedAt(place, kind: ForeignFaultKind.callbackWritten, t: t)
+	if isFunction(p, ms: ms, t: t) then return refusedAt(place, kind: ForeignFaultKind.functionHeld, t: t)
+	if isArray(p, ms: ms, t: t) then return refusedAt(place, kind: ForeignFaultKind.callbackArray, t: t)
+	return valueParameter(p, ms: ms, from: from, param: ParamSpec.make("", ty: t, conv: conv), place: place)
+end 'givenToCallback'
+
+function isArray(p Project, ms ModuleState, t TypeID) returns bool
+	let origin = originOf(ms.types, reads: p.types, t: t)
+	return origin == p.builtins.arrayOrigin or origin == p.builtins.fixedArrayOrigin
+end 'isArray'
+
+// callbackResult is how the result at place of a callback, of the type t, crosses, or none where it gives nothing.
+function callbackResult(p Project, ms ModuleState, from ForeignScope, t TypeID, place String) returns Option with ForeignCrossing
+	if isArray(p, ms: ms, t: t) or textOf(p, ms: ms, t: t).isSome() then return Option.some(refusedAt(place, kind: ForeignFaultKind.callbackResult, t: t))
+	return resultAt(place, p: p, ms: ms, from: from, t: t, texts: FieldTexts.given, past: ForeignFaultKind.callbackLargeResult)
+end 'callbackResult'
+
+// valueParameter is how param, a value that is no function, crosses at place.
+function valueParameter(p Project, ms ModuleState, from ForeignScope, param ParamSpec, place String) returns ForeignCrossing
+	let t = param.ty
 	if mentionsTypeParam(ms.types, reads: p.types, t: t) then return refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t)
 	let given = NullableType.of(p, ms: ms, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) 'pointer'
@@ -340,7 +457,7 @@ export function foreignParameter(p Project, ms ModuleState, from ForeignScope, p
 		fault(fault) gives ForeignCrossing.refused(fault)
 		laid(value) gives passedAs(value, param: param, nullable: given.nullable, place: place)
 	end 'value'
-end 'foreignParameter'
+end 'valueParameter'
 
 // passedAs is how value, a number, a bool or a record that param holds, crosses by its convention.
 function passedAs(value CValue, param ParamSpec, nullable bool, place String) returns ForeignCrossing
@@ -421,8 +538,13 @@ end 'foreignArray'
 
 // foreignResult is how the result of the C function name of the scope from, of the type t, crosses, or none where it gives nothing.
 export function foreignResult(p Project, ms ModuleState, from ForeignScope, name String, t TypeID) returns Option with ForeignCrossing
+	return resultAt("the result of '{name}'", p: p, ms: ms, from: from, t: t, texts: FieldTexts.written, past: ForeignFaultKind.largeResult)
+end 'foreignResult'
+
+// resultAt is how the result at place, of the type t, crosses, or none for no result: a text in it as texts says, and a record larger
+// than one is returned by value refused as past.
+function resultAt(place String, p Project, ms ModuleState, from ForeignScope, t TypeID, texts FieldTexts, past ForeignFaultKind) returns Option with ForeignCrossing
 	if t == p.builtins.voidTy then return Option.none
-	let place = "the result of '{name}'"
 	if t == noType then return Option.some(refusedAt(place, kind: ForeignFaultKind.refusedType, t: t))
 	if mentionsTypeParam(ms.types, reads: p.types, t: t) then return Option.some(refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t))
 	let given = NullableType.of(p, ms: ms, t: t)
@@ -434,12 +556,12 @@ export function foreignResult(p Project, ms ModuleState, from ForeignScope, name
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	if origin == p.builtins.arrayOrigin then return Option.some(refusedAt(place, kind: ForeignFaultKind.arrayResult, t: t))
 	if origin == p.builtins.fixedArrayOrigin then return Option.some(refusedAt(place, kind: ForeignFaultKind.fixedArrayAlone, t: t))
-	var walk = CrossingWalk.of(from, texts: FieldTexts.written)
+	var walk = CrossingWalk.of(from, texts: texts)
 	return match consumes laidOut(p, ms: ms, t: t, place: place, walk: walk) 'value'
 		fault(fault) gives Option.some(ForeignCrossing.refused(fault))
-		laid(value) gives Option.some(recordByValue(value, place: place, t: t, past: ForeignFaultKind.largeResult))
+		laid(value) gives Option.some(recordByValue(value, place: place, t: t, past: past))
 	end 'value'
-end 'foreignResult'
+end 'resultAt'
 
 function refusedAt(place String, kind ForeignFaultKind, t TypeID) returns ForeignCrossing
 	return ForeignCrossing.refused(ForeignFault.make(kind, ty: t, place: place.clone()))
@@ -450,6 +572,7 @@ function elementOf(place String) returns String
 end 'elementOf'
 
 function misplacedOption(p Project, ms ModuleState, held TypeID) returns ForeignFaultKind
+	if isFunction(p, ms: ms, t: held) then return ForeignFaultKind.functionHeld
 	return ForeignFaultKind.nullablePointer if isForeignPointerAddress(p, ms: ms, t: held) else ForeignFaultKind.nullableElsewhere
 end 'misplacedOption'
 
@@ -469,6 +592,8 @@ function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk
 	end 'scalar'
 	let kind = typeKind(ms.types, reads: p.types, t: t)
 	if kind == TypeKind.intRange or kind == TypeKind.floatRange then return faultAt(place, kind: ForeignFaultKind.unnamedNumber, t: t)
+	if kind == TypeKind.funcTy then return faultAt(place, kind: ForeignFaultKind.functionHeld, t: t)
+	if foreignKindOf(p, ms: ms, t: t) == ForeignKind.kept then return faultAt(place, kind: ForeignFaultKind.keptItself, t: t)
 	if textOf(p, ms: ms, t: t).isSome() then return faultAt(place, kind: ForeignFaultKind.textElement, t: t)
 	let given = NullableType.of(p, ms: ms, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) then return faultAt(place, kind: ForeignFaultKind.pointerHeld, t: t)
@@ -523,7 +648,10 @@ function placeFields(p Project, ms ModuleState, t TypeID, place String, mutates 
 			none then break
 		end 'hidden'
 		if ty != noType and textOf(p, ms: ms, t: ty).isSome() 'text'
-			if walk.texts != FieldTexts.cross then return faultOf(field, kind: ForeignFaultKind.textWritten if walk.texts == FieldTexts.written else ForeignFaultKind.textElement, t: ty)
+			match walk.texts.refusal() 'refusal'
+				some(kind) then return faultOf(field, kind: kind, t: ty)
+				none then break
+			end 'refusal'
 			record.place(CValue.scalar(CType.pointer))
 			continue 'fields'
 		end 'text'
@@ -560,7 +688,7 @@ export function foreignSignature(p Project, ms ModuleState, f FuncID, mutates re
 	let from = ForeignScope.of(p, module: entry.module, reads: reads)
 	var args = CValues.create(0)
 	for param in entry.params 'params'
-		args.push(foreignParameter(p, ms: ms, from: from, param: param).passed())
+		args.push(foreignParameter(p, ms: ms, from: from, library: entry.ownerTy, param: param).passed())
 	end 'params'
 	return match foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy) 'result'
 		some(crossing) gives ForeignSignature.make(args, result: Option.some(crossing.passed()))

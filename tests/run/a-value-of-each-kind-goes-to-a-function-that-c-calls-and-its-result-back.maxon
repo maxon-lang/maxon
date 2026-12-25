@@ -1,0 +1,281 @@
+// C gives a function of the program each kind of value that crosses, and gets its result: numbers, a bool, floats, texts, a record behind
+// a pointer, one by value and pointers. A value outside its type fails the call of C by the name of the function's type and ends the
+// worker, a wrong argument before the function runs. The function of the test's library calls the one that it is given with its other
+// arguments, and gives what that gave.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> numbers: 5 -7 true, gives -2
+//> floats: 0.5 -0.25, gives 0.25
+//> texts: a text of C, a wide one of 10 units, none, gives true
+//> a record behind a pointer: 3 of a name, gives 4
+//> a record by value: from 1 2 and 3 4, gives 4 6
+//> pointers: true, none of null: true
+//> no result: told 7
+//> a number that is none of the type: outOfRange(Rated), 0 runs, then ended
+//> null for a text: nullPointer(Told), 0 runs, then ended
+//> null for a pointer: nullPointer(Streamed), 0 runs, then ended
+//> a pointer of another value: pointerOfAnother(Handed), 1 runs, then ended
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+typealias Tally = int(0 to 1000)
+
+typealias Digit = int(0 to 9) implements CInt
+
+foreign type Numbers has library passing
+	foreign function which_copy(f OfNumbers, a CInt, b CInt64, c bool) returns CInt
+end 'Numbers'
+
+typealias OfNumbers = function(mutates Numbers, CInt, CInt64, bool) returns CInt
+
+function ofNumbers(mutates _ Numbers, a CInt, b CInt64, c bool) returns CInt
+	print("numbers: {a} {b} {c}")
+	return added(a, b: try b as CInt otherwise panic("a number that C was not given"))
+end 'ofNumbers'
+
+function added(a CInt, b CInt) returns CInt
+	return try a + b otherwise panic("a sum that no int holds")
+end 'added'
+
+foreign type Floats has library passing
+	foreign function which_copy(f OfFloats, a CDouble, b CDouble) returns CDouble
+end 'Floats'
+
+typealias OfFloats = function(mutates Floats, CDouble, CDouble) returns CDouble
+
+function ofFloats(mutates _ Floats, a CDouble, b CDouble) returns CDouble
+	print("floats: {a} {b}")
+	return a + b
+end 'ofFloats'
+
+foreign type Texts has library [passing, "ucrtbase.dll"]
+	foreign function which_copy(f OfTexts, a String, b WideText, c Option with String) returns bool
+	foreign function wcslen(text WideText) returns CSize
+end 'Texts'
+
+typealias OfTexts = function(mutates Texts, String, WideText, Option with String) returns bool
+
+function ofTexts(mutates lib Texts, a String, b WideText, c Option with String) returns bool
+	print("texts: {a}, a wide one of {try lib.wcslen(b) otherwise 0} units, {"a third" if c.isSome() else "none"}")
+	return not c.isSome()
+end 'ofTexts'
+
+type Named
+	export let number as CInt
+	export let name as String
+
+	static function of(number CInt, name String) returns Self
+		return Self{number: number, name: name.clone()}
+	end 'of'
+end 'Named'
+
+foreign type Records has library passing
+	foreign function which_copy(f OfRecord, a Named) returns CInt
+end 'Records'
+
+typealias OfRecord = function(mutates Records, Named) returns CInt
+
+function ofRecord(mutates _ Records, a Named) returns CInt
+	print("a record behind a pointer: {a.number} of {a.name}")
+	return added(a.number, b: 1)
+end 'ofRecord'
+
+type Point
+	export let x as CInt
+	export let y as CInt
+
+	static function of(x CInt, y CInt) returns Self
+		return Self{x: x, y: y}
+	end 'of'
+end 'Point'
+
+foreign type Points has library passing
+	foreign function which_copy(f OfPoints, a Point, b Point) returns Point
+end 'Points'
+
+typealias OfPoints = function(mutates Points, Point, Point) returns Point
+
+function ofPoints(mutates _ Points, a Point, b Point) returns Point
+	print("a record by value: from {a.x} {a.y} and {b.x} {b.y}")
+	return Point.of(added(a.x, b: b.x), y: added(a.y, b: b.y))
+end 'ofPoints'
+
+foreign pointer Stream
+
+foreign type Pointers has library [passing, "ucrtbase.dll"]
+	foreign function which_copy(f OfPointer, a ForeignPointer) returns ForeignPointer
+	foreign function fopen(name String, mode String) returns Stream
+	foreign function fclose(consumes file Stream) returns CInt
+end 'Pointers'
+
+typealias OfPointer = function(mutates Pointers, ForeignPointer) returns ForeignPointer
+
+foreign type Quiet has library passing
+	export var told as Tally
+	foreign function which_copy(f OfNothing, a CInt)
+end 'Quiet'
+
+typealias OfNothing = function(mutates Quiet, Digit)
+
+foreign type Rates has library passing
+	export var runs as Tally
+	foreign function which_copy(f Rated, a CInt) returns CInt
+end 'Rates'
+
+typealias Rated = function(mutates Rates, Digit) returns CInt
+
+function rated(mutates c Rates, a Digit) returns CInt
+	c.runs = successor(c.runs)
+	return a as CInt
+end 'rated'
+
+foreign type Tells has library passing
+	export var runs as Tally
+	foreign function which_copy(f Told, a Option with String) returns CInt
+end 'Tells'
+
+typealias Told = function(mutates Tells, String) returns CInt
+
+function told(mutates c Tells, _ String) returns CInt
+	c.runs = successor(c.runs)
+	return 0
+end 'told'
+
+foreign type Streams has library passing
+	export var runs as Tally
+	foreign function which_copy(f Streamed, a ForeignPointer) returns CInt
+end 'Streams'
+
+typealias Streamed = function(mutates Streams, Stream) returns CInt
+
+function streamed(mutates c Streams, _ Stream) returns CInt
+	c.runs = successor(c.runs)
+	return 0
+end 'streamed'
+
+foreign type Hands has library passing
+	export var runs as Tally
+	export var given as ForeignPointer
+	foreign function which_copy(f Handed) returns ForeignPointer
+end 'Hands'
+
+typealias Handed = function(mutates Hands) returns ForeignPointer
+
+function handed(mutates c Hands) returns ForeignPointer
+	c.runs = successor(c.runs)
+	return c.given.clone()
+end 'handed'
+
+function successor(n Tally) returns Tally
+	return try n + 1 otherwise panic("more runs than the test has")
+end 'successor'
+
+function fits()
+	var a = try Numbers.open() otherwise panic("open")
+	print(", gives {try a.which_copy(ofNumbers, a: 5, b: -7, c: true) otherwise 99}\n")
+	a.close()
+	var b = try Floats.open() otherwise panic("open")
+	print(", gives {try b.which_copy(ofFloats, a: 0.5, b: -0.25) otherwise 99.0}\n")
+	b.close()
+	var c = try Texts.open() otherwise panic("open")
+	print(", gives {try c.which_copy(ofTexts, a: "a text of C", b: WideText.from("a wide one"), c: Option.none) otherwise false}\n")
+	c.close()
+	var d = try Records.open() otherwise panic("open")
+	print(", gives {try d.which_copy(ofRecord, a: Named.of(3, name: "a name")) otherwise 99}\n")
+	d.close()
+	var e = try Points.open() otherwise panic("open")
+	let sum = try e.which_copy(ofPoints, a: Point.of(1, y: 2), b: Point.of(3, y: 4)) otherwise Point.of(0, y: 0)
+	print(", gives {sum.x} {sum.y}\n")
+	e.close()
+	var g = try Quiet.open(0) otherwise panic("open")
+	pointers()
+	try g.which_copy(function(q, n) gives tells(q, n: n), a: 7) otherwise (e) 'failed'
+		print("no result: {callText(e)}\n")
+	end 'failed'
+	print("no result: told {g.told}\n")
+	g.close()
+end 'fits'
+
+function tells(mutates q Quiet, n Digit)
+	q.told = n as Tally
+end 'tells'
+
+function pointers()
+	var c = try Pointers.open() otherwise panic("open")
+	let file = try c.fopen("NUL", mode: "r") otherwise panic("no file")
+	let address = file.pointer()
+	let back = try c.which_copy(function(_, p) gives p.clone(), a: address) otherwise ForeignPointer.none
+	let none = try c.which_copy(function(_, p) gives p.clone(), a: ForeignPointer.none) otherwise address.clone()
+	print("pointers: {back == address}, none of null: {none == ForeignPointer.none}\n")
+	_ = try c.fclose(file) otherwise 0
+	c.close()
+end 'pointers'
+
+// wrong tells of a call that failed, and of the next one of the same value.
+function wrong(title String, first ForeignError, runs Tally, second ForeignError)
+	print("{title}: {callText(first)}, {runs} runs, then {callText(second)}\n")
+end 'wrong'
+
+function rate(mutates c Rates, n CInt) returns ForeignError
+	_ = try c.which_copy(rated, a: n) otherwise (e) 'failed'
+		return e
+	end 'failed'
+	panic("a call that C broke did not fail")
+end 'rate'
+
+function tell(mutates c Tells) returns ForeignError
+	_ = try c.which_copy(told, a: Option.none) otherwise (e) 'failed'
+		return e
+	end 'failed'
+	panic("a call that C broke did not fail")
+end 'tell'
+
+function stream(mutates c Streams) returns ForeignError
+	_ = try c.which_copy(streamed, a: ForeignPointer.none) otherwise (e) 'failed'
+		return e
+	end 'failed'
+	panic("a call that C broke did not fail")
+end 'stream'
+
+function hand(mutates c Hands) returns ForeignError
+	_ = try c.which_copy(handed) otherwise (e) 'failed'
+		return e
+	end 'failed'
+	panic("a call that C broke did not fail")
+end 'hand'
+
+function fails()
+	var a = try Rates.open(0) otherwise panic("open")
+	let rateFirst = rate(a, n: 10)
+	wrong("a number that is none of the type", first: rateFirst, runs: a.runs, second: rate(a, n: 1))
+	a.close()
+	var b = try Tells.open(0) otherwise panic("open")
+	let tellFirst = tell(b)
+	wrong("null for a text", first: tellFirst, runs: b.runs, second: tell(b))
+	b.close()
+	var c = try Streams.open(0) otherwise panic("open")
+	let streamFirst = stream(c)
+	wrong("null for a pointer", first: streamFirst, runs: c.runs, second: stream(c))
+	c.close()
+	var other = try Pointers.open() otherwise panic("open")
+	let file = try other.fopen("NUL", mode: "r") otherwise panic("no file")
+	var d = try Hands.open(0, given: file.pointer()) otherwise panic("open")
+	_ = try other.fclose(file) otherwise 0
+	let handFirst = hand(d)
+	wrong("a pointer of another value", first: handFirst, runs: d.runs, second: hand(d))
+	d.close()
+	other.close()
+end 'fails'
+
+function main() returns ExitCode
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	fits()
+	fails()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

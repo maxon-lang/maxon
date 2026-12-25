@@ -9299,19 +9299,28 @@ union ForeignError implements Error
 	tooLarge(function String)
 	outOfRange(function String)
 	pointerOfAnother(function String)
+	callbackEnded(function String)
+	protocolBroken
+	callbacksFull(function String)
 end 'ForeignError'
 ```
 
 Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
-call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`. `textHoldsZero`: a text the
+call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
+the program's that it calls. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
-than the system had the memory for; where it is the text that C returned, C has already run.
+than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run.
 `outOfRange`: the function gave a number outside the range of its declared type, as its result, through a parameter that it changes or sets, or
-in a field or an element of one. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
+in a field or an element of one, or as what it gave a function of the program's. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
 keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
-worker gave, so C was not called.
+worker gave, so C was not called, or `release` was given what another foreign value keeps, or a function of the program's gave C such a pointer. `callbackEnded`: C called a function of the
+program's that was released, or that was given for one call that has returned, and the name is that of the function's type. `protocolBroken`: C called the program back
+from a thread of its own, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later
+waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran. Each of these two ends the worker, and so does each of the others where it is of
+what C gave a function of the program's or got from it: the name is then that of the function's type, but in `tooLarge`, which names the C function. `callbacksFull`: the value has given C 1,024 functions, as many as it
+can, so C was not called. `keep` and `release` of a foreign value fail with `ForeignError` too.
 
 ### ForeignPointer
 
@@ -9323,6 +9332,15 @@ which means nothing outside the worker it came from.
 |--------|---------|-------------|
 | `ForeignPointer.none` | `ForeignPointer` | A `public static let`: C's null pointer, which belongs to every worker. |
 | `equals(other Self)` | `bool` | Whether the two are the same address of the same worker, or both null. |
+
+### Kept
+
+`Kept with F` is a function of type `F` that a foreign value keeps, for its C library to call later. `value.keep(f)` gives one and
+`value.release(kept)` ends it, and one that is left over does not compile (`E3919`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `pointer()` | `ForeignPointer` | The address that C calls the function by, as an argument of a C function or in a field of a record. A call by it after the release fails with `ForeignError.callbackEnded`. |
 
 ### ForeignOpenError
 

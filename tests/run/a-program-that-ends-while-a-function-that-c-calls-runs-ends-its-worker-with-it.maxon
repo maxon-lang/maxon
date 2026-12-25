@@ -1,0 +1,126 @@
+// A program may end while C waits for one of its functions: main cancels the coroutine of the call, whose function sleeps, and returns; it panics; the
+// function itself panics; or the program is killed. The program ends as it does otherwise, with its own code and message, and its worker ends with
+// it. The program that ends is a copy of this one, which says the id of its worker once the function runs and goes on when it is told to.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: library_search
+// with: latches
+// with: waiters
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: streams
+//> main returns: exit 7, it panicked with its own words: false, the worker has ended: true
+//> main panics: exit 2, it panicked with its own words: true, the worker has ended: true
+//> the function panics: exit 2, it panicked with its own words: true, the worker has ended: true
+//> it is killed: the worker has ended: true
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+let returnMode = "return"
+
+let panicMode = "panic"
+
+let insideMode = "inside"
+
+let killMode = "kill"
+
+let goLine = "go"
+
+let ownWords = "the program ends here"
+
+let boundMs = 10000 as WaitDeadlineMs
+
+// Longer than the test may take.
+let long = 60000 as Milliseconds
+
+typealias OnText = function(mutates Passing, String, CInt) returns CInt
+
+foreign type Passing has library [passing, "kernel32.dll"]
+	foreign function which_copy(f OnText, text String, n CInt) returns CInt
+	foreign function GetCurrentProcessId() returns CUint32
+end 'Passing'
+
+// stays says that it runs, and does not come back by itself.
+function stays(latch Latch.handle, mode String, n CInt) returns CInt
+	try latch.arrived() otherwise panic("the latch took no message")
+	if mode == insideMode 'inside'
+		awaitArrivals(latch, n: 2)
+		panic("{ownWords}")
+	end 'inside'
+	sleep(long)
+	return n
+end 'stays'
+
+function ender(mode String) returns ExitCode
+	var c = try Passing.open() otherwise return 3
+	let worker = try c.GetCurrentProcessId() otherwise 0
+	let latch = spawn Latch.create()
+	let runs = latch.handle
+	let calling = async c.which_copy(function(_, _, n) gives stays(runs, mode: mode, n: n), text: "", n: 1)
+	awaitArrivals(latch.handle, n: 1)
+	print("{worker}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the program was told nothing")
+	if mode == panicMode then panic("{ownWords}")
+	try latch.arrived() otherwise panic("the latch took no message")
+	if mode == insideMode then sleep(long)
+	calling.cancel()
+	latch.stop()
+	c.close()
+	return 7
+end 'ender'
+
+function lineOf(mutates reader ChildOutputReader) returns String
+	let said = try reader.readLine() otherwise return ""
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+// saysOwnWords is whether a line of what a program wrote to its error holds the words that it panics with.
+function saysOwnWords(mutates reader ChildOutputReader) returns bool
+	var line = lineOf(reader)
+	var found = false
+	while line != "" 'lines'
+		found = found or line.contains(ownWords)
+		line = lineOf(reader)
+	end 'lines'
+	return found
+end 'saysOwnWords'
+
+function endOf(mode String) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [mode.clone()]) otherwise panic("the program did not start")
+	var said = try child.takeStdout() otherwise panic("the program has no output")
+	var wrong = try child.takeStderr() otherwise panic("the program has no error output")
+	let pid = try Pid.fromString(lineOf(said)) otherwise panic("the program said no id")
+	let worker = try Process.open(pid) otherwise panic("the worker does not run")
+	var told = ""
+	if mode == killMode 'killed'
+		try child.kill() otherwise panic("the program was not killed")
+	end 'killed' else 'told'
+		try child.writeStdinLine(goLine) otherwise panic("the program was not told to go on")
+		let code = try child.wait(WaitDeadline.within(boundMs)) otherwise panic("the program did not end")
+		told = "exit {code.exitCode().unwrap()}, it panicked with its own words: {saysOwnWords(wrong)}, "
+	end 'told'
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker did not end")
+	let ended = try worker.hasEnded() otherwise false
+	worker.close()
+	_ = try child.wait(WaitDeadline.within(boundMs)) otherwise panic("the program did not end")
+	child.release()
+	return "{told}the worker has ended: {ended}"
+end 'endOf'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return ender(args.get(1))
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	print("main returns: {endOf(returnMode)}\n")
+	print("main panics: {endOf(panicMode)}\n")
+	print("the function panics: {endOf(insideMode)}\n")
+	print("it is killed: {endOf(killMode)}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

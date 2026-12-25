@@ -75,19 +75,28 @@ function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		end 'party'
 		return
 	end 'intrinsic'
+	refuseAsHeld(c, p: p, ms: ms, f: method, at: requirement.site, held: held, instead: "take the reply in another message, or leave the wait out of the method", sent: sent, errs: errs)
+end 'verifyRequirement'
+
+// refuseAsHeld refuses f at the node at for each rule of a message that it breaks, since a message may call it, as held says, and for
+// each kind with no policy that it sends unless sent has it at that node. Instead is what to write where it waits.
+function refuseAsHeld(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, at ast.NodeID, held String, instead String, mutates sent ReportedAt, mutates errs diag.ErrorList)
+	let site = offsetOf(c, p: p, ms: ms, node: at)
 	c.partyWhy = ast.PartyWhy.none()
-	if mayWaitOnParty(c, p: p, ms: ms, f: method) 'party'
+	if mayWaitOnParty(c, p: p, ms: ms, f: f) 'party'
 		let why = c.partyWhy.clone()
 		if why.cause == ast.PartyCause.callUnseen 'unseen'
-			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but {partyUnseenText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; call a function by name, or through an interface that requires service", errs: errs)
+			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but {partyUnseenText(p, tt: ms.types, ft: ms.funcs, method: f, why: why)}; call a function by name, or through an interface that requires service", errs: errs)
 		end 'unseen' else 'waits'
-			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does ({partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}); take the reply in another message, or leave the wait out of the method", errs: errs)
+			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does ({partyWaitText(p, tt: ms.types, ft: ms.funcs, method: f, why: why)}); {instead}", errs: errs)
 		end 'waits'
 	end 'party'
-	for send in sendsOf(c, p: p, ms: ms, f: method) 'unpoliced'
-		if sent.adds(requirement.site, f: send.kind) then checkFail(c.modID, off: site, code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, sent: send, method: method)}", errs: errs)
+	let isClosure = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isClosure
+	let sends = closureSends(c, p: p, ms: ms, f: f) if isClosure else sendsOf(c, p: p, ms: ms, f: f)
+	for send in sends 'unpoliced'
+		if sent.adds(at, f: send.kind) then checkFail(c.modID, off: site, code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, sent: send, method: f)}", errs: errs)
 	end 'unpoliced'
-end 'verifyRequirement'
+end 'refuseAsHeld'
 
 // inFunction says where a cause was found when it is not the method itself.
 function inFunction(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, at ast.FuncID) returns String

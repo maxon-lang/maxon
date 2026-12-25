@@ -1,0 +1,164 @@
+// Windows calls a kept function as the procedure of a window class for each message of its window, in whichever call the message comes:
+// its creation, a message that is sent, one that is dispatched and its end. The function gets to the fields of its library value, makes calls
+// of its own, and posts the quit that ends the loop. A second function takes the window over, and calls the first by the address that
+// Windows gives for it.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> created: true, first message: 36
+//> sent: 1 2 3
+//> a text of the window's: maxon of 5 units
+//> taken over: 40, seen 1
+//> ended: 0, clicks 5, the last message 130
+
+foreign pointer Window
+
+type WindowClass // WNDCLASSW
+	export let style as CUint
+	export let procedure as ForeignPointer
+	export let classExtra as CInt
+	export let windowExtra as CInt
+	export let instance as ForeignPointer
+	export let icon as ForeignPointer
+	export let cursor as ForeignPointer
+	export let background as ForeignPointer
+	export let menu as Option with WideText
+	export let name as WideText
+
+	static function of(consumes procedure ForeignPointer, name WideText) returns Self
+		return Self{style: 0, procedure: procedure, classExtra: 0, windowExtra: 0, instance: ForeignPointer.none, icon: ForeignPointer.none, cursor: ForeignPointer.none, background: ForeignPointer.none, menu: Option.none, name: name.clone()}
+	end 'of'
+end 'WindowClass'
+
+type Message // MSG
+	export let window as ForeignPointer
+	export let kind as CUint
+	export let wide as CUint64
+	export let long as CInt64
+	export let time as CUint32
+	export let x as CInt32
+	export let y as CInt32
+	export let private as CUint32
+end 'Message'
+
+foreign type Win32 uses App has library "user32.dll"
+	export var app as App
+	foreign function RegisterClassW(class WindowClass) returns CUint16
+	foreign function CreateWindowExW(extended CUint32, class WideText, title WideText, style CUint32, x CInt, y CInt, width CInt, height CInt, parent Option with Window, menu ForeignPointer, instance ForeignPointer, parameter ForeignPointer) returns Window
+	foreign function DefWindowProcW(window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+	foreign function CallWindowProcW(previous ForeignPointer, window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+	foreign function SetWindowLongPtrW(window Window, index CInt, value ForeignPointer) returns ForeignPointer
+	foreign function SendMessageW(window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+	foreign function PostMessageW(window Window, kind CUint, wide CUint64, long CInt64) returns CInt
+	foreign function GetMessageW(sets message Message, window Option with Window, first CUint, last CUint) returns CInt
+	foreign function DispatchMessageW(message Message) returns CInt64
+	foreign function GetWindowTextLengthW(window Window) returns CInt
+	foreign function DestroyWindow(consumes window Window) returns CInt
+	foreign function PostQuitMessage(code CInt)
+end 'Win32'
+
+typealias Clicks = int(0 to 1000)
+
+type Screen
+	export var clicks as Clicks
+	export var overs as Clicks
+	export var first as CUint
+	export var last as CUint
+	export var previous as ForeignPointer
+
+	static function create() returns Self
+		return Self{clicks: 0, overs: 0, first: 0, last: 0, previous: ForeignPointer.none}
+	end 'create'
+end 'Screen'
+
+typealias Screened = Win32 with Screen
+
+typealias Procedure = function(mutates Screened, Window, CUint, CUint64, CInt64) returns CInt64
+
+let messageDestroy = 0x0002 as CUint
+
+let messageButtonDown = 0x0201 as CUint
+
+// WM_APP, which a program may use as it likes.
+let messageOfTest = 0x8000 as CUint
+
+let procedureIndex = -4 as CInt
+
+function more(n Clicks) returns Clicks
+	return try n + 1 otherwise panic("more messages than the test has")
+end 'more'
+
+function onMessage(mutates win Screened, window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+	if win.app.first == 0 then win.app.first = kind
+	win.app.last = kind
+	if kind == messageDestroy then try win.PostQuitMessage(0) otherwise panic("the quit was not posted")
+	if kind == messageButtonDown 'click'
+		win.app.clicks = more(win.app.clicks)
+		return win.app.clicks as CInt64
+	end 'click'
+	return try win.DefWindowProcW(window, kind: kind, wide: wide, long: long) otherwise 0
+end 'onMessage'
+
+// over takes the messages of the test alone, and gives any other to the procedure before it.
+function over(mutates win Screened, window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
+	if kind == messageOfTest 'own'
+		win.app.overs = more(win.app.overs)
+		return try long * 2 otherwise 0
+	end 'own'
+	let previous = win.app.previous.clone()
+	return try win.CallWindowProcW(previous, window: window, kind: kind, wide: wide, long: long) otherwise 0
+end 'over'
+
+function made(mutates win Screened, consumes procedure ForeignPointer) returns Window throws ForeignError
+	let name = WideText.from("maxon")
+	_ = try win.RegisterClassW(WindowClass.of(procedure, name: name))
+	return try win.CreateWindowExW(0, class: name, title: name, style: 0, x: 0, y: 0, width: 64, height: 48, parent: Option.none, menu: ForeignPointer.none, instance: ForeignPointer.none, parameter: ForeignPointer.none)
+end 'made'
+
+function pumped(mutates win Screened) returns CInt throws ForeignError
+	while true 'messages'
+		var message as Message
+		let left = try win.GetMessageW(message, window: Option.none, first: 0, last: 0)
+		if left <= 0 then return left
+		_ = try win.DispatchMessageW(message)
+	end 'messages'
+end 'pumped'
+
+function used(mutates win Screened, window Window, second ForeignPointer) throws ForeignError
+	let sent = "{try win.SendMessageW(window, kind: messageButtonDown, wide: 0, long: 0)} {try win.SendMessageW(window, kind: messageButtonDown, wide: 0, long: 0)}"
+	print("sent: {sent} {try win.SendMessageW(window, kind: messageButtonDown, wide: 0, long: 0)}\n")
+	print("a text of the window's: maxon of {try win.GetWindowTextLengthW(window)} units\n")
+	let previous = try win.SetWindowLongPtrW(window, index: procedureIndex, value: second)
+	win.app.previous = previous
+	let doubled = try win.SendMessageW(window, kind: messageOfTest, wide: 0, long: 20)
+	print("taken over: {doubled}, seen {win.app.overs}\n")
+	_ = try win.SendMessageW(window, kind: messageButtonDown, wide: 0, long: 0)
+	_ = try win.PostMessageW(window, kind: messageButtonDown, wide: 0, long: 0)
+	var message as Message
+	_ = try win.GetMessageW(message, window: Option.none, first: messageButtonDown, last: messageButtonDown)
+	_ = try win.DispatchMessageW(message)
+end 'used'
+
+function shown(mutates win Screened, first ForeignPointer, second ForeignPointer) throws ForeignError
+	let window = try made(win, procedure: first.clone())
+	print("created: true, first message: {win.app.first}\n")
+	try used(win, window: window, second: second) otherwise (e) 'failed'
+		window.abandon()
+		throw e
+	end 'failed'
+	_ = try win.DestroyWindow(window)
+	let quit = try pumped(win)
+	print("ended: {quit}, clicks {win.app.clicks}, the last message {win.app.last}\n")
+end 'shown'
+
+function main() returns ExitCode
+	var win = try Win32.open(Screen.create()) otherwise panic("open")
+	let first = try win.keep(onMessage as Procedure) otherwise panic("keep")
+	let second = try win.keep(over as Procedure) otherwise panic("keep")
+	try shown(win, first: first.pointer(), second: second.pointer()) otherwise (e) 'failed'
+		print("failed: {e}\n")
+	end 'failed'
+	try win.release(second) otherwise panic("release")
+	try win.release(first) otherwise panic("release")
+	win.close()
+	return 0
+end 'main'
