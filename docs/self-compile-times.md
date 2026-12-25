@@ -1683,6 +1683,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 17:41:05 | 91e7f122 | The interpreter lets a closure change the self it captured, and E3186 advises only what compiles | 457797 | 8441 | 7369 | 7202 | 21708964 | 1687.7 | 1775.6 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4448 | 105630 | 1.4 | 2.3 | 1.4 | 31223 | — | 215563343477 (index 93.227304, 2909e315) |
 | 2026-12-25 17:45:37 | 2c65937a | A closure that mutates its captures borrows what it only reads to be read | 457814 | 8643 | 7354 | 7172 | 21709284 | 1683.8 | 1772.5 | eric-pc x64-windows | Lint +58.3% since f6d02133 | 4461 | 105630 | 1.7 | 0.9 | 0.2 | 31085 | — | 215767896427 (index 93.177796, 91e7f122) |
 | 2026-12-25 17:53:55 | 040cea28 | A variable lent a place reads what the place holds after a payload of it grows | 457890 | 8624 | 7382 | 7361 | 21725284 | 1684.1 | 1770.9 | eric-pc x64-windows | Lint +59.4% since f6d02133 | 4429 | 105630 | 1.2 | 2.0 | 0.6 | 31294 | — | 215648485825 (index 93.157038, 2c65937a) |
+| 2026-12-25 17:57:54 | 8dee7489 | A foreign type runs on arm64 macOS | 458491 | 8702 | 7760 | 7286 | 21756260 | 1690.6 | 1776.4 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4415 | 105630 | 1.3 | 1.7 | 1.8 | 31259 | — | 215673655992 (index 93.121169, 040cea28) |
 
 ## Accepted rises
 
@@ -2525,6 +2526,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 17:41:05 | 91e7f122 | eric-pc x64-windows | 6 | 49506558 | 10731.9 | 14468 | 1109.5 | 1.998 | 2.56 | 1.90 | — | 32885912 | 2.000 |
 | 2026-12-25 17:45:37 | 2c65937a | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 13843 | 1115.2 | 1.998 | 2.09 | 1.83 | — | 32885917 | 2.000 |
 | 2026-12-25 17:53:55 | 040cea28 | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 14015 | 1120.9 | 1.998 | 1.96 | 1.79 | — | 32885917 | 2.000 |
+| 2026-12-25 17:57:54 | 8dee7489 | eric-pc x64-windows | 6 | 49506563 | 10731.9 | 14015 | 1115.1 | 1.998 | 2.01 | 1.79 | — | 32885917 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
