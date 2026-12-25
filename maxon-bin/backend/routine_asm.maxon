@@ -241,7 +241,7 @@ export union RoutineOp
 			arm64 then arm64Op(u, op: self)
 			wasm32 then u.wasmPlaceholder(routineSymbolOf(self))
 		end 'arch'
-		u.noteStep(self, at: at)
+		u.noteStep(self, a: a, at: at)
 	end 'emit'
 end 'RoutineOp'
 
@@ -292,6 +292,56 @@ function routineSymbolOf(op RoutineOp) returns Option with String
 		resultFromFloat gives Option.none
 	end 'op'
 end 'routineSymbolOf'
+
+// routineStackOf is what an op takes of the stack below the stack pointer its routine was entered with, under x64's return address: for
+// the routine's frame, and for the words of a call below that.
+function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
+	let onArm64 = a == ast.TargetArch.arm64
+	let record = arm64FrameRecordBytes if onArm64 else x64FrameRecordPushes * wordBytes
+	return match op 'op'
+		prologue(words) gives (addCounts(record, b: target.alignUp(routineFrameBytes(words), alignment: arm64StackAlignment if onArm64 else wordBytes)), 0)
+		enterStub gives (record, 0)
+		openArgs(count) gives (0, arm64ArgRoom(count) if onArm64 else target.product(count, b: wordBytes))
+		leaveFrame or
+		leaveStub or
+		load or
+		loadByte or
+		store or
+		move or
+		moveImm or
+		zero or
+		addImm or
+		shrImm or
+		add or
+		sub or
+		mul or
+		branchCompare or
+		branchCompareImm or
+		branchTest or
+		jump or
+		bind or
+		callSymbol or
+		jumpSymbol or
+		tailSymbol or
+		callRegister or
+		address or
+		loadSymbol or
+		storeSymbol or
+		ret or
+		trap or
+		lockAdd or
+		copyBytes or
+		passArg or
+		closeArgs or
+		loadArgWord or
+		argFrom or
+		argOfRole or
+		roleOfArg or
+		addImmArg or
+		loadPlace or
+		resultFromFloat gives (0, 0)
+	end 'op'
+end 'routineStackOf'
 
 // RoutineStep is an op as RoutineOp.emit wrote it: the op, where its instructions start and where they finish. A unit's steps are offsets of
 // its code; a link's (SectionSource.routine) are addresses of its image.
