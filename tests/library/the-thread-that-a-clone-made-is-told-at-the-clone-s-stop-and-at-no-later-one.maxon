@@ -1,0 +1,38 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A kill takes a thread from the stop at its clone to the one on its way out, where the kernel's message is the code that the thread ends
+// with. The trace that has read the first stop alone asks for the made thread there, and is refused, and is told no code for an id.
+//> at the stop for its clone a thread names the one it made true
+//> once a kill has taken it from there it names none true
+//> the program killed by 9
+
+function namesMade(tracee Tracee, maker DebuggeeThreadId) returns bool
+	let made = try tracee.trace.cloneChild(maker) otherwise return false
+	return tracee.trace.signalThread(tracee.process(), thread: made, signal: 0)
+end 'namesMade'
+
+function isRefused(tracee Tracee, maker DebuggeeThreadId) returns bool
+	_ = try tracee.trace.cloneChild(maker) otherwise return true
+	return false
+end 'isRefused'
+
+function main() returns ExitCode
+	if CommandLine.args().contains("tracee") then return traceeMain()
+	var (child, tracee) = tracedFromExec()
+	tracee.ran(tracee.leader(), signal: 0)
+	let maker = tracee.ranToClone()
+	print("at the stop for its clone a thread names the one it made {namesMade(tracee, maker: maker)}\n")
+	killedNow(tracee.pid)
+	if not tracee.trace.awaitReport(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(maker)) then panic("the killed thread {maker} came to no stop on its way out")
+	print("once a kill has taken it from there it names none {isRefused(tracee, maker: maker)}\n")
+	tracee.ran(maker, signal: 0)
+	print("the program {lastSaid(tracee.ranToEnd(tracee.leader()))}\n")
+	letEnd(child)
+	tracee.trace.close()
+	return 0
+end 'main'

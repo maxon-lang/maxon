@@ -668,6 +668,11 @@ release's version as its heading when the release is cut.
   Fix: add an arm for `exitEvent` to a `match` on `TraceEvent`, and `resume` the thread at that stop: it reports nothing
   more but its end, so ask no stop of it. Take the stop after an `execve` as an `otherEvent`, whose thread `executedAs`
   names.
+- `ProcessTrace.resume` answers true for a thread that a kill, as that of another thread's `execve`, has taken from the stop
+  that was read last, whose end is still to be reported, where 0.7.0 answered false. `cloneChild` throws `unreadable` where
+  the thread does not stand at the stop for its clone, where 0.7.0 gave what the kernel's message was at another stop, such as
+  an exit status, for a thread's id.
+  Fix: learn of a thread's end by its report from `wait`, and call `cloneChild` at a `cloneEvent`.
 - On Linux a wait for a child that this process traces (`StreamingSubprocess.wait`, `waitExit`, `Subprocess.run`) gives how
   the child ended although nobody has read the trace's reports, where 0.7.0 ran to its deadline and threw `timeout`.
   Fix: none.

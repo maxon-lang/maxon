@@ -61,8 +61,9 @@
 	let traceNextOffset = 0 as Count
 
 	// A traced thread: its id; its process, or 0 while no trace has named the process; the status of its last report; the number of that
-	// report while nobody has read it, or traceRead; whether the sampler holds the thread; and whether the thread stands at the stop that
-	// it last reported.
+	// report while nobody has read it, or traceRead; whether the sampler holds the thread; whether the thread stands at the stop that
+	// it last reported; and whether it reported again since a stop that was read and that nobody resumed it from, which a kill alone brings
+	// about (traceMovedOn).
 	let traceThreadIdOffset = 8 as Count
 
 	let traceThreadProcessOffset = 16 as Count
@@ -75,7 +76,9 @@
 
 	let traceThreadStandsOffset = 48 as Count
 
-	let traceThreadBytes = 56 as Count
+	let traceThreadMovedOffset = 56 as Count
+
+	let traceThreadBytes = 64 as Count
 
 	let traceRead = 0 as Count
 
@@ -169,12 +172,12 @@
 
 	// The functions from here to traceKicked read and write the hub's lists, under its lock.
 
-	// traceThreadOf is the record of a thread that has not ended. An end that nobody has read keeps its own record beside it, since the id
-	// is another thread's to take once the kernel has given the end.
-	function traceThreadOf(hub Count, tid Count) returns Count
+	// traceThreadOf is the record of a thread that has not ended, or with ended of one whose end nobody has read. That end keeps its own
+	// record beside the other, since the id is another thread's to take once the kernel has given the end.
+	function traceThreadOf(hub Count, tid Count, ended bool) returns Count
 		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
 		while record != noTraceThread 'threads'
-			if __Raw.loadWord(record, offset: traceThreadIdOffset) == tid and not traceUnreadEnd(record) then return record
+			if __Raw.loadWord(record, offset: traceThreadIdOffset) == tid and traceUnreadEnd(record) == ended then return record
 			record = __Raw.loadWord(record, offset: traceNextOffset)
 		end 'threads'
 		return noTraceThread
@@ -271,7 +274,7 @@
 	// of its process would have read is dropped, as a held thread's is. The look is counted, and as an empty one where the report has gone
 	// since, to another look or a wait of the sampler's.
 	function traceTakenIn(hub Count, tid Count) returns bool
-		let known = traceThreadOf(hub, tid: tid)
+		let known = traceThreadOf(hub, tid: tid, ended: false)
 		let follower = traceFollower(hub, tid: tid) if known == noTraceThread else 0
 		var status = 0 as Count
 		let got = __Raw.syscall4(linuxSysWait4, arg1: tid, arg2: __Raw.addressOf(status), arg3: linuxWaitAll or linuxWaitNoHang, arg4: noUsage)
@@ -286,6 +289,9 @@
 			return true
 		end 'unread'
 		__Raw.storeWord(record, offset: traceThreadStatusOffset, value: status)
+		if __Raw.loadWord(record, offset: traceThreadStandsOffset) != unset and __Raw.loadWord(record, offset: traceThreadUnreadOffset) == traceRead 'moved'
+			__Raw.storeWord(record, offset: traceThreadMovedOffset, value: set)
+		end 'moved'
 		__Raw.storeWord(record, offset: traceThreadStandsOffset, value: unset if ended else set)
 		__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: addWord(hub, offset: traceNumberOffset, change: 1))
 		let process = __Raw.loadWord(record, offset: traceThreadProcessOffset)
@@ -332,6 +338,7 @@
 		let tid = __Raw.loadWord(record, offset: traceThreadIdOffset)
 		if leaves then return tid
 		__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: traceRead)
+		__Raw.storeWord(record, offset: traceThreadMovedOffset, value: unset)
 		if ended 'ended'
 			traceThreadForgotten(hub, record: record)
 			if traceProcessOf(hub, process: tid) != noTraceProcess then traceProcessForgotten(hub, process: tid, which: TraceForgets.read)
@@ -343,7 +350,7 @@
 	// names is followed from then on, by the trace whose status word is given, where a thread of it is traced.
 	function traceMayReport(hub Count, target Count, statusAddress Count) returns bool
 		if not isNegative(target, unsigned: false) 'thread'
-			let record = traceThreadOf(hub, tid: target)
+			let record = traceThreadOf(hub, tid: target, ended: false)
 			if record == noTraceThread then return traceesLeft(linuxIdPid, id: target)
 			let its = traceProcessOf(hub, process: __Raw.loadWord(record, offset: traceThreadProcessOffset))
 			if its != noTraceProcess then __Raw.storeWord(its, offset: traceProcessTraceOffset, value: statusAddress)
@@ -643,18 +650,27 @@
 	// the thread's record: a stop that nobody has read is over once the thread runs, as it is in the kernel, and the next one may be
 	// taken in the moment the thread runs. The detach of the last thread of a process that can be detached is the end of its trace: a
 	// first thread that has left alone, which the kernel neither detaches nor collects before the process ends, is the event queue's
-	// from then on (eventTraceeOrphan), as the sampler's is (heldLeaderHandedOn).
-	function traceLetGo(hub Count, request Count, tid Count, address Count, data Count) returns Count
+	// from then on (eventTraceeOrphan), as the sampler's is (heldLeaderHandedOn). A resume of a thread that a kill has taken from its stop
+	// succeeds (traceMovedOn, traceKilledAtStop); a detach of one that stands at no other stop fails, since the thread stays traced until
+	// its end is taken. With unread the request is for the stop that the thread stands at now, whether anybody has read it or not.
+	function traceLetGo(hub Count, request Count, tid Count, address Count, data Count, unread bool) returns Count
 		lock(hub, offset: traceLockOffset)
-		let answered = __Raw.syscall4(linuxSysPtrace, arg1: request, arg2: tid, arg3: address, arg4: data)
-		let record = traceThreadOf(hub, tid: tid)
+		if request != linuxPtraceDetach and not unread and traceMovedOn(hub, tid: tid) 'moved'
+			unlock(hub, offset: traceLockOffset)
+			return 0
+		end 'moved'
+		var answered = __Raw.syscall4(linuxSysPtrace, arg1: request, arg2: tid, arg3: address, arg4: data)
+		if request != linuxPtraceDetach and failed(answered) and errnoOf(answered) == linuxEsrch and traceKilledAtStop(hub, tid: tid) 'killed'
+			answered = 0
+		end 'killed'
+		let record = traceThreadOf(hub, tid: tid, ended: false)
 		var left = 0 as Count
 		if not failed(answered) and record != noTraceThread 'letGo'
 			if request == linuxPtraceDetach 'detached'
 				let process = __Raw.loadWord(record, offset: traceThreadProcessOffset)
 				traceThreadForgotten(hub, record: record)
 				if process != 0 and not traceFollows(hub, process: process) 'over'
-					if traceThreadOf(hub, tid: process) != noTraceThread then left = process
+					if traceThreadOf(hub, tid: process, ended: false) != noTraceThread then left = process
 					traceProcessForgotten(hub, process: process, which: TraceForgets.all)
 				end 'over'
 			end 'detached' else 'runs'
@@ -667,6 +683,27 @@
 		if not failed(answered) and request == linuxPtraceDetach then traceTakerStopped(hub, why: TraceStop.untraced)
 		return answered
 	end 'traceLetGo'
+
+	// traceMovedOn is whether a thread has left the stop that its trace read last without a resume from it, and has reported since: a
+	// kill, another thread's execve among its senders, takes a thread from any stop. A resume from the stop that was read is then over, and
+	// one of the kernel's would be of the later stop, whose report would be lost: the way out's, or an execve's, whose caller takes the id
+	// of a first thread that stood on its way out. The kernel refuses that last one itself while nobody has taken the execve's report
+	// (looks_like_a_spurious_pid). It is so once for each stop.
+	function traceMovedOn(hub Count, tid Count) returns bool
+		let alive = traceThreadOf(hub, tid: tid, ended: false)
+		let record = alive if alive != noTraceThread else traceThreadOf(hub, tid: tid, ended: true)
+		if record == noTraceThread or __Raw.loadWord(record, offset: traceThreadMovedOffset) == unset then return false
+		__Raw.storeWord(record, offset: traceThreadMovedOffset, value: unset)
+		return true
+	end 'traceMovedOn'
+
+	// traceKilledAtStop is whether a thread that the kernel found at no stop had not been resumed from the one it last reported: a kill took
+	// it from there, and its next report is still to come. The kernel gives the same error for a thread that runs, and for one that
+	// another OS thread traces, where the caller is at fault. Delve's resume (proc_linux.go) passes over the error whatever its cause.
+	function traceKilledAtStop(hub Count, tid Count) returns bool
+		let record = traceThreadOf(hub, tid: tid, ended: false)
+		return record != noTraceThread and __Raw.loadWord(record, offset: traceThreadStandsOffset) != unset and heldTraceOf(tid) == HeldTrace.here
+	end 'traceKilledAtStop'
 
 	// traceLeaderHandedOn has the event queue collect the first thread of a process once its other threads have ended, and says so on
 	// standard error where the system has no watch for it.
@@ -732,7 +769,7 @@
 	function traceHeld(tid Count)
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)
-		var record = traceThreadOf(hub, tid: tid)
+		var record = traceThreadOf(hub, tid: tid, ended: false)
 		if record == noTraceThread then record = traceThreadNew(hub, tid: tid, process: 0)
 		__Raw.storeWord(record, offset: traceThreadHeldOffset, value: set)
 		__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: traceRead)
@@ -746,7 +783,7 @@
 		let hub = traceHub()
 		if hub == noTraceHub then return
 		lock(hub, offset: traceLockOffset)
-		let record = traceThreadOf(hub, tid: tid)
+		let record = traceThreadOf(hub, tid: tid, ended: false)
 		if record != noTraceThread and __Raw.loadWord(record, offset: traceThreadHeldOffset) != unset then traceThreadForgotten(hub, record: record)
 		unlock(hub, offset: traceLockOffset)
 	end 'traceHeldGone'
@@ -758,7 +795,7 @@
 		let hub = traceHub()
 		if hub == noTraceHub then return false
 		lock(hub, offset: traceLockOffset)
-		let record = traceThreadOf(hub, tid: tid)
+		let record = traceThreadOf(hub, tid: tid, ended: false)
 		let stands = record != noTraceThread and traceUnresumed(hub, record: record)
 		unlock(hub, offset: traceLockOffset)
 		return stands
@@ -835,7 +872,7 @@
 		if tids == noBox then return
 		for i in 0 upto idsCount(tids) 'threads'
 			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
-			if traceStandsAtExit(tid) then _ = traceLetGo(traceHub(), request: linuxPtraceCont, tid: tid, address: 0, data: 0)
+			if traceStandsAtExit(tid) then _ = traceLetGo(traceHub(), request: linuxPtraceCont, tid: tid, address: 0, data: 0, unread: true)
 		end 'threads'
 		freeUncounted(tids)
 	end 'traceRunFreed'

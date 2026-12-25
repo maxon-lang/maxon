@@ -92,6 +92,21 @@
 		built.discard()
 	end 'detachedAtWayOut'
 
+	// killedAtWayOut kills the program between a thread's stop on the way out and the host's look at that report.
+	function killedAtWayOut() throws TestFailure
+		let built = BuiltProgram.build("waiter-killed", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		let leaves = anotherOf(engine.host)
+		let itsReports = TraceWaitTarget.thread(leaves as DebuggeeThreadId)
+		leftUnheard(engine.host, id: leaves)
+		let wayOut = engine.host.trace.wait(0, target: itsReports)
+		_ = engine.host.child.signalled(Signal.kill)
+		if not engine.host.trace.awaitReport(waiterReportMs, target: itsReports) then panic("the killed thread did not end")
+		try Expect.isFalse(engine.host.heard(wayOut, collecting: false).isSome(), message: "a thread that has ended since its stop is let go as one that stands there is")
+		try Expect.equal(engine.ownEvent(waiterReportMs as Count).name, expected: "exited", message: "the end of the program is heard")
+		built.discard()
+	end 'killedAtWayOut'
+
 	test 'the first thread of a Linux program leaves alone, and the write, the pause and the end of the session do without it'
 		if ast.Target.host().system != ast.TargetSystem.linux then return
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
@@ -105,6 +120,13 @@
 		try owedStopStruckOff()
 		Scheduler.unpinFromMachine()
 	end 'a thread of a Linux program that stops on its way out owes the stop it was asked for no longer'
+
+	test 'a Linux program killed before its thread is let go from a stop is heard to end'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try killedAtWayOut()
+		Scheduler.unpinFromMachine()
+	end 'a Linux program killed before its thread is let go from a stop is heard to end'
 
 	test 'a detach from a Linux program lets go of a thread at its stop on the way out, the first one or another'
 		if ast.Target.host().system != ast.TargetSystem.linux then return

@@ -981,6 +981,9 @@ let PtraceOptionTraceExit = 0x00000040
 
 let PtraceOptionExitKill = 0x00100000
 
+// The kernel's events of a started thread or process are numbered from this one to the clone's.
+let PtraceEventFork = 1
+
 let PtraceEventClone = 3
 
 let PtraceEventExec = 4
@@ -1275,25 +1278,31 @@ public type ProcessTrace
 		return ptraceRequest(PtraceSetOptions, thread: process as DebuggeeThreadId, address: 0, data: PtraceOptionExitKill or PtraceOptionTraceClone or PtraceOptionTraceExec or PtraceOptionTraceExit)
 	end 'configure'
 
-	// Valid only while `parent` is stopped at the clone event: the kernel's message is about the event
-	// that just stopped it, so read at any other stop it names something else.
+	/// The thread that `parent` made, while `parent` stands at the stop for its clone; `unreadable` at any other stop, and
+	/// where a kill has taken `parent` from there since its report.
 	public function cloneChild(parent DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
-		return try self.threadOfEvent(parent)
+		match self.threadOfEvent(parent, first: PtraceEventFork, last: PtraceEventClone) 'made'
+			some(thread) then return thread
+			none then throw DebuggeeError.unreadable
+		end 'made'
 	end 'cloneChild'
 
-	function threadOfEvent(thread DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
-		let named = try self.ptraceWordInto(PtraceGetEventMessage, thread: thread, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable)
-		return try named as DebuggeeThreadId otherwise panic("out of range")
+	// threadOfEvent is the thread that the kernel's message of a stop names, none where the thread does not stand at an event of those
+	// from first to last. The message is read before the event: a kill takes the thread from its stop to the one on its way out, whose
+	// message is its exit's status, and it comes to no other event unresumed.
+	function threadOfEvent(thread DebuggeeThreadId, first RegisterWord, last RegisterWord) returns core.Option with DebuggeeThreadId
+		let named = try self.ptraceWordInto(PtraceGetEventMessage, thread: thread, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable) otherwise return core.Option.none
+		self.scratch.setWord(TraceSigInfoCodeSlot, value: 0)
+		if not self.signalInfoRead(thread) then return core.Option.none
+		let event = (self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask) shr SignalCodeEventShift
+		if event < first or event > last then return core.Option.none
+		return core.Option.some(try named as DebuggeeThreadId otherwise panic("out of range"))
 	end 'threadOfEvent'
 
 	/// Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before; none at
 	/// any other stop.
 	public function executedAs(thread DebuggeeThreadId) returns core.Option with DebuggeeThreadId
-		self.scratch.setWord(TraceSigInfoCodeSlot, value: 0)
-		if not self.signalInfoRead(thread) then return core.Option.none
-		if ((self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask) shr SignalCodeEventShift) != PtraceEventExec then return core.Option.none
-		let former = try self.threadOfEvent(thread) otherwise return core.Option.none
-		return core.Option.some(former)
+		return self.threadOfEvent(thread, first: PtraceEventExec, last: PtraceEventExec)
 	end 'executedAs'
 
 	function ptraceWordInto(request RegisterWord, thread DebuggeeThreadId, address RegisterWord, slot ScratchOffset, refusal DebuggeeError) returns RegisterWord throws DebuggeeError
@@ -1312,10 +1321,15 @@ public type ProcessTrace
 		return TraceThreadState.present(afterCommand.trim().clone())
 	end 'threadState'
 
+	/// Lets the stopped `thread` run on, or make one instruction, taking `signal`, none for 0. True too where a kill, as that of
+	/// another thread's `execve`, has taken the thread from the stop that was read last: what came of it, its end at the
+	/// latest, is still to be reported. False for a thread that runs, and for one that another OS thread traces.
 	public function resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool) returns bool
 		return ptraceRequest(PtraceSingleStep if stepping else PtraceCont, thread: thread, address: 0, data: signal as RegisterWord)
 	end 'resume'
 
+	/// Stops tracing the stopped `thread`, which runs on and takes `signal`. False where it stands at no stop: one that a kill has
+	/// taken from its stop stays traced, and its end is still to be reported.
 	public function detach(thread DebuggeeThreadId, signal DebuggeeSignal) returns bool
 		return ptraceRequest(PtraceDetach, thread: thread, address: 0, data: signal as RegisterWord)
 	end 'detach'

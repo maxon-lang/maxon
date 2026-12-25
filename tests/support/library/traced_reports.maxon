@@ -34,6 +34,38 @@
 		return 0
 	end 'traceeMain'
 
+	// The path that the call runs, this program's own again, and the argument that it gives it.
+	let ownPath = "/proc/self/exe"
+
+	let ownPathBytes = 16 as Count
+
+	let argumentBytes = 8 as Count
+
+	function wordBytesOf(word RegisterWord) returns ByteArray
+		var bytes = ByteArray.create(0)
+		for lane in 0 upto 8 'lanes'
+			bytes.push(((word shr (lane * 8)) and 0xFF) as Byte)
+		end 'lanes'
+		return bytes
+	end 'wordBytesOf'
+
+	function padded(text String, to Count) returns ByteArray
+		var bytes = text.toByteArray()
+		while bytes.count() < to 'zeros'
+			bytes.push(0)
+		end 'zeros'
+		return bytes
+	end 'padded'
+
+	function placeAfter(address RegisterWord, by Count) returns RegisterWord
+		return try address + (by as RegisterWord) otherwise panic("an address of the program is past the words")
+	end 'placeAfter'
+
+	// newMain is what the program does that a traced one's execve begins (Tracee.executesNew).
+	export function newMain() returns ExitCode
+		return 7
+	end 'newMain'
+
 	// TraceeStop is a stop of a thread: the signal it holds, which a resume hands back, 0 at an event's.
 	export type TraceeStop
 		export let thread as DebuggeeThreadId
@@ -125,9 +157,10 @@
 			return report
 		end 'next'
 
-		// learnsBornOf learns the thread that a clone made, which may have reported before, and ended.
+		// learnsBornOf learns the thread that a clone made, which may have reported before, and ended. A maker that a kill has taken from its
+		// stop meanwhile tells of none, and the made thread's own reports do.
 		function learnsBornOf(mutates self, maker DebuggeeThreadId)
-			let born = try trace.cloneChild(maker) otherwise panic("the thread that {maker} made is not told")
+			let born = try trace.cloneChild(maker) otherwise return
 			if not threads.contains(born) and not trace.threadState(self.process(), thread: born).hasLeft() then threads.push(born)
 		end 'learnsBornOf'
 
@@ -146,6 +179,18 @@
 			end 'reports'
 			panic("the reports of the traced program left the loop that only the stop leaves")
 		end 'ranUntil'
+
+		// ranToClone takes the reports and lets each thread that stops run on until one has made another, and gives it, left at that stop.
+		export function ranToClone(mutates self) returns DebuggeeThreadId
+			while true 'reports'
+				let found = stopIn(self.next())
+				if not found.isSome() then continue 'reports'
+				let stop = found.unwrap()
+				if stop.event == TraceEvent.cloneEvent then return stop.thread
+				self.ran(stop.thread, signal: stop.held)
+			end 'reports'
+			panic("the reports of the traced program left the loop that only a clone leaves")
+		end 'ranToClone'
 
 		// ranToExit takes the reports and lets each thread that stops run on, until a thread stops on its way out, where it is left.
 		export function ranToExit(mutates self, thread DebuggeeThreadId)
@@ -212,16 +257,33 @@
 			try trace.setRegisters(thread, block: block) otherwise panic("the registers of {thread} cannot be written")
 		end 'makes'
 
-		// ranToEnd takes the reports and lets each thread that stops run on until the first thread has ended, and gives that last report. The end
-		// of the program is the end of a stop too, so a resume may find it over.
-		export function ranToEnd(mutates self) returns TraceReport
+		// executesNew has a stopped thread run into an execve of this program with the argument `new` (newMain). The path, the argument and
+		// the array of the two go over the program's first instructions, behind the call's.
+		export function executesNew(thread DebuggeeThreadId)
+			let path = placeAfter(entry, by: 16)
+			let argument = placeAfter(path, by: ownPathBytes)
+			let array = placeAfter(argument, by: argumentBytes)
+			var bytes = padded(ownPath, to: ownPathBytes)
+			bytes.append(padded("new", to: argumentBytes))
+			bytes.append(wordBytesOf(path))
+			bytes.append(wordBytesOf(argument))
+			bytes.append(wordBytesOf(0))
+			let address = try path as DebuggeeAddress otherwise panic("the program's first instructions have no address")
+			try trace.writeCode(thread, address: address, content: bytes) otherwise panic("the call's words cannot be written")
+			self.makes(thread, call: SystemCall.execute, argument: path, second: array)
+			self.ran(thread, signal: 0)
+		end 'executesNew'
+
+		// ranToEnd takes the reports and lets each thread that stops run on until one has ended, and gives that last report. The first
+		// thread's is the program's last.
+		export function ranToEnd(mutates self, thread DebuggeeThreadId) returns TraceReport
 			while true 'reports'
 				let report = self.next()
-				if endIn(report).holds(self.leader()) then return report
+				if endIn(report).holds(thread) then return report
 				let stop = stopIn(report)
 				if not stop.isSome() then continue 'reports'
 				let at = stop.unwrap()
-				_ = trace.resume(at.thread, signal: at.held, stepping: false)
+				self.ran(at.thread, signal: at.held)
 			end 'reports'
 			panic("the reports of the traced program left the loop that only its end leaves")
 		end 'ranToEnd'
@@ -232,13 +294,18 @@
 		return try block.word(TraceProgramCounterOffset as RegisterOffset) otherwise panic("a thread's registers hold no pc")
 	end 'entryOf'
 
-	// startedTracee starts this program as the traced child.
-	export function startedTracee() returns (StreamingSubprocess, Tracee)
+	// tracedFromExec starts this program as the traced child, which stands at its execve.
+	export function tracedFromExec() returns (StreamingSubprocess, Tracee)
 		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
 		var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(own), arguments: ["tracee"])
 		if not atExec or not trace.configure(pid as DebuggeeProcessId) then panic("the child is not held at its execve with its threads traced")
 		let entry = entryOf(trace, thread: pid as DebuggeeThreadId)
-		var tracee = Tracee.of(trace, pid: pid, entry: entry)
+		return (streaming, Tracee.of(trace, pid: pid, entry: entry))
+	end 'tracedFromExec'
+
+	// startedTracee starts this program as the traced child, and lets it run until it has the runtime's threads.
+	export function startedTracee() returns (StreamingSubprocess, Tracee)
+		var (streaming, tracee) = tracedFromExec()
 		tracee.ran(tracee.leader(), signal: 0)
 		let at = tracee.ranUntil(sigusr1)
 		tracee.ran(at, signal: 0)
