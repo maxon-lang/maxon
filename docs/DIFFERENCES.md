@@ -681,7 +681,9 @@
   keeps the program alive, as in maxon; with none the program is a deadlock. A thread that waits for its pinned green thread is
   counted idle once its processor is handed off (`stopPinned`, `startPinned`), as Go's idle locked threads are. The
   last event waiter to go while a thread waits in the event queue and no timer is armed breaks its wait (`breakIdlePoller`,
-  maxon's `__sched_break_idle_poller`); a wait for a timer ends at the time of the earliest one that its thread read. The
+  maxon's `__sched_break_idle_poller`); a wait for a timer ends at the time of the earliest one that its thread read, and, where that
+  timer was cleared since (a deadline that was met) and nothing else is pending, as the last other thread stops (`endStaleWait`), where
+  Go reports the deadlock only once that time has passed. The
   interpreter ends the same way, with the same line and code, where no thread can run and no timer is set.
   At most 10,000 threads run green threads at once, Go's `maxmcount` (`schedMostThreadsOffset`): the thread that would pass it is refused
   as its number is reserved (`reserveThread`), and the program ends with `fatal error: thread exhaustion` and exit code 2. On

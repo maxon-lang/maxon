@@ -1,0 +1,75 @@
+// A thread that waits in the event queue for a deadline waits on once the deadline is cleared, and counts as a thread that runs, so
+// the last other thread to stop breaks its wait and the deadlock behind it is reported at once (checkDead). A green thread waits for
+// a unit until an hour from now, main sees a thread in the event queue wait for that deadline, gives the unit, which no event tells
+// the event queue of, and then waits for the stop of a service that nothing shuts down. Where nobody breaks the wait the report is
+// an hour late, and the test's deadline ends the program.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> the unit came before the deadline
+
+typealias Tally = int(0 to 1000)
+
+let hourNanos = 3600000000000 as Count
+
+let deadlineOffset = 8 as Count
+
+let recordBytes = 16 as Count
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+// waitsUntil is the code of the green thread that waits for the unit of the record's semaphore until the record's deadline.
+function waitsUntil(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let taken = greenSemAcquireUntil(record, deadline: __Raw.loadWord(record, offset: deadlineOffset), greenThread: true, reason: sleepWaitReason, subject: noParkSubject)
+	return set if taken else unset
+end 'waitsUntil'
+
+// deadlineAwaited is whether a thread waits in the event queue until the deadline.
+function deadlineAwaited(deadline Count) returns Count
+	return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedTakeUntilOffset) == deadline else unset
+end 'deadlineAwaited'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let record = alloc(recordBytes)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: hourNanos)
+	__Raw.storeWord(record, offset: 0, value: 0)
+	__Raw.storeWord(record, offset: deadlineOffset, value: deadline)
+	let waiter = greenSpawn(__Raw.codeAddress("waitsUntil"))
+	greenSetArgument(waiter, index: 0, value: record)
+	greenReady(waiter)
+	watchUntil(__Raw.codeAddress("deadlineAwaited"), argument: deadline)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	greenSemRelease(record, handoff: false)
+	if greenAwait(waiter) != set then panic("the wait ended with no unit")
+	free(record)
+	print("the unit came before the deadline\n")
+	let waiting = async waitForTheService()
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

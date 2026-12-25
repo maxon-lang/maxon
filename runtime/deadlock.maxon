@@ -27,8 +27,9 @@
 //
 // WHO LOOKS AGAIN. What makes the scheduler quiet is done by a thread that then idles and asks, by the thread in the event
 // queue, which leaves it and idles, or by a party outside every thread, whose bracket asks as it ends (incidleLocked). The last
-// event waiter to go while a thread waits in the event queue and no timer is armed breaks its wait (breakIdlePoller); a wait for a
-// timer ends at the time of the earliest one that its thread read.
+// event waiter to go while a thread waits in the event queue and no timer is armed breaks its wait (breakIdlePoller). A wait for a
+// timer ends at the time of the earliest one that its thread read, though the timer has been cleared since, which breaks no wait: the
+// last other thread to stop breaks it (endStaleWait).
 
 // deadlockReason is Go's checkdead fatal error, with Maxon's name of a goroutine.
 let deadlockReason = "all green threads are asleep - deadlock!"
@@ -40,15 +41,16 @@ function threadsRunning(scheduler Count) returns Count
 	return __Raw.wrappingSub(liveThreads(scheduler), right: idle)
 end 'threadsRunning'
 
-// checkDead is Go's checkdead, under the lock by the thread that has just been counted idle or ended. It says whether it readied the
-// quiesce waiter, whose answer is on the global queue for a thread to run, and ends the program when main can never return: as
+// checkDead is Go's checkdead, under the lock by the thread that has just been counted idle or ended. It says whether a thread is to look
+// for work again, which it is where it readied the quiesce waiter, whose answer is on the global queue, or where only dead timers are
+// left on the heaps (endStaleWait), and ends the program when main can never return: as
 // Go's, it lets the lock go first, since the fatal door's listing and exit hooks run where the lock is not held, and it decides
 // nothing once the exit claim is taken, while a panic or main's end is under way (Go's return while panicking).
 function checkDead(scheduler Count) returns bool
 	if exitUnderWay(scheduler) then return false
 	let running = threadsRunning(scheduler)
 	if (running shr liveSignShift) != 0 then panic("the scheduler's counts of threads disagree")
-	if running != 0 then return false
+	if running != 0 then return running == 1 and endStaleWait(scheduler)
 	if timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 then return false
 	// Once the drain's end is decided nothing runs again (idleProcGet gives no processor), so no waiter is answered.
 	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
@@ -60,6 +62,27 @@ function checkDead(scheduler Count) returns bool
 	end 'dead'
 	return false
 end 'checkDead'
+
+// endStaleWait is what checkDead does where one thread still runs, which may be the one in the event queue: with no event awaited and no
+// live timer it waits there for nothing, until the time of a timer that was cleared, and is woken to stop too. Go lets it wait: its
+// stop (time.go) breaks no netpoll, and its checkdead comes only once the time has passed, as late as the longest deadline that was
+// met. Here a wait in quiesce is answered from the same place. A clear is far too common to break the wait, so the last
+// thread to stop does, which no program with an event, a timer or a green thread to go on with comes to.
+//
+// The dead may still be on the heaps, where two threads stopped at once and each left them to the other (sweepForQuiet), and a claim
+// that is still to be made would wait for them. It says so, for a thread to look for work again: every processor is idle, so the one that
+// thread takes is the only busy one, and it sweeps them as it idles it.
+//
+// The break is sent under the scheduler's lock, which Go's callers of netpollBreak do not hold: it takes no lock and does not block.
+function endStaleWait(scheduler Count) returns bool
+	if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 then return false
+	if timersNext(scheduler) == noTimer 'swept'
+		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
+		return false
+	end 'swept'
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return false
+	return allProcsIdle(scheduler) and not timersLive(scheduler)
+end 'endStaleWait'
 
 // deadlockFatal is runtimeFatal of the deadlock's reason with the wait-for chain between the fatal error and the stacks that the
 // door lists: a blank line, then a line for each green thread that waits (waitchain.maxon). Go's fatal error of a deadlock names no
@@ -73,7 +96,7 @@ end 'deadlockFatal'
 
 // incidleLocked is Go's incidlelocked: a thread counts as waiting for what only another thread can give it, for as long as the
 // scheduler may find nothing running while it holds what that other thread would run, and when it counts, the scheduler is
-// asked again (checkDead): a thread is woken for the waiter that this readied, where one was.
+// asked again (checkDead): a thread is woken to look for work where the answer says so.
 function incidleLocked(scheduler Count)
 	lock(scheduler, offset: schedLockOffset)
 	countLockedAsked(scheduler)
@@ -87,10 +110,10 @@ end 'countLockedAsked'
 
 // unlockAsked asks the scheduler (checkDead) in the hold that counted one running thread less, and lets the lock go.
 function unlockAsked(scheduler Count)
-	let readied = checkDead(scheduler)
+	let looksAgain = checkDead(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	testStateChanged(scheduler)
-	if readied then _ = takeThreadFor(scheduler, proc: noProc, spinning: false)
+	if looksAgain then _ = takeThreadFor(scheduler, proc: noProc, spinning: false)
 end 'unlockAsked'
 
 // decidleLocked is the other half: the thread, or the party's hold, counts as running again before what it waits for is given.
