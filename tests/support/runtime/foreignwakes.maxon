@@ -1,0 +1,94 @@
+// What a test has two sides of a foreign library wake each other by, without a worker's process: the two events of the section's record
+// on Windows, and a socket pair on Linux. A test that names this file names runtime/foreigners too.
+
+#if os(Windows) or os(Linux)
+	// The ends that wakesJoined makes: what a side waits on, and what it wakes the other by.
+	export let endAwaits = 0 as Count
+
+	export let endWakes = 8 as Count
+
+	export let wakeEndsBytes = 16 as Count
+
+	// servedBy is a worker's record of itself that has taken the request of a number and answers the program of a section by requestReplied, which
+	// the caller frees.
+	export function servedBy(view Count, taken Count, wakes Count) returns Count
+		let served = allocUncounted(servedBytes)
+		fillWords(served, bytes: servedBytes, word: 0)
+		__Raw.storeWord(served, offset: servedView, value: view)
+		__Raw.storeWord(served, offset: servedLastNumber, value: taken)
+		__Raw.storeWord(served, offset: servedWakes, value: wakes)
+		// A record of zeros is a forked process's on Linux.
+		#if os(Linux)
+			__Raw.storeWord(served, offset: servedProcess, value: servedWiped)
+		#endif
+		return served
+	end 'servedBy'
+#endif
+
+#if os(Windows)
+	let servedWakes = servedReply
+
+	// wakesJoined gives the program and the worker of a record from sectionMade their ends, which wakesParted gives back.
+	export function wakesJoined(record Count, program Count, worker Count)
+		__Raw.storeWord(program, offset: endAwaits, value: wordAt(record, offset: foreignReplyEvent))
+		__Raw.storeWord(program, offset: endWakes, value: wordAt(record, offset: foreignRequestEvent))
+		__Raw.storeWord(worker, offset: endAwaits, value: wordAt(record, offset: foreignRequestEvent))
+		__Raw.storeWord(worker, offset: endWakes, value: wordAt(record, offset: foreignReplyEvent))
+	end 'wakesJoined'
+
+	// The events are the record's, which sectionReleased gives back.
+	export function wakesParted(program Count, worker Count)
+	end 'wakesParted'
+
+	export function wakeAwaited(side Count)
+		enterBlocking()
+		let ended = dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(side, offset: endAwaits), arg2: waitForever))
+		exitBlocking()
+		if ended != waitObjectSignalled then panic("the wait for a wake failed")
+	end 'wakeAwaited'
+
+	// wakeThere takes the wake that lies there for a side, and is whether one did.
+	export function wakeThere(side Count) returns bool
+		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(side, offset: endAwaits), arg2: 0)) == waitObjectSignalled
+	end 'wakeThere'
+
+	export function wakeSent(side Count)
+		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(side, offset: endWakes))) == 0 then panic("a wake was not sent")
+	end 'wakeSent'
+#endif
+
+#if os(Linux)
+	let servedWakes = servedSocket
+
+	export function wakesJoined(record Count, program Count, worker Count)
+		if wordAt(record, offset: foreignView) == 0 then panic("the test has no section")
+		let pair = __Raw.frameBuffer(pipeFdsBytes)
+		if failed(socketPairMade(pair, kind: linuxSockStream)) then panic("the test has no socket pair")
+		for place in [endAwaits, endWakes] 'places'
+			__Raw.storeWord(program, offset: place, value: pipeFd(pair, writeEnd: false))
+			__Raw.storeWord(worker, offset: place, value: pipeFd(pair, writeEnd: true))
+		end 'places'
+	end 'wakesJoined'
+
+	export function wakesParted(program Count, worker Count)
+		closeFd(wordAt(program, offset: endAwaits))
+		closeFd(wordAt(worker, offset: endAwaits))
+	end 'wakesParted'
+
+	export function wakeAwaited(side Count)
+		enterBlocking()
+		let got = foreignWakesTaken(wordAt(side, offset: endAwaits), flags: noFlags)
+		exitBlocking()
+		if failed(got) or got == 0 then panic("the wait for a wake failed")
+	end 'wakeAwaited'
+
+	export function wakeThere(side Count) returns bool
+		let got = foreignWakesTaken(wordAt(side, offset: endAwaits), flags: linuxMsgDontwait)
+		if failed(got) and errnoOf(got) != eagain then panic("the look for a wake failed")
+		return not failed(got) and got != 0
+	end 'wakeThere'
+
+	export function wakeSent(side Count)
+		if foreignWakeSent(wordAt(side, offset: endWakes)) != 1 then panic("a wake was not sent")
+	end 'wakeSent'
+#endif

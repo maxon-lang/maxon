@@ -1,0 +1,70 @@
+// A side of a foreign library that writes a message looks after it whether the other side sleeps, and may be held up in between for as long as the
+// other needs to read the message, act on it and sleep until the next one. A wake that is sent then would be one with no message: the worker
+// ends for it, and the program ends the worker. So the word of a side says which message it sleeps for, and only that one's writer
+// wakes it. One thread is both sides here, and holds each step up at the worst place.
+//
+// A word that no side writes still counts as one of a side that sleeps. And where a library answered a request by itself, so that the
+// program has made the next one when the worker's own answer to the first comes, that answer wakes the program although it sleeps for the
+// next: the program refuses it, where it would else wait for a worker that may never see the next request.
+// with: runtime/foreigners
+// with: runtime/foreignwakes
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+//> the worker: reads 1 with no wait true, waits for 2 true; the late look for 1 wakes it false, the one for 2 true
+//> the program: reads 1 with no wait true, waits for 2 true; the late look for 1 wakes it false, the one for 2 true
+//> a word that a library wrote: wakes true
+//> an answer to 1, the program asleep for it: a wake true; after 2, made while C ran in 1: a wake true, and asleep for 3 by the look: a wake false; asleep for the answer to 2, which was not taken: a wake true
+
+#if os(Windows) or os(Linux)
+	// lateLook has one side read the message 1 and wait for the message 2, and the other look only then whether to wake it.
+	function lateLook(view Count, side String, sleeper Count, message Count)
+		__Raw.storeWord(view, offset: sleeper, value: foreignSideAwake)
+		__Raw.storeRelease(view, offset: message, value: 1)
+		let reads = not foreignSleeps(view, sleeper: sleeper, message: message, number: 1)
+		let waits = foreignSleeps(view, sleeper: sleeper, message: message, number: 2)
+		let late = foreignWakeOwed(view, sleeper: sleeper, number: 1)
+		__Raw.storeRelease(view, offset: message, value: 2)
+		print("{side}: reads 1 with no wait {reads}, waits for 2 {waits}; the late look for 1 wakes it {late}, the one for 2 {foreignWakeOwed(view, sleeper: sleeper, number: 2)}\n")
+	end 'lateLook'
+
+	// answersOne has the worker answer the request 1 when the last request that the program made has the number requested, the last one that the worker
+	// took the number taken, and the program sleeps for the answer to a number, and is whether a wake was sent.
+	function answersOne(view Count, worker Count, program Count, requested Count, taken Count, sleepsFor Count) returns bool
+		let served = servedBy(view, taken: taken, wakes: wordAt(worker, offset: endWakes))
+		__Raw.storeRelease(view, offset: foreignNumberOffset, value: requested)
+		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: 0)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: foreignSideAwake)
+		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: sleepsFor) then panic("the program has its answer before one was given")
+		requestReplied(served, number: 1, status: foreignOk)
+		freeUncounted(served)
+		return wakeThere(program)
+	end 'answersOne'
+
+	function harness() returns ExitCode
+		let worker = sectionMade()
+		let view = wordAt(worker, offset: foreignView)
+		lateLook(view, side: "the worker", sleeper: foreignWorkerSleepOffset, message: foreignNumberOffset)
+		lateLook(view, side: "the program", sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset)
+		__Raw.storeWord(view, offset: foreignWorkerSleepOffset, value: 0xFFFF0000FFFF)
+		print("a word that a library wrote: wakes {foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset, number: 3)}\n")
+		let programEnds = __Raw.frameBuffer(wakeEndsBytes)
+		let workerEnds = __Raw.frameBuffer(wakeEndsBytes)
+		wakesJoined(worker, program: programEnds, worker: workerEnds)
+		let first = answersOne(view, worker: workerEnds, program: programEnds, requested: 1, taken: 1, sleepsFor: 1)
+		let outer = answersOne(view, worker: workerEnds, program: programEnds, requested: 2, taken: 2, sleepsFor: 1)
+		let outerLate = answersOne(view, worker: workerEnds, program: programEnds, requested: 2, taken: 2, sleepsFor: 3)
+		print("an answer to 1, the program asleep for it: a wake {first}; after 2, made while C ran in 1: a wake {outer}, and asleep for 3 by the look: a wake {outerLate}; asleep for the answer to 2, which was not taken: a wake {answersOne(view, worker: workerEnds, program: programEnds, requested: 2, taken: 1, sleepsFor: 2)}\n")
+		wakesParted(programEnds, worker: workerEnds)
+		sectionReleased(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -6194,12 +6194,25 @@ refuses a wake that brings none, so C is never called twice for one request.
 A side writes its message whole and then its number, with a store that no earlier one passes, and the other reads the number first,
 so that whoever reads a number reads the rest of the same message. It then **wakes** the other side only where that sleeps. Each
 side has a word in the section that says so (`foreignProgramSleepOffset`, `foreignWorkerSleepOffset`). A side that waits exchanges
-`foreignSideAsleep` into its word, looks for the message once more, and only then waits for the wake (`foreignSleeps`); the other
-writes the number and then exchanges `foreignSideWoken` for whatever but `foreignSideAwake` the word holds, and sends a wake exactly
-where it did (`foreignWakeOwed`). The exchange and the number are ordered on every processor, so of the two sides one sees what the
-other wrote: the message is found, or the wake is sent. A side that finds its message exchanges `foreignSideAwake` back, and learns
-by it whether a wake was sent all the same, which it then takes, so that none is left for a later message. A library may write over
-the words. Any value but the three reads as asleep, so what that costs is a wake that nobody needed.
+`foreignSideAsleep` plus the number that it waits for into its word, looks for the message once more, and only then waits for the wake
+(`foreignSleeps`); the other writes the number and then exchanges `foreignSideWoken` for whatever but `foreignSideAwake` the word holds,
+and sends a wake exactly where it did (`foreignWakeOwed`). The exchange and the number are ordered on every processor, so of the two
+sides one sees what the other wrote: the message is found, or the wake is sent. A side that finds its message exchanges
+`foreignSideAwake` back, and learns by it whether a wake was sent all the same, which it then takes, so that none is left for a later
+message. A side that wrote its number may be held up before it looks at the word, while the other reads the message, answers and sleeps
+for the next one. The word then names that next message, whose writer has yet to come, and the late one sends nothing: a wake
+with no message would end the worker. So no wake is lost, and none is sent for a message that was read without it, in whatever order the
+steps of the two sides fall; the first message, which answers the start and has the number 0, and the end of the worker, which ends the
+program's wait as a wake does, are no exception.
+
+The next message is the one after the program's last request, also after the answer to a request in which C ran while others were made.
+
+A worker may also find, as it answers a request, that the program has made one that the worker has not taken. Then a library answered by itself.
+The worker wakes the program for its own answer in any case, though the program sleeps for the next one (`requestReplied`): the program
+finds an earlier number and ends the worker, where it might else wait for good, since the library may have taken the wake of the next
+request too. A library may write over the words. Any other value reads as asleep, so what that costs
+is a wake too many, which may end the worker; a library that writes that a side is awake may leave the call without an end, as one whose
+function never returns does.
 
 A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAsked`, the one
 place that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. No program gives C a

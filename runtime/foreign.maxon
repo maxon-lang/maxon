@@ -8,9 +8,15 @@
 // between the argument words and the blocks, says which words those are, an argument or a word within a block alike. The worker makes an address of
 // each, and knows no more of what crosses.
 //
-// A side writes a message whole, its number last, and wakes the other only where that sleeps (foreignSleeps, foreignWakeOwed). A request may
-// be made while C runs in an earlier one: each has a record of its own on the frame that made it (foreignEnter) and on the frame that
-// serves it (requestServed), and an area past the earlier one's.
+// A side writes a message whole, its number last, and wakes the other only where that sleeps (foreignSleeps, foreignWakeOwed), on every system
+// by the same rule. Each side has a word in the section, which names the message that the side sleeps for. One side alone takes
+// the word: the writer that takes it owes the wake, and the sleeper that finds it taken waits for that wake and consumes it. A look at the
+// word that comes late, when the other has read the message and sleeps for the next one, finds that one named and sends nothing. So
+// no wake is lost, and none is sent for a message that was read without it. A worker that finds a request made that it has not taken as it
+// answers is late too, but by an answer that a library wrote: it wakes the program for its own, which the program refuses (requestReplied).
+//
+// A request may be made while C runs in an earlier one: each has a record of its own on the frame that made it (foreignEnter) and on the
+// frame that serves it (requestServed), and an area past the earlier one's.
 //
 // The open of a worker is a handshake: a new section reads as the request numbered 0, which the worker answers once it has found the
 // section to be of its own layout and of its own image's build. One that refuses its program writes why where a reply has its text.
@@ -446,11 +452,11 @@
 		__Raw.storeWord(view, offset: foreignAreaStartOffset, value: foreignRequestWord(worker, offset: foreignRequestStartOffset))
 		__Raw.storeWord(view, offset: foreignAreaEndOffset, value: foreignRequested(worker))
 		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
-		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset) then foreignWoken(worker)
+		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset, number: number) then foreignWoken(worker)
 	end 'foreignPosted'
 
-	// foreignSleeps has the side whose word is at sleeper say that it sleeps, and is whether it has to wait for a wake: it need not where the
-	// message of a number, in the word at message, is there already and no wake was sent for it. This side writes the word and then
+	// foreignSleeps has the side whose word is at sleeper say for which message it sleeps, and is whether it has to wait for a wake: not where the
+	// message of the number, in the word at message, is there already and no wake was sent for it. This side writes the word and then
 	// reads the number, and the other writes the number and then reads the word (foreignWakeOwed). No processor swaps either pair,
 	// since the words change by exchanges and the numbers are released and acquired, so one of the two sees what the other wrote. A
 	// side whose word says that a wake was sent has to take it, or its next wait would take it for one of a later message.
@@ -458,10 +464,19 @@
 	// It is Go's notesleep, and foreignWakeOwed its notewakeup (runtime/lock_sema.go), but the event is the number and not the word, since
 	// the words serve every message and a library may write over them: none is believed but to skip a wake.
 	function foreignSleeps(view Count, sleeper Count, message Count, number Count) returns bool
-		let before = __Raw.atomicExchange(view, offset: sleeper, value: foreignSideAsleep)
-		if before == foreignSideWoken or __Raw.loadAcquire(view, offset: message) != number then return true
-		return __Raw.atomicExchange(view, offset: sleeper, value: foreignSideAwake) == foreignSideWoken
+		if foreignSleepBegun(view, sleeper: sleeper, number: number) or __Raw.loadAcquire(view, offset: message) != number then return true
+		return foreignSleepEnded(view, sleeper: sleeper)
 	end 'foreignSleeps'
+
+	// foreignSleepBegun and foreignSleepEnded, as foreignWakeDue below, are steps between which a side may be held up, each a function so that a
+	// test can take them in every order. Both give whether a wake was sent.
+	function foreignSleepBegun(view Count, sleeper Count, number Count) returns bool
+		return __Raw.atomicExchange(view, offset: sleeper, value: foreignAsleepFor(number)) == foreignSideWoken
+	end 'foreignSleepBegun'
+
+	function foreignSleepEnded(view Count, sleeper Count) returns bool
+		return __Raw.atomicExchange(view, offset: sleeper, value: foreignSideAwake) == foreignSideWoken
+	end 'foreignSleepEnded'
 
 	// foreignWakeTaken says that the wake that was sent to the side of a word is taken. One that the word does not speak of was sent by a
 	// library, and the word stays, so that the other side still wakes this one for the message that it is then found not to have.
@@ -469,16 +484,27 @@
 		_ = __Raw.compareExchange(view, offset: sleeper, expected: foreignSideWoken, desired: foreignSideAwake)
 	end 'foreignWakeTaken'
 
-	// foreignWakeOwed is whether the side of a word is to be woken for the message whose number was just written, and has the word say so.
-	function foreignWakeOwed(view Count, sleeper Count) returns bool
-		var seen = foreignSideAsleep
-		while seen != foreignSideAwake 'asleep'
+	// foreignWakeOwed is whether the side of a word is to be woken for the message that was just written, and has the word say so. The number is that
+	// of the program's last request, by which the next message is known. This side may come to look so late that the other has read its message
+	// and sleeps for the next one, whose wake is still to come.
+	function foreignWakeOwed(view Count, sleeper Count, number Count) returns bool
+		var seen = foreignAsleepFor(number)
+		while foreignWakeDue(seen, number: number) 'asleep'
 			let found = __Raw.compareExchange(view, offset: sleeper, expected: seen, desired: foreignSideWoken)
 			if found == seen then return true
 			seen = found
 		end 'asleep'
 		return false
 	end 'foreignWakeOwed'
+
+	// foreignWakeDue is whether a side whose word holds seen is to be woken, for a message after which the next has the number after the given one.
+	function foreignWakeDue(seen Count, number Count) returns bool
+		return seen != foreignSideAwake and seen != foreignAsleepFor(__Raw.wrappingAdd(number, right: 1))
+	end 'foreignWakeDue'
+
+	function foreignAsleepFor(number Count) returns Count
+		return __Raw.wrappingAdd(foreignSideAsleep, right: number)
+	end 'foreignAsleepFor'
 
 	// ForeignWait is how the wait for a reply ended.
 	enum ForeignWait
@@ -767,13 +793,18 @@
 	end 'requestServed'
 
 	// requestReplied answers the request of a number. The number of the reply is written last, so that a program that reads it reads the
-	// rest of the same reply.
+	// rest of the same reply. The program's next request has the number after the last one that was taken, which is a later one than this where
+	// others were made while C ran in this. A program that made a request which was not taken yet took an answer that a library wrote. It sleeps
+	// for the answer to that request, which the worker may never see, since a library may have taken the wake for it too, so it is
+	// woken in any case and refuses this answer.
 	function requestReplied(served Count, number Count, status Count)
 		servedUnlessForked(served)
 		let view = wordAt(served, offset: servedView)
+		let taken = wordAt(served, offset: servedLastNumber)
+		let forestalled = __Raw.loadAcquire(view, offset: foreignNumberOffset) != taken
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
 		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
-		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset) then programWoken(served)
+		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset, number: taken) or forestalled then programWoken(served)
 	end 'requestReplied'
 
 	// requestTaken waits for the request after the last one that was taken, and takes the head of it. A wake with no new request is not the

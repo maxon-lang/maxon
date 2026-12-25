@@ -1,0 +1,121 @@
+// The two sides of a foreign library, each a green thread of this program, answer each other 60,000 times by the functions that a program and its
+// worker say with that they sleep and wake each other by. Each side is held up for a random time after it wrote its message and before it looks
+// whether the other sleeps: not at all, for less than the other takes to read the message, or for longer than that takes to act on it,
+// answer and sleep for the next one. A wake that is lost leaves both asleep, which ends the test by its deadline. One that comes with no
+// message is counted, and the side waits on. The times are drawn from fixed seeds.
+// with: runtime/foreigners
+// with: runtime/foreignwakes
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> 60000 messages each way: wakes with no message for the worker 0, for the program 0
+
+#if os(Windows) or os(Linux)
+	typealias HoldLength = int(1 to 20000)
+
+	typealias HoldLengths = Array with HoldLength
+
+	let messages = 60000 as Count
+
+	// About as many nanoseconds each.
+	let holds = [1, 1, 100, 1000, 1000, 20000] as HoldLengths
+
+	// A side: the section, its word and the other's, where it reads the number of a message and where it writes one, the ends of its wakes, a
+	// seed, and how many wakes came with no message.
+	let sideView = 0 as Count
+
+	let sideOwn = 8 as Count
+
+	let sideOther = 16 as Count
+
+	let sideReads = 24 as Count
+
+	let sideWrites = 32 as Count
+
+	let sideEnds = 40 as Count
+
+	let sideSeed = 56 as Count
+
+	let sideEmpty = 64 as Count
+
+	let sideBytes = 72 as Count
+
+	function sideOf(view Count, own Count, other Count, reads Count, writes Count, seed Count) returns Count
+		let side = allocUncounted(sideBytes)
+		__Raw.storeWord(side, offset: sideView, value: view)
+		__Raw.storeWord(side, offset: sideOwn, value: own)
+		__Raw.storeWord(side, offset: sideOther, value: other)
+		__Raw.storeWord(side, offset: sideReads, value: reads)
+		__Raw.storeWord(side, offset: sideWrites, value: writes)
+		__Raw.storeWord(side, offset: sideSeed, value: seed)
+		return side
+	end 'sideOf'
+
+	// readsNext waits for the message of a number as a side of a foreign library does.
+	function readsNext(side Count, number Count)
+		let view = wordAt(side, offset: sideView)
+		let own = wordAt(side, offset: sideOwn)
+		let reads = wordAt(side, offset: sideReads)
+		while foreignSleeps(view, sleeper: own, message: reads, number: number) 'asleep'
+			wakeAwaited(fieldAt(side, offset: sideEnds))
+			foreignWakeTaken(view, sleeper: own)
+			if __Raw.loadAcquire(view, offset: reads) == number then return
+			__Raw.storeWord(side, offset: sideEmpty, value: __Raw.wrappingAdd(wordAt(side, offset: sideEmpty), right: 1))
+		end 'asleep'
+	end 'readsNext'
+
+	// writesHeld writes the message of a number, and looks a drawn time later whether to wake the other side.
+	function writesHeld(side Count, number Count)
+		let view = wordAt(side, offset: sideView)
+		let other = wordAt(side, offset: sideOther)
+		__Raw.storeRelease(view, offset: wordAt(side, offset: sideWrites), value: number)
+		var state = drawn(wordAt(side, offset: sideSeed) as RandomBits)
+		let most = try holds.get((state / 16 mod 60 mod 6) as Count) otherwise panic("no such hold")
+		for _ in 0 upto (state / 1024) as Count mod (most as Count) 'steps'
+			state = drawn(state)
+		end 'steps'
+		__Raw.storeWord(side, offset: sideSeed, value: state as Count)
+		if foreignWakeOwed(view, sleeper: other, number: number) then wakeSent(fieldAt(side, offset: sideEnds))
+	end 'writesHeld'
+
+	// answers is the worker's side.
+	function answers(g Count) returns Count
+		let side = greenArgument(g, index: 0)
+		for number in 1 to messages 'messages'
+			readsNext(side, number: number)
+			writesHeld(side, number: number)
+		end 'messages'
+		return 0
+	end 'answers'
+
+	function harness() returns ExitCode
+		let record = sectionMade()
+		let view = wordAt(record, offset: foreignView)
+		let program = sideOf(view, own: foreignProgramSleepOffset, other: foreignWorkerSleepOffset, reads: foreignReplyNumberOffset, writes: foreignNumberOffset, seed: 0x9E3779B97F4A7C15)
+		let worker = sideOf(view, own: foreignWorkerSleepOffset, other: foreignProgramSleepOffset, reads: foreignNumberOffset, writes: foreignReplyNumberOffset, seed: 0xD1342543DE82EF95)
+		wakesJoined(record, program: fieldAt(program, offset: sideEnds), worker: fieldAt(worker, offset: sideEnds))
+		let answering = greenSpawn(__Raw.codeAddress("answers"))
+		greenSetArgument(answering, index: 0, value: worker)
+		greenReady(answering)
+		for number in 1 to messages 'messages'
+			writesHeld(program, number: number)
+			readsNext(program, number: number)
+		end 'messages'
+		_ = greenAwait(answering)
+		print("{messages} messages each way: wakes with no message for the worker {wordAt(worker, offset: sideEmpty)}, for the program {wordAt(program, offset: sideEmpty)}\n")
+		wakesParted(fieldAt(program, offset: sideEnds), worker: fieldAt(worker, offset: sideEnds))
+		freeUncounted(program)
+		freeUncounted(worker)
+		sectionReleased(record)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

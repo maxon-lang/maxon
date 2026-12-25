@@ -1,0 +1,335 @@
+// A program and its worker, one thread as both, go through a whole conversation: the worker's answer to its start (number 0), requests and their
+// replies, and the last request, which the worker ends for. Every step at which a side can be held up is one of its own: the store
+// of a message's number, each look at the other's word, the wake; and the exchange that says for which message a side sleeps, its look for
+// that message, the exchange that takes that back, the wait, the taking of the wake, and the last look for the message. The
+// test goes to every state that any order of these steps reaches, and holds in each that a wake is consumed by the wait for its own
+// message, that no two wakes lie there at once, that a side which took a wake finds the message, that a side is not left waiting, and at the
+// end that no wake is left over.
+//
+// A second round also kills the worker at every state. A third has a library write over the word of either side, once, at every state: a wake
+// too many may then end the worker, but no side is left waiting.
+//
+// Orders that no side can make are left out: one side's own steps in another order than the program's, since each is an atomic exchange or an
+// acquire or release of a number, which no processor swaps with the next; a message before the one that it answers was read, since a side writes
+// only what the message that it read asks for; and a wait that ends with neither a wake nor the worker's end. So is a library that writes that a
+// side is awake, or sleeps for the next message, which is a call that never ends.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+//> in every order: a late look left the other asleep true, a look was made again true, a sleep was taken back true
+//>   faults: wake for another message 0, two wakes at once 0, woken with no message 0, left waiting 0, wakes left over 0
+//> with the worker killed: faults: wake for another message 0, two wakes at once 0, woken with no message 0, left waiting 0, wakes left over 0
+//> with a word written over: left waiting 0
+
+#if os(Windows) or os(Linux)
+	// The last request, for which the worker ends.
+	let lastRequest = 4 as Count
+
+	// A state is a record of these words, each below 16: the two sides' words and the two numbers, as the section has them; the wake
+	// that lies there for each side, which is the number of its message plus 1, or 0 for none; of each side the step that it makes next, the
+	// number of the message that it wrote last or writes next, and what its look at the other's word last saw; and whether the worker
+	// has ended and a library has written.
+	let stateProgramWord = 0 as Count
+
+	let stateWorkerWord = 8 as Count
+
+	let stateNumber = 16 as Count
+
+	let stateReply = 24 as Count
+
+	let stateProgramWake = 32 as Count
+
+	let stateWorkerWake = 40 as Count
+
+	let stateProgram = 48 as Count
+
+	let stateWorker = 72 as Count
+
+	let stateEnded = 96 as Count
+
+	let stateWritten = 104 as Count
+
+	let stateWords = 14 as Count
+
+	let stateBytes = 112 as Count
+
+	// The words of one side, from stateProgram or stateWorker.
+	let sideStep = 0 as Count
+
+	let sideNumber = 8 as Count
+
+	let sideSeen = 16 as Count
+
+	let bitsOfWord = 4 as Count
+
+	let mostOfWord = 15 as Count
+
+	// What a library writes over a word, which a state has as mostOfWord.
+	let writtenOver = 0xFFFF0000FFFF as Count
+
+	// The steps of a side, in the order in which it makes them.
+	let stepStores = 0 as Count
+
+	let stepLooks = 1 as Count
+
+	let stepWakes = 2 as Count
+
+	let stepSleeps = 3 as Count
+
+	let stepLooksForMessage = 4 as Count
+
+	let stepTakesBack = 5 as Count
+
+	let stepWaits = 6 as Count
+
+	let stepTakesWake = 7 as Count
+
+	let stepReads = 8 as Count
+
+	let stepDone = 9 as Count
+
+	// What the walk counts, and what it found to have happened.
+	let foundOther = 0 as Count
+
+	let foundTwo = 8 as Count
+
+	let foundEmpty = 16 as Count
+
+	let foundWaiting = 24 as Count
+
+	let foundLeft = 32 as Count
+
+	let foundLate = 40 as Count
+
+	let foundAgain = 48 as Count
+
+	let foundBack = 56 as Count
+
+	let foundBytes = 64 as Count
+
+	// The states that were reached, by a hash of the state, and those that are still to be gone on from.
+	let reachedSlots = 262144 as Count
+
+	let mostReached = 131072 as Count
+
+	// noted counts a thing that was found.
+	function noted(found Count, what Count)
+		__Raw.storeWord(found, offset: what, value: __Raw.wrappingAdd(wordAt(found, offset: what), right: 1))
+	end 'noted'
+
+	function packed(state Count) returns Count
+		var key = 0 as RandomBits
+		for index in 0 upto stateWords 'words'
+			let word = wordAt(state, offset: entriesBytes(index, each: wordBytes))
+			if word > mostOfWord then panic("a word of a state is too large")
+			key = (key shl bitsOfWord) or (word as RandomBits)
+		end 'words'
+		return key as Count
+	end 'packed'
+
+	function unpacked(state Count, key Count)
+		var rest = key
+		for index in 0 upto stateWords 'words'
+			__Raw.storeWord(state, offset: entriesBytes(__Raw.wrappingSub(stateWords - 1, right: index), each: wordBytes), value: rest mod (mostOfWord + 1))
+			rest = (rest / (mostOfWord + 1)) as Count
+		end 'words'
+	end 'unpacked'
+
+	// narrowed and widened are a word of the section as a state has it, and back.
+	function narrowed(word Count) returns Count
+		return mostOfWord if word == writtenOver else word
+	end 'narrowed'
+
+	function widened(word Count) returns Count
+		return writtenOver if word == mostOfWord else word
+	end 'widened'
+
+	// stepped has a side of a state make its next step by the runtime's own functions, and is false where the side can make none.
+	function stepped(view Count, state Count, program bool, found Count) returns bool
+		let side = stateProgram if program else stateWorker
+		let own = foreignProgramSleepOffset if program else foreignWorkerSleepOffset
+		let other = foreignWorkerSleepOffset if program else foreignProgramSleepOffset
+		let reads = foreignReplyNumberOffset if program else foreignNumberOffset
+		let writes = foreignNumberOffset if program else foreignReplyNumberOffset
+		let ownWake = stateProgramWake if program else stateWorkerWake
+		let otherWake = stateWorkerWake if program else stateProgramWake
+		let step = wordAt(state, offset: side + sideStep)
+		let number = wordAt(state, offset: side + sideNumber)
+		// The program waits for the reply to its request, and the worker for the request after the one that it answered.
+		let awaited = number if program else __Raw.wrappingAdd(number, right: 1)
+		var next = step
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: widened(wordAt(state, offset: stateProgramWord)))
+		__Raw.storeWord(view, offset: foreignWorkerSleepOffset, value: widened(wordAt(state, offset: stateWorkerWord)))
+		__Raw.storeWord(view, offset: foreignNumberOffset, value: wordAt(state, offset: stateNumber))
+		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: wordAt(state, offset: stateReply))
+		var read = false
+		if step > stepDone then panic("a side of a state is at no step")
+		if step == stepStores 'stores'
+			__Raw.storeRelease(view, offset: writes, value: number)
+			__Raw.storeWord(state, offset: side + sideSeen, value: foreignAsleepFor(number))
+			next = stepLooks
+		end 'stores'
+		if step == stepLooks 'looks'
+			let seen = widened(wordAt(state, offset: side + sideSeen))
+			next = stepSleeps
+			if foreignWakeDue(seen, number: number) 'due'
+				let holds = __Raw.compareExchange(view, offset: other, expected: seen, desired: foreignSideWoken)
+				next = stepWakes if holds == seen else stepLooks
+				if holds != seen then noted(found, what: foundAgain)
+				__Raw.storeWord(state, offset: side + sideSeen, value: narrowed(holds))
+			end 'due' else 'left'
+				if seen != foreignSideAwake then noted(found, what: foundLate)
+			end 'left'
+		end 'looks'
+		if step == stepWakes 'wakes'
+			if wordAt(state, offset: otherWake) != 0 then noted(found, what: foundTwo)
+			__Raw.storeWord(state, offset: otherWake, value: __Raw.wrappingAdd(number, right: 1))
+			next = stepSleeps
+		end 'wakes'
+		if step == stepSleeps then next = stepWaits if foreignSleepBegun(view, sleeper: own, number: awaited) else stepLooksForMessage
+		if step == stepLooksForMessage then next = stepTakesBack if __Raw.loadAcquire(view, offset: reads) == awaited else stepWaits
+		if step == stepTakesBack 'back'
+			noted(found, what: foundBack)
+			read = not foreignSleepEnded(view, sleeper: own)
+			next = stepWaits
+		end 'back'
+		if step == stepWaits 'waits'
+			let wake = wordAt(state, offset: ownWake)
+			next = stepTakesWake
+			if wake == 0 'none'
+				if not program or wordAt(state, offset: stateEnded) == 0 then return false
+				next = stepDone
+			end 'none' else 'woken'
+				if wake != __Raw.wrappingAdd(awaited, right: 1) then noted(found, what: foundOther)
+				__Raw.storeWord(state, offset: ownWake, value: 0)
+			end 'woken'
+		end 'waits'
+		if step == stepTakesWake 'takes'
+			foreignWakeTaken(view, sleeper: own)
+			next = stepReads
+		end 'takes'
+		if step == stepReads 'reads'
+			read = __Raw.loadAcquire(view, offset: reads) == awaited
+			// A side that was woken for nothing ends the worker: the worker itself, or the program, which ends it by force.
+			if not read 'nothing'
+				noted(found, what: foundEmpty)
+				next = stepDone
+				__Raw.storeWord(state, offset: stateWorker + sideStep, value: stepDone)
+				__Raw.storeWord(state, offset: stateEnded, value: 1)
+			end 'nothing'
+		end 'reads'
+		if step == stepDone then return false
+		if read 'message'
+			let ends = not program and awaited == lastRequest
+			next = stepDone if ends else stepStores
+			if ends then __Raw.storeWord(state, offset: stateEnded, value: 1)
+			__Raw.storeWord(state, offset: side + sideNumber, value: __Raw.wrappingAdd(number, right: 1))
+		end 'message'
+		__Raw.storeWord(state, offset: side + sideStep, value: next)
+		__Raw.storeWord(state, offset: stateProgramWord, value: narrowed(wordAt(view, offset: foreignProgramSleepOffset)))
+		__Raw.storeWord(state, offset: stateWorkerWord, value: narrowed(wordAt(view, offset: foreignWorkerSleepOffset)))
+		__Raw.storeWord(state, offset: stateNumber, value: wordAt(view, offset: foreignNumberOffset))
+		__Raw.storeWord(state, offset: stateReply, value: wordAt(view, offset: foreignReplyNumberOffset))
+		return true
+	end 'stepped'
+
+	// reachedNew keeps a state among those that were reached and to be gone on from, unless it was reached before, and gives how many were.
+	function reachedNew(reached Count, open Count, count Count, state Count) returns Count
+		let key = __Raw.wrappingAdd(packed(state), right: 1)
+		var slot = drawn(drawn(key as RandomBits)) as Count mod reachedSlots
+		while wordAt(reached, offset: entriesBytes(slot, each: wordBytes)) != 0 'probe'
+			if wordAt(reached, offset: entriesBytes(slot, each: wordBytes)) == key then return count
+			slot = __Raw.wrappingAdd(slot, right: 1) mod reachedSlots
+		end 'probe'
+		if count >= mostReached then panic("the walk reaches more states than it has room for")
+		__Raw.storeWord(reached, offset: entriesBytes(slot, each: wordBytes), value: key)
+		__Raw.storeWord(open, offset: entriesBytes(count, each: wordBytes), value: key)
+		return __Raw.wrappingAdd(count, right: 1)
+	end 'reachedNew'
+
+	// walked goes to every state from the start of a worker on, and gives what it found, which the caller frees.
+	function walked(view Count, kills bool, writes bool) returns Count
+		let found = zeroed(foundBytes)
+		let reached = zeroed(entriesBytes(reachedSlots, each: wordBytes))
+		let open = allocUncounted(entriesBytes(reachedSlots, each: wordBytes))
+		let state = zeroed(stateBytes)
+		// The program waits for the answer to the start by the wake alone (foreignGreeted), and the worker writes it.
+		__Raw.storeWord(state, offset: stateProgram + sideStep, value: stepWaits)
+		__Raw.storeWord(state, offset: stateWorker + sideStep, value: stepStores)
+		var count = reachedNew(reached, open: open, count: 0, state: state)
+		var next = 0 as Count
+		while next < count 'states'
+			let key = __Raw.wrappingSub(wordAt(open, offset: entriesBytes(next, each: wordBytes)), right: 1)
+			next = __Raw.wrappingAdd(next, right: 1)
+			var moved = false
+			for program in [true, false] 'sides'
+				unpacked(state, key: key)
+				if stepped(view, state: state, program: program, found: found) 'step'
+					moved = true
+					count = reachedNew(reached, open: open, count: count, state: state)
+				end 'step'
+			end 'sides'
+			unpacked(state, key: key)
+			let ended = wordAt(state, offset: stateEnded) != 0
+			if not moved 'still'
+				if wordAt(state, offset: stateProgram + sideStep) != stepDone or not ended then noted(found, what: foundWaiting)
+				// A worker that was killed takes no wake that the program sends it.
+				if wordAt(state, offset: stateProgramWake) != 0 or (not kills and wordAt(state, offset: stateWorkerWake) != 0) then noted(found, what: foundLeft)
+			end 'still'
+			if kills and not ended 'kill'
+				__Raw.storeWord(state, offset: stateWorker + sideStep, value: stepDone)
+				__Raw.storeWord(state, offset: stateEnded, value: 1)
+				count = reachedNew(reached, open: open, count: count, state: state)
+				unpacked(state, key: key)
+			end 'kill'
+			if writes and not ended and wordAt(state, offset: stateWritten) == 0 'library'
+				for word in [stateProgramWord, stateWorkerWord] 'words'
+					__Raw.storeWord(state, offset: word, value: mostOfWord)
+					__Raw.storeWord(state, offset: stateWritten, value: 1)
+					count = reachedNew(reached, open: open, count: count, state: state)
+					unpacked(state, key: key)
+				end 'words'
+			end 'library'
+		end 'states'
+		freeUncounted(state)
+		freeUncounted(open)
+		freeUncounted(reached)
+		return found
+	end 'walked'
+
+	function zeroed(bytes Count) returns Count
+		let block = allocUncounted(bytes)
+		fillWords(block, bytes: bytes, word: 0)
+		return block
+	end 'zeroed'
+
+	function faults(found Count) returns String
+		return "faults: wake for another message {wordAt(found, offset: foundOther)}, two wakes at once {wordAt(found, offset: foundTwo)}, woken with no message {wordAt(found, offset: foundEmpty)}, left waiting {wordAt(found, offset: foundWaiting)}, wakes left over {wordAt(found, offset: foundLeft)}"
+	end 'faults'
+
+	function harness() returns ExitCode
+		let record = sectionMade()
+		let view = wordAt(record, offset: foreignView)
+		let every = walked(view, kills: false, writes: false)
+		print("in every order: a late look left the other asleep {wordAt(every, offset: foundLate) != 0}, a look was made again {wordAt(every, offset: foundAgain) != 0}, a sleep was taken back {wordAt(every, offset: foundBack) != 0}\n  {faults(every)}\n")
+		freeUncounted(every)
+		let killed = walked(view, kills: true, writes: false)
+		print("with the worker killed: {faults(killed)}\n")
+		freeUncounted(killed)
+		let written = walked(view, kills: false, writes: true)
+		print("with a word written over: left waiting {wordAt(written, offset: foundWaiting)}\n")
+		freeUncounted(written)
+		sectionReleased(record)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("a foreign library's worker is Windows's and Linux's alone")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
