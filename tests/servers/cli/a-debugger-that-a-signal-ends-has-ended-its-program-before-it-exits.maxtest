@@ -1,0 +1,82 @@
+// A signal that asks a debugger to end is its order: it ends the program that it debugs, and only then exits. MAXON_PROGRAM_END_HOLD
+// holds it between the two (CLI_REFERENCE.md, "Environment"), where the case asks the open handle of the program whether it has ended.
+// A wait for that end, or a look after the debugger's exit, would pass a program that only the exit lets go.
+
+let EndedBeforeExitCaseDirName = "cli-debug-ended-before-its-exit"
+
+let EndedPointName = "ended"
+
+let BreakpointStopMark = ",\"reason\":\"breakpoint\""
+
+#if os(Windows)
+	// The one signal that a console gives a process is the interrupt, a Ctrl-Break (sendCompilerSignal).
+	let EndingSignal = Signal.interrupt
+#else
+	let EndingSignal = Signal.terminate
+#endif
+
+// ReleaseSignal lets the held debugger go. On Linux and macOS it is not the signal that ended it, so the status shows which one did.
+let ReleaseSignal = Signal.interrupt
+
+// readToTheStop types a breakpoint and the run to it, and is the standard output of debugger once it has said that its program stopped.
+function readToTheStop(mutates debugger StreamingSubprocess, what String) returns ChildOutputReader
+	let output = harness.serverOutput(debugger, what: what)
+	let (kept, heard) = harness.waitedFor(output, needle: StopEventStart)
+	if heard.contains("{StopEventStart}{BreakpointStopMark}") 'stopped'
+		match consumes kept 'kept'
+			some(reader) then return reader
+			none panic("{what}: its standard output said that its program stopped, and is gone")
+		end 'kept'
+	end 'stopped'
+	_ = debugger.endTree()
+	let errors = harness.serverErrors(debugger)
+	debugger.release()
+	panic("{what}: its program did not stop at the breakpoint. It said: {heard} and wrote to stderr: {errors}")
+end 'readToTheStop'
+
+test 'a debugger that a signal ends has ended its program before it exits'
+	if not (try harness.sessionsRun()) then return
+	let what = "a debug batch sent {EndingSignal} while its program stood at a breakpoint"
+	let (meeting, staged, executable) = harness.stagedDebuggee(EndedBeforeExitCaseDirName, what: what)
+	let words = [harness.DebugCommandName, "--batch", "--commands=-", executable.path.clone()]
+	var debugger = harness.spawnedToEnd(words, staged: staged, what: what, overrides: harness.programEndHold(EndedPointName))
+	try debugger.writeStdinLine("break {harness.DebuggedStopFunction}") otherwise panic("{what} did not take its `break`")
+	try debugger.writeStdinLine("continue") otherwise panic("{what} did not take its `continue`")
+	var met = meeting
+	let identity = harness.toldIdentity(debugger, meeting: met, what: what)
+	met.close()
+	let program = try identity.open() otherwise (e) 'unopened'
+		_ = debugger.endTree()
+		debugger.release()
+		panic("{what}: its program {identity} could not be opened ({e})")
+	end 'unopened'
+	let output = readToTheStop(debugger, what: what)
+	let errors = harness.serverErrorReader(debugger, what: what)
+	let heldLine = harness.programEndHeldLine(EndedPointName)
+	let sent = Clock.nowMs()
+	harness.sendCompilerSignal(debugger, signal: EndingSignal, what: what)
+	let sendMs = Clock.elapsedMs(sent)
+	let (kept, said) = harness.waitedFor(errors, needle: heldLine)
+	let tookMs = Clock.elapsedMs(sent)
+	let holds = harness.withoutCarriageReturns(said).contains(heldLine)
+	var ended = false
+	if holds 'held'
+		// Asked once, with no wait: what a debugger that is held has not ended, it has not ended before its exit.
+		ended = try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended")
+		harness.sendCompilerSignal(debugger, signal: ReleaseSignal, what: what)
+	end 'held'
+	let hold = "it was to hold at `{EndedPointName}`, {tookMs} ms after it was sent {EndingSignal}"
+	let run = try harness.finishedAfterRelease(debugger, stdout: output, kept: kept, heard: said, what: what, hold: hold, boundMs: harness.OrderBoundMs)
+	harness.awaitEnd(program, identity: identity, what: what)
+	program.close()
+	let report = "{what} {run.status.description()}. Its end took {tookMs} ms from the send of the signal, {sendMs} ms of them in the send. It wrote to stderr: {run.stderr}"
+	try Expect.isTrue(holds, message: "{report} -- it never said that it holds at `{EndedPointName}`")
+	try Expect.isTrue(ended, message: "the program {identity} had not ended while its debugger was held after its end. {report}")
+	#if os(Windows)
+		try Expect.isTrue(run.status.exitCode().holds(harness.ConsoleExitCode), message: "the exit code is that of a console's event. {report}")
+	#else
+		try harness.expectEndedBySignal(run.status, signal: EndingSignal, errors: report, what: what)
+	#endif
+	try Expect.equal(harness.withoutCarriageReturns(run.stderr), expected: heldLine, message: "it says nothing but where it holds. {report}")
+	staged.discard()
+end 'a debugger that a signal ends has ended its program before it exits'
