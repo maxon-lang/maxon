@@ -14,32 +14,38 @@ end 'doorSteps'
 
 typealias ByteArrays = Array with ByteArray
 
+// pushSystemStores adds the step of each field of the thread's system record that the door stores src in.
+function pushSystemStores(mutates steps ByteArrays, fields project.CountList, src target.X64Register)
+	for field in fields 'fields'
+		var a = Asm.new()
+		a.store(doorContext, disp: systemRecordDisp(field), src: src)
+		steps.push(a.code.clone())
+	end 'fields'
+end 'pushSystemStores'
+
+// x64StackWordCode is the step that sets the word for the running stack to the record in doorWorker, on the way out and on the way back,
+// and the limit's to what that record holds, by way of a register.
+function x64StackWordCode(system ast.TargetSystem, limit target.X64Register) returns ByteArray
+	var u = CodeUnit.new()
+	emitX64SetStackWord(u, system: system, record: doorWorker, limit: limit, scratch: doorScratch)
+	return u.asm.code.clone()
+end 'x64StackWordCode'
+
 function x64DoorSteps(system ast.TargetSystem, vectors Count) returns ByteArrays
 	var steps = ByteArrays.create(0)
-	for field in [systemRecordSpOffset, systemRecordFpOffset, systemRecordPcOffset] as project.CountList 'written'
-		var a = Asm.new()
-		a.store(doorContext, disp: systemRecordDisp(field), src: doorWorker)
-		steps.push(a.code.clone())
-	end 'written'
+	pushSystemStores(steps, fields: [systemRecordSpOffset, systemRecordFpOffset, systemRecordPcOffset], src: doorWorker)
 	var off = Asm.new()
 	off.load(rsp, base: doorWorker, disp: imm32Of(switchSpOffset))
 	steps.push(off.code.clone())
-	// The one code sets the word to the record in doorWorker, on the way out and on the way back.
-	var word = CodeUnit.new()
-	emitX64SetStackWord(word, system: system, record: doorWorker, scratch: doorScratch)
-	steps.push(word.asm.code.clone())
+	steps.push(x64StackWordCode(system, limit: doorZero))
 	var framed = Asm.new()
 	framed.mov(rbp, src: doorFrame)
 	steps.push(framed.code.clone())
-	steps.push(word.asm.code.clone())
+	steps.push(x64StackWordCode(system, limit: doorWorker))
 	var back = Asm.new()
 	back.lea(rsp, base: doorFrame, disp: negatedImm32(x64DoorBelow(vectors)))
 	steps.push(back.code.clone())
-	for field in [systemRecordPcOffset, systemRecordSpOffset] as project.CountList 'cleared'
-		var a = Asm.new()
-		a.store(doorContext, disp: systemRecordDisp(field), src: doorZero)
-		steps.push(a.code.clone())
-	end 'cleared'
+	pushSystemStores(steps, fields: [systemRecordPcOffset, systemRecordSpOffset], src: doorZero)
 	return steps
 end 'x64DoorSteps'
 
@@ -134,7 +140,12 @@ test 'a call of the code at an address by the host convention goes through rt.ho
 		for words in [1, 11] as project.CountList 'words'
 			let u = unitOf(p, f: hostCallOf(id, words: words))
 			if not callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtHostCall)) then panic("{machine.name()}: a host call of {words} words does not go through rt.hostCall")
-			if u.asm.symbolFixups.count() != 1 or u.asm.importFixups.count() != 0 then panic("{machine.name()}: a host call of {words} words calls something beside rt.hostCall")
+			let check = (try u.sections.get(0) otherwise panic("a unit of no section")).headBytes
+			var named = 0 as Count
+			for i in 0 upto u.asm.symbolFixups.count() 'body'
+				if u.asm.symbolFixupAt(i).pos >= check then named = table.successor(named)
+			end 'body'
+			if named != 1 or u.asm.importFixups.count() != 0 then panic("{machine.name()}: a host call of {words} words calls something beside rt.hostCall")
 		end 'words'
 	end 'targets'
 end 'a call of the code at an address by the host convention goes through rt.hostCall alone'

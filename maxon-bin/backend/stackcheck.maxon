@@ -5,8 +5,7 @@
 //
 //     grow:  call rt.moreStack            the code that has the stack grown, over which the
 //            jmp body                     check goes on where there is room
-//     entry: mov r11, fs:[8]              the function's symbol
-//            cmp rsp, [r11]
+//     entry: cmp rsp, fs:[16]             the function's symbol
 //            jbe grow
 //     body:
 //
@@ -18,9 +17,9 @@
 // to, plus uncheckedChainBytes, which it leaves in a register for rt.moreStackBig. A frame larger than a page could take that place past
 // 0, so it is asked for that first.
 
-// checkRecord and checkWanted are the registers that a check works in on x64, no arguments of a call: the record of the stack in use, and
-// the place that a big frame asks for.
-let checkRecord = target.X64Register.r11
+// checkScratch and checkWanted are the registers that a check works in on x64, no arguments of a call: where Windows has the limit, and the
+// place that a big frame asks for.
+let checkScratch = target.X64Register.r11
 
 let checkWanted = target.X64Register.r10
 
@@ -97,8 +96,7 @@ function emitX64EntryCheck(mutates u CodeUnit, system ast.TargetSystem, bytes Co
 			u.asm.lea(checkWanted, base: rsp, disp: negatedImm32(under))
 		end 'near'
 	end 'big'
-	emitX64LoadStackWord(u, system: system, dst: checkRecord)
-	encodeCmpRegBaseDisp(u.asm.code, left: lowest, base: checkRecord, disp: imm32Of(stackRecordLimitOffset))
+	emitX64CompareLimit(u, system: system, left: lowest, scratch: checkScratch)
 	x64BranchBack(u, cond: MCond.belowEqual, to: grow)
 	let over = after(target.sum(toBody, b: x64ShortJumpBytes), at: u.asm.pos())
 	if over > x64ShortReach then panic("backend: an entry check of {over} bytes, which no short jump goes over")
@@ -176,10 +174,10 @@ function emitX64MoreStack(mutates u CodeUnit)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 	let start = u.asm.pos()
 	u.asm.subImm(rsp, imm: imm32Of(moreStackFrameBytes))
-	u.asm.load(checkRecord, base: rsp, disp: imm32Of(moreStackFrameBytes))
-	u.asm.store(rsp, disp: imm32Of(wordBytes), src: checkRecord)
-	u.asm.load(checkRecord, base: rsp, disp: imm32Of(moreStackFrameBytes + wordBytes))
-	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes + wordBytes), src: checkRecord)
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes))
+	u.asm.store(rsp, disp: imm32Of(wordBytes), src: checkScratch)
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes + wordBytes))
+	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes + wordBytes), src: checkScratch)
 	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes), src: rbp)
 	u.asm.lea(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
 	u.asm.store(rsp, disp: 0, src: rbp)

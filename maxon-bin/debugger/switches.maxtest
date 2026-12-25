@@ -415,15 +415,17 @@
 	end 'doorOnGreen'
 
 	// stepDoor takes the thread through the call of the door that it stands at the first instruction of. The word names the stack that the
-	// stack pointer is on at each instruction, but at the one beside a change of the stack pointer, before the word follows it out and
-	// after it has gone ahead of it back: code of the door's. It gives how many instructions of the door it saw off the green thread's stack.
+	// stack pointer is on at each instruction, but at those beside a change of the stack pointer, before the word follows it out and
+	// after it has gone ahead of it back, with the limit's word between on x64: code of the door's. It gives how many instructions of the
+	// door it saw off the green thread's stack.
 	function stepDoor(mutates engine DebugEngine with PtraceHost, mutates own Count) returns Count
 		let thread = engine.thread
 		let door = ir.rtSymbol(ir.Rt.rtHostCall)
 		let entered = engine.host.registers(thread).unwrap().stackPointer()
 		let began = engine.placeOn(thread, sp: entered).key().startsWith(threadStackKey)
 		var stood = began
-		var ahead = false
+		var ahead = 0 as Count
+		let beside = 3 as Count if ast.Target.host().arch == ast.TargetArch.x64 else 1
 		var called = false
 		var off = 0 as Count
 		for _ in 0 upto mostStubSteps 'steps'
@@ -435,13 +437,13 @@
 			let named = record.names(own, ownStack: ownStack)
 			let crossed = ownStack != stood
 			let place = "{hexWord(registers.pc)}, the stack pointer {hexWord(sp)}"
-			if ahead and not crossed then panic("the word for the running stack leaves the stack {place} too soon")
+			if ahead >= beside and not crossed then panic("the word for the running stack leaves the stack {place} too soon")
 			if not inside and not named then panic("the word for the running stack is {hexWord(record.word)} in the code that {door} calls or goes back to, at {place}")
 			if not inside and ownStack == began and (sp > entered or minus(entered, by: sp) == 0) 'returned'
 				if not called then panic("{door} called nothing")
 				return off
 			end 'returned'
-			ahead = not named and not crossed
+			ahead = 0 if named or crossed else table.successor(ahead)
 			stood = ownStack
 			if not inside 'called'
 				called = true

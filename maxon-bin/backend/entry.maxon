@@ -102,7 +102,7 @@ end 'entryStubOf'
 // unit's data.
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
 		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
 		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
 		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
@@ -117,11 +117,11 @@ function definedGlobals(target ast.Target) returns ir.RtList
 	return all
 end 'definedGlobals'
 
-// globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, two words for the main thread's
-// slot (stackWordDisp), a slot for a standard stream's, the hash state's and the environment store's words, else a word.
+// globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, what threadWordsBytes says for the main
+// thread's slot, a slot for a standard stream's, the hash state's and the environment store's words, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
-	if rt == ir.Rt.rtTlsSlot then return 2 * wordBytes
+	if rt == ir.Rt.rtTlsSlot then return threadWordsBytes
 	if rt == ir.Rt.rtStdin or rt == ir.Rt.rtStdout or rt == ir.Rt.rtStderr then return slotBytes
 	if rt == ir.Rt.rtHashState then return hashStateBytes
 	if rt == ir.Rt.rtEnvironment then return environmentStoreBytes
@@ -243,6 +243,7 @@ function emitGreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitStackWipe(u, system: system)
 	emitVectorRegistersStore(u)
 	emitRunningStackRecord(u, system: system)
+	emitSetStackLimit(u, system: system)
 	emitWorkerStackDoors(u, system: system)
 	emitX64AreaSlowPaths(u, system: system)
 	emitX64MoreStack(u)
@@ -352,12 +353,13 @@ function emitStubPanic(mutates u CodeUnit, at LabelID, message String)
 	callRuntime(u, entry: ir.Rt.rtPanic, arg: argWord())
 end 'emitStubPanic'
 
-// emitTlsSetup takes the two thread-local slots of every thread, the one it keeps its context in and the one of the word for the
-// running stack, goes to pastTheTeb when either is not inline in the TEB, and stores the main thread's context and the record of its
-// stack in them.
+// emitTlsSetup takes the three thread-local slots of every thread, the one it keeps its context in, the one of the word for the running
+// stack and the one of its limit, goes to pastTheTeb when one is not inline in the TEB, and stores the main thread's context, the record
+// of its stack and that stack's limit in them.
 function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
 	emitTlsSlot(u, offset: ir.Rt.rtTlsOffset, from: 0, pastTheTeb: pastTheTeb)
 	emitTlsSlot(u, offset: ir.Rt.rtTlsStackOffset, from: target.tebTlsSlotsOffset, pastTheTeb: pastTheTeb)
+	emitTlsSlot(u, offset: ir.Rt.rtTlsLimitOffset, from: target.tebTlsSlotsOffset, pastTheTeb: pastTheTeb)
 	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	emitTlsStore(u)
 	emitWindowsOwnStack(u)
@@ -365,12 +367,15 @@ end 'emitTlsSetup'
 
 // emitSlotlessPanic writes, at a label, the panic of the entry where the thread-local slots that TlsAlloc gave are none that the thread's
 // code can read. The runtime's code that writes the line needs the word for the running stack, so that is the word of the TEB that
-// Windows leaves to the program (NT_TIB.ArbitraryUserPointer) for the little that the process has left to do.
+// Windows leaves to the program (NT_TIB.ArbitraryUserPointer) for the little that the process has left to do, and the word of its limit the
+// TEB's first (NT_TIB.ExceptionList), which x64's exceptions, found by tables, make no use of.
 function emitSlotlessPanic(mutates u CodeUnit, at LabelID)
 	let panics = u.asm.newLabel()
 	u.asm.bind(at)
 	u.asm.movImm(rcx, imm: imm32Of(tebArbitraryPointerOffset) as FullRangeInt)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsStackOffset), src: rcx)
+	u.asm.movImm(rcx, imm: 0)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsLimitOffset), src: rcx)
 	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	emitWindowsOwnStack(u)
 	u.asm.jmp(panics)

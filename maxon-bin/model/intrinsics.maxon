@@ -53,6 +53,10 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		m.returnFrom()
 		return
 	end 'record'
+	if symbol == ir.rtSymbol(ir.Rt.rtSetStackLimit) 'limit'
+		setStackLimit(m)
+		return
+	end 'limit'
 	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) 'switch'
 		stackSwitch(m)
 		return
@@ -60,20 +64,41 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
 end 'runIntrinsic'
 
-// stackWord is the running thread's word for the running stack, and setStackWord writes it (backend's stackrecord.maxon).
+// stackWord is the running thread's word for the running stack, and limitWord the one of its limit. setStackWord writes both, the second
+// from the record, and giveWordsBack as a handler found them (backend's stackrecord.maxon).
 function stackWord(mutates m Machine) returns Count
 	return m.loadWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count))
 end 'stackWord'
 
+function limitWord(mutates m Machine) returns Count
+	return m.loadWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackLimitDisp as Count))
+end 'limitWord'
+
 function setStackWord(mutates m Machine, record Count)
-	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count), value: record)
+	let limit = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	giveWordsBack(m, record: record, limit: limit)
 end 'setStackWord'
+
+function giveWordsBack(mutates m Machine, record Count, limit Count)
+	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count), value: record)
+	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackLimitDisp as Count), value: limit)
+end 'giveWordsBack'
+
+// setStackLimit is rt.setStackLimit: it gives the limit before.
+function setStackLimit(mutates m Machine)
+	let record = stackWord(m)
+	let before = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	let limit = m.thread.regs.word(argNumber(0))
+	m.storeWord(ir.wrapAdd(record, b: stackRecordLimitOffset), value: limit)
+	giveWordsBack(m, record: record, limit: limit)
+	m.thread.regs.setWord(resultNumber(false), value: before)
+	m.returnFrom()
+end 'setStackLimit'
 
 // passesCheck is the entry check of a function that asks its stack for bytes (backend's stackcheck.maxon), and says whether the function
 // goes on. Where the stack is too short the thread goes to what ends the program for rt.moreStack, on its own stack.
 function passesCheck(mutates m Machine, bytes Count) returns bool
-	let record = stackWord(m)
-	let limit = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	let limit = limitWord(m)
 	let under = bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0
 	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
 	if wanted > limit then return true

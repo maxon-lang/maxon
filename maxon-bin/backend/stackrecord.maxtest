@@ -8,6 +8,9 @@ let dumpScheduler = "test.dumpScheduler"
 // foundWord is what the word for the running stack holds where the signal comes.
 let foundWord = 0x7100
 
+// foundLimit is what the word of the limit holds there, which no record of the test's does.
+let foundLimit = 0x7200
+
 // newDumpProgram is a program's unit, at its entry, with a scheduler for the main context to name.
 function newDumpProgram() returns CodeUnit
 	var u = newHostProgram()
@@ -16,7 +19,8 @@ function newDumpProgram() returns CodeUnit
 end 'newDumpProgram'
 
 // dumpProgram calls rt.dumpHandler on a thread whose slot holds no context, and exits with 0 where the code that it called ran with a
-// record in use that lies on its own stack and has an area right above it, and the word is given back after it.
+// record in use that lies on its own stack and has an area right above it, under the limit of that record, and both words are given back
+// after it.
 function dumpProgram() returns CodeUnit
 	let system = ast.TargetSystem.linux
 	var u = newDumpProgram()
@@ -31,17 +35,23 @@ function dumpProgram() returns CodeUnit
 	u.asm.leaSymbol(rcx, symbol: dumped)
 	u.asm.store(rax, disp: imm32Of(schedDumpCodeOffset), src: rcx)
 	u.asm.movImm(rax, imm: foundWord)
-	emitX64SetStackWord(u, system: system, record: rax, scratch: rcx)
+	emitX64StoreStackWord(u, system: system, record: rax, scratch: rcx)
+	u.asm.movImm(rax, imm: foundLimit)
+	emitX64StoreLimitWord(u, system: system, limit: rax, scratch: rcx)
 	u.asm.callSymbol(dumpSymbol())
 	emitX64LoadStackWord(u, system: system, dst: rax)
 	expectHeld(u, held: rax, word: foundWord, fail: fail)
+	u.asm.loadFsAt(rax, disp: stackLimitDisp)
+	expectHeld(u, held: rax, word: foundLimit, fail: fail)
 	expectHeld(u, held: target.X64Register.r12, word: 1, fail: fail)
 	endStubProgram(u, fail: fail)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(dumped, instance: false)
 	let left = u.asm.newLabel()
+	u.asm.loadFsAt(rax, disp: stackLimitDisp)
+	u.asm.jumpIfNotZero(rax, label: left)
 	emitX64LoadStackWord(u, system: system, dst: rax)
-	u.asm.lea(rcx, base: rsp, disp: 2 * wordBytes)
+	u.asm.lea(rcx, base: rsp, disp: imm32Of(addCounts(x64HandlerKeptBytes, b: wordBytes)))
 	u.asm.cmp(rax, right: rcx)
 	u.asm.jcc(MCond.notEqual, label: left)
 	u.asm.lea(rcx, base: rax, disp: imm32Of(stackRecordBytes))

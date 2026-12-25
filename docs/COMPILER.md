@@ -8608,6 +8608,7 @@ are a `Count`:
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
 | `__Raw.runningStackRecord()` | `rt.runningStackRecord`: the address of the record of the stack in use (see "The record of the running stack"), which a test holds to the stack that it runs on |
+| `__Raw.setStackLimit(limit)` | `rt.setStackLimit`: sets the limit of the stack in use, in its record and on x64 in the word that an entry check reads, and gives the one before; a test has a check meet it so |
 
 An operand that the machine takes as an immediate, or the frame as a size, is a constant inside the bounds its row of
 `maxon-bin/ast/builtins_raw.tsv` states with the `constant` fact: the lane of `vectorWord`, the amount of a shift or of
@@ -8737,11 +8738,11 @@ the stub and the String routines (see "The ASCII bit"), which then passes the ex
 that exits with the leak report and 99 when
 a box is live, and gives the code back otherwise. Behaviour, exit codes and messages are maxon's runtime's.
 
-**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot, and the
-word for the running stack in a second ("The record of the running stack", below). Before
-`main` the stub takes both with `TlsAlloc`, first of all, panics when either is not one of the TEB's 64 inline slots (as
+**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot, the
+word for the running stack in a second and the limit of that stack in a third ("The record of the running stack", below). Before
+`main` the stub takes them with `TlsAlloc`, first of all, panics when one is not one of the TEB's 64 inline slots (as
 maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps the first's offset in the TEB's slot array in
-`g.tlsOffset` and the second's from the TEB's start in `g.tlsStackOffset`, and stores the main thread's context, the global `g.mainContext`, in its slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that the calls of `TlsAlloc` are the only ones into the system that the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
+`g.tlsOffset` and the others' from the TEB's start in `g.tlsStackOffset` and `g.tlsLimitOffset`, and stores the main thread's context, the global `g.mainContext`, in its slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that the calls of `TlsAlloc` are the only ones into the system that the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
 the scheduler needs it too, since the heap is the thread's. Then it calls `rt.runMain` (see "Main with or without the
 scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
 context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
@@ -8754,7 +8755,7 @@ record, a pooled stack and a thread's block.
 makes `fs` point at `g.tlsSlot`, which holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
 thread to a stack of the same 256 MB reserve that a worker has (`mmap` with `MAP_NORESERVE`, its lowest page the guard), since
 the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, stores the
-context in a word at the stack's top, below the one of the word for the running stack, and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
+context in a word at the stack's top, below those of the word for the running stack and of its limit, and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
 (`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
 word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
 `workerMain` with the word it finds at its stack pointer. When that returns it stores `threadEndGone` in the context
@@ -8827,7 +8828,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
 function whose address leaves it lie in, and the stack's top with the class of its size. One word of each thread, the word for the
 running stack, holds the address of the record of the stack in use, so that code finds what bounds it with no look at its thread's
 context (`maxon-bin/backend/stackrecord.maxon`). The code of a function that has an area reads the word and the record's area words ("The
-area of a stack"); nothing reads the limit or the size yet, and both are 0.
+area of a stack"); the check at a function's entry reads the limit ("Entry checks"), which is 0 on every stack yet, and
+nothing the size.
 
 - **The records.** A switch record starts with the stack record of its stack, so the two have one address: a green thread's is in its
   own record, and the one of a thread's own stack in the thread's context, from the thread's start on, with a scheduler or without
@@ -8839,12 +8841,16 @@ area of a stack"); nothing reads the limit or the size yet, and both are 0.
 - **The word** is on x64 Linux the one past the context at `fs`, read and written by one instruction; on x64 Windows a second
   thread-local slot of the TEB, by its offset in `g.tlsStackOffset`; and on arm64 the register x28, which the allocator gives no value,
   the convention between functions does not name and no switch record holds.
+- **The limit's word.** On x64 the thread has the limit of the stack in use in a word of its own too, which the entry check compares the
+  stack pointer with: the one past the word on Linux, and a third thread-local slot on Windows, by its offset in `g.tlsLimitOffset`. It is
+  written right after the word, from the record. `rt.setStackLimit` changes the limit of the stack in use, in the record first and then
+  in the word; the limit of any other stack is changed in its record alone, and is in the word once that stack is in use.
 - **Who writes it** is the code that takes the stack pointer to another stack, and no other: `rt.stackSwitch`, the two doors of "The
   worker's stack", the entry, `rt.threadStart`, and the handlers of signals and of faults. It names the stack that the stack pointer is
   on wherever compiled code can run. A switch, and a door on its way out, write it right after they load the stack pointer; a door on its
   way back writes it right before; what comes between the two is the stub's, where the monitor stops no green thread. A handler
-  on x64 Linux keeps the word that it found on its stack and gives it back as it returns, whatever the signal stopped, another handler
-  among it, and so does a door in its frame. On arm64 the kernel gives x28 back with the other registers.
+  on x64 Linux keeps the word that it found on its stack, with the limit's, and gives both back as it returns, whatever the signal
+  stopped, another handler among it, or the code between the two writes. A door keeps the word in its frame. On arm64 the kernel gives x28 back with the other registers.
 - **C on arm64** keeps x28 across a call as it keeps any register that AAPCS64 has a callee keep, but may have a value of its own in it
   while it runs. So what the system enters sets x28 first, and macOS's `rt.threadStart` gives pthread's back. `rt.asyncPreempt` neither
   saves nor loads it: the switch that has the stopped green thread go on, on whatever thread, sets it.
@@ -8936,14 +8942,13 @@ calls `rt.moreStack`, before it has taken any of the stack. No stack grows yet: 
 ```text
 grow:  call rt.moreStack
        jmp body
-f:     mov r11, fs:[8]       ; the record of the stack in use
-       cmp rsp, [r11]        ; its limit
+f:     cmp rsp, fs:[16]      ; the limit of the stack in use
        jbe grow
 body:
 ```
 
-with the function's symbol at the compare, so that the branch back and the jump over are both short: 21 bytes, 23 on Windows, where
-the record is read in two instructions, and 24 on arm64, whose record's address is in x28. That is the form for a function that takes
+with the function's symbol at the compare, so that the branch back and the jump over are both short: 18 bytes, 20 on Windows, where
+the offset of the limit's slot is loaded first, and 24 on arm64, which reads the limit in the record, whose address is in x28. That is the form for a function that takes
 at most 128 bytes of the stack (`uncheckedChainBytes`). One that takes more compares the place 128 above the end of what it takes and hands
 it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page first asks that the place is not past 0. The way back
 from `rt.moreStack` is to the body and not to the check. It runs in the room under the limit and makes a second frame record with the

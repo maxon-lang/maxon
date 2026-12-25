@@ -79,7 +79,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchFrom, at: 0, zero: tebBase, scratch: tebScratch, saves: true)
 	u.asm.load(target.X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
-	emitX64SetStackWord(u, system: system, record: switchTo, scratch: tebScratch)
+	emitX64SetStackWord(u, system: system, record: switchTo, limit: argWord(), scratch: tebScratch)
 	if movesStackBounds(system) then emitWindowsStackBounds(u, record: switchTo, at: 0, zero: tebBase, scratch: tebScratch, saves: false)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
@@ -498,16 +498,23 @@ let x64HandlerContext = target.X64Register.rax
 
 let arm64HandlerContext = target.Arm64Register.x9
 
-// x64HandlerRecord holds the stack record that a handler puts in use, and x64HandlerWord the word that it found.
+// x64HandlerRecord holds the stack record that a handler puts in use, and x64HandlerWord a word that it found.
 let x64HandlerRecord = target.X64Register.r11
 
 let x64HandlerWord = target.X64Register.r10
 
+// x64HandlerKeptBytes is what a handler keeps on its stack: the limit's word, a word that aligns the stack for the call, and at
+// x64HandlerWordAt the word for the running stack.
+let x64HandlerKeptBytes = 24 as Count
+
+let x64HandlerWordAt = 16 as Count
+
 // emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
 // rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, the note that the signal came,
 // and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext. The stack record in use is the
-// thread's of its handlers from here on, and the word that the handler found lies on the stack until emitX64SignalHandlerCall gives it
-// back: the stopped code goes on with it, or, inside another handler, that one.
+// thread's of its handlers from here on, and the word that the handler found and the one of the limit lie on the stack until
+// emitX64SignalHandlerCall gives them back: the stopped code goes on with them, or, inside another handler, that one. Each is kept as it
+// is, since the code may have been stopped between the writes of the two.
 function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
@@ -517,21 +524,26 @@ function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextles
 		leave then emitX64LeaveContextless(u)
 		serve then emitX64ServeContextless(u)
 	end 'contextless'
+	u.asm.subImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
+	_ = describeWrittenFrame(u, start: start, size: x64HandlerKeptBytes)
 	emitX64LoadStackWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
-	u.asm.push(x64HandlerWord)
-	_ = describeWrittenFrame(u, start: start, size: wordBytes)
-	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, scratch: x64HandlerWord)
+	u.asm.store(target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt), src: x64HandlerWord)
+	u.asm.loadFsAt(x64HandlerWord, disp: stackLimitDisp)
+	u.asm.store(target.X64Register.rsp, disp: 0, src: x64HandlerWord)
+	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, limit: x64HandlerWord, scratch: x64HandlerWord)
 end 'emitX64SignalHandlerEntry'
 
 // emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
-// the record in holder names, gives the word for the running stack back as the handler found it, and returns.
+// the record in holder names, gives the word for the running stack and the limit's back as the handler found them, and returns.
 function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count, contextless ContextlessThread)
 	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
 	u.asm.callRegister(target.X64Register.rax)
+	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt))
+	u.asm.storeFsAt(stackWordDisp, src: x64HandlerWord)
 	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
-	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerWord, scratch: x64HandlerRecord)
+	u.asm.storeFsAt(stackLimitDisp, src: x64HandlerWord)
 	match contextless 'contextless'
-		leave then u.asm.pop(x64HandlerWord)
+		leave then u.asm.addImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
 		serve then u.asm.mov(target.X64Register.rsp, src: x64HandlerReturn)
 	end 'contextless'
 	u.asm.ret()
