@@ -8,10 +8,12 @@
 //   clang --target=x86_64-linux-gnu -std=c11 -O1 -fPIC -fno-plt -ffreestanding -fno-stack-protector -fcf-protection=none
 //     -fno-asynchronous-unwind-tables -ffunction-sections -c, and for arm64 --target=aarch64-linux-gnu -mcmodel=tiny with the same rest.
 // mx_gives_floats1, mx_gives_doubles1 and what addsSpills, addsRecordsGiven, addsSmallRecords and addsKeptAndLeft add are, and
-// mx_runs_on_a_small_stack and mx_on_a_small_stack, for Linux too, Apple clang 21.0.0's.
+// mx_runs_on_a_small_stack and mx_on_a_small_stack, for Linux too, Apple clang 21.0.0's, as is the arm64 of mx_writes_an_instruction,
+// mx_walks_at_a_trap and mx_calls_with_traps.
 // For macOS, run Apple clang 21.0.0 on the same file with `#define __errno_location __error` and `#define longjmp _longjmp`, which is
-// _setjmp's, before it and `__attribute__((weak))` on mx_writes_on, mx_runs_on_a_small_stack and mx_jumps_back, whose addresses are then
-// taken through words as other libraries' are:
+// _setjmp's, before it and `__attribute__((weak))` on mx_writes_on, mx_runs_on_a_small_stack, mx_jumps_back, mx_walked,
+// mx_writes_an_instruction, mx_walks_at_a_trap and mx_calls_with_traps, whose addresses are then taken through words as other libraries'
+// are:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
 // A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name,
@@ -87,7 +89,17 @@
 //   #define ON_SIGNAL_STACK 0x08000000
 //   #endif
 //   typedef struct { uint64_t (*ip)(void *); int64_t count; uint64_t places[64]; } Walk;
+//   #ifdef __x86_64__
 //   typedef struct Traps { int (*walks)(int32_t (*)(void *, struct Traps *), struct Traps *); uint64_t (*ip)(void *), (*word)(void *, int); void (*knows)(void *); uint8_t *at[8]; uint8_t was[8]; void *frame; uint32_t frames[12]; int64_t walk, found, kept; uint64_t record[88]; } Traps;
+//   #else
+//   typedef struct { int (*walks)(int32_t (*)(void *, Walk *), Walk *); uint64_t (*ip)(void *); void (*knows)(void *); uint32_t *at[8]; uint32_t was[8]; void *frame; uint32_t frames[27]; int64_t found; } Traps;
+//   extern int getpagesize(void);
+//   #endif
+//   #ifdef __APPLE__
+//   extern unsigned int mach_task_self_, mach_thread_self(void);
+//   extern int task_threads(unsigned int, unsigned int **, unsigned int *), thread_suspend(unsigned int), thread_resume(unsigned int);
+//   extern int vm_protect(unsigned int, uint64_t, uint64_t, int, int), vm_deallocate(unsigned int, uint64_t, uint64_t), mach_port_deallocate(unsigned int, unsigned int);
+//   #endif
 //   extern void *mx_kept;
 //   extern Fiber *mx_current;
 //   extern void *malloc(size_t), *calloc(size_t, size_t);
@@ -814,6 +826,39 @@ function addsCallers(mutates image RecordedC)
 	// 	return 0;
 	// }
 	image.adds("mx_finds_its_caller", x64: ["41574156534889f34989feff5608482b0500000000<mx_callers>483dff01000077770fb68ba0000000b801000000d3e04898480983a80000004c89f7be0300", "0000ff5310483b8348010000754c4c89f7be06000000ff5310483b831801000075384531ff90418d770c4c89f7ff53104a3b84fb50010000752049ffc74983ff", "0475e30fb68ba0000000b801000000d3e04898480983b000000031c05b415e415fc3"], arm64: ["e0031f2ac0035fd6"])
+	// __attribute__((noinline)) int32_t mx_writes_an_instruction(uint32_t *at, uint32_t word) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	uint64_t bytes = getpagesize(), page = (uint64_t)at & -bytes;
+	// #ifdef __APPLE__
+	// 	// macOS gives no page that is written and run at once, so every other thread is stopped while one is written.
+	// 	unsigned int *threads, count, self = mach_thread_self();
+	// 	if (task_threads(mach_task_self_, &threads, &count)) return -1;
+	// 	for (unsigned int other = 0; other < count; other++)
+	// 		if (threads[other] != self) thread_suspend(threads[other]);
+	// 	int32_t refused = vm_protect(mach_task_self_, page, bytes, 0, 0x13);
+	// 	if (!refused) {
+	// 		*(volatile uint32_t *)at = word;
+	// 		__asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" : : "r"(at) : "memory");
+	// 		refused = vm_protect(mach_task_self_, page, bytes, 0, 5);
+	// 	}
+	// 	for (unsigned int other = 0; other < count; other++) {
+	// 		if (threads[other] != self) thread_resume(threads[other]);
+	// 		mach_port_deallocate(mach_task_self_, threads[other]);
+	// 	}
+	// 	vm_deallocate(mach_task_self_, (uint64_t)threads, count * sizeof *threads);
+	// 	mach_port_deallocate(mach_task_self_, self);
+	// 	return refused;
+	// #else
+	// 	if (mprotect((void *)page, bytes, 7)) return -1;
+	// 	*(volatile uint32_t *)at = word;
+	// 	__asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" : : "r"(at) : "memory");
+	// 	return 0;
+	// #endif
+	// #endif
+	// }
+	image.addsApart("mx_writes_an_instruction", x64: ["b8fcffffffc3"], arm64: ["fd7bbea9f44f01a9fd030091f403012a08000058<getpagesize>f30300aa00013fd6017c409309000058<mprotect>e2008052e80301cb0001138a20013fd6600000340000801207000014", "740200b9337b0bd59f3b03d533750bd59f3b03d5df3f03d5f44f41a9fd7bc2a8c0035fd6"], apple: ["ff8301d1fa6701a9f85f02a9f65703a9f503012af44f04a9f40300aafd7b05a9fd43019100000094<getpagesize>f603002a00000094<mach_thread_self>17000090<mach_task_self_>f303002ae1230091f70240f9<mach_task_self_>", "e2130091e80240b9e003082a00000094<task_threads>60000034000080123f000014d67e4093e80740b9f80316cba8010034f9031faa05000014e80740b9390700913f0308eb", "e2000054e80740f9007979b81f00136b20ffff5400000094<thread_suspend>f7ffff17e00240b90103148ae20316aae3031f2a6402805200000094<vm_protect>a0010035950200b90103148a", "e20316aa347b0bd59f3b03d534750bd59f3b03d5df3f03d5e3031f2aa4008052e00240b900000094<vm_protect>e80740b9f403002a28020034f5031faa09000014e80740f9", "e00240b9017975b800000094<mach_port_deallocate>e80740b9b5060091bf0208ebe2000054e80740f9007975b81f00136ba0feff5400000094<thread_resume>f3ffff17e00240b9e10740f9027d7ed3", "00000094<vm_deallocate>e00240b9e103132a00000094<mach_port_deallocate>e003142afd7b45a9f44f44a9f65743a9f85f42a9fa6741a9ff830191c0035fd6"])
 	// void mx_walks_at_a_trap(int32_t number, void *info, uint64_t *context) {
 	// #ifdef __x86_64__
 	// 	Traps *traps = mx_kept;
@@ -825,9 +870,30 @@ function addsCallers(mutates image RecordedC)
 	// 		traps->walk = trap;
 	// 		traps->walks(mx_finds_its_caller, traps);
 	// 	}
+	// #else
+	// 	Traps *traps = mx_kept;
+	// #ifdef __APPLE__
+	// 	uint32_t *at = (uint32_t *)((uint64_t **)context)[6][34];
+	// #else
+	// 	uint32_t *at = (uint32_t *)context[55];
+	// #endif
+	// 	Walk walk;
+	// 	traps->frame = __builtin_frame_address(0);
+	// 	for (int32_t trap = 0; trap < 8; trap++) {
+	// 		if (traps->at[trap] != at) continue;
+	// 		mx_writes_an_instruction(at, traps->was[trap]);
+	// 		walk.ip = traps->ip;
+	// 		walk.count = 0;
+	// 		traps->walks(mx_walked, &walk);
+	// 		for (int32_t place = 0; place < walk.count; place++)
+	// 			if (walk.places[place] - (uint64_t)mx_calls_with_traps < 512) traps->found |= 1 << trap;
+	// 		return;
+	// 	}
+	// 	// A trap that is none of these ends the process, as one without a handler does.
+	// 	signal(number, 0);
 	// #endif
 	// }
-	image.adds("mx_walks_at_a_trap", x64: ["554889e541574156415453488b0500000000<mx_kept>488b184c8bbaa800000049ffcf4c89baa800000048896b684531e44c8b3500000000<mx_finds_its_caller>", "eb13662e0f1f84000000000049ffc44983fc0874214e397ce32075f0420fb64423604188074c89a3a00000004c89f74889deff13ebd65b415c415e415f5dc3"], arm64: ["c0035fd6"])
+	image.addsApart("mx_walks_at_a_trap", x64: ["554889e541574156415453488b0500000000<mx_kept>488b184c8bbaa800000049ffcf4c89baa800000048896b684531e44c8b3500000000<mx_finds_its_caller>", "eb13662e0f1f84000000000049ffc44983fc0874214e397ce32075f0420fb64423604188074c89a3a00000004c89f74889deff13ebd65b415c415e415f5dc3"], arm64: ["fd7bbda9fc5701a9fd030091f44f02a9ff4308d108000058<mx_kept>f4031faa130140f948dc40f97d3e00f9690e148b290d40f93f0108eb60010054940600919f2200f1", "41ffff5402000058<signal>e1031faaff430891f44f42a9fc5741a9fd7bc3a840001fd6690a148be00308aa215940b900000094<mx_writes_an_instruction>692240a9e1030091f5030091e87f00a9", "00000058<mx_walked>20013fd6e80740f91f0500f10b020054290080520a000058<mx_calls_with_traps>ab4200912921d41a03000014080500f1200100546c8540f88c010acb9ffd07f168ffff54", "6c7a40f98c0109aa6c7a00f9f7ffff17ff430891f44f42a9fc5741a9fd7bc3a8c0035fd6"], apple: ["f657bda9f44f01a9fd7b02a9fd830091ff4308d108000090<mx_kept>f4031faa080140f9<mx_kept>491840f9130140f9288940f97d3e00f9690e148b290d40f93f0108eb40010054", "940600919f2200f141ffff54e1031faaff430891fd7b42a9f44f41a9f657c3a800000014<signal>690a148be00308aa215940b900000094<mx_writes_an_instruction>692240a900000090<mx_walked>e1030091", "f5030091e87f00a9000040f9<mx_walked>20013fd6e80740f91f0500f12b020054290080520a000090<mx_calls_with_traps>ab4200912921d41a4a0140f9<mx_calls_with_traps>03000014080500f1200100546c8540f8", "8c010acb9ffd07f168ffff546c7a40f98c0109aa6c7a00f9f7ffff17ff430891fd7b42a9f44f41a9f657c3a8c0035fd6"])
 	// int32_t mx_walks_within(void) {
 	// #ifdef __x86_64__
 	// 	Traps *traps = mx_kept;
@@ -862,10 +928,42 @@ function addsCallers(mutates image RecordedC)
 	// 	mx_callers(f, traps->record);
 	// 	return traps->record[10] == 5 ? traps->found : -3;
 	// #else
-	// 	return -4;
+	// 	// The stub ends with a branch to the entry, whose 26 bits count words from it.
+	// 	uint32_t *stub = (uint32_t *)f, *entry = stub + 1 + ((int32_t)(stub[1] << 6) >> 6), *end = entry;
+	// 	while (end[0] != 0xA8C17BFD || end[1] != 0xD65F03C0) end++;
+	// 	uint32_t *at[8] = {stub, stub + 1, entry, entry + 1, entry + 2, end - 1, end, end + 1};
+	// 	uint64_t handler = (uint64_t)mx_walks_at_a_trap;
+	// 	SignalAction action;
+	// 	traps->frames[10] = (uint32_t)handler;
+	// 	traps->frames[11] = (uint32_t)(handler >> 32);
+	// 	action.handler = (void (*)(int32_t))handler;
+	// #ifdef __APPLE__
+	// 	// Its unwinder reports a frame only where something is said of it, so this function is said too.
+	// 	uint64_t caller = (uint64_t)mx_calls_with_traps;
+	// 	traps->frames[22] = (uint32_t)caller;
+	// 	traps->frames[23] = (uint32_t)(caller >> 32);
+	// 	// macOS takes one FDE, and Linux the section.
+	// 	traps->knows(traps->frames + 8);
+	// 	traps->knows(traps->frames + 20);
+	// 	action.mask = 0;
+	// 	action.flags = 0x40;
+	// #else
+	// 	traps->knows(traps->frames);
+	// 	for (int32_t word = 0; word < 16; word++) *(volatile uint64_t *)&action.mask[word] = 0;
+	// 	action.flags = 4;
+	// #endif
+	// 	mx_kept = traps;
+	// 	if (sigaction(5, &action, 0)) return -1;
+	// 	for (int32_t trap = 0; trap < 8; trap++) {
+	// 		traps->at[trap] = at[trap];
+	// 		traps->was[trap] = *at[trap];
+	// 		if (mx_writes_an_instruction(at[trap], 0xD4200000)) return -2;
+	// 	}
+	// 	if (f(5) != 5) return -3;
+	// 	return traps->found;
 	// #endif
 	// }
-	image.adds("mx_calls_with_traps", x64: ["4157415641554154534881ece00000004889f34989fe48634701488d34384883c605488d5006488d4807488d78024883c005eb186666662e0f1f840000000000", "48ffc248ffc148ffc748ffc041807c0efe5d75ec41807c0eff5975e441803c0ec375dd4c01f24c01f14c89342448897424084c8d46014c894424104883c60448", "897424184c01f748897c24204c01f04889442428488954243048894c2438488d7b704c8b3d00000000<mx_walks_at_a_trap>4c89bb8c000000ff53184c897c", "2448b8010000000f1f0048c744c4480000000048ffc04883f81175eec78424d000000004000000488b0500000000<mx_kept>488918488d742448bf05000000", "31d2ff1500000000<sigaction>89c148c7c0ffffffff85c975774531ff4c8b2500000000<mprotect>4e8b2cfc4c89ef4881e700f0ffffbe00100000ba0700", "000041ffd485c075474e896cfb20410fb645004288443b6041c64500cc49ffc74983ff0875c4488db3b80000004c89f7ff1500000000<mx_callers>48c7c0fd", "ffffff4883bb08010000057510488b83a8000000eb0748c7c0feffffff4881c4e00000005b415c415d415e415fc3"], arm64: ["60008092c0035fd6"])
+	image.addsApart("mx_calls_with_traps", x64: ["4157415641554154534881ece00000004889f34989fe48634701488d34384883c605488d5006488d4807488d78024883c005eb186666662e0f1f840000000000", "48ffc248ffc148ffc748ffc041807c0efe5d75ec41807c0eff5975e441803c0ec375dd4c01f24c01f14c89342448897424084c8d46014c894424104883c60448", "897424184c01f748897c24204c01f04889442428488954243048894c2438488d7b704c8b3d00000000<mx_walks_at_a_trap>4c89bb8c000000ff53184c897c", "2448b8010000000f1f0048c744c4480000000048ffc04883f81175eec78424d000000004000000488b0500000000<mx_kept>488918488d742448bf05000000", "31d2ff1500000000<sigaction>89c148c7c0ffffffff85c975774531ff4c8b2500000000<mprotect>4e8b2cfc4c89ef4881e700f0ffffbe00100000ba0700", "000041ffd485c075474e896cfb20410fb645004288443b6041c64500cc49ffc74983ff0875c4488db3b80000004c89f7ff1500000000<mx_callers>48c7c0fd", "ffffff4883bb08010000057510488b83a8000000eb0748c7c0feffffff4881c4e00000005b415c415d415e415fc3"], arm64: ["ff8304d1e90300aaaa7f8f52f44f11a9284d40b8f30301aaf40300aa2a18b572fd7b0ea908654093fc5f0fa9fd830391f65710a908f57ed30c01008b2b01088b", "882100910c788052eccbba7202000014081100910dc15fb8bf010a6ba1ffff540d0140b9bf010c6b41ffff54b4273ca9691100910a2100d1ab273da969210091", "60020291a92b3ea9091100d10a000058<mx_walks_at_a_trap>a9233fa9680a40f96a5600f9ea0700f900013fd608018052e92300913f6928f8082100911f2102f1a1ffff5409000058<mx_kept>", "88008052e1230091e89300b9a0008052e2031faa330100f908000058<sigaction>00013fd6600000340000809219000014f5031faa76620191b70301d1a8f27dd30184ba52", "e06a68f8c802088b00011cf8080040b9c87a35b800000094<mx_writes_an_instruction>40010035b5060091bf2200f1a1feff54a000805280023fd61f1400f1a1000054607a40f904000014", "200080920200001440008092f44f51a9f65750a9fc5f4fa9fd7b4ea9ff830491c0035fd6"], apple: ["ff4302d1e90300aaaa7f8f52f44f07a9284d40b8f30301aaf40300aa2a18b572f85f05a908654093f65706a9fd7b08a9fd03029108f57ed30c01008b2b01088b", "882100910c788052eccbba7202000014081100910dc15fb8bf010a6ba1ffff540d0140b9bf010c6b41ffff54f42701a9691100910a2100d1eb2702a969210091", "60820291e92b03a9091100d10a000090<mx_walks_at_a_trap>4a0140f9<mx_walks_at_a_trap>e92304a908000090<mx_calls_with_traps>080140f9<mx_calls_with_traps>6a5600f9ea0300f909fd60d36a0a40f968261b2940013fd6680a40f960420391", "00013fd609000090<mx_kept>0808c0d2e1030091290140f9<mx_kept>a0008052e2031faae80700f9330100f900000094<sigaction>600000340000809219000014f5031faa76620191f7430091", "a8f27dd30184ba52e06a68f8c802088b00011cf8080040b9c87a35b800000094<mx_writes_an_instruction>40010035b5060091bf2200f1a1feff54a000805280023fd61f1400f1a1000054", "607a40f904000014200080920200001440008092fd7b48a9f44f47a9f65746a9f85f45a9ff430291c0035fd6"])
 	// int32_t mx_goes_on(int version, int actions, uint64_t type, void *exception, void *context, void *parameter) {
 	// 	(void)version, (void)actions, (void)type, (void)exception, (void)context, (void)parameter;
 	// 	return 0;

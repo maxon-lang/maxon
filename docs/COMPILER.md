@@ -6401,7 +6401,8 @@ its length and its bytes.
 - **On Linux and macOS the image has the frames of its code** as C's unwinder reads them (`maxon-bin/backend/frametable.maxon`): an `.eh_frame`, which an ELF
   image has behind a header that a `PT_GNU_EH_FRAME` names, and a Mach-O as `__TEXT,__eh_frame` alone. The code of the program has one row, of the frame
   record that its functions have, the stubs and the entry have their own. The entry's tells of each instruction that moves its frame, so that a walk from the
-  handler of a signal finds C from there too, and of `rbx` and `r12` to `r15`, which the entry of x64 Linux stores for the walk alone as that of Windows does, and
+  handler of a signal finds C from there too, and of `rbx` and `r12` to `r15`, which the entry of x64 Linux stores for the walk alone as that of Windows does. macOS's unwinder goes from a signal's frame by the frame pointer and the
+  return register that the signal found, and reads no row for the instruction that was stopped. The entry
   has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
   `pthread_cancel` of glibc as they leave the frames. Without the rows glibc takes the entry for the deepest frame, leaves every frame above it and ends the
   worker by `exit(0)`. musl's `pthread_exit` leaves no frame and does end it so. The code that starts the worker has no row, since C's start calls it with a

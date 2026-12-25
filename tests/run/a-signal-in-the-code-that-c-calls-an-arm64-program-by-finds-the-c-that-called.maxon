@@ -1,0 +1,116 @@
+// The handler of a signal walks the stack from each instruction of the code that C calls the program by which moves the frame, and finds the C that
+// called: a profiler does so, and an unwinder that a handler starts. C puts a trap in the place of each of them, whose handler puts the instruction
+// back, walks, and has it run.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, x64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> the move of the stub: true
+//> the branch of the stub: true
+//> stp x29, x30: true
+//> mov x29, sp: true
+//> the first after them: true
+//> mov sp, x29: true
+//> ldp x29, x30: true
+//> ret: true
+
+// handlerFrames is what an image says of the frames that the walk passes in the library, which says nothing of its code, and a walk goes over no
+// frame that nothing is said of: for the handler, a CIE of its frame as its recorded prologue lays it, with each register that it saves, which
+// macOS's unwinder needs to go past the signal's frame, an FDE of 512 bytes from the address that C writes into words 10 and 11, and the end.
+#if os(macOS)
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 18 as CInt
+
+	let unwinder = "/usr/lib/libSystem.B.dylib"
+
+	// Its unwinder reports a frame only where something is said of it, so beside the handler's frames there are those of mx_calls_with_traps, whose
+	// address C writes into words 22 and 23: a CIE of the plain frame record and an FDE.
+	function handlerFrames() returns Frames
+		return Frames from [28, 0, 0x78010001, 0x101D0C1E, 0x019E029D, 0x04940393, 0x06960595, 0, 20, 36, 0, 0, 512, 0, 20, 0, 0x78010001, 0x101D0C1E, 0x019E029D, 0, 20, 28, 0, 0, 512, 0, 0]
+	end 'handlerFrames'
+
+	foreign type Walked has library [recordedLibraryName, unwinder]
+		// It calls the function with 5 and gives the bits of the walks.
+		foreign function mx_calls_with_traps(f Called, mutates traps Traps) returns CInt64
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+	end 'Walked'
+#else
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 6 as CInt
+
+	let unwinder = "libgcc_s.so.1"
+
+	function handlerFrames() returns Frames
+		return Frames from [28, 0, 0x78010001, 0x301D0C1E, 0x059E069D, 0x0395049C, 0x01930294, 0, 20, 36, 0, 0, 512, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	end 'handlerFrames'
+
+	foreign type Walked has library [recordedLibraryName, unwinder, "libc.so.6", "libdl.so.2"]
+		// It calls the function with 5 and gives the bits of the walks.
+		foreign function mx_calls_with_traps(f Called, mutates traps Traps) returns CInt64
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+	end 'Walked'
+#endif
+
+let trapped = ["the move of the stub", "the branch of the stub", "stp x29, x30", "mov x29, sp", "the first after them", "mov sp, x29", "ldp x29, x30", "ret"]
+
+typealias Places = FixedArray with 8 CUint64
+
+typealias Words = FixedArray with 8 CUint32
+
+typealias Frames = FixedArray with 27 CUint32
+
+// Traps is what mx_calls_with_traps is told, the functions of the unwinder, and what it keeps: where each trap is, the instructions that were there,
+// the handler's frame, and a bit for each trap from which the walk found C.
+type Traps
+	let walks as ForeignPointer
+	let ip as ForeignPointer
+	let knows as ForeignPointer
+	let at as Places
+	let was as Words
+	let frame as CUint64
+	let frames as Frames
+	let found as CInt64
+
+	static function by(consumes walks ForeignPointer, consumes ip ForeignPointer, consumes knows ForeignPointer) returns Self
+		return Self{walks: walks, ip: ip, knows: knows, at: Places.create(), was: Words.create(), frame: 0, frames: handlerFrames(), found: 0}
+	end 'by'
+end 'Traps'
+
+typealias Called = function(mutates Walked, CInt64) returns CInt64
+
+// found is a bit for each trap from which the walk found C.
+function found(mutates c Walked) returns CInt64 throws ForeignError
+	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded)
+	let walks = try c.dlsym(loaded, name: "_Unwind_Backtrace")
+	let ip = try c.dlsym(loaded, name: "_Unwind_GetIP")
+	var traps = Traps.by(walks, ip: ip, knows: try c.dlsym(loaded, name: "__register_frame"))
+	return try c.mx_calls_with_traps(function(_, number) gives number, traps: traps)
+end 'found'
+
+function said(mutates c Walked)
+	let bits = try found(c) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+		return
+	end 'failed'
+	if bits < 0 then print("no walks: {bits}\n")
+	for (index, name) in trapped.enumerated() 'traps'
+		print("{name}: {(bits shr index) mod 2 == 1}\n")
+	end 'traps'
+end 'said'
+
+function main() returns ExitCode
+	let placed = recordedLibraryPlaced()
+	var c = try Walked.open() otherwise panic("a worker did not start")
+	said(c)
+	c.close()
+	recordedLibraryRemoved(placed)
+	return 0
+end 'main'
