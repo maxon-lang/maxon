@@ -1,0 +1,202 @@
+// While a parallel loop changes its elements, its body reads their array by no way: a bare field, 'self' or its holder, a method that
+// reads it, an element, a view or a coroutine, in a closure and in a service as anywhere else.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+type Row
+	export var name as String
+	export var tags as Texts
+
+	static function make(n Num) returns Self
+		return Self{name: "row {n}", tags: ["a {n}", "b {n}"]}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+typealias Handler = function(Num) returns Num mutates captures
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses(n Num) returns Num throws Refusal
+	if n < 1000 then throw Refusal.refused
+	return n
+end 'refuses'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function rename(mutates row Row)
+	row.name = "renamed"
+end 'rename'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+	export var rows as Rows
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"], rows: [Row.make(4), Row.make(5)]}
+	end 'make'
+
+	function lent() returns borrowed Texts
+		return names
+	end 'lent'
+
+	function reads() returns Num
+		return sized(names)
+	end 'reads'
+
+	function readsThroughAnother() returns Num
+		return reads()
+	end 'readsThroughAnother'
+
+	function readsInAClosure() returns Num
+		let f = function() gives sized(self.names)
+		return f()
+	end 'readsInAClosure'
+
+	function bare(mutates self)
+		parallel x in names 'x'
+			x = "changed {sized(names)}"
+		end 'x'
+	end 'bare'
+
+	function bareAsSelf(mutates self)
+		parallel (i, x) in names.enumerated() 'x'
+			x = "changed {i} {self.names.count()}"
+		end 'x'
+	end 'bareAsSelf'
+
+	function selfAsBare(mutates self)
+		parallel x in self.names 'x'
+			x = "changed {try names.get(0) otherwise "none"}"
+		end 'x'
+	end 'selfAsBare'
+
+	function whole(mutates self)
+		parallel x in names 'x'
+			x = "changed {shelved(self)}"
+		end 'x'
+	end 'whole'
+
+	function byLend(mutates self)
+		parallel x in names 'x'
+			x = "changed {sized(lent())}"
+		end 'x'
+	end 'byLend'
+
+	function byMethods(mutates self)
+		parallel x in names 'x'
+			x = "changed {reads()}"
+			x = "changed {self.readsThroughAnother()}"
+			x = "changed {readsInAClosure()}"
+			x = "changed {readsLater()}"
+		end 'x'
+	end 'byMethods'
+
+	function readsLater() returns Num
+		return reads()
+	end 'readsLater'
+
+	function ofARow(mutates self)
+		for mutates row in rows 'row'
+			parallel x in row.tags 'x'
+				x = "changed {sized(row.tags)} {rows.count()}"
+			end 'x'
+		end 'row'
+	end 'ofARow'
+end 'Shelf'
+
+function shelved(s Shelf) returns Num
+	return sized(s.names)
+end 'shelved'
+
+function inAClosure(mutates texts Texts)
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		parallel x in texts 'x'
+			x = "changed {sized(texts)}"
+		end 'x'
+		return n
+	end 'body') as Handler
+	_ = f(1)
+end 'inAClosure'
+
+function inACoroutine(mutates texts Texts)
+	parallel x in texts 'x'
+		x = "changed {await async sized(texts)}"
+	end 'x'
+end 'inACoroutine'
+
+function anElement(mutates s Shelf)
+	parallel row in s.rows 'row'
+		rename(row)
+		let first = try s.rows.get(0) otherwise panic("a row")
+		print("{first.name}\n")
+	end 'row'
+	parallel row in s.rows 'again'
+		for mutates tag in row.tags 'tag'
+			tag = "changed"
+		end 'tag'
+		for other in s.rows 'other'
+			print("{other.name}\n")
+		end 'other'
+	end 'again'
+end 'anElement'
+
+function changedByItsName(mutates s Shelf)
+	parallel row in s.rows 'row'
+		row.name = "changed"
+		for mutates other in s.rows 'other'
+			other.name = "changed too"
+		end 'other'
+	end 'row'
+end 'changedByItsName'
+
+service Keeper has stopPolicy Discard
+	var names as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"]}
+	end 'make'
+
+	function reads() returns Num
+		return sized(names)
+	end 'reads'
+
+	export function change(mutates self) returns Num
+		parallel x in names 'x'
+			x = "changed {reads()} {names.count()}"
+		end 'x'
+		return 1
+	end 'change'
+end 'Keeper'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3962 at 65:24 containing cannot name 'self.names'
+// expect-error: E3962 at 71:22 containing cannot name 'self.names'
+// expect-error: E3962 at 77:22 containing cannot name 'self.names'
+// expect-error: E3962 at 83:26 containing cannot read 'self'
+// expect-error: E3962 at 89:24 containing cannot read 'self'
+// expect-error: E3962 at 95:18 containing cannot read 'self'
+// expect-error: E3962 at 96:18 containing cannot read 'self'
+// expect-error: E3962 at 97:18 containing cannot read 'self'
+// expect-error: E3962 at 98:18 containing cannot read 'self'
+// expect-error: E3962 at 109:25 containing cannot name 'row.tags'
+// expect-error: E3962 at 109:37 containing cannot read 'self.rows'
+// expect-error: E3962 at 122:24 containing cannot name 'texts'
+// expect-error: E3962 at 131:35 containing cannot name 'texts'
+// expect-error: E3962 at 138:19 containing cannot name 's.rows'
+// expect-error: E3962 at 145:16 containing cannot name 's.rows'
+// expect-error: E3962 at 154:26 containing changes or moves 's.rows'
+// expect-error: E3962 at 155:4 containing changes or moves 'other.name'
+// expect-error: E3962 at 173:18 containing cannot read 'self'
+// expect-error: E3962 at 173:28 containing cannot name 'self.names'

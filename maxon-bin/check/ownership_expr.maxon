@@ -406,7 +406,7 @@ function constantMustCopy(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	end 'capture'
 	let was = o.probing
 	o.probing = true
-	let held = refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: false, ofPart: false)
+	let held = refusedByHeld(o, p: p, ms: ms, path: path, before: 0, since: 0, site: site, byChange: false, ofPart: false)
 	o.probing = was
 	return held
 end 'constantMustCopy'
@@ -811,11 +811,9 @@ function isComparisonMethod(f ast.FuncEntry) returns bool
 	return not f.isStatic and not f.isClosure and f.ownerTy != ast.noType and f.params.count() == 1 and (f.name == equalsMethod or f.name == compareMethod)
 end 'isComparisonMethod'
 
-// requireMutable refuses a change to a place that is not mutable, and says whether it is. A part of a variable that is lent
-// a place to change (ast.lentToChange) is a part of that place, so it is as mutable as that part of what lends it, as a part
-// of any variable of a for is of the element it borrows; and no part of a frozen value's
-// contents is, whatever names it. A call of a value whose type
-// call mutates its captures changes the value, so it is refused where a change is, saying so.
+// requireMutable refuses a change to a place that is not mutable, and says whether it is. No part of a frozen value's contents
+// is, whatever names it, and none that the body of a parallel loop reaches but by its element or what it declares. A call of a
+// value whose type call mutates its captures changes the value, so it is refused where a change is, saying so.
 function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
 	// Before the rule of a parallel loop: no declaration would let its body change a frozen value's contents.
 	if lentCrossesFrozen(o, path: path) 'frozen'
@@ -827,6 +825,14 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errParallelWrite, msg: parallelWriteText(text))
 		return false
 	end 'parallel'
+	return requireDeclaredMutable(o, p: p, ms: ms, site: site, path: path, call: call, change: change)
+end 'requireMutable'
+
+// requireDeclaredMutable is requireMutable for what the declaration of the variable that path starts at allows. A part of a
+// variable that is lent a place to change (ast.lentToChange) is a part of that place, so it is as mutable as that part of what
+// lends it, as a part of any variable of a for is of the element it borrows. The place that lends is not asked parallelAllows:
+// a body may change its element, and not the array by name.
+function requireDeclaredMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
 	let root = o.c.typing.localAt(path.root as Count)
 	if root.isView() and path.steps.count() == 0 'view'
 		let bound = root.clone()
@@ -838,7 +844,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let writable = ast.lentToChange(ms.tree(), v: root)
 	if writable or (root.projected and not forVariable and path.steps.count() > 0) 'lent'
 		match consumes lenderOf(o, local: path.root) 'lender'
-			some(lender) then return requireMutable(o, p: p, ms: ms, site: site, path: lender.through(path), call: call, change: change)
+			some(lender) then return requireDeclaredMutable(o, p: p, ms: ms, site: site, path: lender.through(path), call: call, change: change)
 			none then break
 		end 'lender'
 		// A payload lent from a subject that is no place, which was refused at the 'mutates', is refused no more.
@@ -859,7 +865,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
 			// fix (a let declared var), after which the marker is offered.
 			let lender = lenderOf(o, local: path.root)
-			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: lender.unwrap().through(path), call: call, change: change) then return false
+			if lender.isSome() and not requireDeclaredMutable(o, p: p, ms: ms, site: site, path: lender.unwrap().through(path), call: call, change: change) then return false
 		end 'noMarker'
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'plainFor'
@@ -897,7 +903,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'immutable'
 	return true
-end 'requireMutable'
+end 'requireDeclaredMutable'
 
 // refuseInFrozen refuses a change of the place text, which lies in a frozen value's contents.
 function refuseInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String)
@@ -1096,7 +1102,7 @@ end 'requireNotProjectedBy'
 // refusedByAnyHeld is refusedByHeld for path and for each place that a variable it lies in is lent from, and is whether it
 // refused one.
 function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool) returns bool
-	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return true
+	if refusedByHeld(o, p: p, ms: ms, path: path, before: 0, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return true
 	if not startsAtLent(o, path: path) then return false
 	var place = path.clone()
 	var rounds = o.lenders.count()
@@ -1106,16 +1112,16 @@ function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		if not found.isSome() then return false
 		let lender = found.unwrap()
 		place = lender.through(place)
-		if refusedByHeld(o, p: p, ms: ms, path: place, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return true
+		if refusedByHeld(o, p: p, ms: ms, path: place, before: lender.before, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return true
 	end 'lenders'
 	return false
 end 'refusedByAnyHeld'
 
-// refusedByHeld is requireNotProjectedBy for the places held from since on and those that a let holds, and is whether it
-// refused one.
-function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, since Count, site diag.U32, byChange bool, ofPart bool) returns bool
+// refusedByHeld is requireNotProjectedBy for the first before of the places held, those held from since on and those that a let
+// holds, and is whether it refused one.
+function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, before Count, since Count, site diag.U32, byChange bool, ofPart bool) returns bool
 	for i in 0 upto o.projections.count() 'each'
-		if i < since and o.projectionAt(i).lender == ast.noLocal then continue 'each'
+		if i >= before and i < since and o.projectionAt(i).lender == ast.noLocal then continue 'each'
 		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'each'
 		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0) then continue 'each'
 		let pr = o.projectionAt(i).clone()
@@ -1581,7 +1587,7 @@ function requireReadable(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		return
 	end 'computed'
 	requireOpen(o, p: p, ms: ms, path: path, e: e, s: s)
-	noteParallelRead(o, p: p, ms: ms, path: path, site: offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: e)))
+	noteParallelRead(o, p: p, ms: ms, path: path, e: e)
 end 'requireReadable'
 
 // requireOpen refuses, at the expression e, a use of the place path that overlaps one that is closed to every use, a read as well
@@ -2036,6 +2042,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let order = ast.evaluationOrder(ms.tree(), parts: call.ordered)
 	let n = order.count()
 	if receiver != 0 'receiver'
+		if not o.parallels.isEmpty() then noteReceiver(ms.tree(), e: e, call: call, into: o.receiverOf)
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
 		dest.ownerAsked = call.intrinsic == ast.Intrinsic.intrServiceOwnerStop
 		if call.intrinsic == ast.Intrinsic.intrPromiseCancel and not kept 'cancel'
@@ -2365,6 +2372,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	for capture in borrowed 'borrowed'
 		requireCaptureApart(o, p: p, ms: ms, closure: e, capture: capture, s: out)
 	end 'borrowed'
+	requireLetsApart(o, p: p, ms: ms, closure: e)
 	takeBackReadsOfSetsArguments(o, p: p, ms: ms, captures: info.captures)
 	return out
 end 'closureCaptures'

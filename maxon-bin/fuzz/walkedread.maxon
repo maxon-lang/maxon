@@ -1,0 +1,135 @@
+// The cases of the ownership generator (ownership.maxon) in which the body of a parallel loop that changes each element reads an
+// array beside it, the one that the loop walks or another, by one of the ways that name no variable of its own for the array.
+
+// WalkedRead is how the body reads the array.
+enum WalkedRead
+	bareField = "a field by its bare name"
+	ofSelf = "a field of 'self'"
+	method = "a method of the same type"
+	view = "a view made before the loop"
+	captured = "a variable that the closure around the loop captured"
+end 'WalkedRead'
+
+// WalkedChange is how the body changes its element.
+enum WalkedChange
+	assigned = "assigns"
+	exchanged = "exchanges"
+	passed = "passes 'mutates'"
+end 'WalkedChange'
+
+type WalkedCase
+	var read as WalkedRead
+	var change as WalkedChange
+	// same is whether the array that is read is the one that the loop walks.
+	var same as bool
+	var helper as String
+
+	static function draw(mutates rng Rand, same bool, helper String) returns WalkedCase
+		return WalkedCase{read: chosen(rng, from: WalkedRead.allCases), change: chosen(rng, from: WalkedChange.allCases), same: same, helper: helper.clone()}
+	end 'draw'
+
+	// inType is whether the loop is in a method of a type whose fields the arrays are.
+	function inType() returns bool
+		return match read 'read'
+			bareField or
+			ofSelf or
+			method gives true
+			view or
+			captured gives false
+		end 'read'
+	end 'inType'
+
+	function array() returns String
+		return "a" if same else "b"
+	end 'array'
+
+	// lastOf reads the last element of array, which the iteration of that element changes meanwhile where the array is the one walked.
+	function lastOf(array String) returns String
+		return "{helper}Last({tried("{array}.get(1)", fallback: panicking("no last text"))})"
+	end 'lastOf'
+
+	// readText is the expression of the body that reads the array, or the copy of it where calm.
+	function readText(calm bool) returns String
+		if read == WalkedRead.view then return self.lastOf("seen")
+		if calm then return self.lastOf("kept")
+		return match read 'read'
+			ofSelf gives self.lastOf("{kwSelf}.{self.array()}")
+			method gives "last()"
+			bareField or
+			captured gives self.lastOf(self.array())
+			view gives panic("fuzz: a view is read by its own name")
+		end 'read'
+	end 'readText'
+
+	function changeText() returns String
+		return match change 'change'
+			assigned gives "x = {made("changed")}"
+			exchanged gives "_ = exchange(x, value: {made("changed")})"
+			passed gives "{helper}Fill(x, pick: pick)"
+		end 'change'
+	end 'changeText'
+
+	// loop is the statements that walk the array a, whose first iteration reads the last element while a later one changes it.
+	function loop(calm bool) returns StringList
+		return labelled("{kwParallel} (i, x) {kwIn} a.enumerated()", label: "each", body: ["{kwIf} i > 0 {kwThen} sleep(1)", self.changeText(), "{kwIf} {self.readText(calm)} > neverBelow {kwThen} {printed("i")}"])
+	end 'loop'
+
+	// walk is the body of the function that the loop is in.
+	function walk(calm bool) returns StringList
+		var out = StringList.create(0)
+		if calm then out.push("{kwLet} kept = {self.array()}.clone()")
+		if read == WalkedRead.view then out.push("{kwLet} seen = {slice("kept" if calm else self.array(), count: 2)}")
+		if read != WalkedRead.captured 'plain'
+			out.append(self.loop(calm))
+			return out
+		end 'plain'
+		var body = self.loop(calm)
+		body.push("{kwReturn} pick")
+		out.append(block("{kwVar} f = ({kwFunction}() {kwGives} {kwTry} risky(pick < neverBelow) {kwOtherwise} 'body'", label: "body", body: body))
+		let last = try out.pop() otherwise panic("fuzz: a block with no end")
+		out.push("{last}) {kwAs} Doer")
+		out.push("_ = doing(f)")
+		return out
+	end 'walk'
+
+	function helpers(calm bool) returns Blocks
+		let last = "{helper}Last"
+		let fill = "{helper}Fill"
+		let walks = "{helper}Walk"
+		var out = [block("{kwFunction} {last}(s String) {kwReturns} Tag", label: last, body: ["{kwLet} v = s.trim()", "sleep(2)", "{kwReturn} digestText(v)"]), block("{kwFunction} {fill}({kwMutates} s String, pick Tag)", label: fill, body: ["s = {made("changed")}"])]
+		if not self.inType() 'function'
+			out.push(block("{kwFunction} {walks}({kwMutates} a Texts, b Texts, pick Tag)", label: walks, body: self.walk(calm)))
+			return out
+		end 'function'
+		let shelf = "{helper}Shelf"
+		var body = ["{kwVar} a {kwAs} Texts", "{kwVar} b {kwAs} Texts", ""]
+		body.append(block("{kwStatic} {kwFunction} make(pick Tag) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("a: textsOf(pick), b: textsOf(pick)")}"]))
+		body.push("")
+		body.append(block("{kwFunction} last() {kwReturns} Tag", label: "last", body: ["{kwReturn} {self.lastOf(self.array())}"]))
+		body.push("")
+		body.append(block("{kwFunction} walk({kwMutates} {kwSelf}, pick Tag)", label: "walk", body: self.walk(calm)))
+		out.push(block("{kwType} {shelf}", label: shelf, body: body))
+		return out
+	end 'helpers'
+
+	function lines() returns StringList
+		if self.inType() then return ["{kwVar} s = {helper}Shelf.make(pick)", "s.walk(pick)", "showWords(s.a, n: pick)", "showWords(s.b, n: s.last() mod 2)"]
+		return ["{kwVar} a = textsOf(pick)", "{kwLet} b = textsOf(pick)", "{helper}Walk(a, b: b, pick: pick)", "showWords(a, n: pick)"]
+	end 'lines'
+
+	// code is the one that refuses the read, or, of a view, the change that it is read after.
+	function code() returns String
+		return diag.errExclusivity if read == WalkedRead.view else diag.errParallelWrite
+	end 'code'
+end 'WalkedCase'
+
+// walkedReadCase gives a parallel loop that changes each element of one array, and reads that array or another in its body. The read of
+// the same one breaks, and is refused by whichever way the body reaches it.
+function walkedReadCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = WalkedCase.draw(rng, same: d.same, helper: helper)
+	var out = CaseText.make(c.lines(), facts: "a body that {c.change.rawValue} its element and reads {"the array it walks" if c.same else "another array"} by {c.read.rawValue}")
+	out.helpers = c.helpers(calm)
+	out.judged(c.same, broken: c.same, code: c.code(), shown: staleKinds())
+	return out
+end 'walkedReadCase'

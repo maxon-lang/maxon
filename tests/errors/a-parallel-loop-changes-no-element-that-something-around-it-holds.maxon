@@ -1,0 +1,89 @@
+// A parallel loop that changes its element changes what was lent of the array before it, as `for mutates` does: a view and a value
+// that holds one hold the array until their scope ends, and an enclosing loop holds it while its body runs.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Handler = function(Num) returns Num mutates captures
+
+type Shown
+	export var part as Part
+	export var n as Num
+
+	static function make(consumes part Part) returns Self
+		return Self{part: part, n: 1}
+	end 'make'
+end 'Shown'
+
+type Row
+	export var name as String
+	export var tags as Texts
+
+	static function make(n Num) returns Self
+		return Self{name: "row {n}", tags: ["a {n}", "b {n}"]}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function aView(mutates texts Texts)
+	let part = try texts.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in texts 'x'
+		x = "changed {part.count()}"
+	end 'x'
+end 'aView'
+
+function aViewReadAfter(mutates texts Texts)
+	let part = try texts.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in texts 'x'
+		x = "changed"
+	end 'x'
+	print("{part.count()}\n")
+end 'aViewReadAfter'
+
+function aRecord(mutates texts Texts)
+	let shown = Shown.make(try texts.slice(0, endIndex: 1) otherwise panic("a part"))
+	parallel x in texts 'x'
+		x = "changed {shown.part.count()}"
+	end 'x'
+end 'aRecord'
+
+function aTuple(mutates texts Texts)
+	let pair = (try texts.slice(0, endIndex: 1) otherwise panic("a part"), 1 as Num)
+	parallel x in texts 'x'
+		x = "changed {pair.0.count()}"
+	end 'x'
+end 'aTuple'
+
+function aPartOfTheElement(mutates rows Rows)
+	let part = try rows.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel row in rows 'row'
+		parallel tag in row.tags 'tag'
+			tag = "changed"
+		end 'tag'
+	end 'row'
+	print("{part.count()}\n")
+end 'aPartOfTheElement'
+
+function aLoopAround(mutates texts Texts)
+	for y in texts 'y'
+		parallel x in texts 'x'
+			x = "changed"
+		end 'x'
+		print("{y}\n")
+	end 'y'
+end 'aLoopAround'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3186 at 34:3 containing is borrowed by 'part', which holds
+// expect-error: E3186 at 41:3 containing is borrowed by 'part', which holds
+// expect-error: E3186 at 49:3 containing is borrowed by 'shown', which holds
+// expect-error: E3186 at 56:3 containing is borrowed by 'pair', which holds
+// expect-error: E3186 at 64:4 containing is borrowed by 'part', which holds
+// expect-error: E3186 at 73:4 containing is borrowed by the enclosing loop over 'texts'

@@ -1022,15 +1022,18 @@ typealias OwnProjections = Array with OwnProjection
 // the match's arm runs: an element of the collection a for walks, or a payload of a match's subject, which step selects
 // from source. since is how many places were held when the body began, the loop's or the arm's own hold of the source the
 // last of them: a change through the variable is a change of the place lent to whatever the body holds after that, and to
-// every let.
+// every let. What was held before is judged once, where the lend begins (requireLendable), but for a parallel loop, which
+// lends its elements to change only where its body changes one: before is how many places were held when it began, and each
+// change is one to those too. It is 0 for any other lender.
 type OwnLender
 	var local as ast.LocalID
 	var source as AccessPath
 	var step as PathStep
+	var before as Count
 	var since as Count
 
-	static function make(local ast.LocalID, consumes source AccessPath, consumes step PathStep, since Count) returns OwnLender
-		return OwnLender{local: local, source: source, step: step, since: since}
+	static function make(local ast.LocalID, consumes source AccessPath, consumes step PathStep, before Count, since Count) returns OwnLender
+		return OwnLender{local: local, source: source, step: step, before: before, since: since}
 	end 'make'
 
 	// through is path, a part of the variable, as the same part of the place it is lent from.
@@ -1166,6 +1169,8 @@ typealias OwnStandIns = table.IntMap with OwnStandIn
 
 typealias LocalScopes = table.IntMap with Count
 
+typealias MethodsByReceiver = table.IntMap with ast.FuncID
+
 typealias LocalBorrows = table.IntMap with OwnBorrows
 
 // PlaceChange is a change or a take, at site, of the place path.
@@ -1182,15 +1187,16 @@ typealias PlaceChanges = Array with PlaceChange
 
 typealias ClosureChanges = table.IntMap with PlaceChanges
 
-// CapturedPlace is a place that a closure reaches of a variable that it borrows, used at node in its body. changedAt is where the
-// closure changes it, or none where it only reads it.
+// CapturedPlace is a place that a body reaches of a variable, used at node. changedAt is where a closure changes it, or none where
+// it only reads it. method is the method called on the place there (noteReceiver), or none.
 type CapturedPlace
 	var path as AccessPath
 	var node as ast.NodeID
 	var changedAt as Option with diag.U32
+	var method as ast.FuncID
 
-	static function make(consumes path AccessPath, node ast.NodeID) returns CapturedPlace
-		return CapturedPlace{path: path, node: node, changedAt: Option.none}
+	static function make(consumes path AccessPath, node ast.NodeID, method ast.FuncID = ast.noFunc) returns CapturedPlace
+		return CapturedPlace{path: path, node: node, changedAt: Option.none, method: method}
 	end 'make'
 end 'CapturedPlace'
 
@@ -1272,8 +1278,10 @@ type Ownership
 	// probing is whether requireMutable, or refusedByHeld, only answers, reporting and recording nothing
 	// (mayChangeReceiver, constantMustCopy).
 	var probing as bool
-	// parallels are the parallel loops whose bodies enclose the code being checked, innermost last (parallelAllows).
+	// parallels are the parallel loops whose bodies enclose the code being checked, innermost last (parallelAllows), and receiverOf
+	// holds, by the receiver of each call in one that only reads it, the method that the call runs (noteReceiver).
 	var parallels as ParallelScopes
+	var receiverOf as MethodsByReceiver
 	// bindings counts the bind fixes that the check of the function bindingsFn has offered, so that two in one round of fixes
 	// take two names (bindFix).
 	var bindings as Count
@@ -1368,7 +1376,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: MethodsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess

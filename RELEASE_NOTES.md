@@ -238,13 +238,22 @@ release's version as its heading when the release is cut.
   storing it, or passing it where a type parameter stands, is `E3925`.
   Fix: await the promise before the use; or give the closure a copy, `let copy = self.names.clone()` before it and `copy`
   in its body. A closure that names a part, `self.names`, leaves the others free, so name the part and not the whole.
-- The body of a parallel loop that changes its own element neither calls nor passes on a function value that reads the array
-  (`E3962`), however it is written, as it does not name the array: `parallel x in self.names` with `x = edited(x)` and `f()`, where
-  `f` reads `self.names`. Nor does it read the array by another name than the one that the loop walks, as the body of
-  `parallel tag in item.tags` in `for mutates item in self.items` does that reads `self.items`. 0.7.0 compiled both, and
-  **an iteration could read an element while another freed it**.
-  Fix: call the function value outside the loop, or let it capture a copy made before the loop,
-  `let copy = self.names.clone()`; read such a copy in the body.
+- The body of a parallel loop that changes its own element does not read the array, by whichever way it reaches it (`E3962`). 0.7.0
+  refused only the name of the variable that the loop walks. It compiled a bare field, `parallel x in names` in a method whose body
+  changes `x` and reads `names` or `self.names`; a method that reads it; the array that a closure around the loop captured;
+  `self.items` in the body of `parallel tag in item.tags` in `for mutates item in self.items`; and a function value that reads the
+  array, called in the body or passed on. **An iteration could read an element while another freed it.**
+  Fix: use the loop's element, and `.enumerated()` for its index; read a copy made before the loop,
+  `let copy = self.names.clone()`; call the function value outside the loop, or let it capture such a copy.
+- A parallel loop that changes its own element changes the array to what held it before the loop, as `for mutates` does: a view of it
+  (`let part = xs.slice(0, endIndex: 2)`), a record or a tuple that holds one, and a `for` around the loop that walks the same
+  array make the change `E3186`. Such a view holds the variable whole, so one of `t.notes` refuses a parallel loop that changes `t.names`,
+  and it holds it until its scope ends, though nothing reads it after. 0.7.0 compiled these, and **the view could read freed memory**.
+  Fix: end the view before the loop, in a block of its own, or make it of a copy, `let copy = xs.clone()`.
+- A closure that changes a place, one that it owns among them, does not capture a `let` that is lent from the place (`E3186`):
+  `let first = try names.get(0) otherwise ...` and a closure that calls `names.clear()` and reads `first`. 0.7.0 compiled it, and
+  **the closure read freed memory**.
+  Fix: bind the `let` to a copy, `(try names.get(0) otherwise ...).clone()`, or read the element inside the closure.
 - A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
@@ -532,8 +541,8 @@ release's version as its heading when the release is cut.
   it there is. 0.7.0 compiled it, and the iterations wrote the one variable at the same time.
   Fix: declare the variable in the loop's body, and write what is wanted after the loop into the iteration's own element.
 - The body of a `parallel` loop over an array written under a cast that converts nothing (`parallel x in (names as Others)`)
-  does not name the array (`E3962`), as the body of a loop over `names` does not. 0.7.0 compiled it, and an iteration could
-  read an element while another changed it.
+  does not read the array while it changes its element (`E3962`), as the body of a loop over `names` does not. 0.7.0 compiled it, and an
+  iteration could read an element while another changed it.
   Fix: use the loop's element, and walk `.enumerated()` for its index.
 
 #### Processes and subprocesses

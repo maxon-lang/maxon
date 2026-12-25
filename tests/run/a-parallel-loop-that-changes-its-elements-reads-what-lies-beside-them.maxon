@@ -1,0 +1,171 @@
+// A parallel loop that changes its elements holds their array and no more: its body reads another field by name or through a method that
+// reads no other, a view that ended before the loop held nothing of it, and a loop that changes no element reads the array it walks.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+typealias Handler = function(Num) returns Num mutates captures
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+type Row
+	export var name as String
+	export var tags as Texts
+
+	static function make(n Num) returns Self
+		return Self{name: "row {n}", tags: ["a {n}", "b {n}"]}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function refuses(n Num) returns Num throws Refusal
+	if n < 1000 then throw Refusal.refused
+	return n
+end 'refuses'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function show(texts Texts)
+	for text in texts 'text'
+		print("{text}\n")
+	end 'text'
+end 'show'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+	export var rows as Rows
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"], rows: [Row.make(4), Row.make(5)]}
+	end 'make'
+
+	function noted() returns Num
+		return sized(notes)
+	end 'noted'
+
+	function notedThroughAnother(n Num) returns Num
+		if n > 1 then return notedThroughAnother(1)
+		let f = function() gives sized(self.notes)
+		return f() if n > 0 else noted()
+	end 'notedThroughAnother'
+
+	function besideTheArray(mutates self)
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{x} {i} {notes.count()} {self.noted()} {notedThroughAnother(2)}"
+		end 'x'
+		show(names)
+	end 'besideTheArray'
+
+	function ofEachRow(mutates self)
+		for mutates row in rows 'row'
+			parallel tag in row.tags 'tag'
+				tag = "{tag} {noted()} {self.notedThroughAnother(1)}"
+			end 'tag'
+			show(row.tags)
+		end 'row'
+	end 'ofEachRow'
+
+	function onlyReads()
+		var out = names.clone()
+		parallel (i, x) in names.enumerated() 'x'
+			if names.count() != 2 or self.names.isEmpty() or x != (try names.get(i) otherwise "none") then panic("another text")
+		end 'x'
+		out.push("read")
+		show(out)
+	end 'onlyReads'
+end 'Shelf'
+
+function afterAView(mutates s Shelf)
+	if s.names.count() > 0 'before'
+		let part = s.names.slice(0, endIndex: 1)
+		print("{part.count()}\n")
+	end 'before'
+	let first = try s.names.get(0) otherwise panic("a name")
+	print("{first}\n")
+	let count = function() gives sized(s.names)
+	parallel (i, x) in s.names.enumerated() 'x'
+		x = "after {i}"
+	end 'x'
+	print("{count()}\n")
+	show(s.names)
+end 'afterAView'
+
+function theOwnElement(mutates s Shelf)
+	parallel row in s.rows 'row'
+		parallel (i, tag) in row.tags.enumerated() 'tag'
+			tag = "{row.name} {i}"
+		end 'tag'
+		for mutates tag in row.tags 'again'
+			tag = "{tag} {row.name}"
+		end 'again'
+		var held = 0 as Count
+		if not row.tags.isEmpty() 'part'
+			let part = row.tags.slice(0, endIndex: 1)
+			held = part.count()
+		end 'part'
+		row.name = "{held}"
+	end 'row'
+	for row in s.rows 'rows'
+		print("{row.name}\n")
+		show(row.tags)
+	end 'rows'
+end 'theOwnElement'
+
+function inAClosure(mutates s Shelf)
+	let note = try s.notes.get(0) otherwise panic("a note")
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		parallel (i, x) in s.names.enumerated() 'x'
+			x = "{note} {i} {s.notes.count()}"
+		end 'x'
+		return n
+	end 'body') as Handler
+	print("{f(7)}\n")
+	print("{f(8)}\n")
+end 'inAClosure'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.besideTheArray()
+	s.ofEachRow()
+	s.onlyReads()
+	afterAView(s)
+	theOwnElement(s)
+	inAClosure(s)
+	show(s.names)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+//> one 1 0 1 1 1
+//> two 2 1 1 1 1
+//> a 4 1 1
+//> b 4 1 1
+//> a 5 1 1
+//> b 5 1 1
+//> one 1 0 1 1 1
+//> two 2 1 1 1 1
+//> read
+//> 1
+//> one 1 0 1 1 1
+//> 2
+//> after 0
+//> after 1
+//> 1
+//> row 4 0 row 4
+//> row 4 1 row 4
+//> 1
+//> row 5 0 row 5
+//> row 5 1 row 5
+//> 7
+//> 8
+//> three 3 0 1
+//> three 3 1 1

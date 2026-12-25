@@ -1,0 +1,84 @@
+// A closure that captures a `let` lent from a place does not change that place, whether it borrows the place or owns it: it reads the
+// `let` after the change, at the latest when it is called again.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Handler = function(Num) returns Num mutates captures
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses(n Num) returns Num throws Refusal
+	if n < 1000 then throw Refusal.refused
+	return n
+end 'refuses'
+
+function borrowed(mutates texts Texts)
+	let first = try texts.get(0) otherwise panic("a text")
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		texts.clear()
+		print("{first}\n")
+		return n
+	end 'body') as Handler
+	_ = f(1)
+end 'borrowed'
+
+function owned()
+	var texts = ["one {1}", "two {2}"]
+	let first = try texts.get(0) otherwise panic("a text")
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		print("{first}\n")
+		texts.clear()
+		return n
+	end 'body') as Handler
+	_ = f(1)
+	_ = f(2)
+end 'owned'
+
+function throughAnother(mutates texts Texts)
+	let first = try texts.get(0) otherwise panic("a text")
+	let trimmed = first.trim()
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		texts.push("three")
+		print("{trimmed}\n")
+		return n
+	end 'body') as Handler
+	_ = f(1)
+end 'throughAnother'
+
+function nested(mutates texts Texts)
+	let first = try texts.get(0) otherwise panic("a text")
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		var g = (function(m Num) gives try refuses(m) otherwise 'inner'
+			texts.clear()
+			print("{first}\n")
+			return m
+		end 'inner') as Handler
+		return g(n)
+	end 'body') as Handler
+	_ = f(1)
+end 'nested'
+
+function byAParallelLoop(mutates texts Texts)
+	let first = try texts.get(0) otherwise panic("a text")
+	var f = (function(n Num) gives try refuses(n) otherwise 'body'
+		parallel x in texts 'x'
+			x = "changed {first}"
+		end 'x'
+		return n
+	end 'body') as Handler
+	_ = f(1)
+end 'byAParallelLoop'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3186 at 21:3 containing this closure captures 'first' as well
+// expect-error: E3186 at 33:3 containing this closure captures 'first' as well
+// expect-error: E3186 at 44:3 containing this closure captures 'trimmed' as well
+// expect-error: E3186 at 55:4 containing this closure captures 'first' as well
+// expect-error: E3186 at 68:4 containing this closure captures 'first' as well

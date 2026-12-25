@@ -1442,7 +1442,9 @@ So:
   may;
 - the body of a parallel loop that changes a part of its element calls no function value that borrows what overlaps
   that part from around the loop, and gives none to a call (`E3962`, `check.requireIterationsApart`): another
-  iteration changes it meanwhile. What an iteration declares, and its own element, a function value may read.
+  iteration changes it meanwhile. What an iteration declares, and its own element, a function value may read;
+- a closure changes nothing that a `let` it captures is lent from, whether it borrows the place that it changes or owns it
+  (`E3186`, `check.requireLetsApart`): it reads the `let` after the change, at the latest when it is called again.
 
 **Ownership of a function value.** A closure of a type without `mutates captures` is immutable, so its value is never
 moved: binding it, storing it, passing it to `consumes` and returning it give another value that shares the closure (the
@@ -3949,9 +3951,17 @@ What the body may do is proved by the checker from the borrow rules, with no run
 - It reads what is around it and changes or moves only its own element and what it declares (`E3962`, which says to
   write each iteration's result into its element): an assignment, a `mutates`, `sets` or `consumes` argument, a
   `mutates self` call, an await of a promise from around it.
-- It does not name the array whose elements it lends to be changed (`E3962`): another iteration is changing it. Where
-  it changes a part of its element, it reads nothing that overlaps that part by another name either, as the array that
-  a `for mutates` around the loop walks is of what the loop walks, and reaches it through no function value.
+- Where it changes a part of its element, it reads nothing from around the loop that overlaps that part, in any element of the
+  array (`E3962`, `check.requireIterationsApart`): another iteration is changing it. The rule goes by place, so it is the same for the
+  variable, a bare field, `self`, the record that holds the array, the array that a `for mutates` around the loop walks, what a
+  closure around the loop captured, and what a function value borrows. A call of a method of the same module that only reads its
+  `self` reads the parts of it that the method's body names, and those that the methods it calls on `self` do
+  (`check.addMethodReads`); any other call reads the whole of what it is given. An element is changed only through the loop's
+  variable: one reached through the array by name is another iteration's (`check.parallelAllows`).
+- Each change of the element is a change of the array to all that held it when the loop began, as the loop of a `for mutates` is where it
+  begins: a view, a record or a tuple that holds one, and a loop around this one that walks the array (`E3186`). A value that holds
+  a borrow holds the whole variable, `t` for a view of `t.notes`, until its scope ends. A loop that changes no element holds the array
+  to be read.
 - What it reads from around it is read from several threads at once, so it is what crosses (`ast.parallelRefusal`: as
   `ast.unsendable`, borrows allowed, since the loop ends before what they borrow from does): no promise and no OS handle
   (`E3963`: a pin, a trace, an open file); an interface value is read freely, since what its box holds crossed when it was put there.

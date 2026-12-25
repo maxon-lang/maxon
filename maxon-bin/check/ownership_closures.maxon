@@ -119,12 +119,49 @@ function capturedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure 
 	return out
 end 'capturedPlaces'
 
+// requireLetsApart refuses each change that the closure makes of a place, one that it owns among them, which a let that it captures
+// is lent from: the closure reads the let after the change where it is called again, if not before.
+function requireLetsApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, closure ast.NodeID)
+	var slot as Count
+	if not o.closureChanges.find(closure as Count, slot: slot) then return
+	for change in o.closureChanges.valueAt(slot).clone() 'changes'
+		for i in 0 upto o.projections.count() 'lends'
+			if o.projectionAt(i).lender == ast.noLocal or not projectionOverlaps(o, p: p, ms: ms, index: i, path: change.path) then continue 'lends'
+			var lets = ast.LocalIDList.create(0)
+			lets.push(o.projectionAt(i).lender)
+			var next = 0 as Count
+			while next < lets.count() 'lets'
+				let local = lets.get(next)
+				if capturedBy(o, p: p, ms: ms, e: closure, local: local) 'captured'
+					let lent = o.projectionAt(i).clone()
+					let name = o.c.typing.localAt(local as Count).name.clone()
+					failLentHeld(o, p: p, ms: ms, site: change.site, place: pathText(o, p: p, ms: ms, path: lent.subject), holder: name.clone(), hold: LetHold.make("this closure captures '{name}' as well", ends: HoldEnd.lastUse), bound: lent.bound, root: change.path.root)
+					break 'lets'
+				end 'captured'
+				lendsOn(o, p: p, ms: ms, local: local, into: lets)
+				next = table.successor(next)
+			end 'lets'
+		end 'lends'
+	end 'changes'
+end 'requireLetsApart'
+
 // reachedPlaces are the places that the body of the closure reaches of the variable that capture borrows: each part that it
 // names by its members, or the whole variable where it uses it whole or by no name.
 function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = CapturedPlaces.create(0)
+	for place in placesIn(o, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: closure), local: capture.innerLocal) 'places'
+		addReached(out, path: place.path.rebased(capture.outerLocal), node: place.node, method: ast.noFunc)
+	end 'places'
+	if out.count() == 0 then out.push(CapturedPlace.make(AccessPath.at(capture.outerLocal), node: capture.refNode))
+	return out
+end 'reachedPlaces'
+
+// placesIn are the places that body, a list of statements, reaches of local, and the method that it calls on each.
+function placesIn(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32, local ast.LocalID) returns CapturedPlaces
+	var out = CapturedPlaces.create(0)
 	var next = ast.NodeIDList.create(0)
-	ast.pushListed(ms.tree(), ref: ast.closureExprBodyRef(ms.tree(), id: closure), out: next)
+	ast.pushListed(ms.tree(), ref: body, out: next)
+	var receivers = MethodsByReceiver.new()
 	var children = ast.ChildList.create(0)
 	var at = 0 as Count
 	while at < next.count() 'nodes'
@@ -136,9 +173,9 @@ function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure a
 			var inner as Count
 			if not o.c.typing.closures.find(e as Count, slot: inner) then continue 'nodes'
 			for taken in o.c.typing.closures.valueAt(inner).captures 'taken'
-				if taken.outerLocal != capture.innerLocal then continue 'taken'
+				if taken.outerLocal != local then continue 'taken'
 				for place in reachedPlaces(o, p: p, ms: ms, closure: e, capture: taken) 'reached'
-					addReached(out, path: place.path, node: place.node, of: capture)
+					addReached(out, path: place.path.clone(), node: place.node, method: ast.noFunc)
 				end 'reached'
 			end 'taken'
 			continue 'nodes'
@@ -146,10 +183,12 @@ function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure a
 		if writesPlace(o, ms: ms, e: e) 'place'
 			let used = usedPlace(o, p: p, ms: ms, e: e)
 			if used.isPlace() 'found'
-				if used.root == capture.innerLocal then addReached(out, path: used, node: e, of: capture)
+				if used.root == local then addReached(out, path: used, node: e, method: receivers.getOr(e as Count, fallback: ast.noFunc))
 				continue 'nodes'
 			end 'found'
 		end 'place'
+		var called as Count
+		if o.c.typing.calls.find(e as Count, slot: called) then noteReceiver(ms.tree(), e: e, call: o.c.typing.calls.valueAt(called), into: receivers)
 		ast.childrenOf(ms.tree(), id: e, out: children)
 		while children.count() > 0 'children'
 			let child = children.pop()
@@ -160,9 +199,45 @@ function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure a
 			end 'child'
 		end 'children'
 	end 'nodes'
-	if out.count() == 0 then out.push(CapturedPlace.make(AccessPath.at(capture.outerLocal), node: capture.refNode))
 	return out
-end 'reachedPlaces'
+end 'placesIn'
+
+// noteReceiver records in into the method that the call e runs, by the receiver that e names, where the call is of one method
+// whatever the receiver holds, and only reads it.
+function noteReceiver(tree ast.Tree, e ast.NodeID, call ast.CallInfo, mutates into MethodsByReceiver)
+	if call.kind != ast.CallKind.callMethod or call.intrinsic != ast.Intrinsic.intrNone or call.selfConv != ast.Convention.convLet then return
+	let receiver = ast.callReceiver(tree, e: e, kind: call.kind)
+	if receiver != 0 then into.insert(receiver as Count, value: call.fn)
+end 'noteReceiver'
+
+// addMethodReads adds to out the places that the method f reads of its receiver, which is at receiver: the parts that its body
+// reaches and those that the methods it calls on 'self' do, or all of it where the body is another module's or is not known.
+// met holds the methods that the walk is in or has left.
+function addMethodReads(mutates o Ownership, p ast.Project, ms ast.ModuleState, f ast.FuncID, receiver AccessPath, mutates met ast.FuncIDList, mutates out AccessPaths)
+	let origin = ast.noFunc if f == ast.noFunc else ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
+	if origin == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module != ms.module or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).hasBody() 'unknown'
+		out.push(receiver.clone())
+		return
+	end 'unknown'
+	if met.contains(origin) then return
+	met.push(origin)
+	let body = ast.ownBody(p, ms: ms, f: origin)
+	// A bare field name and 'self' stand for the receiver of the function being checked (selfLocalOf).
+	let checked = exchange(o.fn, value: origin)
+	let local = selfLocalOf(o, p: p, ms: ms)
+	var places = placesIn(o, p: p, ms: ms, body: body.statements, local: local)
+	places.append(placesIn(o, p: p, ms: ms, body: body.clauses, local: local))
+	o.fn = checked
+	for place in places 'places'
+		if place.method != ast.noFunc and place.path.steps.isEmpty() 'onSelf'
+			addMethodReads(o, p: p, ms: ms, f: place.method, receiver: receiver, met: met, out: out)
+			continue 'places'
+		end 'onSelf'
+		var part = receiver.clone()
+		part.steps.append(place.path.steps.clone())
+		out.push(part)
+	end 'places'
+end 'addMethodReads'
 
 // capturedHolders are what the function values that a closure with captures took hold, for the check of its body: there each is
 // the closure's own local, and so is a variable that the closure captured too, by which its places are named.
@@ -193,14 +268,13 @@ function namedInside(captures ast.CaptureList, held OwnBorrows) returns OwnBorro
 	return out
 end 'namedInside'
 
-// addReached adds the place path of the closure's own local for capture, which its body uses at node, as the same part of the
-// variable it captured, to places, unless a place there holds it.
-function addReached(mutates places CapturedPlaces, path AccessPath, node ast.NodeID, of ast.Capture)
-	let reached = path.rebased(of.outerLocal)
+// addReached adds to places the place path, which a body uses at node to call method on it, or as it is where method is none,
+// unless a place there holds it.
+function addReached(mutates places CapturedPlaces, consumes path AccessPath, node ast.NodeID, method ast.FuncID)
 	for place in places 'places'
-		if place.path.contains(reached) then return
+		if place.path.contains(path) and (place.method == ast.noFunc or place.method == method) then return
 	end 'places'
-	places.push(CapturedPlace.make(reached, node: node))
+	places.push(CapturedPlace.make(path, node: node, method: method))
 end 'addReached'
 
 // writesPlace is whether e is written as a place is, a name, a member or self, whose meaning the check recorded.

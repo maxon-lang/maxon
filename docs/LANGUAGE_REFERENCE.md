@@ -4286,6 +4286,9 @@ While a closure lives, what it borrows is not replaced: a `mutates` parameter, a
 `for mutates`, or the `self` of a union, which a method of the union may replace, is not assigned, passed `mutates` or
 changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
 since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
+Such a closure does not change what a `let` that it captures too is lent from, `first` after
+`let first = try self.names.get(0) ...` where its body changes `self.names`, whether it borrows that place or owns it (**E3186**):
+clone what the `let` is bound to.
 
 What a closure borrows is told part by part: one that names `self.names` borrows that part and leaves `self.notes` free, and one
 that names `self` alone borrows the whole. One that changes `self.names` and only reads `self.notes` borrows the second to read.
@@ -4298,7 +4301,7 @@ conditional, a `match` or a `try`, cast, or captured by another closure:
 - An `async` call lends its coroutine what its function values borrow until the await. What one reads may be read meanwhile,
   but not changed or moved (**E3943**), and what one changes is not used at all (**E3102**).
 - The body of a parallel loop that changes its own element does not call a function value that reads the array, or pass one on
-  (**E3962**), as it does not name the array: another iteration is changing it.
+  (**E3962**), as it does not read the array itself: another iteration is changing it.
 
 A parameter whose declared type is a type parameter takes no function value that borrows, with `async` or without, since generic
 code may store, clone or return what it is given (**E3925**).
@@ -7131,9 +7134,14 @@ end 'main'
 The checker proves the body safe from the borrow rules, with no run-time check:
 
 - It reads what is around it, and changes or moves only its own element and what it declares (**E3962**, which says
-  to write each iteration's result into its element and combine them after the loop). It does not name the array
-  whose elements it lends, and where it changes its element it calls no function value that reads the array and passes none on:
-  call it outside the loop, or let it capture a copy made before the loop.
+  to write each iteration's result into its element and combine them after the loop).
+- While it changes its element, the loop holds the array to be changed, as `for mutates` does, and its iterations run beside one
+  another. So the body has no read of the array in it, by whichever name it reaches it (**E3962**): the variable, a bare field, `self` or
+  the record that holds it, a method that reads it, a loop around this one, or a function value called or passed on. And no view of it
+  made before the loop is still held, nor a value that holds one, nor a loop that walks it around this one (**E3186**). Read a copy
+  made before the loop, `let copy = xs.clone()`, or end the view in a block of its own. What the body changes is told part by part: a
+  loop over `self.names` reads `self.notes`, also through a method of the same module that reads no more of `self` than that. A loop that
+  changes no element reads the array as any `for` does.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
   that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the

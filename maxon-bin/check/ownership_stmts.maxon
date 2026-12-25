@@ -1833,7 +1833,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'each'
 	end 'hold'
 	for i in 0 upto lent.count() 'lend'
-		o.lenders.push(OwnLender.make(lent.get(i), source: walked.clone(), step: PathStep.element(), since: o.projections.count()))
+		o.lenders.push(OwnLender.make(lent.get(i), source: walked.clone(), step: PathStep.element(), before: mark if ast.forStmtIsParallel(ms.tree(), id: st) else 0, since: o.projections.count()))
 	end 'lend'
 	// A source that holds a borrow and is no place, a temporary of the statement, holds what it borrows for the walk, as a
 	// local bound to it would.
@@ -2226,7 +2226,7 @@ function lendSubject(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let bindings = ownPattern(o, node: pattern).bindings.clone()
 		for (j, local) in bindings.enumerated() 'bindings'
 			if local == ast.noLocal or not ast.isMutatesBinding(ms.tree(), v: o.c.typing.localAt(local as Count)) then continue 'bindings'
-			o.lenders.push(OwnLender.make(local, source: source.clone(), step: PathStep.payload(j as Count), since: since))
+			o.lenders.push(OwnLender.make(local, source: source.clone(), step: PathStep.payload(j as Count), before: 0, since: since))
 		end 'bindings'
 	end 'patterns'
 end 'lendSubject'
@@ -2507,23 +2507,23 @@ end 'requireUnnamedCasesDroppable'
 
 // ParallelScope is a parallel loop whose body encloses the code being checked: from is its first variable (the index of
 // enumerated() comes first), and own, where it walks a place, the element each iteration is lent, as a path into that
-// place. element is the variable that is lent it, and walked the variable that the walked place is written by, or none. changed is
-// what the body leaves stale of the lets from around the loop, wherever in it that is, writes the parts of the element that the
-// body changes, and reads the places from around the loop that it reads. endsIterations is whether the loop pushed the catch that
-// the end of its iterations is.
+// place, which walked is as the loop names it. element is the variable that is lent it. changed is what the body leaves stale
+// of the lets from around the loop, wherever in it that is, writes the parts of the element that the body changes, and reads
+// the places from around the loop that it reads. endsIterations is whether the loop pushed the catch that the end of its
+// iterations is.
 type ParallelScope
 	var from as ast.LocalID
 	var element as ast.LocalID
-	var walked as ast.LocalID
 	var hasOwn as bool
+	var walked as AccessPath
 	var own as AccessPath
 	var changed as OwnStales
 	var writes as AccessPaths
 	var reads as ParallelReads
 	var endsIterations as bool
 
-	static function make(from ast.LocalID, element ast.LocalID, walked ast.LocalID, consumes own AccessPath, endsIterations bool) returns Self
-		return Self{from: from, element: element, walked: walked, hasOwn: walked != ast.noLocal, own: own, changed: OwnStales.create(0), writes: AccessPaths.create(0), reads: ParallelReads.create(0), endsIterations: endsIterations}
+	static function make(from ast.LocalID, element ast.LocalID, hasOwn bool, consumes walked AccessPath, consumes own AccessPath, endsIterations bool) returns Self
+		return Self{from: from, element: element, hasOwn: hasOwn, walked: walked, own: own, changed: OwnStales.create(0), writes: AccessPaths.create(0), reads: ParallelReads.create(0), endsIterations: endsIterations}
 	end 'make'
 
 	// isWritten is whether the body changes a part of its element that path overlaps.
@@ -2535,16 +2535,20 @@ type ParallelScope
 	end 'isWritten'
 end 'ParallelScope'
 
-// ParallelRead is a read, at site in the body of a parallel loop, of the place path from around the loop, which text names. caller
-// names the function value that reads it when it is called, and is empty where the body reads it itself.
+// ParallelRead is a read, at site in the body of a parallel loop, of the place path from around the loop, which text names. changing
+// is where a change of the same expression would be refused. method is the method that the body calls on the place, which reads no
+// more of it than its own body does, or none. caller names the function value that reads it when it is called, and is empty where
+// the body reads it itself.
 type ParallelRead
 	var path as AccessPath
 	var site as diag.U32
+	var changing as diag.U32
 	var text as String
+	var method as ast.FuncID
 	var caller as String
 
-	static function make(consumes path AccessPath, site diag.U32, consumes text String, consumes caller String) returns Self
-		return Self{path: path, site: site, text: text, caller: caller}
+	static function make(consumes path AccessPath, site diag.U32, changing diag.U32, consumes text String, method ast.FuncID, consumes caller String) returns Self
+		return Self{path: path, site: site, changing: changing, text: text, method: method, caller: caller}
 	end 'make'
 end 'ParallelRead'
 
@@ -2565,8 +2569,8 @@ function enterParallel(mutates o Ownership, p ast.Project, ms ast.ModuleState, s
 	let ends = o.catches.isEmpty() and inTestBody(o, p: p, ms: ms)
 	if ends then o.catches.push(OwnCatch.iteration(o.obliged.count(), flight: o.inFlight.count(), stale: o.stale.count()))
 	match consumes lenderOf(o, local: element) 'lender'
-		some(lender) then o.parallels.push(ParallelScope.make(first, element: element, walked: lender.source.root, own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends))
-		none then o.parallels.push(ParallelScope.make(first, element: element, walked: ast.noLocal, own: AccessPath.at(element), endsIterations: ends))
+		some(lender) then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: true, walked: lender.source.clone(), own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends))
+		none then o.parallels.push(ParallelScope.make(first, element: element, hasOwn: false, walked: AccessPath.none(), own: AccessPath.at(element), endsIterations: ends))
 	end 'lender'
 	return true
 end 'enterParallel'
@@ -2583,18 +2587,34 @@ end 'leaveParallel'
 // requireIterationsApart refuses each read of the body of the parallel loop scope that another iteration's change may meet.
 function requireIterationsApart(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope)
 	if scope.writes.isEmpty() then return
-	var walked = scope.own.clone()
-	_ = try walked.steps.pop() otherwise panic("ownership: a parallel loop lends an element that lies in no array")
-	let lends = "the parallel loop lends each element of '{pathText(o, p: p, ms: ms, path: walked)}' to its own iteration to change, so its body cannot"
+	let array = lentPlace(o, path: scope.walked)
+	let lends = "the parallel loop lends each element of '{pathText(o, p: p, ms: ms, path: scope.walked)}' to its own iteration to change, so its body cannot"
 	for read in scope.reads 'reads'
-		if not scope.isWritten(read.path) then continue 'reads'
-		if read.caller == "" 'named'
-			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} read '{read.text}', which another iteration is changing; use the loop's element, or read a copy made before the loop")
-		end 'named' else 'called'
+		if not scope.isWritten(read.path) or not meetsWrite(o, p: p, ms: ms, scope: scope, read: read) then continue 'reads'
+		// A change of the place by its own name is refused where it is made.
+		if saidAt(o, site: diag.Site.make(o.c.modID, offset: read.changing), code: diag.errParallelWrite) then continue 'reads'
+		if read.caller != "" 'called'
 			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} call {read.caller} or pass it on: it reads '{read.text}', which another iteration is changing; call it outside the loop, or let the function value capture a copy made before the loop")
-		end 'called'
+		end 'called' else if read.path.steps.count() == array.steps.count() and array.contains(read.path) 'array'
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} name '{read.text}', which another iteration is changing; use the loop's element, walk '{read.text}.enumerated()' for its index, or read a copy made before the loop")
+		end 'array' else 'around'
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} read '{read.text}', which another iteration is changing; use the loop's element, or read a copy made before the loop")
+		end 'around'
 	end 'reads'
 end 'requireIterationsApart'
+
+// meetsWrite is whether read, whose place holds what the body of scope changes, reads any of that: a method called on the place reads
+// only what its own body does.
+function meetsWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope, read ParallelRead) returns bool
+	if read.method == ast.noFunc then return true
+	var met = ast.FuncIDList.create(0)
+	var parts = AccessPaths.create(0)
+	addMethodReads(o, p: p, ms: ms, f: read.method, receiver: read.path, met: met, out: parts)
+	for part in parts 'parts'
+		if scope.isWritten(part) then return true
+	end 'parts'
+	return false
+end 'meetsWrite'
 
 // noteParallelWrite records a change or a take of path for each parallel loop around the code whose element path lies in.
 function noteParallelWrite(mutates o Ownership, path AccessPath)
@@ -2605,13 +2625,11 @@ function noteParallelWrite(mutates o Ownership, path AccessPath)
 	end 'scopes'
 end 'noteParallelWrite'
 
-// noteParallelRead records that the body of each parallel loop around the code reads path at site. A name of the variable that the
-// loop walks is refused where the body is checked (requireParallelRead).
-function noteParallelRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32)
-	for i in 0 upto o.parallels.count() 'scopes'
-		if path.root == o.parallelAt(i).walked then continue 'scopes'
-		noteOutsideRead(o, p: p, ms: ms, at: i, path: path, site: site, caller: "")
-	end 'scopes'
+// noteParallelRead records that the body of each parallel loop around the code reads path at the expression e.
+function noteParallelRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, e ast.NodeID)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: e))
+	let changing = offsetOfOwn(o, p: p, ms: ms, node: e)
+	noteOutsideRead(o, p: p, ms: ms, path: path, site: site, changing: changing, method: o.receiverOf.getOr(e as Count, fallback: ast.noFunc), caller: "")
 end 'noteParallelRead'
 
 // noteParallelCall records, for each parallel loop around the call e, what the function values that it calls or is given reach
@@ -2623,27 +2641,36 @@ function noteParallelCall(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		let written = makesClosure(o, p: p, ms: ms, e: value)
 		let caller = functionText(ms.tree(), e: value, written: written, closure: "this closure")
 		for held in borrowsOf(o, p: p, ms: ms, e: value).places 'places'
-			for i in 0 upto o.parallels.count() 'scopes'
-				noteOutsideRead(o, p: p, ms: ms, at: i, path: held.path, site: site, caller: caller)
-			end 'scopes'
+			noteOutsideRead(o, p: p, ms: ms, path: held.path, site: site, changing: site, method: ast.noFunc, caller: caller)
 		end 'places'
 	end 'functions'
 end 'noteParallelCall'
 
-// noteOutsideRead records for the parallel loop at the index at a read of path, unless it lies in what an iteration declares or in
-// the element that it is lent.
-function noteOutsideRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, at Count, path AccessPath, site diag.U32, caller String)
-	if not o.parallelAt(at).hasOwn then return
+// noteOutsideRead records a read of path for each parallel loop around the code that lends an element, unless the place lies in what
+// an iteration of that loop declares or in the element that it is lent.
+function noteOutsideRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32, changing diag.U32, method ast.FuncID, caller String)
+	for i in 0 upto o.parallels.count() 'scopes'
+		if not o.parallelAt(i).hasOwn then continue 'scopes'
+		match consumes outsidePlace(o, at: i, path: path) 'outside'
+			some(place) then o.parallelAt(i).reads.push(ParallelRead.make(lentPlace(o, path: place), site: site, changing: changing, text: pathText(o, p: p, ms: ms, path: path), method: method, caller: caller.clone()))
+			none then continue 'scopes'
+		end 'outside'
+	end 'scopes'
+end 'noteOutsideRead'
+
+// outsidePlace is the place path as the code around the parallel loop at the index at reaches it, or none where it lies in what
+// an iteration declares or in the element that it is lent, by whichever name.
+function outsidePlace(o Ownership, at Count, path AccessPath) returns Option with AccessPath
 	var place = path.clone()
 	while (place.root as Count) >= (o.parallelAt(at).from as Count) 'inside'
-		if place.root == o.parallelAt(at).element then return
+		if place.root == o.parallelAt(at).element then return Option.none
 		match consumes lenderOf(o, local: place.root) 'lender'
 			some(lender) then place = lender.through(place)
-			none then return
+			none then return Option.none
 		end 'lender'
 	end 'inside'
-	o.parallelAt(at).reads.push(ParallelRead.make(lentPlace(o, path: place), site: site, text: pathText(o, p: p, ms: ms, path: path), caller: caller.clone()))
-end 'noteOutsideRead'
+	return Option.some(place)
+end 'outsidePlace'
 
 // noteParallelChange records change, which leaves a let stale, for each parallel loop around the code that stands inside the
 // let's scope.
@@ -2667,22 +2694,12 @@ function withParallelChanges(mutates o Ownership, consumes s OwnState) returns O
 	return out
 end 'withParallelChanges'
 
-// parallelAllows is whether the bodies of the parallel loops around the code may change or move the place path: from the
-// innermost out, a place declared in a body is that iteration's own, and so is a part of the element it is lent, which
-// the body around that loop sees as a change of the place the loop walks.
+// parallelAllows is whether the bodies of the parallel loops around the code may change or move the place path: each may where it
+// lies in what its iteration declares or in the element that it is lent. An element that the body reaches through the array may
+// be another iteration's.
 function parallelAllows(o Ownership, place AccessPath) returns bool
-	if o.parallels.isEmpty() then return true
-	let path = lentPlace(o, path: place)
-	var k = o.parallels.count()
-	while k > 0 'scopes'
-		k = k - 1
-		if (path.root as Count) >= (o.parallelAt(k).from as Count) then return true
-		if not o.parallelAt(k).hasOwn or o.parallelAt(k).own.root != path.root or o.parallelAt(k).own.steps.count() > path.steps.count() 'notOwn'
-			return false
-		end 'notOwn'
-		for i in 0 upto o.parallelAt(k).own.steps.count() 'steps'
-			if not o.parallelAt(k).own.stepAt(i).same(path.stepAt(i)) then return false
-		end 'steps'
+	for i in 0 upto o.parallels.count() 'scopes'
+		if outsidePlace(o, at: i, path: place).isSome() then return false
 	end 'scopes'
 	return true
 end 'parallelAllows'

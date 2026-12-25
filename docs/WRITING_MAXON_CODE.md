@@ -970,8 +970,9 @@ end 'reset'
 
 `parallel i in a upto b 'l'`, `parallel x in xs 'l'` and `parallel (i, x) in xs.enumerated() 'l'` run the iterations at once on
 the processors. A body writes only its own element (`parallel x in xs` lends each iteration its element to change); it
-changes or moves nothing else it did not declare, and where it changes its element it calls no function value that reads the
-array (E3962), and has no `break`, `continue` or `return` (E3961). A loop walks a range of
+changes or moves nothing else it did not declare, and has no `break` or `return` (E3961). Where it changes its element it does
+not read the array, by its name, a field, `self`, a method or a function value (E3962): read a copy made before the loop. End a
+view of the array before such a loop, in a block of its own (E3186). A loop walks a range of
 integers, an `Array` or an array's `enumerated()` (E3960). `has workers n` before the label caps the processors.
 
 ### break / continue
