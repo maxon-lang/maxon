@@ -63,7 +63,7 @@
   exception that no handler takes reaches `rt.lastFault`, added as Go's `lastcontinuehandler` is, and ends as
   `fatal error: exception 0x<code> at rip=0x… diag_base=0x…` with exit 2; the entry has the system show no dialog, as Go's
   `preventErrorDialogs` does. A green thread is stopped for a preemption only with room above its guard for
-  `rt.asyncPreempt`'s frame and what it calls (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread is sent
+  `rt.asyncPreempt`'s frame (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread is sent
   to that stub only where it is not in the kernel handling an exception or a system call (Go's `preemptM`).
 - **`Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are this compiler's** (see "Tables" in SUBSET.md), where the old compiler has no table: a grow-only
   array indexed by keys of a type of its own, whose accesses at a key the table gave have no test and no `try`, and a run of its

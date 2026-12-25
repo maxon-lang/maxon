@@ -402,7 +402,7 @@ let contextSwitchFromOffset = 64 as Count
 // contextSwitchToOffset is where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
 let contextSwitchToOffset = 72 as Count
 
-// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, or finish it.
+// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, finish it or, for intentAsked, to judge the ask that stopped it.
 let contextIntentOffset = 80 as Count
 
 // contextSyscallOffset is where a thread's context holds, while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops, the syscalltick of the processor as the call began (Go's m.syscalltick), from 1, and 0 otherwise.
@@ -420,11 +420,32 @@ let contextSignalPendingOffset = 112 as Count
 // contextThreadOffset is where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
 let contextThreadOffset = 120 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
-let asyncPreemptStackBytes = 2048 as Count
+// asyncPreemptX64FrameBytes is the size of the part of x64's rt.asyncPreempt frame that its first instruction makes, the word the stop wrote the address it stopped at into its top word: a walk adds it to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's.
+let asyncPreemptX64FrameBytes = 384 as Count
 
-// contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
-let contextPreemptCodeOffset = 128 as Count
+// asyncPreemptX64PrologueBytes is how many bytes of x64's rt.asyncPreempt come before rbp points at its frame record, which holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+let asyncPreemptX64PrologueBytes = 24 as Count
+
+// asyncPreemptArm64FrameBytes is the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction, or at its release, to find the stopped code's, whose word below holds the address the stop wrote.
+let asyncPreemptArm64FrameBytes = 272 as Count
+
+// asyncPreemptArm64PrologueBytes is how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+let asyncPreemptArm64PrologueBytes = 136 as Count
+
+// asyncPreemptArm64EpilogueBytes is how many bytes of arm64's rt.asyncPreempt come after it has loaded the stopped code's frame pointer back: the release of its frame and the branch to the stopped code, at which a walk finds the stopped code by the stack pointer.
+let asyncPreemptArm64EpilogueBytes = 8 as Count
+
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+let asyncPreemptStackBytes = 512 as Count
+
+// intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
+let intentAsked = 7 as Count
+
+// preemptVectorsBytes is the room of arm64's vector registers, v0 to v31 whole, that rt.asyncPreempt saves in the thread's block and the scheduler keeps for a stopped green thread.
+let preemptVectorsBytes = 512 as Count
+
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 128 as Count
 
 // contextSignalCodeOffset is where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 let contextSignalCodeOffset = 136 as Count
@@ -483,9 +504,6 @@ let contextDyingOffset = 240 as Count
 // contextScavengingOffset is where a thread's context holds 1 while the thread runs an explicit scavenge (heapScavenge), whose own takes and frees of pages decide no release, as Go's scavengeAll marks its M for the duration.
 let contextScavengingOffset = 248 as Count
 
-// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
-let contextEndOffset = 256 as Count
-
 // threadEndNone is the word at contextEndOffset of a thread that goes on.
 let threadEndNone = 0 as Count
 
@@ -496,7 +514,7 @@ let threadEndRetires = 1 as Count
 let threadEndGone = 2 as Count
 
 // contextBytes is the size of a thread's context.
-let contextBytes = 264 as Count
+let contextBytes = 256 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -1040,6 +1058,9 @@ let schedCarveEndOffset = 248 as Count
 
 // schedCarveBytesOffset is where the scheduler's record holds the size of the next block that records are carved from, 0 before the first, under the lock.
 let schedCarveBytesOffset = 256 as Count
+
+// schedFreeVectorsOffset is where the scheduler's record holds the rooms of stopped green threads' vector registers (preemptVectorsBytes) that are free, each linked to the next by its first word, 0 for none, under the lock (Go's xRegAlloc).
+let schedFreeVectorsOffset = 288 as Count
 
 // schedFreeStackCountOffset is where the scheduler's record holds how many stacks its list of free ones holds, under the lock.
 let schedFreeStackCountOffset = 264 as Count
@@ -1596,169 +1617,172 @@ let greenWhenOffset = 64 as Count
 // greenPreemptOffset is where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt). Go's is plain; here every store is a release and every load from another thread an acquire, since the monitor's ask (askHolder) holds no lock. An ask that lands late is taken by whoever runs the record, or is made again (askAgain).
 let greenPreemptOffset = 72 as Count
 
+// greenStoppedOffset is where a green thread holds, from a stop that its ask was taken at (rt.asyncPreempt) until it runs again, that the frame of rt.asyncPreempt is on its stack: on arm64 the address of the room that keeps its vector registers (preemptVectorsBytes), elsewhere stoppedWhole, and notStopped at any other time. It is beside the words of the record that every switch to the green thread reads (execute).
+let greenStoppedOffset = 80 as Count
+
+// greenSentOffset is where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
+let greenSentOffset = 88 as Count
+
 // greenArgsOffset is where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function, or, for a call of more, the address of the argument image that holds them all.
-let greenArgsOffset = 80 as Count
+let greenArgsOffset = 96 as Count
 
 // greenArgWords is how many words of arguments a green thread holds: an async call that passes more puts every word in an argument image, which its thunk frees.
 let greenArgWords = 8 as Count
 
 // greenSwitchOffset is where a green thread holds the switch record of its stack while it does not run.
-let greenSwitchOffset = 144 as Count
+let greenSwitchOffset = 160 as Count
 
 // greenStrandOffset is where a green thread holds the root of the strand it is a member of, 0 for one that has made no coroutine and is none.
-let greenStrandOffset = 384 as Count
+let greenStrandOffset = 400 as Count
 
 // greenStrandHolderOffset is where the root of a strand holds the member that may run, 0 while each waits for something other than the strand, under the strand's lock.
-let greenStrandHolderOffset = 392 as Count
+let greenStrandHolderOffset = 408 as Count
 
 // greenStrandHeadOffset is where the root of a strand holds the first of the members that wait to run, linked through greenLinkOffset, under the strand's lock.
-let greenStrandHeadOffset = 400 as Count
+let greenStrandHeadOffset = 416 as Count
 
 // greenStrandTailOffset is where the root of a strand holds the last of the members that wait to run, under the strand's lock.
-let greenStrandTailOffset = 408 as Count
+let greenStrandTailOffset = 424 as Count
 
 // greenStrandLockOffset is where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
-let greenStrandLockOffset = 416 as Count
+let greenStrandLockOffset = 432 as Count
 
 // greenErrorOffset is where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
-let greenErrorOffset = 424 as Count
+let greenErrorOffset = 440 as Count
 
 // greenLastFailureOffset is where a green thread holds the last failure that a call of the runtime's subprocess and process rows recorded on it (setLastError), 0 while none has, as a thread holds its errno: a failure another green thread records meanwhile never replaces the one the caller reads after its call.
-let greenLastFailureOffset = 432 as Count
+let greenLastFailureOffset = 448 as Count
 
 // greenUnwantedOffset is where a coroutine holds 1 once its promise was ended with nobody to take what it gives, so its thunk does not start a function that has not started.
-let greenUnwantedOffset = 440 as Count
+let greenUnwantedOffset = 456 as Count
 
 // greenCancelOffset is where a coroutine holds 1 once it is asked to end early: its sleeps end at once; while it waits in an await before its cancel, the await's selector, tagged, which the cancel exchanges 1 for and wakes as a finish does a promise's waiter.
-let greenCancelOffset = 448 as Count
+let greenCancelOffset = 464 as Count
 
 // greenHandedOffset is where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
-let greenHandedOffset = 456 as Count
+let greenHandedOffset = 472 as Count
 
 // greenLockedOffset is where a green thread holds the context of the thread it is pinned to (Go's g.lockedm), 0 while it is pinned to none.
-let greenLockedOffset = 464 as Count
+let greenLockedOffset = 480 as Count
 
 // greenPinsOffset is where a green thread holds how many pins it holds, which nest: the last unpin frees it from its thread.
-let greenPinsOffset = 472 as Count
+let greenPinsOffset = 488 as Count
 
 // greenCpuKeptOffset is where a green thread holds 1 once it has read its CPU clock, from when each switch keeps greenCpuClockOffset; only its own thread reads and writes it.
-let greenCpuKeptOffset = 480 as Count
+let greenCpuKeptOffset = 496 as Count
 
 // greenCpuClockOffset is where a green thread holds what its CPU clock adds to the CPU time of the thread it runs on: the time of the threads it ran on before, less what the thread it runs on had used when it came to it; only its own thread reads and writes it.
-let greenCpuClockOffset = 488 as Count
+let greenCpuClockOffset = 504 as Count
 
 // greenTimerIndexOffset is where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
-let greenTimerIndexOffset = 496 as Count
+let greenTimerIndexOffset = 512 as Count
 
 // greenEventOffset is where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there, the cancel only where the address does not carry the mark of a wait that no cancel ends (eventKeptFromCancel).
-let greenEventOffset = 504 as Count
+let greenEventOffset = 520 as Count
 
 // greenServiceOffset is where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
-let greenServiceOffset = 512 as Count
+let greenServiceOffset = 528 as Count
 
 // greenMuteOffset is where a task readied from a list of slowed senders holds the entries its wake goes on to unmute; 0 otherwise.
-let greenMuteOffset = 520 as Count
+let greenMuteOffset = 536 as Count
 
 // greenMarkOffset is where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
-let greenMarkOffset = 528 as Count
+let greenMarkOffset = 544 as Count
 
 // greenSendOnOffset is where a task parked at a send holds the service whose ring of slowed senders it is on, 0 (noService) while it is on none, and 1 (sendWithdrawn) from a cancel that gave its place back until the task, let go, reads it and clears it: written, but for that clear, only under that service's lock, by the park that joins the ring and by whoever takes it off, which readies it, so that a cancel that finds it named takes it off itself (cancelSendWait).
-let greenSendOnOffset = 632 as Count
+let greenSendOnOffset = 648 as Count
 
 // greenTimerHeapOffset is where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
-let greenTimerHeapOffset = 536 as Count
+let greenTimerHeapOffset = 552 as Count
 
 // greenTimerLockOffset is where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
-let greenTimerLockOffset = 544 as Count
+let greenTimerLockOffset = 560 as Count
 
 // greenTimerKeyedOffset is where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
-let greenTimerKeyedOffset = 552 as Count
+let greenTimerKeyedOffset = 568 as Count
 
 // greenSemTimedOffset is where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
-let greenSemTimedOffset = 560 as Count
+let greenSemTimedOffset = 576 as Count
 
 // greenIdOffset is where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
-let greenIdOffset = 568 as Count
+let greenIdOffset = 584 as Count
 
 // greenHoldOffset is where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
-let greenHoldOffset = 576 as Count
+let greenHoldOffset = 592 as Count
 
 // greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
-let greenAllNextOffset = 584 as Count
+let greenAllNextOffset = 600 as Count
 
 // greenParkReasonOffset is where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
-let greenParkReasonOffset = 592 as Count
+let greenParkReasonOffset = 608 as Count
 
 // greenParkSubjectOffset is where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the record a semaphore's waiter names, the loop), written by park with the reason.
-let greenParkSubjectOffset = 600 as Count
+let greenParkSubjectOffset = 616 as Count
 
 // greenWalkOffset is where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
-let greenWalkOffset = 608 as Count
+let greenWalkOffset = 624 as Count
 
 // greenReplyServiceOffset is where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
-let greenReplyServiceOffset = 616 as Count
+let greenReplyServiceOffset = 632 as Count
 
 // greenReplyBodyOffset is where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
-let greenReplyBodyOffset = 624 as Count
+let greenReplyBodyOffset = 640 as Count
 
 // greenHeapAllocsOffset is where a green thread holds what its count of allocations adds to the count of the heap of the thread it runs on: what the heaps it ran on before counted while it ran, less what the heap it runs on had counted when it came to it; only its own thread reads and writes it.
-let greenHeapAllocsOffset = 640 as Count
+let greenHeapAllocsOffset = 656 as Count
 
 // greenHeapFreesOffset is where a green thread holds what its count of frees adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
-let greenHeapFreesOffset = 648 as Count
+let greenHeapFreesOffset = 664 as Count
 
 // greenHeapBytesOffset is where a green thread holds what its count of bytes allocated adds to the count of the heap of the thread it runs on, as greenHeapAllocsOffset holds of allocations.
-let greenHeapBytesOffset = 656 as Count
+let greenHeapBytesOffset = 672 as Count
 
 // greenParkedAtOffset is where a green thread holds the scheduler's clock (schedClockOffset) as its last park read it, Go's g.waitsince, which only the dump of the runtime's state reads: how long a green thread that waits has waited, to within the monitor's longest sleep.
-let greenParkedAtOffset = 664 as Count
+let greenParkedAtOffset = 680 as Count
 
 // greenChildrenOffset is where a green thread holds the first of its cancel children, linked through greenSiblingNextOffset, 0 (noGreen) for none, under its children lock.
-let greenChildrenOffset = 672 as Count
+let greenChildrenOffset = 688 as Count
 
 // greenChildrenLockOffset is where a green thread holds the lock of its cancel children (Go's cancelCtx.mu): 1 while a thread holds it. It guards the list, and each child's parent and sibling words. It comes before every other lock of the runtime's, and a parent's before its child's: a cascade holds the lock of every list on its path down while it ends each child's waits, which take the others.
-let greenChildrenLockOffset = 680 as Count
+let greenChildrenLockOffset = 696 as Count
 
 // greenCancelParentOffset is where a cancel child holds the green thread it is attached to, 0 (noGreen) while it is none's, written under that parent's children lock.
-let greenCancelParentOffset = 688 as Count
+let greenCancelParentOffset = 704 as Count
 
 // greenSiblingNextOffset is where a cancel child holds the next of its parent's children, 0 for the last, under the parent's children lock.
-let greenSiblingNextOffset = 696 as Count
+let greenSiblingNextOffset = 712 as Count
 
 // greenSiblingPrevOffset is where a cancel child holds the one before it among its parent's children, 0 for the first, under the parent's children lock.
-let greenSiblingPrevOffset = 704 as Count
+let greenSiblingPrevOffset = 720 as Count
 
 // greenDropHeadOffset is where a green thread holds the first of the promises its drops have cancelled and not settled (asyncDrop), linked through greenDropLinkOffset, 0 (noGreen) for none.
-let greenDropHeadOffset = 712 as Count
+let greenDropHeadOffset = 728 as Count
 
 // greenDropTailOffset is where a green thread holds the last of the promises its drops have cancelled and not settled, 0 (noGreen) for none.
-let greenDropTailOffset = 720 as Count
+let greenDropTailOffset = 736 as Count
 
 // greenDropLinkOffset is where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
-let greenDropLinkOffset = 728 as Count
+let greenDropLinkOffset = 744 as Count
 
 // greenDropSettleOffset is where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
-let greenDropSettleOffset = 736 as Count
+let greenDropSettleOffset = 752 as Count
 
 // greenPartOffset is where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
-let greenPartOffset = 744 as Count
+let greenPartOffset = 760 as Count
 
 // greenSemWaiterOffset is where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
-let greenSemWaiterOffset = 752 as Count
+let greenSemWaiterOffset = 768 as Count
 
 // greenReturnSlotOffset is where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
-let greenReturnSlotOffset = 792 as Count
+let greenReturnSlotOffset = 808 as Count
 
 // greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
-let greenReturnToOffset = 800 as Count
+let greenReturnToOffset = 816 as Count
 
 // greenWatchOffset is where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
-let greenWatchOffset = 808 as Count
+let greenWatchOffset = 824 as Count
 
-// greenSentOffset is where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
-let greenSentOffset = 816 as Count
-
-// greenBytes is the size of a green thread's record, a multiple of 16 bytes.
+// greenBytes is the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 let greenBytes = 832 as Count
 
 // semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
@@ -2106,8 +2130,11 @@ let threadBlockParkOffset = 2512 as Count
 // threadBlockSemWaiterOffset is where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
 let threadBlockSemWaiterOffset = 2520 as Count
 
-// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note and its entry in the queue of a semaphore.
-let threadBlockBytes = 2568 as Count
+// threadBlockVectorsOffset is where a thread's block holds the vector registers of the code that rt.asyncPreempt stopped on arm64, preemptVectorsBytes of them, from the stub's save until its restore on the thread that the green thread goes on on, or the scheduler's copy (Go's xRegPerP.scratch): 512 bytes that no stack of a green thread needs to have. x64 leaves it alone.
+let threadBlockVectorsOffset = 2568 as Count
+
+// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note its entry in the queue of a semaphore and the vector registers of stopped code.
+let threadBlockBytes = 3080 as Count
 
 // windowsEntryKeyOffset is where an OVERLAPPED_ENTRY holds the completion key.
 let windowsEntryKeyOffset = 0 as Count

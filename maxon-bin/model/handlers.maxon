@@ -150,8 +150,8 @@ end 'interruptHandler'
 
 // asyncPreempt is rt.asyncPreempt, entered with the stack pointer of the stopped code, the word below which holds the address it
 // was stopped at: its frame record above the flags, every general register but the stack pointer and rbp, and every xmm
-// register, a call of the code that contextPreemptCodeOffset of the context names with the context, which parks the green
-// thread, and every register loaded back, the frame left and a return through that word.
+// register, a switch to the scheduler of the thread with intentAsked, which judges the ask, and once the green thread is switched back
+// to, every register loaded back, the frame left and a return through that word.
 function asyncPreempt(mutates m Machine, step Count, start Count)
 	let record = ir.wrapSub(asyncPreemptX64FrameBytes, b: wordsPast(0, words: 2))
 	if step == stubStart 'start'
@@ -162,7 +162,12 @@ function asyncPreempt(mutates m Machine, step Count, start Count)
 		m.push(preemptFlags)
 		preemptRegisters(m, saves: true)
 		let context = m.threadContext()
-		callCodeAt(m, record: context, offset: contextPreemptCodeOffset, first: context, start: start, returned: handlerCallReturned)
+		let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
+		m.storeWord(ir.wrapAdd(context, b: contextSwitchFromOffset), value: ir.wrapAdd(green, b: greenSwitchOffset))
+		let scheduler = m.loadWord(ir.wrapAdd(context, b: contextSchedSwitchOffset))
+		m.storeWord(ir.wrapAdd(context, b: contextSwitchToOffset), value: scheduler)
+		m.storeWord(ir.wrapAdd(context, b: contextIntentOffset), value: intentAsked)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStackSwitch), first: ir.wrapAdd(context, b: contextSwitchFromOffset), second: Option.none, start: start, step: handlerCallReturned)
 		return
 	end 'start'
 	if step != handlerCallReturned 'inside'
