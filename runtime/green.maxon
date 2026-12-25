@@ -50,7 +50,7 @@ let intentNoProc = 5 as Count
 
 let intentGoyield = 6 as Count
 
-// What a green thread's greenStoppedOffset holds while no frame of rt.asyncPreempt is on its stack, and on x64, whose frame holds every
+// What a green thread's greenResultOffset holds while no frame of rt.asyncPreempt is on its stack, and on x64, whose frame holds every
 // register, while one is.
 let notStopped = 0 as Count
 
@@ -591,7 +591,7 @@ function execute(context Count, entry Count, inherit bool)
 		stepProgress(proc)
 		if not inherits then stepCount(proc, offset: procSchedTickOffset)
 		if __Raw.loadWord(g, offset: greenStackOffset) == noStack then giveStack(thread, g: g)
-		if __Raw.loadWord(g, offset: greenStoppedOffset) != notStopped then resumeStopped(thread, scheduler: scheduler, g: g)
+		if __Raw.loadWord(g, offset: greenResultOffset) != notStopped then resumeStopped(thread, scheduler: scheduler, g: g)
 		schedTrace(traceGoStart, subject: g)
 		runLogOpen(scheduler, proc: proc, g: g)
 		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set if inherits and sliceAsked(proc) else unset)
@@ -669,19 +669,19 @@ function keepStopped(context Count, scheduler Count, g Count)
 	#if arch(arm64)
 		let vectors = takeVectorsRoom(scheduler)
 		moveVectors(__Raw.wrappingAdd(threadBlock(context), right: threadBlockVectorsOffset), to: vectors)
-		__Raw.storeWord(g, offset: greenStoppedOffset, value: vectors)
+		__Raw.storeWord(g, offset: greenResultOffset, value: vectors)
 	#else
-		__Raw.storeWord(g, offset: greenStoppedOffset, value: stoppedWhole)
+		__Raw.storeWord(g, offset: greenResultOffset, value: stoppedWhole)
 	#endif
 end 'keepStopped'
 
 function resumeStopped(context Count, scheduler Count, g Count)
 	#if arch(arm64)
-		let vectors = __Raw.loadWord(g, offset: greenStoppedOffset)
+		let vectors = __Raw.loadWord(g, offset: greenResultOffset)
 		moveVectors(vectors, to: __Raw.wrappingAdd(threadBlock(context), right: threadBlockVectorsOffset))
 		putVectorsRoom(scheduler, vectors: vectors)
 	#endif
-	__Raw.storeWord(g, offset: greenStoppedOffset, value: notStopped)
+	__Raw.storeWord(g, offset: greenResultOffset, value: notStopped)
 	shiftGreenClock(g, arriving: true)
 	shiftGreenHeap(context, g: g, arriving: true)
 end 'resumeStopped'
@@ -973,9 +973,10 @@ end 'unlinkPin'
 function greenMain(g Count)
 	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 	let result = __Raw.callCode1(__Raw.loadWord(g, offset: greenCodeOffset), arg1: __Raw.loadWord(g, offset: greenArgOffset))
-	__Raw.storeWord(g, offset: greenResultOffset, value: result)
 	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then runTurn(g)
 	if __Raw.loadWord(g, offset: greenStrandOffset) == g then strandRelease(__Raw.threadContext(), root: g, g: g)
+	// Only now, when nothing runs on the green thread any more: a switch back to it would take the word for a stop's (execute).
+	__Raw.storeWord(g, offset: greenResultOffset, value: result)
 	switchToScheduler(__Raw.threadContext(), intent: intentFinish)
 	panic("a finished green thread ran again")
 end 'greenMain'
