@@ -24,7 +24,7 @@ let offStackReaders = ["capturedStack", "dumpThreads", "failingStart", "leftGree
 let restingReaders = ["closeStack", "dumpGreenStack", "finished", "giveStack", "hasRoom", "keepStack", "releaseStack", "shareStack"]
 
 // moveWriters are the move itself, which changes every word that names a place in the stack.
-let moveWriters = ["grownClass", "stackGrown", "stackIs", "stackMoved"]
+let moveWriters = ["goneOver", "grownClass", "shrinkStack", "shrunkClass", "stackGrown", "stackIs", "stackMoved", "stackShrunk"]
 
 // fixedReaders read of a stack that never moves: a thread's own, or its signals'.
 let fixedReaders = ["listAlone", "startThread", "threadStack", "unmapSignalStack", "workerFrame"]
@@ -187,27 +187,30 @@ end 'a function that sleeps on its thread s sema asks for its whole depth at its
 
 // growthLeavesOut are functions that the growth of a stack may not reach. The function whose stack grows may be one of them, half way
 // through what only its thread writes: the heap's lists, the timespec of the thread's block, a park. endingCalls are those that end the
-// program or stop the thread for good.
+// program or stop the thread for good, so that nothing which they call matters.
 let growthLeavesOut = ["alloc", "allocUncounted", "free", "freeUncounted", "nanotime", "sleepMicros", "enterBlocking", "park", "greenPark"]
 
 let endingCalls = ["runtimeFatal", "stackOverflowed", "lockFatal", "freezeStop", "pagesOutOfMemory", "pagesRefused"]
 
-test 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
-	let lines = runtimeLines()
-	for system in hostSystems 'systems'
+// Reached are the functions of the runtime that the code of some reaches by its calls, each with the way that led there.
+type Reached
+	export var names as StringArray
+	export var ways as StringArray
+
+	// from are those that roots reach on a system, the roots too, but what endingCalls call.
+	static function from(consumes roots StringArray, lines RuntimeLines, system String) returns Self
 		var declared = StringArray.create(0)
 		for line in lines 'names'
 			if line.within != "" and line.systems.contains(system) and not declared.contains(line.within) then declared.push(line.within.clone())
 		end 'names'
-		var reached = ["stackGrown"] as StringArray
-		var ways = ["stackGrown"] as StringArray
+		var ways = roots.clone()
+		var reached = roots
 		var next = 0 as Count
 		while next < reached.count() 'walk'
 			let within = reached.get(next).clone()
-			let way = ways.get(next).clone()
+			let way = (try ways.get(next) otherwise panic("runtime stacks: a function that is reached with no way")).clone()
 			next = next + 1
 			if endingCalls.contains(within) then continue 'walk'
-			if growthLeavesOut.contains(within) then panic("runtime stacks: {system}: {within} is reached from the growth of a stack: {way}")
 			for line in lines 'calls'
 				if line.within != within or not line.systems.contains(system) or line.code.trim().startsWith(functionKeyword) then continue 'calls'
 				for part in line.code.replace("__Raw.codeAddress(\"", with: "").replace("\")", with: "(").split("(") 'parts'
@@ -219,11 +222,42 @@ test 'the growth of a stack reaches nothing that the function which grows may be
 				end 'parts'
 			end 'calls'
 		end 'walk'
+		return Self{names: reached, ways: ways}
+	end 'from'
+
+	// refuse ends the test where one of forbidden is reached.
+	function refuse(forbidden StringArray, system String, what String)
+		for (i, name) in names.enumerated() 'reached'
+			if not forbidden.contains(name) then continue 'reached'
+			let way = try ways.get(i as Count) otherwise panic("runtime stacks: a function that is reached with no way")
+			panic("runtime stacks: {system}: {name} is reached from {what}: {way}")
+		end 'reached'
+	end 'refuse'
+end 'Reached'
+
+test 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
+	let lines = runtimeLines()
+	for system in hostSystems 'systems'
+		let growth = Reached.from(["stackGrown", "stackShrunk"] as StringArray, lines: lines, system: system)
+		growth.refuse(growthLeavesOut, system: system, what: "the growth of a stack")
 		for name in ["mappedStack", "releaseStack", "countedAlloc", "countedFree", "lock2"] 'must'
-			if not reached.contains(name) then panic("runtime stacks: {system}: the growth of a stack reaches only {reached.joined(separator: " ")}, not {name}")
+			if not growth.names.contains(name) then panic("runtime stacks: {system}: the growth of a stack reaches only {growth.names.joined(separator: " ")}, not {name}")
 		end 'must'
 	end 'systems'
 end 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
+
+test 'a function that asks for its whole depth never parks, which would give its room away'
+	let lines = runtimeLines()
+	var asks = StringArray.create(0)
+	for line in lines 'asks'
+		if (namesWord(line.code, name: "askWholeStack") or namesWord(line.code, name: "calleeStackDepth")) and not asks.contains(line.within) then asks.push(line.within.clone())
+	end 'asks'
+	for system in hostSystems 'systems'
+		Reached.from(asks.clone(), lines: lines, system: system).refuse(["shrinkStack"] as StringArray, system: system, what: "a function that asks for its whole depth")
+	end 'systems'
+	if Reached.from(["parkGreen"] as StringArray, lines: lines, system: "Linux").names.contains("shrinkStack") then return
+	panic("runtime stacks: a park does not reach shrinkStack")
+end 'a function that asks for its whole depth never parks, which would give its room away'
 
 // lastWord is the name that a text ends with, "" for none.
 function lastWord(text String) returns String

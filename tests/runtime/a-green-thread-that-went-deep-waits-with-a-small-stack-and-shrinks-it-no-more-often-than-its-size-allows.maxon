@@ -1,0 +1,94 @@
+// A green thread that has gone deep gives up what it does not use of its stack at its next park, and the block that its area keeps. One that
+// goes deep again before each park grows its stack anew after each time it shrank, so it may shrink again only once the scheduler's clock has
+// gone on by a time that its size gives (shrinkRestShift). The monitor is held here, which alone moves that clock on, so the stack shrinks
+// once in many rounds, and then once more as the clock is set on.
+// with: runtime/watches
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+//> deep: over 64 KiB, waiting: at most 16 KiB, no block of the area kept
+//> 200 rounds with the clock still: the stack shrank 0 times more
+//> with the clock moved on: 1 time
+
+let testDepth = 1000 as Count
+
+let testRounds = 200 as Count
+
+let testDeepBytes = 65536 as Count
+
+let testWaitingBytes = 16384 as Count
+
+// testRestNanos is more than a stack of the sizes here waits to shrink again.
+let testRestNanos = 1000000000 as Count
+
+let testObjectBytes = 64 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		let g = greenSpawn(__Raw.codeAddress("testGoesDeep"))
+		greenReady(g)
+		testSwitched(g)
+		let bytes = spanBytes(switchedStackSpan(g))
+		print("waiting: {"at most 16 KiB" if bytes <= testWaitingBytes else "{bytes}"}, {"no block" if __Raw.loadWord(greenArea(g), offset: stackRecordAreaSpareOffset) == noAreaBlock else "a block"} of the area kept\n")
+		print("{testRounds} rounds with the clock still: the stack shrank {testShrinks(g, rounds: testRounds)} times more\n")
+		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedClockOffset), right: testRestNanos))
+		print("with the clock moved on: {testShrinks(g, rounds: testRounds)} time\n")
+		greenSetArgument(g, index: 0, value: set)
+		greenReady(g)
+		_ = greenAwait(g)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testShrinks is in how many of a number of rounds, in each of which the green thread goes deep and parks, its stack is small after.
+	function testShrinks(g Count, rounds Count) returns Count
+		var shrinks = 0 as Count
+		for _ in 0 upto rounds 'rounds'
+			greenReady(g)
+			testSwitched(g)
+			if spanBytes(switchedStackSpan(g)) <= testWaitingBytes then shrinks = __Raw.wrappingAdd(shrinks, right: 1)
+		end 'rounds'
+		return shrinks
+	end 'testShrinks'
+
+	// testSwitched has the other green thread run until it has parked again.
+	function testSwitched(g Count)
+		while __Raw.loadAcquire(g, offset: greenStatusOffset) != greenWaiting 'runs'
+			greenYield()
+		end 'runs'
+	end 'testSwitched'
+
+	function testGoesDeep(g Count) returns Count
+		greenSetArgument(g, index: 0, value: unset)
+		var told = false
+		while greenArgument(g, index: 0) != set 'rounds'
+			if testDown(testDepth) != testDepth then panic("a level is lost")
+			if not told then write(standardOutputStream, text: "deep: {"over 64 KiB" if spanBytes(switchedStackSpan(g)) > testDeepBytes else "{spanBytes(switchedStackSpan(g))}"}, ")
+			told = true
+			greenPark(awaitsWaitReason, subject: noParkSubject)
+		end 'rounds'
+		return 0
+	end 'testGoesDeep'
+
+	// testDown takes as much of the stack as of its area, whose object it gives to a function.
+	function testDown(n Count) returns Count
+		if n == 0 then return 0
+		let object = __Raw.frameBuffer(testObjectBytes)
+		let kept = __Raw.frameBuffer(testObjectBytes)
+		testFill(object, value: n)
+		__Raw.storeWord(kept, offset: 0, value: n)
+		let below = testDown(__Raw.wrappingSub(n, right: 1))
+		if __Raw.loadWord(object, offset: 0) != __Raw.loadWord(kept, offset: 0) then panic("an object of a frame is written over")
+		return __Raw.wrappingAdd(below, right: 1)
+	end 'testDown'
+
+	function testFill(object Count, value Count)
+		__Raw.storeWord(object, offset: 0, value: value)
+	end 'testFill'
+#endif

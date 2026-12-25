@@ -1,0 +1,47 @@
+//> 40 rounds, every part read what it was lent
+// A coroutine goes deep, comes back and lends two locals of its frame to the parts of a parallel loop. It waits for the others at the loop's
+// end, and its stack goes over to a small one there, while they still read the locals and write to them.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+type Limits
+	export var low as Num
+	export var high as Num
+
+	static function from(low Num) returns Self
+		return Self{low: low, high: try low + 7 otherwise 0}
+	end 'from'
+end 'Limits'
+
+function deep(n Num) returns Num
+	if n == 0 then return 0
+	return (try deep(n - 1) + 1 otherwise 0)
+end 'deep'
+
+function round(at Num) returns bool
+	if deep(3000) != 3000 then return false
+	let limits = Limits.from(at)
+	var out = Nums.filled(16, value: 0)
+	parallel (i, slot) in out.enumerated() 'parts'
+		sleep(1 if i mod 3 == 0 else 0)
+		Scheduler.yield()
+		slot = try limits.low + limits.high otherwise 0
+	end 'parts'
+	var right = true
+	for x in out 'each'
+		right = right and x == limits.low + limits.high
+	end 'each'
+	return right
+end 'round'
+
+function main() returns ExitCode
+	var right = true
+	for at in 0 upto 40 'rounds'
+		let went = await async round(at)
+		right = right and went
+	end 'rounds'
+	print("40 rounds, {"every part read what it was lent" if right else "a part read something else"}\n")
+	return 0
+end 'main'

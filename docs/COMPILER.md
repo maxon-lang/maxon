@@ -8952,6 +8952,7 @@ are a `Count`:
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows |
 | `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows |
+| `__Raw.moveStack(code, arg1)` | `rt.moveStack`: runs a function of the runtime on the worker's stack that may have the running green thread's stack go over to another; it is given the word and the lowest address of that stack that holds anything, and gives how far the stack has moved |
 | `__Raw.stackDoublingsAddress()` | the address of `g.stackDoublings`, how many times the stack that a green thread starts with is doubled first: 0 but in a run of the machine model |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
@@ -9388,6 +9389,13 @@ debugger keeps a trap at the start of that function, and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
 growth, so it doubles the first stack eleven times (`g.stackDoublings`).
 
+- **A park shrinks the stack** (`shrinkStack`), as Go's collection does. The green thread runs `stackShrunk` through `rt.moveStack` before it
+  switches to its thread's scheduler: a stack that it uses less than a quarter of, with the room under the limit, is halved until it uses
+  more, in one move, and the block that its area keeps goes back. Its status says all the while that it runs, so a ready that comes is the
+  permit of the park. After that no park shrinks it again before 64 ns for each byte of the stack that it left have passed
+  (`shrinkRestShift`), which holds the copies of one that goes deep between any two parks near a hundredth of its time. A green
+  thread that has nothing to give up pays one compare a park (`greenShrinkAtOffset`): only a growth, or a block linked to its area,
+  has its parks look. 10,000 green threads that each went 64 KiB deep once hold 52 MB as they wait, where their large stacks would be 637 MB.
 - **Where stacks come from** (`runtime/stackpool.maxon`, Go's `stackalloc`). A stack is memory of the page heap with no mapping and no guard of
   its own, so memory alone bounds how many green threads there are. A processor caches the free stacks of the first size and the
   next three, 32 KiB of each, with no lock. Under that the stacks smaller than a page of the page heap, 8 KiB, come from the scheduler's lists,
