@@ -1,0 +1,134 @@
+// Where a kill comes as a stop takes, macOS can suspend the process with the kill pending. Every end sends the kill again until the
+// process's exit has begun (killConfirmed), so each is complete, and no member of it runs on to the end's bound: a wait that a `RunEnd`
+// ended, the end of an open process's tree, whose root leads a group or not, and the end of the descendants. The discard of an anchor that
+// is held at its entry, whose wait has no bound, sends it again too. No timing loses a kill for certain, so a hold has the first kill of
+// each process reach nothing (testLoseKills).
+// with: runtime/ends
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+//> a wait that a RunEnd ended: timeout
+//> the exit of its child: ended by signal 9 (SIGKILL)
+//> the end of an open tree whose root leads its group: 0
+//> the end of an open tree whose root leads no group: 0
+//> the end of the descendants is complete: true
+//> the end of the descendants named its member: true
+//> an anchor of another image: the program's file was replaced
+
+let memberLine = "member"
+
+let anotherProgram = "/usr/bin/true"
+
+let holderEndsWithinMs = 30000 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	runEnded(rendezvous)
+	let leader = sleeperStarted(0)
+	print("the end of an open tree whose root leads its group: {treeEnded(leader)}\n")
+	let holder = sleeperStarted(0)
+	print("the end of an open tree whose root leads no group: {treeEnded(sleeperStarted(holder))}\n")
+	if not killedWhole(holder, ms: holderEndsWithinMs) then panic("the leader of the group did not end")
+	endedChildReaped(holder)
+	descendantsEnded(rendezvous)
+	print("an anchor of another image: {anchorDiscardSaid()}\n")
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function killsLost()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testLoseKills)
+end 'killsLost'
+
+function killsTake()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+end 'killsTake'
+
+// runEnded ends a run whose child is held at the rendezvous by a RunEnd.
+function runEnded(rendezvous Count)
+	let own = try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [awaitVerb.clone(), portOfRendezvous(rendezvous), memberLine.clone()]) otherwise panic("the child did not start")
+	let member = heldMember(rendezvous, line: memberLine, step: "a run's child")
+	let runEnd = spawn RunEnd.create()
+	try child.setRunEnd(Option.some(runEnd.handle)) otherwise panic("the run was not bound to its RunEnd")
+	killsLost()
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	_ = await ending
+	print("a wait that a RunEnd ended: {waitSaid(child)}\n")
+	killsTake()
+	// A child that the end left running exits here, so that the wait for its exit has one to tell of.
+	memberLetGo(member)
+	let found = try child.waitExit() otherwise panic("the child's exit cannot be waited for")
+	print("the exit of its child: {exitSaid(found)}\n")
+	child.release()
+	runEnd.stop()
+end 'runEnded'
+
+function waitSaid(child StreamingSubprocess) returns String
+	let status = try child.wait() otherwise (e) 'thrown'
+		return e.name.clone()
+	end 'thrown'
+	return status.description()
+end 'waitSaid'
+
+function exitSaid(found ProcessWait) returns String
+	return match found 'found'
+		ended(status) gives match status 'status'
+			value(how) gives how.description()
+			ended or
+			denied or
+			unsupported gives "not told"
+		end 'status'
+		stillRunning gives "still running"
+	end 'found'
+end 'exitSaid'
+
+// sleeperStarted is the id of a sleeper in a group, or in one that it leads for 0.
+function sleeperStarted(group Count) returns Count
+	let pid = sleeperSpawn(group)
+	if failed(pid) then panic("the sleeper did not start: {errnoOf(pid)}")
+	return pid
+end 'sleeperStarted'
+
+// treeEnded is what the end of the tree of a sleeper answers, which this program then reaps.
+function treeEnded(pid Count) returns Count
+	let open = opened(pid)
+	killsLost()
+	let answer = osProcessEndTree(open)
+	killsTake()
+	osProcessClose(open)
+	if answer != 0 then _ = signalProcess(pid, signal: macosSigkill)
+	endedChildReaped(pid)
+	return answer
+end 'treeEnded'
+
+function descendantsEnded(rendezvous Count)
+	let pid = spawnMember(memberLine, rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: memberLine, step: "a descendant")
+	let ending = endBegun(testLoseKills)
+	endReturned(ending)
+	print("the end of the descendants is complete: {completeOrSaid(ending)}\n")
+	print("the end of the descendants named its member: {endNames(ending, pid: pid)}\n")
+	endDropped(ending)
+	memberLetGo(member)
+end 'descendantsEnded'
+
+// anchorDiscardSaid starts a program that is not this one's held at its entry, as a run's start does an anchor, and says what the start
+// makes of it, once it has discarded it.
+function anchorDiscardSaid() returns String
+	let identity = __Raw.frameBuffer(fileIdentityBytes)
+	if imageIdentity(osProcessId(), identity: identity) != 0 then panic("the program's image is unread")
+	let vector = anchorVector(anotherProgram, brokers: false)
+	let input = openNullDevice()
+	if failed(input) then panic("the null device did not open")
+	let path = __Raw.loadWord(vector, offset: 0)
+	let pid = groupSpawn(path, vector: vector, input: input, start: input, group: leadsOwnGroup, hold: GroupHold.held)
+	if failed(pid) then panic("{anotherProgram} did not start: {errnoOf(pid)}")
+	closeFd(input)
+	killsLost()
+	let failure = anchorLetRun(pid, identity: identity, count: anchorArguments, path: path)
+	killsTake()
+	freeUncounted(vector)
+	return "the program's file was replaced" if failure == imageFailure() else "failure {failure}"
+end 'anchorDiscardSaid'

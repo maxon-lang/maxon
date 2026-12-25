@@ -2705,7 +2705,9 @@
   ended (the program closes it once the child's spawn has returned, or, for a broker of the terminal, once the child has ended) and
   its group has no live member but itself. It ignores every signal but those of its own faults, so that a `kill 0` of the child
   leaves it to end the tree. It is ended with its group, and is answered by no end, as a Linux reaper is not. A run's end watches the child's end through the dump grace without reaping it, then
-  stops, kills and waits for every member, and reaps the child last (`runTreeEnded`). A start whose child ran but whose exit the
+  stops, kills and waits for every member, and reaps the child last (`runTreeEnded`). Where a kill comes as a stop
+  takes, macOS can suspend the process with the kill pending, so an end sends each kill again until the process's exit has begun
+  (`killConfirmed`). A start whose child ran but whose exit the
   kqueue refused to watch ends the child's tree by that one end and reaps it (`endAndReap`), then fails: `spawnFailed` where the end
   finished, and where it did not the runtime's -3, which the library throws as `treeNotEnded` with the cause
   `TreeEndCause.start`, since processes the child started may still run. A stop that meets a process inside its exec
