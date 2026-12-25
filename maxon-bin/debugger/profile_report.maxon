@@ -25,10 +25,6 @@ let unreadableStackName = "[unreadable stack]"
 
 let noCaptureName = "[no capture]"
 
-// noCaptureIdentity is the stack of every thread's samples that no capture found, one row for them all: no thread's id and no
-// stack pointer is it.
-let noCaptureIdentity = 0 as Count
-
 // heaviestShareDivisor bounds what one capture may carry, this fraction of the samples: a thread caught seldom beside what it
 // ran has heavy captures, and a heavier one would decide a share by where that single reading fell.
 let heaviestShareDivisor = 20 as Count
@@ -229,6 +225,28 @@ end 'ProfileFrame'
 
 export typealias ProfileFrames = Array with ProfileFrame
 
+// StackIdentity tells the charges of one stack from those of every other.
+union StackIdentity
+	// walked is a stack whose walk reached its start, by where its outermost frame stands, which is the stack's own while it
+	// lives.
+	walked(outermost StackPlace)
+	// thread is a stack known by its thread alone: unreadable, or a walk that found no frame or stopped short.
+	thread(id Count)
+	// bucket is a row of a heap profile.
+	bucket(index Count)
+	// uncaptured is every thread's samples that no capture found, one row for them all.
+	uncaptured
+
+	function key() returns String
+		return match self 'identity'
+			walked(outermost) gives outermost.key()
+			thread(id) gives "thread {id}, unwalked"
+			bucket(index) gives "bucket {index}"
+			uncaptured gives "no capture"
+		end 'identity'
+	end 'key'
+end 'StackIdentity'
+
 // ChargedStack is one charge of a logical stack: a thread's captures of it, a thread's samples that no capture found, or one
 // heap bucket, frames outermost first with at least one frame, and what it is charged: a count for each column of the report,
 // the weight first.
@@ -237,7 +255,7 @@ type ChargedStack
 	// values is the charge, one count for each column; the weight is at least 1.
 	var values as ProfileCounts
 	// identity is equal for the charges of one stack, an OS thread's or a green thread's, and tells it from every other.
-	var identity as Count
+	var identity as StackIdentity
 	// truncated is whether the walk stopped at its frame limit, so the outermost frames are missing.
 	var truncated as bool
 	// unreadable is whether the hold gave no registers, so frames is the one frame ProfileFrame.unreadable.
@@ -247,12 +265,12 @@ type ChargedStack
 	var captures as Count
 	var heaviest as Count
 
-	static function make(consumes frames ProfileFrames, consumes values ProfileCounts, identity Count, truncated bool) returns ChargedStack
+	static function make(consumes frames ProfileFrames, consumes values ProfileCounts, consumes identity StackIdentity, truncated bool) returns ChargedStack
 		let weight = weightOf(values)
 		return ChargedStack{frames: frames, values: values, identity: identity, truncated: truncated, unreadable: false, captures: 1, heaviest: weight}
 	end 'make'
 
-	static function unreadableStack(consumes values ProfileCounts, identity Count) returns ChargedStack
+	static function unreadableStack(consumes values ProfileCounts, consumes identity StackIdentity) returns ChargedStack
 		var frames = ProfileFrames.create(0)
 		frames.push(ProfileFrame.unreadable())
 		var charged = ChargedStack.make(frames, values: values, identity: identity, truncated: false)
@@ -264,7 +282,7 @@ type ChargedStack
 	static function uncaptured(consumes values ProfileCounts) returns ChargedStack
 		var frames = ProfileFrames.create(0)
 		frames.push(ProfileFrame.noCapture())
-		var charged = ChargedStack.make(frames, values: values, identity: noCaptureIdentity, truncated: false)
+		var charged = ChargedStack.make(frames, values: values, identity: StackIdentity.uncaptured, truncated: false)
 		charged.sharedOver(0, carrying: 0)
 		return charged
 	end 'uncaptured'
@@ -435,7 +453,7 @@ type ProfileAccumulator
 	var nodeDepths as ProfileCounts
 	var nodeValues as ProfileCounts
 	var nodeSelf as ProfileCounts
-	var stackOf as table.IntMap with Count
+	var stackOf as table.StringMap with Count
 	var stackRoots as StringArray
 	var stackValues as ProfileCounts
 	var totals as ProfileCounts
@@ -463,7 +481,7 @@ type ProfileAccumulator
 		let width = columns.count()
 		var totals = ProfileCounts.create(0)
 		growRow(totals, width: width)
-		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.IntMap.new(), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, added: 0, captures: 0, heaviest: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
+		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.StringMap.new(), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, added: 0, captures: 0, heaviest: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
 	end 'over'
 
 	// add takes one charge. Every charge is in the tables, so that their rows add up to the totals; a stack whose frames are all
@@ -499,7 +517,7 @@ type ProfileAccumulator
 			end 'leafFrame'
 			parent = Option.some(node)
 		end 'frames'
-		self.chargeStack(stack.identity, root: outermostNamedFrame(stack.frames), values: stack.values)
+		self.chargeStack(stack.identity.key(), root: outermostNamedFrame(stack.frames), values: stack.values)
 	end 'add'
 
 	// functionRow is the row of the function called name, a new one where this is its first frame.
@@ -539,7 +557,7 @@ type ProfileAccumulator
 
 	// chargeStack keys by the stack alone: the captures of one stack can name different roots, a green thread caught in system
 	// code among them, and one row per name would split that stack.
-	function chargeStack(mutates self, identity Count, root String, values ProfileCounts)
+	function chargeStack(mutates self, identity String, root String, values ProfileCounts)
 		var slot as Count
 		if stackOf.find(identity, slot: slot) 'known'
 			let row = stackOf.valueAt(slot)
@@ -548,7 +566,7 @@ type ProfileAccumulator
 			return
 		end 'known'
 		let row = stackRoots.count()
-		stackOf.insert(identity, value: row)
+		stackOf.insert(identity.clone(), value: row)
 		stackRoots.push(root.clone())
 		growRow(stackValues, width: width)
 		addValues(stackValues, row: row, values: values)
