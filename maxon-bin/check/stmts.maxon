@@ -360,7 +360,7 @@ end 'checkExprStmt'
 // neverComesBack is whether the expression of a statement is a call that never comes back: a call of a function that never
 // does (FuncFacts.diverges), or, under a try that passes its failure on, of one that can only throw (alwaysThrows). maxon
 // asks it only of a call written with a bare name; here a call of any form (docs/DIFFERENCES.md, "Where it differs from Maxon").
-function neverComesBack(c Checker, p ast.Project, ms ast.ModuleState, whole ast.NodeID) returns bool
+function neverComesBack(mutates c Checker, p ast.Project, ms ast.ModuleState, whole ast.NodeID) returns bool
 	var call = whole
 	let tried = ms.tree().kindOf(whole) == ast.NodeKind.tryExpr
 	if tried 'try'
@@ -372,23 +372,34 @@ function neverComesBack(c Checker, p ast.Project, ms ast.ModuleState, whole ast.
 end 'neverComesBack'
 
 // callNeverReturns is whether the expression e is a call of a function that never comes back (FuncFacts.diverges).
-function callNeverReturns(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+function callNeverReturns(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
 	return calledEntryFact(c, p: p, ms: ms, call: call, throws: false)
 end 'callNeverReturns'
 
-function callAlwaysThrows(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+function callAlwaysThrows(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
 	return calledEntryFact(c, p: p, ms: ms, call: call, throws: true)
 end 'callAlwaysThrows'
 
 // calledEntryFact is, of the function the call e calls, whether it can only throw (throws) or never comes back.
-function calledEntryFact(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, throws bool) returns bool
+function calledEntryFact(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, throws bool) returns bool
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
 	var slot as Count
 	if not c.typing.calls.find(call as Count, slot: slot) then return false
 	if not c.typing.calls.valueAt(slot).kind.runsItsFunction() then return false
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.valueAt(slot).fn)
-	return entry.facts.alwaysThrows if throws else entry.facts.diverges
+	return entryFact(c, p: p, ms: ms, fn: c.typing.calls.valueAt(slot).fn, throws: throws)
 end 'calledEntryFact'
+
+// entryFact is calledEntryFact of the function fn. A body that was not read may do either, so it is taken to, and the body
+// that calls it is left to no pass that follows values, which would judge what stands after the call as code that no path
+// reaches.
+function entryFact(mutates c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, throws bool) returns bool
+	if bodyUnread(c, p: p, ms: ms, f: fn) 'unread'
+		noteReachesRefused(c)
+		return true
+	end 'unread'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	return entry.facts.alwaysThrows if throws else entry.facts.diverges
+end 'entryFact'
 
 function checkIf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let cond = ast.ifStmtCond(ms.tree(), id: s)

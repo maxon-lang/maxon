@@ -2470,7 +2470,10 @@ state to go on from, as maxon abandons a body at a refusal it throws, and ends t
 (or, in a signature, of the declaration); a code that goes on refuses nothing the rest of the body reads, as maxon goes on
 past what it records. A call can still disagree with the signature of a function whose body a syntax error refused.
 Whether that body makes the function a literal factory is unknown, so a constant or an enum's raw value that depends
-on it gets no further error for that call when its arguments fit.
+on it gets no further error for that call when its arguments fit. Nothing else that would be inferred from that body
+refuses a caller (`check.bodyUnread`): its module publishes that it waits on no other party, it is taken to keep its
+tables and to store no key, and a statement that calls it, or a `try` handler or a fallback that does, may never come back,
+so the body it stands in is not sound.
 The use of what an earlier error refused (a call of a function whose signature was refused, a
 name the resolve refused and what such a name would declare, a type whose declaration was, what a type is found to lack that an error refused may have given it by its name (below), a comparison, an interpolation, a `for` or a `from` that would call, with no call written, a method whose declaration was refused, a call of a function or member whose head lost its `function` word, which its stub keeps by name, a name that a module which lost names does not declare, and the error that a `try` handler names where its body failed before it said what it throws) is a consequence of that error (`diag.pushConsequence`):
 never shown, and it halts the body. A compile whose every error is a consequence reported no refusal they follow from, which is a bug

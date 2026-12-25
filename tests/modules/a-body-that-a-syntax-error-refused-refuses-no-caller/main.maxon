@@ -1,0 +1,79 @@
+// Nothing is known of what a body that a syntax error refused does, so no caller is refused for it: a message may call it
+// (E3221), its method meets a requirement of a message (E3210), a path that ends in a call of it may never come back
+// (E3013, E3059), and a table given to it is kept (E3057). Only the syntax errors are reported.
+extension lib.Quiet implements lib.Route
+end 'Quiet'
+
+service Asker has stopPolicy Drain
+	var got as lib.Amount
+
+	static function create() returns Self
+		return Self{got: 1}
+	end 'create'
+
+	export function twice(mutates self)
+		self.got = lib.double(self.got)
+	end 'twice'
+
+	export function chained(mutates self)
+		self.got = lib.quadruple(self.got)
+	end 'chained'
+end 'Asker'
+
+function picked(n Count) returns Count
+	if n > 0 'some'
+		return n
+	end 'some'
+	lib.die()
+end 'picked'
+
+function passedOn(n Count) returns Count throws lib.Fault
+	if n > 0 'some'
+		return n
+	end 'some'
+	try lib.fail()
+end 'passedOn'
+
+function counted() returns Count throws lib.Fault
+	return 1
+end 'counted'
+
+function handled() returns Count
+	let v = try counted() otherwise 'h'
+		lib.die()
+	end 'h'
+	return v
+end 'handled'
+
+function weighed() returns Count
+	var t = lib.Tree.make()
+	let a = t.nodes.push(lib.Node.make())
+	lib.touch(t)
+	return t.nodes.get(a).weight
+end 'weighed'
+
+// The guard of an index by a call that may never come back.
+function guarded(a lib.Amounts, i Count) returns lib.Amount
+	if i >= a.count() 'past'
+		lib.die()
+	end 'past'
+	return a.get(i)
+end 'guarded'
+
+function main() returns ExitCode
+	let asker = spawn Asker.create()
+	try asker.twice() otherwise ignore
+	try asker.chained() otherwise ignore
+	asker.stop()
+	let amounts = [1] as lib.Amounts
+	print("{picked(1)} {try passedOn(1) otherwise 0} {handled()} {weighed()} {guarded(amounts, i: 0)}\n")
+	return 0
+end 'main'
+
+// expect-error: E2010 at 28:6
+// expect-error: E2010 at 38:6
+// expect-error: E2010 at 43:6
+// expect-error: E2010 at 48:6
+// expect-error: E2010 at 62:7
+
+// unsupported-targets: wasm32-wasi
