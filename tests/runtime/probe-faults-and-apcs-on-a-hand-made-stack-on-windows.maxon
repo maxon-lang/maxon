@@ -1,0 +1,526 @@
+// A PROBE, not a test: it never lands. main's green thread runs on a hand-made stack of 8 KiB in a committed block with no
+// guard page, while the TEB keeps the bounds of the worker's stack, and meets there a fault or ten thousand special user APCs.
+// stack-notes/windows-dispatch.md says how to run it and what each result means.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+
+// The view, from its lowest address: probeFillBytes of fill, the stack, and the record. Below the view probeBelowBytes are
+// reserved and not committed.
+let probeBelowBytes = 65536 as Count
+
+let probeFillBytes = 65536 as Count
+
+let probeStackBytes = 8192 as Count
+
+let probeRecordBytes = 8192 as Count
+
+let probeViewBytes = 81920 as Count
+
+let probeRecordInView = 73728 as Count
+
+let probeFillWord = 0xA7A7A7A7A7A7A7A7 as Count
+
+let probeFillByte = 0xA7 as Byte
+
+// The words of the record, which the post-mortem reader finds in the file at probeRecordInView.
+let probePooledLowWord = 0 as Count
+
+let probeViewWord = 8 as Count
+
+let probeLeftWord = 16 as Count
+
+let probeBodySpWord = 24 as Count
+
+let probeCaseWord = 32 as Count
+
+let probeSwitchedWord = 40 as Count
+
+let probeSinkWord = 48 as Count
+
+let probeZeroWord = 56 as Count
+
+// The record of the first vectored handler: how often it ran, its own stack pointer, the fault's stack pointer, the CONTEXT,
+// the EXCEPTION_RECORD, the context's flags and the exception's code.
+let probeFaultCount = 64 as Count
+
+let probeFaultHandlerSp = 72 as Count
+
+let probeFaultSp = 80 as Count
+
+let probeFaultContext = 88 as Count
+
+let probeFaultRecordAt = 96 as Count
+
+let probeFaultFlags = 104 as Count
+
+let probeFaultCode = 112 as Count
+
+// The record of the APC routine: the lowest stack pointer it had, how often it ran, how deep it is in itself now and the deepest.
+let probeApcRecord = 128 as Count
+
+let probeApcMinSp = 128 as Count
+
+let probeApcCount = 136 as Count
+
+let probeApcMaxDepth = 152 as Count
+
+let probeSpinningWord = 192 as Count
+
+let probeDoneWord = 200 as Count
+
+let probeQueuedWord = 208 as Count
+
+let probeQueueErrorWord = 216 as Count
+
+let probeThreadWord = 224 as Count
+
+let probeRoutineWord = 232 as Count
+
+let probeQueueFunctionWord = 240 as Count
+
+let probeQueueKindWord = 248 as Count
+
+let probeQueueCountWord = 256 as Count
+
+let probeSwitchOutPair = 272 as Count
+
+let probeSwitchBackPair = 288 as Count
+
+let probeApcs = 10000 as Count
+
+let probeSpecialUserApc = 1 as Count
+
+let probeQueueUserApc2 = 1 as Count
+
+let probeQueueNtThreadEx = 2 as Count
+
+// Where the system has neither, as wine has not: the queuing thread calls the routine itself, which only tries the probe.
+let probeQueueNone = 3 as Count
+
+let probeCaseNil = 1 as Count
+
+let probeCaseBelow = 2 as Count
+
+let probeCaseOverflow = 3 as Count
+
+let probeCaseApc = 4 as Count
+
+let probeCaseDll = 5 as Count
+
+let probeCaseUnconverted = 6 as Count
+
+let probeCaseBigFrame = 7 as Count
+
+let probeFileName = "probe-dispatch.bin"
+
+// Machine code. Win64 unless it says so.
+// The first vectored handler: records the first fault it sees and leaves every one to the next handler.
+let probeFaultCodeHead = "48 B8"
+
+let probeFaultCodeTail = "48 83 38 00 75 2D 48 89 60 08 48 8B 51 08 48 89 50 18 4C 8B 82 98 00 00 00 4C 89 40 10 44 8B 42 30 4C 89 40 28 48 8B 11 48 89 50 20 44 8B 02 4C 89 40 30 48 83 00 01 31 C0 C3"
+
+// The APC routine, given the address of its record: keeps the lowest stack pointer, counts the run and the depth of runs.
+let probeApcCodeHead = "53 48 89 CB 48 39 23 76 03 48 89 23 F0 48 FF 43 08 B8 01 00 00 00 F0 48 0F C1 43 10 48 FF C0 48 39 43 18 73 04 48 89 43 18"
+
+// Between head and tail of the routine that sleeps: Sleep(0), whose address goes between these two.
+let probeApcSleepHead = "48 83 EC 20 31 C9 48 B8"
+
+let probeApcSleepTail = "FF D0 48 83 C4 20"
+
+let probeApcCodeTail = "F0 48 FF 4B 10 5B C3"
+
+// ud2, an exception the program's handler leaves to the system when it is raised outside the program's code.
+let probeUndefinedCode = "0F 0B C3"
+
+// Calls ntdll's __chkstk for a frame of 12 KiB, as a function of a library with such a frame does, around its address.
+let probeBigFrameHead = "B8 00 30 00 00 49 BB"
+
+let probeBigFrameTail = "41 FF D3 C3"
+
+// The internal convention: gives the caller's stack pointer in r8, the result register.
+let probeStackPointerCode = "4C 8D 44 24 08 C3"
+
+function main() returns ExitCode
+	greenYield()
+	let args = CommandLine.args()
+	if args.count() < 2 'usage'
+		print("usage: probe <info|a|b|bsp|c|c-sleep|e|f|g|depth> [map|private|low|control] [256|928|4096|6144]\n")
+		return 9
+	end 'usage'
+	let what = args.get(1)
+	if what == "depth" 'depth'
+		probeReadDepth()
+		return 0
+	end 'depth'
+	probeSystemInfo()
+	if what == "info" then return 0
+	if __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedPreemptOffOffset) == 0 'preempt'
+		print("set MAXON_PREEMPT=off first\n")
+		return 9
+	end 'preempt'
+	let kind = try args.get(2) otherwise panic("no block kind")
+	let leftText = try args.get(3) otherwise panic("no room left")
+	var left = 4096 as Count
+	if leftText == "256" then left = 256
+	if leftText == "928" then left = 928
+	if leftText == "6144" then left = 6144
+	let view = probeMakeView(kind == "private" or kind == "low", at: 0x20000000 if kind == "low" else 0)
+	let record = probeAt(view, plus: probeRecordInView)
+	zeroRange(record, from: 0, count: probeRecordBytes as ZeroedBytes)
+	__Raw.storeWord(record, offset: probePooledLowWord, value: __Raw.wrappingSub(probeAt(view, plus: probeFillBytes), right: stackGuardBytes))
+	__Raw.storeWord(record, offset: probeViewWord, value: view)
+	__Raw.storeWord(record, offset: probeLeftWord, value: left)
+	__Raw.storeWord(record, offset: probeApcMinSp, value: 0xFFFFFFFFFFFFFFFF)
+	var number = probeCaseNil
+	if what == "b" then number = probeCaseBelow
+	if what == "bsp" then number = probeCaseOverflow
+	if what == "c" or what == "c-sleep" then number = probeCaseApc
+	if what == "e" then number = probeCaseDll
+	if what == "f" then number = probeCaseUnconverted
+	if what == "g" then number = probeCaseBigFrame
+	__Raw.storeWord(record, offset: probeCaseWord, value: number)
+	probeInstallCode(record, sleeps: what == "c-sleep")
+	var i = 0 as Count
+	while i < probeRecordInView 'fill'
+		__Raw.storeWord(probeAt(view, plus: i), offset: 0, value: probeFillWord)
+		i = probeAt(i, plus: wordBytes)
+	end 'fill'
+	if number == probeCaseApc then probeStartQueuer(record)
+	print("case {what}, block {kind}: stack [{probeAt(view, plus: probeFillBytes)}, {probeAt(view, plus: probeRecordInView)}), {left} bytes asked below the start\n")
+	if kind == "control" 'control'
+		probeBody(record)
+	end 'control' else 'hand'
+		probeRunOnHandStack(record, left: left)
+	end 'hand'
+	probeReport(record)
+	print("the program went on\n")
+	return 0
+end 'main'
+
+// probeAt is an address so many bytes past another.
+function probeAt(address Count, plus Count) returns Count
+	return __Raw.wrappingAdd(address, right: plus)
+end 'probeAt'
+
+// probeSystemInfo prints what the CPU has enabled and how large the system makes a CONTEXT with it.
+function probeSystemInfo()
+	let kernel = libraryLoaded("kernel32.dll")
+	let featuresOf = libraryFunction(kernel, name: "GetEnabledXStateFeatures")
+	let sizes = libraryFunction(kernel, name: "InitializeContext2")
+	if featuresOf == 0 or sizes == 0 'missing'
+		print("this system has no GetEnabledXStateFeatures or InitializeContext2\n")
+		return
+	end 'missing'
+	let features = __Raw.callHost1(featuresOf, arg1: 0)
+	let out = alloc(16)
+	zeroRange(out, from: 0, count: 16 as ZeroedBytes)
+	_ = __Raw.callHost5(sizes, arg1: 0, arg2: 0x10005F, arg3: out, arg4: probeAt(out, plus: 8), arg5: features)
+	let all = __Raw.loadWord32(out, offset: 8) as Count
+	_ = __Raw.callHost5(sizes, arg1: 0, arg2: 0x10000B, arg3: out, arg4: probeAt(out, plus: 8), arg5: 0)
+	let full = __Raw.loadWord32(out, offset: 8) as Count
+	free(out)
+	print("XSTATE features {features}, CONTEXT with XSTATE {all} bytes, CONTEXT_FULL {full} bytes\n")
+end 'probeSystemInfo'
+
+// probeMakeView is the view, a mapping of the file probeFileName, which keeps what was written once the process is dead, or
+// private memory. probeBelowBytes under it are reserved and never committed. at is the address asked of the system, or 0.
+function probeMakeView(isPrivate bool, at Count) returns Count
+	let kernel = libraryLoaded("kernel32.dll")
+	let reserve = libraryFunction(kernel, name: "VirtualAlloc")
+	let release = libraryFunction(kernel, name: "VirtualFree")
+	let whole = __Raw.callHost4(reserve, arg1: at, arg2: 213 * 1024, arg3: 0x2000, arg4: 1)
+	if whole == 0 then panic("cannot reserve")
+	if isPrivate 'private'
+		if __Raw.callHost4(reserve, arg1: probeAt(whole, plus: probeBelowBytes), arg2: probeViewBytes, arg3: 0x1000, arg4: 4) == 0 then panic("cannot commit")
+		return probeAt(whole, plus: probeBelowBytes)
+	end 'private'
+	if __Raw.callHost3(release, arg1: whole, arg2: 0, arg3: 0x8000) == 0 then panic("cannot release")
+	let path = wideOf(probeFileName)
+	let file = __Raw.callHost7(libraryFunction(kernel, name: "CreateFileW"), arg1: path, arg2: 0xC0000000, arg3: 3, arg4: 0, arg5: 2, arg6: 0x80, arg7: 0)
+	free(path)
+	if file == 0xFFFFFFFFFFFFFFFF then panic("cannot create the file")
+	let mapping = __Raw.callHost6(libraryFunction(kernel, name: "CreateFileMappingW"), arg1: file, arg2: 0, arg3: 4, arg4: 0, arg5: probeViewBytes, arg6: 0)
+	if mapping == 0 then panic("cannot map the file")
+	let view = __Raw.callHost6(libraryFunction(kernel, name: "MapViewOfFileEx"), arg1: mapping, arg2: 0xF001F, arg3: 0, arg4: 0, arg5: probeViewBytes, arg6: probeAt(whole, plus: probeBelowBytes))
+	if view != probeAt(whole, plus: probeBelowBytes) then panic("cannot view the file where asked")
+	if __Raw.callHost4(reserve, arg1: whole, arg2: probeBelowBytes, arg3: 0x2000, arg4: 1) == 0 then panic("cannot reserve below the view")
+	return view
+end 'probeMakeView'
+
+// probeNibble is a hexadecimal digit's value.
+function probeNibble(c Byte) returns Count
+	if c >= 48 and c <= 57 then return __Raw.wrappingSub(c as Count, right: 48)
+	return __Raw.wrappingSub(c as Count, right: 55)
+end 'probeNibble'
+
+// probeWriteCode writes the bytes that hex spells at an address, and gives the address past them.
+function probeWriteCode(at Count, hex String) returns Count
+	let bytes = __Raw.stringBytes(hex)
+	let length = __Raw.stringLength(hex)
+	var i = 0 as Count
+	var out = at
+	while i < length 'bytes'
+		let high = probeNibble(__Raw.loadByte(bytes, offset: i))
+		let low = probeNibble(__Raw.loadByte(bytes, offset: probeAt(i, plus: 1)))
+		__Raw.storeByte(out, offset: 0, value: ((((high and 15) shl 4) or low) and 0xFF) as Byte)
+		out = probeAt(out, plus: 1)
+		i = probeAt(i, plus: 3)
+	end 'bytes'
+	return out
+end 'probeWriteCode'
+
+// The pieces of code, each at its own place of the page whose address the record holds in probeRoutineWord.
+let probeFaultCodeAt = 0 as Count
+
+let probeApcCodeAt = 256 as Count
+
+let probeUndefinedCodeAt = 512 as Count
+
+let probeStackPointerCodeAt = 576 as Count
+
+let probeBigFrameCodeAt = 640 as Count
+
+// probeInstallCode writes the routines into a page of their own and makes the fault's the first vectored handler.
+function probeInstallCode(record Count, sleeps bool)
+	let kernel = libraryLoaded("kernel32.dll")
+	let page = __Raw.callHost4(libraryFunction(kernel, name: "VirtualAlloc"), arg1: 0, arg2: 4096, arg3: 0x3000, arg4: 0x40)
+	if page == 0 then panic("no page of code")
+	var at = probeWriteCode(probeAt(page, plus: probeFaultCodeAt), hex: probeFaultCodeHead)
+	__Raw.storeWord(at, offset: 0, value: probeAt(record, plus: probeFaultCount))
+	_ = probeWriteCode(probeAt(at, plus: wordBytes), hex: probeFaultCodeTail)
+	at = probeWriteCode(probeAt(page, plus: probeApcCodeAt), hex: probeApcCodeHead)
+	if sleeps 'sleeps'
+		at = probeWriteCode(at, hex: probeApcSleepHead)
+		__Raw.storeWord(at, offset: 0, value: libraryFunction(kernel, name: "Sleep"))
+		at = probeWriteCode(probeAt(at, plus: wordBytes), hex: probeApcSleepTail)
+	end 'sleeps'
+	_ = probeWriteCode(at, hex: probeApcCodeTail)
+	_ = probeWriteCode(probeAt(page, plus: probeUndefinedCodeAt), hex: probeUndefinedCode)
+	_ = probeWriteCode(probeAt(page, plus: probeStackPointerCodeAt), hex: probeStackPointerCode)
+	at = probeWriteCode(probeAt(page, plus: probeBigFrameCodeAt), hex: probeBigFrameHead)
+	__Raw.storeWord(at, offset: 0, value: libraryFunction(libraryLoaded("ntdll.dll"), name: "__chkstk"))
+	_ = probeWriteCode(probeAt(at, plus: wordBytes), hex: probeBigFrameTail)
+	__Raw.storeWord(record, offset: probeRoutineWord, value: page)
+	let add = libraryFunction(kernel, name: "AddVectoredExceptionHandler")
+	if __Raw.callHost2(add, arg1: 1, arg2: probeAt(page, plus: probeFaultCodeAt)) == 0 then panic("cannot add the first handler")
+end 'probeInstallCode'
+
+// probeStartQueuer starts a plain thread that queues probeApcs special user APCs to main's thread once it spins.
+function probeStartQueuer(record Count)
+	let kernel = libraryLoaded("kernel32.dll")
+	var queue = libraryFunction(kernel, name: "QueueUserAPC2")
+	var kind = probeQueueUserApc2
+	if queue == 0 'older'
+		queue = libraryFunction(libraryLoaded("ntdll.dll"), name: "NtQueueApcThreadEx")
+		kind = probeQueueNtThreadEx
+	end 'older'
+	if queue == 0 'none'
+		kind = probeQueueNone
+		print("NO SPECIAL USER APC on this system: the queuing thread calls the routine itself, and nothing is measured\n")
+	end 'none'
+	let own = __Raw.callHost1(libraryFunction(kernel, name: "GetCurrentThreadId"), arg1: 0) and 0xFFFFFFFF
+	let thread = __Raw.callHost3(libraryFunction(kernel, name: "OpenThread"), arg1: 0x1FFFFF, arg2: 0, arg3: own)
+	if thread == 0 then panic("cannot open main's thread")
+	__Raw.storeWord(record, offset: probeThreadWord, value: thread)
+	__Raw.storeWord(record, offset: probeQueueFunctionWord, value: queue)
+	__Raw.storeWord(record, offset: probeQueueKindWord, value: kind)
+	__Raw.storeWord(record, offset: probeQueueCountWord, value: probeApcs)
+	if kind == probeQueueUserApc2 then print("queueing with QueueUserAPC2\n")
+	if kind == probeQueueNtThreadEx then print("queueing with NtQueueApcThreadEx\n")
+	let context = keep(probeAt(contextBytes, plus: 16))
+	__Raw.storeWord(context, offset: contextBytes, value: record)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("probeQueuer"))
+	startThread(context)
+end 'probeStartQueuer'
+
+// probeQueuer is the queuing thread's code.
+function probeQueuer(context Count)
+	let record = __Raw.loadWord(context, offset: contextBytes)
+	while __Raw.loadAcquire(record, offset: probeSpinningWord) == 0 'wait'
+		__Raw.spinPause()
+	end 'wait'
+	let queue = __Raw.loadWord(record, offset: probeQueueFunctionWord)
+	let thread = __Raw.loadWord(record, offset: probeThreadWord)
+	let routine = probeAt(__Raw.loadWord(record, offset: probeRoutineWord), plus: probeApcCodeAt)
+	let data = probeAt(record, plus: probeApcRecord)
+	var queued = 0 as Count
+	let kind = __Raw.loadWord(record, offset: probeQueueKindWord)
+	for _ in 0 upto __Raw.loadWord(record, offset: probeQueueCountWord) 'apcs'
+		if kind == probeQueueNone 'direct'
+			_ = __Raw.callCode1(routine, arg1: data)
+			queued = probeAt(queued, plus: 1)
+		end 'direct' else if kind == probeQueueUserApc2 'documented'
+			if __Raw.callHost4(queue, arg1: routine, arg2: thread, arg3: data, arg4: probeSpecialUserApc) != 0 'ok'
+				queued = probeAt(queued, plus: 1)
+			end 'ok' else 'refused'
+				__Raw.storeWord(record, offset: probeQueueErrorWord, value: __Raw.callImport0("GetLastError") and 0xFFFFFFFF)
+			end 'refused'
+		end 'documented' else 'native'
+			let status = __Raw.callHost6(queue, arg1: thread, arg2: probeSpecialUserApc, arg3: routine, arg4: data, arg5: 0, arg6: 0) and 0xFFFFFFFF
+			if status == 0 'taken'
+				queued = probeAt(queued, plus: 1)
+			end 'taken' else 'status'
+				__Raw.storeWord(record, offset: probeQueueErrorWord, value: status)
+			end 'status'
+		end 'native'
+	end 'apcs'
+	__Raw.storeWord(record, offset: probeQueuedWord, value: queued)
+	__Raw.storeRelease(record, offset: probeDoneWord, value: 1)
+end 'probeQueuer'
+
+// probeRunOnHandStack switches main's green thread to the hand-made stack, runs probeBody there and switches back. Its switch
+// record takes the worker's TEB bounds, and the green thread's own switch record says, while it is there, that its stack is
+// the hand-made one, so that the doors and the trace take it for the green thread's stack.
+function probeRunOnHandStack(record Count, left Count)
+	let view = __Raw.loadWord(record, offset: probeViewWord)
+	let bottom = probeAt(view, plus: probeFillBytes)
+	let top = probeAt(bottom, plus: probeStackBytes)
+	let outSwitch = alloc(switchBytes)
+	let handSwitch = alloc(switchBytes)
+	zeroRange(outSwitch, from: 0, count: switchBytes as ZeroedBytes)
+	zeroRange(handSwitch, from: 0, count: switchBytes as ZeroedBytes)
+	__Raw.storeWord(record, offset: probeSwitchOutPair, value: outSwitch)
+	__Raw.storeWord(record, offset: probeAt(probeSwitchOutPair, plus: wordBytes), value: handSwitch)
+	__Raw.storeWord(record, offset: probeSwitchBackPair, value: handSwitch)
+	__Raw.storeWord(record, offset: probeAt(probeSwitchBackPair, plus: wordBytes), value: outSwitch)
+	__Raw.storeWord(record, offset: probeSwitchedWord, value: 1)
+	let at = probeAt(probeAt(bottom, plus: left), plus: 64)
+	let sp = __Raw.wrappingSub(at, right: at and 15)
+	__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
+	let worker = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedSwitchOffset)
+	__Raw.storeWord(handSwitch, offset: switchSpOffset, value: sp)
+	__Raw.storeWord(handSwitch, offset: switchRbxOffset, value: record)
+	__Raw.storeWord(handSwitch, offset: switchR12Offset, value: __Raw.codeAddress("probeBody"))
+	__Raw.storeWord(handSwitch, offset: switchStackBaseOffset, value: __Raw.loadWord(worker, offset: switchStackBaseOffset))
+	__Raw.storeWord(handSwitch, offset: switchStackLimitOffset, value: __Raw.loadWord(worker, offset: switchStackLimitOffset))
+	__Raw.storeWord(handSwitch, offset: switchStackLowOffset, value: __Raw.loadWord(worker, offset: switchStackLowOffset))
+	print("the hand-made stack lies {"below" if bottom < __Raw.loadWord(worker, offset: switchStackLimitOffset) else "above"} the TEB's StackLimit\n")
+	print("worker's TEB bounds [{__Raw.loadWord(worker, offset: switchStackLowOffset)}, {__Raw.loadWord(worker, offset: switchStackBaseOffset)})\n")
+	let green = __Raw.wrappingAdd(greenCurrent(), right: greenSwitchOffset)
+	let base = __Raw.loadWord(green, offset: switchStackBaseOffset)
+	let limit = __Raw.loadWord(green, offset: switchStackLimitOffset)
+	let low = __Raw.loadWord(green, offset: switchStackLowOffset)
+	__Raw.storeRelease(green, offset: switchStackBaseOffset, value: top)
+	__Raw.storeWord(green, offset: switchStackLowOffset, value: 1)
+	_ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: probeAt(record, plus: probeSwitchOutPair))
+	__Raw.storeRelease(green, offset: switchStackBaseOffset, value: base)
+	__Raw.storeWord(green, offset: switchStackLimitOffset, value: limit)
+	__Raw.storeWord(green, offset: switchStackLowOffset, value: low)
+end 'probeRunOnHandStack'
+
+// probeBody is what runs on the hand-made stack. It refills what lies below its own stack pointer with no call, so that all
+// that changes there from then on is what its case writes and what the system writes.
+function probeBody(record Count)
+	let view = __Raw.loadWord(record, offset: probeViewWord)
+	let switched = __Raw.loadWord(record, offset: probeSwitchedWord) != 0
+	let sp = __Raw.callCode1(probeAt(__Raw.loadWord(record, offset: probeRoutineWord), plus: probeStackPointerCodeAt), arg1: 0)
+	__Raw.storeWord(record, offset: probeBodySpWord, value: sp)
+	let number = __Raw.loadWord(record, offset: probeCaseWord)
+	if switched and number != probeCaseOverflow 'refill'
+		var at = view
+		while at < sp 'fill'
+			__Raw.storeWord(at, offset: 0, value: probeFillWord)
+			at = probeAt(at, plus: wordBytes)
+		end 'fill'
+	end 'refill'
+	if number == probeCaseNil then __Raw.storeWord(record, offset: probeSinkWord, value: __Raw.loadWord(__Raw.loadWord(record, offset: probeZeroWord), offset: 0))
+	if number == probeCaseBelow then __Raw.storeByte(__Raw.wrappingSub(view, right: 32768), offset: 0, value: probeFillByte)
+	if number == probeCaseOverflow then __Raw.storeWord(record, offset: probeSinkWord, value: probeSink(0, record: record))
+	if number == probeCaseApc 'apc'
+		__Raw.storeRelease(record, offset: probeSpinningWord, value: 1)
+		while __Raw.loadAcquire(record, offset: probeDoneWord) == 0 'queuing'
+			__Raw.spinPause()
+		end 'queuing'
+		var turns = 0 as Count
+		while __Raw.loadAcquire(record, offset: probeApcCount) < __Raw.loadWord(record, offset: probeQueuedWord) and turns < 20000000 'draining'
+			__Raw.spinPause()
+			turns = probeAt(turns, plus: 1)
+		end 'draining'
+	end 'apc'
+	if number == probeCaseDll then __Raw.storeWord(record, offset: probeSinkWord, value: __Raw.callHost3(libraryFunction(libraryLoaded("ntdll.dll"), name: "RtlFillMemory"), arg1: 16, arg2: 8, arg3: 0))
+	if number == probeCaseUnconverted then _ = __Raw.callCode1(probeAt(__Raw.loadWord(record, offset: probeRoutineWord), plus: probeUndefinedCodeAt), arg1: 0)
+	if number == probeCaseBigFrame then _ = __Raw.callCode1(probeAt(__Raw.loadWord(record, offset: probeRoutineWord), plus: probeBigFrameCodeAt), arg1: 0)
+	if switched then _ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: probeAt(record, plus: probeSwitchBackPair))
+end 'probeBody'
+
+// probeSink is a descent with a frame of its own at each level, until the stack pointer leaves the committed memory.
+function probeSink(n Count, record Count) returns Count
+	if n == 100000 then return 0
+	let own = __Raw.frameBuffer(256)
+	__Raw.storeWord(own, offset: 0, value: n)
+	__Raw.storeWord(record, offset: probeSinkWord, value: n)
+	let below = probeSink(probeAt(n, plus: 1), record: record)
+	return probeAt(__Raw.loadWord(own, offset: 0), plus: below)
+end 'probeSink'
+
+// probeLowestWritten is the first byte from a view's start up to past that is not the fill, or past.
+function probeLowestWritten(view Count, past Count) returns Count
+	var i = view
+	while i < past 'bytes'
+		if __Raw.loadByte(i, offset: 0) != probeFillByte then return i
+		i = probeAt(i, plus: 1)
+	end 'bytes'
+	return past
+end 'probeLowestWritten'
+
+// probeAbove says where an address lies against another, as bytes above or below it.
+function probeAbove(address Count, over Count) returns String
+	if address >= over then return "{__Raw.wrappingSub(address, right: over)} bytes above"
+	return "{__Raw.wrappingSub(over, right: address)} bytes below"
+end 'probeAbove'
+
+// probeReport prints what the case wrote, for a case that comes back.
+function probeReport(record Count)
+	let view = __Raw.loadWord(record, offset: probeViewWord)
+	let bottom = probeAt(view, plus: probeFillBytes)
+	let sp = __Raw.loadWord(record, offset: probeBodySpWord)
+	print("body's stack pointer is {probeAbove(sp, over: bottom)} the stack's bottom\n")
+	if __Raw.loadWord(record, offset: probeSwitchedWord) == 0 then return
+	if __Raw.loadWord(record, offset: probeCaseWord) != probeCaseApc then return
+	if __Raw.loadWord(record, offset: probeQueueKindWord) == probeQueueNone then return
+	let min = __Raw.loadWord(record, offset: probeApcMinSp)
+	print("APCs queued {__Raw.loadWord(record, offset: probeQueuedWord)}, run {__Raw.loadWord(record, offset: probeApcCount)}, last queue error {__Raw.loadWord(record, offset: probeQueueErrorWord)}, deepest nesting {__Raw.loadWord(record, offset: probeApcMaxDepth)}\n")
+	if __Raw.loadWord(record, offset: probeApcCount) > 0 'ran'
+		print("routine's entry stack pointer, lowest: {probeAbove(probeAt(min, plus: 8), over: sp)} the body's\n")
+	end 'ran'
+	let lowest = probeLowestWritten(view, past: sp)
+	print("lowest byte written: {probeAbove(lowest, over: sp)} the body's stack pointer, {probeAbove(lowest, over: bottom)} the stack's bottom\n")
+end 'probeReport'
+
+// probeReadDepth reads probeFileName, which the dead process's writes are in, and prints what the handler recorded and how
+// deep below the fault's stack pointer anything was written.
+function probeReadDepth()
+	let kernel = libraryLoaded("kernel32.dll")
+	let path = wideOf(probeFileName)
+	let file = __Raw.callHost7(libraryFunction(kernel, name: "CreateFileW"), arg1: path, arg2: 0x80000000, arg3: 3, arg4: 0, arg5: 3, arg6: 0x80, arg7: 0)
+	free(path)
+	if file == 0xFFFFFFFFFFFFFFFF then panic("no file")
+	let data = keep(probeViewBytes)
+	let got = alloc(8)
+	__Raw.storeWord(got, offset: 0, value: 0)
+	_ = __Raw.callHost5(libraryFunction(kernel, name: "ReadFile"), arg1: file, arg2: data, arg3: probeViewBytes, arg4: got, arg5: 0)
+	if __Raw.loadWord(got, offset: 0) != probeViewBytes then panic("a short file")
+	free(got)
+	let record = probeAt(data, plus: probeRecordInView)
+	let view = __Raw.loadWord(record, offset: probeViewWord)
+	let bottom = probeAt(view, plus: probeFillBytes)
+	let bodySp = __Raw.loadWord(record, offset: probeBodySpWord)
+	let count = __Raw.loadWord(record, offset: probeFaultCount)
+	print("body's stack pointer is {probeAbove(bodySp, over: bottom)} the stack's bottom; the first vectored handler ran {count} times\n")
+	var from = bodySp
+	if count > 0 'fault'
+		let sp = __Raw.loadWord(record, offset: probeFaultSp)
+		let inView = sp >= view and sp < probeAt(view, plus: probeRecordInView)
+		if inView then from = sp
+		print("fault: code {__Raw.loadWord(record, offset: probeFaultCode)}, stack pointer {"{probeAbove(sp, over: bottom)} the stack's bottom" if inView else "off the hand-made stack"}\n")
+		if inView 'here'
+			print("of that stack pointer: CONTEXT {probeAbove(__Raw.loadWord(record, offset: probeFaultContext), over: sp)}, EXCEPTION_RECORD {probeAbove(__Raw.loadWord(record, offset: probeFaultRecordAt), over: sp)}, the first handler's entry {probeAbove(__Raw.loadWord(record, offset: probeFaultHandlerSp), over: sp)}; ContextFlags {__Raw.loadWord(record, offset: probeFaultFlags)}\n")
+		end 'here'
+	end 'fault'
+	if __Raw.loadWord(record, offset: probeApcCount) > 0 'apcs'
+		print("APCs run {__Raw.loadWord(record, offset: probeApcCount)}, deepest nesting {__Raw.loadWord(record, offset: probeApcMaxDepth)}\n")
+	end 'apcs'
+	// The file is read from its start as the view was written, so its offsets are the view's.
+	let past = __Raw.wrappingSub(from, right: view)
+	let lowest = probeAt(__Raw.wrappingSub(probeLowestWritten(data, past: probeAt(data, plus: past)), right: data), plus: view)
+	print("lowest byte written: {probeAbove(lowest, over: from)} that stack pointer, {probeAbove(lowest, over: bottom)} the stack's bottom\n")
+end 'probeReadDepth'
