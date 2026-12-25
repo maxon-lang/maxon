@@ -8462,7 +8462,10 @@ chain of `rbp` leads up that stack to the thread's start.
 Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does on g0, an ask waits
 for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). On Linux, where the
 runtime makes its system calls itself, on the green thread's stack, the clone that starts a process is such a function
-(`cloneChild`), since the child runs on its parent's stack until it executes.
+(`cloneChild`), since the child runs on its parent's stack until it executes. So are the slow paths of the allocator that
+take the page heap's lock or the central record's (`lockHeap`, `runtime/pages.maxon`), which no code takes on a green thread's
+stack, as Go takes `mheap.lock` on the system stack alone, and under which no lock is taken
+(docs/internals/memory-allocator.md, "The locks of the slow paths").
 
 The door writes the thread's system record around the call (Go's `m.libcallsp` and `m.libcallpc` and its `libcCall`): before it, in the
 context's words at `contextSystemRecordOffset`, the stack pointer of the code that calls the door, its frame pointer and then the address

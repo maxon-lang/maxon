@@ -220,6 +220,10 @@ let unfreedReadSource = "let text = \"????????\"\n\nfunction main() returns Exit
 // releasedReadSource reads boxes that have left the quarantine, and the box that an outgrown array's slot is given to next.
 let releasedReadSource = "function main() returns ExitCode\n\tlet box = alloc(40)\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 32))\n\tlet large = alloc(40000)\n\tfree(large)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(large, right: 20000))\n\tlet array = arrayRoom(4, elementBytes: wordBytes)\n\tarrayReserve(array, count: 100)\n\tfree(collectionData(array))\n\tfree(array)\n\tlet again = alloc(56)\n\tif again != array then panic(\"the array's slot was not given again\")\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(again, right: 32))\n\tfree(again)\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
 
+// droppedSlotsSource frees more boxes of a class than its heap holds back and scavenges, whose trim drops their recorded slots from
+// the central record under its lock, and allocates them again.
+let droppedSlotsSource = "function main() returns ExitCode\n\tlet table = alloc(32768)\n\tfor round in 0 upto 2 'rounds'\n\t\tfor at in 0 upto 4096 'take'\n\t\t\t__Raw.storeWord(table, offset: frameWordsBytes(at), value: alloc(104))\n\t\tend 'take'\n\t\tfor at in 0 upto 4096 'drop'\n\t\t\tfree(__Raw.loadWord(table, offset: frameWordsBytes(at)))\n\t\tend 'drop'\n\t\t_ = heapScavenge()\n\tend 'rounds'\n\tfree(table)\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
+
 let bytesMark = "BYTES"
 
 let offsetMark = "OFFSET"
@@ -286,6 +290,10 @@ end 'a read of what was not freed is no report: a live box full of the poison, w
 test 'a read of a box that has left the quarantine is no report, and no mark of an outgrown room outlives its slot'
 	expectClean(probeRun("released-read", source: releasedReadSource, sanitizes: true, options: "quarantine=0"), name: "reads of released boxes", printed: ranText)
 end 'a read of a box that has left the quarantine is no report, and no mark of an outgrown room outlives its slot'
+
+test 'a trim drops the records of free slots under the central record\'s lock and takes no other lock there'
+	expectClean(probeRun("dropped-slots", source: droppedSlotsSource, sanitizes: true, options: "quarantine=0"), name: "a trim of recorded slots", printed: ranText)
+end 'a trim drops the records of free slots under the central record\'s lock and takes no other lock there'
 
 // carriedSource allocates, frees, freezes, shares and leaks, so a plain build of it reaches every door of the heap layer.
 let carriedSource = "function main() returns ExitCode\n\tfree(alloc(40))\n\tlet frozen = frozenFreeze(0)\n\t_ = share(frozen)\n\t_ = alloc(24)\n\treturn 0\nend 'main'\n"

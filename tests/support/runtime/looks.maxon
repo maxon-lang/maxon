@@ -50,6 +50,8 @@
 		takeAwaitsHolder(entry Count, taker Count)
 		// Main has returned: every message and every slice looks at the word that says so, and nobody is told of it.
 		mainReturned
+		// A process on Linux waits in a system call: the kernel tells it only to whoever reads its /proc/<pid>/syscall.
+		inSystemCall(pid Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -103,6 +105,7 @@
 			everyProcessorIdle gives allProcsIdle(schedulerOfThread())
 			takeAwaitsHolder(entry, taker) gives awaitsHolder(entry, taker: taker)
 			mainReturned gives __Raw.loadAcquire(schedulerOfThread(), offset: schedMainEndedOffset) != unset
+			inSystemCall(pid) gives isInSystemCall(pid)
 		end 'state'
 	end 'hasCome'
 
@@ -174,6 +177,36 @@
 			return running == 1
 		end 'childrenEndedButOne'
 
+		// systemCallLine reads the line of /proc/<pid>/syscall of a process into line, of most bytes, and gives its length: its system
+		// call's number, arguments, stack pointer and program counter, or `running`.
+		export function systemCallLine(pid Count, line Count, most Count) returns Count
+			let path = __Raw.frameBuffer(systemCallPathBytes)
+			var at = storeNextText(path, offset: 0, text: "/proc/")
+			at = storeNextDecimal(path, offset: at, n: pid)
+			at = storeNextText(path, offset: at, text: "/syscall")
+			__Raw.storeByte(path, offset: at, value: 0)
+			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
+			if failed(fd) then panic("the system call of process {pid} is not to be read")
+			let length = readRetrying(fd, buffer: line, length: most)
+			closeFd(fd)
+			if failed(length) or length == 0 then panic("the system call of process {pid} is not read")
+			return length
+		end 'systemCallLine'
+
+		// The /proc path of a process's system call, with room for the digits of its id.
+		let systemCallPathBytes = 64 as Count
+
+		function isInSystemCall(pid Count) returns bool
+			let line = __Raw.frameBuffer(systemCallStartBytes)
+			_ = systemCallLine(pid, line: line, most: systemCallStartBytes)
+			return __Raw.loadByte(line, offset: 0) != runningLineStart
+		end 'isInSystemCall'
+
+		let systemCallStartBytes = 8 as Count
+
+		// The first byte of `running`.
+		let runningLineStart = 0x72 as Byte
+
 		// statusIsRelayed is whether the relay of the run of a handle has bytes that no read has taken, after its START was read.
 		function statusIsRelayed(run Count) returns bool
 			let child = childHold(run)
@@ -192,6 +225,10 @@
 		function childrenEndedButOne(parent Count) returns bool
 			panic("the children of process {parent} are listed on Linux alone")
 		end 'childrenEndedButOne'
+
+		function isInSystemCall(pid Count) returns bool
+			panic("the system call of process {pid} is read on Linux alone")
+		end 'isInSystemCall'
 	#endif
 
 	#if os(macOS)

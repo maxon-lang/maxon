@@ -44,6 +44,14 @@
 // takes the page heap's lock alone, so no take waits for another release's system call. A round of the monitor runs pieces of
 // its pass for a slice and leaves the rest to the rounds after it (runPass); every other release runs to its end.
 //
+// The page heap's lock and the central record's (heap.maxon) are the locks of its slow paths, and lockHeap and tryLockHeap take
+// them under two rules. A thread may take one while it holds any other lock, the trim's and the release's among them, and takes
+// no lock while it holds one, the other of the two among them (locksHeldStep): a lock may be held by a thread that waits for
+// pages, which the holder of one of the two that waited for that lock would keep from it for good (Go's lock ranking holds
+// mheap.lock below what may allocate, lockrank.go). And neither is taken on a green thread's stack, as Go takes mheap.lock on
+// the system stack alone (mheap.go), lest a stack that takes pages to grow wait for its own holder: the code that holds one runs
+// on its thread's own stack, through callOnWorkerStack where its caller may be on a green thread's.
+//
 // What it leaves out of Go's: the spans, mcentral and the sweep, which serve a collector that this runtime has not; the
 // radix tree of summaries over the bitmaps (a search walks an arena's bitmap a word at a time, which a heap of a few arenas
 // does not need more than); the per-processor page cache, whose part the heaps' kept large blocks play (heap.maxon); the
@@ -203,30 +211,114 @@ function pagesFor(bytes Count) returns Count
 	return __Raw.wrappingAdd(runEnd(bytes, before: 0), right: pageMask) shr pageShift
 end 'pagesFor'
 
+let heapLockedOnGreenStack = "runtime lock: the heap's lock taken on a green thread's stack"
+
+// lockHeap takes the page heap's lock or the central record's, at offset of pages.
+function lockHeap(pages Count, offset Count)
+	if onGreenStack() then lockFatal(heapLockedOnGreenStack)
+	lock(pages, offset: offset)
+	locksHeldStep(heapLockHeld)
+end 'lockHeap'
+
+// tryLockHeap is lockHeap where the lock is free, says whether it was, and never waits.
+function tryLockHeap(pages Count, offset Count) returns bool
+	if onGreenStack() then lockFatal(heapLockedOnGreenStack)
+	if not tryLock(pages, offset: offset) then return false
+	locksHeldStep(heapLockHeld)
+	return true
+end 'tryLockHeap'
+
+// unlockHeap gives back a lock that lockHeap or tryLockHeap took.
+function unlockHeap(pages Count, offset Count)
+	locksHeldStep(__Raw.wrappingSub(0, right: heapLockHeld))
+	unlock(pages, offset: offset)
+end 'unlockHeap'
+
+// onGreenStack is whether the running code is on a green thread's stack: its thread runs a green thread and holds no system
+// record, which a door of the worker's stack writes before it leaves one (offGreenStack).
+function onGreenStack() returns bool
+	let context = __Raw.threadContext()
+	if context == 0 then return false
+	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return false
+	return not offGreenStack(context)
+end 'onGreenStack'
+
+// callOnWorkerStack calls the function of the runtime at code with a word on its thread's own stack: rt.onWorkerStack leaves a
+// green thread's stack for it, and calls where it stands on any other and on a thread with no context. wasm32-wasi has one stack.
+#if os(Windows) or os(Linux) or os(macOS)
+	function callOnWorkerStack(code Count, word Count) returns Count
+		return __Raw.onWorkerStack(code, arg1: word)
+	end 'callOnWorkerStack'
+#endif
+
+#if os(Wasi)
+	function callOnWorkerStack(code Count, word Count) returns Count
+		return __Raw.callCode1(code, arg1: word)
+	end 'callOnWorkerStack'
+#endif
+
+// A function that callWithWords calls takes the address of its arguments' words at these offsets, 0 for those it has not.
+let callFirstOffset = 0 as Count
+
+let callSecondOffset = 8 as Count
+
+let callThirdOffset = 16 as Count
+
+let callFourthOffset = 24 as Count
+
+let callWordsBytes = 32 as Count
+
+// callWithWords is callOnWorkerStack of a function of more than one argument.
+function callWithWords(code Count, first Count, second Count, third Count, fourth Count) returns Count
+	let words = __Raw.frameBuffer(callWordsBytes)
+	__Raw.storeWord(words, offset: callFirstOffset, value: first)
+	__Raw.storeWord(words, offset: callSecondOffset, value: second)
+	__Raw.storeWord(words, offset: callThirdOffset, value: third)
+	__Raw.storeWord(words, offset: callFourthOffset, value: fourth)
+	return callOnWorkerStack(code, word: words)
+end 'callWithWords'
+
 // pageAlloc is the address of a new run of count pages of the page heap whose first arena is pages, with its bytes from
 // zeroFrom to zeroTo zeroed and the others as the pages held them. The search and the bitmaps are under the lock; the
 // zeroing is not, since the run is the caller's once it is marked.
 function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) returns Count
-	lock(pages, offset: pagesLockOffset)
+	return callWithWords(__Raw.codeAddress("pageAllocOnWorker"), first: pages, second: count, third: zeroFrom, fourth: zeroTo)
+end 'pageAlloc'
+
+function pageAllocOnWorker(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	let count = __Raw.loadWord(call, offset: callSecondOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	var arena as Count
 	let first = lowestRun(pages, count: count, arena: arena)
-	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: zeroFrom, zeroTo: zeroTo)
-end 'pageAlloc'
+	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: __Raw.loadWord(call, offset: callThirdOffset), zeroTo: __Raw.loadWord(call, offset: callFourthOffset))
+end 'pageAllocOnWorker'
 
 // chunkAlloc is the address of a new zeroed run of least to most pages, whose length it sets in count: the lowest free run that
 // holds least of them, as long as it is up to most. A run of just most pages would pass over every hole that a trim leaves
 // (trimCentral), and the address space would grow each time a program filled and dropped what it holds.
 function chunkAlloc(pages Count, least Count, most Count, sets count Count) returns Count
-	lock(pages, offset: pagesLockOffset)
+	let length = __Raw.frameBuffer(wordBytes)
+	let chunk = callWithWords(__Raw.codeAddress("chunkAllocOnWorker"), first: pages, second: least, third: most, fourth: length)
+	count = __Raw.loadWord(length, offset: 0)
+	return chunk
+end 'chunkAlloc'
+
+function chunkAllocOnWorker(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	let least = __Raw.loadWord(call, offset: callSecondOffset)
+	let most = __Raw.loadWord(call, offset: callThirdOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	var arena as Count
 	let first = lowestRun(pages, count: least, arena: arena)
-	count = __Raw.wrappingSub(__Raw.loadWord(arena, offset: arenaPagesOffset), right: first)
+	var count = __Raw.wrappingSub(__Raw.loadWord(arena, offset: arenaPagesOffset), right: first)
 	if count > most then count = most
 	if countBits(arena, bitmap: bitmapUsed, first: first, count: count) != 0 'bounded'
 		count = __Raw.wrappingSub(firstBit(arena, bitmap: bitmapUsed, first: first, count: count), right: first)
 	end 'bounded'
+	__Raw.storeWord(__Raw.loadWord(call, offset: callFourthOffset), offset: 0, value: count)
 	return runTaken(pages, arena: arena, first: first, count: count, zeroFrom: 0, zeroTo: runBytes(count))
-end 'chunkAlloc'
+end 'chunkAllocOnWorker'
 
 // lowestRun is the first page of the lowest free run of count pages of the first arena that has one, a new arena where none has,
 // and sets the arena, under the lock.
@@ -255,7 +347,7 @@ function runTaken(pages Count, arena Count, first Count, count Count, zeroFrom C
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
 	let released = takeRun(pages, arena: arena, first: first, count: count)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	if released != 0 then releaseForGrowth(pages, grew: released)
 	let run = pageAddress(arena, page: first)
 	if zeroEnd > zeroStart then zeroRange(run, from: zeroStart, count: zeroedSpan(zeroStart, to: zeroEnd))
@@ -267,7 +359,14 @@ end 'runTaken'
 // scavenge (scavengingNow).
 function pageFree(pages Count, run Count, count Count)
 	sanitizeRunFreed(pages, run: run, count: count)
-	lock(pages, offset: pagesLockOffset)
+	_ = callWithWords(__Raw.codeAddress("pageFreeOnWorker"), first: pages, second: run, third: count, fourth: 0)
+end 'pageFree'
+
+function pageFreeOnWorker(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	let run = __Raw.loadWord(call, offset: callSecondOffset)
+	let count = __Raw.loadWord(call, offset: callThirdOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	let arena = arenaOf(pages, address: run)
 	let first = pageIndex(arena, address: run)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
@@ -282,40 +381,55 @@ function pageFree(pages Count, run Count, count Count)
 		let freed = addWord(pages, offset: pagesFreedOffset, change: count)
 		if freed >= scavengeFreedPages and __Raw.loadWord(pages, offset: pagesPassStateOffset) == passStateIdle and not scavengingNow() 'due'
 			let number = beginPass(pages, state: passStateUntimed, goal: retainGoal(pages), timedAt: passUntimed)
-			unlock(pages, offset: pagesLockOffset)
+			unlockHeap(pages, offset: pagesLockOffset)
 			var given = 0 as Count
 			_ = runPass(pages, number: number, inRound: false, given: given)
-			return
+			return 0
 		end 'due'
 	end 'unmonitored'
-	unlock(pages, offset: pagesLockOffset)
-end 'pageFree'
+	unlockHeap(pages, offset: pagesLockOffset)
+	return 0
+end 'pageFreeOnWorker'
 
 // pageExtend grows a run of count pages by more pages in place, when the pages after it are free, and says whether it grew
 // the run. It zeroes nothing: its one caller, growInPlace, grows a buffer whose room past its length is not zeroed (grownBox).
 function pageExtend(pages Count, run Count, count Count, more Count) returns bool
-	lock(pages, offset: pagesLockOffset)
+	return callWithWords(__Raw.codeAddress("pageExtendOnWorker"), first: pages, second: run, third: count, fourth: more) != 0
+end 'pageExtend'
+
+// pageExtendOnWorker answers 1 where it grew the run and 0 where the pages after it are taken.
+function pageExtendOnWorker(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	let run = __Raw.loadWord(call, offset: callSecondOffset)
+	let count = __Raw.loadWord(call, offset: callThirdOffset)
+	let more = __Raw.loadWord(call, offset: callFourthOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	let arena = arenaOf(pages, address: run)
 	let at = __Raw.wrappingAdd(pageIndex(arena, address: run), right: count)
 	let past = __Raw.wrappingAdd(at, right: more)
 	if past > __Raw.loadWord(arena, offset: arenaPagesOffset) or countBits(arena, bitmap: bitmapUsed, first: at, count: more) != 0 'taken'
-		unlock(pages, offset: pagesLockOffset)
-		return false
+		unlockHeap(pages, offset: pagesLockOffset)
+		return 0
 	end 'taken'
 	let released = takeRun(pages, arena: arena, first: at, count: more)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	if released != 0 then releaseForGrowth(pages, grew: released)
-	return true
-end 'pageExtend'
+	return 1
+end 'pageExtendOnWorker'
 
 // pagesMonitored hands the page heap's release passes to the monitor, before its first round: from then on its rounds
 // decide them, and a free no longer counts toward one.
 function pagesMonitored(pages Count)
-	lock(pages, offset: pagesLockOffset)
+	_ = callOnWorkerStack(__Raw.codeAddress("pagesMonitoredOnWorker"), word: pages)
+end 'pagesMonitored'
+
+function pagesMonitoredOnWorker(pages Count) returns Count
+	lockHeap(pages, offset: pagesLockOffset)
 	__Raw.storeWord(pages, offset: pagesRoundSliceOffset, value: trimSliceNanos)
 	__Raw.storeRelease(pages, offset: pagesMonitoredOffset, value: set)
-	unlock(pages, offset: pagesLockOffset)
-end 'pagesMonitored'
+	unlockHeap(pages, offset: pagesLockOffset)
+	return 0
+end 'pagesMonitoredOnWorker'
 
 // pagesTick is the monitor's part of the page heap, at its clock's reading now: a release pass when the last was a period
 // ago, read first without the lock, since a round that finds none due is the common one. A last pass with no time on the
@@ -329,7 +443,7 @@ end 'pagesMonitored'
 function pagesTick(pages Count, now Count) returns bool
 	if pagesNextPass(pages, now: now) > now then return false
 	if trimRound(pages, starts: passDue(pages, now: now)) then return true
-	lock(pages, offset: pagesLockOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	if __Raw.loadWord(pages, offset: pagesScavengedAtOffset) == passUntimed 'start'
 		__Raw.storeRelease(pages, offset: pagesScavengedAtOffset, value: now)
 	end 'start' else if passDue(pages, now: now) 'due'
@@ -337,7 +451,7 @@ function pagesTick(pages Count, now Count) returns bool
 	end 'due'
 	let timed = __Raw.loadWord(pages, offset: pagesPassStateOffset) == passStateTimed
 	let number = __Raw.loadWord(pages, offset: pagesPassNumberOffset)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	if not timed then return false
 	var given = 0 as Count
 	return runPass(pages, number: number, inRound: true, given: given)
@@ -401,7 +515,7 @@ function indexArena(pages Count, arena Count, total Count)
 	let first = arena shr arenaRangeShift
 	let last = __Raw.wrappingSub(past, right: 1) shr arenaRangeShift
 	if last >= arenaRanges 'past'
-		unlock(pages, offset: pagesLockOffset)
+		unlockHeap(pages, offset: pagesLockOffset)
 		runtimeFatal(arenaUnindexed)
 	end 'past'
 	var root = __Raw.loadWord(pages, offset: pagesArenaIndexOffset)
@@ -438,7 +552,7 @@ end 'storeTableWord'
 // is in no index, since an address is looked for there first.
 function arenaAt(pages Count, arena Count, total Count)
 	if (arena and pageMask) != 0 'unaligned'
-		if pages != noArena then unlock(pages, offset: pagesLockOffset)
+		if pages != noArena then unlockHeap(pages, offset: pagesLockOffset)
 		runtimeFatal(arenaUnaligned)
 	end 'unaligned'
 	let group = releaseGroupPages(physPageSize())
@@ -479,7 +593,7 @@ end 'alignedDown'
 // pagesOutOfMemory ends the process through the fatal door as Go's throw("runtime: out of memory") does, once it has given up
 // the page heap's lock, which the end's own allocations would wait for for good; pages is noArena where there is no lock.
 function pagesOutOfMemory(pages Count)
-	if pages != noArena then unlock(pages, offset: pagesLockOffset)
+	if pages != noArena then unlockHeap(pages, offset: pagesLockOffset)
 	runtimeFatal(outOfMemory)
 end 'pagesOutOfMemory'
 
@@ -487,7 +601,7 @@ end 'pagesOutOfMemory'
 // says so, else the errno on standard error as Go's print does and the reason, which the callers' own words give.
 function pagesRefused(pages Count, errno Count, reason String)
 	if systemOutOfMemory(errno) then pagesOutOfMemory(pages)
-	if pages != noArena then unlock(pages, offset: pagesLockOffset)
+	if pages != noArena then unlockHeap(pages, offset: pagesLockOffset)
 	let handle = standardError()
 	writeText(handle, text: refusedPrefix)
 	writeNumber(handle, n: errno, unsigned: true)
@@ -612,12 +726,12 @@ function releaseForGrowth(pages Count, grew Count)
 	var more = true
 	while more and given < grew 'pieces'
 		let left = __Raw.wrappingSub(grew, right: given)
-		lock(pages, offset: pagesLockOffset)
+		lockHeap(pages, offset: pagesLockOffset)
 		var goal = retainGoal(pages)
 		let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
 		if retained > goal and __Raw.wrappingSub(retained, right: goal) > left then goal = __Raw.wrappingSub(retained, right: left)
 		more = releasePiece(pages, goal: goal, aged: false, arena: arena, below: below, given: given)
-		unlock(pages, offset: pagesLockOffset)
+		unlockHeap(pages, offset: pagesLockOffset)
 	end 'pieces'
 end 'releaseForGrowth'
 
@@ -670,7 +784,7 @@ end 'runPass'
 // its committed pages to given, and says whether the pass is still under way; where no piece is left it ends the pass. Its caller
 // holds the release's lock.
 function passPiece(pages Count, number Count, mutates given Count) returns bool
-	lock(pages, offset: pagesLockOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	var more = __Raw.loadWord(pages, offset: pagesPassStateOffset) != passStateIdle and __Raw.loadWord(pages, offset: pagesPassNumberOffset) == number
 	if more 'underWay'
 		var arena = __Raw.loadWord(pages, offset: pagesPassArenaOffset)
@@ -683,7 +797,7 @@ function passPiece(pages Count, number Count, mutates given Count) returns bool
 			__Raw.storeRelease(pages, offset: pagesPassStateOffset, value: passStateIdle)
 		end 'over'
 	end 'underWay'
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	return more
 end 'passPiece'
 
@@ -704,11 +818,11 @@ function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, m
 	clearReleasable(arena, first: first, count: count)
 	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
 	_ = addWord(pages, offset: pagesAwayOffset, change: committed)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	holdPieceAway()
 	let unused = unusedPages(pageAddress(arena, page: first), bytes: runBytes(count))
 	if unused != 0 then pagesRefused(noArena, errno: unused, reason: unusedRefused)
-	lock(pages, offset: pagesLockOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
 	setBits(arena, bitmap: bitmapReleased, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: false)
@@ -797,15 +911,15 @@ end 'groupCount'
 // is, down to that pass's goal, and then runs one of its own down to none.
 function scavengeNow(pages Count) returns Count
 	var given = 0 as Count
-	lock(pages, offset: pagesLockOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	while __Raw.loadWord(pages, offset: pagesPassStateOffset) != passStateIdle 'finish'
 		let underWay = __Raw.loadWord(pages, offset: pagesPassNumberOffset)
-		unlock(pages, offset: pagesLockOffset)
+		unlockHeap(pages, offset: pagesLockOffset)
 		_ = runPass(pages, number: underWay, inRound: false, given: given)
-		lock(pages, offset: pagesLockOffset)
+		lockHeap(pages, offset: pagesLockOffset)
 	end 'finish'
 	let number = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
 	_ = runPass(pages, number: number, inRound: false, given: given)
 	return runBytes(given)
 end 'scavengeNow'
