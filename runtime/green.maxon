@@ -469,15 +469,10 @@ function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
 	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then lockFatal("a green thread switched away while its thread holds a lock of the runtime's")
-	// The handler is asked about first: the call that it interrupted may have left the green thread's stack, as every call of the system's
-	// library on macOS has.
-	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
-	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
-	// go on over it.
-	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
 	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	if __Raw.runningStackRecord() != from then switchOffStack(context)
+	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
 	shiftGreenHeap(context, g: g, arriving: false)
 	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
 		switchStacks(context, from: from, onto: threadSwitch(context))
@@ -489,6 +484,15 @@ function switchToScheduler(context Count, intent Count)
 	shiftGreenClock(g, arriving: true)
 	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 end 'switchToScheduler'
+
+// switchOffStack is the fatal error of a switch of the green thread away while another stack than its own is in use. Go's mcall throws on
+// g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would go on over it.
+// The handler is asked about first: the call that it interrupted may have left the green thread's stack, as every call of the system's library
+// on macOS has.
+function switchOffStack(context Count)
+	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
+	lockFatal("a green thread switched away while its thread is off the green thread's stack")
+end 'switchOffStack'
 
 // offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
 // rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
@@ -570,7 +574,7 @@ end 'shiftGreenClock'
 function switchStacks(context Count, from Count, onto Count)
 	__Raw.storeWord(context, offset: contextSwitchFromOffset, value: from)
 	__Raw.storeWord(context, offset: contextSwitchToOffset, value: onto)
-	_ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: __Raw.wrappingAdd(context, right: contextSwitchFromOffset))
+	_ = __Raw.stackSwitch(__Raw.wrappingAdd(context, right: contextSwitchFromOffset))
 end 'switchStacks'
 
 // execute is Go's execute: the thread runs a run queue's entry, a green thread or a behaviour that starts on one, on its

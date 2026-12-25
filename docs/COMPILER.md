@@ -8608,6 +8608,7 @@ are a `Count`:
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
 | `__Raw.runningStackRecord()` | `rt.runningStackRecord`: the address of the record of the stack in use (see "The record of the running stack"), which a test holds to the stack that it runs on |
+| `__Raw.stackSwitch(pair)` | `rt.stackSwitch`: goes from the running stack to the one of the pair's second switch record, and gives the record it left once a switch has come back |
 | `__Raw.setStackLimit(limit)` | `rt.setStackLimit`: sets the limit of the stack in use, in its record and on x64 in the word that an entry check reads, and gives the one before; a test has a check meet it so |
 
 An operand that the machine takes as an immediate, or the frame as a size, is a constant inside the bounds its row of
@@ -8963,15 +8964,18 @@ placed from its start.
 
 A unit holds every check, and the link chooses after its last mark which to keep (`maxon-bin/backend/entrychecks.maxon`): it leaves
 any other out of the image, so the body, the unit and the build cache are the same either way. A program without the scheduler has
-no stack that grows, and keeps none. In any other a function goes without a check where its stack and that of the functions under
-any of its calls fit 128 bytes, a callee that keeps its check counting as the return address, and with the hand-written code there 800
-(`handWrittenChainBytes`). A function that calls code no symbol names
-(`Asm.unnamedCalls`: through a register or an import slot) keeps its check, so a cycle of calls through a function value or the
-table of an interface value has one, and each recursion keeps one. Where a function
-does not fit, a callee that is too deep keeps the check for all its callers, if at least four of them, and one in twelve of all, go
-without one for it: a function that most callers call from under a check of their own would only be checked twice. `requireStackRoom` then
-proves the result by a walk of its own, from the callers to the callees: a check asks for no less than its function takes, compiled
-code without a check takes at most 128 bytes under the last check, and hand-written code that may run on a stack that grows 800, which each such section says of
+no stack that grows, and keeps none. In any other the room under a check counts in two ways. A stop of a green thread lands only in the
+program's own code, and needs its room there: so a chain of functions without a check takes at most 128 bytes down to the last that a
+stop may land in, a check among them. All that is taken under the last check, by the functions of the runtime, which no stop lands in, and by
+hand-written code too, is at most 800 (`handWrittenChainBytes`); a callee that keeps its check counts as the return address and what
+the growth of the stack takes. A function that calls code no symbol names (`Asm.unnamedCalls`: through a register or an import slot) keeps
+its check, so a cycle of calls through a function value or the table of an interface value has one, and each recursion keeps one. Where a
+function does not fit, the check goes to the one that runs least often of it and the functions on the deepest chain under it: the door of
+a lock has none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how
+often each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on a side
+that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back runs once at most. `requireStackRoom` then
+proves the result by a walk of its own, from the callers to the callees: a check asks for no less than its function takes, the program's
+code without a check takes at most 128 bytes under the last check, and any other code that may run on a stack that grows 800, which each hand-written section says of
 itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf`). It ends the compiler with the chain of
 calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
 address a program may take is listed in `takenCodeOf`, and the stubs of foreign functions, which only the link's table of

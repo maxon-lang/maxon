@@ -5,7 +5,8 @@
 
 	let oneProcessor = "MAXON_MAX_PROCS=1"
 
-	let switchCaller = "runtime::switchStacks"
+	// A function of the runtime that calls rt.stackSwitch.
+	let switchCaller = "runtime::switchToScheduler"
 
 	// threadCalls and greenCalls end a walk of the first thread's own stack and of main's once it has run, and unrunCalls is the whole
 	// walk of main's before it has.
@@ -119,10 +120,10 @@
 		end 'report'
 	end 'stopSignalAfterStep'
 
-	// switchPlace takes the program to its nth switch and as many instructions into it as steps says, from the first of the function
-	// that calls rt.stackSwitch; none where they leave that function.
-	function switchPlace(mutates engine DebugEngine with PtraceHost, entry Count, caller Count, nth Count, steps Count) returns Option with SwitchPlace
-		let missed = reachFrom(engine, entry: entry, offset: caller, name: switchCaller, nth: nth)
+	// switchPlace takes the program to its nth switch and as many instructions into it as steps says, from the first of rt.stackSwitch; none
+	// where they leave it.
+	function switchPlace(mutates engine DebugEngine with PtraceHost, entry Count, start Count, nth Count, steps Count) returns Option with SwitchPlace
+		let missed = reachFrom(engine, entry: entry, offset: start, name: ir.rtSymbol(ir.Rt.rtStackSwitch), nth: nth)
 		if missed.isSome() then panic("{missed.unwrap()}")
 		let thread = engine.thread
 		let left = engine.host.registers(thread).unwrap().stackPointer()
@@ -132,7 +133,7 @@
 		let registers = engine.host.registers(thread).unwrap()
 		let textBase = engine.frameWalk.textBase
 		let name = functionNameAt(engine.reader, offset: minus(registers.pc, by: textBase))
-		if name != switchCaller and name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
+		if name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
 		let sp = registers.stackPointer()
 		let switched = sp > left or minus(left, by: sp) > switchDepthBytes
 		return Option.some(SwitchPlace.make(registers.pc, switched: switched, record: RunningRecord.of(engine), walk: engineWalk(engine)))
@@ -180,11 +181,11 @@
 
 	// sampledSwitch samples a program at one instruction of its nth switch, in a run of its own, and is the place, none past the switch.
 	// A walk that differs from the debugger's joins wrong.
-	function sampledSwitch(built BuiltProgram, caller Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
+	function sampledSwitch(built BuiltProgram, start Count, nth Count, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
 		let reader = built.reader()
 		let textRva = FrameWalk.textRvaOf(reader)
 		var engine = launchedEngine(singleProcessor(built), reader: reader)
-		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), caller: caller, nth: nth, steps: steps)
+		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), start: start, nth: nth, steps: steps)
 		if stood.isSome() 'stood'
 			let place = stood.clone().unwrap()
 			let thread = engine.thread
@@ -204,11 +205,11 @@
 	// sampleSwitch samples every instruction of the nth switch, which goes off the stack that ends in left and on the one that ends in
 	// reached. The word for the running stack names the stack it stands on at each, but at the first past the load of the stack pointer: that
 	// is the switch's own, which sets the word there.
-	function sampleSwitch(built BuiltProgram, caller Count, nth Count, left String, reached String, mutates own Count, mutates wrong StringArray)
+	function sampleSwitch(built BuiltProgram, start Count, nth Count, left String, reached String, mutates own Count, mutates wrong StringArray)
 		var steps = 0 as Count
 		var onNew = false
 		while true 'instructions'
-			let stood = sampledSwitch(built, caller: caller, nth: nth, steps: steps, wrong: wrong)
+			let stood = sampledSwitch(built, start: start, nth: nth, steps: steps, wrong: wrong)
 			if not stood.isSome() then break
 			let place = stood.unwrap()
 			let calls = reached.clone() if place.switched else left.clone()
@@ -225,13 +226,13 @@
 
 	function sampleEverySwitch()
 		let built = BuiltProgram.build("switches", source: switchingSource, options: StringArray.create(0))
-		let caller = deliveryTarget(built.code, name: switchCaller)
+		let start = deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
 		var wrong = StringArray.create(0)
 		var own = 0 as Count
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		sampleSwitch(built, caller: caller, nth: 1, left: threadCalls, reached: unrunCalls, own: own, wrong: wrong)
-		sampleSwitch(built, caller: caller, nth: 2, left: greenCalls, reached: threadCalls, own: own, wrong: wrong)
-		sampleSwitch(built, caller: caller, nth: 3, left: threadCalls, reached: greenCalls, own: own, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 1, left: threadCalls, reached: unrunCalls, own: own, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 2, left: greenCalls, reached: threadCalls, own: own, wrong: wrong)
+		sampleSwitch(built, start: start, nth: 3, left: threadCalls, reached: greenCalls, own: own, wrong: wrong)
 		Scheduler.unpinFromMachine()
 		built.discard()
 		if not wrong.isEmpty() then panic("{wrong.count()} walks of the sampler are of no one stack:\n{wrong.joined(separator: "\n")}")
@@ -542,7 +543,7 @@
 		end 'step'
 	end 'Arm64Thread'
 
-	// placeSwitched makes a stack that went off by the switch at a word: the return into switchStacks and that function's frame record,
+	// placeSwitched makes a stack that went off by the switch at a word: the return into switchCaller and that function's frame record,
 	// whose caller's is the first of the stack, and the record that the switch goes back by.
 	function placeSwitched(mutates words project.CountList, code ImageCode, record Count, at Count, caller String, first String)
 		let frame = plus(at, by: target.switchReturnBytes(ast.TargetArch.arm64))
@@ -604,15 +605,15 @@
 
 	test 'a thread at every instruction of arm64 rt.stackSwitch, as the compiler emits it, is walked to the start of the stack it stands on, whose record x28 holds'
 		let built = BuiltProgram.build("switches-arm64", source: switchingSource, options: ["--target=arm64-linux"])
-		let threadNames = "rt.stackSwitch runtime::switchStacks runtime::execute rt.threadStart"
-		let greenNames = "rt.stackSwitch runtime::switchStacks runtime::switchToScheduler rt.greenStart"
+		let threadNames = "rt.stackSwitch {switchCaller} runtime::execute rt.threadStart"
+		let greenNames = "rt.stackSwitch {switchCaller} runtime::parkGreen rt.greenStart"
 		var words = project.CountList.create(0)
 		for _ in 0 upto walkMemoryWords 'zero'
 			words.push(0)
 		end 'zero'
 		placeSwitched(words, code: built.code, record: threadRecordAt, at: threadStackAt, caller: "runtime::execute", first: ir.rtSymbol(ir.Rt.rtThreadStart))
 		var unrun = words.clone()
-		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::switchToScheduler", first: ir.rtSymbol(ir.Rt.rtGreenStart))
+		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::parkGreen", first: ir.rtSymbol(ir.Rt.rtGreenStart))
 		walkArm64Switch(built.code, words: words.clone(), from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: greenNames)
 		walkArm64Switch(built.code, words: words, from: greenRecordAt, onto: threadRecordAt, left: greenNames, reached: threadNames)
 		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtGreenStart)))

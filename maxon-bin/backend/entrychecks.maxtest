@@ -20,8 +20,11 @@ type CheckedCode
 	var u as CodeUnit
 	var arch as ast.TargetArch
 
+	// new is code of the program, which a stop may land in.
 	static function new(arch ast.TargetArch) returns CheckedCode
-		return CheckedCode{u: CodeUnit.new(), arch: arch}
+		var u = CodeUnit.new()
+		u.preemptible = true
+		return CheckedCode{u: u, arch: arch}
 	end 'new'
 
 	// plain writes a function of kind, with no check, that takes stack bytes and calls each of calls.
@@ -34,6 +37,16 @@ type CheckedCode
 		self.finish()
 		u.setSectionStack(stack)
 	end 'plain'
+
+	// lastCall says how often the last call of the function written last runs for each time that the function does.
+	function lastCall(mutates self, chance CallChance)
+		var last = u.asm.symbolFixups.count()
+		// The function counts in checkBodies after its calls.
+		while u.asm.symbolFixupAt(table.predecessor(last)).symbol == checkBodies 'count'
+			last = table.predecessor(last)
+		end 'count'
+		u.asm.callRuns.push(CallRun.make(table.predecessor(last), endAt: last, chance: chance))
+	end 'lastCall'
 
 	// callsByRegister says that the body of a section of the unit calls code that no symbol names, by moving nothing: the unit says where.
 	function callsByRegister(mutates self, section Count)
@@ -202,7 +215,7 @@ test 'a chain of functions of 128 bytes needs no check, and one of 136 keeps one
 			code.checked("a", stack: 32, calls: ["b"])
 			code.checked("b", stack: deepest, calls: noCalls)
 			code.slowPath(wordBytes)
-			expectKept(code, kept: "" if deepest == 64 else checkRoot, label: "a chain whose last function takes {deepest} bytes")
+			expectKept(code, kept: "" if deepest == 64 else "b", label: "a chain whose last function takes {deepest} bytes")
 		end 'depths'
 	end 'archs'
 end 'a chain of functions of 128 bytes needs no check, and one of 136 keeps one'
@@ -243,33 +256,73 @@ test 'a function that calls code that no symbol names keeps its check'
 	end 'archs'
 end 'a function that calls code that no symbol names keeps its check'
 
-test 'where four functions call one that is too deep for them, it keeps the check that serves them all'
-	for callers in [3, 4] as project.CountList 'counts'
-		var code = CheckedCode.new(ast.TargetArch.x64)
-		code.checked(checkRoot, stack: 16, calls: numberedNames("caller", count: callers))
-		let names = code.callersOf("deep", name: "caller", count: callers, stack: 48)
-		code.checked("deep", stack: 96, calls: noCalls)
-		code.slowPath(wordBytes)
-		expectKept(code, kept: "deep" if callers == 4 else names.joined(separator: " "), label: "{callers} callers")
-	end 'counts'
-end 'where four functions call one that is too deep for them, it keeps the check that serves them all'
+// doorCode is a function that calls a door twice, whose call of its slow way runs as chance says: the three take 144 bytes.
+function doorCode(chance CallChance) returns CheckedCode
+	var code = CheckedCode.new(ast.TargetArch.x64)
+	code.checked(checkRoot, stack: 48, calls: ["door", "door"])
+	code.checked("door", stack: 48, calls: ["slow"])
+	code.lastCall(chance)
+	code.checked("slow", stack: 48, calls: noCalls)
+	code.slowPath(wordBytes)
+	return code
+end 'doorCode'
 
-test 'a check that serves few of the many callers of its function is left out, and those few keep their own'
-	// Four functions fit where deep has a check, and the others that call it have checks of their own.
-	for others in [44, 45] as project.CountList 'counts'
-		var code = CheckedCode.new(ast.TargetArch.x64)
-		var all = numberedNames("few", count: 4)
-		all.append(numberedNames("large", count: others))
-		code.checked(checkRoot, stack: 16, calls: all)
-		let names = code.callersOf("deep", name: "few", count: 4, stack: 48)
-		let large = code.callersOf("deep", name: "large", count: others, stack: 136)
-		code.checked("deep", stack: 96, calls: noCalls)
-		code.slowPath(wordBytes)
-		let served = "{large.joined(separator: " ")} deep"
-		let alone = "{names.joined(separator: " ")} {large.joined(separator: " ")}"
-		expectKept(code, kept: served if others == 44 else alone, label: "four of {others + 4} callers")
-	end 'counts'
-end 'a check that serves few of the many callers of its function is left out, and those few keep their own'
+test 'a chain that is too deep has its check in the function that runs least'
+	for (chance, kept) in [CallChance.usual: checkRoot, CallChance.sometimes: "slow", CallChance.repeated: checkRoot, CallChance.rarely: "slow"] 'chances'
+		expectKept(doorCode(chance), kept: kept, label: "a door whose slow way is called as {chance.name}")
+	end 'chances'
+end 'a chain that is too deep has its check in the function that runs least'
+
+test 'a caller that takes more than the room of a stop keeps its check where one may land in the check of its callee'
+	// The caller is as a thunk of many arguments, which no stop lands in.
+	for arch in checkArchs 'archs'
+		for preemptible in [true, false] 'callees'
+			var code = CheckedCode.new(arch)
+			code.u.preemptible = false
+			code.checked(checkRoot, stack: 300, calls: ["big"])
+			code.u.preemptible = preemptible
+			code.checked("big", stack: 136, calls: noCalls)
+			code.callsByRegister(1)
+			code.slowPath(wordBytes)
+			expectKept(code, kept: "{checkRoot} big" if preemptible else "big", label: "a callee that a stop may land in: {preemptible}")
+		end 'callees'
+	end 'archs'
+end 'a caller that takes more than the room of a stop keeps its check where one may land in the check of its callee'
+
+test 'a function that never comes back has the check of a cycle and of a chain through it'
+	var code = CheckedCode.new(ast.TargetArch.x64)
+	code.checked(checkRoot, stack: 16, calls: ["door", "door"])
+	code.checked("door", stack: 16, calls: ["dies", "deep"])
+	code.checked("dies", stack: 16, calls: ["door"])
+	code.u.setSectionNeverReturns()
+	code.checked("deep", stack: 64, calls: ["dies"])
+	code.slowPath(wordBytes)
+	expectKept(code, kept: "dies", label: "a lock whose failure takes the lock")
+end 'a function that never comes back has the check of a cycle and of a chain through it'
+
+test 'functions that no stop lands in have the room of hand-written code, and a check under them that of the growth'
+	for arch in checkArchs 'archs'
+		for (deepest, kept) in [400 as Count: "", 408 as Count: "b"] 'depths'
+			var code = CheckedCode.new(arch)
+			code.u.preemptible = false
+			code.checked(checkRoot, stack: 100, calls: ["a"])
+			code.checked("a", stack: 300, calls: ["b"])
+			code.checked("b", stack: deepest, calls: noCalls)
+			code.slowPath(wordBytes)
+			expectKept(code, kept: kept, label: "a chain of the runtime whose last function takes {deepest} bytes")
+		end 'depths'
+		for (growth, kept) in [200 as Count: "b", 600 as Count: "a b"] 'growths'
+			var code = CheckedCode.new(arch)
+			code.u.preemptible = false
+			code.checked(checkRoot, stack: 100, calls: ["a"])
+			code.checked("a", stack: 200, calls: ["b"])
+			code.checked("b", stack: 136, calls: noCalls)
+			code.callsByRegister(2)
+			code.slowPath(growth)
+			expectKept(code, kept: kept, label: "a check under a chain of the runtime whose growth takes {growth} bytes")
+		end 'growths'
+	end 'archs'
+end 'functions that no stop lands in have the room of hand-written code, and a check under them that of the growth'
 
 test 'a cycle of calls through the table of an interface value keeps the check of the function that calls through it'
 	for arch in checkArchs 'archs'
@@ -379,9 +432,9 @@ function hasCutFault(fault RoomFault) returns bool
 	return match fault 'fault'
 		deepChain or
 		recursion or
+		deepSlowPath or
 		unnamed gives true
 		deepHand or
-		deepSlowPath or
 		silent or
 		callsBack or
 		unlisted or
@@ -440,7 +493,9 @@ function proveFault(fault RoomFault)
 	var linked = code.linked()
 	if hasCutFault(fault) 'cut'
 		proveRoom(linked, arch: code.arch)
-		for s in [1, 2] as project.CountList 'sections'
+		// The deep slow path is the one of b, which keeps its check.
+		let cuts = [1 as Count] if fault == RoomFault.deepSlowPath else [1, 2]
+		for s in cuts 'sections'
 			if linkAt(linked.links, i: 0).hasCheck(s) then try (try linked.links.get(0) otherwise panic("no unit")).cut.set(s, value: true) otherwise panic("a section past the unit's")
 		end 'sections'
 	end 'cut'
@@ -501,7 +556,8 @@ test 'hand-written code whose address is taken has to be listed'
 end 'hand-written code whose address is taken has to be listed'
 
 // linkedCode is the program that the tests below link: the entry has every check that the link kept go to its slow path and exits with
-// how many did, plus 16 for each function that ran. A chain of 72 and 64 bytes has top keep its check, the one of the four that does.
+// how many did, plus 16 for each function that ran. A chain of 72 and 64 bytes, whose lower
+// part is said to run more often, has top keep its check, the one of the four that does.
 function linkedCode(arch ast.TargetArch) returns CheckedCode
 	let linux = ast.TargetSystem.linux
 	var code = CheckedCode.new(arch)
@@ -515,6 +571,7 @@ function linkedCode(arch ast.TargetArch) returns CheckedCode
 	end 'entry'
 	code.checked(checkRoot, stack: 32, calls: ["top"])
 	code.checked("top", stack: 72, calls: ["middle"])
+	code.lastCall(CallChance.repeated)
 	code.checked("middle", stack: 32, calls: ["leaf"])
 	code.checked("leaf", stack: 32, calls: noCalls)
 	code.slowPath(wordBytes)
@@ -678,6 +735,7 @@ end 'PlacedUnit'
 test 'the map of the code has a check as a leaf of its own, and no row of a cut one'
 	for arch in checkArchs 'archs'
 		var code = CheckedCode.new(arch)
+		code.u.preemptible = false
 		code.plain("entry", kind: SectionKind.intrinsic, stack: 0, calls: noCalls)
 		code.checked("framed", stack: 8, calls: noCalls)
 		code.checked("leaf", stack: 8, calls: noCalls)
@@ -808,6 +866,61 @@ test 'a unit says where its code calls code that no symbol names, and a kept uni
 	end 'archs'
 end 'a unit says where its code calls code that no symbol names, and a kept unit keeps it'
 
+function compareAndSplit(mutates fn MirFunction, target MBlockID, other MBlockID)
+	let three = mirConst(fn, value: 3)
+	mirSplitOnImm(fn, value: three, imm: 0, cond: MCond.equal, target: target, other: other)
+end 'compareAndSplit'
+
+// chanceCaller is a function whose calls each run as their symbol says: a check that fails to a cold block, a side, a loop and the end.
+function chanceCaller(arch ast.TargetArch) returns MirFunction
+	var fn = newTestMir("app::caller", arch: arch)
+	emitCallTo(fn, symbol: "first usual")
+	compareAndSplit(fn, target: 1, other: 2)
+	emitCallTo(fn, symbol: "failed rarely")
+	fn.emit(newMachine(mirForm(arch, x64: X64Form.ud2, arm64: Arm64Form.brk), a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	_ = fn.startBlock()
+	emitCallTo(fn, symbol: "checked usual")
+	compareAndSplit(fn, target: 3, other: 4)
+	emitCallTo(fn, symbol: "side sometimes")
+	mirJump(fn, target: 4, args: MRegList.create(0))
+	_ = fn.startBlock()
+	emitCallTo(fn, symbol: "loop repeated")
+	compareAndSplit(fn, target: 4, other: 5)
+	emitCallTo(fn, symbol: "last usual")
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	markCold(fn, b: 1)
+	return fn
+end 'chanceCaller'
+
+test 'a unit says how often its calls run for each time that their function does, and a kept unit keeps it'
+	for arch in checkArchs 'archs'
+		var fn = chanceCaller(arch)
+		_ = layoutPlanned(fn)
+		var u = CodeUnit.new()
+		// Another function before and after, whose calls are its own.
+		writeFunction(u, fn: registerCaller(arch))
+		writeFunction(u, fn: fn)
+		writeFunction(u, fn: registerCaller(arch))
+		let kept = keptUnit(u)
+		for (way, unit) in ["a unit made now": u.asm.callRuns.clone(), "a kept unit": kept.asm.callRuns.clone()] 'ways'
+			var run = 0 as Count
+			for (j, fixup) in u.asm.symbolFixups.enumerated() 'calls'
+				let chance = chanceOf(unit, fixup: j as Count, run: run)
+				// The call of the entry check, which is no call of the function's.
+				if fixup.symbol == ir.rtSymbol(ir.Rt.rtMoreStack) then continue 'calls'
+				let expected = "usual" if fixup.symbol == "app::callee" else fixup.symbol.clone()
+				if not expected.endsWith(chance.name) then panic("{arch.name}, {way}: the call of {fixup.symbol} is said to run as {chance.name}")
+			end 'calls'
+		end 'ways'
+		u.rewindSection()
+		for run in u.asm.callRuns 'runs'
+			if run.endAt > u.asm.symbolFixups.count() then panic("{arch.name}: a section written again keeps what it said of its calls")
+		end 'runs'
+	end 'archs'
+end 'a unit says how often its calls run for each time that their function does, and a kept unit keeps it'
+
 test 'a kept unit keeps the lengths of its checks'
 	var code = CheckedCode.new(ast.TargetArch.x64)
 	code.checked(checkRoot, stack: 8, calls: noCalls)
@@ -838,7 +951,7 @@ test 'a section of no code is refused, since its symbol would name the section a
 		code.u.defineCode("empty")
 		code.checked("a", stack: 8, calls: noCalls)
 		code.slowPath(wordBytes)
-		_ = newLinkUnit(code.u)
+		if newLinkUnit(code.u).hasCheck(0) then return
 		return
 	end 'child'
 	expectPanicOfSecondRun(option, expected: "link: a section of the code that holds no byte")
