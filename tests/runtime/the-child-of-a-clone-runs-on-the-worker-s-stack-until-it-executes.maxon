@@ -1,6 +1,7 @@
 // A program's start on Linux clones the process as vfork does, and the child runs on its parent's memory until it executes. It runs on
 // the stack of the thread, which the parent waits on, and none of its frames are on the stack of the green thread that made the start,
 // which another thread reads from the kernel while the child waits before its execve.
+// with: runtime/looks
 // runs: alone
 // model-gap: files
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -13,10 +14,8 @@ let testStackPointerOffset = 8 as Count
 
 let testRoomBytes = 16 as Count
 
-let testLineBytes = 512 as Count
-
-// The /proc path of a process's system call, with room for the digits of its id.
-let testPathBytes = 64 as Count
+// testCallNanos bounds the wait for the child's system call, within the runner's 10 seconds.
+let testCallNanos = 8000 * nanosPerMilli
 
 // testRefusal is the errno that the child is answered, which it ends with instead of executing.
 let testRefusal = 1 as Count
@@ -72,25 +71,12 @@ function testReader(g Count) returns Count
 	return 0
 end 'testReader'
 
-// testStackPointerOf is the word before the last of a line of /proc/<pid>/syscall, once the process waits in a system call: until then the
-// line says that it runs.
+// testStackPointerOf is the word before the last of the line of a process's system call, once it sleeps in one: until then the line says
+// that it runs.
 function testStackPointerOf(pid Count) returns Count
-	let path = __Raw.frameBuffer(testPathBytes)
-	var at = storeNextText(path, offset: 0, text: "/proc/")
-	at = storeNextDecimal(path, offset: at, n: pid)
-	at = storeNextText(path, offset: at, text: "/syscall")
-	__Raw.storeByte(path, offset: at, value: 0)
-	let line = __Raw.frameBuffer(testLineBytes)
-	while true 'reads'
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-		if failed(fd) then panic("the child's system call is not to be read")
-		let length = readRetrying(fd, buffer: line, length: testLineBytes)
-		closeFd(fd)
-		if failed(length) or length == 0 then panic("the child's system call is not read")
-		if __Raw.loadByte(line, offset: 0) != 0x72 then return testWordBeforeLast(line, length: length)
-		_ = osyield()
-	end 'reads'
-	return 0
+	if not lookUntil(UnsignalledState.sleepsInCall(pid), withinNanos: testCallNanos) then panic("the child never slept in a system call")
+	let line = __Raw.frameBuffer(callLineBytes)
+	return testWordBeforeLast(line, length: callLine(pid, buffer: line))
 end 'testStackPointerOf'
 
 function testWordBeforeLast(line Count, length Count) returns Count

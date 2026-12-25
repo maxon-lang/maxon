@@ -8997,13 +8997,13 @@ processors by its affinity mask (`sched_getaffinity`), as maxon's does. The proc
 thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
 switch record of its scheduler, Go's g0, the room its clock and its take of events go through, its sema, the link of the
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
-preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
-preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
+preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code that the
+preemption signal calls, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
 system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorkerStack` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
-next one made takes the context. `contextBytes` is 33 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+next one made takes the context. `contextBytes` is 32 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the two doors of "The worker's stack"), each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
@@ -9016,8 +9016,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   held to the convention's kept registers when the stub is written.
 - `rt.greenStart` calls the code in r12 with the word in rbx, which the runtime seeds a new stack's record with.
 - `rt.asyncPreempt` is where the monitor makes a green thread it stops resume (Go's `asyncPreempt`): it saves the flags and
-  every register, xmm0 to xmm15 whole, calls the code at `contextPreemptCodeOffset` with the thread's context, and goes on at
-  the address the thread was stopped at with every register as it was. The stop writes that address into the word below the
+  every register, switches to the thread's scheduler by `rt.stackSwitch` with `intentAsked`, and, once it is switched back to, goes on at
+  the address the thread was stopped at with every register as it was ("A stop on the worker's stack", below). The stop writes that address into the word below the
   stopped stack pointer before the thread runs the stub's first instruction (`resumeAt`), so a walk of the stack finds the
   stopped code through it from there on; no code writes below the stack pointer, so the word holds nothing. The word is the top
   of the stub's frame, which its first instruction makes whole: it lowers the stack pointer once (`asyncPreemptX64FrameBytes`
@@ -9031,9 +9031,9 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   the monitor's thread, and Windows grows a stack through its guard page only for the thread whose stack it is, by its
   TEB's bounds: the monitor writes the word only where `VirtualQuery` finds its page committed and not the guard page,
   and otherwise leaves the green thread running, counted as `guarded`, for its next ask. A stop is taken only with at least
-  `asyncPreemptStackBytes` between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
-  and the code it calls on that stack need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
-  whose stub's frame and what a stop reaches before the switch to the scheduler's stack outgrow it. On Windows the monitor
+  `asyncPreemptStackBytes` (512) between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
+  and the return of its switch need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
+  whose stub outgrows it. On Windows the monitor
   also sends a thread to `rt.asyncPreempt` only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the
   kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
   the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
@@ -9051,6 +9051,30 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
   would leave it. The link holds what it takes of the stack to `asyncPreemptStackBytes` too.
+
+**A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
+return address of its call of `rt.stackSwitch`: 400 bytes on x64 and 288 on arm64, under the 800 that Go keeps below a goroutine's stack
+guard for calls that make no check. The rest runs on the worker's stack, as Go's `asyncPreempt2` goes on on g0 by `mcall`:
+
+- **The switch** is the one that a park makes. The green thread's switch record gets its stack pointer and frame pointer, with the return
+  into `rt.asyncPreempt` at the stack pointer, so whoever lists the green thread while its thread is off its stack goes from there to the
+  frame record of the stub and on to the code that was stopped, and the worker's stack holds no frame of the green thread's: it may
+  go on on another worker, and the one that it left finds its stack as after any switch back.
+- **The judgement** (`rt.asyncPreempted`, in `execute`) looks at the ask again. One that is gone, that a lock or a test holds off, or that
+  finds a bracketed call begun stops nothing: the scheduler switches straight back, with the green thread on its thread and its processor.
+  Any other puts the green thread on the global run queue. The link bounds what the judgement and its calls take of the worker's stack
+  (`asyncPreemptJudgeBytes`), and refuses a recursion under it.
+- **The record** of a green thread that is stopped so says that the stub's frame is on its stack, from the stop until it runs again. It says so in
+  the word that takes its code's result once it has finished (`greenResultOffset`), so the stop has no word of its own that every switch to a
+  green thread would read. `keepStopped` and `resumeStopped` keep its heap's figures and its CPU clock over that time, as `switchToScheduler`
+  does for one that switches by itself.
+- **The vector registers.** x64's frame holds xmm0 to xmm15 whole. The upper halves of the ymm registers are in no code that may be stopped:
+  only the runtime's module names a 256-bit vector, its own code is never stopped, and the backend marks no function of a test of the
+  runtime's that holds one as stoppable (`encodeX64Function`). arm64's v0 to v31 take 512 bytes, so the stub saves them in the thread's block
+  (`threadBlockVectorsOffset`, Go's `xRegPerP.scratch`), and the scheduler moves them to a room that the green thread holds only while it is
+  stopped, and back to the block of the thread it goes on on. The rooms are a free list of the scheduler's under its lock
+  (`schedFreeVectorsOffset`), which the scheduler takes as it queues the green thread: the stopped code, which may be anywhere in the
+  program's, takes no room and no lock.
 
 The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
 Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
@@ -9084,7 +9108,7 @@ nothing.
 - **The change.** One stands at a time, in two words of the green thread's record (`greenReturnSlotOffset`,
   `greenReturnToOffset`), written before the return is, so that wherever a return is `rt.returnPreempt`'s they say what it
   was. A nearer return takes it over, the outer one getting its address back. A lock of the runtime's does not keep a return
-  from being changed: the green thread looks at the ask again where it lands (`asyncPreempted`), and goes on where the ask is
+  from being changed: the ask is looked at again where it lands (`asyncPreempted`), and goes on where the ask is
   gone, or a lock, a test's hold or a bracketed call holds it off.
 - **Windows.** The monitor reads the stopped thread's general registers for the frame pointer, and zeroes them in its
   buffer once the thread is resumed, since they may hold a secret. It changes nothing of a thread that the system reports
@@ -9673,7 +9697,7 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   where a return address lies inside `rt.asyncPreempt`, the next one is where the monitor stopped the thread, and the first
   instruction of `rt.greenStart` is where a stack that has not run returns to. A return address that the runtime changed ("A stop at a return")
   is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
-  `rt.returnPreempt`, or SIGQUIT at the first instruction of `rt.asyncPreempt`, is listed at the address it goes on at
+  `rt.returnPreempt`, or SIGQUIT in `rt.asyncPreempt` before it has made its frame record or after it has given it up, is listed at the address it goes on at
   (`stoppedPlace`). More than 100 calls are written as the innermost 50,
   `...N left out...` and the outermost 50. An address outside the code is `outside`. A function with no frame of its own leaves
   its caller out of the chain: where there are registers (a fault, and the green thread a SIGQUIT stopped), the likely caller
