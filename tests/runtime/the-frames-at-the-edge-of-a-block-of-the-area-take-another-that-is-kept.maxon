@@ -1,0 +1,115 @@
+// The objects of a frame whose addresses leave it lie in the area of the stack that the function runs on, in blocks that are linked
+// where one is full. A call at the edge of a block, made again and again, takes one block of memory for all of them, and a frame whose
+// objects are larger than the first block of a green thread's area has one that holds them. The words that a function wrote there are the ones it reads after the calls below
+// it, on a green thread and on a thread's own stack.
+// unsupported-targets: wasm32-wasi
+//> own stack: 200 frames keep their words yes, a call at an edge takes one block yes, 16384 bytes keep theirs yes
+//> green thread: 200 frames keep their words yes, a call at an edge takes one block yes, 16384 bytes keep theirs yes
+
+let testLevels = 200 as Count
+
+let testRepeats = 50 as Count
+
+let testFrameBytes = 640 as Count
+
+// testLargeBytes is what the four objects of a frame take together, each as large as one may be.
+let testLargeBytes = 16384 as Count
+
+let testPartBytes = 4096 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testReport("own stack", found: __Raw.onWorkerStack(__Raw.codeAddress("testAreas"), arg1: 0))
+	testReport("green thread", found: testAreas(0))
+	return 0
+end 'main'
+
+// What testAreas found, a bit each.
+let testKeptBit = 1 as Count
+
+let testOnceBit = 2 as Count
+
+let testLargeBit = 4 as Count
+
+function testAreas(_ Count) returns Count
+	var found = 0 as Count
+	if testFilled(testLevels) then found = found or testKeptBit
+	if testEdges(testLevels) then found = found or testOnceBit
+	if testLarge() then found = found or testLargeBit
+	return found
+end 'testAreas'
+
+function testReport(stack String, found Count)
+	print("{stack}: {testLevels} frames keep their words {testYesNo(found, bit: testKeptBit)}, a call at an edge takes one block {testYesNo(found, bit: testOnceBit)}, {testLargeBytes} bytes keep theirs {testYesNo(found, bit: testLargeBit)}\n")
+end 'testReport'
+
+function testYesNo(found Count, bit Count) returns String
+	return "yes" if (found and bit) != 0 else "no"
+end 'testYesNo'
+
+// testFilled writes its frame's words, calls itself, and is whether every frame below and its own have what they wrote.
+function testFilled(levels Count) returns bool
+	let room = __Raw.frameBuffer(testFrameBytes)
+	testWrite(room, bytes: testFrameBytes, seed: levels)
+	let below = levels == 0 or testFilled(levels - 1)
+	return testHolds(room, bytes: testFrameBytes, seed: levels) and below
+end 'testFilled'
+
+function testWrite(room Count, bytes Count, seed Count)
+	var at = 0 as Count
+	while at < bytes 'words'
+		__Raw.storeWord(room, offset: at, value: __Raw.wrappingAdd(at, right: seed))
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+end 'testWrite'
+
+function testHolds(room Count, bytes Count, seed Count) returns bool
+	var at = 0 as Count
+	while at < bytes 'words'
+		if __Raw.loadWord(room, offset: at) != __Raw.wrappingAdd(at, right: seed) then return false
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return true
+end 'testHolds'
+
+// testEdges makes the same call again and again at each depth, some of which are at the edge of a block, and is whether none of the
+// calls but the first of a depth took or gave back a block. The call is by an address, so that it is made and not written in place.
+function testEdges(levels Count) returns bool
+	let room = __Raw.frameBuffer(testFrameBytes)
+	testWrite(room, bytes: testFrameBytes, seed: levels)
+	let leaf = __Raw.codeAddress("testLeaf")
+	let place = __Raw.callCode1(leaf, arg1: levels)
+	let kept = testKept()
+	var same = true
+	for _ in 0 upto testRepeats 'calls'
+		if __Raw.callCode1(leaf, arg1: levels) != place or testKept() != kept then same = false
+	end 'calls'
+	return (levels == 0 or testEdges(levels - 1)) and same and testHolds(room, bytes: testFrameBytes, seed: levels)
+end 'testEdges'
+
+// testLeaf is where its object of the frame lies.
+function testLeaf(seed Count) returns Count
+	let room = __Raw.frameBuffer(testFrameBytes)
+	testWrite(room, bytes: testFrameBytes, seed: seed)
+	return room
+end 'testLeaf'
+
+// testKept is the block that the running stack's area has given back and keeps.
+function testKept() returns Count
+	return __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaSpareOffset)
+end 'testKept'
+
+function testLarge() returns bool
+	let first = __Raw.frameBuffer(testPartBytes)
+	let second = __Raw.frameBuffer(testPartBytes)
+	let third = __Raw.frameBuffer(testPartBytes)
+	let fourth = __Raw.frameBuffer(testPartBytes)
+	testWrite(first, bytes: testPartBytes, seed: 1)
+	testWrite(second, bytes: testPartBytes, seed: 2)
+	testWrite(third, bytes: testPartBytes, seed: 3)
+	testWrite(fourth, bytes: testPartBytes, seed: 4)
+	let below = testFilled(3)
+	let early = testHolds(first, bytes: testPartBytes, seed: 1) and testHolds(second, bytes: testPartBytes, seed: 2)
+	return early and testHolds(third, bytes: testPartBytes, seed: 3) and testHolds(fourth, bytes: testPartBytes, seed: 4) and below
+end 'testLarge'

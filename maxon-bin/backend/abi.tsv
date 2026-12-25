@@ -436,15 +436,25 @@ const	environmentStoreBytes	3	words	runtime backend	-	the size of the environmen
 
 # A stack record: what code that runs on a stack has to know of it. The word for the running stack holds the address of the
 # record of the stack in use: past the context's word at fs on Linux, in a thread-local slot of its own on Windows
-# (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads one yet, so a limit
-# of 0, which no stack pointer is below, and an area and a span of 0 say nothing of the stack.
+# (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads the limit yet, so 0,
+# which no stack pointer is below, and a span of 0 say nothing of the stack.
 const	stackRecordLimitOffset	0	words	runtime backend	-	where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
-const	stackRecordAreaTopOffset	1	words	runtime	-	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
-const	stackRecordAreaEndOffset	2	words	runtime	-	where a stack record holds the end of the block of its area that the top lies in.
-const	stackRecordAreaBlockOffset	3	words	runtime	-	where a stack record holds the start of that block.
-const	stackRecordAreaSpareOffset	4	words	runtime	-	where a stack record holds a block of its area that it keeps for the next need, 0 for none.
+const	stackRecordAreaTopOffset	1	words	runtime backend	-	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
+const	stackRecordAreaEndOffset	2	words	runtime backend	-	where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
+const	stackRecordAreaBlockOffset	3	words	runtime backend	-	where a stack record holds the address of the first object of that block, 0 where the block is the stack's first: the function that gives this address back is the one that a new block was linked for.
+const	stackRecordAreaSpareOffset	4	words	runtime	-	where a stack record holds the address of the first object of the block that it keeps for the next need, 0 for none.
 const	stackRecordSpanOffset	5	words	runtime	-	where a stack record holds the top of its stack with the class of the stack's size in the low bits, in one word so that no reader sees the top of one stack with the size of another, 0 for no stack.
-const	stackRecordBytes	6	words	runtime backend	-	the size of a stack record.
+const	stackRecordBytes	6	words	runtime backend model	-	the size of a stack record.
+const	systemAreaBytes	65536	plain	runtime backend	-	the first block of the area of a thread's own stack, which lies at the stack's top from the thread's start on.
+const	handlerAreaBytes	16384	plain	backend	-	the one block of the area that the handlers which the system calls on a thread have, beside systemAreaBytes, or in the handler's own frame on a thread that has no context.
+const	areaReserveBytes	8192	plain	runtime backend	-	how much of a block of a thread's own area, and of its handlers', the slow path alone uses: it runs on the thread's own stack, and what it calls takes an area there as any code does.
+
+# What rt.areaMore and rt.areaLess hand the runtime's code on the worker's stack (areaGrown, areaShrunk): the address of these words in
+# their own frame.
+const	areaCallRecordOffset	0	words	runtime backend	-	where a call of the area's slow path holds the stack record whose area it changes.
+const	areaCallWordOffset	1	words	runtime backend	-	where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
+const	areaCallPagesOffset	2	words	runtime	-	where a call of the area's slow path has the four words that it hands a function of the page heap (callFirstOffset and those after it), so that it needs no area for them itself.
+const	areaCallBytes	6	words	backend	-	the size of the words of a call of the area's slow path.
 
 # A switch record: the record of a stack, then the registers of the stack while it is not running, which rt.stackSwitch saves when it
 # leaves the stack and loads when it goes back on it. The stack record comes first, so the address of the one is that of the other,
@@ -466,6 +476,7 @@ const	switchKeptXmms	10	plain	backend	-	how many xmm registers a switch record h
 # The words of a Windows thread's TEB that bound the stack it runs on, which the kernel reads to grow the stack a page
 # at a time and to raise a stack overflow, and which a switch to another stack therefore moves with it.
 const	tebTlsSlotsOffset	0x1480	plain	target	-	where a thread's TEB, which gs addresses, holds its inline thread-local slots (TlsSlots), a word each; a slot that TlsAlloc gives from tebTlsSlots on lives elsewhere, which a read of the context could not reach.
+const	tebArbitraryPointerOffset	5	words	backend	-	where the TEB holds a word that Windows leaves to the program (NT_TIB.ArbitraryUserPointer).
 const	tebStackBaseOffset	1	words	backend	-	where the TEB holds the top of the running stack (NT_TIB.StackBase).
 const	tebStackLimitOffset	2	words	backend	-	where the TEB holds the lowest committed address of the running stack (NT_TIB.StackLimit).
 const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
@@ -884,7 +895,8 @@ const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record
 const	schedSystemRootsLockOffset	148	words	runtime	-	where the scheduler's record holds the mutex of the claim of the system's roots (trust_roots.maxon), of mutexWords words, which the claimant holds from the claim to the end of its load.
 const	schedSystemRootsOwnerOffset	150	words	runtime	-	where the scheduler's record holds the green thread that holds the claim of the system's roots, the main thread's number on wasm32-wasi, 0 for none: written by the holder alone.
 const	schedTraceHubOffset	151	words	runtime	-	where the scheduler's record holds, on Linux, the address of the record of the threads that this process traces and of their reports (linux_trace.maxon), 0 until the first seize, which makes it for the life of the process.
-const	schedProcessorsOffset	152	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+const	schedMoveStacksOffset	152	words	runtime	-	where the scheduler's record holds the count that MAXON_MOVE_STACKS names, or 0 where it is not set, stored before main runs.
+const	schedProcessorsOffset	153	words	runtime model	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # What the parking protocol owes at an instant when every thread is blocked (deadlock.maxon, schedOwed): one code, a skip, a judgement or a
 # loss, which the machine model reads and counts.
@@ -1072,7 +1084,9 @@ const	greenReturnSlotOffset	105	words	runtime backend debugger model	-	where a g
 const	greenReturnToOffset	106	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
 const	greenWatchOffset	107	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
 const	greenSentOffset	108	words	runtime	-	where a task holds how many messages it has sent beside others that wait, the one it was let go with among them, since a service last let it go: what its share is of (serviceShareOffset). Only the task itself writes it.
-const	greenBytes	110	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
+const	greenAreaOffset	110	words	runtime	-	where a green thread's record has the first block of the area of its stack.
+const	greenAreaBytes	512	plain	runtime	-	the size of that block, which most green threads never need more than.
+const	greenBytes	174	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.
@@ -2522,6 +2536,7 @@ import	windows	SetFilePointerEx	-	-
 import	windows	SetFileTime	-	-
 import	windows	SetHandleInformation	-	-
 import	windows	SetInformationJobObject	-	-
+import	windows	SetLastError	-	-
 import	windows	SetPriorityClass	-	-
 import	windows	SetProcessAffinityMask	-	-
 import	windows	SetThreadContext	-	-
@@ -2765,6 +2780,7 @@ detail	testTokenArgument	--descendant-token=	the start of the argument that give
 
 variable	maxProcsVariable	MAXON_MAX_PROCS	runtime ir	the environment variable that sets the number of processors the scheduler runs on.
 variable	preemptVariable	MAXON_PREEMPT	runtime ir	the environment variable whose value off has the monitor take no processor from the thread holding it.
+variable	moveStacksVariable	MAXON_MOVE_STACKS	runtime	the environment variable that has the runtime take and give back every function's room in the area of its stack itself, and fill what is given back (movesStacks).
 variable	asyncTraceVariable	MAXON_ASYNC_TRACE	runtime ir	the environment variable that has a program built with --async-trace run under the held schedule (testHoldSchedule); any other program does not read it.
 variable	countPreemptsVariable	MAXON_COUNT_PREEMPTS	runtime	the environment variable that has the scheduler count what the monitor's asks to stop a green thread did.
 variable	countSlowedVariable	MAXON_COUNT_SLOWED_SENDS	runtime	the environment variable that has the scheduler count the sends that found their receiver behind and were slowed.
@@ -2795,7 +2811,7 @@ variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime	the value that turns a
 
 # The header starts with the magic, MXDBG and three zero bytes, so that it stays 4- and 8-byte aligned.
 const	mxdbgMagicWord	0x474244584D	plain	runtime sidecar	-	the file's first eight bytes as a little-endian word, MXDBG and three zeros; a reader refuses a file that lacks it.
-const	mxdbgFormatVersion	17	plain	runtime sidecar	-	maxon's version of what the file means; a reader refuses one it does not know.
+const	mxdbgFormatVersion	18	plain	runtime sidecar	-	maxon's version of what the file means; a reader refuses one it does not know.
 
 # The header's slots. A table's slot holds where the table starts, and 4 bytes on how many records it has; a text's slot holds
 # its offset in the string pool, and 4 bytes on its length. The slots are not in the order of the sections.
@@ -2832,7 +2848,7 @@ const	mxdbgHeaderSize	184	plain	sidecar	-	the size of the header.
 
 # The bytes of a record of each table.
 const	mxdbgFileEntrySize	8	plain	runtime sidecar	-	the size of a file's record.
-const	mxdbgFuncEntrySize	56	plain	runtime sidecar	-	the size of a function's record.
+const	mxdbgFuncEntrySize	60	plain	runtime sidecar	-	the size of a function's record.
 const	mxdbgLineEntrySize	20	plain	runtime sidecar	-	the size of a line row, a fixed stride because a reader binary-searches the table.
 const	mxdbgTypeEntrySize	36	plain	sidecar	-	the size of a type's record.
 const	mxdbgFieldEntrySize	16	plain	sidecar	-	the size of a field's record.
@@ -2864,6 +2880,7 @@ const	mxdbgFuncDisplayNameOff	40	plain	runtime sidecar	-	where a function's reco
 const	mxdbgFuncDisplayNameLen	44	plain	sidecar	-	where a function's record holds the length of the name it is shown by.
 const	mxdbgFuncOrigin	48	plain	runtime sidecar	-	where a function's record holds its origin.
 const	mxdbgFuncPrologueOffset	52	plain	runtime sidecar	-	where a function's record holds the bytes of its prologue.
+const	mxdbgFuncAreaBase	56	plain	sidecar	-	where a function's record holds where its frame keeps the address of the function's area, from the frame pointer, 0 for a function that has none.
 
 # A line row: where code of a source place starts.
 const	mxdbgLineCodeOffset	0	plain	runtime sidecar	-	where a line row holds its code offset.

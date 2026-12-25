@@ -450,7 +450,7 @@ end 'emitLoadContext'
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
 	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
-	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
+	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
 end 'emitPreemptHandler'
 
 // ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
@@ -495,12 +495,15 @@ end 'emitX64SignalHandlerEntry'
 
 // emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
 // the record in holder names, gives the word for the running stack back as the handler found it, and returns.
-function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count)
+function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count, contextless ContextlessThread)
 	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
 	u.asm.callRegister(target.X64Register.rax)
 	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
 	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerWord, scratch: x64HandlerRecord)
-	u.asm.pop(x64HandlerWord)
+	match contextless 'contextless'
+		leave then u.asm.pop(x64HandlerWord)
+		serve then u.asm.mov(target.X64Register.rsp, src: x64HandlerReturn)
+	end 'contextless'
 	u.asm.ret()
 end 'emitX64SignalHandlerCall'
 
@@ -530,12 +533,29 @@ function emitX64LeaveContextless(mutates u CodeUnit)
 	emitX64HeldContext(u)
 end 'emitX64LeaveContextless'
 
-// emitX64ServeContextless goes on in a handler on every thread, on one with no context with g.contextlessRecord in x64HandlerRecord.
+// x64HandlerReturn keeps the stack pointer that a handler which serves every thread was called with, and arm64HandlerReturn on arm64, in a
+// register that the code it calls keeps: the return from the signal gives the stopped code's own back.
+let x64HandlerReturn = target.X64Register.rbx
+
+let arm64HandlerReturn = target.Arm64Register.x19
+
+// emitX64ServeContextless goes on in a handler on every thread. One with no context has no stack record: the handler makes one on the
+// stack that it was called on, with an area above it, and has its address in x64HandlerRecord.
 function emitX64ServeContextless(mutates u CodeUnit)
+	let held = u.asm.newLabel()
 	let placed = u.asm.newLabel()
-	u.asm.leaSymbol(x64HandlerRecord, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord))
+	let sp = target.X64Register.rsp
+	u.asm.mov(x64HandlerReturn, src: sp)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
-	u.asm.jumpIfZero(x64HandlerContext, label: placed)
+	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
+	u.asm.lea(sp, base: sp, disp: negatedImm32(addCounts(stackRecordBytes, b: handlerAreaBytes)))
+	for word in 0 upto stackRecordBytes / wordBytes 'empty'
+		u.asm.store(sp, disp: imm32Of(target.product(word, b: wordBytes)), src: x64HandlerContext)
+	end 'empty'
+	emitX64AreaBlock(u, holder: sp, record: 0, from: stackRecordBytes, bytes: handlerAreaBytes, scratch: x64HandlerRecord)
+	u.asm.mov(x64HandlerRecord, src: sp)
+	u.asm.jmp(placed)
+	u.asm.bind(held)
 	emitX64HeldContext(u)
 	u.asm.bind(placed)
 end 'emitX64ServeContextless'

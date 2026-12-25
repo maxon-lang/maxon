@@ -328,6 +328,35 @@ end 'conversion'
 // other class than its parameter is moved before the branch, which movq leaves the flags of.
 function legalizeClasses(mutates fn MirFunction, mutates moves MirMoves)
 	if not mixesClasses(fn) then return
+	var legalizer = ClassLegalizer.new()
+	rewriteInstrs(fn, moves: moves, by: legalizer)
+end 'legalizeClasses'
+
+// ClassLegalizer writes each instruction with registers of the classes that its form names.
+type ClassLegalizer implements InstrRewriter
+	static function new() returns ClassLegalizer
+		return ClassLegalizer{}
+	end 'new'
+
+	function enter(mutates self, fn MirFunction, b Count)
+	end 'enter'
+
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+		legalizeInstr(fn, x: x)
+	end 'rewrite'
+end 'ClassLegalizer'
+
+// InstrRewriter is a pass that writes other instructions in the place of each of a function's.
+interface InstrRewriter
+	// enter is that block b of fn starts, whose instructions come next.
+	function enter(mutates self, fn MirFunction, b Count)
+	// rewrite writes what takes the place of the instruction x, which was at k.
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+end 'InstrRewriter'
+
+// rewriteInstrs lays the instructions of fn out again as by writes them, block by block in the layout's order, with their spans and
+// the anchors of its debug list.
+function rewriteInstrs(mutates fn MirFunction, mutates moves MirMoves, mutates by R) uses R where R implements InstrRewriter
 	moves.begin(fn)
 	let old = exchange(fn.instrs, value: MInstrList.create(0))
 	var oldSpans = ir.SpanList.create(0)
@@ -337,19 +366,20 @@ function legalizeClasses(mutates fn MirFunction, mutates moves MirMoves)
 		let first = fn.blockAt(b).first
 		let endAt = fn.blockAt(b).endAt
 		fn.blockAt(b).first = fn.instrs.count()
+		by.enter(fn, b: b)
 		for k in first upto endAt 'instrs'
 			if fn.keepsSpans 'anchored'
 				fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
 				moves.reach(k, to: fn.instrs.count())
 			end 'anchored'
-			legalizeInstr(fn, x: (try old.get(k) otherwise panic("old: index out of range")).clone())
+			by.rewrite(fn, k: k, x: (try old.get(k) otherwise panic("old: index out of range")).clone())
 		end 'instrs'
 		fn.blockAt(b).endAt = fn.instrs.count()
 	end 'blocks'
 	fn.pos = ir.noSpan
 	var laid = exchange(fn.spans, value: oldSpans)
 	moves.apply(fn, spans: laid)
-end 'legalizeClasses'
+end 'rewriteInstrs'
 
 // mixesClasses is whether some operand of fn has a register of another class than it names.
 function mixesClasses(fn MirFunction) returns bool
@@ -366,6 +396,7 @@ function instrLegal(fn MirFunction, x MInstr) returns bool
 		spill or
 		reload or
 		restore or
+		areaBase or
 		parallelCopy or
 		frameSetup or
 		frameTeardown or
@@ -398,6 +429,7 @@ function legalizeInstr(mutates fn MirFunction, consumes x MInstr)
 		spill or
 		reload or
 		restore or
+		areaBase or
 		parallelCopy or
 		frameSetup or
 		frameTeardown or

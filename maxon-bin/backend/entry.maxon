@@ -103,9 +103,9 @@ end 'entryStubOf'
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
 		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
@@ -118,11 +118,10 @@ function definedGlobals(target ast.Target) returns ir.RtList
 end 'definedGlobals'
 
 // globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, two words for the main thread's
-// slot (stackWordDisp), a stack record, a slot for a standard stream's, the hash state's and the environment store's words, else a word.
+// slot (stackWordDisp), a slot for a standard stream's, the hash state's and the environment store's words, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
 	if rt == ir.Rt.rtTlsSlot then return 2 * wordBytes
-	if rt == ir.Rt.rtContextlessRecord then return stackRecordBytes
 	if rt == ir.Rt.rtStdin or rt == ir.Rt.rtStdout or rt == ir.Rt.rtStderr then return slotBytes
 	if rt == ir.Rt.rtHashState then return hashStateBytes
 	if rt == ir.Rt.rtEnvironment then return environmentStoreBytes
@@ -245,6 +244,7 @@ function emitGreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitVectorRegistersStore(u)
 	emitRunningStackRecord(u, system: system)
 	emitWorkerStackDoors(u, system: system)
+	emitX64AreaSlowPaths(u, system: system)
 	// Windows's monitor stops a thread by suspending it, with no signal to handle.
 	if system == ast.TargetSystem.linux then emitPreemptHandler(u)
 end 'emitGreenRoutines'
@@ -283,7 +283,7 @@ function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
 	emitRunMainAndExit(u, count: options.countAllocations)
-	emitStubPanic(u, at: pastTheTeb, message: tlsSlotPastTheTeb)
+	emitSlotlessPanic(u, at: pastTheTeb)
 end 'emitEntry'
 
 // emitRunMainAndExit runs main by rt.runMain and ends the program with what it returns, through the exit door. In an executable
@@ -359,8 +359,28 @@ function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
 	emitTlsSlot(u, offset: ir.Rt.rtTlsStackOffset, from: target.tebTlsSlotsOffset, pastTheTeb: pastTheTeb)
 	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	emitTlsStore(u)
-	emitX64UseRecord(u, system: ast.TargetSystem.windows, context: rdx, at: contextSwitchOffset, record: rax, scratch: rcx)
+	emitWindowsOwnStack(u)
 end 'emitTlsSetup'
+
+// emitSlotlessPanic writes, at a label, the panic of the entry where the thread-local slots that TlsAlloc gave are none that the thread's
+// code can read. The runtime's code that writes the line needs the word for the running stack, so that is the word of the TEB that
+// Windows leaves to the program (NT_TIB.ArbitraryUserPointer) for the little that the process has left to do.
+function emitSlotlessPanic(mutates u CodeUnit, at LabelID)
+	let panics = u.asm.newLabel()
+	u.asm.bind(at)
+	u.asm.movImm(rcx, imm: imm32Of(tebArbitraryPointerOffset) as FullRangeInt)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsStackOffset), src: rcx)
+	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	emitWindowsOwnStack(u)
+	u.asm.jmp(panics)
+	emitStubPanic(u, at: panics, message: tlsSlotPastTheTeb)
+end 'emitSlotlessPanic'
+
+// emitWindowsOwnStack puts the record of the main thread's own stack in use, whose context is in rdx, and gives the thread its areas.
+function emitWindowsOwnStack(mutates u CodeUnit)
+	emitX64UseRecord(u, system: ast.TargetSystem.windows, context: rdx, at: contextSwitchOffset, record: rax, scratch: rcx)
+	emitX64OwnAreas(u, system: ast.TargetSystem.windows, context: rdx, scratch: rax)
+end 'emitWindowsOwnStack'
 
 // emitTlsSlot takes a thread-local slot and keeps its offset in a global, from the TEB's first slot with `from` added, and goes to
 // pastTheTeb when TlsAlloc gives one that is not inline in the TEB (TLS_OUT_OF_INDEXES among them).
@@ -448,9 +468,10 @@ function emitThreadStart(mutates u CodeUnit)
 	u.asm.mov(rdx, src: context)
 	emitTlsStore(u)
 	emitX64UseRecord(u, system: ast.TargetSystem.windows, context: context, at: contextSwitchOffset, record: rdx, scratch: rcx)
+	emitX64OwnAreas(u, system: ast.TargetSystem.windows, context: context, scratch: rdx)
 	emitStackGuarantee(u)
 	callRuntime(u, entry: ir.Rt.rtWorkerMain, arg: context)
-	u.asm.addImm(rsp, imm: frame)
+	u.asm.addImm(rsp, imm: imm32Of(addCounts(below, b: ownAreasBytes())))
 	emitThreadRestores(u)
 	u.asm.pop(rbp)
 	u.asm.movImm(x64WindowsHostResult, imm: threadExitCode)

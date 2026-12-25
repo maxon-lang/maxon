@@ -1,0 +1,183 @@
+// A function reads in its frame what the calls that it lent the place to wrote there, though they recurse deep and wait before
+// they do: a local lent by `mutates`, one that a closure changes, a record that the bodies of a parallel loop read, a view of an
+// array, a value held as its interface, the bytes of a short String and an array of the frame.
+//> mutates 1011 12
+//> closure 8
+//> parallel 101 202 303
+//> view 5 of 3
+//> interface square 49
+//> string short! 0123456789abcde!
+//> array 11 7 13
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Act = function(Num) returns Num mutates captures
+
+let deep = 2000 as Num
+
+// dig recurses with a lent local on each level, waits at the bottom, and is how many levels read what they lent.
+function dig(levels Num) returns Num
+	if levels == 0 'bottom'
+		sleep(1)
+		return 0
+	end 'bottom'
+	var held = levels
+	let below = dig(levels - 1)
+	step(held)
+	return try below + held - levels otherwise 0
+end 'dig'
+
+function step(mutates n Num)
+	n = try n + 1 otherwise 0
+end 'step'
+
+function depth()
+	if dig(deep) != deep then panic("a level read another value than it lent")
+end 'depth'
+
+function changeBoth(mutates a Num, mutates b Num)
+	a = 1000
+	depth()
+	step(b)
+	a = try a + b - 1 otherwise 0
+end 'changeBoth'
+
+function lentLocals()
+	var a = 1 as Num
+	var b = 11 as Num
+	changeBoth(a, b: b)
+	print("mutates {a} {b}\n")
+end 'lentLocals'
+
+function act(mutates change Act)
+	_ = change(3)
+	depth()
+	_ = change(5)
+end 'act'
+
+function add(mutates sum Num, by Num) returns Num
+	depth()
+	sum = try sum + by otherwise 0
+	return sum
+end 'add'
+
+function changedByClosure()
+	var sum = 0 as Num
+	act(function(by Num) gives add(sum, by: by))
+	print("closure {sum}\n")
+end 'changedByClosure'
+
+type Scale
+	export var factor as Num
+	export var base as Num
+
+	static function make(factor Num) returns Scale
+		return Scale{factor: factor, base: 1}
+	end 'make'
+end 'Scale'
+
+function scaled(n Num, by Scale) returns Num
+	depth()
+	return try n * by.factor + n * by.base otherwise 0
+end 'scaled'
+
+function listed(ns Nums) returns String
+	var text = ""
+	for n in ns 'each'
+		text = "{text} {n}"
+	end 'each'
+	return text
+end 'listed'
+
+function readInParallel()
+	let scale = Scale.make(100)
+	var ns = [1, 2, 3] as Nums
+	parallel n in ns 'each'
+		n = scaled(n, by: scale)
+	end 'each'
+	print("parallel{listed(ns)}\n")
+end 'readInParallel'
+
+function lastOf(view ArrayView with Num) returns Num
+	depth()
+	return try view.get(view.count() - 1) otherwise 0
+end 'lastOf'
+
+function lentView()
+	let ns = [1, 2, 3, 4, 5, 6] as Nums
+	let view = try ns.slice(2, endIndex: 5) otherwise return
+	let last = lastOf(view)
+	print("view {last} of {view.count()}\n")
+end 'lentView'
+
+interface Shape
+	function area() returns Num
+
+	function grow(mutates self)
+end 'Shape'
+
+type Square implements Shape
+	var side as Num
+
+	static function make(side Num) returns Square
+		return Square{side: side}
+	end 'make'
+
+	function area() returns Num
+		return try side * side otherwise 0
+	end 'area'
+
+	function grow(mutates self)
+		step(side)
+	end 'grow'
+end 'Square'
+
+function grown(mutates shape Shape) returns Num
+	shape.grow()
+	depth()
+	return shape.area()
+end 'grown'
+
+function heldAsInterface()
+	var shape = Square.make(6) as Shape
+	let area = grown(shape)
+	print("interface square {area}\n")
+end 'heldAsInterface'
+
+function mark(mutates text String)
+	depth()
+	text = "{text}!"
+end 'mark'
+
+function shortStrings()
+	var short = "short"
+	var full = "0123456789abcde"
+	mark(short)
+	mark(full)
+	print("string {short} {full}\n")
+end 'shortStrings'
+
+function changeMiddle(mutates ns Nums)
+	depth()
+	try ns.set(1, value: 7) otherwise return
+end 'changeMiddle'
+
+function frameArray()
+	var ns = [11, 12, 13] as Nums
+	changeMiddle(ns)
+	print("array{listed(ns)}\n")
+end 'frameArray'
+
+function main() returns ExitCode
+	lentLocals()
+	changedByClosure()
+	readInParallel()
+	lentView()
+	heldAsInterface()
+	shortStrings()
+	frameArray()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

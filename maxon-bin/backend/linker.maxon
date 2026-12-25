@@ -332,16 +332,18 @@ typealias SubstituteList = Array with Substitute
 // scheduler, and is linked again with every symbol its own. The witnesses are code that whatever needs the scheduler
 // reaches, and nothing else does. The options are the other parts of the runtime a link leaves out the same way: each has its
 // substitutes in place until the live code reaches its witness. The settled substitutes are the ones the build decided, which
-// stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it.
+// stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it. The
+// substitutes of areasFit are for a program with no scheduler that never comes to the end of an area's first block (areadepth.maxon).
 type SchedulerChoice
 	var witnesses as ast.StringList
 	var substitutes as SubstituteList
 	var options as LinkOptionList
 	var settled as SubstituteList
 	var roots as ast.StringList
+	var areasFit as SubstituteList
 
-	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList) returns SchedulerChoice
-		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots}
+	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList, consumes areasFit SubstituteList) returns SchedulerChoice
+		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots, areasFit: areasFit}
 	end 'make'
 end 'SchedulerChoice'
 
@@ -571,6 +573,19 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	end 'roots'
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
+	var fitted = SavedTargetList.create(0)
+	if not scheduled and not platform.isWasm() 'areas'
+		// The slow path is judged by the code without it, which is the code that the program keeps where it is not needed.
+		fitted = substitute(defined, symbols: symbols, substitutes: choice.areasFit)
+		forgetLive(links)
+		markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		if not areasFit(links, units: units, symbols: symbols, defined: defined, start: start) 'grows'
+			restore(defined, saved: fitted)
+			fitted.clear()
+			forgetLive(links)
+			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		end 'grows'
+	end 'areas'
 	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
 	if platform.isWasm() 'wasm'
 		var substituted = SavedTargetList.create(0)
@@ -632,6 +647,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		// The map names each symbol at its own definition, so a substitute's code is listed by its own name.
 		restore(defined, saved: saved)
 		restore(defined, saved: settled)
+		restore(defined, saved: fitted)
 		for option in pending 'options'
 			restore(defined, saved: option.saved)
 		end 'options'
@@ -1114,7 +1130,8 @@ typealias StackChain = Array with StackChainLink
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
 // of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
-// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown.
+// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown. Of the slow
+// path of an area only its frame counts: the rest of it runs on the thread's own stack, and may end the program there.
 type StackDepths
 	var kind as StackDepthKind
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
@@ -1162,7 +1179,9 @@ type StackDepths
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: u.asm.symbolFixupAt(j).symbol) otherwise panic("link: a stack depth past memory")
+			let symbol = u.asm.symbolFixupAt(j).symbol.clone()
+			let under = 0 as Count if isAreaSlowPath(symbol) else self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: symbol)
+			let total = try callee.stackBytes + under otherwise panic("link: a stack depth past memory")
 			most = maxOf(most, b: total)
 		end 'fixups'
 		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")

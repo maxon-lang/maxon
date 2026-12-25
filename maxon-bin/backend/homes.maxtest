@@ -1,0 +1,354 @@
+// The homes of the objects of a frame, on functions of a few instructions as selection writes them. Each case runs on both
+// architectures but where a form is one's alone. It is settled, allocated and then held to the check of the stack's addresses, so
+// that what it says of the homes and what the allocated code does agree.
+
+// HomeCode writes the code of a case in virtual registers, by AddrCode, whose frame's first words are the objects.
+type HomeCode
+	var code as AddrCode
+	var objects as FrameObjects
+	// word is a value that is no address, and memory the address of memory that is no stack's.
+	var word as MReg
+	var memory as MReg
+
+	// make starts a case whose frame has count objects of a word each, the nth at the frame's nth word.
+	static function make(arch ast.TargetArch, count Count) returns HomeCode
+		var code = AddrCode.make(arch)
+		var objects = FrameObjects.create(0)
+		for i in 0 upto count 'objects'
+			let n = i if arch == ast.TargetArch.arm64 else (try count - 1 - i otherwise panic("no object is left"))
+			objects.push(FrameObject.make(code.objectAt(n), bytes: 8))
+		end 'objects'
+		code.fn.fixedSlots = count
+		let word = mirGpr(code.fn)
+		let memory = mirGpr(code.fn)
+		code.fn.emit(newCopy(word, src: code.two))
+		code.fn.emit(newCopy(memory, src: code.box))
+		return HomeCode{code: code, objects: objects, word: word, memory: memory}
+	end 'make'
+
+	// addressOf is a register with the address of object n.
+	function addressOf(mutates self, n Count) returns MReg
+		let r = mirGpr(code.fn)
+		code.address(r, n: n)
+		return r
+	end 'addressOf'
+
+	// pass calls a function with the word in r.
+	function pass(mutates self, r MReg)
+		code.fn.emit(newCopy(code.one, src: r))
+		code.call(regBit(physicalNumber(code.one)))
+	end 'pass'
+
+	function loaded(mutates self, base MReg, disp Imm32) returns MReg
+		let r = mirGpr(code.fn)
+		code.load(r, base: base, disp: disp)
+		return r
+	end 'loaded'
+
+	// indexed is the address in r plus the word.
+	function indexed(mutates self, r MReg) returns MReg
+		return mirAdd(code.fn, left: r, right: word)
+	end 'indexed'
+
+	// settle gives the objects their homes, in the function as it is written.
+	function settle(mutates self)
+		var homes = FrameHomes.new()
+		var moves = MirMoves.new()
+		settleHomes(homes, fn: code.fn, moves: moves, objects: objects.clone())
+	end 'settle'
+
+	// homes ends the case with the return of a value and gives the home of each object, the nth of the frame first, and the faults
+	// of the allocated code.
+	function homes(mutates self, value MReg) returns String
+		mirReturn(code.fn, value: value)
+		return self.settled()
+	end 'homes'
+
+	// settled is homes of a case that has its return.
+	function settled(mutates self) returns String
+		self.settle()
+		let convs = Conventions.make(ast.Target.make(code.fn.arch, system: ast.TargetSystem.linux))
+		let areas = framedAreas(code.fn)
+		let lies = self.places()
+		_ = colourUnder("homes", fn: code.fn, convs: convs, arch: code.fn.arch, spilled: false)
+		var out = lies
+		for fault in checkStackAddresses(code.fn, areas: areas, convs: convs) 'faults'
+			out = "{out}; {fault.text()}"
+		end 'faults'
+		return out
+	end 'settled'
+
+	function places() returns String
+		var out = ""
+		for n in 0 upto objects.count() 'objects'
+			let at = areaPlaceOf(code.fn, disp: code.objectAt(n) as FrameOffset)
+			if out != "" then out = "{out}, "
+			out = "{out}{"area" if at.isSome() else "frame"}"
+		end 'objects'
+		return out
+	end 'places'
+end 'HomeCode'
+
+// usedAndPassed writes an object in place, passes its address on, and reads it in place after the call.
+function usedAndPassed(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	c.code.store(c.code.fp, disp: c.code.objectAt(1), src: c.word)
+	c.code.store(c.code.fp, disp: c.code.objectAt(2), src: c.word)
+	let at = c.addressOf(1)
+	c.pass(at)
+	let back = c.loaded(c.code.fp, disp: c.code.objectAt(1))
+	let kept = c.loaded(c.code.fp, disp: c.code.objectAt(2))
+	let sum = mirAdd(c.code.fn, left: back, right: kept)
+	return c.homes(sum)
+end 'usedAndPassed'
+
+function storedOne(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(0)
+	c.code.store(c.memory, disp: 8, src: at)
+	return c.homes(c.word)
+end 'storedOne'
+
+function returnedOne(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let result = c.addressOf(1)
+	return c.homes(result)
+end 'returnedOne'
+
+test 'an object whose address is passed on, stored or returned has its one home in the area, and the others stay'
+	expectFaults("passed", given: usedAndPassed, expected: "frame, area, frame")
+	expectFaults("stored", given: storedOne, expected: "area, frame")
+	expectFaults("returned", given: returnedOne, expected: "frame, area")
+end 'an object whose address is passed on, stored or returned has its one home in the area, and the others stay'
+
+function readByAddress(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(0)
+	c.code.store(at, disp: 0, src: c.word)
+	let next = mirGpr(c.code.fn)
+	c.code.offset(next, src: at, disp: 8)
+	let far = c.indexed(at)
+	let apart = mirDifference(c.code.fn, left: far, right: next)
+	let read = c.loaded(far, disp: 0)
+	c.pass(apart)
+	return c.homes(read)
+end 'readByAddress'
+
+function mirDifference(mutates fn MirFunction, left MReg, right MReg) returns MReg
+	let d = mirGpr(fn)
+	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.subRegReg, arm64: Arm64Form.subRegReg), a: d, b: left, c: right, aux: 0, imm: 0))
+	return d
+end 'mirDifference'
+
+test 'an object that the function reaches by an address of its own stays in the frame'
+	expectFaults("used by its address", given: readByAddress, expected: "frame, frame")
+end 'an object that the function reaches by an address of its own stays in the frame'
+
+// heldKnown holds the address of an object over two calls and an address in it that only the code knows is made of the first
+// again after each.
+function heldKnown(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(1)
+	c.code.store(at, disp: 0, src: c.word)
+	c.pass(c.word)
+	let next = mirGpr(c.code.fn)
+	c.code.offset(next, src: at, disp: 0)
+	let one = c.loaded(next, disp: 0)
+	c.pass(one)
+	let result = c.loaded(at, disp: 0)
+	return c.homes(result)
+end 'heldKnown'
+
+function heldIndexed(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(1)
+	let there = c.indexed(at)
+	c.pass(c.word)
+	let result = c.loaded(there, disp: 0)
+	return c.homes(result)
+end 'heldIndexed'
+
+test 'an address held over a call is made again after it where its place is known, and else the object lies in the area'
+	expectFaults("known", given: heldKnown, expected: "frame, frame")
+	expectFaults("not known", given: heldIndexed, expected: "frame, area")
+end 'an address held over a call is made again after it where its place is known, and else the object lies in the area'
+
+// joinedOnes passes to a block the address of one of two objects, or of none, and calls with it.
+function joinedOnes(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	let first = c.addressOf(0)
+	let second = c.addressOf(2)
+	let other = c.code.fn.addBlock()
+	let join = c.code.fn.addBlock()
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.equal, target: other, args: MRegList.create(0))
+	mirJump(c.code.fn, target: join, args: MRegList from [first])
+	c.code.fn.writeBlock(other)
+	mirJump(c.code.fn, target: join, args: MRegList from [second])
+	c.code.fn.writeBlock(join)
+	let at = c.code.fn.addParam(RegClass.gpr)
+	c.pass(at)
+	return c.homes(c.word)
+end 'joinedOnes'
+
+// aroundLoop gives the address of an object to a loop, which moves it on each time round, and calls in the loop where calls.
+function aroundLoop(arch ast.TargetArch, calls bool) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let first = c.addressOf(0)
+	let head = c.code.fn.addBlock()
+	let after = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: head, args: MRegList from [first])
+	c.code.fn.writeBlock(head)
+	let at = c.code.fn.addParam(RegClass.gpr)
+	c.code.store(at, disp: 0, src: c.word)
+	let next = mirAddImm(c.code.fn, left: at, imm: 8)
+	if calls then c.pass(c.word)
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.equal, target: head, args: MRegList from [next])
+	mirJump(c.code.fn, target: after, args: MRegList.create(0))
+	c.code.fn.writeBlock(after)
+	return c.homes(c.word)
+end 'aroundLoop'
+
+function loopWithoutCall(arch ast.TargetArch) returns String
+	return aroundLoop(arch, calls: false)
+end 'loopWithoutCall'
+
+function loopWithCall(arch ast.TargetArch) returns String
+	return aroundLoop(arch, calls: true)
+end 'loopWithCall'
+
+// readToEnd goes over an object from its start to its end, which is where another one starts, whose address leaves.
+function readToEnd(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 3)
+	let below = c.addressOf(0)
+	c.pass(below)
+	let above = c.addressOf(2)
+	c.pass(above)
+	let first = c.addressOf(1)
+	let stop = mirGpr(c.code.fn)
+	c.code.offset(stop, src: first, disp: 8)
+	let head = c.code.fn.addBlock()
+	let after = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: head, args: MRegList from [first])
+	c.code.fn.writeBlock(head)
+	let at = c.code.fn.addParam(RegClass.gpr)
+	c.code.store(at, disp: 0, src: c.word)
+	let next = c.indexed(at)
+	let left = mirDifference(c.code.fn, left: stop, right: next)
+	mirCmpImm(c.code.fn, value: left, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.notEqual, target: head, args: MRegList from [next])
+	mirJump(c.code.fn, target: after, args: MRegList.create(0))
+	c.code.fn.writeBlock(after)
+	return c.homes(c.word)
+end 'readToEnd'
+
+test 'the end of an object is an address of it, and not of the object that starts there'
+	expectFaults("to the end", given: readToEnd, expected: "area, frame, area")
+end 'the end of an object is an address of it, and not of the object that starts there'
+
+// joinedWithLater passes to a block the address of an object or a word whose definition the layout has after both, reads what the
+// block is given, and calls.
+function joinedWithLater(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let start = c.code.fn.addBlock()
+	let other = c.code.fn.addBlock()
+	let join = c.code.fn.addBlock()
+	let late = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: late, args: MRegList.create(0))
+	c.code.fn.writeBlock(start)
+	let word = c.code.fn.newVReg(RegClass.gpr)
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.equal, target: join, args: MRegList from [word])
+	mirJump(c.code.fn, target: other, args: MRegList.create(0))
+	c.code.fn.writeBlock(other)
+	let at = c.addressOf(1)
+	mirJump(c.code.fn, target: join, args: MRegList from [at])
+	c.code.fn.writeBlock(join)
+	let given = c.code.fn.addParam(RegClass.gpr)
+	c.pass(c.word)
+	let read = c.loaded(given, disp: 0)
+	mirReturn(c.code.fn, value: read)
+	c.code.fn.writeBlock(late)
+	c.code.load(word, base: c.memory, disp: 0)
+	mirJump(c.code.fn, target: start, args: MRegList.create(0))
+	return c.settled()
+end 'joinedWithLater'
+
+test 'an address is followed along edges and round loops, and two objects that one register may name have one home'
+	expectFaults("one of two", given: joinedOnes, expected: "area, frame, area")
+	expectFaults("one or a word made later in the layout", given: joinedWithLater, expected: "frame, area")
+	expectFaults("round a loop", given: loopWithoutCall, expected: "frame, frame")
+	expectFaults("round a loop with a call", given: loopWithCall, expected: "area, frame")
+end 'an address is followed along edges and round loops, and two objects that one register may name have one home'
+
+// passedBefore passes on the address of an object and one far before it, the second made of the first.
+function passedBefore(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let at = c.addressOf(1)
+	c.pass(at)
+	let before = mirBefore(c.code.fn, at: at, bytes: 2048)
+	let read = c.loaded(before, disp: 0)
+	return c.homes(read)
+end 'passedBefore'
+
+function mirBefore(mutates fn MirFunction, at MReg, bytes Imm32) returns MReg
+	let d = mirGpr(fn)
+	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.subRegImm32, arm64: Arm64Form.subRegImm), a: d, b: at, c: noMReg, aux: 0, imm: bytes as FullRangeInt))
+	return d
+end 'mirBefore'
+
+test 'an address before its object is as far before it in the area'
+	expectFaults("before", given: passedBefore, expected: "frame, area")
+end 'an address before its object is as far before it in the area'
+
+test 'a string instruction that empties the frame writes each object where it lies once one lies in the area'
+	var c = HomeCode.make(ast.TargetArch.x64, count: 4)
+	let low = c.code.objectAt(3)
+	c.code.fn.emit(newX64Target(X64Form.xorRegReg, a: x64PhysReg(rax), b: x64PhysReg(rax), c: x64PhysReg(rax), aux: 0, imm: 0))
+	c.code.fn.emit(newX64Target(X64Form.leaRegBaseDisp, a: x64PhysReg(rdi), b: c.code.fp, c: noMReg, aux: low, imm: 0))
+	c.code.fn.emit(newX64Target(X64Form.movRegImm32, a: x64PhysReg(rcx), b: noMReg, c: noMReg, aux: 0, imm: 4))
+	c.code.fn.emit(newX64Target(X64Form.repStosq, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	let at = c.addressOf(2)
+	c.pass(at)
+	expectText(c.homes(c.word), expected: "frame, frame, area, frame")
+	var framed = 0 as Count
+	var moved = 0 as Count
+	for k in 0 upto c.code.fn.instrs.count() 'instrs'
+		let x = c.code.fn.instrAt(k)
+		if isX64Form(x, form: X64Form.repStosq) then panic("the string instruction is left")
+		if not isX64Form(x, form: X64Form.storeBaseDispReg) or x.b != x64PhysReg(rax) then continue 'instrs'
+		if x.a == c.code.fp 'frame'
+			framed = table.successor(framed)
+		end 'frame' else 'area'
+			moved = table.successor(moved)
+		end 'area'
+	end 'instrs'
+	if framed != 3 or moved != 1 then panic("{framed} words of the frame and {moved} of the area are emptied")
+end 'a string instruction that empties the frame writes each object where it lies once one lies in the area'
+
+function expectText(found String, expected String)
+	if found != expected then panic("found \"{found}\", expected \"{expected}\"")
+end 'expectText'
+
+test 'an object past the immediate of arm64 is named by its two additions together'
+	var c = HomeCode.make(ast.TargetArch.arm64, count: 1000)
+	let high = mirGpr(c.code.fn)
+	let at = mirGpr(c.code.fn)
+	c.code.op(X64Form.leaRegBaseDisp, arm64: Arm64Form.addRegImmHigh, a: high, b: c.code.fp, c: noMReg, aux: 0, imm: 1)
+	c.code.op(X64Form.leaRegBaseDisp, arm64: Arm64Form.addRegImm, a: at, b: high, c: noMReg, aux: 0, imm: 16 + 8 * 600 - 4096)
+	c.pass(at)
+	mirReturn(c.code.fn, value: c.word)
+	c.settle()
+	if c.code.fn.areaObjects.count() != 1 or not areaPlaceOf(c.code.fn, disp: 16 + 8 * 600).isSome() then panic("another object than the one named lies in the area")
+end 'an object past the immediate of arm64 is named by its two additions together'
+
+test 'the frame keeps the words up to the last object that stays, and one for the area'
+	var c = HomeCode.make(ast.TargetArch.x64, count: 5)
+	let at = c.addressOf(1)
+	let last = c.addressOf(4)
+	c.code.store(c.memory, disp: 0, src: at)
+	c.code.store(c.memory, disp: 8, src: last)
+	expectText(c.homes(c.word), expected: "frame, area, frame, frame, area")
+	if c.code.fn.fixedSlots != 5 or c.code.fn.areaBytes != 16 then panic("{c.code.fn.fixedSlots} words of the frame and {c.code.fn.areaBytes} bytes of the area")
+end 'the frame keeps the words up to the last object that stays, and one for the area'

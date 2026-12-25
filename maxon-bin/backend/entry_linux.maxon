@@ -65,7 +65,7 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	emitRunMainAndExit(u, count: count)
 	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
-	emitStubPanic(u, at: unmapped, message: stackUnmapped)
+	emitContextlessPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
 
 // emitMainContext makes fs point at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
@@ -95,8 +95,8 @@ function emitDeepestFrame(mutates u CodeUnit)
 end 'emitDeepestFrame'
 
 // emitContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's panic
-// is not to run: before fs points at the main thread's context, which it reads at its exit door, or before the thread has
-// the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
+// is not to run: before fs points at the main thread's context, which it reads at its exit door, before the main thread has the stack
+// whose area the runtime's code takes its room in, or before the thread has the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
 function emitContextlessPanic(mutates u CodeUnit, at LabelID, message String)
 	u.asm.bind(at)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
@@ -158,6 +158,7 @@ function emitMainStack(mutates u CodeUnit, unmapped LabelID)
 	u.asm.store(rax, disp: imm32Of(contextStackGuardOffset), src: r12)
 	u.asm.lea(rsp, base: r12, disp: stackReserveBytes)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rsp)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rax, scratch: rcx)
 end 'emitMainStack'
 
 // emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
@@ -180,9 +181,11 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 	u.asm.bind(child)
 	emitDeepestFrame(u)
 	emitLinuxOwnStack(u)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rcx, scratch: rax)
 	let unstacked = u.asm.newLabel()
 	emitSignalStack(u, failed: unstacked)
-	u.asm.load(argWord(), base: rsp, disp: 0)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: argWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	u.asm.movImm(rdi, imm: workerExitCode)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)

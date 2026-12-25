@@ -101,9 +101,10 @@ function encodeMachineInstr(mutates u CodeUnit, fn MirFunction, mutates lay Bloc
 		spill then encodeSpill(u, fn: fn, x: x)
 		reload or
 		restore then encodeReload(u, fn: fn, x: x)
+		areaBase then u.asm.load(generalRegister(x.a), base: rbp, disp: spillSlotOffset(areaBaseSlot(fn)))
 		parallelCopy then panic("backend: a parallel copy that allocation left")
-		frameSetup then encodeFrameSetup(u, fn: fn, framed: lay.framed)
-		frameTeardown then encodeFrameTeardown(u, fn: fn, framed: lay.framed)
+		frameSetup then encodePrologue(u, fn: fn, lay: lay)
+		frameTeardown then encodeEpilogue(u, fn: fn, lay: lay)
 		counter then u.asm.countSymbol(fn.symbolAt(refIndex(x)), addend: fn.symbolAddendAt(refIndex(x)))
 	end 'kind'
 end 'encodeMachineInstr'
@@ -260,7 +261,18 @@ function x64ReserveStack(mutates code ByteArray, bytes Count, probes bool)
 	if probes then encodeStoreBaseDispReg(code, base: target.X64Register.rsp, disp: 0, src: target.X64Register.rax)
 end 'x64ReserveStack'
 
-// encodeFrameSetup is the prologue. A function with a frame saves rbp, points it at the frame, and makes room for its
+// encodePrologue is the frame and then the take of the function's area, and encodeEpilogue the give and then the end of the frame.
+function encodePrologue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	encodeFrameSetup(u, fn: fn, framed: lay.framed)
+	emitX64TakeArea(u, fn: fn, lay: lay)
+end 'encodePrologue'
+
+function encodeEpilogue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	emitX64GiveArea(u, fn: fn, lay: lay)
+	encodeFrameTeardown(u, fn: fn, framed: lay.framed)
+end 'encodeEpilogue'
+
+// encodeFrameSetup makes the frame. A function with a frame saves rbp, points it at the frame, and makes room for its
 // slots below it and the xmm registers it saves below them, touching each page of a frame past one; then it pushes the
 // general callee-saved registers it was given, so that rsp is 16-byte aligned at a call, and saves the xmm ones. A leaf
 // with no frame only pushes the general ones, and gave its values no xmm register the convention keeps.
@@ -348,7 +360,8 @@ function usesFrame(x MInstr, arch ast.TargetArch, fp MReg, other MReg) returns b
 		copy gives namesFrame(x, fp: fp, other: other)
 		spill or
 		reload or
-		restore gives true
+		restore or
+		areaBase gives true
 		parallelCopy gives panic("backend: a parallel copy that allocation left")
 		frameSetup or
 		frameTeardown or

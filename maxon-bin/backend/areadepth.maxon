@@ -1,0 +1,114 @@
+// How much of the areas of its stacks a program with no scheduler may take, from the calls of its linked code. Where that fits the first
+// block of each area, no call of the slow path (areastack.maxon) is ever made, and the link leaves it out with all that it calls
+// (SchedulerChoice.areasFit): the page or two that a program would otherwise carry for a growth that cannot come.
+//
+// The bound is of the longest chain of calls, each function on it taking its whole room. A reference to code counts as a call of it, so the
+// chain goes on through a function that is handed on by its address and through the handlers of signals. A call that no symbol names may
+// be of any function whose address the code takes. A chain that comes back to a function has no bound.
+
+// AreaChains are the sections that a program reaches from its entry, and what the calls of each may take.
+type AreaChains
+	// firstOf is the number of each unit's first section among those of all units.
+	var firstOf as project.CountList
+	// state is how far the walk is with a section, and depth the most that its code and its calls take once it is settled.
+	var state as Array with CheckState
+	var depth as project.CountList
+	// taken are the functions whose address the code takes, listing the one that the record of the trace facts names, which the fatal door
+	// calls. hostCall calls the system alone, which enters only the program's handlers, each on an area of its own from its start, and
+	// workerStack the functions that it is handed, which are among the taken.
+	var taken as LiveSectionList
+	var listing as Option with LiveSection
+	var hostCall as Option with LiveSection
+	var workerStack as Option with LiveSection
+	// bounded is whether no chain has come back to a function.
+	var bounded as bool
+
+	static function of(links LinkUnitList, symbols SymbolIds, defined LinkTargetList) returns AreaChains
+		var firstOf = project.CountList.create(0)
+		var sections = 0 as Count
+		for u in 0 upto links.count() 'units'
+			firstOf.push(sections)
+			sections = addCounts(sections, b: links.get(u).liveCode.count())
+		end 'units'
+		return AreaChains{firstOf: firstOf, state: Array.filled(sections, value: CheckState.unseen), depth: project.CountList.filled(sections, value: 0), taken: LiveSectionList.create(0), listing: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtFatalTraceback), hostCall: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtHostCall), workerStack: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtOnWorkerStack), bounded: true}
+	end 'of'
+
+	function nodeOf(at LiveSection) returns Count
+		return addCounts(table.itemAt(firstOf, at: at.unit), b: at.index)
+	end 'nodeOf'
+
+	// findTaken finds the functions whose address the live code takes. A routine or a handler is the system's to enter, or is called by its
+	// name.
+	function findTaken(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList)
+		for i in 0 upto links.count() 'units'
+			let u = units.at(i)
+			let l = linkAt(links, i: i)
+			for s in 0 upto l.liveCode.count() 'sections'
+				if not l.liveCodeAt(s) then continue 'sections'
+				for j in l.sectionAt(s).symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
+					let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+					if target.kind != LinkTargetKind.linkCode or referenceOf(u, fixup: u.asm.symbolFixupAt(j)) != CodeReference.address then continue 'fixups'
+					let to = LiveSection.make(target.unit, index: target.part)
+					if linkAt(links, i: to.unit).sectionAt(to.index).kind == SectionKind.compiled and not holdsSection(taken, at: to) then taken.push(to)
+				end 'fixups'
+			end 'sections'
+		end 'units'
+	end 'findTaken'
+
+	// callees are the sections that the code of a section refers to, and those that a call in it that no symbol names may be of.
+	function callees(links LinkUnitList, units LinkUnits, defined LinkTargetList, at LiveSection) returns LiveSectionList
+		var out = LiveSectionList.create(0)
+		let l = linkAt(links, i: at.unit)
+		let begin = l.sectionAt(at.index).clone()
+		let finish = l.sectionAt(table.successor(at.index)).clone()
+		for j in begin.symbolFixups upto finish.symbolFixups 'fixups'
+			let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			if target.kind == LinkTargetKind.linkCode then out.push(LiveSection.make(target.unit, index: target.part))
+		end 'fixups'
+		if not makesUnnamedCall(units.at(at.unit), begin: begin.code, finish: finish.code) or isSection(hostCall, at: at) then return out
+		out.append(taken.clone())
+		if listing.isSome() and not isSection(workerStack, at: at) then out.push(listing.clone().unwrap())
+		return out
+	end 'callees'
+
+	// below is the most that the code of a section and its calls take.
+	function below(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, at LiveSection) returns Count
+		let n = self.nodeOf(at)
+		match (try state.get(n) otherwise panic("AreaChains.state: an index past the end")) 'state'
+			settled then return table.itemAt(depth, at: n)
+			open then bounded = false
+			unseen then break 'state'
+		end 'state'
+		if not bounded then return 0
+		try state.set(n, value: CheckState.open) otherwise panic("AreaChains.state: an index past the end")
+		var most = 0 as Count
+		for callee in self.callees(links, units: units, defined: defined, at: at) 'calls'
+			most = maxOf(most, b: self.below(links, units: units, defined: defined, at: callee))
+		end 'calls'
+		let total = addCounts(most, b: linkAt(links, i: at.unit).sectionAt(at.index).areaBytes)
+		try state.set(n, value: CheckState.settled) otherwise panic("AreaChains.state: an index past the end")
+		table.setItemAt(depth, at: n, value: total)
+		return total
+	end 'below'
+end 'AreaChains'
+
+function isSection(section Option with LiveSection, at LiveSection) returns bool
+	return section.isSome() and section.clone().unwrap().isSame(at)
+end 'isSection'
+
+// liveSectionOf is the section of an entry of the runtime, where the program has it.
+function liveSectionOf(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, entry ir.Rt) returns Option with LiveSection
+	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry)) 'entry'
+		some(at) gives Option.some(LiveSection.make(at.unit, index: at.part))
+		none gives Option.none
+	end 'entry'
+end 'liveSectionOf'
+
+// areasFit is whether all that the live code from start may take of an area fits the first block of a handler's, the smallest there is,
+// so that no take of the program has to go to the slow path.
+function areasFit(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget) returns bool
+	var chains = AreaChains.of(links, symbols: symbols, defined: defined)
+	chains.findTaken(links, units: units, defined: defined)
+	let most = chains.below(links, units: units, defined: defined, at: LiveSection.make(start.unit, index: start.part))
+	return chains.bounded and most <= blockReach(handlerAreaBytes)
+end 'areasFit'
