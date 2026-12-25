@@ -469,10 +469,12 @@ function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
 	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then lockFatal("a green thread switched away while its thread holds a lock of the runtime's")
+	// The handler is asked about first: the call that it interrupted may have left the green thread's stack, as every call of the system's
+	// library on macOS has.
+	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
 	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
 	// go on over it.
 	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
-	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
 	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
