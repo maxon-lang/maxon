@@ -206,7 +206,22 @@ let elfLoaded = 1 as Count
 
 function programWritten(path String, data Count, length Count)
 	let errno = writeFile(path, data: data, length: length, executable: true)
-	if errno != 0 then panic("{path} was not written: os error {errno}")
+	if errno != 0 'refused'
+		let began = monotonicNanos()
+		var tries = 0 as Count
+		var holders = ""
+		let entries = listed("/proc")
+		for at in 0 upto collectionLength(entries) 'processes'
+			let entry = listedName(entries, index: at)
+			let link = linkText("{entry}/exe")
+			if link.contains("maxon-foreign-root") then holders = "{holders}\n  {entry}: {link} | {linkText("{entry}/cwd")}"
+		end 'processes'
+		while writeFile(path, data: data, length: length, executable: true) != 0 'again'
+			tries = __Raw.wrappingAdd(tries, right: 1)
+			if tries == 100000 then break 'again'
+		end 'again'
+		panic("{path} was not written: os error {errno}; written after {tries} more tries, {__Raw.wrappingSub(monotonicNanos(), right: began) / 1000} us; images of the test: {holders}")
+	end 'refused'
 end 'programWritten'
 
 function copied(own String, path String)
