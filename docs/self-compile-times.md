@@ -1591,6 +1591,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 01:15:52 | 2fa3185f | A request to a foreign library's worker has a number and a list of places, and a late answer is never the next call's | 441523 | 8452 | 7713 | 7811 | 20860260 | 1719.5 | 1810.5 | eric-pc x64-windows | Cached +23.8% since cf5def37, Lint +70.3% since f6d02133 | 5527 | 101278 | 0.3 | 0.8 | 0.1 | 32216 | — | 210209263666 (index 93.982234, 542510f6) |
 | 2026-12-25 01:31:30 | 40708ec9 | The monitor gives free pages back a slice of a round at a time | 441523 | 8301 | 7792 | 7692 | 20860068 | 1720.9 | 1811.6 | eric-pc x64-windows | Cached +23.7% since cf5def37, Lint +70.2% since f6d02133 | 5522 | 101297 | 1.1 | 1.3 | 0.2 | 32183 | — | 210333827063 (index 93.973593, 2fa3185f) |
 | 2026-12-25 01:40:40 | e0b66f8e | Every built-in row says whether it waits | 442236 | 8412 | 7720 | 7625 | 20860580 | 1721.2 | 1809.5 | eric-pc x64-windows | Cached +22.7% since cf5def37, Lint +68.7% since f6d02133 | 5487 | 101297 | 1.7 | 1.6 | 0.4 | 31954 | — | 210251327262 (index 93.948524, 40708ec9) |
+| 2026-12-25 01:43:28 | 74f62fbe | A function that throws takes sets parameters, and E3924 is retired | 442541 | 8448 | 7796 | 7783 | 20883300 | 1720.5 | 1811.8 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +70.6% since f6d02133 | 5525 | 101297 | 4.5 | 1.2 | 0.9 | 32323 | — | 210551860545 (index 94.013584, e0b66f8e) |
 
 ## Accepted rises
 
@@ -2341,6 +2342,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 01:15:52 | 2fa3185f | eric-pc x64-windows | 6 | 73136229 | 11224.5 | 14734 | 1165.9 | 1.999 | 2.12 | 1.85 | — | 50980838 | 2.000 |
 | 2026-12-25 01:31:30 | 40708ec9 | eric-pc x64-windows | 6 | 73137342 | 11224.8 | 15421 | 1161.5 | 1.999 | 2.01 | 1.80 | — | 50980838 | 2.000 |
 | 2026-12-25 01:40:40 | e0b66f8e | eric-pc x64-windows | 6 | 73137342 | 11224.8 | 14531 | 1167.7 | 1.999 | 2.07 | 1.84 | — | 50980838 | 2.000 |
+| 2026-12-25 01:43:28 | 74f62fbe | eric-pc x64-windows | 6 | 73185334 | 11226.3 | 14421 | 1166.5 | 1.999 | 2.03 | 1.83 | — | 51021701 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
