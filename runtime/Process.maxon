@@ -3267,6 +3267,10 @@ end 'endHold'
 		// that another thread's execve ends, whose thread then takes the process over.
 		let pfSignaled = 0x400 as Count
 
+		// pfForkedOnly is the bit of a stat's flags that a forked thread has until an execve of it is past the point where it has the memory of the
+		// new program.
+		let pfForkedOnly = 0x40 as Count
+
 		// statLeaderAlone is whether a stat that was read counts no thread but the leader, or gives no count. The stat of a process is its
 		// leader's: a leader whose own thread left reads a zombie, its flags exiting, while the other threads of its process run, and the
 		// process runs with them until the count is the leader's alone, when the pidfd turns readable too.
@@ -3289,8 +3293,13 @@ end 'endHold'
 		// threadEndsAlone is whether a stat that was read is of a thread whose exit is under way and is its own doing, not that of a signal to its
 		// process or of an execve in another thread. False where the flags were not read.
 		function threadEndsAlone(numbers Count, read Count) returns bool
-			return statHas(read, wanted: statBitFlags) and (__Raw.loadWord(numbers, offset: statFlagsOffset) and (pfExiting or pfSignaled)) == pfExiting
+			return statFlagWithout(numbers, read: read, flag: pfExiting, without: pfSignaled)
 		end 'threadEndsAlone'
+
+		// statFlagWithout is whether a stat's flags have one bit and not another. False where they were not read.
+		function statFlagWithout(numbers Count, read Count, flag Count, without Count) returns bool
+			return statHas(read, wanted: statBitFlags) and (__Raw.loadWord(numbers, offset: statFlagsOffset) and (flag or without)) == flag
+		end 'statFlagWithout'
 
 		// statLook is what a stat that was read says of its process or thread by itself (lookOf): ended (statShowsEnded), exiting
 		// (processExiting), stopped or running.

@@ -6351,7 +6351,8 @@ section ever ends. So that thread's end is the worker's, and the program is told
   The process then gets a second to end by itself, since the thread that ends a process ends a little before it, and is ended with the
   thread's code (`foreignServerLost`).
 - **Linux.** The run's reaper has a thread that waits for the serving one (`rt.threadEndWatch`), by `FUTEX_LOCK_PI` on a word of its own memory
-  that holds that thread's id. The kernel gives the lock over as its holder ends, however it ends, and the holder takes no part in it. The
+  that holds that thread's id. It asks once the worker's own `execve` is past the point where the kernel takes such a lock from the thread
+  (`foreignExecuted`), and before a library is loaded. The kernel gives the lock over as its holder ends, however it ends, and the holder takes no part in it. The
   reaper then reads the thread's `stat` once (`foreignServerLooked`). Its flags tell a thread that ended by itself, by the system call `exit`
   or by a seccomp filter that kills one thread, from one that a signal ended (`threadEndsAlone`). Of the first the reaper takes the status from the
   `stat`, ends the worker and relays that as the worker's status, so the program's wait is the one for the run. The second it leaves alone:
@@ -6359,8 +6360,9 @@ section ever ends. So that thread's end is the worker's, and the program is told
   A process that has executed another program, by whichever thread, is that program's from then on: the call waits for its end and gives its
   status, and no end of its first thread alone is looked at. The status that a `stat` has is 0 where the kernel keeps it from the reaper, so
   of a worker that is not dumpable (`PR_SET_DUMPABLE`) a thread's end alone is told as `exited(0)` whatever the thread gave. Where `/proc` is not
-  there to read, nothing is seen, and the call waits for as long as the library's other threads live. A program that opens no library has
-  none of this.
+  there to read, or its read fails, where the kernel refuses such a lock, and where a worker's own `execve` took longer than a second, the end may not be
+  seen, and the call then waits for as long as the library's other threads live. While the library holds the reaper stopped by a `SIGSTOP` the program is told
+  nothing, and an `execve` that the library makes meanwhile can be told as `exited(0)`. A program that opens no library has none of this.
 - **macOS.** Nothing tells the program: the system reports the end of a process alone, and a call during which the library ends the thread waits for
   as long as the library's other threads live.
 

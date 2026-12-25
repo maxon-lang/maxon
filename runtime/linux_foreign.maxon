@@ -176,12 +176,13 @@
 	// thread alone while threads of its own go on, and then neither a wait nor a pidfd tells of an end. The thread waits for a lock in the
 	// reaper's own memory that names the child's thread as its holder, which the kernel lets go as that thread ends, however it ends. The held
 	// thread takes no part in it. A word that the kernel clears at a thread's end and a list of the locks that a thread holds would need its
-	// part, and the C library has the one of each that a thread can have. The watch comes after the child's execve, which lets the lock go too.
+	// part, and the C library has the one of each that a thread can have. The watch comes after the child's execve, which lets the lock go too (foreignExecuted).
 	// It ends in a SIGCHLD to the reaper, with that signal's number in the watch's second word (foreignServerLooked). The watch is given, or
 	// noServerWatch for a run of another kind. A reaper that gets no thread ends the child and refuses the start. Go has no counterpart: no
 	// process of its own serves a library.
 	function foreignServerWatched(run Count, relay Count, child Count) returns Count
 		if not servesForeignRun() then return noServerWatch
+		foreignExecuted(child)
 		let watch = allocUncounted(serverWatchBytes)
 		__Raw.storeWord(watch, offset: 0, value: child)
 		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
@@ -192,6 +193,23 @@
 		relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(thread))
 		return noServerWatch
 	end 'foreignServerWatched'
+
+	// foreignExecuted waits until the execve of a child is past what it does with the futexes of its thread. The vfork lets the reaper go on in the
+	// midst of it, and until the child has its new memory newer kernels say of a lock that it holds what they say where the holder has ended
+	// (ESRCH): a watch that asked then would be over with the thread alive. The kernel clears pfForkedOnly after that, older ones too. A child that
+	// ends meanwhile is not waited for, nor one whose stat cannot be read; neither is any other for longer than foreignExecutedNanos.
+	function foreignExecuted(child Count)
+		let scratch = allocUncounted(statScratchBytes)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: foreignExecutedNanos)
+		while statFlagWithout(fieldAt(scratch, offset: detailsStatBytes), read: statRead(child, scratch: scratch), flag: pfForkedOnly, without: pfExiting) and monotonicNanos() < until 'executes'
+			sleepMicros(__Raw.threadContext(), micros: foreignExecutedPauseMicros)
+		end 'executes'
+		freeUncounted(scratch)
+	end 'foreignExecuted'
+
+	let foreignExecutedNanos = nanosPerSecond
+
+	let foreignExecutedPauseMicros = 50 as Count
 
 	let noServerWatch = 0 as Count
 
