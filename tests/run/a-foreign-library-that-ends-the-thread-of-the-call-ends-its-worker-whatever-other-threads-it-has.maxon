@@ -2,9 +2,9 @@
 // the process has ended by then, with the library's other thread. Nothing of the call would come back otherwise. Each way to end a thread
 // has a worker of its own, and all of them run at once.
 // with: foreigners
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
-//> the code that the thread gave itself: exited(7), the worker has ended: true, the next call: ended
+//> the code that the thread gave itself: as it should, the worker has ended: true, the next call: ended
 //> the way of the system's library: exited(0), the worker has ended: true, the next call: ended
 //> an end that no code of the library sees: as it should, the worker has ended: true, the next call: ended
 //> the other thread was not waited for: true
@@ -68,22 +68,41 @@ let boundNanos = 20000000000
 		end 'next'
 	end 'Threads'
 
+	let codedEnd = "exited(7)"
+
 	let unseenEnd = "exited(9)"
 #else
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+
+		// RTLD_DEFAULT, for which dlsym looks in everything that is loaded.
+		let everywhere = -2 as CLong
+	#else
+		let library = "libc.so.6"
+
+		let everywhere = 0 as CLong
+	#endif
+
 	typealias ThreadIds = Array with CUint64
 
-	foreign type Threads has library "libc.so.6"
+	foreign type Threads has library library
 		foreign function getpid() returns CInt
-		foreign function dlsym(module ForeignPointer, name String) returns ForeignPointer
+		foreign function dlsym(module CLong, name String) returns ForeignPointer
 		foreign function pthread_create(mutates thread ThreadIds, attributes ForeignPointer, start ForeignPointer, argument CSize) returns CInt
-		foreign function pthread_exit(value ForeignPointer)
-		foreign function syscall(number CLong, first CLong) returns CLong
-		foreign function prctl(option CInt, value CUlong) returns CInt
-		foreign function raise(signal CInt) returns CInt
+		foreign function pthread_exit(value CSize)
+		#if os(macOS)
+			foreign function pthread_self() returns ForeignPointer
+			foreign function pthread_cancel(thread ForeignPointer) returns CInt
+			foreign function pthread_testcancel()
+		#else
+			foreign function syscall(number CLong, first CLong) returns CLong
+			foreign function prctl(option CInt, value CUlong) returns CInt
+			foreign function raise(signal CInt) returns CInt
+		#endif
 
 		static function opened() returns Self
 			var c = try Threads.open() otherwise panic("a worker did not start")
-			let sleep = try c.dlsym(ForeignPointer.none, name: "sleep") otherwise panic("libc has no sleep")
+			let sleep = try c.dlsym(everywhere, name: "sleep") otherwise panic("the C library has no sleep")
 			var thread = [0] as ThreadIds
 			if (try c.pthread_create(thread, attributes: ForeignPointer.none, start: sleep, argument: sleepSeconds) otherwise -1) != 0 then panic("no thread")
 			return c
@@ -93,21 +112,34 @@ let boundNanos = 20000000000
 			return "{try self.getpid() otherwise 0}"
 		end 'id'
 
-		function endsWithCode(mutates self) throws ForeignError
-			_ = try self.syscall(exitCall, first: 7)
-		end 'endsWithCode'
-
 		function endsAsUsual(mutates self) throws ForeignError
-			try self.pthread_exit(ForeignPointer.none)
+			try self.pthread_exit(0)
 		end 'endsAsUsual'
 
-		// The strict mode of seccomp leaves a thread read, write and its exit: the kernel kills it, and it alone, at any other call. A sandbox that
-		// has a filter of its own refuses the mode, and there the same signal ends the whole process.
-		function endsUnseen(mutates self) throws ForeignError
-			if (try self.prctl(setSeccomp, value: strictMode)) != 0 then _ = try self.raise(9)
-			_ = try self.getpid()
-			_ = try self.syscall(yieldCall, first: 0)
-		end 'endsUnseen'
+		#if os(macOS)
+			// What a thread gives pthread_exit is for a thread that joins it, and is no code of the process.
+			function endsWithCode(mutates self) throws ForeignError
+				try self.pthread_exit(7)
+			end 'endsWithCode'
+
+			function endsUnseen(mutates self) throws ForeignError
+				let thread = try self.pthread_self()
+				_ = try self.pthread_cancel(thread)
+				try self.pthread_testcancel()
+			end 'endsUnseen'
+		#else
+			function endsWithCode(mutates self) throws ForeignError
+				_ = try self.syscall(exitCall, first: 7)
+			end 'endsWithCode'
+
+			// The strict mode of seccomp leaves a thread read, write and its exit: the kernel kills it, and it alone, at any other call. A sandbox that
+			// has a filter of its own refuses the mode, and there the same signal ends the whole process.
+			function endsUnseen(mutates self) throws ForeignError
+				if (try self.prctl(setSeccomp, value: strictMode)) != 0 then _ = try self.raise(9)
+				_ = try self.getpid()
+				_ = try self.syscall(yieldCall, first: 0)
+			end 'endsUnseen'
+		#endif
 
 		function next(mutates self) returns String
 			_ = try self.getpid() otherwise (e) 'failed'
@@ -117,22 +149,30 @@ let boundNanos = 20000000000
 		end 'next'
 	end 'Threads'
 
-	let setSeccomp = 22 as CInt
+	#if os(macOS)
+		let codedEnd = "exited(0)"
 
-	let strictMode = 1 as CUlong
-
-	// The numbers of the system calls exit, which ends the calling thread alone, and sched_yield.
-	#if arch(arm64)
-		let exitCall = 93 as CLong
-
-		let yieldCall = 124 as CLong
+		let unseenEnd = "exited(0)"
 	#else
-		let exitCall = 60 as CLong
+		let setSeccomp = 22 as CInt
 
-		let yieldCall = 24 as CLong
+		let strictMode = 1 as CUlong
+
+		// The numbers of the system calls exit, which ends the calling thread alone, and sched_yield.
+		#if arch(arm64)
+			let exitCall = 93 as CLong
+
+			let yieldCall = 124 as CLong
+		#else
+			let exitCall = 60 as CLong
+
+			let yieldCall = 24 as CLong
+		#endif
+
+		let codedEnd = "exited(7)"
+
+		let unseenEnd = "crashed(9)"
 	#endif
-
-	let unseenEnd = "crashed(9)"
 #endif
 
 enum Way
@@ -180,7 +220,11 @@ function ended(way Way) returns String
 	try c.ends(way) otherwise (e) 'failed'
 		told = callText(e)
 	end 'failed'
-	if way == Way.unseen then told = asExpected(told, expected: unseenEnd, word: "as it should")
+	told = match way 'way'
+		withCode gives asExpected(told, expected: codedEnd, word: "as it should")
+		asUsual gives told
+		unseen gives asExpected(told, expected: unseenEnd, word: "as it should")
+	end 'way'
 	let gone = try worker.hasEnded() otherwise false
 	worker.close()
 	let next = c.next()

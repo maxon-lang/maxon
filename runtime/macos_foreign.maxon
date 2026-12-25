@@ -320,7 +320,13 @@
 	end 'foreignEndCode'
 
 	// The worker's directory of the program's file, with its last separator and a terminator, after the record that every system has.
-	let servedDirectory = servedPosixBytes
+	let servedDirectory = servedEndKey + wordBytes
+
+	// The key whose destructor sees the end of the serving thread (servingThreadEnded).
+	let servedEndKey = servedPosixBytes
+
+	// How long the serving thread waits, as it ends, for the threads that end already, as those that a library has joined.
+	let servedLastThreadNanos = nanosPerSecond
 
 	let foreignSettingsRefused = "maxon: the system refused the settings of a foreign library's worker\n"
 
@@ -330,9 +336,10 @@
 	// startData is the words that the process started with, the count of its arguments first, and handler none.
 	//
 	// What it sets for itself comes before any library can start a process or a thread: it writes no core, which would hold up the end of a
-	// worker that crashed; and it ignores the two signals by which the system stops a process behind the terminal, so that a library
-	// which opens the terminal itself is refused where it would else stop for good. Its run's group is behind the terminal, where no key
-	// reaches it, unless a library puts it in front.
+	// worker that crashed; it makes the key by which it sees the end of its thread (servingThreadEnded), before a library can take the last of
+	// them; and it ignores the two signals by which the system stops a process behind the terminal, so that a library which opens the terminal
+	// itself is refused where it would else stop for good. Its run's group is behind the terminal, where no key reaches it, unless a library
+	// puts it in front.
 	function serveForeign(startData Count, handler Count)
 		if wordAt(startData, offset: 0) <= startMarkerIndex then return
 		let arguments = fieldAt(startData, offset: wordBytes)
@@ -347,7 +354,9 @@
 		__Raw.storeWord(none, offset: fileLimitHardOffset, value: 0)
 		let coreless = not failed(writeFileLimit(none, resource: coreFileResource))
 		let unstopped = setAction(readBehindSignal, handler: signalIgnore, flags: noFlags) and setAction(writeBehindSignal, handler: signalIgnore, flags: noFlags)
-		if not coreless or not unstopped then servedRefused(foreignSettingsRefused)
+		__Raw.storeWord(served, offset: servedThread, value: foreignThread())
+		let endSeen = intResult(__Raw.callImport2("pthread_key_create", arg1: fieldAt(served, offset: servedEndKey), arg2: __Raw.codeAddress("servingThreadEnded"))) == 0 and servingEndSeen(served)
+		if not coreless or not unstopped or not endSeen then servedRefused(foreignSettingsRefused)
 		servedChecked(served, view: servedMapped(wordAt(served, offset: foreignSection)))
 		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callImport0("__error"))
 		let name = __Raw.frameBuffer(wordBytes)
@@ -357,6 +366,47 @@
 		__Raw.storeWord(served, offset: servedExit, value: exitFunction)
 		serveRequests(served)
 	end 'serveForeign'
+
+	// servingEndSeen gives the running thread the value for which its end calls servingThreadEnded, and says whether the system took it.
+	function servingEndSeen(served Count) returns bool
+		return intResult(__Raw.callImport2("pthread_setspecific", arg1: wordAt(served, offset: servedEndKey), arg2: served)) == 0
+	end 'servingEndSeen'
+
+	// servingThreadEnded is what libpthread calls on the serving thread as C ends it, by pthread_exit or a cancel, and never as the process
+	// exits. The system tells the program of the end of a process alone, so the worker ends here where other threads go on, and by the system's
+	// exit: C's could wait for one of them. A last thread goes on to libpthread's own end, C's exit(0), which writes out the buffers of C's
+	// streams; it comes here again after the destructors of the libraries' keys, one of which may have started a thread. A process that C forked
+	// is no worker, and its thread ends alone, as does a thread of a library's that has the value from the serving one.
+	//
+	// Nothing here may need the thread's context: libpthread has cleared that key too.
+	function servingThreadEnded(served Count)
+		if osProcessId() != wordAt(served, offset: servedProcess) or foreignThread() != wordAt(served, offset: servedThread) then return
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: servedLastThreadNanos)
+		while not isLastThread() 'others'
+			if monotonicNanos() >= until then __Raw.exitProcess(0)
+			freezeWait()
+		end 'others'
+		_ = servingEndSeen(served)
+	end 'servingThreadEnded'
+
+	// isLastThread is whether the system counts one thread in the process. It still counts one that was joined a moment ago. The process asks for
+	// the threads of its own task, which a sandbox that refuses what proc_pidinfo tells leaves to it.
+	function isLastThread() returns bool
+		let task = __Raw.callImport0("mach_task_self")
+		var threads = 0 as Count
+		var count = 0 as Count
+		if intResult(__Raw.callImport3("task_threads", arg1: task, arg2: __Raw.addressOf(threads), arg3: __Raw.addressOf(count))) != 0 then return false
+		var past = threads
+		for _ in 0 upto count 'threads'
+			_ = __Raw.callImport2("mach_port_deallocate", arg1: task, arg2: __Raw.loadWord32(past, offset: 0))
+			past = __Raw.wrappingAdd(past, right: threadPortBytes)
+		end 'threads'
+		_ = __Raw.callImport3("mach_vm_deallocate", arg1: task, arg2: threads, arg3: __Raw.wrappingSub(past, right: threads))
+		return count == 1
+	end 'isLastThread'
+
+	// The size of the name of a port in the list that task_threads gives.
+	let threadPortBytes = 4 as Count
 
 	// directoryLengthOf is the length of the directory of a zero-terminated path, its last separator the end, 0 for a path that has none.
 	function directoryLengthOf(path Count) returns Count

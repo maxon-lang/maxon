@@ -6389,8 +6389,20 @@ section ever ends. So that thread's end is the worker's, and the program is told
   there to read, or its read fails, where the kernel refuses such a lock, and where a worker's own `execve` took longer than a second, the end may not be
   seen, and the call then waits for as long as the library's other threads live. While the library holds the reaper stopped by a `SIGSTOP` the program is told
   nothing, and an `execve` that the library makes meanwhile can be told as `exited(0)`. A program that opens no library has none of this.
-- **macOS.** Nothing tells the program: the system reports the end of a process alone, and a call during which the library ends the thread waits for
-  as long as the library's other threads live.
+- **macOS.** The system reports the end of a process alone, so the worker ends itself: the serving thread has a value of a pthread key, whose
+  destructor libpthread calls on it at a `pthread_exit` and at a cancel, and never as the process exits (`servingThreadEnded`). The key is made
+  before a library is loaded, so that none can leave no key for it. The destructor asks the kernel how many threads the process has. A last
+  thread ends as C has it end, by `exit(0)`, which writes out what C's buffers hold. Where there are others the destructor gives them a second to
+  end, as one that was just joined does, and then ends the process with 0. C's buffers and the destructors of the library's own keys are
+  lost then, as on Linux, where the reaper kills the worker. On a thread of the library's that has copied the key's value, and in a process that
+  the library forked, the destructor does nothing.
+
+  Its limits: another thread's `exit(n)` that takes longer than the second is told as `exited(0)`. The threads that the system keeps for a
+  dispatch queue count as others though they are idle, so a library that has used one loses C's buffers; so does one in a
+  sandbox that refuses `task_threads` too (`deny syscall-mig`), where a last thread is taken for one of several. And in some ways the thread ends
+  unseen, and the call waits for as long as the library's other threads live: by `thread_terminate` or the bare system call
+  `bsdthread_terminate`, which call no destructor; where the library has cleared the values of keys that are not its own; and where a destructor
+  of the library's starts the other thread in the last of the rounds that libpthread makes of them (`PTHREAD_DESTRUCTOR_ITERATIONS`).
 
 On Windows the worker is in a job whose one handle the program holds. A process that a library starts is in it too and ends when the handle is
 closed: at `close` at the latest, or at the program's end. `close` waits until the worker has ended, one that it ends by force too.

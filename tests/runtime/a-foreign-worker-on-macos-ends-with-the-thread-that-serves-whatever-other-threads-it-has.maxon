@@ -1,0 +1,282 @@
+// A C function that ends the thread which serves a foreign library's worker on macOS, by pthread_exit or a cancel, ends the worker with 0,
+// though another thread of the library goes on: the system reports the end of a process alone, and the request would wait for that thread. A
+// last thread ends as C has it end, with what C holds for its streams written out, also where another is still ending and where a sandbox
+// refuses what the system tells of processes. The end of any other thread is none of the worker's, though the library gave it the values of the
+// serving thread's keys, and neither is that of a thread in a process that the library forks. A program that a thread of the library executes takes
+// the worker's place, and its end is the worker's. The library's other threads end the process by themselves in the end, so that a fault is a
+// wrong line and no hang.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// model-gap: files
+// deadline-ms: 120000
+//> pthread_exit: exited 0, then ended, the other thread was not waited for: true
+//> a cancel: exited 0, then ended, the other thread was not waited for: true
+//> a cancel by another thread, found by a load: exited 0, then ended, the other thread was not waited for: true
+//> a thread that a library's destructor starts: exited 0, then ended, the other thread was not waited for: true
+//> C writes this as its last thread ends
+//> a last thread, beside one that is ending: exited 0, then ended, the other thread was not waited for: true
+//> C writes this as its last thread ends
+//> the same in a sandbox: exited 0, then ended, the other thread was not waited for: true
+//> the end of a thread with the serving one's keys: the worker serves: true
+//> a fork: the new process goes on until its other thread ends it: exited 7, the worker serves: true
+//> a program that another thread executes: exited 6, then ended, the other thread was not waited for: true
+
+let functionIndex = 0 as Count
+
+let setupIndex = 1 as Count
+
+let otherThreadMs = 25000 as Count
+
+let boundNanos = 15000000000 as Count
+
+// How long the thread that is ending lives, well within the time that a worker gives its threads to end, and how long one waits with its cancel.
+let endingThreadMs = 200 as Count
+
+// How long the other thread of a forked process lives, past the time that a worker gives its threads to end, and what it ends the process with.
+let forkedThreadMs = 2500 as Count
+
+let forkedCode = 7
+
+// The keys that pthread_key_create may give, past those that the system keeps for itself.
+let firstKey = 256 as Count
+
+let keysEnd = 768 as Count
+
+// RTLD_DEFAULT, for which dlsym looks in everything that is loaded.
+let everywhere = 0xFFFFFFFFFFFFFFFE as Count
+
+function main() returns ExitCode
+	print("pthread_exit: {endedBy("pthread_exit", setup: __Raw.codeAddress("startsThread"))}\n")
+	print("a cancel: {cancelled()}\n")
+	print("a cancel by another thread, found by a load: {cancelledBetween()}\n")
+	print("a thread that a library's destructor starts: {endedBy("pthread_exit", setup: __Raw.codeAddress("startsThreadLate"))}\n")
+	print("a last thread, beside one that is ending: {endedBy("pthread_exit", setup: __Raw.codeAddress("startsEnding"))}\n")
+	print("the same in a sandbox: {endedBy("pthread_exit", setup: __Raw.codeAddress("startsEnding"), sandboxed: true)}\n")
+	print("the end of a thread with the serving one's keys: {copied()}\n")
+	print("a fork: {forked()}\n")
+	print("a program that another thread executes: {executed()}\n")
+	return 0
+end 'main'
+
+// The functions of C, which the worker calls as stubs, in its own process.
+
+// threadStarted starts a thread, which has no context, and gives its pthread_t.
+function threadStarted(code Count, argument Count = 0) returns Count
+	var thread = 0 as Count
+	if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: code, arg4: argument)) != 0 then servedRefused("the test's thread did not start\n")
+	return thread
+end 'threadStarted'
+
+function sleepsLong(argument Count) returns Count
+	_ = __Raw.callImport3("poll", arg1: 0, arg2: 0, arg3: otherThreadMs)
+	return 0
+end 'sleepsLong'
+
+function endsSoon(argument Count) returns Count
+	_ = __Raw.callImport3("poll", arg1: 0, arg2: 0, arg3: endingThreadMs)
+	return 0
+end 'endsSoon'
+
+function endsForked(argument Count)
+	_ = __Raw.callImport3("poll", arg1: 0, arg2: 0, arg3: forkedThreadMs)
+	__Raw.exitProcess(forkedCode)
+end 'endsForked'
+
+function startsThread(record Count) returns Count
+	_ = threadStarted(__Raw.codeAddress("sleepsLong"))
+	return answered(record, result: 0)
+end 'startsThread'
+
+// startsThreadLate has a destructor of a key of the library's start the thread, as the serving one ends.
+function startsThreadLate(record Count) returns Count
+	var key = 0 as Count
+	let made = intResult(__Raw.callImport2("pthread_key_create", arg1: __Raw.addressOf(key), arg2: __Raw.codeAddress("keyEnded")))
+	if made != 0 or intResult(__Raw.callImport2("pthread_setspecific", arg1: key, arg2: 1)) != 0 then servedRefused("the test's key was not made\n")
+	return answered(record, result: 0)
+end 'startsThreadLate'
+
+function keyEnded(value Count)
+	_ = threadStarted(__Raw.codeAddress("sleepsLong"))
+end 'keyEnded'
+
+// startsEnding writes a line by C's puts, which the first argument is the address of, and starts a thread that ends soon.
+function startsEnding(record Count) returns Count
+	_ = __Raw.callHost1(stubArgument(record, index: 0), arg1: stubArgument(record, index: 1))
+	_ = threadStarted(__Raw.codeAddress("endsSoon"))
+	return answered(record, result: 0)
+end 'startsEnding'
+
+// entersSandbox calls the function of its record, sandbox_init, with the profile that its argument is the address of.
+function entersSandbox(record Count) returns Count
+	var reason = 0 as Count
+	if intResult(__Raw.callHost3(calledFunction(record), arg1: stubArgument(record, index: 0), arg2: 0, arg3: __Raw.addressOf(reason))) != 0 then servedRefused("the test's sandbox was refused\n")
+	return answered(record, result: 0)
+end 'entersSandbox'
+
+// copiesKeys has a thread take the values that the keys have on the serving one, read by the function of its record, pthread_getspecific, and end.
+function copiesKeys(record Count) returns Count
+	let values = servedPages(foreignCommitStep)
+	for key in firstKey upto keysEnd 'keys'
+		__Raw.storeWord(values, offset: argumentAt(key), value: __Raw.callHost1(calledFunction(record), arg1: key))
+	end 'keys'
+	_ = __Raw.callImport2("pthread_join", arg1: threadStarted(__Raw.codeAddress("takesKeys"), argument: values), arg2: 0)
+	return answered(record, result: 0)
+end 'copiesKeys'
+
+function takesKeys(values Count) returns Count
+	for key in firstKey upto keysEnd 'keys'
+		let value = __Raw.loadWord(values, offset: argumentAt(key))
+		if value != 0 then _ = __Raw.callImport2("pthread_setspecific", arg1: key, arg2: value)
+	end 'keys'
+	return 0
+end 'takesKeys'
+
+// startsCanceller has a thread cancel the serving one, by the address of pthread_cancel, once that waits again, and then go on.
+function startsCanceller(record Count) returns Count
+	let words = servedPages(foreignCommitStep)
+	__Raw.storeWord(words, offset: 0, value: stubArgument(record, index: 0))
+	__Raw.storeWord(words, offset: wordBytes, value: foreignThread())
+	_ = threadStarted(__Raw.codeAddress("cancelsOther"), argument: words)
+	return answered(record, result: 0)
+end 'startsCanceller'
+
+function cancelsOther(words Count) returns Count
+	_ = __Raw.callImport3("poll", arg1: 0, arg2: 0, arg3: endingThreadMs)
+	_ = __Raw.callHost1(__Raw.loadWord(words, offset: 0), arg1: __Raw.loadWord(words, offset: wordBytes))
+	return sleepsLong(0)
+end 'cancelsOther'
+
+// cancelsItself calls the function of its record, pthread_cancel, for the serving thread, and then the one that its argument is the address of.
+function cancelsItself(record Count) returns Count
+	_ = __Raw.callHost1(calledFunction(record), arg1: foreignThread())
+	return answered(record, result: __Raw.callHost0(stubArgument(record, index: 0)))
+end 'cancelsItself'
+
+function forksWithThread(record Count) returns Count
+	let child = __Raw.callHost0(calledFunction(record))
+	if (child and lowHalfMask) == 0 'forked'
+		_ = threadStarted(__Raw.codeAddress("endsForked"))
+		_ = __Raw.callHost1(stubArgument(record, index: 0), arg1: 0)
+	end 'forked'
+	return answered(record, result: child)
+end 'forksWithThread'
+
+// startsExecuting has another thread execute the program of a path with the words at an address, by the function of its record, execv, and waits.
+function startsExecuting(record Count) returns Count
+	let words = servedPages(foreignCommitStep)
+	__Raw.storeWord(words, offset: 0, value: calledFunction(record))
+	__Raw.storeWord(words, offset: wordBytes, value: stubArgument(record, index: 0))
+	__Raw.storeWord(words, offset: wordBytes * 2, value: stubArgument(record, index: 1))
+	_ = threadStarted(__Raw.codeAddress("executes"), argument: words)
+	return answered(record, result: sleepsLong(0))
+end 'startsExecuting'
+
+function executes(words Count) returns Count
+	return __Raw.callHost2(__Raw.loadWord(words, offset: 0), arg1: __Raw.loadWord(words, offset: wordBytes), arg2: __Raw.loadWord(words, offset: wordBytes * 2))
+end 'executes'
+
+// The program's side.
+
+// addressOfC is the address that a C function has in a worker.
+function addressOfC(worker Count, name String) returns Count
+	known(worker, index: functionIndex, name: "dlsym", words: 2)
+	return wordOfText(worker, index: functionIndex, word: everywhere, text: name)
+end 'addressOfC'
+
+// prepared calls a function of this test in a worker as a stub of the C function of a name, with two words.
+function prepared(worker Count, name String, stub Count, first Count, second Count) returns Count
+	done(worker, status: lookUpNamed(worker, index: setupIndex, name: name, stub: stub), step: "the look up of {name}")
+	return callOfWords(worker, index: setupIndex, words: 2, first: first, second: second)
+end 'prepared'
+
+// textOfC is a copy of a text in the worker's memory.
+function textOfC(worker Count, text String) returns Count
+	known(worker, index: functionIndex, name: "strdup", words: 1)
+	return wordOfText(worker, index: functionIndex, word: 0, text: text)
+end 'textOfC'
+
+function endedBy(name String, setup Count, sandboxed bool = false) returns String
+	let start = monotonicNanos()
+	let worker = clibrary()
+	if sandboxed 'sandboxed'
+		let profile = textOfC(worker, text: "(version 1)(allow default)(deny process-info*)")
+		done(worker, status: prepared(worker, name: "sandbox_init", stub: __Raw.codeAddress("entersSandbox"), first: profile, second: 0), step: "the sandbox")
+	end 'sandboxed'
+	let puts = addressOfC(worker, name: "puts")
+	done(worker, status: prepared(worker, name: "getpid", stub: setup, first: puts, second: textOfC(worker, text: "C writes this as its last thread ends")), step: "the test's own function")
+	return ending(worker, start: start, first: calledOf(worker, name: name, words: 1))
+end 'endedBy'
+
+function cancelled() returns String
+	let start = monotonicNanos()
+	let worker = threaded()
+	let point = addressOfC(worker, name: "pthread_testcancel")
+	return ending(worker, start: start, first: prepared(worker, name: "pthread_cancel", stub: __Raw.codeAddress("cancelsItself"), first: point, second: 0))
+end 'cancelled'
+
+// cancelledBetween has another thread cancel the serving one, which waits for the next request.
+function cancelledBetween() returns String
+	let start = monotonicNanos()
+	let worker = clibrary()
+	let cancel = addressOfC(worker, name: "pthread_cancel")
+	let held = osProcessOpen(workerPid(worker), start: 0, check: 0)
+	if failed(held) then panic("the worker was not opened")
+	let started = prepared(worker, name: "getpid", stub: __Raw.codeAddress("startsCanceller"), first: cancel, second: 0)
+	_ = osProcessWait(held, ms: memberWithinMs)
+	osProcessClose(held)
+	// On a busy host the cancel may come before the answer to the call that started the thread, whose end it is then.
+	return ending(worker, start: start, first: started if started != foreignOk else foreignLoad(worker, library: "/usr/lib/libz.1.dylib"))
+end 'cancelledBetween'
+
+// threaded is a worker with a thread of the library's beside the one that serves.
+function threaded() returns Count
+	let worker = clibrary()
+	done(worker, status: prepared(worker, name: "getpid", stub: __Raw.codeAddress("startsThread"), first: 0, second: 0), step: "the start of a thread")
+	return worker
+end 'threaded'
+
+// ending says what a request gave and what a look up after it gives, and whether both came long before the other thread's end, and closes the worker.
+function ending(worker Count, start Count, first Count) returns String
+	let name = "returned" if first == foreignOk else endingName(worker, status: first)
+	let last = endingName(worker, status: lookUpNamed(worker, index: functionIndex, name: "getpid", stub: stubOf(0)))
+	let soon = __Raw.wrappingSub(monotonicNanos(), right: start) < boundNanos
+	foreignClose(worker)
+	return "{name}, then {last}, the other thread was not waited for: {soon}"
+end 'ending'
+
+function copied() returns String
+	let worker = clibrary()
+	done(worker, status: prepared(worker, name: "pthread_getspecific", stub: __Raw.codeAddress("copiesKeys"), first: 0, second: 0), step: "the thread with the keys")
+	let serves = workerServes(worker)
+	foreignClose(worker)
+	return "the worker serves: {serves}"
+end 'copied'
+
+function workerServes(worker Count) returns bool
+	return (resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)
+end 'workerServes'
+
+function forked() returns String
+	let worker = clibrary()
+	let point = addressOfC(worker, name: "pthread_exit")
+	done(worker, status: prepared(worker, name: "fork", stub: __Raw.codeAddress("forksWithThread"), first: point, second: 0), step: "the call that forks")
+	let child = foreignResult(worker) and lowHalfMask
+	let ended = waitedFor(worker, child: child)
+	let serves = workerServes(worker)
+	foreignClose(worker)
+	return "the new process goes on until its other thread ends it: {ended}, the worker serves: {serves}"
+end 'forked'
+
+// executed has another thread execute a shell that exits with 6.
+function executed() returns String
+	let start = monotonicNanos()
+	let worker = clibrary()
+	let path = textOfC(worker, text: "/bin/sh")
+	let words = resultOf(worker, name: "calloc", words: 2, first: 4, second: wordBytes)
+	for (i, text) in ["/bin/sh", "-c", "exit 6"].enumerated() 'words'
+		// The word there, by the C function that adds to one atomically.
+		_ = resultOf(worker, name: "OSAtomicAdd64", words: 2, first: textOfC(worker, text: text), second: __Raw.wrappingAdd(words, right: argumentAt(i as Count)))
+	end 'words'
+	return ending(worker, start: start, first: prepared(worker, name: "execv", stub: __Raw.codeAddress("startsExecuting"), first: path, second: words))
+end 'executed'

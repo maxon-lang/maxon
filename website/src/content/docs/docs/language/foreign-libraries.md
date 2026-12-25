@@ -510,10 +510,12 @@ The program also checks every reply of the worker, and ends a worker that writes
 A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
 with `outOfRange` leaves C's object in the worker, where `close` ends it.
 
-The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has, save on
-macOS, where one of them keeps it alive (see [What Is Isolated](#what-is-isolated)). C may end that thread
-alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux. The call
-then fails with `exited`, and `code` is what the thread ended with, which is 0 after a `pthread_exit`. On Linux it is also 0 where the
+The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has. C may end that thread
+alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux, by
+`pthread_exit` or `pthread_cancel` on macOS. The call then fails with `exited`, and `code` is what the thread ended with, which is 0
+after a `pthread_exit` or a cancel. On macOS the library's other threads get a second to end first; one that calls `exit` with another code
+later than that does not change the 0, and what C's streams still hold is lost where a thread goes on, an idle one of a dispatch queue
+among them ([What Is Isolated](#what-is-isolated) has the ends that are not seen there). On Linux it is also 0 where the
 library has made its process undumpable (`prctl` with `PR_SET_DUMPABLE`), whose codes the system hides. A library that executes another
 program, from any of its threads, puts that program in the worker's place, and `code` is what the program exits with.
 
@@ -750,9 +752,11 @@ The worker keeps these apart from the program:
 The worker does not keep C from what the user may do. **The library has the user's rights**: it can read, write and delete files,
 open connections and start programs. Call only a library that you would run yourself. Nor can the program know that a
 value in range is the right one. A library whose thread reads the worker's own socket, overwrites the memory it shares
-with the program, or swaps a descriptor as the worker uses it can hang its own call. On macOS, C that ends the thread that
-called it, by `pthread_exit`, while another thread of its library lives, leaves the call waiting until the worker's
-process has ended, which is for ever where that thread does not end.
+with the program, or swaps a descriptor as the worker uses it can hang its own call. So can a library on macOS that ends the
+thread of the call in a way that C's library does not see, while another of its threads goes on: by `thread_terminate`
+or the bare system call that ends a thread, after it has cleared thread-specific values that are not its own, or where a
+destructor of such a value starts that other thread in the last round of them. The call then waits until the
+worker's process has ended.
 
 A process that the library starts belongs to the worker: one that still runs is ended by `close`, or by the end of the
 program, so a library cannot leave a server or a viewer running. macOS is the exception: there the close of a foreign
