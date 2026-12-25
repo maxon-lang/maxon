@@ -248,13 +248,15 @@ release's version as its heading when the release is cut.
   changes `x` and reads `names` or `self.names`; a method that reads it; the array that a closure around the loop captured;
   `self.items` in the body of `parallel tag in item.tags` in `for mutates item in self.items`; and a function value that reads the
   array, called in the body or passed on. **An iteration could read an element while another freed it.**
-  Fix: use the loop's element, and `.enumerated()` for its index; read a copy made before the loop,
-  `let copy = self.names.clone()`; call the function value outside the loop, or let it capture such a copy.
+  Fix: use the loop's element, and `.enumerated()` for its index; bind before the loop what the body needs,
+  `let total = names.count()`, or a copy, `let copy = self.names.clone()`; call a method that reads the array on a copy of its receiver,
+  `let copy = self.clone()`, or pass it what it needs; call the function value outside the loop, or let it capture such a copy.
 - A parallel loop that changes its own element changes the array to what held it before the loop, as `for mutates` does: a view of it
   (`let part = xs.slice(0, endIndex: 2)`), a record or a tuple that holds one, and a `for` around the loop that walks the same
   array make the change `E3186`. Such a view holds the variable whole, so one of `t.notes` refuses a parallel loop that changes `t.names`,
   and it holds it until its scope ends, though nothing reads it after. 0.7.0 compiled these, and **the view could read freed memory**.
-  Fix: end the view before the loop, in a block of its own, or make it of a copy, `let copy = xs.clone()`.
+  Fix: end the view before the loop, in a block of its own; or make it of a copy, `let copy = xs.clone()`, or `let copy = t.notes.clone()`
+  for a view of `t.notes`, which the loop's body may then read.
 - A closure that changes a place, one that it owns among them, does not capture a `let` that is lent from the place (`E3186`):
   `let first = try names.get(0) otherwise ...` and a closure that calls `names.clear()` and reads `first`. 0.7.0 compiled it, and
   **the closure read freed memory**.

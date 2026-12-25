@@ -1574,7 +1574,7 @@ A break, continue or return in a parallel loop's body leaves the loop or a loop 
 
 ### E3962 — `parallelWrite`
 
-A parallel loop's body changes or moves what it did not declare, or, while it changes its element, reads the array whose elements it lends to its iterations: by the array's name, a field, `self`, a method that reads it, or a function value that it calls or passes on. An iteration writes only its own element and what it declares, and another iteration may be changing the rest of the array. Read a copy made before the loop, or call the function value outside it.
+A parallel loop's body changes or moves what it did not declare, or, while it changes its element, reads the array whose elements it lends to its iterations: by the array's name, a field, `self`, a method that reads it, or a function value that it calls or passes on. An iteration writes only its own element and what it declares, and another iteration may be changing the rest of the array. Bind before the loop what the body needs, `let total = xs.count()`, or a copy, `let copy = xs.clone()`; call a method that reads the array on a copy of its receiver, or pass it what it needs; call a function value that reads the array outside the loop.
 
 ### E3963 — `parallelCapture`
 

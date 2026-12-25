@@ -1,0 +1,105 @@
+// A method that the body of a parallel loop calls reads what its closures read: one that calls another method on 'self' reads the parts
+// that the other reads, through closures in closures, a recursion, a handler and a lazy argument alike.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function(Num) returns Num
+
+typealias Counter = function(Num) returns Num mutates captures
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses(n Num) returns Num throws Refusal
+	if n < 1000 then throw Refusal.refused
+	return n
+end 'refuses'
+
+function called(f Reader, n Num) returns Num
+	return f(n)
+end 'called'
+
+function count(b bool, lazy text String) returns Num
+	if b then return try text.count() as Num otherwise 0
+	return 0
+end 'count'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function show(texts Texts)
+	for text in texts 'text'
+		print("{text}\n")
+	end 'text'
+end 'show'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}", "a longer note {4}"]}
+	end 'make'
+
+	function isLong(text String) returns bool
+		return text.count() > 6 + sized(notes)
+	end 'isLong'
+
+	function hasLong() returns bool
+		return notes.containsWhere(function(note) gives isLong(note))
+	end 'hasLong'
+
+	function noted(n Num) returns Num
+		return try sized(notes) + n as Num otherwise 0
+	end 'noted'
+
+	function nested() returns Num
+		return called(function(n Num) gives called(function(m Num) gives self.noted(m), n: n), n: 1)
+	end 'nested'
+
+	function bound() returns Num
+		let f = function(n Num) gives noted(n)
+		let g = function(n Num) gives f(n)
+		return g(2)
+	end 'bound'
+
+	function down(n Num) returns Num
+		if n == 0 then return noted(0)
+		return called(function(m Num) gives down(m), n: n - 1)
+	end 'down'
+
+	function handled() returns Num
+		return called(function(n Num) gives try refuses(n) otherwise 'refused'
+			return count(true, text: "{noted(n)}")
+		end 'refused', n: 3)
+	end 'handled'
+
+	function added() returns Num
+		var sum = 0 as Num
+		var add = (function(n Num) gives try refuses(n) otherwise 'refused'
+			sum = try sum + noted(n) as Num otherwise 0
+			return sum
+		end 'refused') as Counter
+		_ = add(1)
+		return add(2)
+	end 'added'
+
+	function change(mutates self)
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{x} {i} {hasLong()} {self.nested()} {bound()} {down(3)} {handled()} {added()}"
+		end 'x'
+	end 'change'
+end 'Shelf'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.change()
+	show(s.names)
+	return 0
+end 'main'
+
+//> one 1 0 true 3 4 2 1 7
+//> two 2 1 true 3 4 2 1 7

@@ -2311,19 +2311,23 @@ function readAfter(o Ownership, p ast.Project, ms ast.ModuleState, local ast.Loc
 	let body = ast.ownBody(p, ms: ms, f: o.fn)
 	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
 		if offsetOfOwn(o, p: p, ms: ms, node: ast.nodeOf(n)) < from then continue 'nodes'
-		var slot as Count
-		if o.c.typing.names.find(n, slot: slot) 'named'
-			let name = o.c.typing.names.valueAt(slot)
-			if name.kind == ast.NameKind.nameLocal and name.local == local then return true
-		end 'named'
-		var made as Count
-		if not o.c.typing.closures.find(n, slot: made) then continue 'nodes'
-		for capture in o.c.typing.closures.valueAt(made).captures 'captures'
-			if capture.outerLocal == local then return true
-		end 'captures'
+		if localsNamedAt(o, node: ast.nodeOf(n)).contains(local) then return true
 	end 'nodes'
 	return false
 end 'readAfter'
+
+// localsNamedAt are the locals that node names, or that it captures where it is a closure.
+function localsNamedAt(o Ownership, node ast.NodeID) returns ast.LocalIDList
+	var out = ast.LocalIDList.create(0)
+	var slot as Count
+	if o.c.typing.names.find(node as Count, slot: slot) and o.c.typing.names.valueAt(slot).kind == ast.NameKind.nameLocal then out.push(o.c.typing.names.valueAt(slot).local)
+	var made as Count
+	if not o.c.typing.closures.find(node as Count, slot: made) then return out
+	for capture in o.c.typing.closures.valueAt(made).captures 'captures'
+		out.push(capture.outerLocal)
+	end 'captures'
+	return out
+end 'localsNamedAt'
 
 // markedStaysHeld is whether a change at site of path, a part of a binding of a match, would be refused were the binding
 // written 'mutates': by what holds the binding, or by a function value that borrows it.
@@ -2536,19 +2540,20 @@ type ParallelScope
 end 'ParallelScope'
 
 // ParallelRead is a read, at site in the body of a parallel loop, of the place path from around the loop, which text names. changing
-// is where a change of the same expression would be refused. method is the method that the body calls on the place, which reads no
-// more of it than its own body does, or none. caller names the function value that reads it when it is called, and is empty where
-// the body reads it itself.
+// is where a change of the same expression would be refused, and source the place as the code before the loop names it. call is the
+// call that the body makes of a method on the place, which reads no more of it than its own body does, or 0. caller names the
+// function value that reads it when it is called, and is empty where the body reads it itself.
 type ParallelRead
 	var path as AccessPath
+	var source as AccessPath
 	var site as diag.U32
 	var changing as diag.U32
 	var text as String
-	var method as ast.FuncID
+	var call as ast.NodeID
 	var caller as String
 
-	static function make(consumes path AccessPath, site diag.U32, changing diag.U32, consumes text String, method ast.FuncID, consumes caller String) returns Self
-		return Self{path: path, site: site, changing: changing, text: text, method: method, caller: caller}
+	static function make(consumes path AccessPath, consumes source AccessPath, site diag.U32, changing diag.U32, consumes text String, call ast.NodeID, consumes caller String) returns Self
+		return Self{path: path, source: source, site: site, changing: changing, text: text, call: call, caller: caller}
 	end 'make'
 end 'ParallelRead'
 
@@ -2585,36 +2590,107 @@ function leaveParallel(mutates o Ownership, p ast.Project, mutates ms ast.Module
 end 'leaveParallel'
 
 // requireIterationsApart refuses each read of the body of the parallel loop scope that another iteration's change may meet.
-function requireIterationsApart(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope)
+function requireIterationsApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, scope ParallelScope)
 	if scope.writes.isEmpty() then return
 	let array = lentPlace(o, path: scope.walked)
 	let lends = "the parallel loop lends each element of '{pathText(o, p: p, ms: ms, path: scope.walked)}' to its own iteration to change, so its body cannot"
 	for read in scope.reads 'reads'
-		if not scope.isWritten(read.path) or not meetsWrite(o, p: p, ms: ms, scope: scope, read: read) then continue 'reads'
+		if not scope.isWritten(read.path) then continue 'reads'
+		let met = metByWrite(o, p: p, ms: ms, scope: scope, read: read)
+		if not met.isSome() then continue 'reads'
 		// A change of the place by its own name is refused where it is made.
 		if saidAt(o, site: diag.Site.make(o.c.modID, offset: read.changing), code: diag.errParallelWrite) then continue 'reads'
+		let copied = orCopy(o, p: p, ms: ms, source: read.source)
 		if read.caller != "" 'called'
 			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} call {read.caller} or pass it on: it reads '{read.text}', which another iteration is changing; call it outside the loop, or let the function value capture a copy made before the loop")
-		end 'called' else if read.path.steps.count() == array.steps.count() and array.contains(read.path) 'array'
-			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} name '{read.text}', which another iteration is changing; use the loop's element, walk '{read.text}.enumerated()' for its index, or read a copy made before the loop")
+		end 'called' else if read.call != 0 'method'
+			let refused = methodReadText(o, p: p, ms: ms, scope: scope, read: read, part: met.unwrap())
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} {refused}")
+		end 'method' else if read.path.steps.count() == array.steps.count() and array.contains(read.path) 'array'
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} name '{read.text}', which another iteration is changing; use the loop's element, walk '{read.text}.enumerated()' for its index, or bind before the loop what the body needs of the array, as 'let total = {read.text}.count()'{copied}")
 		end 'array' else 'around'
-			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} read '{read.text}', which another iteration is changing; use the loop's element, or read a copy made before the loop")
+			let source = pathText(o, p: p, ms: ms, path: read.source)
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} read '{read.text}', which another iteration is changing; use the loop's element, or bind before the loop what the body needs of '{source}'{copied}")
 		end 'around'
 	end 'reads'
 end 'requireIterationsApart'
 
-// meetsWrite is whether read, whose place holds what the body of scope changes, reads any of that: a method called on the place reads
-// only what its own body does.
-function meetsWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope, read ParallelRead) returns bool
-	if read.method == ast.noFunc then return true
+// methodReadText refuses the call that read, in the body of scope, makes of a method that reads the place part, and says what to do
+// instead. It names part as far as fields reach.
+function methodReadText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, scope ParallelScope, read ParallelRead, part AccessPath) returns String
+	var text = read.text.clone()
+	for i in read.path.steps.count() upto part.steps.count() 'fields'
+		if part.stepAt(i).kind != StepKind.stepField then break
+		text = "{text}.{fieldName(p, ms: ms, step: part.stepAt(i))}"
+	end 'fields'
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodRun(o, call: read.call)).clone()
+	let reads = "may read all of '{text}'" if part.steps.count() == read.path.steps.count() else "reads '{text}'"
+	var ways = ast.StringList.create(0)
+	let given = ownType(o, node: read.call)
+	if not namesOwn(o, ms: ms, scope: scope, call: read.call) 'outside'
+		if method.retTy == p.builtins.voidTy then ways.push("call it outside the loop")
+		// A result that borrows holds what the loop changes, and one that does not cross is read by no iteration.
+		let binds = method.retTy != p.builtins.voidTy and method.result == ast.ResultConv.resultOwned and not holdsBorrowOf(o, p: p, ms: ms, t: given)
+		if binds and not ast.parallelRefusal(ms.types, reads: p.types, part: ast.ParallelPart.element, t: given).isSome() then ways.push("bind what it gives before the loop")
+	end 'outside'
+	let copied = copiedPlace(o, p: p, ms: ms, source: read.source)
+	if copied.isSome() 'copy'
+		let named = copied.unwrap()
+		let source = pathText(o, p: p, ms: ms, path: named)
+		let arguments = "()" if ownCall(o, node: read.call).ordered.isEmpty() else "({unnamedPlace})"
+		let use = "'copy.{method.name}{arguments}'" if named.steps.count() == read.source.steps.count() else "'copy' in place of '{source}'"
+		ways.push("call it on a copy made before the loop, 'let copy = {source}.clone()', with {use} in the body")
+	end 'copy'
+	if ways.isEmpty() then ways.push("have it read less of '{read.text}': pass it what it needs, bound before the loop")
+	return "call '{method.name}': it {reads}, which another iteration is changing; {ways.joined(separator: "; or ")}"
+end 'methodReadText'
+
+// namesOwn is whether call, of a method, names what the loop of scope lends or its body declares, which nothing before the loop can.
+function namesOwn(o Ownership, ms ast.ModuleState, scope ParallelScope, call ast.NodeID) returns bool
+	var nodes = ast.NodeIDList.create(0)
+	ast.nodesOutsideClosures(ms.tree(), root: ast.callReceiver(ms.tree(), e: call, kind: ast.CallKind.callMethod), out: nodes)
+	for argument in ownCall(o, node: call).ordered 'arguments'
+		if argument != 0 then ast.nodesOutsideClosures(ms.tree(), root: argument, out: nodes)
+	end 'arguments'
+	for node in nodes 'nodes'
+		for local in localsNamedAt(o, node: node) 'locals'
+			if (local as Count) >= (scope.from as Count) then return true
+		end 'locals'
+	end 'nodes'
+	return false
+end 'namesOwn'
+
+// copiedPlace is what to copy for a read of source: source as far as fields reach, which a program can name, where that has a copy.
+function copiedPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source AccessPath) returns Option with AccessPath
+	var named = AccessPath.at(source.root)
+	for step in source.steps 'steps'
+		if step.kind != StepKind.stepField then break 'steps'
+		named.steps.push(step.clone())
+	end 'steps'
+	let t = fieldPathType(o, p: p, ms: ms, path: named)
+	return Option.some(named) if canCopy(o, p: p, ms: ms, t: t) else Option.none
+end 'copiedPlace'
+
+// orCopy adds to an advice the copy that serves a read of source, where one can be made.
+function orCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source AccessPath) returns String
+	return match copiedPlace(o, p: p, ms: ms, source: source) 'copy'
+		some(copied) gives "; a copy made before the loop does as well, 'let copy = {pathText(o, p: p, ms: ms, path: copied)}.clone()', with 'copy' read in the body"
+		none gives ""
+	end 'copy'
+end 'orCopy'
+
+// metByWrite is the place that read reads and the body of scope changes a part of, if any: a method called on the place reads only
+// what its own body does.
+function metByWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope, read ParallelRead) returns Option with AccessPath
+	if read.call == 0 then return Option.some(read.path.clone())
 	var met = ast.FuncIDList.create(0)
 	var parts = AccessPaths.create(0)
-	addMethodReads(o, p: p, ms: ms, f: read.method, receiver: read.path, met: met, out: parts)
+	addMethodReads(o, p: p, ms: ms, f: methodRun(o, call: read.call), receiver: read.path, met: met, out: parts)
 	for part in parts 'parts'
-		if scope.isWritten(part) then return true
+		if scope.isWritten(part) then return Option.some(part.clone())
 	end 'parts'
-	return false
-end 'meetsWrite'
+	return Option.none
+end 'metByWrite'
 
 // noteParallelWrite records a change or a take of path for each parallel loop around the code whose element path lies in.
 function noteParallelWrite(mutates o Ownership, path AccessPath)
@@ -2629,7 +2705,7 @@ end 'noteParallelWrite'
 function noteParallelRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, e ast.NodeID)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: e))
 	let changing = offsetOfOwn(o, p: p, ms: ms, node: e)
-	noteOutsideRead(o, p: p, ms: ms, path: path, site: site, changing: changing, method: o.receiverOf.getOr(e as Count, fallback: ast.noFunc), caller: "")
+	noteOutsideRead(o, p: p, ms: ms, path: path, site: site, changing: changing, call: o.receiverOf.getOr(e as Count, fallback: 0 as ast.NodeID), caller: "")
 end 'noteParallelRead'
 
 // noteParallelCall records, for each parallel loop around the call e, what the function values that it calls or is given reach
@@ -2641,18 +2717,18 @@ function noteParallelCall(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		let written = makesClosure(o, p: p, ms: ms, e: value)
 		let caller = functionText(ms.tree(), e: value, written: written, closure: "this closure")
 		for held in borrowsOf(o, p: p, ms: ms, e: value).places 'places'
-			noteOutsideRead(o, p: p, ms: ms, path: held.path, site: site, changing: site, method: ast.noFunc, caller: caller)
+			noteOutsideRead(o, p: p, ms: ms, path: held.path, site: site, changing: site, call: 0 as ast.NodeID, caller: caller)
 		end 'places'
 	end 'functions'
 end 'noteParallelCall'
 
 // noteOutsideRead records a read of path for each parallel loop around the code that lends an element, unless the place lies in what
 // an iteration of that loop declares or in the element that it is lent.
-function noteOutsideRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32, changing diag.U32, method ast.FuncID, caller String)
+function noteOutsideRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32, changing diag.U32, call ast.NodeID, caller String)
 	for i in 0 upto o.parallels.count() 'scopes'
 		if not o.parallelAt(i).hasOwn then continue 'scopes'
 		match consumes outsidePlace(o, at: i, path: path) 'outside'
-			some(place) then o.parallelAt(i).reads.push(ParallelRead.make(lentPlace(o, path: place), site: site, changing: changing, text: pathText(o, p: p, ms: ms, path: path), method: method, caller: caller.clone()))
+			some(place) then o.parallelAt(i).reads.push(ParallelRead.make(lentPlace(o, path: place), source: place, site: site, changing: changing, text: pathText(o, p: p, ms: ms, path: path), call: call, caller: caller.clone()))
 			none then continue 'scopes'
 		end 'outside'
 	end 'scopes'

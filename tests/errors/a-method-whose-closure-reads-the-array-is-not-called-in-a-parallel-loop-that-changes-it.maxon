@@ -1,0 +1,179 @@
+// A method that the body of a parallel loop calls reads what its closures reach through the methods they call, and all of 'self' where
+// a closure is given to a coroutine that outlives its statement or hands 'self' on whole.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Rows = Array with Row
+
+typealias Reader = function(Num) returns Num
+
+function called(f Reader, n Num) returns Num
+	return f(n)
+end 'called'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+type Mark
+	export var text as String
+
+	static function make() returns Self
+		return Self{text: "mark {1}"}
+	end 'make'
+
+	function drop(destructs self)
+		print("{self.text}\n")
+	end 'drop'
+end 'Mark'
+
+// A value of Marked has no copy, as its mark has none.
+type Marked
+	export var names as Texts
+	export var mark as Mark
+
+	function counted(n Num) returns Num
+		return called(function(m Num) gives try sized(names) + m as Num otherwise 0, n: n)
+	end 'counted'
+
+	function say(n Num)
+		print("{sized(names)} {n}\n")
+	end 'say'
+
+	function change(mutates self)
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{counted(1)}"
+			x = "{counted(try i as Num otherwise 0)}"
+			say(1)
+			say(sized([x.clone()]))
+		end 'x'
+	end 'change'
+end 'Marked'
+
+function noteCount(s Shelf) returns Num
+	return sized(s.notes)
+end 'noteCount'
+
+type Row
+	export var texts as Texts
+
+	function total() returns Num
+		return sized(texts)
+	end 'total'
+end 'Row'
+
+function ofARowWalkedInTheBody(mutates rows Rows)
+	parallel row in rows 'row'
+		for other in rows 'other'
+			row.texts.push("{other.total()} {sized(other.texts)}")
+		end 'other'
+	end 'row'
+end 'ofARowWalkedInTheBody'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"]}
+	end 'make'
+
+	function named(n Num) returns Num
+		return try sized(names) + n as Num otherwise 0
+	end 'named'
+
+	function noted(n Num) returns Num
+		return try sized(notes) + n as Num otherwise 0
+	end 'noted'
+
+	function inAClosure() returns Num
+		return called(function(n Num) gives named(n), n: 1)
+	end 'inAClosure'
+
+	function nested() returns Num
+		return called(function(n Num) gives called(function(m Num) gives self.named(m), n: n), n: 1)
+	end 'nested'
+
+	function down(n Num) returns Num
+		if n == 0 then return named(0)
+		return called(function(m Num) gives down(m), n: n - 1)
+	end 'down'
+
+	function inACoroutine() returns Num
+		let later = async called(function(n Num) gives noted(n), n: 1)
+		return await later
+	end 'inACoroutine'
+
+	function inACoroutineOfAClosure() returns Num
+		let f = function(n Num) gives noted(n)
+		let later = async f(1)
+		return await later
+	end 'inACoroutineOfAClosure'
+
+	function awaitedAtOnce() returns Num
+		return await async called(function(n Num) gives named(n), n: 1)
+	end 'awaitedAtOnce'
+
+	function handsOn() returns Num
+		return called(function(n Num) gives noteCount(self), n: 1)
+	end 'handsOn'
+
+	function say(n Num)
+		print("{sized(names)} {n}\n")
+	end 'say'
+
+	function head() returns ArrayView with String
+		return try names.slice(0, endIndex: 1) otherwise panic("a part")
+	end 'head'
+
+	function last() returns borrowed String
+		return try names.get(0) otherwise panic("a name")
+	end 'last'
+
+	function change(mutates self)
+		parallel x in names 'x'
+			x = "{x} {inAClosure()}"
+			x = "{x} {self.nested()}"
+			x = "{x} {down(2)}"
+			x = "{x} {inACoroutine()}"
+			x = "{x} {inACoroutineOfAClosure()}"
+			x = "{x} {handsOn()}"
+			x = "{x} {awaitedAtOnce()}"
+			let own = sized(notes)
+			x = "{x} {named(own)}"
+			x = "{x} {called(function(n Num) gives n, n: named(called(function(n Num) gives try n + own as Num otherwise 0, n: 1)))}"
+			say(own)
+			say(1)
+			x = "{x} {last()}"
+			x = "{x} {head().count()}"
+		end 'x'
+	end 'change'
+end 'Shelf'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3962 at 46:10 containing cannot call 'counted': it reads 'self.names', which another iteration is changing; bind what it gives before the loop
+// expect-error: E3962 at 47:10 containing cannot call 'counted': it reads 'self.names', which another iteration is changing; have it read less of 'self': pass it what it needs, bound before the loop
+// expect-error: E3962 at 48:4 containing cannot call 'say': it reads 'self.names', which another iteration is changing; call it outside the loop
+// expect-error: E3962 at 49:4 containing cannot call 'say': it reads 'self.names', which another iteration is changing; have it read less of 'self': pass it what it needs, bound before the loop
+// expect-error: E3962 at 68:16 containing cannot name 'rows', which another iteration is changing; use the loop's element, walk 'rows.enumerated()' for its index, or bind before the loop what the body needs of the array, as 'let total = rows.count()'; a copy made before the loop does as well, 'let copy = rows.clone()', with 'copy' read in the body
+// expect-error: E3186 at 69:8 containing 'rows.get(..).texts' is borrowed by the enclosing loop over 'rows', which lends its elements while the body runs; loop over a copy: 'for x in rows.clone()', or change it after the loop
+// expect-error: E3962 at 69:21 containing cannot call 'total': it reads 'other.texts', which another iteration is changing; call it on a copy made before the loop, 'let copy = rows.clone()', with 'copy' in place of 'rows' in the body
+// expect-error: E3962 at 69:43 containing cannot read 'other.texts', which another iteration is changing; use the loop's element, or bind before the loop what the body needs of 'rows.get(..).texts'; a copy made before the loop does as well, 'let copy = rows.clone()', with 'copy' read in the body
+// expect-error: E3962 at 136:14 containing cannot call 'inAClosure': it reads 'self.names', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.inAClosure()' in the body
+// expect-error: E3962 at 137:14 containing cannot call 'nested': it reads 'self.names', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.nested()' in the body
+// expect-error: E3962 at 138:14 containing cannot call 'down': it reads 'self.names', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.down(..)' in the body
+// expect-error: E3962 at 139:14 containing cannot call 'inACoroutine': it may read all of 'self', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.inACoroutine()' in the body
+// expect-error: E3962 at 140:14 containing cannot call 'inACoroutineOfAClosure': it may read all of 'self', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.inACoroutineOfAClosure()' in the body
+// expect-error: E3962 at 141:14 containing cannot call 'handsOn': it may read all of 'self', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.handsOn()' in the body
+// expect-error: E3962 at 142:14 containing cannot call 'awaitedAtOnce': it reads 'self.names', which another iteration is changing; bind what it gives before the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.awaitedAtOnce()' in the body
+// expect-error: E3962 at 144:14 containing cannot call 'named': it reads 'self.names', which another iteration is changing; call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.named(..)' in the body
+// expect-error: E3962 at 145:49 containing cannot call 'named': it reads 'self.names', which another iteration is changing; call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.named(..)' in the body
+// expect-error: E3962 at 146:4 containing cannot call 'say': it reads 'self.names', which another iteration is changing; call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.say(..)' in the body
+// expect-error: E3962 at 147:4 containing cannot call 'say': it reads 'self.names', which another iteration is changing; call it outside the loop; or call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.say(..)' in the body
+// expect-error: E3962 at 148:14 containing cannot call 'last': it reads 'self.names', which another iteration is changing; call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.last()' in the body
+// expect-error: E3962 at 149:14 containing cannot call 'head': it reads 'self.names', which another iteration is changing; call it on a copy made before the loop, 'let copy = self.clone()', with 'copy.head()' in the body

@@ -563,9 +563,14 @@ The checker proves the body safe from the borrow rules, with no run-time check:
 - While it changes its element, the loop holds the array to be changed, as `for mutates` does, and its iterations run beside one
   another. So the body has no read of the array in it, by whichever name it reaches it (**E3962**): the variable, a bare field, `self` or
   the record that holds it, a method that reads it, a loop around this one, or a function value called or passed on. And no view of it
-  made before the loop is still held, nor a value that holds one, nor a loop that walks it around this one (**E3186**). Read a copy
-  made before the loop, `let copy = xs.clone()`, or end the view in a block of its own. What the body changes is told part by part: a
-  loop over `self.names` reads `self.notes`, also through a method of the same module that reads no more of `self` than that. A loop that
+  made before the loop is still held, nor a value that holds one, nor a loop that walks it around this one (**E3186**). Bind
+  before the loop what the body needs, `let total = xs.count()`, or a copy, `let copy = xs.clone()`, which a view may be made from too;
+  call a method that reads the array on a copy of its receiver, `let copy = self.clone()` and `copy.total(i)`, or pass it what it needs;
+  or end the view in a block of its own. What the body changes is told part by part: a
+  loop over `self.names` reads `self.notes`, also through a method of the same module that reads no more of `self` than that, itself, by the methods that it calls or by those
+  that its closures call. A method that gives a function value to a coroutine that it does not await where it starts reads all of
+  `self` that its closures call a method on. A
+  loop that
   changes no element reads the array as any `for` does.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler

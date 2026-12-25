@@ -815,6 +815,9 @@ type OwnProjection
 	// loop walks that value, which then lives as long as the loop.
 	var borrower as ast.TypeID
 	var walked as bool
+	// madeFrom is, for that value, the one place in subject that it was made from, or subject where it is not one: the value holds
+	// the whole variable, and a refusal says how to make it so that it holds none of it.
+	var madeFrom as AccessPath
 	// at is, for a place an expression holds, that expression, where a use of the place after it moved is reported and which
 	// a refusal has copied (apartCopy).
 	var at as ast.NodeID
@@ -828,7 +831,7 @@ type OwnProjection
 	var byAddress as bool
 
 	static function make(consumes subject AccessPath, place ast.NodeID, kind OwnProjectionKind, ty ast.TypeID) returns OwnProjection
-		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", bound: 0 as ast.NodeID, borrower: ast.noType, walked: false, at: place, lender: ast.noLocal, lentFrom: false, byAddress: false}
+		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", bound: 0 as ast.NodeID, borrower: ast.noType, walked: false, madeFrom: AccessPath.none(), at: place, lender: ast.noLocal, lentFrom: false, byAddress: false}
 	end 'make'
 
 	// known is the hold by the expression at of the place subject, found already.
@@ -839,7 +842,7 @@ type OwnProjection
 	end 'known'
 
 	static function capture(consumes subject AccessPath, kind OwnProjectionKind, ty ast.TypeID, consumes holder String) returns OwnProjection
-		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: 0 as ast.NodeID, borrower: ast.noType, walked: false, at: 0 as ast.NodeID, lender: ast.noLocal, lentFrom: false, byAddress: false}
+		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: 0 as ast.NodeID, borrower: ast.noType, walked: false, madeFrom: AccessPath.none(), at: 0 as ast.NodeID, lender: ast.noLocal, lentFrom: false, byAddress: false}
 	end 'capture'
 
 	// lent is the hold of the place subject by the let local, bound to bound: a borrowed result (projectLent), or what a
@@ -1002,6 +1005,18 @@ type OwnBorrows
 	function placeAt(at Count) returns borrowed HeldPlace
 		return try places.get(at) otherwise panic("OwnBorrows.places: an index past the end")
 	end 'placeAt'
+
+	// placeIn is the one place in the variable root that the value borrows, or the whole of it where there is not one.
+	function placeIn(root ast.LocalID) returns AccessPath
+		var found = AccessPath.none()
+		for place in places 'places'
+			if place.path.root != root then continue 'places'
+			if found.isPlace() then return AccessPath.at(root)
+			found = place.path.clone()
+		end 'places'
+		if not found.isPlace() then return AccessPath.at(root)
+		return found
+	end 'placeIn'
 end 'OwnBorrows'
 
 // OwnHolder is a local bound to a function value that holds borrows, for as long as its scope lasts.
@@ -1169,7 +1184,7 @@ typealias OwnStandIns = table.IntMap with OwnStandIn
 
 typealias LocalScopes = table.IntMap with Count
 
-typealias MethodsByReceiver = table.IntMap with ast.FuncID
+typealias CallsByReceiver = table.IntMap with ast.NodeID
 
 typealias LocalBorrows = table.IntMap with OwnBorrows
 
@@ -1279,9 +1294,9 @@ type Ownership
 	// (mayChangeReceiver, constantMustCopy).
 	var probing as bool
 	// parallels are the parallel loops whose bodies enclose the code being checked, innermost last (parallelAllows), and receiverOf
-	// holds, by the receiver of each call in one that only reads it, the method that the call runs (noteReceiver).
+	// holds, by the receiver of each call in one that only reads it, the call (noteReceiver).
 	var parallels as ParallelScopes
-	var receiverOf as MethodsByReceiver
+	var receiverOf as CallsByReceiver
 	// bindings counts the bind fixes that the check of the function bindingsFn has offered, so that two in one round of fixes
 	// take two names (bindFix).
 	var bindings as Count
@@ -1376,7 +1391,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: MethodsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess

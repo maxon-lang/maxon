@@ -1,0 +1,53 @@
+// A coroutine that its own statement awaits or cancels ends before the statement goes on, so a method that starts one with a closure
+// reads what the closure reads, and the body of a parallel loop calls it beside a change of another part.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function(Num) returns Num
+
+function called(f Reader, n Num) returns Num
+	return f(n)
+end 'called'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}", "a longer note {4}"]}
+	end 'make'
+
+	function noted(n Num) returns Num
+		let count = try notes.count() as Num otherwise 0
+		return try count + n as Num otherwise 0
+	end 'noted'
+
+	function awaited() returns Num
+		let f = function(n Num) gives noted(n)
+		let one = await async called(f, n: 1)
+		let two = called(function(n Num) gives await async f(n), n: await async f(0))
+		(async called(f, n: 1)).cancel()
+		return try one + two as Num otherwise 0
+	end 'awaited'
+
+	function change(mutates self)
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{x} {i} {awaited()}"
+		end 'x'
+	end 'change'
+end 'Shelf'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.change()
+	for name in s.names 'name'
+		print("{name}\n")
+	end 'name'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+//> one 1 0 7
+//> two 2 1 7

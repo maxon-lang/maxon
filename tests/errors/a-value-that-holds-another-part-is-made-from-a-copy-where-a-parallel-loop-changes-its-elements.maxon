@@ -1,0 +1,110 @@
+// A view or a cursor of one part holds its whole variable, so a parallel loop that changes the elements of another part is refused, and
+// the refusal names the copy to make the value from.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+type Side
+	export var texts as Texts
+
+	static function make(n Num) returns Self
+		return Self{texts: ["a {n}", "b {n}"]}
+	end 'make'
+end 'Side'
+
+typealias Sides = Array with Side
+
+typealias Pairs = Array with Two
+
+type Two
+	export var a as Side
+	export var b as Side
+	export var more as Sides
+
+	static function make() returns Self
+		return Self{a: Side.make(1), b: Side.make(2), more: [Side.make(3)]}
+	end 'make'
+
+	function head() returns ArrayView with String
+		return try b.texts.slice(0, endIndex: 1) otherwise panic("a part")
+	end 'head'
+
+	function inTheBody(mutates self)
+		parallel x in a.texts 'x'
+			let head = head()
+			x = "{x} {head.count()}"
+		end 'x'
+	end 'inTheBody'
+
+	function aPartInTheBody(mutates self)
+		parallel x in a.texts 'x'
+			let head = try b.texts.slice(0, endIndex: 1) otherwise panic("a part")
+			x = "{x} {head.count()}"
+		end 'x'
+	end 'aPartInTheBody'
+
+	function walkedInTheBody(mutates self)
+		parallel x in a.texts 'x'
+			for y in head() 'y'
+				x = "{x} {y}"
+			end 'y'
+		end 'x'
+	end 'walkedInTheBody'
+
+	function walked(mutates self)
+		for y in try b.texts.slice(0, endIndex: 1) otherwise panic("a part") 'y'
+			parallel x in a.texts 'x'
+				x = "{x} {y}"
+			end 'x'
+		end 'y'
+	end 'walked'
+end 'Two'
+
+function aView(mutates t Two)
+	let head = try t.b.texts.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in t.a.texts 'x'
+		x = "{x} {head.count()}"
+	end 'x'
+end 'aView'
+
+function aCursor(mutates t Two)
+	var cursor = try t.b.texts.createIterator() otherwise panic("a text")
+	parallel x in t.a.texts 'x'
+		x = "changed"
+	end 'x'
+	print("{cursor.current()}\n")
+end 'aCursor'
+
+function ofAnElement(mutates t Two)
+	let head = try (try t.more.get(0) otherwise panic("a side")).texts.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in t.a.texts 'x'
+		x = "{x} {head.count()}"
+	end 'x'
+end 'ofAnElement'
+
+function ofItsOwnElement(mutates sides Pairs)
+	parallel two in sides 'two'
+		let head = two.head()
+		two.a.texts.push("{head.count()}")
+	end 'two'
+end 'ofItsOwnElement'
+
+function outsideALoop(mutates t Two)
+	let head = try t.b.texts.slice(0, endIndex: 1) otherwise panic("a part")
+	t.a.texts.push("changed")
+	print("{head.count()}\n")
+end 'outsideALoop'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 35:4 containing 'self' is borrowed by 'head', which holds a borrow of it until its scope ends, so 'self.a.texts.get(..)' cannot be changed or moved here; make 'head' from a copy: 'let copy = self.clone()' before the loop, and 'copy' in place of 'self'; or change it after that scope, or end the borrowing value in a block of its own
+// expect-error: E3186 at 42:4 containing 'self' is borrowed by 'head', which holds a borrow of it until its scope ends, so 'self.a.texts.get(..)' cannot be changed or moved here; a borrow of a part holds the whole variable, so make 'head' from a copy: 'let copy = self.b.texts.clone()' before the loop, and 'copy' in place of 'self.b.texts'
+// expect-error: E3186 at 49:5 containing 'self' is borrowed by the view this loop walks, which holds a borrow of it until the loop ends, so 'self.a.texts.get(..)' cannot be changed or moved here; make the view this loop walks from a copy: 'let copy = self.clone()' before both loops, and 'copy' in place of 'self'; or change it after the loop
+// expect-error: E3186 at 57:5 containing 'self' is borrowed by the view this loop walks, which holds a borrow of it until the loop ends, so 'self.a.texts.get(..)' cannot be changed or moved here; a borrow of a part holds the whole variable, so make the view this loop walks from a copy: 'let copy = self.b.texts.clone()' before both loops, and 'copy' in place of 'self.b.texts'
+// expect-error: E3186 at 66:3 containing 't' is borrowed by 'head', which holds a borrow of it until its scope ends, so 't.a.texts.get(..)' cannot be changed or moved here; a borrow of a part holds the whole variable, so make 'head' from a copy: 'let copy = t.b.texts.clone()' before the loop, and 'copy' in place of 't.b.texts'
+// expect-error: E3186 at 73:3 containing 't' is borrowed by 'cursor', which holds a borrow of it until its scope ends, so 't.a.texts.get(..)' cannot be changed or moved here; a borrow of a part holds the whole variable, so make 'cursor' from a copy: 'let copy = t.b.texts.clone()' before the loop, and 'copy' in place of 't.b.texts'
+// expect-error: E3186 at 81:3 containing 't' is borrowed by 'head', which holds a borrow of it until its scope ends, so 't.a.texts.get(..)' cannot be changed or moved here; a borrow of a part holds the whole variable, so make 'head' from a copy: 'let copy = t.more.clone()' before the loop, and 'copy' in place of 't.more'
+// expect-error: E3186 at 88:9 containing 'two' is borrowed by 'head', which holds a borrow of it until its scope ends, so 'two.a.texts' cannot be changed or moved here; make 'head' from a copy: 'let copy = two.clone()' before it, and 'copy' in place of 'two'; or change it after that scope, or end the borrowing value in a block of its own
+// expect-error: E3186 at 94:6 containing 't' is borrowed by 'head', which holds a borrow of it until its scope ends, so 't.a.texts' cannot be changed or moved here; a borrow of a part holds the whole variable, so make 'head' from a copy: 'let copy = t.b.texts.clone()' before it, and 'copy' in place of 't.b.texts'; or change it after that scope, or end the borrowing value in a block of its own

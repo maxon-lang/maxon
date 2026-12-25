@@ -149,19 +149,30 @@ end 'requireLetsApart'
 // names by its members, or the whole variable where it uses it whole or by no name.
 function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = CapturedPlaces.create(0)
-	for place in placesIn(o, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: closure), local: capture.innerLocal) 'places'
-		addReached(out, path: place.path.rebased(capture.outerLocal), node: place.node, method: ast.noFunc)
-	end 'places'
-	if out.count() == 0 then out.push(CapturedPlace.make(AccessPath.at(capture.outerLocal), node: capture.refNode))
+	addEachReached(out, reached: placesInClosure(o, p: p, ms: ms, closure: closure, capture: capture), whole: true)
 	return out
 end 'reachedPlaces'
 
-// placesIn are the places that body, a list of statements, reaches of local, and the method that it calls on each.
+// placesInClosure is reachedPlaces with the method that the body calls on each place.
+function placesInClosure(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+	var out = placesIn(o, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: closure), local: capture.innerLocal)
+	for mutates place in out 'places'
+		place.path = place.path.rebased(capture.outerLocal)
+	end 'places'
+	if out.isEmpty() then out.push(CapturedPlace.make(AccessPath.at(capture.outerLocal), node: capture.refNode))
+	return out
+end 'placesInClosure'
+
+// placesIn are the places that body, a list of statements, reaches of local, and the method that it calls on each. A closure in it
+// that borrows local does not escape (requireNoBorrows), so what the closure reaches is told in the same way, unless a
+// coroutine that outlives its statement has a function value (keepsFunctionStarted): that may be any closure in body, so each then
+// reaches the whole of a place that it calls a method on.
 function placesIn(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32, local ast.LocalID) returns CapturedPlaces
 	var out = CapturedPlaces.create(0)
 	var next = ast.NodeIDList.create(0)
 	ast.pushListed(ms.tree(), ref: body, out: next)
-	var receivers = MethodsByReceiver.new()
+	var receivers = CallsByReceiver.new()
+	var inClosures = CapturedPlaces.create(0)
 	var children = ast.ChildList.create(0)
 	var at = 0 as Count
 	while at < next.count() 'nodes'
@@ -174,16 +185,16 @@ function placesIn(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32,
 			if not o.c.typing.closures.find(e as Count, slot: inner) then continue 'nodes'
 			for taken in o.c.typing.closures.valueAt(inner).captures 'taken'
 				if taken.outerLocal != local then continue 'taken'
-				for place in reachedPlaces(o, p: p, ms: ms, closure: e, capture: taken) 'reached'
-					addReached(out, path: place.path.clone(), node: place.node, method: ast.noFunc)
-				end 'reached'
+				let reached = placesInClosure(o, p: p, ms: ms, closure: e, capture: taken)
+				addEachReached(out, reached: reached, whole: false)
+				inClosures.append(reached)
 			end 'taken'
 			continue 'nodes'
 		end 'nested'
 		if writesPlace(o, ms: ms, e: e) 'place'
 			let used = usedPlace(o, p: p, ms: ms, e: e)
 			if used.isPlace() 'found'
-				if used.root == local then addReached(out, path: used, node: e, method: receivers.getOr(e as Count, fallback: ast.noFunc))
+				if used.root == local then addReached(out, path: used, node: e, method: methodRun(o, call: receivers.getOr(e as Count, fallback: 0 as ast.NodeID)))
 				continue 'nodes'
 			end 'found'
 		end 'place'
@@ -199,16 +210,54 @@ function placesIn(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32,
 			end 'child'
 		end 'children'
 	end 'nodes'
+	if not inClosures.isEmpty() and keepsFunctionStarted(o, p: p, ms: ms, body: body) then addEachReached(out, reached: inClosures, whole: true)
 	return out
 end 'placesIn'
 
-// noteReceiver records in into the method that the call e runs, by the receiver that e names, where the call is of one method
-// whatever the receiver holds, and only reads it.
-function noteReceiver(tree ast.Tree, e ast.NodeID, call ast.CallInfo, mutates into MethodsByReceiver)
+// keepsFunctionStarted is whether body, or a closure in it, starts a coroutine that calls or is given a function value and that does
+// not end where it starts, as an await or a cancel at once ends it (Ownership.awaitedStart).
+function keepsFunctionStarted(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32) returns bool
+	var roots = ast.NodeIDList.create(0)
+	ast.pushListed(ms.tree(), ref: body, out: roots)
+	var nodes = ast.NodeIDList.create(0)
+	for root in roots 'roots'
+		ast.subtreeNodes(ms.tree(), root: root, out: nodes)
+	end 'roots'
+	// Each node comes after the one that holds it, so an await comes before the start that it ends.
+	var ended = ast.NodeBoolMap.new()
+	for e in nodes 'nodes'
+		let promise = promiseEndedAt(o, ms: ms, e: e)
+		if promise != 0 then ended.insert(startedAt(o.c, ms: ms, e: promise) as Count, value: true)
+		if ms.tree().kindOf(e) != ast.NodeKind.asyncExpr then continue 'nodes'
+		let start = ast.asyncExprCall(ms.tree(), id: e)
+		if ended.has(start as Count) then continue 'nodes'
+		var called as Count
+		if not o.c.typing.calls.find(start as Count, slot: called) then return true
+		if functionsOf(o, p: p, ms: ms, e: start, call: o.c.typing.calls.valueAt(called), lazy: true).count() > 0 then return true
+	end 'nodes'
+	return false
+end 'keepsFunctionStarted'
+
+// promiseEndedAt is the promise that e awaits or cancels, or 0 where e does neither.
+function promiseEndedAt(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	if ms.tree().kindOf(e) == ast.NodeKind.awaitExpr then return ast.awaitExprE(ms.tree(), id: e)
+	var called as Count
+	if not o.c.typing.calls.find(e as Count, slot: called) or o.c.typing.calls.valueAt(called).intrinsic != ast.Intrinsic.intrPromiseCancel then return 0 as ast.NodeID
+	return ast.callReceiver(ms.tree(), e: e, kind: o.c.typing.calls.valueAt(called).kind)
+end 'promiseEndedAt'
+
+// noteReceiver records in into the call e, by the receiver that e names, where the call is of one method whatever the receiver
+// holds, and only reads it.
+function noteReceiver(tree ast.Tree, e ast.NodeID, call ast.CallInfo, mutates into CallsByReceiver)
 	if call.kind != ast.CallKind.callMethod or call.intrinsic != ast.Intrinsic.intrNone or call.selfConv != ast.Convention.convLet then return
 	let receiver = ast.callReceiver(tree, e: e, kind: call.kind)
-	if receiver != 0 then into.insert(receiver as Count, value: call.fn)
+	if receiver != 0 then into.insert(receiver as Count, value: e)
 end 'noteReceiver'
+
+// methodRun is the method that call, one of noteReceiver's, runs, or none where call is 0.
+function methodRun(o Ownership, call ast.NodeID) returns ast.FuncID
+	return ast.noFunc if call == 0 else ownCall(o, node: call).fn
+end 'methodRun'
 
 // addMethodReads adds to out the places that the method f reads of its receiver, which is at receiver: the parts that its body
 // reaches and those that the methods it calls on 'self' do, or all of it where the body is another module's or is not known.
@@ -267,6 +316,13 @@ function namedInside(captures ast.CaptureList, held OwnBorrows) returns OwnBorro
 	end 'places'
 	return out
 end 'namedInside'
+
+// addEachReached adds each of reached to places (addReached), without the method that is called on it where whole.
+function addEachReached(mutates places CapturedPlaces, reached CapturedPlaces, whole bool)
+	for place in reached 'reached'
+		addReached(places, path: place.path.clone(), node: place.node, method: ast.noFunc if whole else place.method)
+	end 'reached'
+end 'addEachReached'
 
 // addReached adds to places the place path, which a body uses at node to call method on it, or as it is where method is none,
 // unless a place there holds it.

@@ -947,8 +947,9 @@ end 'reset'
 `parallel i in a upto b 'l'`, `parallel x in xs 'l'` and `parallel (i, x) in xs.enumerated() 'l'` run the iterations at once on
 the processors. A body writes only its own element (`parallel x in xs` lends each iteration its element to change); it
 changes or moves nothing else it did not declare, and has no `break` or `return` (E3961). Where it changes its element it does
-not read the array, by its name, a field, `self`, a method or a function value (E3962): read a copy made before the loop. End a
-view of the array before such a loop, in a block of its own (E3186). A loop walks a range of
+not read the array, by its name, a field, `self`, a method or a function value (E3962): bind before the loop what the body
+needs, `let total = xs.count()`, or a copy, `let copy = xs.clone()`; a method is called on a copy of its receiver. End a view of the array, or of another part of the variable that
+holds it, before such a loop, in a block of its own, or make it from a copy (E3186). A loop walks a range of
 integers, an `Array` or an array's `enumerated()` (E3960). `has workers n` before the label caps the processors.
 
 ### break / continue

@@ -1,0 +1,304 @@
+// What the refusal of a parallel loop that changes its elements says to write instead, as it says it: a count or a method's result bound
+// before the loop, a copy of the array or of what a method is called on, a method that is passed what it needs where there is no copy, and
+// a view, a cursor and a walked view made from a copy of another part.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Sides = Array with Side
+
+typealias Rows = Array with Texts
+
+typealias Reader = function(Num) returns Num
+
+function called(f Reader, n Num) returns Num
+	return f(n)
+end 'called'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function show(texts Texts)
+	for text in texts 'text'
+		print("{text}\n")
+	end 'text'
+end 'show'
+
+type Side
+	export var texts as Texts
+
+	static function make(n Num) returns Self
+		return Self{texts: ["a {n}", "b {n}"]}
+	end 'make'
+
+	function total() returns Num
+		return sized(texts)
+	end 'total'
+end 'Side'
+
+type Shelf
+	export var names as Texts
+	export var a as Side
+	export var b as Side
+	export var rows as Rows
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], a: Side.make(1), b: Side.make(2), rows: [["c {3}", "d {4}"]]}
+	end 'make'
+
+	function say(n Num)
+		print("{sized(names)} {n}\n")
+	end 'say'
+
+	function head() returns ArrayView with String
+		return try names.slice(0, endIndex: 1) otherwise panic("a part")
+	end 'head'
+
+	function countB() returns Num
+		return sized(b.texts)
+	end 'countB'
+
+	function handsOn() returns Num
+		return called(function(n Num) gives whole(self, n: n), n: 1)
+	end 'handsOn'
+
+	function aCount(mutates self)
+		let total = self.names.count()
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{x} {i} of {total}"
+		end 'x'
+		show(names)
+	end 'aCount'
+
+	function aCopy(mutates self)
+		let copy = self.names.clone()
+		parallel (i, x) in names.enumerated() 'x'
+			let first = try copy.get(0) otherwise panic("a name")
+			x = "{x} {i} after {first}"
+		end 'x'
+		show(names)
+	end 'aCopy'
+
+	function aResult(mutates self)
+		let given = countB()
+		parallel (i, x) in b.texts.enumerated() 'x'
+			x = "{x} {i} of {given}"
+		end 'x'
+		show(b.texts)
+	end 'aResult'
+
+	function aCopyOfWhatAMethodReads(mutates self)
+		let copy = self.b.texts.clone()
+		parallel x in b.texts 'x'
+			x = "{x} {sized(copy)}"
+		end 'x'
+		show(b.texts)
+	end 'aCopyOfWhatAMethodReads'
+
+	function aCallOnACopy(mutates self)
+		let copy = self.clone()
+		parallel x in names 'x'
+			let own = sized([x.clone()])
+			copy.say(own)
+			x = "{x} {copy.countB()}"
+		end 'x'
+		show(names)
+	end 'aCallOnACopy'
+
+	function aViewMadeInTheBody(mutates self)
+		let copy = self.clone()
+		parallel x in b.texts 'x'
+			let head = copy.head()
+			x = "{x} {head.count()}"
+		end 'x'
+		show(b.texts)
+	end 'aViewMadeInTheBody'
+
+	function aViewWalkedInTheBody(mutates self)
+		let copy = self.clone()
+		parallel x in b.texts 'x'
+			for y in copy.head() 'y'
+				x = "{x} {y.count()}"
+			end 'y'
+		end 'x'
+		show(b.texts)
+	end 'aViewWalkedInTheBody'
+
+	function aCopyOfTheWhole(mutates self)
+		let copy = self.clone()
+		parallel x in names 'x'
+			x = "{x} {copy.handsOn()}"
+		end 'x'
+		show(names)
+	end 'aCopyOfTheWhole'
+end 'Shelf'
+
+type Mark
+	export var text as String
+
+	static function make() returns Self
+		return Self{text: "mark {1}"}
+	end 'make'
+
+	function drop(destructs self)
+		print("{self.text}\n")
+	end 'drop'
+end 'Mark'
+
+type Marked
+	export var names as Texts
+	export var mark as Mark
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], mark: Mark.make()}
+	end 'make'
+
+	function counted(n Num, texts Texts) returns Num
+		return called(function(m Num) gives try sized(texts) + m as Num otherwise 0, n: n)
+	end 'counted'
+
+	function aMethodThatReadsLess(mutates self)
+		let copy = names.clone()
+		parallel (i, x) in names.enumerated() 'x'
+			x = "{x} {counted(try i as Num otherwise 0, texts: copy)}"
+		end 'x'
+		show(names)
+	end 'aMethodThatReadsLess'
+
+	function close(destructs self)
+		let (texts, ended) = (self.names, self.mark)
+		print("{texts.count()}\n")
+		ended.drop()
+	end 'close'
+end 'Marked'
+
+function whole(s Shelf, n Num) returns Num
+	return try sized(s.names) + n as Num otherwise 0
+end 'whole'
+
+function aRowOfACopy(mutates sides Sides)
+	let copy = sides.clone()
+	parallel side in sides 'side'
+		for other in copy 'other'
+			side.texts.push("{other.total()} {sized(other.texts)}")
+		end 'other'
+	end 'side'
+	for side in sides 'sides'
+		show(side.texts)
+	end 'sides'
+end 'aRowOfACopy'
+
+function aViewOfAnotherPart(mutates s Shelf)
+	let copy = s.b.texts.clone()
+	let head = try copy.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in s.a.texts 'x'
+		x = "{x} {head.count()}"
+	end 'x'
+	show(s.a.texts)
+	print("{head.count()}\n")
+end 'aViewOfAnotherPart'
+
+function aViewOfAnElement(mutates s Shelf)
+	let copy = s.rows.clone()
+	let head = try (try copy.get(0) otherwise panic("a row")).slice(0, endIndex: 1) otherwise panic("a part")
+	parallel (i, x) in s.a.texts.enumerated() 'x'
+		x = "{i} {head.count()}"
+	end 'x'
+	show(s.a.texts)
+end 'aViewOfAnElement'
+
+function aCursorOverAnotherPart(mutates s Shelf)
+	let copy = s.b.texts.clone()
+	var cursor = try copy.createIterator() otherwise panic("a text")
+	parallel (i, x) in s.a.texts.enumerated() 'x'
+		x = "{x} {i}"
+	end 'x'
+	show(s.a.texts)
+	print("{cursor.current()}\n")
+end 'aCursorOverAnotherPart'
+
+function aWalkedViewOfAnotherPart(mutates s Shelf)
+	let copy = s.b.texts.clone()
+	for y in try copy.slice(0, endIndex: 1) otherwise panic("a part") 'y'
+		parallel x in s.a.texts 'x'
+			x = "{x} {y.count()}"
+		end 'x'
+	end 'y'
+	show(s.a.texts)
+end 'aWalkedViewOfAnotherPart'
+
+function aViewOfTheArray(mutates s Shelf)
+	let copy = s.a.texts.clone()
+	let head = try copy.slice(0, endIndex: 1) otherwise panic("a part")
+	parallel x in s.a.texts 'x'
+		x = "{x} {head.count()}"
+	end 'x'
+	show(s.a.texts)
+end 'aViewOfTheArray'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.aCount()
+	s.aCopy()
+	s.aResult()
+	s.aCopyOfWhatAMethodReads()
+	s.aCopyOfTheWhole()
+	aViewOfAnotherPart(s)
+	aCursorOverAnotherPart(s)
+	aWalkedViewOfAnotherPart(s)
+	aViewOfTheArray(s)
+	aViewOfAnElement(s)
+	s.aCallOnACopy()
+	s.aViewMadeInTheBody()
+	s.aViewWalkedInTheBody()
+	var marked = Marked.make()
+	marked.aMethodThatReadsLess()
+	marked.close()
+	var sides = [Side.make(5), Side.make(6)]
+	aRowOfACopy(sides)
+	return 0
+end 'main'
+
+//> one 1 0 of 2
+//> two 2 1 of 2
+//> one 1 0 of 2 0 after one 1 0 of 2
+//> two 2 1 of 2 1 after one 1 0 of 2
+//> a 2 0 of 2
+//> b 2 1 of 2
+//> a 2 0 of 2 2
+//> b 2 1 of 2 2
+//> one 1 0 of 2 0 after one 1 0 of 2 3
+//> two 2 1 of 2 1 after one 1 0 of 2 3
+//> a 1 1
+//> b 1 1
+//> 1
+//> a 1 1 0
+//> b 1 1 1
+//> a 2 0 of 2 2
+//> a 1 1 0 12
+//> b 1 1 1 12
+//> a 1 1 0 12 1
+//> b 1 1 1 12 1
+//> 0 1
+//> 1 1
+//> 2 1
+//> 2 1
+//> one 1 0 of 2 0 after one 1 0 of 2 3 2
+//> two 2 1 of 2 1 after one 1 0 of 2 3 2
+//> a 2 0 of 2 2 1
+//> b 2 1 of 2 2 1
+//> a 2 0 of 2 2 1 37
+//> b 2 1 of 2 2 1 37
+//> one 1 2
+//> two 2 3
+//> 2
+//> mark 1
+//> a 5
+//> b 5
+//> 2 2
+//> 2 2
+//> a 6
+//> b 6
+//> 2 2
+//> 2 2

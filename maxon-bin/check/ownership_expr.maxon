@@ -1556,7 +1556,8 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	if k == OwnProjectionKind.projectBorrow 'borrow'
 		var fix = diag.Fix.none()
 		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms.tree(), e: pr.bound)
-		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, which holds a borrow of it until {pr.ends().text()}, so '{text}' cannot be changed or moved here; {pr.ends().after(pr.holder)}", fix: fix)
+		let repair = borrowRepair(o, p: p, ms: ms, pr: pr, path: path)
+		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, which holds a borrow of it until {pr.ends().text()}, so '{text}' cannot be changed or moved here; {repair}", fix: fix)
 		return
 	end 'borrow'
 	if k == OwnProjectionKind.projectLent 'lent'
@@ -1573,6 +1574,26 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'closed'
 	panic("ownership: unknown projection kind {k.name}")
 end 'projectionConflict'
+
+// borrowRepair is how a change of path is made right while pr, a value that holds a borrow, holds its variable: after the value has let
+// go of it, or with the value made from a copy, which alone lets the value be used beside the change. The body of a parallel loop may use
+// it, so there the copy comes first, and is the one way named where the value was made from another part than path.
+function borrowRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath) returns String
+	let after = pr.ends().after(pr.holder)
+	let beside = pr.madeFrom.root == path.root and not pr.madeFrom.overlaps(path)
+	if not beside and o.parallels.isEmpty() then return after
+	let lead = "a borrow of a part holds the whole variable, so " if beside else ""
+	// An iteration cannot copy what the loop around it changes, so the copy of a place from around the loop stands before it.
+	var outside = Option.none as Option with AccessPath
+	if not o.parallels.isEmpty() then outside = outsidePlace(o, at: table.predecessor(o.parallels.count()), path: pr.madeFrom)
+	let source = outside.clone().unwrap() if outside.isSome() else pr.madeFrom.clone()
+	let t = fieldPathType(o, p: p, ms: ms, path: source)
+	if t == ast.noType then return "{lead}make {pr.holder} from a copy of what it borrows{", made before the loop" if outside.isSome() else ""}, or {after}"
+	if not canCopy(o, p: p, ms: ms, t: t) then return after
+	let place = "both loops" if pr.walked and outside.isSome() else "the loop" if pr.walked or outside.isSome() else "it"
+	let copied = "{lead}make {pr.holder} from a copy: 'let copy = {pathText(o, p: p, ms: ms, path: source)}.clone()' before {place}, and 'copy' in place of '{pathText(o, p: p, ms: ms, path: pr.madeFrom)}'"
+	return copied if beside and not o.parallels.isEmpty() else "{copied}; or {after}"
+end 'borrowRepair'
 
 // requireReadable refuses a use of a place that overlaps one that refuses it (requireOpen). The object of a member that names a
 // place is a part of that place, which is the use, so only the place as a whole is looked at.

@@ -3957,12 +3957,15 @@ What the body may do is proved by the checker from the borrow rules, with no run
   array (`E3962`, `check.requireIterationsApart`): another iteration is changing it. The rule goes by place, so it is the same for the
   variable, a bare field, `self`, the record that holds the array, the array that a `for mutates` around the loop walks, what a
   closure around the loop captured, and what a function value borrows. A call of a method of the same module that only reads its
-  `self` reads the parts of it that the method's body names, and those that the methods it calls on `self` do
-  (`check.addMethodReads`); any other call reads the whole of what it is given. An element is changed only through the loop's
+  `self` reads the parts of it that the method's body names, its closures' bodies among it, and those that the methods it calls on `self` there do
+  (`check.addMethodReads`). A body that starts a coroutine which calls or is given a function value, and which its statement does not
+  end by an await or a cancel at once, is taken to read all of what its closures call a method on (`check.keepsFunctionStarted`). Any
+  other call reads the whole of what it is given. An element is changed only through the loop's
   variable: one reached through the array by name is another iteration's (`check.parallelAllows`).
 - Each change of the element is a change of the array to all that held it when the loop began, as the loop of a `for mutates` is where it
   begins: a view, a record or a tuple that holds one, and a loop around this one that walks the array (`E3186`). A value that holds
-  a borrow holds the whole variable, `t` for a view of `t.notes`, until its scope ends. A loop that changes no element holds the array
+  a borrow holds the whole variable, `t` for a view of `t.notes`, until its scope ends: a view that the body is to use beside a change of `t.names` is made from
+  a copy, `let copy = t.notes.clone()`, which the refusal names. A loop that changes no element holds the array
   to be read.
 - What it reads from around it is read from several threads at once, so it is what crosses (`ast.parallelRefusal`: as
   `ast.unsendable`, borrows allowed, since the loop ends before what they borrow from does): no promise and no OS handle
