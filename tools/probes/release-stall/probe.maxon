@@ -1,0 +1,135 @@
+// The probe of maxon#1006: how long a release of free pages to the system keeps other threads from the page heap, and the
+// monitor from its rounds.
+//
+//	probe alloc <megabytes>   the longest and the count of slow 8 KB allocations on a thread that needs fresh pages
+//	probe rounds <megabytes>  the longest that a computing green thread waits for a processor, one more than there are of
+//	                          them, which only the monitor's rounds share out
+//
+// Each prints the figure of a window without a release and of one in which the megabytes, all written, are freed.
+
+typealias Word = int(0 to u64.max)
+
+typealias Words = Array with Word
+
+typealias Blocks = Array with Words
+
+typealias Pads = Array with Words
+
+typealias Waits = Array with Promise with DurationNanos
+
+typealias Loads = Array with Load.owner
+
+let blockWords = 2097152
+
+let blockMegabytes = 16
+
+let smallWords = 1000
+
+let windowMs = 3500
+
+let paceNanos = 100000
+
+let slowNanos = 1000000
+
+let usageExit = 2
+
+service Load has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function allocate(label String) returns DurationNanos
+		var kept = Pads.create(0)
+		kept.reserve(200000)
+		var worst = 0 as DurationNanos
+		var slow = 0 as Word
+		var made = 0 as Word
+		let started = Clock.nowMs()
+		while Clock.elapsedMs(started) < windowMs 'window'
+			let from = Clock.nowNanos()
+			var pad = Words.create(0)
+			pad.reserve(smallWords)
+			pad.push(1)
+			let took = Clock.elapsedNanos(from)
+			kept.push(pad)
+			made = try made + 1 otherwise 0
+			if took > worst then worst = took
+			if took > slowNanos then slow = try slow + 1 otherwise 0
+			var spins = 0 as Word
+			while Clock.elapsedNanos(from) < paceNanos 'pace'
+				spins = try spins + 1 otherwise 0
+			end 'pace'
+		end 'window'
+		print("{label}: {made} allocations, {slow} over 1 ms, longest {worst / 1000} us\n")
+		return worst
+	end 'allocate'
+
+	export function compute() returns DurationNanos
+		var worst = 0 as DurationNanos
+		let started = Clock.nowMs()
+		var last = Clock.nowNanos()
+		while Clock.elapsedMs(started) < windowMs 'window'
+			let gap = Clock.elapsedNanos(last)
+			last = Clock.nowNanos()
+			if gap > worst then worst = gap
+		end 'window'
+		return worst
+	end 'compute'
+end 'Load'
+
+function filled(megabytes Word) returns Blocks
+	var blocks = Blocks.create(0)
+	for _ in 0 upto megabytes / blockMegabytes 'blocks'
+		var block = Words.create(0)
+		block.reserve(blockWords)
+		for i in 0 upto blockWords 'words'
+			block.push(i as Word)
+		end 'words'
+		blocks.push(block)
+	end 'blocks'
+	return blocks
+end 'filled'
+
+function rounds(loads Loads, label String)
+	var waits = Waits.create(0)
+	for load in loads 'start'
+		waits.push(try load.compute() otherwise panic("a load stopped"))
+	end 'start'
+	var worst = 0 as DurationNanos
+	for wait in waits.drain() 'await'
+		let gap = await wait
+		if gap > worst then worst = gap
+	end 'await'
+	print("{label}: longest wait for a processor {worst / 1000} us\n")
+end 'rounds'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	let mode = try arguments.get(1) otherwise "alloc"
+	let megabytes = try CommandLine.readOptionalIntArgument(2, otherwise: 4096) otherwise return usageExit
+	var loads = Loads.create(0)
+	let count = 1 if mode == "alloc" else try (Scheduler.processorCount() as Word) + 1 otherwise 1
+	for _ in 0 upto count 'spawn'
+		loads.push(spawn Load.create())
+	end 'spawn'
+
+	var blocks = filled(megabytes as Word)
+	print("{mode}: {blocks.count()} blocks of {blockMegabytes} MB, {Scheduler.processorCount()} processors\n")
+	for pass in 0 upto 2 'passes'
+		let label = "no release" if pass == 0 else "release"
+		if pass == 1 then blocks = Blocks.create(0)
+		if mode == "alloc" 'alloc'
+			for load in loads 'one'
+				_ = await (try load.allocate(label.clone()) otherwise panic("the load stopped"))
+			end 'one'
+		end 'alloc' else 'rounds'
+			rounds(loads, label: label)
+		end 'rounds'
+	end 'passes'
+	print("left {blocks.count()}\n")
+
+	for load in loads.drain() 'stop'
+		load.stop()
+	end 'stop'
+	return 0
+end 'main'
