@@ -2033,7 +2033,7 @@ end 'disagreeWhole'
 function report(mutates o Ownership, consumes err diag.CompileError)
 	if not o.c.reportsAll and diag.haltsSince(o.errs, mark: o.errsMark) then return
 	for i in 0 upto o.errs.count() 'each'
-		let sameSite = o.errs.get(i).site.module == err.site.module and o.errs.get(i).site.offset == err.site.offset
+		let sameSite = saysAt(o.errs.get(i), site: err.site)
 		let sameFinding = o.errs.get(i).code == err.code and (o.errs.get(i).message == err.message or not namesItsDrop(err.code))
 		if sameSite and (sameFinding or (not o.c.reportsAll and o.errs.get(i).code == diag.errUseAfterMove)) then return
 	end 'each'
@@ -2067,12 +2067,13 @@ function reportHeldMisfits(mutates o Ownership)
 	end 'each'
 end 'reportHeldMisfits'
 
-// dropSaidOfSite takes back the errors of this function that the pass reported at site.
-function dropSaidOfSite(mutates o Ownership, site diag.Site)
+// dropSaidOfSite takes back the errors of this function that the pass reported at site: those of the code only, where one
+// is given.
+function dropSaidOfSite(mutates o Ownership, site diag.Site, only Option with String = Option.none)
 	var kept = diag.ErrorList.create(0)
 	var dropped = false
 	for i in 0 upto o.errs.count() 'each'
-		if i >= o.errsMark and o.errs.get(i).site.module == site.module and o.errs.get(i).site.offset == site.offset 'said'
+		if i >= o.errsMark and saysAt(o.errs.get(i), site: site, code: only) 'said'
 			dropped = true
 			continue 'each'
 		end 'said'
@@ -2080,6 +2081,23 @@ function dropSaidOfSite(mutates o Ownership, site diag.Site)
 	end 'each'
 	if dropped then o.errs = kept
 end 'dropSaidOfSite'
+
+// saidAt is whether this function has an error of the code at site.
+function saidAt(o Ownership, site diag.Site, code String) returns bool
+	for i in o.errsMark upto o.errs.count() 'each'
+		if saysAt(o.errs.get(i), site: site, code: Option.some(code.clone())) then return true
+	end 'each'
+	return false
+end 'saidAt'
+
+// saysAt is whether err is at site, and of the code where one is given.
+function saysAt(err diag.CompileError, site diag.Site, code Option with String = Option.none) returns bool
+	if err.site.module != site.module or err.site.offset != site.offset then return false
+	return match code 'code'
+		some(wanted) gives err.code == wanted
+		none gives true
+	end 'code'
+end 'saysAt'
 
 // lineOf is the line a site is on, for a message that says where a value was moved to.
 function lineOf(o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32) returns Count

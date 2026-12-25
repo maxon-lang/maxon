@@ -510,6 +510,8 @@ it. Two names for one record that only exist at run time are beyond what the com
 - Write `_` for a closure parameter you do not use.
 - Inside an instance method a closure may use `self`; elsewhere `self` is **E2001**.
 - Assigning to a captured `let` is an error, as it is outside the closure.
+- A captured variable is no argument of a `sets` parameter (**E3904**), whether it holds a value or not: a closure gives
+  no variable it captured its first value. Make the call outside the closure.
 - A captured value answers the same fields, methods and enum or union accessors it answers outside the
   closure.
 

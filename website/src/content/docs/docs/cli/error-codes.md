@@ -1378,7 +1378,7 @@ A 'sets' parameter is unnamed or is not given a value on every path.
 
 ### E3904 — `setArgument`
 
-An argument for a 'sets' parameter has a value at the call, or is no variable: pass one declared without a value, or one whose value was ended or moved on.
+An argument for a 'sets' parameter has a value at the call, is no variable, or is a variable that the closure making the call captured: pass one declared without a value, or one whose value was ended or moved on, and make such a call outside the closure.
 
 ### E3905 — `interfaceAsType`
 

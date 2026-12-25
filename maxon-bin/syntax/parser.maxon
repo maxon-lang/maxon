@@ -1156,7 +1156,7 @@ type Parser
 	end 'startsFunction'
 
 	// declaresFunctionAt is whether the line that starts at the token first declares a function: its visibility, `static`
-	// or `function`, and a body, or a requirement set apart.
+	// or `function`, and a definition's header, or a requirement set apart.
 	function declaresFunctionAt(first Count) returns bool
 		if first >= toks.count() then return false
 		let k = toks.get(first).kind
@@ -1168,18 +1168,22 @@ type Parser
 		end 'visibility' else if k != TokenKind.kw_function and k != TokenKind.kw_static 'other'
 			return false
 		end 'other'
-		return self.lineOpensBody(first) or setApart.contains(toks.get(first).start as Count)
+		return self.headsDefinition(first) or setApart.contains(toks.get(first).start as Count)
 	end 'declaresFunctionAt'
 
-	// lineOpensBody is whether the line starting at the token at first is followed by an indented body.
-	function lineOpensBody(first Count) returns bool
+	// headsDefinition is whether the line starting at the token at first is followed by an indented body, or by the `end` of
+	// an empty one. A requirement is followed by neither: another line of its interface, or a dedent before the `end`.
+	function headsDefinition(first Count) returns bool
 		var i = first
 		while table.successor(i) < toks.count() 'scan'
-			if (try toks.get(i) otherwise panic("toks: index out of range")).kind == TokenKind.newline then return (try toks.get(table.successor(i)) otherwise panic("toks: index out of range")).kind == TokenKind.indent
+			if (try toks.get(i) otherwise panic("toks: index out of range")).kind == TokenKind.newline 'ends'
+				let following = (try toks.get(table.successor(i)) otherwise panic("toks: index out of range")).kind
+				return following == TokenKind.indent or following == TokenKind.kw_end
+			end 'ends'
 			i = table.successor(i)
 		end 'scan'
 		return false
-	end 'lineOpensBody'
+	end 'headsDefinition'
 
 	// describe is how a syntax error shows a token: its text, or a name for a token whose text is not shown.
 	function describe(t Token) returns String

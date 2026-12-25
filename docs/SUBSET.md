@@ -1095,10 +1095,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
   it is `E3902`. A `sets` parameter starts without a value and must have one on every path that returns
-  (`E3903`); its argument must be a variable that has no value at the call (`E3904`), one declared without it or one whose
-  value was ended or moved on, which has a value after the call, and not before: another argument of the same call that
-  reads it is `E3902`. A variable that holds a droppable value on some path only is an argument as it may be assigned, which
-  drops what it holds; a promise that some path did not await is `E3904`.
+  (`E3903`); its argument must be a variable that has no value at the call (`E3904`) and that no closure making the call
+  captured: one declared without a value or one whose value was ended or moved on, which has a value after the call, and
+  not before: another argument of the same call that reads it is `E3902`. A variable that holds a droppable value on some
+  path only is an argument as it may be assigned, which drops what it holds; a promise that some path did not await is
+  `E3904`.
 - **A failure gives a `sets` argument nothing.** A function that throws may have a `sets` parameter. Where the call returns
   its argument has a value. Where the call fails its argument has no value, whatever the function gave it: a path that throws
   leaves the parameter without one, so a failure that leaves the function drops what the parameter was given (`ir.throwTerminal`),

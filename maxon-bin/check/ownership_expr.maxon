@@ -2342,6 +2342,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		end 'borrowed'
 	end 'captures'
 	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty, captures: info.captures)
+	takeBackReadsOfSetsArguments(o, p: p, ms: ms, captures: info.captures)
 	return out
 end 'closureCaptures'
 
@@ -2428,13 +2429,13 @@ function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		if name.kind == ast.NameKind.nameLocal then local = name.local
 	end 'name'
 	if local == ast.noLocal or not isMutableLocal(o.c.typing.localAt(local as Count)) 'notVariable'
-		fail(o, p: p, site: site, code: diag.errSetArgument, msg: "the 'sets' parameter '{dest.name}' initialises its argument, so pass a variable declared without a value: 'var x as T'")
+		refuseSetsArgument(o, p: p, local: local, dest: dest, site: site, msg: "the 'sets' parameter '{dest.name}' initialises its argument, so pass a variable declared without a value: 'var x as T'")
 		return s
 	end 'notVariable'
 	if s.dead then return s
 	if heldAtExit(s, l: local) or (s.has(local) and s.factOf(local).kind == OwnFactKind.factLentChanged) 'hasValue'
 		let name = ast.nameExprName(ms.tree(), id: e)
-		fail(o, p: p, site: site, code: diag.errSetArgument, msg: "'{name}' already has a value, but the 'sets' parameter '{dest.name}' initialises its argument; declare a variable without a value: 'var x as T'")
+		refuseSetsArgument(o, p: p, local: local, dest: dest, site: site, msg: "'{name}' already has a value, but the 'sets' parameter '{dest.name}' initialises its argument; declare a variable without a value: 'var x as T'")
 		return s
 	end 'hasValue'
 	requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(local), call: ast.noType, change: ChangeKind.rebinding)
@@ -2442,6 +2443,25 @@ function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	// The call gives the value, so where it fails the variable has none for want of what is passed here.
 	return withFact(s, fact: OwnFact.make(local, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
 end 'initialise'
+
+// refuseSetsArgument is E3904 at an argument of the sets parameter dest, which is the name of local or of none, saying msg.
+// A capture gets one message whatever it holds, since a closure gives no variable it captured its first value.
+function refuseSetsArgument(mutates o Ownership, p ast.Project, local ast.LocalID, dest OwnDest, site diag.U32, consumes msg String)
+	var said = msg
+	if local != ast.noLocal and o.c.typing.localAt(local as Count).isCapture 'captured'
+		said = "'{o.c.typing.localAt(local as Count).name}' is captured by this closure, so it cannot be passed to the 'sets' parameter '{dest.name}', which gives its argument a first value; make the call outside the closure"
+	end 'captured'
+	fail(o, p: p, site: site, code: diag.errSetArgument, msg: said)
+end 'refuseSetsArgument'
+
+// takeBackReadsOfSetsArguments takes back what the creation of a closure said of reading a captured variable at a use that
+// the closure's body passes to a sets parameter: the argument reads nothing, and its refusal is all that is said of it.
+function takeBackReadsOfSetsArguments(mutates o Ownership, p ast.Project, ms ast.ModuleState, captures ast.CaptureList)
+	for capture in captures 'captures'
+		let site = diag.Site.make(o.c.modID, offset: offsetOfOwn(o, p: p, ms: ms, node: capture.refNode))
+		if saidAt(o, site: site, code: diag.errSetArgument) then dropSaidOfSite(o, site: site, only: Option.some(diag.errUseBeforeInit))
+	end 'captures'
+end 'takeBackReadsOfSetsArguments'
 
 // requireExclusive is the law of exclusivity for one call: an argument passed mutates, consumes or sets must not overlap
 // any other argument, receiver included, because the callee would then reach one place through two names.
