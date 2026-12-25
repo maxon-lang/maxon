@@ -168,7 +168,7 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	emitArm64FaultActions(u, system: ast.TargetSystem.linux)
 	emitArm64DeepestFrame(u)
 	emitArm64RunMainAndExit(u, count: count)
-	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
+	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64LinuxEntry'
 
@@ -227,6 +227,7 @@ function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmappe
 	u.asm.arm64Add(stubSecond, left: stubReserve, right: stubSecond)
 	u.asm.arm64Store(stubTemp, disp: contextStackRootOffset, src: stubSecond)
 	u.asm.arm64Mov(target.Arm64Register.sp, src: stubSecond)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 end 'emitArm64MainStack'
 
 // emitArm64Map maps bytes of zeroed pages of no file, readable and writable, a reserve that the system commits a page at
@@ -268,9 +269,11 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	emitArm64DeepestFrame(u)
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
 	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
-	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: arm64ArgWord())
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
 	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: contextEndOffset)
 	u.asm.arm64MovImm(stubSecond, value: threadEndGone)

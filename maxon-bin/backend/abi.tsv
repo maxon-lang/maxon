@@ -436,15 +436,25 @@ const	environmentStoreBytes	3	words	runtime backend	-	the size of the environmen
 
 # A stack record: what code that runs on a stack has to know of it. The word for the running stack holds the address of the
 # record of the stack in use: past the context's word at fs on Linux, in a thread-local slot of its own on Windows
-# (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads one yet, so a limit
-# of 0, which no stack pointer is below, and an area and a span of 0 say nothing of the stack.
+# (g.tlsStackOffset), and in x28 on arm64 (docs/COMPILER.md, "The record of the running stack"). Nothing reads the limit yet, so 0,
+# which no stack pointer is below, and a span of 0 say nothing of the stack.
 const	stackRecordLimitOffset	0	words	runtime backend	-	where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
-const	stackRecordAreaTopOffset	1	words	runtime	-	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
-const	stackRecordAreaEndOffset	2	words	runtime	-	where a stack record holds the end of the block of its area that the top lies in.
-const	stackRecordAreaBlockOffset	3	words	runtime	-	where a stack record holds the start of that block.
-const	stackRecordAreaSpareOffset	4	words	runtime	-	where a stack record holds a block of its area that it keeps for the next need, 0 for none.
+const	stackRecordAreaTopOffset	1	words	runtime backend	-	where a stack record holds the first free address of its area, the memory for the objects of a function whose address leaves it.
+const	stackRecordAreaEndOffset	2	words	runtime backend	-	where a stack record holds the end of the block of its area that the top lies in, which no object passes. On the record of a thread's own stack and of its handlers it lies areaReserveBytes before the block's end, and those bytes are the slow path's own (runtime/areas.maxon).
+const	stackRecordAreaBlockOffset	3	words	runtime backend	-	where a stack record holds the address of the first object of that block, 0 where the block is the stack's first: the function that gives this address back is the one that a new block was linked for.
+const	stackRecordAreaSpareOffset	4	words	runtime	-	where a stack record holds the address of the first object of the block that it keeps for the next need, 0 for none.
 const	stackRecordSpanOffset	5	words	runtime	-	where a stack record holds the top of its stack with the class of the stack's size in the low bits, in one word so that no reader sees the top of one stack with the size of another, 0 for no stack.
-const	stackRecordBytes	6	words	runtime backend	-	the size of a stack record.
+const	stackRecordBytes	6	words	runtime backend model	-	the size of a stack record.
+const	systemAreaBytes	65536	plain	runtime backend	-	the first block of the area of a thread's own stack, which lies at the stack's top from the thread's start on.
+const	handlerAreaBytes	16384	plain	backend	-	the one block of the area that the handlers which the system calls on a thread have, beside systemAreaBytes, or in the handler's own frame on a thread that has no context.
+const	areaReserveBytes	8192	plain	runtime backend	-	how much of a block of a thread's own area, and of its handlers', the slow path alone uses: it runs on the thread's own stack, and what it calls takes an area there as any code does.
+
+# What rt.areaMore and rt.areaLess hand the runtime's code on the worker's stack (areaGrown, areaShrunk): the address of these words in
+# their own frame.
+const	areaCallRecordOffset	0	words	runtime backend	-	where a call of the area's slow path holds the stack record whose area it changes.
+const	areaCallWordOffset	1	words	runtime backend	-	where a call of the area's slow path holds the bytes that a function takes, or the address that it gives back.
+const	areaCallPagesOffset	2	words	runtime	-	where a call of the area's slow path has the four words that it hands a function of the page heap (callFirstOffset and those after it), so that it needs no area for them itself.
+const	areaCallBytes	6	words	backend	-	the size of the words of a call of the area's slow path.
 
 # A switch record: the record of a stack, then the registers of the stack while it is not running, which rt.stackSwitch saves when it
 # leaves the stack and loads when it goes back on it. The stack record comes first, so the address of the one is that of the other,
@@ -466,6 +476,7 @@ const	switchKeptXmms	10	plain	backend	-	how many xmm registers a switch record h
 # The words of a Windows thread's TEB that bound the stack it runs on, which the kernel reads to grow the stack a page
 # at a time and to raise a stack overflow, and which a switch to another stack therefore moves with it.
 const	tebTlsSlotsOffset	0x1480	plain	target	-	where a thread's TEB, which gs addresses, holds its inline thread-local slots (TlsSlots), a word each; a slot that TlsAlloc gives from tebTlsSlots on lives elsewhere, which a read of the context could not reach.
+const	tebArbitraryPointerOffset	5	words	backend	-	where the TEB holds a word that Windows leaves to the program (NT_TIB.ArbitraryUserPointer).
 const	tebStackBaseOffset	1	words	backend	-	where the TEB holds the top of the running stack (NT_TIB.StackBase).
 const	tebStackLimitOffset	2	words	backend	-	where the TEB holds the lowest committed address of the running stack (NT_TIB.StackLimit).
 const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
@@ -1073,7 +1084,9 @@ const	greenSemWaiterOffset	102	words	runtime	-	where a green thread holds its en
 const	greenReturnSlotOffset	107	words	runtime backend debugger model	-	where a green thread holds the address of the word of its stack that holds the changed return, returnSlotLink where a register does, and noReturnSlot while no return is changed.
 const	greenReturnToOffset	108	words	runtime backend debugger model	-	where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
 const	greenWatchOffset	109	words	runtime	-	where the cell of a stop's watch holds the watch while it is on its service's list, 0 once it is taken, written under that service's serviceWatchLockOffset after the cell is made.
-const	greenBytes	110	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
+const	greenAreaOffset	110	words	runtime	-	where a green thread's record has the first block of the area of its stack.
+const	greenAreaBytes	512	plain	runtime	-	the size of that block, which most green threads never need more than.
+const	greenBytes	174	words	runtime debugger model	-	the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 
 # A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
 # its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.

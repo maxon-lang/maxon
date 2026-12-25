@@ -1114,7 +1114,8 @@ typealias StackChain = Array with StackChainLink
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
 // of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
-// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown.
+// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown. Of the slow
+// path of an area only its frame counts: the rest of it runs on the thread's own stack, and may end the program there.
 type StackDepths
 	var kind as StackDepthKind
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
@@ -1162,7 +1163,9 @@ type StackDepths
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: u.asm.symbolFixupAt(j).symbol) otherwise panic("link: a stack depth past memory")
+			let symbol = u.asm.symbolFixupAt(j).symbol.clone()
+			let under = 0 as Count if isAreaSlowPath(symbol) else self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: symbol)
+			let total = try callee.stackBytes + under otherwise panic("link: a stack depth past memory")
 			most = maxOf(most, b: total)
 		end 'fixups'
 		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")
