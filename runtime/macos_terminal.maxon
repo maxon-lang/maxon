@@ -143,10 +143,22 @@
 		return true
 	end 'brokerLends'
 
-	// brokerReturns puts the starter's group in front.
+	// brokerReturns puts the starter's group in front, and says whether the system did. Where the starter has ended, what follows it in a
+	// script may have read first and been stopped, so the group is resumed; one that reads later finds the terminal back.
 	function brokerReturns(broker Count) returns bool
-		return bringToFront(wordAt(broker, offset: brokerTerminalOffset), group: wordAt(broker, offset: brokerHomeOffset))
+		let home = wordAt(broker, offset: brokerHomeOffset)
+		if not bringToFront(wordAt(broker, offset: brokerTerminalOffset), group: home) then return false
+		if starterEnded() then _ = signalGroup(home, signal: macosSigcont)
+		return true
 	end 'brokerReturns'
+
+	// passedOn sends the home a signal that came to the run's group, and is the one that does. Nothing is passed on for a starter that has
+	// ended, which is asked at each signal: xnu hangs up a stopped group that the starter's end orphans, at whatever point the anchor is, and
+	// the script above the starter must not hear of that. xnu closes a process's files before that hangup (proc_exit), so the answer is there.
+	function passedOn(broker Count, signal Count)
+		if starterEnded() then return
+		_ = signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: signal)
+	end 'passedOn'
 
 	// terminalPlace is where the terminal is, by a climb from the group in front: a group that an anchor leads was lent the terminal by the
 	// group of the process that started the anchor.
@@ -196,8 +208,7 @@
 
 	// brokerHears takes the signals that a wait of the anchor's gave, in the count's events: one that stopped the run's group because a
 	// member used the terminal from behind (brokerLooks answers it), one that a key stopped it by (brokerStops), and any other, which goes
-	// on to the home while the terminal is lent. Nothing is passed on for a starter that has ended, which the anchor asks first: xnu hangs
-	// up a stopped group that the starter's end orphans, and the script above the starter must not hear of that.
+	// on to the home while the terminal is lent (passedOn).
 	function brokerHears(broker Count, events Count, count Count)
 		for i in 0 upto count 'events'
 			let event = __Raw.wrappingAdd(events, right: entriesBytes(i, each: macosKeventBytes))
@@ -210,7 +221,7 @@
 					brokerStops(broker)
 				end 'key' else 'passed'
 					if (signal == macosSigint or signal == macosSigquit or signal == macosSighup) and leaderHoldsGroup(wordAt(broker, offset: brokerGroupOffset)) then noteKey(signal)
-					_ = signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: signal)
+					passedOn(broker, signal: signal)
 				end 'passed'
 			end 'lent'
 		end 'events'
@@ -270,7 +281,7 @@
 			return
 		end 'unstoppable'
 		if terminalPlace(broker) == TerminalPlace.own then _ = brokerReturns(broker)
-		_ = signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: macosSigtstp)
+		passedOn(broker, signal: macosSigtstp)
 		stopNoted(broker, signal: macosSigtstp)
 	end 'brokerStops'
 
@@ -328,8 +339,7 @@
 		if wordAt(broker, offset: brokerStoppedOffset) != unset then return true
 		if wordAt(broker, offset: brokerPassedOffset) == unset 'unpassed'
 			__Raw.storeWord(broker, offset: brokerPassedOffset, value: set)
-			let home = wordAt(broker, offset: brokerHomeOffset)
-			if home != noHome then _ = signalGroup(home, signal: wordAt(broker, offset: brokerStopOffset))
+			if wordAt(broker, offset: brokerHomeOffset) != noHome then passedOn(broker, signal: wordAt(broker, offset: brokerStopOffset))
 		end 'unpassed'
 		return false
 	end 'triesAgainBehind'
@@ -363,15 +373,18 @@
 		return unset if terminalPlace(broker) == TerminalPlace.unsettled else set
 	end 'terminalSettled'
 
-	// brokerOrphaned gives the terminal back to the home of a starter that has ended, however it ended: the script that started it reads the
-	// terminal next. It is called before the end of the run's group, as early as can be, since the script waits for the starter alone, and
-	// after it, for the terminal that a run below gave back to this one's group meanwhile. A home that stopped because it read first is
-	// resumed.
+	// brokerOrphaned gives the terminal back to the home of a starter that ended without its own code (SIGKILL): the script that started
+	// it reads the terminal next. Nothing orders this before that read, since the kernel wakes the script and the anchor at once; it comes
+	// before the end of the run's group, so whoever waits for the child's end reads after it. It is called after that end too, for the
+	// terminal that a run below gave back to this one's group meanwhile.
+	// The terminal is the broker's to give while the run's group has it, which nobody but this run can put there. A group in front that has
+	// gone is one from below this run only until the terminal was given back once: after that it is a job's of whoever went on.
 	function brokerOrphaned(broker Count)
 		if broker == noBroker then return
 		let front = groupInFront(wordAt(broker, offset: brokerTerminalOffset))
-		if front != wordAt(broker, offset: brokerGroupOffset) and not groupGone(front) then return
-		if brokerReturns(broker) then _ = signalGroup(wordAt(broker, offset: brokerHomeOffset), signal: macosSigcont)
+		let below = wordAt(broker, offset: brokerLentOffset) != unset and wordAt(broker, offset: brokerOverOffset) == unset and groupGone(front)
+		if front != wordAt(broker, offset: brokerGroupOffset) and not below then return
+		if brokerReturns(broker) then __Raw.storeWord(broker, offset: brokerOverOffset, value: set)
 	end 'brokerOrphaned'
 
 	// sharesTerminal is whether the child of a run gets this process's controlling terminal as its standard input, its own or opened
@@ -383,21 +396,30 @@
 
 	// anchorHeard waits until an anchor has answered on its run's channel: by a byte once it has set its signal actions, a broker once it
 	// has also lent the terminal or found it elsewhere, and by the channel's end once a broker has given it back, or the anchor has ended.
-	// An anchor that does not answer promptly is resumed: it can
-	// ignore no SIGSTOP, which a member sends it with the rest of the group (`kill -STOP 0`), and while its end of the channel is open it
-	// has not ended, so its id is its own. The bound is past the anchor's own (brokerEnds).
+	// The bound is past the anchor's own (brokerEnds).
 	function anchorHeard(channel Count, anchor Count)
 		enterBlocking()
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: treeEndMostMs * nanosPerMilli)
-		if not pollReadable(channel, timeoutMs: anchorPromptMs) then _ = signalProcess(anchor, signal: macosSigcont)
-		var left = leftUntil(deadline, now: monotonicNanos())
-		while left != 0 and not pollReadable(channel, timeoutMs: __Raw.wrappingAdd(left / nanosPerMilli, right: 1)) 'unanswered'
-			left = leftUntil(deadline, now: monotonicNanos())
-		end 'unanswered'
+		_ = anchorAnswers(channel, anchor: anchor, deadline: __Raw.wrappingAdd(monotonicNanos(), right: treeEndMostMs * nanosPerMilli))
 		var answer = 0 as Count
 		_ = sysRead(channel, buffer: __Raw.addressOf(answer), length: anchorAnswerBytes)
 		exitBlocking()
 	end 'anchorHeard'
+
+	// anchorAnswers waits until a deadline for an answer on a run's channel, or its end, and says whether one came. An anchor that does not
+	// answer promptly is resumed: it can ignore no SIGSTOP, which a member sends it with the rest of the group (`kill -STOP 0`), and
+	// while its end of the channel is open it has not ended, so its id is its own. The end of the program waits here too (lendsEnded), so
+	// it reaches no panic.
+	function anchorAnswers(channel Count, anchor Count, deadline Count) returns bool
+		let promptly = lesser(anchorPromptMs, right: waitMillis(leftUntil(deadline, now: monotonicNanos())))
+		if pollReadable(channel, timeoutMs: promptly) then return true
+		if isSignalledGroup(anchor) then _ = killCall(anchor, signal: macosSigcont)
+		var left = leftUntil(deadline, now: monotonicNanos())
+		while left != 0 'unanswered'
+			if pollReadable(channel, timeoutMs: __Raw.wrappingAdd(left / nanosPerMilli, right: 1)) then return true
+			left = leftUntil(deadline, now: monotonicNanos())
+		end 'unanswered'
+		return false
+	end 'anchorAnswers'
 
 	// terminalReturned has the terminal back from a run whose child has ended, or that this process gives up, before any wait for the run
 	// answers: the program's next read of the terminal would else stop it. It ends the run's channel, which has the anchor give the terminal
@@ -412,31 +434,152 @@
 			let channel = __Raw.wrappingSub(held, right: 1)
 			_ = shutdownWriteCall(channel)
 			anchorHeard(channel, anchor: runGroup(run))
-			closeFd(channel)
 			terminalTaken(runGroup(run))
+			lendOver(channel)
+			closeFd(channel)
 			__Raw.storeRelease(run, offset: runTerminalOffset, value: noTerminalLent)
 		end 'lent'
 		mutexUnlock(wait, offset: waitLookLockOffset)
 	end 'terminalReturned'
 
-	// terminalTaken puts this process's group in front of its terminal where a run's group, whose anchor has ended or given the terminal
-	// up, still is, or one that no process is left of. SIGTTOU is blocked on this thread meanwhile, for a process that is not in front, under
-	// a lock of the runtime's, which keeps the green thread on its thread.
+	// terminalTaken puts this process's group in front of its terminal where a run left it (tookLeft).
 	function terminalTaken(group Count)
 		let terminal = openControllingTerminal()
 		if failed(terminal) then return
-		let front = groupInFront(terminal)
-		var own = 0 as Count
-		if (front == group or groupGone(front)) and groupOf(osProcessId(), groupAddress: __Raw.addressOf(own)) 'left'
-			let record = treesRecord()
-			var blocked = signalSetBit(macosSigttou)
-			var mask = 0 as Count
-			lock(record, offset: treesLockOffset)
-			_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(blocked), arg3: __Raw.addressOf(mask))
-			_ = bringToFront(terminal, group: own)
-			_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigSetMask, arg2: __Raw.addressOf(mask), arg3: noOldMask)
-			unlock(record, offset: treesLockOffset)
-		end 'left'
+		var own = noHome
+		if groupOf(osProcessId(), groupAddress: __Raw.addressOf(own)) then tookLeft(terminal, group: group, home: own)
 		closeFd(terminal)
 	end 'terminalTaken'
+
+	// tookLeft puts the home in front of a terminal where a run's group, whose anchor has ended or given the terminal up, still is, or one
+	// that no process is left of, and leaves it with any other. SIGTTOU is blocked meanwhile, for a process that is not in front, on this
+	// thread alone: ignored by the process, it would be so in a child that another thread starts. The green thread stays on the thread, since
+	// the runtime's own code is never preempted.
+	function tookLeft(terminal Count, group Count, home Count)
+		let front = groupInFront(terminal)
+		if home == noHome or (front != group and not groupGone(front)) then return
+		var blocked = signalSetBit(macosSigttou)
+		var mask = 0 as Count
+		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(blocked), arg3: __Raw.addressOf(mask))
+		_ = bringToFront(terminal, group: home)
+		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigSetMask, arg2: __Raw.addressOf(mask), arg3: noOldMask)
+	end 'tookLeft'
+
+	// A lend is this process's record of a run that has a broker, on a list that only grows. It is made under the trees' lock and read with
+	// none, since the end of the program reads it wherever it stopped the other threads (lendsEnded): the next lend, the run's end of its
+	// anchor's channel plus one, written last, or lendFree where the record is no run's, the run's group, 0 until its anchor is started,
+	// and this process's own group. It is noted before the anchor that lends is there, and is over once the terminal is back.
+	let lendNextOffset = 0 as Count
+
+	let lendChannelOffset = 8 as Count
+
+	let lendGroupOffset = 16 as Count
+
+	let lendHomeOffset = 24 as Count
+
+	let lendBytes = 32 as Count
+
+	let noLend = 0 as Count
+
+	let lendFree = 0 as Count
+
+	// lendsEndMostMs bounds what the end of the program waits for its anchors, all of them together: an answer takes less than a
+	// millisecond, but on a machine that is busy, and an end that hangs is worse than a terminal that comes back late.
+	let lendsEndMostMs = 1000 as Count
+
+	// terminalPathRoom is room for controllingTerminalPath and its terminator.
+	let terminalPathRoom = 16 as Count
+
+	// lendNoted makes the lend of a run whose anchor's channel is an fd of this process's, and gives it. A lend that comes once the program's
+	// end has read the list would be one that nobody takes back, so its thread waits for that end here: either it sees that the end has
+	// begun, or the end sees its lend, each writing its own word before it reads the other's.
+	function lendNoted(channel Count) returns Count
+		let record = treesRecord()
+		var home = noHome
+		if not groupOf(osProcessId(), groupAddress: __Raw.addressOf(home)) then home = noHome
+		lock(record, offset: treesLockOffset)
+		var lend = lendHolding(record, held: lendFree)
+		if lend == noLend 'grown'
+			lend = keep(lendBytes)
+			__Raw.storeWord(lend, offset: lendNextOffset, value: __Raw.loadWord(record, offset: lendsListOffset))
+			__Raw.storeRelease(record, offset: lendsListOffset, value: lend)
+		end 'grown'
+		__Raw.storeWord(lend, offset: lendGroupOffset, value: 0)
+		__Raw.storeWord(lend, offset: lendHomeOffset, value: home)
+		__Raw.storeRelease(record, offset: lendsEndCodeOffset, value: __Raw.codeAddress("lendsEnded"))
+		_ = __Raw.atomicExchange(lend, offset: lendChannelOffset, value: __Raw.wrappingAdd(channel, right: 1))
+		unlock(record, offset: treesLockOffset)
+		while __Raw.loadAcquire(record, offset: lendsEndingOffset) != unset 'ending'
+			freezeWait()
+		end 'ending'
+		return lend
+	end 'lendNoted'
+
+	// lendHolding is the first lend whose word of the channel is held, or noLend.
+	function lendHolding(record Count, held Count) returns Count
+		var lend = __Raw.loadAcquire(record, offset: lendsListOffset)
+		while lend != noLend and __Raw.loadAcquire(lend, offset: lendChannelOffset) != held 'others'
+			lend = __Raw.loadWord(lend, offset: lendNextOffset)
+		end 'others'
+		return lend
+	end 'lendHolding'
+
+	// lendOver frees the lend of a channel, which is still open, so that no other lend has its fd. A channel that lends nothing has none.
+	function lendOver(channel Count)
+		let lend = lendHolding(treesRecord(), held: __Raw.wrappingAdd(channel, right: 1))
+		if lend != noLend then __Raw.storeRelease(lend, offset: lendChannelOffset, value: lendFree)
+	end 'lendOver'
+
+	// lendsLeft ends the lends that the program still has as it ends (lendsEnded), through the address that the first lend kept, so that
+	// a program that lends no terminal links none of it.
+	function lendsLeft(scheduler Count)
+		if scheduler == noScheduler then return
+		let record = __Raw.loadAcquire(scheduler, offset: schedTreesOffset)
+		if record == noTreesRecord then return
+		let code = __Raw.loadAcquire(record, offset: lendsEndCodeOffset)
+		if code != 0 then _ = __Raw.callCode1(code, arg1: record)
+	end 'lendsLeft'
+
+	// lendsEnded has the terminal back from every run that still has a broker, before the program ends. It asks the anchors, as
+	// terminalReturned does, and does not move the terminal over them: the anchor alone knows whether the terminal was lent and where it
+	// is now (brokerEnds), and once it has answered it gives nothing back a second time, whatever the script puts in front after this
+	// program (brokerOrphaned). Every run is told first and then waited for, since the terminal that one gives back may go to
+	// another that waited for it. No channel is closed: another thread may be in the middle of the same wait.
+	function lendsEnded(record Count) returns Count
+		_ = __Raw.atomicExchange(record, offset: lendsEndingOffset, value: set)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: lendsEndMostMs * nanosPerMilli)
+		let first = __Raw.loadAcquire(record, offset: lendsListOffset)
+		var lend = first
+		while lend != noLend 'told'
+			let held = __Raw.loadAcquire(lend, offset: lendChannelOffset)
+			if held != lendFree then _ = shutdownWriteCall(__Raw.wrappingSub(held, right: 1))
+			lend = __Raw.loadWord(lend, offset: lendNextOffset)
+		end 'told'
+		lend = first
+		while lend != noLend 'awaited'
+			let held = __Raw.loadAcquire(lend, offset: lendChannelOffset)
+			if held != lendFree then lendEnded(lend, channel: __Raw.wrappingSub(held, right: 1), deadline: deadline)
+			lend = __Raw.loadWord(lend, offset: lendNextOffset)
+		end 'awaited'
+		return 0
+	end 'lendsEnded'
+
+	// lendEnded waits until a run's anchor has ended its channel, past the answer to the run's start where nobody has read it, and then
+	// takes the terminal itself from a run whose anchor was ended or does not answer (tookLeft). It opens the terminal with no heap and no
+	// bracket.
+	function lendEnded(lend Count, channel Count, deadline Count)
+		var answer = 0 as Count
+		while anchorAnswers(channel, anchor: __Raw.loadAcquire(lend, offset: lendGroupOffset), deadline: deadline) 'answers'
+			let got = sysRead(channel, buffer: __Raw.addressOf(answer), length: anchorAnswerBytes)
+			if got == 0 or (failed(got) and errnoOf(got) != eagain and not interrupted(got)) then break 'answers'
+		end 'answers'
+		let path = __Raw.frameBuffer(terminalPathRoom)
+		let length = __Raw.stringLength(controllingTerminalPath)
+		copyBytes(__Raw.stringBytes(controllingTerminalPath), target: path, count: length)
+		__Raw.storeByte(path, offset: length, value: terminatorByte)
+		let terminal = checkedInt(__Raw.callImport3("open", arg1: path, arg2: controllingTerminalFlags, arg3: 0))
+		if failed(terminal) then return
+		tookLeft(terminal, group: __Raw.loadWord(lend, offset: lendGroupOffset), home: __Raw.loadWord(lend, offset: lendHomeOffset))
+		closeFd(terminal)
+	end 'lendEnded'
 #endif

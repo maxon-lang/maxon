@@ -3671,10 +3671,21 @@ On macOS, where the terminal is lent:
   after it has ended, or give the child another standard input (`none`, `bytes` or a pipe), which lends it nothing.
 - A SIGSTOP sent to the child alone (`signal(Signal.stop)`) does not give the terminal back, so a read of the program's then
   stops its job. Resume the child (`signal(Signal.resume)`) before the read, or stop the whole job with Ctrl-Z.
-- A program that ends while its child still has the terminal, as one killed with SIGKILL does, has it given back a moment after
-  its own end, well under a millisecond. What follows the program in a script may read first and find the terminal taken: the
-  shell stops the script, which `fg` continues, or the read fails. End such a program with a signal that it watches
-  (`terminate`), and have it end its child and wait for it before it exits.
+- A program that ends while its child still has the terminal takes it back before it ends, where its own code ends it: a return
+  of `main`, `Process.exit`, a panic or another fatal error, a fault, the dump of SIGQUIT, a write to an output that nobody
+  reads. What follows the program in a script then reads the terminal at once. The program waits a second at most for the
+  runs' anchors, which give it back; that takes well under a millisecond unless an anchor is stopped or the machine is
+  overloaded. Once the second has passed the program takes the terminal itself, from the group of a run that still has it.
+- A program that a signal ends without its own code, as SIGKILL does, and SIGTERM, SIGHUP or SIGINT where it does not watch
+  them, takes nothing back. The terminal is then given back after the program's end, and before its child is ended. macOS wakes
+  the shell at the same time, in no order, so a read that follows at once may come first: it stops the script, which `fg`
+  continues, or fails with `EIO`. A script whose program may be killed waits for the child's end before it reads. Where the
+  child has the program's standard output, a pipeline does: `cat` ends once the program and the child have.
+
+  ```bash
+  ./program | cat
+  read -r answer
+  ```
 - A read of the terminal that a stop broke off (Ctrl-Z, or a read while the job is in the background) fails with `EINTR` once
   `fg` resumes the job, as under bash and zsh. A Maxon program reads again by itself; a child that takes the error for the end
   of its input has to read again.

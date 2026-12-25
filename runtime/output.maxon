@@ -602,6 +602,7 @@ end 'runtimeFatalNumbered'
 // runtime lock itself, so that a broken lock ends the process without a wait on one.
 function lockFatal(reason String)
 	writeFatal(reason)
+	lastActs(schedulerOfThread())
 	__Raw.exitProcess(fatalExitCode)
 end 'lockFatal'
 
@@ -908,15 +909,21 @@ end 'standardError'
 // exitProcess ends the process, every thread of it, with a code. On Windows it takes the exit claim first, so that ExitProcess
 // never meets a thread the monitor has suspended.
 function exitProcess(code Count)
-	flushStandardSlots()
+	lastActs(schedulerOfThread())
 	#if os(Windows)
 		takeExitClaim(__Raw.threadContext())
 	#endif
 	__Raw.exitProcess(code)
 end 'exitProcess'
 
-// flushStandardSlots writes what the slots of standard output and standard error still carry, at the process's end.
-function flushStandardSlots()
+// lastActs is what the process does last at every end that its own code makes: it writes what the slots of standard output and standard
+// error still carry, and on macOS has the terminal back from its runs, before a shell can hear of the end. It may run in a signal's
+// handler and beside a thread that holds any lock, so it takes none, allocates nothing and waits for nothing without a bound. The caller
+// gives the scheduler (noScheduler for none): the thread may be none of the runtime's, as one that SIGQUIT comes to, and has no context.
+function lastActs(scheduler Count)
 	flushSlot(__Raw.stdoutAddress())
 	flushSlot(__Raw.stderrAddress())
-end 'flushStandardSlots'
+	#if os(macOS)
+		lendsLeft(scheduler)
+	#endif
+end 'lastActs'

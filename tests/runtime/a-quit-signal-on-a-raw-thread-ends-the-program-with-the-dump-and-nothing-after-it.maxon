@@ -1,0 +1,39 @@
+// SIGQUIT comes to whichever thread of the process has it unblocked, one that the runtime did not make too, which has no context. The dump
+// that its handler writes there ends the program, and what the program does last at its end faults on no word of the missing context.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/rawthreads
+// with: runtime/signals
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> exit code 2
+//> the dump is whole: yes
+//> a panic after it: no
+
+let testBoundMs = 30000 as Count
+
+let testDumpEnd = "maxon: SIGQUIT: end of runtime state\n"
+
+let testChildMode = "quits"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: testChildMode) then quits()
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: testChildMode)
+	let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: testBoundMs)
+	let errors = takenText(subprocessResultStderr(result))
+	print("exit code {subprocessResultStatusCode(result)}\n")
+	subprocessResultRelease(result)
+	print("the dump is whole: {"yes" if errors.contains(testDumpEnd) else "no"}\n")
+	print("a panic after it: {"yes" if errors.contains("panic") else "no"}\n")
+	return 0
+end 'main'
+
+// quits sends SIGQUIT to a raw thread, whose handler ends the program.
+function quits()
+	let done = alloc(wordBytes)
+	let thread = rawThreadStarted(done)
+	signalThread(thread, signal: dumpSignal)
+	joinRawThread(thread)
+	panic("the program outlived its dump")
+end 'quits'

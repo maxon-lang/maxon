@@ -1,0 +1,76 @@
+#if not os(Windows)
+	// A program that ends by its own code while a child has the terminal has it back before a shell can hear of the end. On macOS the run's
+	// anchor is stopped meanwhile, so nothing but the program's asking brings the terminal back in time. A deadlock's report ends the
+	// program as a panic does and has no case: a run whose child lives has a green thread that waits for an event, which is no deadlock.
+	test 'a script reads its terminal after a panic ended its program while a child had it'
+		try readsAfterLeaving("panic")
+	end 'a script reads its terminal after a panic ended its program while a child had it'
+
+	test 'a script reads its terminal after Process.exit ended its program while a child had it'
+		try readsAfterLeaving("exit")
+	end 'a script reads its terminal after Process.exit ended its program while a child had it'
+
+	test 'a script reads its terminal after a return of main ended its program while a child had it'
+		try readsAfterLeaving("return")
+	end 'a script reads its terminal after a return of main ended its program while a child had it'
+
+	test 'a script reads its terminal after a stack overflow ended its program while a child had it'
+		try readsAfterLeaving("overflow")
+	end 'a script reads its terminal after a stack overflow ended its program while a child had it'
+
+	test 'a script reads its terminal after a fault ended its program while a child had it'
+		try readsAfterLeaving("fault")
+	end 'a script reads its terminal after a fault ended its program while a child had it'
+
+	test 'a script reads its terminal after the dump of SIGQUIT ended its program while a child had it'
+		try readsAfterLeaving("dump")
+	end 'a script reads its terminal after the dump of SIGQUIT ended its program while a child had it'
+
+	test 'a script reads its terminal after a write that nobody reads ended its program while a child had it'
+		try readsAfterLeaving("pipe")
+	end 'a script reads its terminal after a write that nobody reads ended its program while a child had it'
+
+	// Nobody is left to ask there, and the program gives the terminal back itself.
+	test 'a script reads its terminal after a panic of its program whose anchor was killed'
+		try readsAfterLeaving("alone")
+	end 'a script reads its terminal after a panic of its program whose anchor was killed'
+
+	test 'a script reads its terminal after a panic of its program whose run was killed and left a group that has gone in front'
+		try readsAfterLeaving("gone")
+	end 'a script reads its terminal after a panic of its program whose run was killed and left a group that has gone in front'
+
+	// The program waits for no anchor without a bound, and an anchor that comes to the end of its run after the program's passes no hangup
+	// on to the script.
+	test 'a script reads its terminal after an end of its program whose anchor never answers'
+		try readsAfterLeaving("stopped")
+	end 'a script reads its terminal after an end of its program whose anchor never answers'
+
+	test 'a background program that panics leaves the terminal with the shell'
+		let staged = LenderCase.make("terminal-kept-from-behind")
+		var terminal = staged.scripted("exec bash --norc --noprofile --noediting -i")
+		try terminal.types("PS1='shell'\"$ \"\n")
+		try terminal.shows("shell$ ")
+		try terminal.types("BEHIND=yes \"$LENDER\" leaves panic & wait; echo over\"\" there\n")
+		try terminal.shows("the program gives up")
+		try terminal.shows("over there")
+		try terminal.types("read -r line; echo \"the shell read $line\"\n")
+		try terminal.shows("the shell read $line")
+		try terminal.types("two\n")
+		try terminal.shows("the shell read two")
+		try terminal.types("kill -CONT \"$(cat \"$LENDER.anchor\")\" 2>/dev/null; exit\n")
+		_ = try terminal.ended()
+		staged.discard()
+	end 'a background program that panics leaves the terminal with the shell'
+
+	// readsAfterLeaving has the lender end in a way of its own (`leaves`) and the script read right after. The script then lets on what a
+	// failed give-back would leave: a stopped anchor, and a child that waits for a pipe.
+	function readsAfterLeaving(way String) throws TestFailure
+		let staged = LenderCase.make("terminal-back-after-{way}")
+		let unread = " | true" if way == "pipe" else ""
+		var terminal = staged.scripted("mkfifo \"$LENDER.pipe\"; exec 6<>\"$LENDER.pipe\"; \"$LENDER\" leaves {way}{unread}; {ScriptReads}; kill -CONT \"$(cat \"$LENDER.anchor\")\" 2>/dev/null; echo over >&6")
+		try reads(terminal, who: "the child", line: "one")
+		try reads(terminal, who: "the script", line: "two")
+		_ = try terminal.ended()
+		staged.discard()
+	end 'readsAfterLeaving'
+#endif

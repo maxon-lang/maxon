@@ -85,7 +85,7 @@
 		var started = false
 		while true 'serve'
 			let count = anchorEventsTaken(queue, events: events, waits: not started and not brokerWatches(broker), nanos: anchorLookNanos)
-			if inputEnded(anchorInput, buffer: buffer) 'programEnded'
+			if starterEnded() 'programEnded'
 				brokerOrphaned(broker)
 				groupEnded(own)
 				brokerOrphaned(broker)
@@ -160,6 +160,11 @@
 		let got = checkedInt(__Raw.callImport3("read", arg1: fd, arg2: buffer, arg3: anchorReadBytes))
 		return got == 0 or (failed(got) and not interrupted(got))
 	end 'inputEnded'
+
+	// starterEnded is whether the program that started this anchor has ended, however it ended: the pipe of the anchors has.
+	function starterEnded() returns bool
+		return inputEnded(anchorInput, buffer: __Raw.frameBuffer(anchorReadBytes))
+	end 'starterEnded'
 
 	// groupEnded ends every member of the anchor's group by the one end of a macOS tree, the rounds of the groups an end holds
 	// (endBelow: endWalked with adoptRound), the anchor the list's root and its group's holder, which it does not kill, on its own
@@ -311,6 +316,8 @@
 		var anchorsEnd = 0 as Count
 		var channel = 0 as Count
 		if not pipeMade(__Raw.addressOf(anchorsEnd), writerAddress: __Raw.addressOf(channel), answered: true) then return setupFailure()
+		// The waits for an answer are bounded, so the read that follows one must not wait where none came or another thread took it.
+		nonblockingCloseOnExec(channel)
 		let identity = __Raw.frameBuffer(fileIdentityBytes)
 		if not imageIdentity(osProcessId(), identity: identity) then panic("this program's own image could not be read")
 		let byIdentity = volumePath(identity)
@@ -318,6 +325,7 @@
 		let vector = anchorVector(viewOf(name, length: cLength(name), ascii: false), brokers: brokers)
 		freeUncounted(name)
 		let notes = keyNotesWriter() if brokers else noFd
+		let lend = lendNoted(channel) if brokers else noLend
 		var pid = 0 as Count
 		var byPath = 0 as Count
 		let failure = anchorImageStarted(identity, byIdentity: byIdentity, vector: vector, input: programEnd, start: anchorsEnd, output: notes, pidAddress: __Raw.addressOf(pid), byPathAddress: __Raw.addressOf(byPath))
@@ -325,6 +333,7 @@
 		freeUncounted(byIdentity)
 		closeFd(anchorsEnd)
 		if failure != 0 'unstarted'
+			lendOver(channel)
 			closeFd(channel)
 			return failure
 		end 'unstarted'
@@ -334,6 +343,7 @@
 		__Raw.storeWord(run, offset: runAnchorOffset, value: pid)
 		__Raw.storeWord(run, offset: runAnchorUniqueOffset, value: unique)
 		anchorKept(pid, unique: unique)
+		if brokers then __Raw.storeRelease(lend, offset: lendGroupOffset, value: pid)
 		if brokers or byPath != 0 then anchorHeard(channel, anchor: pid)
 		__Raw.storeWord(startAddress, offset: 0, value: channel)
 		return 0
@@ -457,8 +467,9 @@
 	// has not reaped (anchorKept), with their count and room. The held zombies' word is noHeldZombies while none is held,
 	// heldZombiesSettled once the program's end has settled them (heldZombiesAtExit), and else the list, a box of the heap, which the
 	// leak check counts: every path that empties the word frees it. The anchors are kept (keep), as the tracking's started children are:
-	// an anchor outlives the program it ends. Last are the ends of the pipe of the key notes, each plus one, 0 until the first broker, and
-	// the set of the keys noted and not asked for (keyNoted).
+	// an anchor outlives the program it ends. Then come the ends of the pipe of the key notes, each plus one, 0 until the first broker, and
+	// the set of the keys noted and not asked for (keyNoted), and last the list of the lends of the terminal, the address of the code
+	// that ends them with the program, 0 until the first lend, and whether that code has begun (macos_terminal.maxon).
 	let treesLockOffset = 0 as Count
 
 	let heldZombiesListOffset = 8 as Count
@@ -475,7 +486,13 @@
 
 	let keysNotedOffset = 56 as Count
 
-	let treesRecordBytes = 64 as Count
+	let lendsListOffset = 64 as Count
+
+	let lendsEndCodeOffset = 72 as Count
+
+	let lendsEndingOffset = 80 as Count
+
+	let treesRecordBytes = 88 as Count
 
 	let noTreesRecord = 0 as Count
 

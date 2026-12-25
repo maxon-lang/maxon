@@ -2662,7 +2662,9 @@
   starter's terminal, with the run's anchor as the broker (`runtime/macos_terminal.maxon`): it puts the run's group in front before
   the child starts where the starter's group is in front, passes the signals of the terminal on to the starter's group, gives the
   terminal back as the child ends, as a key stops the job or once the starter has ended, and resumes the run as the shell resumes
-  the job. In the start pipe's place such an anchor has a socket, which the program keeps until the child has ended. Go's
+  the job. In the start pipe's place such an anchor has a socket, which the program keeps until the child has ended. A starter that
+  ends by its own code has the terminal back through that socket before it ends (`lendsEnded`); after a SIGKILL the anchor gives it
+  back in no order with the shell's wait, and before it ends the run's group. Go's
   `SysProcAttr.Foreground` is the model of the lend; Go takes nothing back, passes no key on and resumes nothing. A child with any
   other standard input is lent nothing there.
   **A process that leaves its group is outside the tree**, as macOS has no subreaper and every name the kernel keeps for a process

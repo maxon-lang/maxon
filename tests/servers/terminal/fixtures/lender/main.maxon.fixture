@@ -14,10 +14,43 @@ let ReadingScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\""
 let HeldScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\" >&2; echo read; read -r line"
 
 // killingScript reads a line and kills this program, whose id the system gave it: no word of a shell's stands in for the id. It reads
-// no more, since on Linux the next line may be its own to take until the run's tree has ended, and goes on until then.
+// no more, since on Linux the next line may be its own to take until the run's tree has ended, and goes on until then. It holds the
+// pipe that GONE names, where there is one, until it ends.
 function killingScript() returns String
-	return "echo \"$0 ready\"; read -r line; echo \"$0 read $line\"; kill -9 {Process.id()}; exec sleep 600"
+	return "if [ -n \"$GONE\" ]; then exec 9>\"$GONE\"; fi; echo \"$0 ready\"; read -r line; echo \"$0 read $line\"; kill -9 {Process.id()}; exec sleep 600"
 end 'killingScript'
+
+// LeftScript reads a line, runs its argument, a script, says on its output that it has, and goes on, reading no more, until this program,
+// whose child it is, has ended. It talks to the terminal by standard error, since its output is this program's. BEHIND, set, has it read
+// nothing: a background job's read would stop the job.
+let LeftScript = "echo \"$0 ready\" >&2; [ -n \"$BEHIND\" ] || read -r line; echo \"$0 read $line\" >&2; eval \"$1\"; echo done; exec sleep 600"
+
+#if os(macOS)
+	// HoldScript stops the anchor of the run, whose id is that of the group. The kernel would resume it as the program's end orphans the
+	// group, so a member of the group gets a parent in another group of the session. The anchor's id goes to a file beside this program,
+	// by which the script resumes one that is still stopped.
+	let HoldScript = "perl -MPOSIX -e '$group = getpgrp; pipe R, W; if (!fork) \{ setpgid 0, 0; if (!fork) \{ setpgid 0, $group; close W; sleep 600; exit \} close W; wait; exit \} close W; <R>; open F, \">$ENV\{LENDER\}.anchor\"; print F $group; close F; kill STOP => $group; 1 until `ps -o state= -p $group` =~ /^T/'"
+
+	// EndScript ends the anchor alone, so that nobody but this program is left to give the terminal back. The child ends by itself then.
+	let EndScript = "kill -9 \"$(ps -o pgid= -p $$ | tr -d ' ')\"; echo done; exec 1>&-; read -r line <\"$LENDER.pipe\"; exit"
+
+	// StopScript has a process of another group stop the anchor again and again until this program has ended, so that it never answers. The
+	// kernel hangs the group up and resumes it then.
+	let StopScript = "perl -MPOSIX -e '$group = getpgrp; $lender = shift; if (!fork) \{ setpgid 0, 0; close STDOUT; open F, \">$ENV\{LENDER\}.anchor\"; print F $group; close F; kill STOP => $group while kill 0 => $lender; exit \} 1 until -s \"$ENV\{LENDER\}.anchor\"; 1 until `ps -o state= -p $group` =~ /^T/' \"$PPID\""
+
+	// LeaveScript has a process put a group of its own in front of the terminal and end, as an interactive shell's job may, then leaves the
+	// run's group and ends it, the anchor with it: the terminal goes on naming the group that has gone, which is not the run's.
+	let LeaveScript = "exec perl -MPOSIX -e '$group = getpgrp; if (!fork) \{ $SIG\{TTOU\} = \"IGNORE\"; setpgid 0, 0; tcsetpgrp 0, $$; exit \} wait; setpgid 0, 0; kill KILL => -$group; $| = 1; print \"done\\n\"; close STDOUT; open F, \"<$ENV\{LENDER\}.pipe\"; <F>'"
+#else
+	// On Linux the child is in this program's group, and nobody gives the terminal back.
+	let HoldScript = ":"
+
+	let StopScript = ":"
+
+	let LeaveScript = ":"
+
+	let EndScript = ":"
+#endif
 
 // PipeScript waits for a line of the pipe that its argument names, and uses no terminal meanwhile.
 let PipeScript = "echo \"$0 ready\"; read -r line <\"$1\"; echo \"$0 heard $line\""
@@ -78,6 +111,46 @@ function lateRun()
 	child.release()
 end 'lateRun'
 
+// left is a run whose child has the terminal and has done what a script says, which this program ends without a word to it.
+function left(does String) returns StreamingSubprocess
+	var child = run(LeftScript, name: "the child", own: does, output: StreamingOutput.pipe)
+	var said = try child.takeStdout() otherwise panic("the child's output is a pipe")
+	_ = try said.readLine() otherwise panic("the child's output could not be read")
+	return child
+end 'left'
+
+// descends calls itself for ever, with its own value read after each call.
+function descends(on bool) returns bool
+	return descends(not on) and on
+end 'descends'
+
+// scriptOf is what the child does before this program ends in a way.
+function scriptOf(way String) returns String
+	if way == "alone" then return EndScript.clone()
+	if way == "gone" then return LeaveScript.clone()
+	if way == "stopped" then return StopScript.clone()
+	return HoldScript.clone()
+end 'scriptOf'
+
+// leaves ends this program by itself, in a way that a word names, while its child has the terminal.
+function leaves(way String) returns ExitCode
+	if way == "fault" or way == "dump" 'signalled'
+		let signal = "SEGV" if way == "fault" else "QUIT"
+		finished(left("{HoldScript}; kill -{signal} {Process.id()}"))
+		panic("the child ended first")
+	end 'signalled'
+	var child = left(scriptOf(way))
+	if way == "exit" or way == "stopped" then Process.exit(3)
+	if way == "overflow" then print("{descends(true)}\n")
+	while way == "pipe" 'untilNobodyReads'
+		print("nobody reads this\n")
+	end 'untilNobodyReads'
+	if way == "return" then return 4
+	if way == "panic" or way == "alone" or way == "gone" then panic("the program gives up")
+	child.release()
+	panic("the lender leaves in no way `{way}`")
+end 'leaves'
+
 function missedRun()
 	var child = try started(Executable.name("sh"), arguments: shellWords(ReadingScript, name: "the child"), directory: WorkingDirectory.at(try FilePath.from("/no/such/directory") otherwise panic("a path with no NUL"))) otherwise return
 	child.release()
@@ -107,6 +180,7 @@ function main() returns ExitCode
 	if mode == "ended" then finished(run(ReadingScript, name: "the child"))
 	if mode == "late" then lateRun()
 	if mode == "missed" then missedRun()
+	if mode == "leaves" then return leaves(argumentAt(ArgumentAt))
 	if mode == "two" 'two'
 		let first = run(ReadingScript, name: "one child")
 		let second = run(ReadingScript, name: "another child")

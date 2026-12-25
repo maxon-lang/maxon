@@ -1,11 +1,22 @@
 #if not os(Windows)
-	// A program that SIGKILL ends takes nothing back itself. The shell that waited for it reads next.
-	test 'a script reads its terminal after its program was killed while a child had it'
-		let staged = LenderCase.make("terminal-back-after-a-kill")
-		var terminal = staged.scripted("\"$LENDER\" killed; echo the script ready; read -r line; echo \"the script read $line\"")
+	// A program that SIGKILL ends takes nothing back itself, and nothing orders the give-back before the shell that waited for the program
+	// goes on. On macOS the run's anchor gives the terminal back and then ends the child, so a script that waits for the child's end
+	// reads after it.
+	test 'a script reads its terminal once the child of its killed program has ended'
+		try readsAfterTheKill("terminal-back-after-a-kill", ends: "mkfifo \"$LENDER.gone\"; exec 8<>\"$LENDER.gone\" 7<\"$LENDER.gone\" 8>&-; GONE=\"$LENDER.gone\" \"$LENDER\" killed; cat <&7")
+	end 'a script reads its terminal once the child of its killed program has ended'
+
+	// The form that the documentation gives a script: the child has the program's output, so `cat` ends once the child has.
+	test 'a script reads its terminal after a pipeline of its killed program and cat'
+		try readsAfterTheKill("terminal-back-after-a-pipeline", ends: "\"$LENDER\" killed | cat")
+	end 'a script reads its terminal after a pipeline of its killed program and cat'
+
+	function readsAfterTheKill(label String, ends String) throws TestFailure
+		let staged = LenderCase.make(label)
+		var terminal = staged.scripted("{ends}; {ScriptReads}")
 		try reads(terminal, who: "the child", line: "one")
 		try reads(terminal, who: "the script", line: "two")
 		_ = try terminal.ended()
 		staged.discard()
-	end 'a script reads its terminal after its program was killed while a child had it'
+	end 'readsAfterTheKill'
 #endif

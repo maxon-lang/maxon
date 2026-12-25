@@ -1,0 +1,85 @@
+// The anchor of a macOS run that brokers the terminal passes the signals of the run's group on to its starter's group (the home), and none
+// once the starter has ended, wherever it is as they come: xnu hangs up the run's stopped group then, and the script above the starter
+// would die of it. The test is the broker, by a record that it makes; its home is the group of a run whose child waits, and its starter's
+// end is that of the pipe at the test's own standard input. Each signal is a thing the child shows: a hangup ends it, a stop stops it.
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a hangup at the end of the run, the starter alive: passed on
+//> a hangup at the end of the run, the starter ended: kept
+//> a read from behind, the starter alive: passed on
+//> a read from behind, the starter ended: kept
+
+let testBoundMs = 30000 as Count
+
+// testKeptMs is how long a child that no signal is to reach is looked at.
+let testKeptMs = 200 as Count
+
+function main() returns ExitCode
+	for ended in [false, true] 'hangups'
+		print("a hangup at the end of the run, {asked(ended, signal: macosSighup)}\n")
+	end 'hangups'
+	for ended in [false, true] 'reads'
+		print("a read from behind, {asked(ended, signal: macosSigttin)}\n")
+	end 'reads'
+	return 0
+end 'main'
+
+// asked has the broker take a signal, with its starter alive or ended, and says what became of it.
+function asked(ended bool, signal Count) returns String
+	closeFd(anchorInput)
+	var reader = 0 as Count
+	var writer = 0 as Count
+	if not pipeMade(__Raw.addressOf(reader), writerAddress: __Raw.addressOf(writer), answered: false) or reader != anchorInput then panic("the starter's pipe is not the standard input")
+	let run = scriptRun("exec sleep 600", port: "none", output: spawnOutputDiscard)
+	let wait = runWaitOf(run)
+	let home = runGroup(runOfWait(wait))
+	// Once the child is there, which a hangup that this program ignores would not end.
+	hangupTaken(signalIgnore)
+	let queue = checkedInt(__Raw.callImport0("kqueue"))
+	watchFor(queue, filter: macosEvfiltSignal, ident: macosSighup)
+	let broker = allocUncounted(brokerBytes)
+	for at in 0 upto brokerBytes / wordBytes 'words'
+		__Raw.storeWord(broker, offset: at * wordBytes, value: 0)
+	end 'words'
+	__Raw.storeWord(broker, offset: brokerQueueOffset, value: queue)
+	__Raw.storeWord(broker, offset: brokerGroupOffset, value: osProcessId())
+	__Raw.storeWord(broker, offset: brokerStarterOffset, value: osProcessId())
+	__Raw.storeWord(broker, offset: brokerHomeOffset, value: home)
+	__Raw.storeWord(broker, offset: brokerTerminalOffset, value: noFd)
+	__Raw.storeWord(broker, offset: brokerLentOffset, value: set)
+	__Raw.storeWord(broker, offset: brokerStopOffset, value: noStop)
+	let events = allocUncounted(entriesBytes(anchorEventSlots, each: macosKeventBytes))
+	// The hangup waits in the broker's queue as the starter ends, after the anchor last asked for the end.
+	if signal == macosSighup and failed(signalProcess(osProcessId(), signal: macosSighup)) then panic("the test could not hang itself up")
+	if ended then closeFd(writer)
+	if signal == macosSighup 'atTheEnd'
+		brokerEnds(broker, events: events)
+	end 'atTheEnd' else 'behind'
+		__Raw.storeWord(broker, offset: brokerStopOffset, value: signal)
+		_ = triesAgainBehind(broker)
+	end 'behind'
+	let reached = reachedChild(wordAt(wait, offset: waitPidOffset), ms: testKeptMs if ended else testBoundMs)
+	if not ended then closeFd(writer)
+	freeUncounted(events)
+	freeUncounted(broker)
+	closeFd(queue)
+	_ = signalGroup(home, signal: macosSigkill)
+	hangupTaken(signalDefault)
+	subprocessResultRelease(runCollected(run, ms: testBoundMs))
+	return "{"the starter ended" if ended else "the starter alive"}: {"passed on" if reached else "kept"}"
+end 'asked'
+
+function hangupTaken(handler Count)
+	if not setAction(macosSighup, handler: handler, flags: noFlags) then panic("the action of the hangup could not be set")
+end 'hangupTaken'
+
+// reachedChild is whether a child ended or stopped within about ms.
+function reachedChild(pid Count, ms Count) returns bool
+	for _ in 0 upto ms 'looks'
+		let state = stateOf(pid)
+		if state == stateZombie or state == stateStopped then return true
+		freezeWait()
+	end 'looks'
+	return false
+end 'reachedChild'
