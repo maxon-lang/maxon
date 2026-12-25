@@ -1558,6 +1558,12 @@ export type TypeSlot implements SealedSlot
 		return view
 	end 'seen'
 
+	// beside is the slot as a worker that shares the work of the task holding it has it (stateBeside): it finds what the slot finds, and
+	// what it makes and measures is its own.
+	function beside() returns TypeSlot
+		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
+	end 'beside'
+
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
 	// were read past those places is found again, since the places name other slots now (importShapes).
 	function readFrom(mutates self, consumes slots SlotList)
@@ -2027,14 +2033,57 @@ end 'allocShape'
 // task's own shapes, so that its slot holds every structure its stages made or used.
 function adoptShape(mutates tt TypeSlot, reads TypeTable, place Count, word Count)
 	if handleSlot(place) == tt.slot then return
+	let e = entryAt(tt, reads: reads, place: place).clone()
+	holdShape(tt, e: e, word: word)
+end 'adoptShape'
+
+// holdShape puts e, the entry of the structure of word that a slot other than tt holds, among the task's own shapes.
+function holdShape(mutates tt TypeSlot, consumes e TypeEntry, word Count)
+	requireSharedBounds(tt, e: e)
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let own = openHandle(tt, open: open)
-	let e = entryAt(tt, reads: reads, place: place).clone()
-	requireSharedBounds(tt, e: e)
 	tt.listAt(open).push(e)
 	tt.shapeIndex.repoint(word, place: own)
-end 'adoptShape'
+end 'holdShape'
+
+// ShapesMade are the structural types that a slot beside another's (TypeSlot.beside) made or adopted, in its order.
+export type ShapesMade
+	var entries as TypeEntryList
+
+	export static function none() returns ShapesMade
+		return ShapesMade{entries: TypeEntryList.create(0)}
+	end 'none'
+
+	export function count() returns Count
+		return entries.count()
+	end 'count'
+
+	// of are those of own, which was made beside tt and may have made nothing else, or it would be lost.
+	static function of(own TypeSlot, tt TypeSlot) returns ShapesMade
+		let shapes = segmentList(tt.phase, kind: shapeTypes)
+		for l in 0 upto own.listCount() 'lists'
+			if l != shapes and own.listLength(l) != tt.listLength(l) then panic("a worker beside the task that holds slot {tt.slot} made a type in list {l}, which only the task may")
+		end 'lists'
+		var made = ShapesMade.none()
+		for i in tt.listLength(shapes) upto own.listLength(shapes) 'made'
+			made.entries.push(own.entryIn(shapes, index: i).clone())
+		end 'made'
+		return made
+	end 'of'
+end 'ShapesMade'
+
+// takeShapes gives tt the types that a slot beside it made and that it has not itself: those of several such slots, taken in
+// the order of their work, leave tt as that work would have, one after another, since a handle is the hash of its structure.
+function takeShapes(mutates tt TypeSlot, consumes made ShapesMade)
+	var taken = made
+	for e in taken.entries.drain() 'made'
+		let word = e.id as Count
+		let at = tt.shapeIndex.probe(word)
+		if tt.shapeIndex.holds(at, word: word) and handleSlot(tt.shapeIndex.placeAt(at)) == tt.slot then continue 'made'
+		holdShape(tt, e: e, word: word)
+	end 'made'
+end 'takeShapes'
 
 // requireSharedBounds stops the compile where a slot other than sharedSlot would hold a type that the systems bound differently: its
 // entry holds the bounds of the target compiled for, and a later target's compile keeps the slots of modules checked for another
@@ -4030,6 +4079,15 @@ export type FuncSlot implements SealedSlot
 	export static function none() returns FuncSlot
 		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0}
 	end 'none'
+
+	// beside is the slot as a worker that shares the work of the task holding it reads it (stateBeside), which makes no function.
+	function beside() returns FuncSlot
+		var complete = sealed.clone()
+		for entries in lists 'open'
+			complete.push(freeze(entries.clone()))
+		end 'open'
+		return FuncSlot.seen(slot, lists: complete)
+	end 'beside'
 
 	export function noteCompared(mutates self, count Count)
 		compared = try compared + count otherwise panic("ast: more bounds looked at than a count")

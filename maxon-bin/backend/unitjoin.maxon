@@ -1,0 +1,416 @@
+// The units of the shares of a module's functions joined into the unit that one selection of them all, in their order, makes: byte for
+// byte, and in every table that the link, the debug info and the build cache read. A share does not know what those before it made, so
+// it makes again each table, thunk and constant that its own code names first; the join keeps the first and drops the others, as
+// the one selection asks for each once, and moves every offset and number of the rest.
+
+// PlaceMoves is where the parts of a share's code or data are in the unit it is joined to: the part that starts at starts[i], at places[i].
+// left says of a part of the code that it was left out, its place being where the code before it ends and the code after it goes.
+type PlaceMoves
+	var starts as project.CountList
+	var places as project.CountList
+	var left as BoolList
+	// near is the part asked of last, which most askers, who go through the unit in order, ask of again.
+	var near as Count
+
+	static function new() returns PlaceMoves
+		return PlaceMoves{starts: project.CountList.create(0), places: project.CountList.create(0), left: BoolList.create(0), near: 0}
+	end 'new'
+
+	function push(mutates self, start Count, place Count, leaves bool)
+		starts.push(start)
+		places.push(place)
+		left.push(leaves)
+	end 'push'
+
+	// partOf is the part that holds offset, or the last where the unit ends there.
+	function partOf(mutates self, offset Count) returns Count
+		let next = table.successor(near)
+		let holds = offset >= table.itemAt(starts, at: near) and (next == starts.count() or offset < table.itemAt(starts, at: next))
+		if not holds then near = containing(starts, offset: offset)
+		return near
+	end 'partOf'
+
+	function leaves(mutates self, offset Count) returns bool
+		let part = self.partOf(offset)
+		return table.itemAt(left, at: part)
+	end 'leaves'
+
+	// moved is where what starts at offset is.
+	function moved(mutates self, offset Count) returns Count
+		let part = self.partOf(offset)
+		if table.itemAt(left, at: part) then panic("backend: a place in code that a join of units left out")
+		return target.sum(table.itemAt(places, at: part), b: after(table.itemAt(starts, at: part), at: offset))
+	end 'moved'
+
+	// movedEnd is where what is of a kept part and stops at offset does: for the end of the part, not where the part after it is.
+	function movedEnd(mutates self, offset Count) returns Count
+		let part = self.partOf(offset)
+		if table.itemAt(starts, at: part) == offset then return table.itemAt(places, at: part)
+		return self.moved(offset)
+	end 'movedEnd'
+
+	function movedFigure(mutates self, value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRecordFigure
+		return figureOf(self.moved(try value as Count otherwise panic("backend: a debug figure before the unit's data")))
+	end 'movedFigure'
+end 'PlaceMoves'
+
+// UnitMoves are the parts of a share's unit that the unit it joins holds already, and where its code goes: dropped are the symbols of the
+// routines left out, and data and debugData the pieces held.
+type UnitMoves
+	var code as PlaceMoves
+	var dropped as table.StringMap with bool
+	var data as HeldPieces
+	var debugData as HeldPieces
+
+	static function make(consumes code PlaceMoves, consumes dropped table.StringMap with bool, consumes data HeldPieces, consumes debugData HeldPieces) returns UnitMoves
+		return UnitMoves{code: code, dropped: dropped, data: data, debugData: debugData}
+	end 'make'
+end 'UnitMoves'
+
+// UnitJoin is a unit being made of the units of shares, taken in the order of the functions.
+type UnitJoin
+	var whole as CodeUnit
+	var begun as bool
+	// routines are the sections of the routines that every unit which needs them makes, by symbol, and shared the constants that every
+	// such unit lays out, by symbol, as the places of their definitions among the unit's dataSymbols.
+	var routines as table.StringMap with Count
+	var shared as table.StringMap with Count
+
+	// empty is the join before the first share's unit, which it takes as it is.
+	static function empty() returns UnitJoin
+		return UnitJoin{whole: CodeUnit.new(), begun: false, routines: table.StringMap.new(), shared: table.StringMap.new()}
+	end 'empty'
+
+	// index files the definitions of whole from firstCode and firstData on.
+	function index(mutates self, firstCode Count, firstData Count)
+		var section = 0 as Count
+		for at in firstCode upto whole.codeSymbols.count() 'code'
+			let def = whole.codeSymbolAt(at)
+			let next = table.successor(section)
+			if next < whole.sections.count() and whole.sections.get(next).code <= def.offset 'later'
+				section = sectionHolding(whole, offset: def.offset)
+			end 'later'
+			if def.instance and (try whole.sections.get(section) otherwise panic("sections: index out of range")).kind == SectionKind.routine then routines.insert(def.symbol.clone(), value: section)
+		end 'code'
+		for at in firstData upto whole.dataSymbols.count() 'data'
+			let def = whole.dataSymbols.get(at)
+			if def.instance then shared.insert(def.symbol.clone(), value: at)
+		end 'data'
+	end 'index'
+
+	// append joins next, the unit of the share after those taken already.
+	function append(mutates self, consumes next CodeUnit)
+		requireJoinable(next)
+		if not begun 'first'
+			begun = true
+			whole = next
+			self.index(0, firstData: 0)
+			return
+		end 'first'
+		let firstCode = whole.codeSymbols.count()
+		let firstData = whole.dataSymbols.count()
+		let moves = self.movesOf(next)
+		whole = CodeUnit.joined(exchange(whole, value: CodeUnit.new()), next: next, moves: moves)
+		self.index(firstCode, firstData: firstData)
+	end 'append'
+
+	// movesOf is where what next holds goes past what whole does.
+	function movesOf(next CodeUnit) returns UnitMoves
+		var dropped = table.StringMap.new() as table.StringMap with bool
+		let code = self.codeMoves(whole, next: next, dropped: dropped)
+		return UnitMoves.make(code, dropped: dropped, data: self.heldPieces(whole, next: next), debugData: heldDatums(whole, next: next))
+	end 'movesOf'
+
+	// finish is the joined unit.
+	function finish(mutates self) returns CodeUnit
+		return exchange(whole, value: CodeUnit.new())
+	end 'finish'
+
+	// codeMoves is where each section of next goes past those of w, and puts in dropped the symbols of the ones left out: a routine
+	// that w holds already.
+	function codeMoves(w CodeUnit, next CodeUnit, mutates dropped table.StringMap with bool) returns PlaceMoves
+		var moves = PlaceMoves.new()
+		var place = w.asm.code.count()
+		var def = 0 as Count
+		for s in 0 upto next.sections.count() 'sections'
+			let (begin, finish) = next.sectionBounds(s)
+			let first = def
+			while def < next.codeSymbols.count() and next.codeSymbolAt(def).offset < finish.code 'defined'
+				def = table.successor(def)
+			end 'defined'
+			let left = begin.kind == SectionKind.routine and self.holdsRoutine(w, next: next, begin: begin, finish: finish, first: first, past: def)
+			moves.push(begin.code, place: place, leaves: left)
+			if left 'left'
+				for d in first upto def 'symbols'
+					dropped.insert(next.codeSymbolAt(d).symbol.clone(), value: true)
+				end 'symbols'
+			end 'left' else 'kept'
+				place = target.sum(place, b: after(begin.code, at: finish.code))
+			end 'kept'
+		end 'sections'
+		return moves
+	end 'codeMoves'
+
+	// holdsRoutine is whether w holds the section of next from begin up to finish, whose definitions are those from first up to past.
+	// One of the same symbol that is another thing is kept, for the link to stop at (requireSameDefinition).
+	function holdsRoutine(w CodeUnit, next CodeUnit, begin CodeSection, finish CodeSection, first Count, past Count) returns bool
+		if first == past then return false
+		var slot as Count
+		if not routines.find(next.codeSymbolAt(first).symbol, slot: slot) then return false
+		let section = routines.valueAt(slot)
+		for d in first upto past 'definitions'
+			if not next.codeSymbolAt(d).instance or not routines.copied(next.codeSymbolAt(d).symbol).holds(section) then return false
+		end 'definitions'
+		let (ownBegin, ownFinish) = w.sectionBounds(section)
+		return not codeDifference(w, begin: ownBegin, finish: ownFinish, ou: next, otherBegin: begin, otherFinish: finish).isSome()
+	end 'holdsRoutine'
+
+	// heldPieces are the pieces of next's data that w holds already, each a constant under a symbol, with where w holds each.
+	function heldPieces(w CodeUnit, next CodeUnit) returns HeldPieces
+		var held = HeldPieces.new()
+		for def in next.dataSymbols 'symbols'
+			var slot as Count
+			if not def.instance then continue 'symbols'
+			if not shared.find(def.symbol, slot: slot) then continue 'symbols'
+			let own = try w.dataSymbols.get(shared.valueAt(slot)) otherwise panic("dataSymbols: index out of range")
+			if own.identity != def.identity or dataDifference(w.data, at: own.offset, od: next.data, otherAt: def.offset).isSome() then continue 'symbols'
+			let (piece, start, _) = next.data.pieceHolding(def.offset)
+			held.insert(piece, value: after(after(start, at: def.offset), at: own.offset))
+		end 'symbols'
+		return held
+	end 'heldPieces'
+end 'UnitJoin'
+
+// HeldPieces are the pieces of a share's data that the unit it joins holds, each with where it starts there.
+typealias HeldPieces = table.IntMap with Count
+
+// requireJoinable stops the compile at a unit that no join takes: a WebAssembly one, or one that more than its functions was written in.
+function requireJoinable(u CodeUnit)
+	if u.wasmFunctions.count() > 0 or u.debugTypes.count() > 0 or u.shellAnchors.count() > 0 or u.asm.labels.count() > 0 then panic("backend: a unit is joined to another that is not the native code of functions alone")
+	if u.sections.count() == 0 or u.sections.get(0).code != 0 'unsectioned'
+		if u.asm.code.count() > 0 then panic("backend: a unit is joined to another that has code before its first section")
+	end 'unsectioned'
+end 'requireJoinable'
+
+function sectionHolding(u CodeUnit, offset Count) returns Count
+	let (past, _) = u.sections.binarySearchBy(function(section CodeSection) gives Ordering.lessThan if section.code <= offset else Ordering.greaterThan)
+	return table.predecessor(past as Count)
+end 'sectionHolding'
+
+// heldDatums are the pieces of next's debugData that w's holds already: its datums, which each unit lays out once by symbol.
+function heldDatums(w CodeUnit, next CodeUnit) returns HeldPieces
+	var held = HeldPieces.new()
+	for slot in next.debugDatumAt.inTableOrder() 'datums'
+		var ownSlot as Count
+		if not w.debugDatumAt.find(next.debugDatumAt.keyAt(slot), slot: ownSlot) then continue 'datums'
+		let offset = next.debugDatumAt.valueAt(slot)
+		let (piece, start, _) = next.debugData.pieceHolding(offset)
+		held.insert(piece, value: after(after(start, at: offset), at: w.debugDatumAt.valueAt(ownSlot)))
+	end 'datums'
+	return held
+end 'heldDatums'
+
+// PieceAsk is what a piece of the data was laid out for: own, a constant under a symbol or a reserved value, which no other asker finds
+// again, or something that is laid out once for every asker, by its place in the data's index of its kind.
+union PieceAsk
+	own
+	text(slot Count)
+	counted(slot Count)
+	inline(slot Count)
+	word(slot Count)
+	vector(at Count)
+	depth(at Count)
+end 'PieceAsk'
+
+typealias PieceAsks = Array with PieceAsk
+
+// asksOf is what each piece of data was laid out for.
+function asksOf(data DataSection) returns PieceAsks
+	var asks = PieceAsks.filled(data.pieces.count(), value: PieceAsk.own)
+	for slot in data.literals.inTableOrder() 'texts'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.literals.valueAt(slot)), value: PieceAsk.text(slot))
+	end 'texts'
+	for slot in data.strings.inTableOrder() 'counted'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.strings.valueAt(slot)), value: PieceAsk.counted(slot))
+	end 'counted'
+	for slot in data.inlines.inTableOrder() 'inlines'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.inlines.valueAt(slot)), value: PieceAsk.inline(slot))
+	end 'inlines'
+	for slot in data.words.inTableOrder() 'words'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.words.valueAt(slot)), value: PieceAsk.word(slot))
+	end 'words'
+	for at in 0 upto data.vectorAts.count() 'vectors'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.vectorAts.get(at)), value: PieceAsk.vector(at))
+	end 'vectors'
+	for at in 0 upto data.depths.count() 'depths'
+		table.setItemAt(asks, at: containing(data.pieces, offset: data.depths.get(at).pos), value: PieceAsk.depth(at))
+	end 'depths'
+	return asks
+end 'asksOf'
+
+// appendData asks data for each piece of next in its order, as next's askers would have after data's own, but for those of held, and gives
+// where each is.
+function appendData(mutates data DataSection, next DataSection, held HeldPieces) returns PlaceMoves
+	let asks = asksOf(next)
+	var moves = PlaceMoves.new()
+	var piece = 0 as Count
+	for ask in asks 'pieces'
+		let start = table.itemAt(next.pieces, at: piece)
+		var slot as Count
+		if held.find(piece, slot: slot) 'held'
+			moves.push(start, place: held.valueAt(slot), leaves: false)
+		end 'held' else 'asked'
+			let place = match ask 'ask'
+				own gives appendPiece(data, next: next, piece: piece)
+				text(at) gives data.textOffset(next.literals.keyAt(at))
+				counted(at) gives data.countedTextOffset(next.strings.keyAt(at))
+				inline(at) gives data.inlineOffset(next.inlines.keyAt(at), first: target.readLittle(next.bytes, at: start, width: wordBytes), second: target.readLittle(next.bytes, at: target.sum(start, b: wordBytes), width: wordBytes))
+				word(at) gives data.wordOffset(next.words.keyAt(at))
+				vector(at) gives data.vectorOffset(table.itemAt(next.vectorLows, at: at), high: table.itemAt(next.vectorHighs, at: at))
+				depth(at) gives data.stackDepthOffset((try next.depths.get(at) otherwise panic("depths: index out of range")).symbol)
+			end 'ask'
+			moves.push(start, place: place, leaves: false)
+		end 'asked'
+		piece = table.successor(piece)
+	end 'pieces'
+	return moves
+end 'appendData'
+
+// appendPiece copies a piece of next that is its asker's own to the end of data, with its addresses, and gives where it starts.
+function appendPiece(mutates data DataSection, next DataSection, piece Count) returns Count
+	if next.wideAt(piece) then panic("backend: a piece on a vector's boundary that holds no vector constant")
+	let start = table.itemAt(next.pieces, at: piece)
+	let finish = table.itemAt(next.ends, at: piece) if piece < next.ends.count() else next.bytes.count()
+	let at = data.startPiece(next.readOnlyAt(piece))
+	appendRange(data.bytes, src: next.bytes, begin: start, finish: finish)
+	for i in firstPointer(next, offset: start) upto firstPointer(next, offset: finish) 'pointers'
+		let pointer = try next.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
+		data.pointers.push(DataPointer.make(target.sum(at, b: after(start, at: pointer.pos)), target: target.sum(at, b: after(start, at: pointer.target)), addend: pointer.addend))
+	end 'pointers'
+	return at
+end 'appendPiece'
+
+// appendSections adds the sections of next that code keeps to w's, before their code, fixups and steps are added.
+function appendSections(mutates w CodeUnit, mutates next CodeUnit, mutates code PlaceMoves)
+	// What the sections left out so far held is not among what those after them count from.
+	var symbols = 0 as Count
+	var data = 0 as Count
+	var imports = 0 as Count
+	var steps = 0 as Count
+	let past = next.endSection()
+	for s in 0 upto next.sections.count() 'sections'
+		let following = table.successor(s)
+		let finish = next.sections.get(following).clone() if following < next.sections.count() else past.clone()
+		var section = next.sections.get(s).clone()
+		if code.leaves(section.code) 'left'
+			symbols = target.sum(symbols, b: after(section.symbolFixups, at: finish.symbolFixups))
+			data = target.sum(data, b: after(section.dataFixups, at: finish.dataFixups))
+			imports = target.sum(imports, b: after(section.importFixups, at: finish.importFixups))
+			steps = target.sum(steps, b: after(section.steps, at: finish.steps))
+			continue 'sections'
+		end 'left'
+		section.code = code.moved(section.code)
+		section.symbolFixups = target.sum(w.asm.symbolFixups.count(), b: after(symbols, at: section.symbolFixups))
+		section.dataFixups = target.sum(w.asm.dataFixups.count(), b: after(data, at: section.dataFixups))
+		section.importFixups = target.sum(w.asm.importFixups.count(), b: after(imports, at: section.importFixups))
+		section.steps = target.sum(w.steps.count(), b: after(steps, at: section.steps))
+		w.sections.push(section)
+	end 'sections'
+end 'appendSections'
+
+// appendCode adds the code of next that code keeps to asm, with its fixups.
+function appendCode(mutates asm Asm, mutates next Asm, mutates code PlaceMoves, mutates data PlaceMoves)
+	for part in 0 upto code.starts.count() 'parts'
+		if table.itemAt(code.left, at: part) then continue 'parts'
+		let following = table.successor(part)
+		let finish = table.itemAt(code.starts, at: following) if following < code.starts.count() else next.code.count()
+		if asm.code.count() != table.itemAt(code.places, at: part) then panic("backend: a joined section is not where its fixups were moved to")
+		appendRange(asm.code, src: next.code, begin: table.itemAt(code.starts, at: part), finish: finish)
+	end 'parts'
+	for fixup in next.dataFixups.drain() 'data'
+		if code.leaves(fixup.pos) then continue 'data'
+		var moved = fixup
+		moved.pos = code.moved(moved.pos)
+		moved.dataOffset = data.moved(moved.dataOffset)
+		asm.dataFixups.push(moved)
+	end 'data'
+	for fixup in next.importFixups.drain() 'imports'
+		if code.leaves(fixup.pos) then continue 'imports'
+		var moved = fixup
+		moved.pos = code.moved(moved.pos)
+		asm.importFixups.push(moved)
+	end 'imports'
+	for fixup in next.symbolFixups.drain() 'symbols'
+		if code.leaves(fixup.pos) then continue 'symbols'
+		var moved = fixup
+		moved.pos = code.moved(moved.pos)
+		asm.symbolFixups.push(moved)
+	end 'symbols'
+end 'appendCode'
+
+function appendSteps(mutates steps RoutineSteps, mutates next RoutineSteps, mutates code PlaceMoves)
+	for step in next.drain() 'steps'
+		if code.leaves(step.at) then continue 'steps'
+		var moved = step
+		let bytes = after(moved.at, at: moved.finish)
+		moved.at = code.moved(moved.at)
+		moved.finish = target.sum(moved.at, b: bytes)
+		steps.push(moved)
+	end 'steps'
+end 'appendSteps'
+
+function appendCodeSymbols(mutates defs SymbolDefList, mutates next SymbolDefList, mutates code PlaceMoves)
+	for def in next.drain() 'code'
+		if code.leaves(def.offset) then continue 'code'
+		var moved = def
+		moved.offset = code.moved(moved.offset)
+		defs.push(moved)
+	end 'code'
+end 'appendCodeSymbols'
+
+// appendDataSymbols adds the definitions of next but those of the pieces of dropped, whose starts are starts.
+function appendDataSymbols(mutates defs SymbolDefList, mutates next SymbolDefList, dropped HeldPieces, starts project.CountList, mutates data PlaceMoves)
+	for def in next.drain() 'data'
+		if dropped.has(containing(starts, offset: def.offset)) then continue 'data'
+		var moved = def
+		moved.offset = data.moved(moved.offset)
+		defs.push(moved)
+	end 'data'
+end 'appendDataSymbols'
+
+// appendFrames adds the frames of next's functions and of the routines that code keeps.
+function appendFrames(mutates frames DebugFrameList, mutates next DebugFrameList, mutates code PlaceMoves)
+	for frame in next.drain() 'frames'
+		if code.leaves(frame.start) then continue 'frames'
+		var moved = frame
+		moved.start = code.moved(moved.start)
+		frames.push(moved)
+	end 'frames'
+end 'appendFrames'
+
+function appendSpans(mutates spans ir.SpanList, next ir.SpanList, originBase Count)
+	for span in next 'spans'
+		spans.push(ir.movedSpan(span, base: originBase))
+	end 'spans'
+end 'appendSpans'
+
+// moveDebug makes the locals, held elements and places of next, where they are, those of the unit it joins.
+function moveDebug(mutates next CodeUnit, mutates code PlaceMoves, mutates debug PlaceMoves, typePlaces project.CountList, siteBase Count, originBase Count)
+	for mutates local in next.debugLocals 'locals'
+		local.start = code.moved(local.start)
+		local.stop = code.movedEnd(local.stop)
+		local.ty = table.itemAt(typePlaces, at: local.ty)
+		local.body = ir.movedSite(local.body, siteBase: siteBase, copySite: ir.ownBody)
+		if local.inData then local.value = debug.movedFigure(local.value)
+	end 'locals'
+	for mutates held in next.debugHeld 'held'
+		held.start = code.moved(held.start)
+		held.stop = code.movedEnd(held.stop)
+		if held.base.inData then held.base.value = debug.movedFigure(held.base.value)
+		if held.element.inData then held.element.value = debug.movedFigure(held.element.value)
+	end 'held'
+	for mutates place in next.debugPlaces 'places'
+		place.at = code.moved(place.at)
+		place.renumber(originBase, siteBase: siteBase)
+	end 'places'
+end 'moveDebug'

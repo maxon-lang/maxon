@@ -458,6 +458,8 @@ export type DataSection
 	// pieces are the offsets where each string, each constant and each reserved value begins, which the link keeps or
 	// drops whole.
 	export var pieces as project.CountList
+	// ends are where the pieces but the last end, before the zeros up to the one after, in data that this compile laid out.
+	var ends as project.CountList
 	// readOnly says, for each piece, that nothing ever writes it and it holds no address: the bytes of a literal and of a
 	// counted text, and a float constant's word, which the link puts in the image's read-only data.
 	export var readOnly as Array with bool
@@ -473,7 +475,7 @@ export type DataSection
 	export var depths as StackDepthWordList
 
 	export static function new() returns DataSection
-		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), depths: StackDepthWordList.create(0)}
+		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), ends: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), depths: StackDepthWordList.create(0)}
 	end 'new'
 
 	// stackDepthOffset is where the word is that the link fills in with the stack depth of the calls of the function of a
@@ -495,7 +497,11 @@ export type DataSection
 
 	// startPieceOf begins a piece as startPiece does, which the link puts on a vectorAlignment boundary where onVectorBoundary.
 	function startPieceOf(mutates self, constant bool, onVectorBoundary bool) returns Count
-		self.align8()
+		if pieces.count() > 0 then ends.push(bytes.count())
+		let boundary = vectorAlignment if onVectorBoundary else wordBytes
+		while bytes.count() mod boundary != 0 'pad'
+			bytes.push(0)
+		end 'pad'
 		let at = bytes.count()
 		pieces.push(at)
 		readOnly.push(constant)
@@ -509,9 +515,6 @@ export type DataSection
 		for i in 0 upto vectorAts.count() 'known'
 			if (try vectorLows.get(i) otherwise panic("vectorLows: index out of range")) == low and (try vectorHighs.get(i) otherwise panic("vectorHighs: index out of range")) == high then return vectorAts.get(i)
 		end 'known'
-		while bytes.count() mod vectorAlignment != 0 'pad'
-			bytes.push(0)
-		end 'pad'
 		let at = self.startPieceOf(true, onVectorBoundary: true)
 		target.pushU64(bytes, v: low)
 		target.pushU64(bytes, v: high)
@@ -691,6 +694,56 @@ export type CodeUnit
 	export static function new() returns CodeUnit
 		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
+
+	// joined is whole with next, the unit of the functions after whole's, past it (UnitJoin.append): moves is where next's code goes and
+	// what of next whole holds already. It gives every field of the joined unit by name, so a field that a unit gains is joined here
+	// before the compiler builds.
+	static function joined(consumes whole CodeUnit, consumes next CodeUnit, consumes moves UnitMoves) returns CodeUnit
+		var w = whole
+		var n = next
+		var held = moves
+		var code = exchange(held.code, value: PlaceMoves.new())
+		var data = appendData(w.data, next: n.data, held: held.data)
+		var debug = appendData(w.debugData, next: n.debugData, held: held.debugData)
+		let siteBase = w.siteCallees.count()
+		appendSections(w, next: n, code: code)
+		appendCode(w.asm, next: n.asm, code: code, data: data)
+		appendSteps(w.steps, next: n.steps, code: code)
+		appendCodeSymbols(w.codeSymbols, next: n.codeSymbols, code: code)
+		appendDataSymbols(w.dataSymbols, next: n.dataSymbols, dropped: held.data, starts: n.data.pieces, data: data)
+		let originBase = ir.appendOrigins(w.lineOrigins, from: n.lineOrigins, siteBase: siteBase, copySite: ir.ownBody)
+		for name in n.waitNames.drain() 'waitNames'
+			if not held.dropped.has(name.symbol) then w.waitNames.push(name)
+		end 'waitNames'
+		w.foreignFunctions.append(exchange(n.foreignFunctions, value: ForeignFunctionList.create(0)))
+		w.needed.add(n.needed)
+		for offset in n.lineOffsets 'rows'
+			w.lineOffsets.push(code.moved(offset))
+		end 'rows'
+		appendSpans(w.lineSpans, next: n.lineSpans, originBase: originBase)
+		appendSpans(w.siteCalls, next: n.siteCalls, originBase: originBase)
+		w.lineContinues.append(exchange(n.lineContinues, value: BoolList.create(0)))
+		w.siteCallees.append(exchange(n.siteCallees, value: ast.StringList.create(0)))
+		var typePlaces = project.CountList.create(0)
+		for t in n.debugTypeRoots 'types'
+			typePlaces.push(w.debugTypeOf(t))
+		end 'types'
+		moveDebug(n, code: code, debug: debug, typePlaces: typePlaces, siteBase: siteBase, originBase: originBase)
+		appendFrames(w.debugFrames, next: n.debugFrames, code: code)
+		w.debugLocals.append(exchange(n.debugLocals, value: DebugLocalList.create(0)))
+		w.debugHeld.append(exchange(n.debugHeld, value: DebugHeldList.create(0)))
+		w.debugPlaces.append(exchange(n.debugPlaces, value: DebugPlaceList.create(0)))
+		for slot in n.debugDatumAt.inTableOrder() 'datums'
+			if not w.debugDatumAt.has(n.debugDatumAt.keyAt(slot)) then w.debugDatumAt.insert(n.debugDatumAt.keyAt(slot).clone(), value: debug.moved(n.debugDatumAt.valueAt(slot)))
+		end 'datums'
+		for slot in n.routineSites.inTableOrder() 'routineSites'
+			if not w.routineSites.has(n.routineSites.keyAt(slot)) then w.routineSites.insert(n.routineSites.keyAt(slot).clone(), value: true)
+		end 'routineSites'
+		addSymbols(n.typeSymbols, into: w.typeSymbols)
+		// The fields from originBase on are of a function being written, of which a joined unit has none: startRows and addSites set
+		// them for the next.
+		return CodeUnit{origin: w.origin.clone(), asm: exchange(w.asm, value: Asm.new()), data: exchange(w.data, value: DataSection.new()), codeSymbols: exchange(w.codeSymbols, value: SymbolDefList.create(0)), dataSymbols: exchange(w.dataSymbols, value: SymbolDefList.create(0)), waitNames: exchange(w.waitNames, value: WaitNameList.create(0)), foreignFunctions: exchange(w.foreignFunctions, value: ForeignFunctionList.create(0)), sections: exchange(w.sections, value: CodeSectionList.create(0)), steps: exchange(w.steps, value: RoutineSteps.create(0)), wasmFunctions: WasmFunctionList.create(0), needed: exchange(w.needed, value: RoutineSet.new()), preemptible: n.preemptible, lineOffsets: exchange(w.lineOffsets, value: project.CountList.create(0)), lineSpans: exchange(w.lineSpans, value: ir.SpanList.create(0)), lineContinues: exchange(w.lineContinues, value: BoolList.create(0)), lineOrigins: exchange(w.lineOrigins, value: ir.SpanOrigins.create(0)), siteCallees: exchange(w.siteCallees, value: ast.StringList.create(0)), siteCalls: exchange(w.siteCalls, value: ir.SpanList.create(0)), debugFrames: exchange(w.debugFrames, value: DebugFrameList.create(0)), debugLocals: exchange(w.debugLocals, value: DebugLocalList.create(0)), debugHeld: exchange(w.debugHeld, value: DebugHeldList.create(0)), debugPlaces: exchange(w.debugPlaces, value: DebugPlaceList.create(0)), debugTypeRoots: exchange(w.debugTypeRoots, value: ast.TypeIDList.create(0)), debugRootAt: exchange(w.debugRootAt, value: table.IntMap.new()), debugTypes: UnitDebugTypes.new(), debugData: exchange(w.debugData, value: DataSection.new()), debugDatumAt: exchange(w.debugDatumAt, value: StringOffsets.new()), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, routineSites: exchange(w.routineSites, value: table.StringMap.new()), typeSymbols: exchange(w.typeSymbols, value: TypeSymbols.new())}
+	end 'joined'
 
 	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
 	// the unit name it.
@@ -999,6 +1052,19 @@ export type CodeUnit
 	function lastSection() returns Count
 		return table.predecessor(sections.count())
 	end 'lastSection'
+
+	// sectionBounds is the section at, and the one after it or, past the last, one that starts where the unit's code ends.
+	function sectionBounds(at Count) returns (CodeSection, CodeSection)
+		let section = (try sections.get(at) otherwise panic("sections: index out of range")).clone()
+		let next = table.successor(at)
+		if next < sections.count() then return (section, sections.get(next).clone())
+		return (section, self.endSection())
+	end 'sectionBounds'
+
+	// endSection is a section of no code after all of the unit's.
+	function endSection() returns CodeSection
+		return CodeSection.make(asm.code.count(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, walk: CodeWalk.opaque, kind: SectionKind.intrinsic, steps: steps.count())
+	end 'endSection'
 
 	export function defineData(mutates self, symbol String, size Count)
 		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size, constant: false), instance: false))

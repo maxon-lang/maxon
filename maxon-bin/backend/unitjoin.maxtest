@@ -1,0 +1,351 @@
+// UnitJoin held to what it stands for: units written of runs of functions and joined are, table by table, the unit that writes them all.
+
+// CaseNumber numbers the functions of a case.
+typealias CaseNumber = int(0 to 7)
+
+// joinedFunctions is how many functions a case writes: enough that a share comes after another that follows a first.
+let joinedFunctions = 4 as CaseNumber
+
+// FunctionWriter writes function n of a case into a unit, asking it for what any unit of the case asks for once.
+typealias FunctionWriter = function(mutates CodeUnit, CaseNumber)
+
+function writtenUnit(from CaseNumber, upTo CaseNumber, write FunctionWriter) returns CodeUnit
+	var u = CodeUnit.new()
+	u.origin = "a case"
+	for n in from upto upTo 'functions'
+		write(u, n)
+	end 'functions'
+	u.asm.endLabels()
+	return u
+end 'writtenUnit'
+
+// requireJoined holds each split of the case's functions into runs to the unit that holds them all.
+function requireJoined(write FunctionWriter)
+	let want = unitText(writtenUnit(0, upTo: joinedFunctions, write: write))
+	for splits in 1 upto 8 'splits'
+		var from = 0 as CaseNumber
+		var label = "the runs"
+		var runs = UnitList.create(0)
+		for upTo in 1 to joinedFunctions 'ends'
+			// Bit k of splits is whether a run ends after function k.
+			if upTo < joinedFunctions and (splits shr (upTo - 1)) mod 2 == 0 then continue 'ends'
+			label = "{label} {from}-{upTo}"
+			runs.push(writtenUnit(from, upTo: upTo, write: write))
+			from = upTo
+		end 'ends'
+		var join = UnitJoin.empty()
+		for mutates run in runs 'runs'
+			join.append(exchange(run, value: CodeUnit.new()))
+		end 'runs'
+		table.assertEqStr(unitText(join.finish()), expected: want, label: label)
+	end 'splits'
+end 'requireJoined'
+
+function symbolsText(defs SymbolDefList) returns String
+	var text = ""
+	for def in defs 'defs'
+		text = "{text}\n {def.symbol} at {def.offset} {def.instance} '{def.identity}'"
+	end 'defs'
+	return text
+end 'symbolsText'
+
+function dataText(data DataSection) returns String
+	var text = "{data.pieces.joined(separator: " ")} |"
+	for byte in data.bytes 'bytes'
+		text = "{text} {byte}"
+	end 'bytes'
+	for i in 0 upto data.pieces.count() 'kinds'
+		text = "{text}\n piece {i} {data.readOnlyAt(i)} {data.wideAt(i)}"
+	end 'kinds'
+	for pointer in data.pointers 'pointers'
+		text = "{text}\n pointer {pointer.pos} {pointer.target} {pointer.addend}"
+	end 'pointers'
+	for word in data.depths 'depths'
+		text = "{text}\n depth {word.pos} {word.symbol}"
+	end 'depths'
+	return "{text}\n ends {data.ends.joined(separator: " ")}"
+end 'dataText'
+
+function foldText(fold LocalFold) returns String
+	return "{fold.kind.name} {fold.value} {fold.inData}"
+end 'foldText'
+
+// unitText is every table of u that anything after the emit reads, one entry to a line.
+function unitText(u CodeUnit) returns String
+	var text = "{u.origin} {u.preemptible}\ncode"
+	for byte in u.asm.code 'code'
+		text = "{text} {byte}"
+	end 'code'
+	for fixup in u.asm.dataFixups 'data'
+		text = "{text}\ndata fixup {fixup.kind.name} {fixup.pos} {fixup.dataOffset}"
+	end 'data'
+	for fixup in u.asm.importFixups 'imports'
+		text = "{text}\nimport fixup {fixup.kind.name} {fixup.pos} {fixup.name}"
+	end 'imports'
+	for fixup in u.asm.symbolFixups 'symbols'
+		text = "{text}\nsymbol fixup {fixup.kind.name} {fixup.pos} {fixup.symbol} {fixup.addend}"
+	end 'symbols'
+	text = "{text}\ndata {dataText(u.data)}\ncode symbols{symbolsText(u.codeSymbols)}\ndata symbols{symbolsText(u.dataSymbols)}"
+	for name in u.waitNames 'waits'
+		text = "{text}\nwait {name.symbol} {name.name}"
+	end 'waits'
+	for foreigner in u.foreignFunctions 'foreigners'
+		text = "{text}\nforeign {foreigner.symbol}"
+	end 'foreigners'
+	for s in u.sections 'sections'
+		text = "{text}\nsection {s.code} {s.symbolFixups} {s.dataFixups} {s.importFixups} {s.steps} {s.alignment} {s.walk.row(0)} {s.kind.name} {s.stackBytes} {s.stackKnown} {s.pushedBytes} {s.neverReturns}"
+	end 'sections'
+	for step in u.steps 'steps'
+		text = "{text}\nstep {step.at} {step.finish} {keptOpOf(step.op).tag.name}"
+	end 'steps'
+	for routine in u.needed.list 'needed'
+		text = "{text}\nneeds {routine.kind.name} {routine.ty} {routine.symbol} {u.needed.lookup(routine.kind, ty: routine.ty)}"
+	end 'needed'
+	text = "{text}\nrows {u.lineOffsets.joined(separator: " ")} | {u.lineSpans.joined(separator: " ")} |"
+	for continues in u.lineContinues 'continues'
+		text = "{text} {continues}"
+	end 'continues'
+	for origin in u.lineOrigins 'origins'
+		text = "{text}\norigin {origin.module} {origin.anchor} {origin.site}"
+	end 'origins'
+	text = "{text}\nsites {u.siteCallees.joined(separator: " ")} | {u.siteCalls.joined(separator: " ")}"
+	for frame in u.debugFrames 'frames'
+		text = "{text}\nframe {frame.start} {frame.size} {frame.params} {frame.prologue}"
+	end 'frames'
+	for local in u.debugLocals 'locals'
+		text = "{text}\nlocal {local.name} {local.ty} {local.kind.name} {local.value} {local.inData} {local.start} {local.stop} {local.second} {local.byRef} {local.body} {local.piece}"
+	end 'locals'
+	for held in u.debugHeld 'held'
+		text = "{text}\nheld {held.start} {held.stop} {held.offset} {foldText(held.base)} {foldText(held.element)}"
+	end 'held'
+	for place in u.debugPlaces 'places'
+		text = "{text}\nplace {place.at} {place.span} {place.when.name} {place.names.joined(separator: " ")} {place.bodies.joined(separator: " ")} {place.elements}"
+	end 'places'
+	for t in u.debugTypeRoots 'types'
+		text = "{text}\ntype {t} {u.debugRootAt.copied(t as Count).unwrap()}"
+	end 'types'
+	for slot in u.debugDatumAt.inKeyOrder() 'datums'
+		text = "{text}\ndebug datum {u.debugDatumAt.keyAt(slot)} {u.debugDatumAt.valueAt(slot)}"
+	end 'datums'
+	for slot in u.typeSymbols.inKeyOrder() 'typeSymbols'
+		text = "{text}\ntype symbol {u.typeSymbols.keyAt(slot)} {u.typeSymbols.valueAt(slot)}"
+	end 'typeSymbols'
+	for slot in u.routineSites.inKeyOrder() 'routineSites'
+		text = "{text}\nroutine site {u.routineSites.keyAt(slot)}"
+	end 'routineSites'
+	return "{text}\ndebug data {dataText(u.debugData)}\n"
+end 'unitText'
+
+// writeCode writes function n: a section of its own length, whose code calls a function and the system, and jumps.
+function writeCode(mutates u CodeUnit, n CaseNumber)
+	u.preemptible = n mod 2 == 0
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction("f{n}", instance: n == 2)
+	let past = u.asm.newLabel()
+	let jump = field(u)
+	u.asm.addLabelUse(past, kind: FixupKind.rel32, at: jump)
+	for _ in 0 to n 'length'
+		u.asm.code.push(n as Byte)
+	end 'length'
+	let call = field(u)
+	u.asm.addSymbolFixup(FixupKind.rel32, at: call, symbol: "g{n}", addend: n as Count)
+	let systemCall = field(u)
+	u.asm.addImportFixup(FixupKind.rel32, at: systemCall, name: "system{n mod 2}")
+	u.asm.bind(past)
+	u.alignSection(functionAlignment * (n + 1))
+	u.setSectionStack(n * wordBytes)
+	if n == 1 then u.setSectionNeverReturns()
+end 'writeCode'
+
+// field is a field of 32 bits at the end of u's code.
+function field(mutates u CodeUnit) returns Count
+	writeImm32(u.asm.code, value: 0)
+	return lastField32(u.asm.code)
+end 'field'
+
+function referTo(mutates u CodeUnit, dataOffset Count)
+	let at = field(u)
+	u.asm.addDataFixup(FixupKind.rel32, at: at, dataOffset: dataOffset)
+end 'referTo'
+
+// writeOnce writes the routine of symbol, whose code names a constant, the system and the entry of the runtime it goes to, where u has
+// not written it: what the selection does with a table or a thunk.
+function writeOnce(mutates u CodeUnit, symbol String, bits CaseNumber)
+	for def in u.codeSymbols 'written'
+		if def.symbol == symbol then return
+	end 'written'
+	u.addWaitName(symbol, name: "waits in {symbol}")
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(symbol, instance: true)
+	u.debugFrames.push(DebugFrame.make(u.asm.pos(), size: bits as Count, params: 0, prologue: 1))
+	RoutineOp.moveImm(rResult, imm: bits as FullRangeInt).emit(u, a: ast.TargetArch.x64)
+	RoutineOp.jumpSymbol("entry of {symbol}").emit(u, a: ast.TargetArch.x64)
+	let word = u.data.wordOffset(target.sum(bits as Count, b: 50))
+	referTo(u, dataOffset: word)
+	let systemCall = field(u)
+	u.asm.addImportFixup(FixupKind.rel32, at: systemCall, name: "system of {symbol}")
+end 'writeOnce'
+
+test 'the code, the sections, the symbols and the fixups of joined units are those of one unit'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeCode(u, n: n))
+end 'the code, the sections, the symbols and the fixups of joined units are those of one unit'
+
+// writeRoutines writes function n with a routine that every function asks for, one that each two do, and a constant that each names.
+function writeRoutines(mutates u CodeUnit, n CaseNumber)
+	writeCode(u, n: n)
+	let ref1 = u.data.wordOffset(n / 2)
+	referTo(u, dataOffset: ref1)
+	writeOnce(u, symbol: "every", bits: 3)
+	writeOnce(u, symbol: "pair {n / 2}", bits: n / 2)
+	writeOnce(u, symbol: "own {n}", bits: n)
+	writeCode(u, n: (n + joinedFunctions) mod 8)
+end 'writeRoutines'
+
+test 'a routine that functions of several units ask for is once in the joined unit, and what follows it moves up'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeRoutines(u, n: n))
+end 'a routine that functions of several units ask for is once in the joined unit, and what follows it moves up'
+
+test 'two things under the symbol of one routine or one constant are both in the joined unit, for the link to stop at'
+	var first = CodeUnit.new()
+	writeOnce(first, symbol: "table", bits: 1)
+	first.dataSymbols.push(SymbolDef.make("constant", offset: first.data.reserve(wordBytes, constant: false), instance: true))
+	var second = CodeUnit.new()
+	writeOnce(second, symbol: "table", bits: 2)
+	second.dataSymbols.push(SymbolDef.make("constant", offset: layOutText(second.data, text: "another"), instance: true))
+	first.asm.endLabels()
+	second.asm.endLabels()
+	var join = UnitJoin.empty()
+	join.append(first)
+	join.append(second)
+	let both = join.finish()
+	table.assertEqStr(symbolsText(both.codeSymbols), expected: "\n table at 0 true ''\n table at {both.sections.get(1).code} true ''", label: "the routines")
+	table.assertEqStr("{both.dataSymbols.count()} at {both.dataSymbols.get(0).offset} and {both.dataSymbols.get(1).offset}", expected: "2 at 8 and 24", label: "the constants")
+end 'two things under the symbol of one routine or one constant are both in the joined unit, for the link to stop at'
+
+// writeAsked writes function n, which asks the data for something of every kind, shared by some functions and its own.
+function writeAsked(mutates u CodeUnit, n CaseNumber)
+	writeCode(u, n: n)
+	let odd = n mod 2
+	let ref2 = u.data.wordOffset(odd)
+	referTo(u, dataOffset: ref2)
+	u.defineData("global {n}", size: n * 3 + 1)
+	let ref3 = u.data.vectorOffset(odd, high: 7)
+	referTo(u, dataOffset: ref3)
+	let ref4 = u.data.textOffset("a text of the functions {odd}")
+	referTo(u, dataOffset: ref4)
+	let ref5 = u.data.textOffset("the text of {n}")
+	referTo(u, dataOffset: ref5)
+	let ref6 = u.data.inlineOffset("in {odd}", first: 11, second: odd)
+	referTo(u, dataOffset: ref6)
+	let ref7 = u.data.countedTextOffset("counted{"!" if n > 1 else ""}")
+	referTo(u, dataOffset: ref7)
+	let ref8 = u.data.vectorOffset(n as Count, high: 8)
+	referTo(u, dataOffset: ref8)
+	let ref9 = u.data.stackDepthOffset("f{odd}")
+	referTo(u, dataOffset: ref9)
+	u.defineConstantZeros("zeros {n}", size: 5)
+end 'writeAsked'
+
+test 'the data of joined units holds each word, vector, text and depth once and in the order they were first asked for'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeAsked(u, n: n))
+end 'the data of joined units holds each word, vector, text and depth once and in the order they were first asked for'
+
+// boxedText is a constant whose value is its second box, which holds a text by its address, after a box that names the second.
+function boxedText(symbol String, text String) returns ir.Datum
+	var d = ir.Datum.make(symbol.clone())
+	d.words.push(ir.DatumWord.make(ir.DatumPart.box, value: 1))
+	d.words.push(ir.DatumWord.make(ir.DatumPart.text, value: 0))
+	d.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: 0, count: 1))
+	d.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: 1, count: 1))
+	d.texts.push(text.clone())
+	d.root = 1
+	return d
+end 'boxedText'
+
+// writeConstants writes function n, which names a constant that others name, after what only it lays out.
+function writeConstants(mutates u CodeUnit, n CaseNumber)
+	writeCode(u, n: n)
+	let ref10 = u.data.wordOffset(target.sum(n as Count, b: 100))
+	referTo(u, dataOffset: ref10)
+	u.defineDatumOnce(boxedText("constant {n / 2}", text: "a text that no String holds in its words, {n / 2}"))
+	u.defineDatumOnce(boxedText("own constant {n}", text: "a text that no String holds in its words, of {n}"))
+end 'writeConstants'
+
+test 'a constant under a symbol is once in the joined unit, and the addresses in the others move with them'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeConstants(u, n: n))
+end 'a constant under a symbol is once in the joined unit, and the addresses in the others move with them'
+
+// writeNamed writes function n, which asks for the routines of types and names types and places of sanitized reads.
+function writeNamed(mutates u CodeUnit, n CaseNumber)
+	writeCode(u, n: n)
+	for ty in [n / 2, target.sum(n as Count, b: 10)] 'types'
+		let t = try ty as ast.TypeID otherwise panic("a type of a case")
+		for kind in [RoutineKind.copyRoutine, RoutineKind.dropRoutine] 'kinds'
+			if not u.needed.symbols.known(kind, ty: t).isSome() 'asked'
+				u.needed.symbols.remember(kind, ty: t, symbol: "{kind.name} {ty}")
+				u.needed.list.push(TypeRoutine.make(kind, ty: t, symbol: "{kind.name} {ty}"))
+			end 'asked'
+		end 'kinds'
+		if not u.typeSymbols.has(ty) 'named'
+			u.typeSymbols.insert(ty, value: "type {ty}")
+			var def = SymbolDef.make("type {ty}", offset: u.data.reserve(wordBytes, constant: false), instance: true)
+			def.identity = "identity {ty}"
+			u.dataSymbols.push(def)
+		end 'named'
+	end 'types'
+	let before = u.codeSymbols.count()
+	writeOnce(u, symbol: "reads", bits: 1)
+	if u.codeSymbols.count() > before then _ = u.routineSite()
+end 'writeNamed'
+
+test 'the routines, the type names and the sites that several units name are the joined one once each, in the order they were first named'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeNamed(u, n: n))
+end 'the routines, the type names and the sites that several units name are the joined one once each, in the order they were first named'
+
+// sitesOfCase are n inline sites, each called from the one before it, the first from the function.
+function sitesOfCase(n CaseNumber, mutates origins ir.SpanOrigins) returns ir.InlineSiteList
+	origins.push(ir.SpanOrigin.make(1, anchor: n as Count, site: ir.ownBody))
+	var sites = ir.InlineSiteList.create(0)
+	for s in 0 upto n 'sites'
+		sites.push(ir.InlineSite.make(0 as ast.FuncID, name: "", call: ir.spanAtOrigin(s as Count, delta: s as diag.U32)))
+		origins.push(ir.SpanOrigin.make(2, anchor: target.sum(n as Count, b: s as Count), site: s + 1))
+	end 'sites'
+	return sites
+end 'sitesOfCase'
+
+// writeDebug writes function n with rows in its body and in the copies of n callees, a frame, locals of types that others have, some of
+// constants laid out for the sidecar, held elements and a statement's place.
+function writeDebug(mutates u CodeUnit, n CaseNumber)
+	writeOnce(u, symbol: "every", bits: 3)
+	var origins = ir.SpanOrigins.create(0)
+	let sites = sitesOfCase(n, origins: origins)
+	var callees = ast.StringList.create(0)
+	for s in 0 upto n 'callees'
+		callees.push("callee {n} {s}")
+	end 'callees'
+	u.addSites(callees, sites: sites, origins: origins)
+	let start = u.asm.pos()
+	writeCode(u, n: n)
+	u.startRows()
+	for o in 0 upto origins.count() 'rows'
+		u.noteSpan(ir.spanAtOrigin(o, delta: 5), at: u.asm.pos(), continues: o == 1)
+		u.asm.code.push(9)
+	end 'rows'
+	let finish = u.asm.pos()
+	u.debugFrames.push(DebugFrame.make(start, size: n as Count, params: 1, prologue: 2))
+	let shown = figureOf(u.debugData.textOffset("the shown text of the functions {n / 2}"))
+	let boxed = figureOf(u.debugDatumOffset(boxedText("shown {n mod 2}", text: "a text that no String holds in its words, {n mod 2}")))
+	let bits = figureOf(u.debugData.wordOffset(n as Count))
+	let types = [u.debugTypeOf(try target.sum(20, b: n mod 2) as ast.TypeID otherwise panic("a type of a case")), u.debugTypeOf(try target.sum(30, b: n as Count) as ast.TypeID otherwise panic("a type of a case"))].clone()
+	u.debugLocals.push(DebugLocal.make("whole", ty: table.itemAt(types, at: 0), kind: mxdbg.MxdbgLocKind.constantAddress, value: shown, inData: true, start: start, stop: finish, second: false, byRef: false, body: u.unitBody(ir.ownBody), piece: ir.noPiece))
+	u.debugLocals.push(DebugLocal.make("copied", ty: table.itemAt(types, at: 1), kind: mxdbg.MxdbgLocKind.register, value: 3, inData: false, start: target.sum(start, b: 1), stop: finish, second: true, byRef: true, body: u.unitBody(n as Count), piece: 8))
+	u.debugHeld.push(DebugHeld.make(start, stop: finish, offset: 16, base: LocalFold.make(mxdbg.MxdbgLocKind.constantAddress, value: boxed, inData: true), element: LocalFold.make(mxdbg.MxdbgLocKind.constant, value: bits, inData: true)))
+	var place = DebugPlace.make(target.sum(start, b: 1), span: ir.movedSpan(ir.spanAtOrigin(n as Count, delta: 6), base: u.originBase), when: mxdbg.MxdbgPlaceWhen.taken)
+	place.unsettle("copied", body: u.unitBody(n as Count))
+	u.debugPlaces.push(place)
+	writeOnce(u, symbol: "pair {n mod 2}", bits: n mod 2)
+end 'writeDebug'
+
+test 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeDebug(u, n: n))
+end 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'

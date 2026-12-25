@@ -83,3 +83,45 @@ test 'the number of what a stage before the bodies composes stays where the bodi
 		if composedStage(composedIndex(stage).unwrap()) >= basisEnd.ordinal then panic("a brand composed before the bodies is one of the bodies")
 	end 'published'
 end 'the number of what a stage before the bodies composes stays where the bodies compose more, and a brand composed twice is one'
+
+// arraysIn makes in ms the arrays of each of elements, and gives their handles, each after a space.
+function arraysIn(mutates ms ModuleState, p Project, elements TypeIDList) returns String
+	var text = ""
+	for element in elements 'elements'
+		text = "{text} {instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: TypeIDList from [element])}"
+	end 'elements'
+	return text
+end 'arraysIn'
+
+test 'the types that two workers beside a task made are its own once each, in the order one worker makes them'
+	var alone = Project.new("", home: Home.none(), target: knownTargets().get(0).clone())
+	var shared = Project.new("", home: Home.none(), target: knownTargets().get(0).clone())
+	var one = lendProject(alone)
+	var task = lendProject(shared)
+	let inner = instantiateType(one.types, reads: alone.types, origin: alone.builtins.arrayOrigin, args: TypeIDList from [alone.builtins.cStringTy])
+	table.assertEqStr("{instantiateType(task.types, reads: shared.types, origin: shared.builtins.arrayOrigin, args: TypeIDList from [shared.builtins.cStringTy])}", expected: "{inner}", label: "the type both begin with")
+	let first = TypeIDList from [inner, alone.builtins.characterTy]
+	let second = TypeIDList from [alone.builtins.characterTy, alone.builtins.boolTy, inner]
+	let shapes = segmentList(one.types.phase, kind: shapeTypes)
+	let before = one.types.listLength(shapes)
+	let handles = "{arraysIn(one, p: alone, elements: first)}{arraysIn(one, p: alone, elements: second)}"
+	var left = stateBeside(task)
+	var right = stateBeside(task)
+	table.assertEqStr("{arraysIn(left, p: shared, elements: first)}{arraysIn(right, p: shared, elements: second)}", expected: handles, label: "the handles two workers give")
+	table.assertEqStr("{task.types.listLength(shapes)}", expected: "{before}", label: "the task's types while its workers run")
+	let leftMade = shapesBeside(left, ms: task)
+	let rightMade = shapesBeside(right, ms: task)
+	giveShapes(task, made: leftMade)
+	giveShapes(task, made: rightMade)
+	var want = ""
+	var got = ""
+	for i in 0 upto one.types.listLength(shapes) 'alone'
+		want = "{want} {one.types.entryIn(shapes, index: i).id}"
+	end 'alone'
+	for i in 0 upto task.types.listLength(shapes) 'shared'
+		got = "{got} {task.types.entryIn(shapes, index: i).id}"
+	end 'shared'
+	table.assertEqStr(got, expected: want, label: "the types the task holds")
+	table.assertEqStr(arraysIn(task, p: shared, elements: second), expected: arraysIn(one, p: alone, elements: second), label: "the handles the task finds them by")
+	table.assertEqStr("{task.types.listLength(shapes)}", expected: "{one.types.listLength(shapes)}", label: "the task's types once it found them")
+end 'the types that two workers beside a task made are its own once each, in the order one worker makes them'

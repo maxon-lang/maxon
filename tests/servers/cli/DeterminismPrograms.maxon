@@ -92,14 +92,25 @@ end 'modulesProgramFiles'
 // processors splits its optimizer's passes and the parts of its debug info over them (table.worthwhileShares).
 let SplitFunctions = 1000
 
+// CrossedEvery is how many of those functions lie between two that share with others what a module makes once: the table of an interface
+// value, the thunk of a coroutine, a text and a constant.
+let CrossedEvery = 25
+
+let CrossedDecls = "\ninterface Step\n\tfunction stepped(n Rung) returns Rung\nend 'Step'\n\ntype Up implements Step\n\tvar by as Rung\n\n\tstatic function of(by Rung) returns Self\n\t\treturn Self\{by: by\}\n\tend 'of'\n\n\tfunction stepped(n Rung) returns Rung\n\t\treturn (n + by) mod 1000\n\tend 'stepped'\nend 'Up'\n\ntype Named implements Step\n\tvar name as String\n\n\tstatic function of(consumes name String) returns Self\n\t\treturn Self\{name: name\}\n\tend 'of'\n\n\tfunction stepped(n Rung) returns Rung\n\t\treturn (n + (name.byteLength() mod 100)) mod 1000\n\tend 'stepped'\nend 'Named'\n\nfunction stepOf(n Rung) returns Step\n\tif n mod 2 == 0 then return Up.of(n)\n\treturn Named.of(\"a step whose name no String holds in its words\")\nend 'stepOf'\n\nfunction slow(n Rung) returns Rung\n\tprint(\"\")\n\treturn n\nend 'slow'\n"
+
 // splitModuleFile is a module beside those of modulesProgramFiles, which main calls: SplitFunctions functions that each call the
-// one before it.
+// one before it, and the crossed ones among them.
 public function splitModuleFile() returns harness.TreeFile
-	var parts = ["public typealias Rung = int(0 to 1000000)\n\nfunction rung0(n Rung) returns Rung\n\treturn n\nend 'rung0'\n"].clone()
+	var parts = ["public typealias Rung = int(0 to 1000000)\n{CrossedDecls}\nfunction rung0(n Rung) returns Rung\n\treturn n\nend 'rung0'\n"].clone()
+	var crossed = "0"
 	for i in 1 to SplitFunctions 'rungs'
 		parts.push("\nfunction rung{i}(n Rung) returns Rung\n\tvar sum = n mod 1000\n\tfor k in 0 upto {i mod 7 + 2} 'trips'\n\t\tsum = (sum * {i} + k) mod 1000\n\t\tif k mod 2 == {i mod 2} then sum = (sum + {i mod 11}) mod 1000\n\tend 'trips'\n\treturn (sum + rung{i - 1}(n)) mod 1000\nend 'rung{i}'\n")
+		if i mod CrossedEvery == 0 'crossed'
+			parts.push("\nfunction crossed{i}(n Rung) returns Rung\n\tlet named = Named.of(\"the text of the crossed functions {i mod 3}\") as Step\n\tlet up = Up.of({i mod 5}) as Step\n\tlet later = async slow(n mod 1000)\n\tlet added = function(m Rung) gives (named.stepped(m mod 1000) + up.stepped(n mod 1000)) mod 1000\n\treturn (added(await later) + stepOf(n).stepped(1)) mod 1000\nend 'crossed{i}'\n")
+			crossed = "{crossed} + crossed{i}(n)"
+		end 'crossed'
 	end 'rungs'
-	parts.push("\npublic function climbed(n Rung) returns Rung\n\treturn rung{SplitFunctions}(n)\nend 'climbed'\n")
+	parts.push("\npublic function climbed(n Rung) returns Rung\n\treturn (rung{SplitFunctions}(n) + {crossed}) mod 1000\nend 'climbed'\n")
 	return harness.TreeFile.make("ladder/ladder.maxon", content: harness.joined(parts, separator: ""))
 end 'splitModuleFile'
 

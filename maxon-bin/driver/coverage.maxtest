@@ -86,6 +86,15 @@ function builtSidecar(source String, of String, coverage bool, target ast.Target
 	return reader
 end 'builtSidecar'
 
+// builtOn builds source, the program named of, in made on the library that shared holds, and gives the path of its executable.
+function builtOn(shared SharedRuntime, made TestDirectory, source String, of String, options Options) returns String
+	var errs = diag.ErrorList.create(0)
+	let exe = stagedExecutable(made.path, name: of, target: options.target)
+	_ = compileSourceWith(shared, path: "{of}.maxon", text: source, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("{of} does not compile: {joinErrors(errs)}")
+	return exe
+end 'builtOn'
+
 // sidecarBuildIn builds source, the program named of, in made for target (stagedExecutable), with coverage where asked and on a
 // runtime given switches, and reads its sidecar.
 function sidecarBuildIn(made TestDirectory, source String, of String, target ast.Target, coverage bool, consumes switches ast.RuntimeSwitches) returns mxdbg.MxdbgReader
@@ -94,11 +103,7 @@ function sidecarBuildIn(made TestDirectory, source String, of String, target ast
 	options.coverage = coverage
 	options.runtimeSwitches = switches
 	options.target = target.clone()
-	let shared = compiledRuntime(options)
-	var errs = diag.ErrorList.create(0)
-	let exe = stagedExecutable(made.path, name: of, target: target)
-	_ = compileSourceWith(shared, path: "{of}.maxon", text: source, output: exe, options: options, errs: errs)
-	if errs.count() > 0 then panic("{of} does not compile: {joinErrors(errs)}")
+	let exe = builtOn(compiledRuntime(options), made: made, source: source, of: of, options: options)
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(r, _) gives r
 		refused(reason) gives panic("the sidecar of {of} was refused: {reason}")

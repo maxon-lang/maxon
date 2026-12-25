@@ -1,0 +1,106 @@
+// A compile that splits the functions of every module into shares for its emit (Options.splitsEmit) held to one that emits each module in one
+// run: the runtime, the library, the programs of the corpus below and crossedProgram. Their functions share constants, tables of
+// interface values and thunks, start services and coroutines, and hold closures and copies of callees, and one program has a hot loop
+// that only its source form decides on.
+
+let sharingPrograms = [crossedName, "a-coroutine-and-a-service-given-many-float-and-string-arguments-get-each-as-what-it-is", "a-generic-service-stopped-with-messages-waiting-drops-each-once", "clones-every-part-beside-the-one-that-leads-back", "constants-that-read-one-another-again-are-each-lowered-once", "a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized"]
+
+// crossedName is the program that crossedProgram writes, whose functions, more than the shares, each name what a module makes once: the
+// table of an interface value, the thunk of a coroutine and the routine that drops its argument, a text and a constant record.
+let crossedName = "crossed"
+
+function crossedProgram() returns String
+	var text = "typealias Num = int(0 to 1000000)\n\ninterface Step\n\tfunction stepped(n Num) returns Num\nend 'Step'\n\ntype Up implements Step\n\tvar by as Num\n\tvar name as String\n\n\tstatic function of(by Num, name String) returns Self\n\t\treturn Self\{by: by, name: name.clone()\}\n\tend 'of'\n\n\tfunction stepped(n Num) returns Num\n\t\treturn (n + by + name.byteLength() mod 100) mod 1000\n\tend 'stepped'\nend 'Up'\n\nfunction slow(consumes name String, n Num) returns String\n\tprint(\"\")\n\treturn \"\{name\} \{n\}\"\nend 'slow'\n"
+	var calls = ""
+	for i in 0 upto 20 'functions'
+		text = "{text}\nfunction crossed{i}(n Num) returns Num\n\tlet up = Up.of({i mod 3}, name: \"a name that no String holds in its words\") as Step\n\tlet later = async slow(\"a text of the functions {i mod 4}\", n: n)\n\tlet added = function(m Num) gives (up.stepped(m mod 1000) + n) mod 1000\n\tlet told = await later\n\tprint(\"\{told\} \{0.1\}\\n\")\n\treturn added(told.byteLength() mod 1000)\nend 'crossed{i}'\n"
+		calls = "{calls}\tprint(\"\{crossed{i}({i})\}\\n\")\n"
+	end 'functions'
+	return "{text}\nfunction main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n"
+end 'crossedProgram'
+
+function sourceOfProgram(name String) returns String
+	if name == crossedName then return crossedProgram()
+	return try File.readText(FilePath.init("../../tests/run/{name}.maxon")) otherwise panic("the program {name} cannot be read")
+end 'sourceOfProgram'
+
+// builtParts builds each of names on a runtime and a library made by options, and gives the bytes of each executable and of its
+// debug info where it has any.
+function builtParts(made TestDirectory, names ast.StringList, options Options) returns Array with ByteArray
+	let shared = compiledRuntime(options)
+	var parts = Array.create(0) as Array with ByteArray
+	for name in names 'programs'
+		let exe = builtOn(shared, made: made, source: sourceOfProgram(name), of: name, options: options)
+		parts.push(fileBytes(exe))
+		if options.debugInfo then parts.push(fileBytes(mxdbg.sidecarPathOf(exe)))
+	end 'programs'
+	return parts
+end 'builtParts'
+
+// SplitKind is a kind of build, which differs from the others in what the emit adds to each function.
+enum SplitKind
+	verified
+	counted
+	sanitized
+	arm64
+end 'SplitKind'
+
+// requireSplitAlike holds the builds of names of the kind and of the same with the emit split to the same bytes.
+function requireSplitAlike(kind SplitKind, names ast.StringList)
+	let of = kind.name
+	var made = TestDirectory.make("split-emit", of: of)
+	var options = testBuildOptions(made.process.options(project.findHome()))
+	options.debugInfo = true
+	match kind 'kind'
+		verified then options.verifyIr = true
+		counted then options.coverage = true
+		sanitized then options.runtimeSwitches.sanitizes = true
+		arm64 then options.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	end 'kind'
+	let whole = builtParts(made, names: names, options: options)
+	options.splitsEmit = true
+	let shares = builtParts(made, names: names, options: options)
+	for (at, part) in whole.enumerated() 'parts'
+		let differs = differingOffset(part, other: try shares.get(at) otherwise panic("{of}: a split build of fewer parts"))
+		if differs.isSome() then panic("{of}: part {at} of the builds of {names.joined(separator: ", ")} differs at {differs.unwrap()} where the emit is split into shares")
+	end 'parts'
+	made.ended()
+end 'requireSplitAlike'
+
+test 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
+	requireSplitAlike(SplitKind.verified, names: sharingPrograms)
+end 'a build whose emit splits every module writes the executables and the debug info that one with no split does'
+
+test 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
+	let two = [crossedName, table.itemAt(sharingPrograms, at: 1).clone()]
+	requireSplitAlike(SplitKind.counted, names: two)
+	requireSplitAlike(SplitKind.sanitized, names: two)
+	requireSplitAlike(SplitKind.arm64, names: two)
+end 'a build of counted code, of sanitized code and for arm64 is the same with its emit split'
+
+// refusedLoops is a program of two functions that each hold a loop past x64's registers, one of them generic with two instances.
+function refusedLoops() returns String
+	let path = "../../tests/errors/a-hot-loop-in-a-generic-function-is-refused-once-at-the-function.maxon"
+	let source = try File.readText(FilePath.init(path)) otherwise panic("{path} cannot be read")
+	let parts = source.split("function noCall")
+	let after = "function noCall{try parts.get(1) otherwise panic("{path} holds no function noCall")}"
+	let one = "{table.itemAt(after.split("end 'noCall'"), at: 0)}end 'noCall'\n\n"
+	return source.replace("function main()", with: "{one.replace("noCall", with: "another")}function main()").replace("	return 0", with: "	print(\"\{another(true)\}\\n\")\n	return 0")
+end 'refusedLoops'
+
+test 'the loops that a program is refused for are told alike and in one order where the emit is split'
+	var made = TestDirectory.make("split-emit", of: "refused")
+	var options = testBuildOptions(made.process.options(project.findHome()))
+	options.target = ast.Target.linuxX64()
+	var told = ast.StringList.create(0)
+	for split in [false, true] 'emits'
+		options.splitsEmit = split
+		var errs = diag.ErrorList.create(0)
+		let exe = stagedExecutable(made.path, name: "refused", target: options.target)
+		_ = compileSourceWith(compiledRuntime(options), path: "refused.maxon", text: refusedLoops(), output: exe, options: options, errs: errs)
+		if errs.count() != 2 then panic("a program of two functions with a loop past the registers is refused for {errs.count()}: {joinErrors(errs)}")
+		told.push(joinErrors(errs))
+	end 'emits'
+	table.assertEqStr(table.itemAt(told, at: 1), expected: table.itemAt(told, at: 0), label: "the refusals of a split emit")
+	made.ended()
+end 'the loops that a program is refused for are told alike and in one order where the emit is split'

@@ -44,14 +44,17 @@ function definitionDifference(links LinkUnitList, units LinkUnits, one LinkTarge
 	let l = try links.get(one.unit) otherwise panic("links: index out of range")
 	let ol = try links.get(other.unit) otherwise panic("links: index out of range")
 	if one.kind == LinkTargetKind.linkData 'data'
-		return dataDifference(l, u: units.at(one.unit), at: one.offset, ol: ol, ou: units.at(other.unit), otherAt: other.offset)
+		return dataDifference(units.at(one.unit).data, at: one.offset, od: units.at(other.unit).data, otherAt: other.offset)
 	end 'data'
 	if loweredAlike(oneDef.lowered, other: otherDef.lowered) 'alike'
 		// Which code keeps a frame record is what a pass made of it, and the link maps the copy it keeps.
 		if l.sectionAt(one.part).walk.isProgram() != ol.sectionAt(other.part).walk.isProgram() then return Option.some(preemptibleDifference)
 		return Option.none
 	end 'alike'
-	let difference = codeDifference(l, u: units.at(one.unit), t: one, ol: ol, ou: units.at(other.unit), other: other)
+	let begin = l.sectionAt(one.part)
+	let otherBegin = ol.sectionAt(other.part)
+	var difference = codeDifference(units.at(one.unit), begin: begin, finish: l.sectionAt(table.successor(one.part)), ou: units.at(other.unit), otherBegin: otherBegin, otherFinish: ol.sectionAt(table.successor(other.part)))
+	if not difference.isSome() and after(begin.code, at: one.offset) != after(otherBegin.code, at: other.offset) then difference = Option.some("they start at different places of their sections")
 	if isShared(oneDef.lowered) or isShared(otherDef.lowered) then return Option.some(loweredText(difference))
 	return difference
 end 'definitionDifference'
@@ -95,18 +98,13 @@ function after(start Count, at Count) returns Count
 	return try at - start otherwise panic("link: a place before the part that holds it")
 end 'after'
 
-// codeDifference is what tells the section of the unit u that holds t from the section of ou that holds other. The names their code refers to
-// come first, since they say the most of where the two part.
-function codeDifference(l LinkUnit, u CodeUnit, t LinkTarget, ol LinkUnit, ou CodeUnit, other LinkTarget) returns Option with String
-	let begin = l.sectionAt(t.part)
-	let finish = l.sectionAt(table.successor(t.part))
-	let otherBegin = ol.sectionAt(other.part)
-	let otherFinish = ol.sectionAt(table.successor(other.part))
+// codeDifference is what tells the section of the unit u from begin up to the one after it, finish, from that of ou from otherBegin up to
+// otherFinish. The names their code refers to come first, since they say the most of where the two part.
+function codeDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou CodeUnit, otherBegin CodeSection, otherFinish CodeSection) returns Option with String
 	let references = symbolDifference(u, begin: begin, finish: finish, ou: ou, otherBegin: otherBegin, otherFinish: otherFinish)
 	if references.isSome() then return references
 	let imports = importDifference(u, begin: begin, finish: finish, ou: ou, otherBegin: otherBegin, otherFinish: otherFinish)
 	if imports.isSome() then return imports
-	if after(begin.code, at: t.offset) != after(otherBegin.code, at: other.offset) then return Option.some("they start at different places of their sections")
 	if begin.kind != otherBegin.kind then return Option.some("their code is of different kinds")
 	if begin.alignment != otherBegin.alignment then return Option.some("one starts on a boundary of {begin.alignment} bytes and the other of {otherBegin.alignment}")
 	if begin.walk.isProgram() != otherBegin.walk.isProgram() then return Option.some(preemptibleDifference)
@@ -126,7 +124,7 @@ function codeDifference(l LinkUnit, u CodeUnit, t LinkTarget, ol LinkUnit, ou Co
 		let ref = u.asm.dataFixupAt(target.sum(begin.dataFixups, b: i))
 		let otherRef = ou.asm.dataFixupAt(target.sum(otherBegin.dataFixups, b: i))
 		if ref.kind != otherRef.kind or after(begin.code, at: ref.pos) != after(otherBegin.code, at: otherRef.pos) then return Option.some("they refer to data at different places")
-		let read = dataDifference(l, u: u, at: ref.dataOffset, ol: ol, ou: ou, otherAt: otherRef.dataOffset)
+		let read = dataDifference(u.data, at: ref.dataOffset, od: ou.data, otherAt: otherRef.dataOffset)
 		if read.isSome() then return read
 	end 'data'
 	return Option.none
@@ -207,57 +205,53 @@ function stepBytes(u CodeUnit, begin CodeSection, finish CodeSection) returns By
 	return w.bytes.clone()
 end 'stepBytes'
 
-// dataDifference is what tells the piece of data of the unit u that holds the offset at, and the place in it, from the piece of ou that
-// holds otherAt.
-function dataDifference(l LinkUnit, u CodeUnit, at Count, ol LinkUnit, ou CodeUnit, otherAt Count) returns Option with String
-	let piece = containing(l.pieces, offset: at)
-	let otherPiece = containing(ol.pieces, offset: otherAt)
-	let begin = l.pieceAt(piece)
-	let finish = l.pieceAt(table.successor(piece))
-	let otherBegin = ol.pieceAt(otherPiece)
-	let otherFinish = ol.pieceAt(table.successor(otherPiece))
+// dataDifference is what tells the piece of data that holds the offset at, and the place in it, from the piece of od that holds
+// otherAt.
+function dataDifference(data DataSection, at Count, od DataSection, otherAt Count) returns Option with String
+	let (piece, begin, finish) = data.pieceHolding(at)
+	let (otherPiece, otherBegin, otherFinish) = od.pieceHolding(otherAt)
 	if after(begin, at: at) != after(otherBegin, at: otherAt) then return Option.some("they name different places of their data")
-	if l.readOnlyAt(piece) != ol.readOnlyAt(otherPiece) or l.wideAt(piece) != ol.wideAt(otherPiece) then return Option.some("the link places their data differently")
+	if data.readOnlyAt(piece) != od.readOnlyAt(otherPiece) or data.wideAt(piece) != od.wideAt(otherPiece) then return Option.some("the link places their data differently")
 	let size = after(begin, at: finish)
 	let otherSize = after(otherBegin, at: otherFinish)
 	let shared = size if size < otherSize else otherSize
-	let sized = holdsPadding(u.data.bytes, begin: target.sum(begin, b: shared), finish: finish) and holdsPadding(ou.data.bytes, begin: target.sum(otherBegin, b: shared), finish: otherFinish)
+	let sized = holdsPadding(data.bytes, begin: target.sum(begin, b: shared), finish: finish) and holdsPadding(od.bytes, begin: target.sum(otherBegin, b: shared), finish: otherFinish)
 	if not sized then return Option.some("one is {size} bytes of data and the other {otherSize}")
-	if not sameRun(u.data.bytes, at: begin, other: ou.data.bytes, otherAt: otherBegin, count: shared) then return Option.some("their data differs")
-	var i = firstPointer(u, offset: begin)
-	var j = firstPointer(ou, offset: otherBegin)
-	let last = firstPointer(u, offset: finish)
-	if after(i, at: last) != after(j, at: firstPointer(ou, offset: otherFinish)) then return Option.some("one holds more addresses than the other")
+	if not sameRun(data.bytes, at: begin, other: od.bytes, otherAt: otherBegin, count: shared) then return Option.some("their data differs")
+	var i = firstPointer(data, offset: begin)
+	var j = firstPointer(od, offset: otherBegin)
+	let last = firstPointer(data, offset: finish)
+	if after(i, at: last) != after(j, at: firstPointer(od, offset: otherFinish)) then return Option.some("one holds more addresses than the other")
 	while i < last 'pointers'
-		let pointer = try u.data.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
-		let otherPointer = try ou.data.pointers.get(j) otherwise panic("DataSection.pointers: an index past the end")
+		let pointer = try data.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
+		let otherPointer = try od.pointers.get(j) otherwise panic("DataSection.pointers: an index past the end")
 		if after(begin, at: pointer.pos) != after(otherBegin, at: otherPointer.pos) or after(begin, at: pointer.target) != after(otherBegin, at: otherPointer.target) or pointer.addend != otherPointer.addend 'pointer'
 			return Option.some("they hold different addresses")
 		end 'pointer'
 		i = table.successor(i)
 		j = table.successor(j)
 	end 'pointers'
-	if depthsOf(u, begin: begin, finish: finish) != depthsOf(ou, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the stack depths of different functions")
+	if depthsOf(data, begin: begin, finish: finish) != depthsOf(od, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the stack depths of different functions")
 	return Option.none
 end 'dataDifference'
 
-// firstPointer is the first pointer of the data of the unit u at offset or after.
-function firstPointer(u CodeUnit, offset Count) returns Count
-	let (first, _) = u.data.pointers.binarySearchBy(function(pointer DataPointer) gives Ordering.lessThan if pointer.pos < offset else Ordering.greaterThan)
+// firstPointer is the first pointer of the data at offset or after.
+function firstPointer(data DataSection, offset Count) returns Count
+	let (first, _) = data.pointers.binarySearchBy(function(pointer DataPointer) gives Ordering.lessThan if pointer.pos < offset else Ordering.greaterThan)
 	return first as Count
 end 'firstPointer'
 
 // depthsOf names the functions whose stack depths the link writes in the data from begin up to finish, each after its place there.
-function depthsOf(u CodeUnit, begin Count, finish Count) returns String
+function depthsOf(data DataSection, begin Count, finish Count) returns String
 	var text = ""
-	for word in u.data.depths 'depths'
+	for word in data.depths 'depths'
 		if word.pos >= begin and word.pos < finish then text = "{text}{after(begin, at: word.pos)} {word.symbol}\n"
 	end 'depths'
 	return text
 end 'depthsOf'
 
-// holdsPadding is whether the bytes from begin up to finish can be the zeros before the piece after them (DataSection.startPiece,
-// DataSection.vectorOffset), which the last piece of a unit's data has none of.
+// holdsPadding is whether the bytes from begin up to finish can be the zeros before the piece after them (DataSection.startPieceOf),
+// which the last piece of a unit's data has none of.
 function holdsPadding(bytes ByteArray, begin Count, finish Count) returns bool
 	if after(begin, at: finish) >= vectorAlignment then return false
 	for i in begin upto finish 'zeros'
