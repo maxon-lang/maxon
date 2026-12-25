@@ -1700,6 +1700,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 20:04:08 | a7e870bf | A case holds the narrow members of a record by value, and a bool of C's by its byte | 459055 | 8653 | 7572 | 7324 | 21800228 | 1711.9 | 1802.3 | eric-pc x64-windows | Lint +60.1% since f6d02133 | 4453 | 106406 | 1.4 | 2.4 | 2.3 | 31551 | — | 216620584881 (index 93.589480, 25116983) |
 | 2026-12-25 20:27:22 | 6aa93651 | dupescan reports a cover of the alike places, so that a file of generated rows ends | 459136 | 8671 | 7425 | 7428 | 21804132 | 1711.1 | 1799.5 | eric-pc x64-windows | Lint +58.6% since f6d02133 | 4448 | 106406 | 2.1 | 1.2 | 1.2 | 31243 | — | 216785980474 (index 93.607193, a7e870bf) |
 | 2026-12-25 20:38:18 | 56ff3c13 | The test of what computing does holds a tuple assignment's declaring and discarding targets, and a field it assigns | 459136 | 8620 | 7528 | 7321 | 21804132 | 1696.3 | 1786.9 | eric-pc x64-windows | Lint +62.2% since f6d02133 | 4479 | 106406 | 0.9 | 1.6 | 0.9 | 31970 | — | 216539501927 (index 93.547162, 6aa93651) |
+| 2026-12-25 20:39:31 | 214d3d05 | A method passes on a scalar lent to be read, a borrowed view holds only what the returns lie in, and an error in a lender refuses no caller | 459265 | 8599 | 7559 | 7388 | 21810724 | 1695.9 | 1783.5 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4440 | 106406 | 2.1 | 2.0 | 1.4 | 31531 | — | 216574979807 (index 93.608240, 56ff3c13) |
 
 ## Accepted rises
 
@@ -2559,6 +2560,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 20:04:08 | a7e870bf | eric-pc x64-windows | 6 | 49587985 | 10746.5 | 13796 | 1117.4 | 1.998 | 2.39 | 1.84 | — | 32888445 | 2.000 |
 | 2026-12-25 20:27:22 | 6aa93651 | eric-pc x64-windows | 6 | 49587985 | 10746.5 | 14187 | 1114.6 | 1.998 | 2.12 | 1.83 | — | 32888445 | 2.000 |
 | 2026-12-25 20:38:18 | 56ff3c13 | eric-pc x64-windows | 6 | 49587985 | 10746.5 | 14000 | 1119.1 | 1.998 | 2.22 | 1.86 | — | 32888445 | 2.000 |
+| 2026-12-25 20:39:31 | 214d3d05 | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14078 | 1112.4 | 1.998 | 2.20 | 1.85 | — | 32888713 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
