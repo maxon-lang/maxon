@@ -1,0 +1,141 @@
+// A 'mutates self' method of an extension of FixedArray calls another on 'self', passes 'self' on to be changed, captures
+// it, refills it and gives what a change of it gave to a call that reads it: a local, a field, an element of an array and a
+// value behind an interface, of an array whose type states its count and of one that counts at run time.
+//> local 3 9 1 2
+//> field 8 field 7
+//> element 6 element 0
+//> boxed 5
+//> passed 4 captured 3
+//> again 3/3 2
+//> counted 2/2 6 0/0
+//> names 3/3 new
+typealias Three = FixedArray with 3 Count
+
+typealias Several = FixedArray with Count
+
+typealias Names = FixedArray with 3 String
+
+typealias Rows = Array with Three
+
+typealias Act = function() returns Count mutates captures
+
+type Holder
+	var three as Three
+
+	static function make() returns Self
+		return Self{three: Three.create()}
+	end 'make'
+
+	function change(mutates self) returns String
+		return self.three.outer(8)
+	end 'change'
+
+	function first() returns Count
+		return self.three.get(0)
+	end 'first'
+end 'Holder'
+
+interface Fills uses Item
+	function fill(mutates self, x Item)
+end 'Fills'
+
+function refill(mutates a Three, x Count)
+	a.put(x)
+end 'refill'
+
+extension FixedArray implements Fills with Element where Element implements Copyable
+	function fill(mutates self, x Element)
+		self.put(x)
+	end 'fill'
+
+	function put(mutates self, x Element)
+		try self.set(0, value: x.clone()) otherwise ignore
+	end 'put'
+
+	function middle(mutates self, x Element) returns Count
+		self.put(x)
+		return self.count()
+	end 'middle'
+
+	function outer(mutates self, x Element) returns String
+		return "{self.middle(x)}"
+	end 'outer'
+
+	function counted(n Count) returns String
+		return "{n}/{self.count()}"
+	end 'counted'
+
+	function again(mutates self, x Element) returns String
+		self.refill(x.clone())
+		return self.counted(self.middle(x))
+	end 'again'
+end 'FixedArray'
+
+extension FixedArray where Element implements Copyable
+	function handed(mutates self, x Element)
+		self.fill(x)
+	end 'handed'
+
+	function captured(mutates self, x Element)
+		var store = (function() gives self.middle(x)) as Act
+		_ = store()
+	end 'captured'
+end 'FixedArray'
+
+// An extension that names no element.
+extension FixedArray
+	function size(mutates self) returns Count
+		return self.count()
+	end 'size'
+
+	function sized(mutates self) returns Count
+		return self.size()
+	end 'sized'
+end 'FixedArray'
+
+function throughBound(mutates value T, x Count) uses T where T implements Fills with Count
+	value.fill(x)
+end 'throughBound'
+
+function several(n Count) returns Several
+	return Several.create(n, value: 1)
+end 'several'
+
+function main() returns ExitCode
+	var local = Three.create()
+	_ = local.outer(9)
+	local.set(1, value: 1)
+	local.set(2, value: 2)
+	let sized = local.sized()
+	print("local {sized} {local.get(0)} {local.get(1)} {local.get(2)}\n")
+	var holder = Holder.make()
+	let changed = holder.change()
+	var other = Holder.make()
+	other.three.handed(7)
+	print("field {holder.first()} field {other.first()}\n")
+	var rows = Rows.create(0)
+	rows.push(Three.create())
+	rows.push(Three.create())
+	let row = rows.get(0).outer(6)
+	let second = rows.get(1)
+	print("element {rows.get(0).get(0)} element {second.get(0)}\n")
+	var boxed = Three.create()
+	throughBound(boxed, x: 5)
+	print("boxed {boxed.get(0)}\n")
+	var passed = Three.create()
+	refill(passed, x: 4)
+	var held = Three.create()
+	held.captured(3)
+	print("passed {passed.get(0)} captured {held.get(0)}\n")
+	var again = Three.create()
+	let told = again.again(2)
+	print("again {told} {again.get(2)}\n")
+	var two = several(2)
+	var none = several(0)
+	let pair = two.again(6)
+	print("counted {pair} {try two.get(1) otherwise 0} {none.again(6)}\n")
+	var names = Names from ["a", "b", "c"]
+	let renamed = names.again("new")
+	print("names {renamed} {names.get(2)}\n")
+	return 0
+end 'main'

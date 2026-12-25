@@ -5873,7 +5873,7 @@ runtime each implement the entries. The element is always visible in the call:
 `bytes.maxon`, `os.maxon`, `subprocess.maxon`) that the program links like any other function. An array is a box of three
 words, the length, the capacity and the address of its elements, which are 8-byte words; `rt.array.insert` grows it by the growth policy
 (see "Text" in SUBSET.md) and shifts what follows, and frees the buffer it leaves (the elements moved to the new one, so only the buffer goes), and
-`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or `refill` makes or grows, and the words of a buffer of groups, are that one call, and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
+`rt.array.remove` hands the element it removes to the caller, who owns it. `rt.array.fill` appends a number of copies of a word that needs no copy of its own, and `rt.bytes.fill` of a byte, each making the room once and writing it in one pass, sixteen bytes to a store: an array of a scalar that `create(n)`, `resize`, `filled`, `growFilled` or an `Array`'s `refill` makes or grows, and the words of a buffer of groups, are that one call (a `FixedArray`'s `refill` grows nothing and writes each element where it lies, `ir.arrayPlaceMoving`), and so are the zeroed elements of an array of Strings (`rt.strs.fill`) or of records held in place (`rt.recs.fill`), whose zero is all zero bytes too (`ir.arrayFillZero`). Only an element that has a copy of its own (a String, a record, anything managed) is filled one copy at a time. `rt.array.shrink` sets the length of an array or a byte array and keeps the buffer: `clear` and `truncate` of an element that needs no drop are that one call, and of an element that owns something they drop each element in place, last first, in one loop in the IR (`arrayShrinkTo`), and then call it. A byte array has the same three words, with a buffer
 of one byte to an element; its copy and drop routines copy and free the buffer whole.
 
 **Co-allocated buffers.** An array or a byte array made for a count it is told, `create(n)`, `create(n, zeroed: false)`,
@@ -5926,7 +5926,7 @@ may be the shared one.
   of a variable that is lent a place (a `for mutates`, a payload that a `match` binds with `mutates`) borrows what the place
   holds, so the new box goes into the place and the slot is given it (`ownLent`): into the element, the field of the union's box,
   the place of a union held as its payload, or the tagged word, with the case's key, so that the word is never taken apart. A
-  `mutates self` method of an array reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
+  `mutates self` method of an array that may grow reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
   of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
   (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place. A built-in
   that changes `self` reads it from its place after the call's arguments, since one of them may grow it
@@ -6071,7 +6071,7 @@ value in it. A frozen value only lent to a `let` parameter is boxed in the frame
 A call of a requirement that is `mutates` passes, last, where another call passes the word of a String the box holds, the
 address of the box's value word: the box is a cell that holds the value, so nothing is allocated for it. A method that
 takes `self` by address (`ir.takesSelfByAddress`: a `mutates self` method of a union held as its payload's value or as a
-tagged word, of a String, or of an array but one whose type states its count) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
+tagged word, of a String, or of an array but a `FixedArray`) is entered through a routine of its table (`receiver <n> <table>`) that puts that last
 argument in the place of the first and jumps to the method, as the `let` method of a String is entered through one that
 moves the String's word up beside its bytes; every other method ignores it. A widening stub passes such a receiver on as
 the address it is, and the interpreter passes the address of the box's cell to a callee that takes `self` so.
@@ -6470,7 +6470,7 @@ A union that is a byte of a byte array is changed in a slot that is stored back.
 copying its words into the box it lies in.
 
 `self` is such a subject, so a `mutates self` method of a union held as its value or as a tagged word, of a String, or of an
-array but one whose type states its count, takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
+array but a `FixedArray`, takes `self` at the address of the caller's place (`ir.takesSelfByAddress`), by its declaration alone, and a mutating
 closure in it captures that address (see "Interface values in the IR" for a call through a table). A `for` over a cursor
 that is such a union walks it where it lies; a cursor that is a temporary or a constant is put in a slot of the loop's
 own, which the loop drops.

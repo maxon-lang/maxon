@@ -1011,37 +1011,48 @@ end 'arrayPushCopies'
 function arrayGrowFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg, value Reg)
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	let missing = saturatingSub(l, a: newLength, b: length)
-	arrayPushMoving(l, p: p, ms: ms, box: box, arr: arr, n: missing, value: value)
+	arrayPlaceMoving(l, p: p, ms: ms, box: box, arr: arr, n: missing, value: value, over: false)
 end 'arrayGrowFilled'
 
 // arrayRefill makes the array newLength copies of value: every element it held is dropped.
 function arrayRefill(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg, value Reg)
 	arrayClear(l, p: p, ms: ms, box: box, arr: arr)
-	arrayPushMoving(l, p: p, ms: ms, box: box, arr: arr, n: newLength, value: value)
+	arrayPlaceMoving(l, p: p, ms: ms, box: box, arr: arr, n: newLength, value: value, over: false)
 end 'arrayRefill'
 
-// arrayPushMoving pushes n elements of value, which the call consumes: copies of it and then the value itself, moved in last,
-// or for n of 0 the value's drop. A scalar is one fill, which leaves nothing to drop.
-function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, value Reg)
-	if fillsInOneCall(p, ms: ms, box: box) 'scalar'
+// arrayPlaceMoving places n elements of value, which the call consumes: copies of it and then the value itself, moved in
+// last, or for n of 0 the value's drop. They are pushed after the array's last, or, where over is set, written over its
+// first n, which grows nothing and so asks for no place that holds the array, which a fixed array's 'self' has none of.
+// Pushing a scalar is one fill, which leaves nothing to drop.
+function arrayPlaceMoving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, value Reg, over bool)
+	if not over and fillsInOneCall(p, ms: ms, box: box) 'scalar'
 		arrayFill(l, p: p, ms: ms, box: box, arr: arr, count: n, v: value)
 		return
 	end 'scalar'
-	let filling = l.b.newBlock()
+	let placing = l.b.newBlock()
 	let none = l.b.newBlock()
 	let done = l.b.newBlock()
 	let isEmpty = compareWith(l, op: CmpOp.cmpEq, a: n, value: 0 as Word, unsigned: false)
-	branch(l, cond: isEmpty, ifTrue: none, ifFalse: filling, next: filling)
+	branch(l, cond: isEmpty, ifTrue: none, ifFalse: placing, next: placing)
 	let copies = binConst(l, op: BinOp.binSub, a: n, value: 1 as Word, unsigned: true)
-	let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
-	arrayPushCopies(l, p: p, ms: ms, box: box, arr: owned, n: copies, value: value)
-	arrayPush(l, p: p, ms: ms, box: box, arr: owned, v: value)
+	if over 'written'
+		let loop = countedLoopBegin(l, limit: copies)
+		let index = countedLoopIndex(l, loop: loop)
+		let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: value, t: arrayElem(p, ms: ms, box: box))
+		arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: copy, checked: false)
+		countedLoopEnd(l, loop: loop)
+		arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: copies, v: value, checked: false)
+	end 'written' else 'pushed'
+		let owned = ownArray(l, arr: arr, packed: arrayPacked(p, ms: ms, box: box))
+		arrayPushCopies(l, p: p, ms: ms, box: box, arr: owned, n: copies, value: value)
+		arrayPush(l, p: p, ms: ms, box: box, arr: owned, v: value)
+	end 'pushed'
 	goTo(l, target: done)
 	l.cur = none
 	dropValue(l, p: p, ms: ms, v: value, t: arrayElem(p, ms: ms, box: box))
 	goTo(l, target: done)
 	l.cur = done
-end 'arrayPushMoving'
+end 'arrayPlaceMoving'
 
 // elementsEqual is whether two values of the element type are equal: strings by their bytes, anything else that the checker
 // lets through (checkElementsComparable) by its word.
