@@ -1,0 +1,514 @@
+// The expected code below is derived by hand from the "Procedure Call Standard for the Arm 64-bit Architecture" (AAPCS64) and assembled
+// with LLVM, as that of the x64 stubs is: clang assembled the instructions in the comments, and llvm-objdump gave their words.
+
+// aapcs64Prefix is the start of every stub: the frame record, the frame, then errno cleared and the C function fetched from the record
+// that the stub was given.
+function aapcs64Prefix(mutates code ByteArray, frame String)
+	emitHex(code, hex: "fd 7b bf a9") // stp x29, x30, [sp, #-16]!
+	emitHex(code, hex: "fd 03 00 91") // mov x29, sp
+	emitHex(code, hex: frame) // sub sp, sp, frame
+	emitHex(code, hex: "a0 83 1f f8") // stur x0, [x29, #-8]
+	emitHex(code, hex: "e9 03 00 aa") // mov x9, x0
+	emitHex(code, hex: "2b 05 40 f9") // ldr x11, [x9, #8]
+	emitHex(code, hex: "7f 01 00 b9") // str wzr, [x11]
+	emitHex(code, hex: "2a 01 40 f9") // ldr x10, [x9]
+end 'aapcs64Prefix'
+
+// aapcs64Errors is errno, an int, written into the record.
+function aapcs64Errors(mutates code ByteArray)
+	emitHex(code, hex: "a9 83 5f f8") // ldur x9, [x29, #-8]
+	emitHex(code, hex: "2b 05 40 f9") // ldr x11, [x9, #8]
+	emitHex(code, hex: "6b 01 80 b9") // ldrsw x11, [x11]
+	emitHex(code, hex: "2b 0d 00 f9") // str x11, [x9, #24]
+end 'aapcs64Errors'
+
+// aapcs64Epilogue gives the frame back: the stub wrote no register that the internal convention keeps but the frame record's, so it
+// gives no other back.
+function aapcs64Epilogue(mutates code ByteArray)
+	emitHex(code, hex: "bf 03 00 91") // mov sp, x29
+	emitHex(code, hex: "fd 7b c1 a8") // ldp x29, x30, [sp], #16
+	emitHex(code, hex: "c0 03 5f d6") // ret
+end 'aapcs64Epilogue'
+
+// expectAapcs64Stub holds the code of a stub to its start with the frame, the code before errno is read, and the code after it.
+function expectAapcs64Stub(signature ast.ForeignSignature, frame String, consumes call ByteArray, consumes after ByteArray)
+	var golden = ByteArray.create(0)
+	aapcs64Prefix(golden, frame: frame)
+	golden.append(call)
+	aapcs64Errors(golden)
+	golden.append(after)
+	aapcs64Epilogue(golden)
+	expectLinuxStub(ast.TargetArch.arm64, signature: signature, golden: golden)
+end 'expectAapcs64Stub'
+
+function instructions(hex String) returns ByteArray
+	var code = ByteArray.create(0)
+	emitHex(code, hex: hex)
+	return code
+end 'instructions'
+
+// expectAapcs64Result holds the stub of a function with no argument and a result to the code that keeps the result registers after the
+// call and the code that gives the result once errno is written.
+function expectAapcs64Result(consumes result Option with ast.CValue, keep String, give String)
+	expectAapcs64Stub(ast.ForeignSignature.make(ast.CValues.create(0), result: result), frame: "ff c3 00 d1", call: instructions("40 01 3f d6 {keep}"), after: instructions(give)) // blr x10
+end 'expectAapcs64Result'
+
+// aapcs64Widening is the code that widens a result once it is loaded back.
+function aapcs64Widening(cType ast.CType) returns String
+	return match cType 'type'
+		int8 gives "00 1c 40 93" // sbfx x0, x0, #0, #8
+		int16 gives "00 3c 40 93" // sbfx x0, x0, #0, #16
+		int32 gives "00 7c 40 93" // sbfx x0, x0, #0, #32
+		uint8 gives "00 1c 40 d3" // ubfx x0, x0, #0, #8
+		uint16 gives "00 3c 40 d3" // ubfx x0, x0, #0, #16
+		uint32 gives "00 7c 40 d3" // ubfx x0, x0, #0, #32
+		byteBool gives "1f 1c 40 f2 e0 07 9f 9a" // tst x0, #0xff; cset x0, ne
+		float32 gives "00 00 67 9e 00 c0 22 1e 00 00 66 9e" // fmov d0, x0; fcvt d0, s0; fmov x0, d0
+		int64 or
+		uint64 or
+		float64 or
+		pointer gives ""
+	end 'type'
+end 'aapcs64Widening'
+
+test 'an AAPCS64 stub of no arguments widens every result type after errno'
+	expectAapcs64Result(Option.none, keep: "", give: "00 00 80 d2") // mov x0, #0
+	for cType in ast.CType.allCases 'results'
+		expectAapcs64Result(Option.some(ast.CValue.scalar(cType)), keep: aapcs64Keep(cType), give: "a0 83 5d f8 {aapcs64Widening(cType)}") // ldur x0, [x29, #-40]
+	end 'results'
+end 'an AAPCS64 stub of no arguments widens every result type after errno'
+
+function aapcs64Keep(cType ast.CType) returns String
+	if cType == ast.CType.float32 then return "ac a3 00 d1 0b 00 66 9e 8b 01 00 b9" // sub x12, x29, #40; fmov x11, d0; str w11, [x12]
+	return match classOf(cType) 'class'
+		word gives "ac a3 00 d1 80 01 00 f9" // sub x12, x29, #40; str x0, [x12]
+		float gives "ac a3 00 d1 0b 00 66 9e 8b 01 00 f9" // sub x12, x29, #40; fmov x11, d0; str x11, [x12]
+	end 'class'
+end 'aapcs64Keep'
+
+test 'an AAPCS64 stub counts words and floats apart, and passes those past the eight registers of their class on the stack'
+	var types = CTypes.create(0)
+	for _ in 0 upto 9 'pairs'
+		types.append([ast.CType.int64, ast.CType.float64])
+	end 'pairs'
+	types.push(ast.CType.float32)
+	let signature = stubSignature(types, result: Option.some(ast.CType.float64))
+	var call = ByteArray.create(0)
+	// The ninth word, the ninth float and a 32-bit float.
+	emitHex(call, hex: "2b 51 40 f9") // ldr x11, [x9, #160]
+	emitHex(call, hex: "eb 03 00 f9") // str x11, [sp]
+	emitHex(call, hex: "2b 55 40 f9") // ldr x11, [x9, #168]
+	emitHex(call, hex: "eb 07 00 f9") // str x11, [sp, #8]
+	emitHex(call, hex: "30 59 40 fd") // ldr d16, [x9, #176]
+	emitHex(call, hex: "10 42 62 1e") // fcvt s16, d16
+	emitHex(call, hex: "0b 02 66 9e") // fmov x11, d16
+	emitHex(call, hex: "eb 0b 00 f9") // str x11, [sp, #16]
+	emitHex(call, hex: "20 11 40 f9") // ldr x0, [x9, #32]
+	emitHex(call, hex: "20 15 40 fd") // ldr d0, [x9, #40]
+	emitHex(call, hex: "21 19 40 f9") // ldr x1, [x9, #48]
+	emitHex(call, hex: "21 1d 40 fd") // ldr d1, [x9, #56]
+	emitHex(call, hex: "22 21 40 f9") // ldr x2, [x9, #64]
+	emitHex(call, hex: "22 25 40 fd") // ldr d2, [x9, #72]
+	emitHex(call, hex: "23 29 40 f9") // ldr x3, [x9, #80]
+	emitHex(call, hex: "23 2d 40 fd") // ldr d3, [x9, #88]
+	emitHex(call, hex: "24 31 40 f9") // ldr x4, [x9, #96]
+	emitHex(call, hex: "24 35 40 fd") // ldr d4, [x9, #104]
+	emitHex(call, hex: "25 39 40 f9") // ldr x5, [x9, #112]
+	emitHex(call, hex: "25 3d 40 fd") // ldr d5, [x9, #120]
+	emitHex(call, hex: "26 41 40 f9") // ldr x6, [x9, #128]
+	emitHex(call, hex: "26 45 40 fd") // ldr d6, [x9, #136]
+	emitHex(call, hex: "27 49 40 f9") // ldr x7, [x9, #144]
+	emitHex(call, hex: "27 4d 40 fd") // ldr d7, [x9, #152]
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	emitHex(call, hex: "ac a3 00 d1") // sub x12, x29, #40
+	emitHex(call, hex: "0b 00 66 9e") // fmov x11, d0
+	emitHex(call, hex: "8b 01 00 f9") // str x11, [x12]
+	var after = ByteArray.create(0)
+	emitHex(after, hex: "a0 83 5d f8") // ldur x0, [x29, #-40]
+	expectAapcs64Stub(signature, frame: "ff 43 01 d1", call: call, after: after)
+end 'an AAPCS64 stub counts words and floats apart, and passes those past the eight registers of their class on the stack'
+
+test 'an AAPCS64 stub widens an argument of less than 32 bits by its sign, in a register and on the stack'
+	var types = [ast.CType.int8, ast.CType.int16, ast.CType.uint8, ast.CType.uint16, ast.CType.byteBool, ast.CType.int32, ast.CType.uint32, ast.CType.int64] as CTypes
+	types.append([ast.CType.int8, ast.CType.uint16, ast.CType.int32, ast.CType.float32])
+	let signature = stubSignature(types, result: Option.none)
+	var call = ByteArray.create(0)
+	emitHex(call, hex: "2b 31 40 f9") // ldr x11, [x9, #96]
+	emitHex(call, hex: "6b 1d 40 93") // sbfx x11, x11, #0, #8
+	emitHex(call, hex: "eb 03 00 f9") // str x11, [sp]
+	emitHex(call, hex: "2b 35 40 f9") // ldr x11, [x9, #104]
+	emitHex(call, hex: "6b 3d 40 d3") // ubfx x11, x11, #0, #16
+	emitHex(call, hex: "eb 07 00 f9") // str x11, [sp, #8]
+	emitHex(call, hex: "2b 39 40 f9") // ldr x11, [x9, #112]
+	emitHex(call, hex: "eb 0b 00 f9") // str x11, [sp, #16]
+	emitHex(call, hex: "20 11 40 f9") // ldr x0, [x9, #32]
+	emitHex(call, hex: "00 1c 40 93") // sbfx x0, x0, #0, #8
+	emitHex(call, hex: "21 15 40 f9") // ldr x1, [x9, #40]
+	emitHex(call, hex: "21 3c 40 93") // sbfx x1, x1, #0, #16
+	emitHex(call, hex: "22 19 40 f9") // ldr x2, [x9, #48]
+	emitHex(call, hex: "42 1c 40 d3") // ubfx x2, x2, #0, #8
+	emitHex(call, hex: "23 1d 40 f9") // ldr x3, [x9, #56]
+	emitHex(call, hex: "63 3c 40 d3") // ubfx x3, x3, #0, #16
+	emitHex(call, hex: "24 21 40 f9") // ldr x4, [x9, #64]
+	emitHex(call, hex: "84 1c 40 d3") // ubfx x4, x4, #0, #8
+	emitHex(call, hex: "25 25 40 f9") // ldr x5, [x9, #72]
+	emitHex(call, hex: "26 29 40 f9") // ldr x6, [x9, #80]
+	emitHex(call, hex: "27 2d 40 f9") // ldr x7, [x9, #88]
+	emitHex(call, hex: "20 3d 40 fd") // ldr d0, [x9, #120]
+	emitHex(call, hex: "00 40 62 1e") // fcvt s0, d0
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(signature, frame: "ff 43 01 d1", call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub widens an argument of less than 32 bits by its sign, in a register and on the stack'
+
+test 'an AAPCS64 stub passes each of two or three equal floats of a record in a register of its own'
+	let two = naturalRecord([ast.CType.float32, ast.CType.float32])
+	let three = naturalRecord([ast.CType.float64, ast.CType.float64, ast.CType.float64])
+	let signature = recordSignature([two, three, naturalRecord(repeated(ast.CType.float32, count: 3))])
+	var call = ByteArray.create(0)
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 01 40 b9") // ldr w11, [x11]
+	emitHex(call, hex: "60 01 67 9e") // fmov d0, x11
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 05 40 b9") // ldr w11, [x11, #4]
+	emitHex(call, hex: "61 01 67 9e") // fmov d1, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 01 40 f9") // ldr x11, [x11]
+	emitHex(call, hex: "62 01 67 9e") // fmov d2, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 05 40 f9") // ldr x11, [x11, #8]
+	emitHex(call, hex: "63 01 67 9e") // fmov d3, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 09 40 f9") // ldr x11, [x11, #16]
+	emitHex(call, hex: "64 01 67 9e") // fmov d4, x11
+	emitHex(call, hex: "2b 19 40 f9") // ldr x11, [x9, #48]
+	emitHex(call, hex: "6b 01 40 b9") // ldr w11, [x11]
+	emitHex(call, hex: "65 01 67 9e") // fmov d5, x11
+	emitHex(call, hex: "2b 19 40 f9") // ldr x11, [x9, #48]
+	emitHex(call, hex: "6b 05 40 b9") // ldr w11, [x11, #4]
+	emitHex(call, hex: "66 01 67 9e") // fmov d6, x11
+	emitHex(call, hex: "2b 19 40 f9") // ldr x11, [x9, #48]
+	emitHex(call, hex: "6b 09 40 b9") // ldr w11, [x11, #8]
+	emitHex(call, hex: "67 01 67 9e") // fmov d7, x11
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(signature, frame: "ff c3 00 d1", call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub passes each of two or three equal floats of a record in a register of its own'
+
+test 'an AAPCS64 stub passes four equal floats in registers, and a record of five by the address of a copy'
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let args = [naturalRecord([f, f, f, f]), naturalRecord([d, d, d, d]), naturalRecord(repeated(f, count: 5))]
+	var call = ByteArray.create(0)
+	// Five floats are no such record, and of more than 16 bytes: C takes the address of a copy.
+	emitHex(call, hex: "2c 19 40 f9") // ldr x12, [x9, #48]
+	emitHex(call, hex: "ed 03 00 91") // mov x13, sp
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "8b 11 40 b9") // ldr w11, [x12, #16]
+	emitHex(call, hex: "ab 11 00 b9") // str w11, [x13, #16]
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 01 40 b9") // ldr w11, [x11]
+	emitHex(call, hex: "60 01 67 9e") // fmov d0, x11
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 05 40 b9") // ldr w11, [x11, #4]
+	emitHex(call, hex: "61 01 67 9e") // fmov d1, x11
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 09 40 b9") // ldr w11, [x11, #8]
+	emitHex(call, hex: "62 01 67 9e") // fmov d2, x11
+	emitHex(call, hex: "2b 11 40 f9") // ldr x11, [x9, #32]
+	emitHex(call, hex: "6b 0d 40 b9") // ldr w11, [x11, #12]
+	emitHex(call, hex: "63 01 67 9e") // fmov d3, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 01 40 f9") // ldr x11, [x11]
+	emitHex(call, hex: "64 01 67 9e") // fmov d4, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 05 40 f9") // ldr x11, [x11, #8]
+	emitHex(call, hex: "65 01 67 9e") // fmov d5, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 09 40 f9") // ldr x11, [x11, #16]
+	emitHex(call, hex: "66 01 67 9e") // fmov d6, x11
+	emitHex(call, hex: "2b 15 40 f9") // ldr x11, [x9, #40]
+	emitHex(call, hex: "6b 0d 40 f9") // ldr x11, [x11, #24]
+	emitHex(call, hex: "67 01 67 9e") // fmov d7, x11
+	emitHex(call, hex: "e0 03 00 91") // mov x0, sp
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(recordSignature(args), frame: "ff 43 01 d1", call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub passes four equal floats in registers, and a record of five by the address of a copy'
+
+test 'an AAPCS64 stub passes any other record of up to 16 bytes in word registers, floats in it too'
+	let u8 = ast.CType.uint8
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	let args = [naturalRecord([i64, i64]), naturalRecord([i64, d]), naturalRecord([f, ast.CType.int32]), naturalRecord([d, f]), naturalRecord([u8, u8, u8]), ast.CValue.scalar(d)]
+	let signature = ast.ForeignSignature.make(args, result: Option.some(naturalRecord([i64, d])))
+	var call = ByteArray.create(0)
+	// A record of 3 bytes, which no one load moves, is copied first.
+	emitHex(call, hex: "2c 21 40 f9") // ldr x12, [x9, #64]
+	emitHex(call, hex: "ed 03 00 91") // mov x13, sp
+	emitHex(call, hex: "8b 01 40 79") // ldrh w11, [x12]
+	emitHex(call, hex: "ab 01 00 79") // strh w11, [x13]
+	emitHex(call, hex: "8b 09 40 39") // ldrb w11, [x12, #2]
+	emitHex(call, hex: "ab 09 00 39") // strb w11, [x13, #2]
+	emitHex(call, hex: "20 11 40 f9") // ldr x0, [x9, #32]
+	emitHex(call, hex: "00 00 40 f9") // ldr x0, [x0]
+	emitHex(call, hex: "21 11 40 f9") // ldr x1, [x9, #32]
+	emitHex(call, hex: "21 04 40 f9") // ldr x1, [x1, #8]
+	emitHex(call, hex: "22 15 40 f9") // ldr x2, [x9, #40]
+	emitHex(call, hex: "42 00 40 f9") // ldr x2, [x2]
+	emitHex(call, hex: "23 15 40 f9") // ldr x3, [x9, #40]
+	emitHex(call, hex: "63 04 40 f9") // ldr x3, [x3, #8]
+	emitHex(call, hex: "24 19 40 f9") // ldr x4, [x9, #48]
+	emitHex(call, hex: "84 00 40 f9") // ldr x4, [x4]
+	emitHex(call, hex: "25 1d 40 f9") // ldr x5, [x9, #56]
+	emitHex(call, hex: "a5 00 40 f9") // ldr x5, [x5]
+	emitHex(call, hex: "26 1d 40 f9") // ldr x6, [x9, #56]
+	emitHex(call, hex: "c6 04 40 f9") // ldr x6, [x6, #8]
+	emitHex(call, hex: "e7 03 40 f9") // ldr x7, [sp]
+	emitHex(call, hex: "20 25 40 fd") // ldr d0, [x9, #72]
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	emitHex(call, hex: "ac a3 00 d1") // sub x12, x29, #40
+	emitHex(call, hex: "80 01 00 f9") // str x0, [x12]
+	emitHex(call, hex: "81 05 00 f9") // str x1, [x12, #8]
+	var after = ByteArray.create(0)
+	emitHex(after, hex: "ad 83 5f f8") // ldur x13, [x29, #-8]
+	emitHex(after, hex: "ad 29 40 f9") // ldr x13, [x13, #80]
+	emitHex(after, hex: "ac a3 00 d1") // sub x12, x29, #40
+	emitHex(after, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(after, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(after, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(after, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(after, hex: "00 00 80 d2") // mov x0, #0
+	expectAapcs64Stub(signature, frame: "ff 03 01 d1", call: call, after: after)
+end 'an AAPCS64 stub passes any other record of up to 16 bytes in word registers, floats in it too'
+
+test 'an AAPCS64 stub puts a record on the stack whole where its registers run out, and every later argument of the class'
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	var args = followed(scalars(7, floats: 0), record: naturalRecord([i64, i64]), by: [i64, d, d, d, d, d, d]).args.clone()
+	args.append([naturalRecord([d, d, d]), ast.CValue.scalar(d), naturalRecord([f, f, f]), naturalRecord([f]), ast.CValue.scalar(ast.CType.uint8)])
+	var call = ByteArray.create(0)
+	// Two words with one register left, three doubles with two left, and three floats with none.
+	emitHex(call, hex: "2c 2d 40 f9") // ldr x12, [x9, #88]
+	emitHex(call, hex: "ed 03 00 91") // mov x13, sp
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "2c 4d 40 f9") // ldr x12, [x9, #152]
+	emitHex(call, hex: "ed 63 00 91") // add x13, sp, #24
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "8b 09 40 f9") // ldr x11, [x12, #16]
+	emitHex(call, hex: "ab 09 00 f9") // str x11, [x13, #16]
+	emitHex(call, hex: "2c 55 40 f9") // ldr x12, [x9, #168]
+	emitHex(call, hex: "ed e3 00 91") // add x13, sp, #56
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 09 40 b9") // ldr w11, [x12, #8]
+	emitHex(call, hex: "ab 09 00 b9") // str w11, [x13, #8]
+	// The later arguments of the classes, which have no register left.
+	emitHex(call, hex: "2b 31 40 f9") // ldr x11, [x9, #96]
+	emitHex(call, hex: "eb 0b 00 f9") // str x11, [sp, #16]
+	emitHex(call, hex: "2b 51 40 f9") // ldr x11, [x9, #160]
+	emitHex(call, hex: "eb 1b 00 f9") // str x11, [sp, #48]
+	emitHex(call, hex: "2b 59 40 f9") // ldr x11, [x9, #176]
+	emitHex(call, hex: "6b 01 40 b9") // ldr w11, [x11]
+	emitHex(call, hex: "eb 27 00 f9") // str x11, [sp, #72]
+	emitHex(call, hex: "2b 5d 40 f9") // ldr x11, [x9, #184]
+	emitHex(call, hex: "6b 1d 40 d3") // ubfx x11, x11, #0, #8
+	emitHex(call, hex: "eb 2b 00 f9") // str x11, [sp, #80]
+	emitHex(call, hex: "20 11 40 f9") // ldr x0, [x9, #32]
+	emitHex(call, hex: "21 15 40 f9") // ldr x1, [x9, #40]
+	emitHex(call, hex: "22 19 40 f9") // ldr x2, [x9, #48]
+	emitHex(call, hex: "23 1d 40 f9") // ldr x3, [x9, #56]
+	emitHex(call, hex: "24 21 40 f9") // ldr x4, [x9, #64]
+	emitHex(call, hex: "25 25 40 f9") // ldr x5, [x9, #72]
+	emitHex(call, hex: "26 29 40 f9") // ldr x6, [x9, #80]
+	emitHex(call, hex: "20 35 40 fd") // ldr d0, [x9, #104]
+	emitHex(call, hex: "21 39 40 fd") // ldr d1, [x9, #112]
+	emitHex(call, hex: "22 3d 40 fd") // ldr d2, [x9, #120]
+	emitHex(call, hex: "23 41 40 fd") // ldr d3, [x9, #128]
+	emitHex(call, hex: "24 45 40 fd") // ldr d4, [x9, #136]
+	emitHex(call, hex: "25 49 40 fd") // ldr d5, [x9, #144]
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(recordSignature(args), frame: "ff 43 02 d1", call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub puts a record on the stack whole where its registers run out, and every later argument of the class'
+
+test 'an AAPCS64 stub that has no float register left still passes words in theirs'
+	let i64 = ast.CType.int64
+	let d = ast.CType.float64
+	var args = scalars(0, floats: 7)
+	args.push(naturalRecord([d, d]))
+	args.append(scalars(0, floats: 1, then: [i64]))
+	args.push(naturalRecord([i64, d]))
+	var call = ByteArray.create(0)
+	emitHex(call, hex: "2c 2d 40 f9") // ldr x12, [x9, #88]
+	emitHex(call, hex: "ed 03 00 91") // mov x13, sp
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "2b 31 40 f9") // ldr x11, [x9, #96]
+	emitHex(call, hex: "eb 0b 00 f9") // str x11, [sp, #16]
+	emitHex(call, hex: "20 11 40 fd") // ldr d0, [x9, #32]
+	emitHex(call, hex: "21 15 40 fd") // ldr d1, [x9, #40]
+	emitHex(call, hex: "22 19 40 fd") // ldr d2, [x9, #48]
+	emitHex(call, hex: "23 1d 40 fd") // ldr d3, [x9, #56]
+	emitHex(call, hex: "24 21 40 fd") // ldr d4, [x9, #64]
+	emitHex(call, hex: "25 25 40 fd") // ldr d5, [x9, #72]
+	emitHex(call, hex: "26 29 40 fd") // ldr d6, [x9, #80]
+	emitHex(call, hex: "20 35 40 f9") // ldr x0, [x9, #104]
+	emitHex(call, hex: "21 39 40 f9") // ldr x1, [x9, #112]
+	emitHex(call, hex: "21 00 40 f9") // ldr x1, [x1]
+	emitHex(call, hex: "22 39 40 f9") // ldr x2, [x9, #112]
+	emitHex(call, hex: "42 04 40 f9") // ldr x2, [x2, #8]
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(recordSignature(args), frame: "ff 43 01 d1", call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub that has no float register left still passes words in theirs'
+
+test 'an AAPCS64 stub passes a record of more than 16 bytes by the address of a copy, and gives C the address of room for such a result in x8'
+	let i64 = ast.CType.int64
+	let large = naturalRecord([i64, i64, i64])
+	var args = [large.clone(), ast.CValue.scalar(ast.CType.int32), naturalRecord(repeated(i64, count: 9))] as ast.CValues
+	args.append(scalars(5, floats: 0))
+	args.push(large.clone())
+	let signature = ast.ForeignSignature.make(args, result: Option.some(large))
+	var call = ByteArray.create(0)
+	emitHex(call, hex: "2c 11 40 f9") // ldr x12, [x9, #32]
+	emitHex(call, hex: "ed 43 00 91") // add x13, sp, #16
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "8b 09 40 f9") // ldr x11, [x12, #16]
+	emitHex(call, hex: "ab 09 00 f9") // str x11, [x13, #16]
+	emitHex(call, hex: "2c 19 40 f9") // ldr x12, [x9, #48]
+	emitHex(call, hex: "ed c3 00 91") // add x13, sp, #48
+	emitHex(call, hex: "2e 01 80 d2") // mov x14, #9
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8c 21 00 91") // add x12, x12, #8
+	emitHex(call, hex: "ad 21 00 91") // add x13, x13, #8
+	emitHex(call, hex: "ce 05 00 d1") // sub x14, x14, #1
+	emitHex(call, hex: "6e ff ff b5") // cbnz x14, -24
+	emitHex(call, hex: "2c 31 40 f9") // ldr x12, [x9, #96]
+	emitHex(call, hex: "ed 03 02 91") // add x13, sp, #128
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(call, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(call, hex: "8b 09 40 f9") // ldr x11, [x12, #16]
+	emitHex(call, hex: "ab 09 00 f9") // str x11, [x13, #16]
+	emitHex(call, hex: "eb 03 02 91") // add x11, sp, #128
+	emitHex(call, hex: "eb 03 00 f9") // str x11, [sp]
+	emitHex(call, hex: "e0 43 00 91") // add x0, sp, #16
+	emitHex(call, hex: "21 15 40 f9") // ldr x1, [x9, #40]
+	emitHex(call, hex: "e2 c3 00 91") // add x2, sp, #48
+	emitHex(call, hex: "23 1d 40 f9") // ldr x3, [x9, #56]
+	emitHex(call, hex: "24 21 40 f9") // ldr x4, [x9, #64]
+	emitHex(call, hex: "25 25 40 f9") // ldr x5, [x9, #72]
+	emitHex(call, hex: "26 29 40 f9") // ldr x6, [x9, #80]
+	emitHex(call, hex: "27 2d 40 f9") // ldr x7, [x9, #88]
+	// The room for the result, whose address has a register of its own.
+	emitHex(call, hex: "e8 83 02 91") // add x8, sp, #160
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	var after = ByteArray.create(0)
+	emitHex(after, hex: "ad 83 5f f8") // ldur x13, [x29, #-8]
+	emitHex(after, hex: "ad 35 40 f9") // ldr x13, [x13, #104]
+	emitHex(after, hex: "ec 83 02 91") // add x12, sp, #160
+	emitHex(after, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(after, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(after, hex: "8b 05 40 f9") // ldr x11, [x12, #8]
+	emitHex(after, hex: "ab 05 00 f9") // str x11, [x13, #8]
+	emitHex(after, hex: "8b 09 40 f9") // ldr x11, [x12, #16]
+	emitHex(after, hex: "ab 09 00 f9") // str x11, [x13, #16]
+	emitHex(after, hex: "00 00 80 d2") // mov x0, #0
+	expectAapcs64Stub(signature, frame: "ff c3 03 d1", call: call, after: after)
+end 'an AAPCS64 stub passes a record of more than 16 bytes by the address of a copy, and gives C the address of room for such a result in x8'
+
+test 'an AAPCS64 stub touches each page of a frame of more than one, and copies a large record by a loop'
+	let signature = recordSignature([naturalRecord(repeated(ast.CType.int64, count: 1101))])
+	// The stack pointer goes down a page at a time.
+	let frame = "ff 07 40 d1 ff 03 00 f9 ff 07 40 d1 ff 03 00 f9 ff 83 0a d1 ff 03 00 f9"
+	var call = ByteArray.create(0)
+	emitHex(call, hex: "2c 11 40 f9") // ldr x12, [x9, #32]
+	emitHex(call, hex: "ed 03 00 91") // mov x13, sp
+	emitHex(call, hex: "ae 89 80 d2") // mov x14, #1101
+	emitHex(call, hex: "8b 01 40 f9") // ldr x11, [x12]
+	emitHex(call, hex: "ab 01 00 f9") // str x11, [x13]
+	emitHex(call, hex: "8c 21 00 91") // add x12, x12, #8
+	emitHex(call, hex: "ad 21 00 91") // add x13, x13, #8
+	emitHex(call, hex: "ce 05 00 d1") // sub x14, x14, #1
+	emitHex(call, hex: "6e ff ff b5") // cbnz x14, -24
+	emitHex(call, hex: "e0 03 00 91") // mov x0, sp
+	emitHex(call, hex: "40 01 3f d6") // blr x10
+	expectAapcs64Stub(signature, frame: frame, call: call, after: instructions("00 00 80 d2")) // mov x0, #0
+end 'an AAPCS64 stub touches each page of a frame of more than one, and copies a large record by a loop'
+
+// expectAapcs64Record holds the stub that gives a record of fields to the code that keeps its registers and the copy of its bytes.
+function expectAapcs64Record(fields CTypes, keep String, copies String)
+	// ldur x13, [x29, #-8]; ldr x13, [x13, #32]; sub x12, x29, #40; the copy; mov x0, #0
+	expectAapcs64Result(Option.some(naturalRecord(fields)), keep: keep, give: "ad 83 5f f8 ad 11 40 f9 ac a3 00 d1 {copies} 00 00 80 d2")
+end 'expectAapcs64Record'
+
+test 'an AAPCS64 stub keeps a record from the result registers of its floats or its words, and writes its bytes and no more'
+	let u8 = ast.CType.uint8
+	let i64 = ast.CType.int64
+	let f = ast.CType.float32
+	let d = ast.CType.float64
+	// sub x12, x29, #40; str x0, [x12]; str x1, [x12, #8]
+	expectAapcs64Record([i64, i64], keep: "ac a3 00 d1 80 01 00 f9 81 05 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; str x0, [x12]; str x1, [x12, #8]
+	expectAapcs64Record([d, i64], keep: "ac a3 00 d1 80 01 00 f9 81 05 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; str x0, [x12]; str x1, [x12, #8]
+	expectAapcs64Record([i64, f], keep: "ac a3 00 d1 80 01 00 f9 81 05 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; str x0, [x12]; str x1, [x12, #8]
+	expectAapcs64Record([f, i64], keep: "ac a3 00 d1 80 01 00 f9 81 05 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; fmov x11, d0; str w11, [x12]
+	expectAapcs64Record([f], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 b9", copies: "8b 01 40 b9 ab 01 00 b9")
+	// sub x12, x29, #40; fmov x11, d0; str w11, [x12]; fmov x11, d1; str w11, [x12, #4]
+	expectAapcs64Record([f, f], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 b9 2b 00 66 9e 8b 05 00 b9", copies: "8b 01 40 f9 ab 01 00 f9")
+	// sub x12, x29, #40; fmov x11, d0; str w11, [x12]; fmov x11, d1; str w11, [x12, #4]; fmov x11, d2; str w11, [x12, #8]
+	expectAapcs64Record([f, f, f], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 b9 2b 00 66 9e 8b 05 00 b9 4b 00 66 9e 8b 09 00 b9", copies: "8b 01 40 f9 ab 01 00 f9 8b 09 40 b9 ab 09 00 b9")
+	// sub x12, x29, #40; fmov x11, d0; str x11, [x12]; fmov x11, d1; str x11, [x12, #8]
+	expectAapcs64Record([d, d], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 f9 2b 00 66 9e 8b 05 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; fmov x11, d0; str x11, [x12]; fmov x11, d1; str x11, [x12, #8]; fmov x11, d2; str x11, [x12, #16]
+	expectAapcs64Record([d, d, d], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 f9 2b 00 66 9e 8b 05 00 f9 4b 00 66 9e 8b 09 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9 8b 09 40 f9 ab 09 00 f9")
+	// sub x12, x29, #40; fmov x11, d0; str w11, [x12]; fmov x11, d1; str w11, [x12, #4]; fmov x11, d2; str w11, [x12, #8]; fmov x11, d3; str w11, [x12, #12]
+	expectAapcs64Record([f, f, f, f], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 b9 2b 00 66 9e 8b 05 00 b9 4b 00 66 9e 8b 09 00 b9 6b 00 66 9e 8b 0d 00 b9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9")
+	// sub x12, x29, #40; fmov x11, d0; str x11, [x12]; fmov x11, d1; str x11, [x12, #8]; fmov x11, d2; str x11, [x12, #16]; fmov x11, d3; str x11, [x12, #24]
+	expectAapcs64Record([d, d, d, d], keep: "ac a3 00 d1 0b 00 66 9e 8b 01 00 f9 2b 00 66 9e 8b 05 00 f9 4b 00 66 9e 8b 09 00 f9 6b 00 66 9e 8b 0d 00 f9", copies: "8b 01 40 f9 ab 01 00 f9 8b 05 40 f9 ab 05 00 f9 8b 09 40 f9 ab 09 00 f9 8b 0d 40 f9 ab 0d 00 f9")
+	// sub x12, x29, #40; str x0, [x12]
+	expectAapcs64Record([u8, u8, u8], keep: "ac a3 00 d1 80 01 00 f9", copies: "8b 01 40 79 ab 01 00 79 8b 09 40 39 ab 09 00 39")
+end 'an AAPCS64 stub keeps a record from the result registers of its floats or its words, and writes its bytes and no more'
+
+test 'an entry of the table of stubs on arm64 jumps to its stub'
+	var u = CodeUnit.new()
+	emitForeignStubTable(u, signatures: [mixedSignature(), alternateSignature()], platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+	var entries = ByteArray.create(0)
+	for _ in 0 upto 2 'entries'
+		emitHex(entries, hex: "00 00 00 14 c0 03 5f d6") // b stub; ret
+	end 'entries'
+	if not Hex.encode(u.asm.code).startsWith(Hex.encode(entries)) then panic("the table is not the entries: {Hex.encode(u.asm.code)}")
+	for (i, signature) in [mixedSignature(), alternateSignature()].enumerated() 'jumps'
+		let fixup = u.asm.symbolFixups.get(i)
+		if fixup.symbol != foreignStubSymbol(signature) or fixup.pos != i * foreignStubEntryBytes or fixup.kind != FixupKind.branch26 then panic("entry {i} jumps to {fixup.symbol}")
+	end 'jumps'
+end 'an entry of the table of stubs on arm64 jumps to its stub'
+
+// appleStubOption has the test below, in a second process of this executable, ask for a stub of macOS, which ends that process.
+let appleStubOption = "apple-stub"
+
+test 'a stub of macOS on arm64 is refused'
+	if startedWith(appleStubOption) 'child'
+		var u = CodeUnit.new()
+		emitForeignStub(u, signature: stubSignature([ast.CType.int32], result: Option.none), platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
+		return
+	end 'child'
+	expectPanicOfSecondRun(appleStubOption, expected: "backend: arm64 has no stub of a foreign function on macos")
+end 'a stub of macOS on arm64 is refused'

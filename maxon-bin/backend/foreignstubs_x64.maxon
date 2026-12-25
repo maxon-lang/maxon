@@ -38,16 +38,6 @@ function stubLocalBytes(system ast.TargetSystem, vectors project.CountList) retu
 	return target.alignUp(try wordBytes + x64StubResultWords(system) * wordBytes + vectors.count() * xmmSlotBytes otherwise panic("backend: a stub's frame past memory"), alignment: x64StackAlignment)
 end 'stubLocalBytes'
 
-// A block of more bytes than this is copied by the processor's own loop, and a shorter one word by word.
-let mostBytesCopiedByWords = 64 as Count
-
-// The bits of the C types narrower than a word.
-let cByteBits = 8 as Count
-
-let cShortBits = 16 as Count
-
-let cIntBits = 32 as Count
-
 let lowByteMask = 0xFF
 
 // emitX64ForeignStubEntry writes the entry of the table of stubs that runs the stub of a symbol.
@@ -98,7 +88,7 @@ function emitX64StubStep(mutates u CodeUnit, step StubStep, system ast.TargetSys
 		callFunction then stubCallC(u)
 		keepResult(pieces) then stubKeepResult(u, pieces: pieces, system: system)
 		keepErrors then stubKeepErrors(u, system: system)
-		giveScalar(cType) then stubWidenResult(u, t: cType, system: system)
+		giveScalar(cType) then stubGiveScalar(u, t: cType, system: system)
 		giveRecord(index, bytes, source) then stubGiveRecord(u, index: index, bytes: bytes, source: source, system: system)
 		giveNothing then u.asm.bitXor(resultWord(), src: resultWord())
 	end 'step'
@@ -115,7 +105,7 @@ end 'stubCallC'
 
 // stubArgumentDisp is where the argument word index lies from the record.
 function stubArgumentDisp(index Count) returns Imm32
-	return imm32Of(try foreignCallArgumentsOffset + index * wordBytes otherwise panic("backend: more arguments than memory"))
+	return imm32Of(stubArgumentOffset(index))
 end 'stubArgumentDisp'
 
 // stubCopyRecord copies the record at the address that the argument word index holds to start bytes past the stack pointer.
@@ -232,14 +222,14 @@ end 'stubPassScalar'
 // narrowed from the double's bits of its word.
 function stubPassInRegister(mutates u CodeUnit, t ast.CType, disp Imm32, class CRegisterClass, number Count, widens bool, system ast.TargetSystem)
 	match class 'class'
-		word then stubLoadWord(u, into: x64HostArg(system, index: number), t: t, disp: disp, widens: widens)
+		word then stubLoadWord(u, into: x64HostArg(system, index: number), t: t, disp: disp, widens: widens, system: system)
 		float then stubLoadFloat(u, into: stubFloatArg(system, number: number), t: t, disp: disp)
 	end 'class'
 end 'stubPassInRegister'
 
-function stubLoadWord(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32, widens bool)
+function stubLoadWord(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32, widens bool, system ast.TargetSystem)
 	u.asm.load(into, base: r10, disp: disp)
-	if widens then stubWidenArgument(u, reg: into, t: t)
+	if widens then stubWiden(u, reg: into, widening: argumentWidening(t), system: system)
 end 'stubLoadWord'
 
 function stubLoadFloat(mutates u CodeUnit, into target.X64Register, t ast.CType, disp Imm32)
@@ -255,7 +245,7 @@ function stubPassOnStack(mutates u CodeUnit, t ast.CType, disp Imm32, place CPla
 		stubLoadFloat(u, into: scratch, t: t, disp: disp)
 		u.asm.moveFromVector(rax, src: scratch)
 	end 'narrowed' else 'word'
-		stubLoadWord(u, into: rax, t: t, disp: disp, widens: widens)
+		stubLoadWord(u, into: rax, t: t, disp: disp, widens: widens, system: system)
 	end 'word'
 	stubSettle(u, place: place, src: rax, system: system)
 end 'stubPassOnStack'
@@ -352,61 +342,21 @@ function stubGiveRecord(mutates u CodeUnit, index Count, bytes Count, source Stu
 	u.asm.bitXor(resultWord(), src: resultWord())
 end 'stubGiveRecord'
 
-// stubWidenArgument widens an argument of less than 32 bits.
-function stubWidenArgument(mutates u CodeUnit, reg target.X64Register, t ast.CType)
-	match t 'type'
-		int8 or
-		int16 or
-		uint8 or
-		uint16 then stubWidenInteger(u, reg: reg, t: t)
-		byteBool then stubExtend(u, reg: reg, bits: cByteBits, signed: false)
-		int32 or
-		uint32 or
-		int64 or
-		uint64 or
-		float32 or
-		float64 or
-		pointer then return
-	end 'type'
-end 'stubWidenArgument'
+// stubGiveScalar puts the C function's result in the internal convention's result register, widened by its type.
+function stubGiveScalar(mutates u CodeUnit, t ast.CType, system ast.TargetSystem)
+	u.asm.load(resultWord(), base: rbp, disp: stubResultSlot(system, offset: 0))
+	stubWiden(u, reg: resultWord(), widening: resultWidening(t), system: system)
+end 'stubGiveScalar'
 
-// stubWidenResult puts the C function's result in the internal convention's result register, widened by its type.
-function stubWidenResult(mutates u CodeUnit, t ast.CType, system ast.TargetSystem)
-	let into = resultWord()
-	u.asm.load(into, base: rbp, disp: stubResultSlot(system, offset: 0))
-	match t 'type'
-		int8 or
-		int16 or
-		int32 or
-		uint8 or
-		uint16 or
-		uint32 then stubWidenInteger(u, reg: into, t: t)
-		byteBool then stubTruth(u, reg: into)
-		float32 then stubWidenFloat(u, reg: into, system: system)
-		int64 or
-		uint64 or
-		float64 or
-		pointer then return
-	end 'type'
-end 'stubWidenResult'
-
-// stubWidenInteger widens a whole number of less than a word by its sign.
-function stubWidenInteger(mutates u CodeUnit, reg target.X64Register, t ast.CType)
-	match t 'type'
-		int8 then stubExtend(u, reg: reg, bits: cByteBits, signed: true)
-		int16 then stubExtend(u, reg: reg, bits: cShortBits, signed: true)
-		int32 then stubExtend(u, reg: reg, bits: cIntBits, signed: true)
-		uint8 then stubExtend(u, reg: reg, bits: cByteBits, signed: false)
-		uint16 then stubExtend(u, reg: reg, bits: cShortBits, signed: false)
-		uint32 then stubExtend(u, reg: reg, bits: cIntBits, signed: false)
-		int64 or
-		uint64 or
-		byteBool or
-		float32 or
-		float64 or
-		pointer panic("backend: a {t.name} is no whole number of less than a word")
-	end 'type'
-end 'stubWidenInteger'
+// stubWiden widens the value of a C type in the low end of a register to a word.
+function stubWiden(mutates u CodeUnit, reg target.X64Register, widening StubWidening, system ast.TargetSystem)
+	match widening 'widening'
+		none then return
+		extended(bits, signed) then stubExtend(u, reg: reg, bits: bits, signed: signed)
+		truth then stubTruth(u, reg: reg)
+		double then stubWidenFloat(u, reg: reg, system: system)
+	end 'widening'
+end 'stubWiden'
 
 // stubTruth makes a C bool's word 0 or 1 from its low byte.
 function stubTruth(mutates u CodeUnit, reg target.X64Register)

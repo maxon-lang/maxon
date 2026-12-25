@@ -1,0 +1,317 @@
+// The code of the stubs of foreign functions (foreignstubs.maxon) on arm64, for Linux's AAPCS64: what writes each step of the plan of a
+// call, with the registers that the convention has at the places of the table (foreignconventions.maxon).
+//
+// A stub writes no register that the internal convention keeps but the two of its frame record, and AAPCS64 has C keep every other
+// (requireAapcs64Stub). Of a vector register both keep the low half alone, since the compiled code holds no vector across a call.
+//
+// Apple's arm64 is another convention, and no stub is written for it: it packs the arguments on the stack to their own sizes, so
+// that the whole words which a stub stores there would overwrite each other, and it passes the variadic arguments on the stack,
+// which no declaration tells a stub of, while AAPCS64 passes them as any others.
+
+// Below the frame record lie the stub's own words, the address of the record of the call uppermost, and from their lowest up those that
+// keep the C function's result registers, as the bytes of the result lie in memory. Below them is the frame of the plan.
+let arm64StubRecordDisp = -8
+
+// arm64StubResultWords is the most words that a result in registers has: four doubles.
+let arm64StubResultWords = 4
+
+let arm64StubResultDisp = arm64StubRecordDisp - arm64StubResultWords * wordBytes
+
+// The registers that a stub works in, none of which holds an argument or a result: up to the call the record of the call and the address of
+// the C function, and what a step needs for itself.
+let arm64StubRecord = target.Arm64Register.x9
+
+let arm64StubFunction = target.Arm64Register.x10
+
+let arm64StubWord = target.Arm64Register.x11
+
+let arm64StubFrom = target.Arm64Register.x12
+
+let arm64StubTo = target.Arm64Register.x13
+
+let arm64StubCount = target.Arm64Register.x14
+
+// arm64StubVector is the number of a vector register that holds no argument.
+let arm64StubVector = 16 as Count
+
+// arm64ResultRoomRegister is the register that AAPCS64 gives C the address of the room for a result in memory in.
+let arm64ResultRoomRegister = target.Arm64Register.x8
+
+// emitArm64ForeignStubEntry writes the entry of the table of stubs that runs the stub of a symbol.
+function emitArm64ForeignStubEntry(mutates u CodeUnit, stub String)
+	let finish = addCounts(u.asm.pos(), b: foreignStubEntryBytes)
+	u.asm.arm64JumpSymbol(stub)
+	while u.asm.pos() < finish 'pad'
+		u.asm.arm64Ret()
+	end 'pad'
+end 'emitArm64ForeignStubEntry'
+
+// emitArm64ForeignStub writes the code of the stub that a plan says.
+function emitArm64ForeignStub(mutates u CodeUnit, plan StubPlan, system ast.TargetSystem)
+	requireAapcs64Stub(system)
+	let localBytes = target.alignUp(-arm64StubResultDisp, alignment: arm64StackAlignment)
+	arm64EnterFrame(u, below: addCounts(localBytes, b: plan.frameBytes))
+	u.asm.arm64Store(arm64FramePointer, disp: arm64StubRecordDisp, src: arm64ArgWord())
+	u.asm.arm64Mov(arm64StubRecord, src: arm64ArgWord())
+	u.asm.arm64Load(arm64StubWord, base: arm64StubRecord, disp: foreignCallErrnoPlaceOffset)
+	u.asm.arm64StoreWord32(arm64StubWord, disp: 0, src: arm64ZeroRegister)
+	u.asm.arm64Load(arm64StubFunction, base: arm64StubRecord, disp: foreignCallFunctionOffset)
+	for step in plan.steps 'steps'
+		emitArm64StubStep(u, step: step)
+	end 'steps'
+	arm64LeaveFrame(u)
+	u.asm.arm64Ret()
+end 'emitArm64ForeignStub'
+
+// requireAapcs64Stub refuses every system but Linux, and holds its convention to keeping what the stub's caller expects of it.
+function requireAapcs64Stub(system ast.TargetSystem)
+	match system 'system'
+		linux then break 'system'
+		macos or
+		windows or
+		wasi panic("backend: arm64 has no stub of a foreign function on {system.name}")
+	end 'system'
+	if (arm64InternalCalleeSaved() and not arm64HostCalleeSaved(system)) != 0 then panic("backend: C changes a register that the caller of a stub keeps a value in")
+end 'requireAapcs64Stub'
+
+function emitArm64StubStep(mutates u CodeUnit, step StubStep)
+	match step 'step'
+		copyRecord(index, bytes, start) then arm64StubCopyRecord(u, index: index, bytes: bytes, start: start)
+		passScalar(index, cType, place, widens) then arm64StubPassScalar(u, t: cType, index: index, place: place, widens: widens)
+		passPart(piece, source) then arm64StubPassPart(u, piece: piece, source: source)
+		passAddress(start, place) then arm64StubPassAddress(u, start: start, place: place)
+		passResultAddress(start) then arm64StubFrameAddress(u, into: arm64ResultRoomRegister, start: start)
+		// The call is a plain one, never through rt.hostCall, for the reason that stubCallC gives.
+		callFunction then u.arm64CallRegister(arm64StubFunction)
+		keepResult(pieces) then arm64StubKeepResult(u, pieces: pieces)
+		keepErrors then arm64StubKeepErrors(u)
+		giveScalar(cType) then arm64StubGiveScalar(u, t: cType)
+		giveRecord(index, bytes, source) then arm64StubGiveRecord(u, index: index, bytes: bytes, source: source)
+		giveNothing then u.asm.arm64MovImm(arm64ResultWord(), value: 0)
+	end 'step'
+end 'emitArm64StubStep'
+
+// arm64StubFrameAddress puts the address of what starts in the frame at an offset from the stack pointer in a register.
+function arm64StubFrameAddress(mutates u CodeUnit, into target.Arm64Register, start Count)
+	u.asm.arm64AddImm(into, src: target.Arm64Register.sp, value: arm64Disp(start))
+end 'arm64StubFrameAddress'
+
+function arm64StubCopyRecord(mutates u CodeUnit, index Count, bytes Count, start Count)
+	u.asm.arm64Load(arm64StubFrom, base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
+	arm64StubFrameAddress(u, into: arm64StubTo, start: start)
+	arm64StubCopyBytes(u, count: bytes)
+end 'arm64StubCopyRecord'
+
+// arm64StubCopyBytes copies count bytes from the address in arm64StubFrom to the one in arm64StubTo, and reads and writes no byte past
+// them: the words of a long block by a loop, and the rest of it as a short one.
+function arm64StubCopyBytes(mutates u CodeUnit, count Count)
+	var rest = count
+	if count > mostBytesCopiedByWords 'loop'
+		u.asm.arm64MovImm(arm64StubCount, value: arm64Disp(count / wordBytes))
+		u.asm.arm64CopyWords(arm64StubTo, from: arm64StubFrom, count: arm64StubCount, through: arm64StubWord)
+		rest = count mod wordBytes
+	end 'loop'
+	var at = 0 as Count
+	while at < rest 'parts'
+		let bytes = largestMove(rest - at)
+		arm64StubLoadBytes(u, into: arm64StubWord, base: arm64StubFrom, disp: arm64Disp(at), bytes: bytes)
+		arm64StubStoreBytes(u, base: arm64StubTo, disp: arm64Disp(at), src: arm64StubWord, bytes: bytes)
+		at = addCounts(at, b: bytes as Count)
+	end 'parts'
+end 'arm64StubCopyBytes'
+
+// arm64StubLoadBytes loads bytes, 1, 2, 4 or 8, into the low end of a register, whose other bits it clears.
+function arm64StubLoadBytes(mutates u CodeUnit, into target.Arm64Register, base target.Arm64Register, disp FullRangeInt, bytes ast.CTypeBytes)
+	match bytes 'bytes'
+		1 then encodeArm64LdrbOff(u.asm.code, dest: into, base: base, disp: arm64Field32(disp))
+		2 then u.asm.arm64LoadWord16(into, base: base, disp: disp)
+		4 then u.asm.arm64LoadWord32(into, base: base, disp: disp)
+		8 then u.asm.arm64Load(into, base: base, disp: disp)
+		default panic("backend: no load of {bytes} bytes")
+	end 'bytes'
+end 'arm64StubLoadBytes'
+
+// arm64StubStoreBytes stores the low bytes of a register, 1, 2, 4 or 8.
+function arm64StubStoreBytes(mutates u CodeUnit, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register, bytes ast.CTypeBytes)
+	match bytes 'bytes'
+		1 then encodeArm64StrbOff(u.asm.code, src: src, base: base, disp: arm64Field32(disp))
+		2 then u.asm.arm64StoreWord16(base, disp: disp, src: src)
+		4 then u.asm.arm64StoreWord32(base, disp: disp, src: src)
+		8 then u.asm.arm64Store(base, disp: disp, src: src)
+		default panic("backend: no store of {bytes} bytes")
+	end 'bytes'
+end 'arm64StubStoreBytes'
+
+function arm64StubPassAddress(mutates u CodeUnit, start Count, place CPlace)
+	let through = arm64StubPassingRegister(place)
+	arm64StubFrameAddress(u, into: through, start: start)
+	arm64StubSettle(u, place: place, src: through)
+end 'arm64StubPassAddress'
+
+// arm64StubPassingRegister is the register that a word passes to a place through: the place itself where it is a general register.
+function arm64StubPassingRegister(place CPlace) returns target.Arm64Register
+	return match place 'place'
+		register(class, number) gives arm64LinuxHostArg(number) if class == CRegisterClass.word else arm64StubWord
+		stack(_) gives arm64StubWord
+	end 'place'
+end 'arm64StubPassingRegister'
+
+// arm64StubSettle moves the bits of the register that arm64StubPassingRegister gave for a place on to it.
+function arm64StubSettle(mutates u CodeUnit, place CPlace, src target.Arm64Register)
+	match place 'place'
+		register(class, number) then arm64StubSettleInRegister(u, class: class, number: number, src: src)
+		stack(offset) then u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(offset), src: src)
+	end 'place'
+end 'arm64StubSettle'
+
+function arm64StubSettleInRegister(mutates u CodeUnit, class CRegisterClass, number Count, src target.Arm64Register)
+	match class 'class'
+		word then return
+		float then encodeArm64FmovDX(u.asm.code, dest: arm64VectorOfNumber(arm64StubFloatArg(number)), src: src)
+	end 'class'
+end 'arm64StubSettleInRegister'
+
+// arm64StubFloatArg is the number among the vector registers of the register of a float argument.
+function arm64StubFloatArg(number Count) returns Count
+	return try (arm64LinuxHostFloatArg(number) as Count) - target.arm64FirstVector otherwise panic("backend: a float argument in a general register")
+end 'arm64StubFloatArg'
+
+// arm64StubPassPart moves a piece of a record to its place.
+function arm64StubPassPart(mutates u CodeUnit, piece CPiece, source StubSource)
+	let through = arm64StubPassingRegister(piece.place)
+	match source 'source'
+		given(index) then arm64StubLoadGiven(u, into: through, piece: piece, index: index)
+		// The copy has room for whole words, so what lies past the end of the piece is the stub's own.
+		copied(start) then u.asm.arm64Load(through, base: target.Arm64Register.sp, disp: arm64Disp(addCounts(start, b: piece.offset)))
+		placed then panic("backend: a piece of a record that is in its place already")
+	end 'source'
+	arm64StubSettle(u, place: piece.place, src: through)
+end 'arm64StubPassPart'
+
+function arm64StubLoadGiven(mutates u CodeUnit, into target.Arm64Register, piece CPiece, index Count)
+	u.asm.arm64Load(into, base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
+	arm64StubLoadBytes(u, into: into, base: into, disp: arm64Disp(piece.offset), bytes: piece.bytes)
+end 'arm64StubLoadGiven'
+
+function arm64StubPassScalar(mutates u CodeUnit, t ast.CType, index Count, place CPlace, widens bool)
+	match place 'place'
+		register(class, number) then arm64StubPassInRegister(u, t: t, index: index, class: class, number: number, widens: widens)
+		stack(_) then arm64StubPassOnStack(u, t: t, index: index, place: place, widens: widens)
+	end 'place'
+end 'arm64StubPassScalar'
+
+function arm64StubPassInRegister(mutates u CodeUnit, t ast.CType, index Count, class CRegisterClass, number Count, widens bool)
+	match class 'class'
+		word then arm64StubLoadWord(u, into: arm64LinuxHostArg(number), t: t, index: index, widens: widens)
+		float then arm64StubLoadFloat(u, into: arm64StubFloatArg(number), t: t, index: index)
+	end 'class'
+end 'arm64StubPassInRegister'
+
+function arm64StubLoadWord(mutates u CodeUnit, into target.Arm64Register, t ast.CType, index Count, widens bool)
+	u.asm.arm64Load(into, base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
+	if widens then arm64StubWiden(u, reg: into, widening: argumentWidening(t))
+end 'arm64StubLoadWord'
+
+// arm64StubLoadFloat loads the double whose bits the argument word index holds into the vector register of a number, narrowed where C
+// takes a 32-bit float.
+function arm64StubLoadFloat(mutates u CodeUnit, into Count, t ast.CType, index Count)
+	u.asm.arm64LoadVector(into, base: arm64StubRecord, disp: arm64Disp(stubArgumentOffset(index)))
+	if t == ast.CType.float32 then encodeArm64FcvtSD(u.asm.code, dest: arm64VectorOfNumber(into), src: arm64VectorOfNumber(into))
+end 'arm64StubLoadFloat'
+
+function arm64StubPassOnStack(mutates u CodeUnit, t ast.CType, index Count, place CPlace, widens bool)
+	if t == ast.CType.float32 'narrowed'
+		arm64StubLoadFloat(u, into: arm64StubVector, t: t, index: index)
+		encodeArm64FmovXD(u.asm.code, dest: arm64StubWord, src: arm64VectorOfNumber(arm64StubVector))
+	end 'narrowed' else 'word'
+		arm64StubLoadWord(u, into: arm64StubWord, t: t, index: index, widens: widens)
+	end 'word'
+	arm64StubSettle(u, place: place, src: arm64StubWord)
+end 'arm64StubPassOnStack'
+
+// arm64StubKeptAddress puts the address of the words that keep the result registers in a register.
+function arm64StubKeptAddress(mutates u CodeUnit, into target.Arm64Register)
+	u.asm.arm64AddImm(into, src: arm64FramePointer, value: arm64StubResultDisp)
+end 'arm64StubKeptAddress'
+
+// arm64StubKeepResult writes the registers of the C function's result to the words that keep them, each piece where its bytes lie in
+// the result. AAPCS64 returns a value in the registers that it passes a first argument of the type in.
+function arm64StubKeepResult(mutates u CodeUnit, pieces CPieces)
+	arm64StubKeptAddress(u, into: arm64StubFrom)
+	for piece in pieces 'pieces'
+		let number = piece.place.registerIndex()
+		let disp = arm64Disp(piece.offset)
+		match piece.place.registerClass() 'class'
+			// The words have room for the whole register of a piece that has less than its bytes.
+			word then u.asm.arm64Store(arm64StubFrom, disp: disp, src: arm64LinuxHostArg(number))
+			float then arm64StubKeepFloat(u, number: number, disp: disp, bytes: piece.bytes)
+		end 'class'
+	end 'pieces'
+end 'arm64StubKeepResult'
+
+// arm64StubKeepFloat stores a float of a result by its own size, since the next one of a record of 32-bit floats lies right after it.
+function arm64StubKeepFloat(mutates u CodeUnit, number Count, disp FullRangeInt, bytes ast.CTypeBytes)
+	encodeArm64FmovXD(u.asm.code, dest: arm64StubWord, src: arm64VectorOfNumber(arm64StubFloatArg(number)))
+	arm64StubStoreBytes(u, base: arm64StubFrom, disp: disp, src: arm64StubWord, bytes: bytes)
+end 'arm64StubKeepFloat'
+
+// arm64StubKeepErrors writes errno, an int, of the call into the record: Linux has no other error.
+function arm64StubKeepErrors(mutates u CodeUnit)
+	u.asm.arm64Load(arm64StubRecord, base: arm64FramePointer, disp: arm64StubRecordDisp)
+	u.asm.arm64Load(arm64StubWord, base: arm64StubRecord, disp: foreignCallErrnoPlaceOffset)
+	encodeArm64LdrswOff(u.asm.code, dest: arm64StubWord, base: arm64StubWord, disp: 0)
+	u.asm.arm64Store(arm64StubRecord, disp: foreignCallErrnoOffset, src: arm64StubWord)
+end 'arm64StubKeepErrors'
+
+// arm64StubGiveRecord copies the bytes of a record that C returned to the address that the argument word index holds, and gives 0.
+function arm64StubGiveRecord(mutates u CodeUnit, index Count, bytes Count, source StubResultSource)
+	u.asm.arm64Load(arm64StubTo, base: arm64FramePointer, disp: arm64StubRecordDisp)
+	u.asm.arm64Load(arm64StubTo, base: arm64StubTo, disp: arm64Disp(stubArgumentOffset(index)))
+	match source 'source'
+		room(start) then arm64StubFrameAddress(u, into: arm64StubFrom, start: start)
+		kept then arm64StubKeptAddress(u, into: arm64StubFrom)
+	end 'source'
+	arm64StubCopyBytes(u, count: bytes)
+	u.asm.arm64MovImm(arm64ResultWord(), value: 0)
+end 'arm64StubGiveRecord'
+
+// arm64StubExtend widens the low bits of a register to a word, by their sign where signed.
+function arm64StubExtend(mutates u CodeUnit, reg target.Arm64Register, bits Count, signed bool)
+	let top = try (bits - 1) as Arm64Imm6 otherwise panic("backend: a C type wider than a word")
+	if signed 'sign'
+		encodeArm64SbfmRegReg(u.asm.code, dest: reg, src: reg, immr: 0, imms: top)
+	end 'sign' else 'zero'
+		encodeArm64UbfmRegReg(u.asm.code, dest: reg, src: reg, immr: 0, imms: top)
+	end 'zero'
+end 'arm64StubExtend'
+
+// arm64StubGiveScalar puts the C function's result in the internal convention's result register, widened by its type.
+function arm64StubGiveScalar(mutates u CodeUnit, t ast.CType)
+	u.asm.arm64Load(arm64ResultWord(), base: arm64FramePointer, disp: arm64StubResultDisp)
+	arm64StubWiden(u, reg: arm64ResultWord(), widening: resultWidening(t))
+end 'arm64StubGiveScalar'
+
+// arm64StubWiden widens the value of a C type in the low end of a register to a word. Its bool and its float are a result alone, when no
+// float register holds an argument.
+function arm64StubWiden(mutates u CodeUnit, reg target.Arm64Register, widening StubWidening)
+	match widening 'widening'
+		none then return
+		extended(bits, signed) then arm64StubExtend(u, reg: reg, bits: bits, signed: signed)
+		truth then arm64StubTruth(u, reg: reg)
+		double then arm64StubWidenFloat(u, reg: reg)
+	end 'widening'
+end 'arm64StubWiden'
+
+// arm64StubTruth makes a C bool's word 0 or 1 from its low byte.
+function arm64StubTruth(mutates u CodeUnit, reg target.Arm64Register)
+	encodeArm64TstRegMask(u.asm.code, left: reg, imm: lowByteMask)
+	encodeArm64CsetReg(u.asm.code, dest: reg, cond: MCond.notEqual)
+end 'arm64StubTruth'
+
+// arm64StubWidenFloat makes the bits of a 32-bit float in the low half of a register the bits of its double.
+function arm64StubWidenFloat(mutates u CodeUnit, reg target.Arm64Register)
+	let scratch = arm64VectorOfNumber(arm64StubFloatArg(0))
+	encodeArm64FmovDX(u.asm.code, dest: scratch, src: reg)
+	encodeArm64FcvtDS(u.asm.code, dest: scratch, src: scratch)
+	encodeArm64FmovXD(u.asm.code, dest: reg, src: scratch)
+end 'arm64StubWidenFloat'

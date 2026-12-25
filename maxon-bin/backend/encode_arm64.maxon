@@ -429,14 +429,7 @@ function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 		encodeArm64Stp64Pre(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: sp, disp: (0 - (size as FullRangeInt)) as Imm32)
 		u.asm.arm64Mov(arm64FramePointer, src: sp)
 	end 'pair' else 'room'
-		var rest = size
-		while rest > arm64ProbeBytes 'pages'
-			u.asm.arm64ReserveStack(arm64ProbeBytes)
-			encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
-			rest = rest - arm64ProbeBytes
-		end 'pages'
-		u.asm.arm64ReserveStack(rest)
-		if size > arm64ProbeBytes then encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
+		arm64ReserveTouching(u, bytes: size)
 		u.asm.arm64AddImm(arm64Scratch, src: sp, value: arm64Disp(fn.outgoingBytes))
 		encodeArm64Stp64(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: arm64Scratch, disp: 0)
 		u.asm.arm64Mov(arm64FramePointer, src: arm64Scratch)
@@ -446,6 +439,19 @@ function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 		u.asm.arm64AddImm(arm64IncomingBase, src: arm64FramePointer, value: arm64Disp(arm64IncomingDisp(fn)))
 	end 'incoming'
 end 'arm64EncodeFrameSetup'
+
+// arm64ReserveTouching moves the stack pointer down by bytes, and touches each page of a room of more than one, in order.
+function arm64ReserveTouching(mutates u CodeUnit, bytes Count)
+	let sp = target.Arm64Register.sp
+	var rest = bytes
+	while rest > arm64ProbeBytes 'pages'
+		u.asm.arm64ReserveStack(arm64ProbeBytes)
+		encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
+		rest = rest - arm64ProbeBytes
+	end 'pages'
+	u.asm.arm64ReserveStack(rest)
+	if bytes > arm64ProbeBytes then encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
+end 'arm64ReserveTouching'
 
 // arm64IncomingDisp is where the arguments a function takes on the stack start above its frame pointer: at its caller's stack
 // pointer.
