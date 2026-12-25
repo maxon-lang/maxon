@@ -99,11 +99,22 @@ function x64ReturnStubCallerSp(system ast.TargetSystem, sp Count, at Count, byte
 	return plus(sp, by: frameBytes)
 end 'x64ReturnStubCallerSp'
 
-// callReturn is where a call returns to when the instruction a thread stepped, call (its first callBytes bytes, with no trap
-// over them), was one, with the stack pointer its thread has there; none when it was not.
-function callReturn(arch ast.TargetArch, before RegisterFile, after RegisterFile, call ByteArray, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
+// Stepped is where a thread stood before the instruction it steps, which is kept while the program runs that step.
+type Stepped
+	var pc as Count
+	var place as StackPlace
+
+	static function make(pc Count, consumes place StackPlace) returns Stepped
+		return Stepped{pc: pc, place: place}
+	end 'make'
+end 'Stepped'
+
+// callReturn is where a call returns to when the instruction a thread stepped from before, call (its first callBytes bytes,
+// with no trap over them), was one, with the stack pointer its thread has there; none when it was not. after are the thread's
+// registers past the instruction, and place where their stack pointer stands.
+function callReturn(arch ast.TargetArch, before Stepped, after RegisterFile, place StackPlace, call ByteArray, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives x64CallReturn(before, after: after, memory: memory, changed: changed)
+		x64 gives x64CallReturn(before, after: after, place: place, memory: memory, changed: changed)
 		arm64 gives arm64CallReturn(before, after: after, call: call, changed: changed)
 		wasm32 gives panic("debugger: wasm32 has no callReturn")
 	end 'arch'
@@ -111,9 +122,9 @@ end 'callReturn'
 
 // x64CallReturn: the stack pointer fell one word, and the word at the top of the stack is a return address just past the
 // instruction: it pushed it, so it was a call.
-function x64CallReturn(before RegisterFile, after RegisterFile, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
+function x64CallReturn(before Stepped, after RegisterFile, place StackPlace, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
+	if not place.isPushedFrom(before.place) then return Option.none
 	let sp = after.stackPointer()
-	if sp != minus(before.stackPointer(), by: wordBytes) then return Option.none
 	let pushed = memory.readWord(sp)
 	if not pushed.isSome() then return Option.none
 	let returned = originalReturn(pushed.unwrap(), changed: changed)
@@ -125,7 +136,7 @@ end 'x64CallReturn'
 
 // arm64CallReturn: the instruction is a bl or a blr, which left the address past it in the link register and the stack
 // pointer where it was.
-function arm64CallReturn(before RegisterFile, after RegisterFile, call ByteArray, changed Option with ChangedReturn) returns Option with Return
+function arm64CallReturn(before Stepped, after RegisterFile, call ByteArray, changed Option with ChangedReturn) returns Option with Return
 	let instruction = word(call, at: 0, width: arm64InstructionBytes)
 	if not arm64Is(instruction, form: Arm64Form.branchLink) and not arm64Is(instruction, form: Arm64Form.branchLinkRegister) then return Option.none
 	let link = after.linkRegister()
@@ -136,15 +147,17 @@ function arm64CallReturn(before RegisterFile, after RegisterFile, call ByteArray
 	return Option.some(Return.make(past, sp: after.stackPointer(), fp: after.framePointer()))
 end 'arm64CallReturn'
 
-// hasReturned is whether a walk's thread, at pc with the stack pointer sp, returned from the frame it started in, whose return
-// is back: x64's frame pops its return address, so its stack pointer passes the frame's; an arm64 frameless leaf never moves
-// the stack pointer, so its thread has returned only once it stands at the frame's return address.
-function hasReturned(arch ast.TargetArch, back Option with Return, pc Count, sp Count) returns bool
-	if not back.isSome() then return false
+// hasReturned is whether a walk's thread, at the code offset with its stack pointer at place, returned from the frame it
+// started in, whose return is back: x64's frame pops its return address, so its thread stands at or above the frame's return
+// on that stack; an arm64 frameless leaf never moves the stack pointer, so its thread has returned only once it stands at the
+// frame's return address too.
+function hasReturned(arch ast.TargetArch, back Option with ReturnPoint, offset Count, place Option with StackPlace) returns bool
+	if not back.isSome() or not place.isSome() then return false
 	let r = back.clone().unwrap()
+	let reached = place.clone().unwrap().isAtOrAbove(r.place)
 	return match arch 'arch'
-		x64 gives sp >= r.sp
-		arm64 gives sp >= r.sp and pc == r.address
+		x64 gives reached
+		arm64 gives reached and offset == r.offset
 		wasm32 gives panic("debugger: wasm32 has no hasReturned")
 	end 'arch'
 end 'hasReturned'
