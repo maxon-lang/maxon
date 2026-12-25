@@ -1644,6 +1644,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 10:31:20 | 7e3a7635 | The case of the libraries that a test writes asks the system whether it holds them to their signature | 452100 | 8612 | 7369 | 7231 | 21421348 | 1667.8 | 1757.5 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4359 | 103355 | 8.1 | 1.0 | 1.4 | 30958 | — | 212163640997 (index 92.540293, c0a435e3) |
 | 2026-12-25 10:44:45 | 8799f6a3 | A run on macOS whose anchor has ended before its image is read is not told that the program's file was replaced | 452100 | 8399 | 7208 | 7285 | 21421348 | 1692.7 | 1779.9 | eric-pc x64-windows | Lint +58.6% since f6d02133 | 4354 | 103391 | 4.2 | 1.5 | 0.3 | 30689 | — | 211969534759 (index 92.492664, 7e3a7635) |
 | 2026-12-25 11:05:40 | d4e423f5 | The manual case of 2,000 child runs has a deadline that fits them | 452100 | 8415 | 7293 | 7100 | 21421348 | 1671.0 | 1759.1 | eric-pc x64-windows | Lint +61.2% since f6d02133 | 4368 | 103497 | 1.1 | 1.3 | 1.1 | 31206 | — | 211912216484 (index 92.480470, 8799f6a3) |
+| 2026-12-25 11:06:24 | 995a7a41 | The worker of a foreign library on macOS is held to how it starts, dies and leaves nothing (maxon#1012, piece A-P6) | 452146 | 8936 | 7511 | 7185 | 21422052 | 1669.9 | 1757.7 | eric-pc x64-windows | Lint +60.6% since f6d02133 | 4324 | 103883 | 0.3 | 2.0 | 0.2 | 31117 | — | 212095076694 (index 92.497043, d4e423f5) |
 
 ## Accepted rises
 
@@ -2447,6 +2448,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 10:31:20 | 7e3a7635 | eric-pc x64-windows | 6 | 49320249 | 10701.5 | 13781 | 1109.4 | 1.998 | 2.17 | 1.83 | — | 32694612 | 2.000 |
 | 2026-12-25 10:44:45 | 8799f6a3 | eric-pc x64-windows | 6 | 49320252 | 10701.5 | 14031 | 1114.3 | 1.998 | 2.25 | 1.87 | — | 32694612 | 2.000 |
 | 2026-12-25 11:05:40 | d4e423f5 | eric-pc x64-windows | 6 | 49320551 | 10701.6 | 13984 | 1103.3 | 1.998 | 2.09 | 1.84 | — | 32694612 | 2.000 |
+| 2026-12-25 11:06:24 | 995a7a41 | eric-pc x64-windows | 6 | 49322203 | 10701.9 | 14000 | 1108.5 | 1.998 | 1.99 | 1.81 | — | 32694612 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
