@@ -61,6 +61,11 @@ type HomeCode
 	// of the allocated code.
 	function homes(mutates self, value MReg) returns String
 		mirReturn(code.fn, value: value)
+		return self.settled()
+	end 'homes'
+
+	// settled is homes of a case that has its return.
+	function settled(mutates self) returns String
 		self.settle()
 		let convs = Conventions.make(ast.Target.make(code.fn.arch, system: ast.TargetSystem.linux))
 		let areas = framedAreas(code.fn)
@@ -71,7 +76,7 @@ type HomeCode
 			out = "{out}; {fault.text()}"
 		end 'faults'
 		return out
-	end 'homes'
+	end 'settled'
 
 	function places() returns String
 		var out = ""
@@ -242,8 +247,37 @@ test 'the end of an object is an address of it, and not of the object that start
 	expectFaults("to the end", given: readToEnd, expected: "area, frame, area")
 end 'the end of an object is an address of it, and not of the object that starts there'
 
+// joinedWithLater passes to a block the address of an object or a word whose definition the layout has after both, reads what the
+// block is given, and calls.
+function joinedWithLater(arch ast.TargetArch) returns String
+	var c = HomeCode.make(arch, count: 2)
+	let start = c.code.fn.addBlock()
+	let other = c.code.fn.addBlock()
+	let join = c.code.fn.addBlock()
+	let late = c.code.fn.addBlock()
+	mirJump(c.code.fn, target: late, args: MRegList.create(0))
+	c.code.fn.writeBlock(start)
+	let word = c.code.fn.newVReg(RegClass.gpr)
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	mirBranch(c.code.fn, cond: MCond.equal, target: join, args: MRegList from [word])
+	mirJump(c.code.fn, target: other, args: MRegList.create(0))
+	c.code.fn.writeBlock(other)
+	let at = c.addressOf(1)
+	mirJump(c.code.fn, target: join, args: MRegList from [at])
+	c.code.fn.writeBlock(join)
+	let given = c.code.fn.addParam(RegClass.gpr)
+	c.pass(c.word)
+	let read = c.loaded(given, disp: 0)
+	mirReturn(c.code.fn, value: read)
+	c.code.fn.writeBlock(late)
+	c.code.load(word, base: c.memory, disp: 0)
+	mirJump(c.code.fn, target: start, args: MRegList.create(0))
+	return c.settled()
+end 'joinedWithLater'
+
 test 'an address is followed along edges and round loops, and two objects that one register may name have one home'
 	expectFaults("one of two", given: joinedOnes, expected: "area, frame, area")
+	expectFaults("one or a word made later in the layout", given: joinedWithLater, expected: "frame, area")
 	expectFaults("round a loop", given: loopWithoutCall, expected: "frame, frame")
 	expectFaults("round a loop with a call", given: loopWithCall, expected: "area, frame")
 end 'an address is followed along edges and round loops, and two objects that one register may name have one home'

@@ -244,6 +244,10 @@ type FrameHomes implements InstrRewriter
 	// walked is whether the walk has come by a block, and grew whether what one of those is entered with changed since.
 	var walked as BoolList
 	var grew as bool
+	// waited is whether an edge of the round passed a register whose definition the walk had not come by, and came whether it came by the
+	// first definition of a register in the round.
+	var waited as bool
+	var came as bool
 	// stretch numbers the stretches of code between two calls in the order of the layout, and madeIn is, by virtual register, the one
 	// that its definition lies in, or 0 before the pass has come by it.
 	var stretch as Count
@@ -268,7 +272,7 @@ type FrameHomes implements InstrRewriter
 	var made as Array with MadeAddress
 
 	static function new() returns FrameHomes
-		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, stretch: 0, madeIn: project.CountList.create(0), near: BoolList.create(0), far: false, defBlock: project.CountList.create(0), defAt: project.CountList.create(0), lastCall: Array.create(0), before: Array.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0)}
+		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, waited: false, came: false, stretch: 0, madeIn: project.CountList.create(0), near: BoolList.create(0), far: false, defBlock: project.CountList.create(0), defAt: project.CountList.create(0), lastCall: Array.create(0), before: Array.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0)}
 	end 'new'
 
 	// namesFrame is whether fn makes an address of its frame other than to reach memory from it: where it does not, every object
@@ -288,9 +292,12 @@ type FrameHomes implements InstrRewriter
 		grew = true
 		while grew 'rounds'
 			grew = false
+			waited = false
+			came = false
 			for o in 0 upto fn.order.count() 'blocks'
 				self.follow(fn, b: fn.orderAt(o) as Count)
 			end 'blocks'
+			if waited and came then grew = true
 		end 'rounds'
 		self.findCalls(fn)
 		self.lookAtUses(fn)
@@ -306,6 +313,7 @@ type FrameHomes implements InstrRewriter
 
 	function step(mutates self, fn MirFunction, k Count)
 		let x = fn.instrAt(k)
+		if defines(x) and isVirtual(x.a) and not facts.isFollowed(x.a) then came = true
 		match x.kind 'kind'
 			target then self.stepTarget(fn, x: x, k: k)
 			copy then facts.give(x.a, address: facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
@@ -338,16 +346,20 @@ type FrameHomes implements InstrRewriter
 	end 'stepTarget'
 
 	// flow joins the addresses that an edge passes to those that the parameters of its target hold. An argument whose definition
-	// the walk has not come by says nothing yet.
+	// the walk has not come by says nothing yet, and has another round follow.
 	function flow(mutates self, fn MirFunction, e Count)
 		let target = fn.edgeAt(e).target as Count
 		for i in 0 upto fn.edgeAt(e).argCount 'args'
 			let arg = fn.argOf(fn.edgeAt(e), i: i)
-			if isVirtual(arg) and not facts.isFollowed(arg) then continue 'args'
+			if isVirtual(arg) and not facts.isFollowed(arg) 'unknown'
+				waited = true
+				continue 'args'
+			end 'unknown'
 			let param = fn.paramOf(fn.blockAt(target), i: i)
 			let given = facts.held(arg, named: false, k: 0)
 			if not facts.isFollowed(param) 'first'
 				facts.give(param, address: given)
+				came = true
 				if self.wasWalked(target) then grew = true
 				continue 'args'
 			end 'first'
