@@ -32,6 +32,30 @@ test 'each slot has a stub that calls the entry, with the next one a stub furthe
 	end 'slots'
 end 'each slot has a stub that calls the entry, with the next one a stub further'
 
+// madeRecordGolden is the making of a stack record and its area at the stack pointer, whose address is in r11 then.
+function madeRecordGolden(mutates golden ByteArray)
+	emitHex(golden, hex: "b8 00 00 00 00") // mov eax, 0
+	for _ in 0 upto 4 'pages'
+		emitHex(golden, hex: "48 81 ec 00 10 00 00 48 89 04 24") // sub rsp, 4096; mov [rsp], rax
+	end 'pages'
+	emitHex(golden, hex: "48 83 ec 30 48 89 04 24") // sub rsp, 48; mov [rsp], rax
+	emitHex(golden, hex: "48 89 04 24 48 89 44 24 08 48 89 44 24 10") // mov [rsp], rax; mov [rsp+8], rax; mov [rsp+16], rax
+	emitHex(golden, hex: "48 89 44 24 18 48 89 44 24 20 48 89 44 24 28") // mov [rsp+24], rax; mov [rsp+32], rax; mov [rsp+40], rax
+	emitHex(golden, hex: "4c 8d 5c 24 30 4c 89 5c 24 08") // lea r11, [rsp+48]; mov [rsp+8], r11
+	emitHex(golden, hex: "4d 8d 9b 00 20 00 00 4c 89 5c 24 10") // lea r11, [r11+8192]; mov [rsp+16], r11
+	emitHex(golden, hex: "49 89 e3") // mov r11, rsp
+end 'madeRecordGolden'
+
+// enterFromCGolden is the start of an entry from C on Windows, which keeps the thread's two words at the given bytes of a distance from rbp.
+function enterFromCGolden(mutates golden ByteArray, limitAt String, wordAt String)
+	// The words of the running stack, that of the limit first: mov rax, [rip + g.tls...Offset]; mov rax, gs:[rax]; mov [rbp...], rax
+	emitHex(golden, hex: "48 8b 05 00 00 00 00 65 48 8b 00 48 89 45 {limitAt}")
+	emitHex(golden, hex: "48 8b 05 00 00 00 00 65 48 8b 00 48 89 45 {wordAt}")
+	madeRecordGolden(golden)
+	emitHex(golden, hex: "4c 8b 15 00 00 00 00 65 4d 89 1a") // mov r10, [rip + g.tlsStackOffset]; mov gs:[r10], r11
+	emitHex(golden, hex: "4d 8b 1b 4c 8b 15 00 00 00 00 65 4d 89 1a") // mov r11, [r11]; mov r10, [rip + g.tlsLimitOffset]; mov gs:[r10], r11
+end 'enterFromCGolden'
+
 test 'the entry of the slots keeps for C what Win64 has a callee keep, and gives the runtime its registers and the slot'
 	var golden = ByteArray.create(0)
 	emitHex(golden, hex: "55 48 89 e5") // push rbp; mov rbp, rsp
@@ -48,21 +72,7 @@ test 'the entry of the slots keeps for C what Win64 has a callee keep, and gives
 	emitHex(golden, hex: "66 48 0f 7e d8 48 89 44 24 58") // movq rax, xmm3; mov [rsp+88], rax
 	emitHex(golden, hex: "48 8d 45 38 48 89 84 24 80 00 00 00") // lea rax, [rbp+56]; mov [rsp+128], rax
 	emitHex(golden, hex: "48 8d 45 10 48 89 84 24 88 00 00 00") // lea rax, [rbp+16]; mov [rsp+136], rax
-	// The words of the running stack, that of the limit first: mov rax, [rip + g.tls...Offset]; mov rax, gs:[rax]; mov [rbp...], rax
-	emitHex(golden, hex: "48 8b 05 00 00 00 00 65 48 8b 00 48 89 45 d0")
-	emitHex(golden, hex: "48 8b 05 00 00 00 00 65 48 8b 00 48 89 45 c8")
-	emitHex(golden, hex: "b8 00 00 00 00") // mov eax, 0
-	for _ in 0 upto 4 'pages'
-		emitHex(golden, hex: "48 81 ec 00 10 00 00 48 89 04 24") // sub rsp, 4096; mov [rsp], rax
-	end 'pages'
-	emitHex(golden, hex: "48 83 ec 30 48 89 04 24") // sub rsp, 48; mov [rsp], rax
-	emitHex(golden, hex: "48 89 04 24 48 89 44 24 08 48 89 44 24 10") // mov [rsp], rax; mov [rsp+8], rax; mov [rsp+16], rax
-	emitHex(golden, hex: "48 89 44 24 18 48 89 44 24 20 48 89 44 24 28") // mov [rsp+24], rax; mov [rsp+32], rax; mov [rsp+40], rax
-	emitHex(golden, hex: "4c 8d 5c 24 30 4c 89 5c 24 08") // lea r11, [rsp+48]; mov [rsp+8], r11
-	emitHex(golden, hex: "4d 8d 9b 00 20 00 00 4c 89 5c 24 10") // lea r11, [r11+8192]; mov [rsp+16], r11
-	emitHex(golden, hex: "49 89 e3") // mov r11, rsp
-	emitHex(golden, hex: "4c 8b 15 00 00 00 00 65 4d 89 1a") // mov r10, [rip + g.tlsStackOffset]; mov gs:[r10], r11
-	emitHex(golden, hex: "4d 8b 1b 4c 8b 15 00 00 00 00 65 4d 89 1a") // mov r11, [r11]; mov r10, [rip + g.tlsLimitOffset]; mov gs:[r10], r11
+	enterFromCGolden(golden, limitAt: "d0", wordAt: "c8")
 	emitHex(golden, hex: "e8 00 00 00 00 4c 89 45 d8") // call rt.foreign.errorsHeld; mov [rbp-40], r8
 	emitHex(golden, hex: "48 8b 4d 08 48 8d 05 00 00 00 00") // mov rcx, [rbp+8]; lea rax, [rip + rt.foreign.slots]
 	emitHex(golden, hex: "48 29 c1 48 c1 e9 03 48 8d 95 f8 fe ff ff") // sub rcx, rax; shr rcx, 3; lea rdx, [rbp-264]
@@ -85,7 +95,9 @@ test 'the unwind data of the slots names the handler, which ends the worker wher
 	emitHex(handler, hex: "8b 01 48 81 e0 00 00 00 20") // mov eax, [rcx]; and rax, 0x20000000
 	emitHex(handler, hex: "48 85 c0 0f 85 06 00 00 00") // test rax, rax; jne leaves
 	emitHex(handler, hex: "b8 01 00 00 00 c3") // mov eax, 1; ret
-	emitHex(handler, hex: "55 48 89 e5 8b 09") // leaves: push rbp; mov rbp, rsp; mov ecx, [rcx]
+	emitHex(handler, hex: "55 48 89 e5 48 83 ec 10") // leaves: push rbp; mov rbp, rsp; sub rsp, 16
+	enterFromCGolden(handler, limitAt: "f8", wordAt: "f0")
+	emitHex(handler, hex: "8b 09") // mov ecx, [rcx]
 	emitHex(handler, hex: "e8 00 00 00 00 0f 0b") // call rt.foreign.jumped; ud2
 	expectAt(u, offset: foreignSlotHandlerOffset, golden: handler, label: "the handler")
 	var info = ByteArray.create(0)

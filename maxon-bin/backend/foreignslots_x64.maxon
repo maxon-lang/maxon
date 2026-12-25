@@ -184,6 +184,9 @@ let slotStubShift = 3
 // whatever began it, and an exception that a program raises, as C++ does, whose handler lies past the frame if it has one. The search for a handler
 // of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does, by its code: where nothing
 // takes it the system leaves the frames too.
+//
+// It is an entry from C itself, though the frame that it is asked for has a stack record: C may have jumped over a later entry, whose record is the
+// one that the thread's words name.
 function emitSlotHandler(mutates u CodeUnit)
 	let leaves = u.asm.newLabel()
 	u.asm.loadWord32(rax, base: rcx, disp: exceptionFlagsDisp)
@@ -197,6 +200,8 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.bind(leaves)
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
+	emitX64EnterFromC(u, system: ast.TargetSystem.windows, keeps: negatedImm32(fromCKeptBytes))
 	u.asm.loadWord32(argWord(), base: rcx, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
@@ -253,9 +258,9 @@ function emitSysVSlotEntry(mutates u CodeUnit)
 	u.asm.lea(rax, base: rbp, disp: sysVSlotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
 	emitSlotServed(u, system: ast.TargetSystem.linux, errors: sysVSlotErrors, keeps: sysVSlotStackWords, record: sysVSlotRecordDisp)
-	u.asm.load(rdx, base: rbp, disp: sysVSlotRecordDisp + sysVSlotWord(foreignFrameResultWordsOffset, index: 1))
+	u.asm.load(rdx, base: rbp, disp: sysVSlotResult(foreignFrameResultWordsOffset, index: 1))
 	for index in 0 upto x64StubResultWords(ast.TargetSystem.linux) 'results'
-		let disp = sysVSlotRecordDisp + sysVSlotWord(foreignFrameResultFloatsOffset, index: index as Count)
+		let disp = sysVSlotResult(foreignFrameResultFloatsOffset, index: index as Count)
 		u.asm.loadFloatWord(stubResultFloat(ast.TargetSystem.linux, number: index as Count), base: rbp, disp: disp)
 	end 'results'
 	u.asm.loadFloatModes(rbp, sse: sysVSlotSseModes, x87: sysVSlotX87Modes)
@@ -269,12 +274,19 @@ function sysVSlotWord(first Count, index Count) returns Imm32
 	return imm32Of(addCounts(first, b: target.product(index, b: wordBytes)))
 end 'sysVSlotWord'
 
+// sysVSlotResult is where such a word lies from rbp, once the entry has a stack record below its frame.
+function sysVSlotResult(first Count, index Count) returns Imm32
+	return negatedImm32(try foreignFrameBytes + sysVSlotLocalBytes - addCounts(first, b: target.product(index, b: wordBytes)) otherwise panic("backend: a word past the record of an entry"))
+end 'sysVSlotResult'
+
 // emitSysVSlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by System V), which an unwinder asks before it leaves
 // the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
-// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers.
+// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself, as Windows' handler is.
 function emitSysVSlotPersonality(mutates u CodeUnit)
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
+	emitX64EnterFromC(u, system: ast.TargetSystem.linux, keeps: negatedImm32(fromCKeptBytes))
 	u.asm.movImm(argWord(), imm: jumpOfNoCode)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()

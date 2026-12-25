@@ -291,17 +291,17 @@ end 'emitLinuxClone'
 // emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread. Above it is the room of the words around the thread's fs
 // (threadWordsBytes), where it has stored the thread's context at threadPointerOffset. The routine gives the kernel's answer, the thread's id
-// or -errno. The new thread starts after the clone with that stack and that fs, and calls the runtime's workerMain with its context. When
+// or -errno. The new thread starts after the clone with that stack, below its areas, and that fs, and calls the runtime's workerMain with its context. When
 // that returns it stores threadEndGone and exits, as Go's exitThread: from the store on another thread may be starting on this stack, with
 // the words around fs above it, so nothing after it reads or writes memory.
 function emitLinuxThreadStart(mutates u CodeUnit)
-	u.asm.mov(x64LinuxSyscallArg(cloneStackArg), src: argWord())
+	u.asm.lea(x64LinuxSyscallArg(cloneStackArg), base: argWord(), disp: negatedImm32(ownAreasBytes()))
+	u.asm.load(rax, base: argWord(), disp: imm32Of(threadPointerOffset))
+	emitX64OwnAreaBlocks(u, context: rax, low: x64LinuxSyscallArg(cloneStackArg), scratch: r11)
 	u.asm.lea(x64LinuxSyscallArg(cloneTlsArg), base: argWord(), disp: imm32Of(threadPointerOffset))
 	emitLinuxClone(u, flags: linuxCloneWorkerFlags)
 	emitDeepestFrame(u)
 	emitLinuxOwnStack(u)
-	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
-	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rcx, scratch: rax)
 	let unstacked = u.asm.newLabel()
 	emitSignalStack(u, failed: unstacked)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: argWord())

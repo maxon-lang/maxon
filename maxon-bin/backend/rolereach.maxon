@@ -262,7 +262,15 @@ function roleReachProblems(links LinkUnitList, units LinkUnits, symbols SymbolId
 		let u = units.at(step.unit)
 		for j in l.sectionAt(step.section).symbolFixups upto l.sectionAt(table.successor(step.section)).symbolFixups 'fixups'
 			let named = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
-			if named.kind == LinkTargetKind.linkCode and not role.stops.contains(u.asm.symbolFixupAt(j).symbol) then walk.goesOn(at, at: named, chain: "{step.chain} -> {u.asm.symbolFixupAt(j).symbol}")
+			let symbol = u.asm.symbolFixupAt(j).symbol.clone()
+			if named.kind != LinkTargetKind.linkCode or role.stops.contains(symbol) then continue 'fixups'
+			let chain = "{step.chain} -> {symbol}"
+			// The code of the worker only takes the address of the slots: C calls them, and each entry from C has an area of its own.
+			if symbol == ir.rtSymbol(ir.Rt.rtForeignSlots) 'entry'
+				_ = walk.reach(named, chain: chain)
+			end 'entry' else 'call'
+				walk.goesOn(at, at: named, chain: chain)
+			end 'call'
 		end 'fixups'
 		at = table.successor(at)
 	end 'steps'

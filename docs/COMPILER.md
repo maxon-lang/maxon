@@ -9075,7 +9075,9 @@ thread to a stack of the same 256 MB reserve that a worker has (`mmap` with `MAP
 the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, keeps the last
 `threadWordsBytes` of it for the words around the thread's `fs`, stores the context there (`threadPointerOffset`), and calls `rt.threadStart` with the address where they start (`callCode1`), which clones the thread
 (`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with its
-stack from there down and its thread pointer at the context's word; the new thread starts after the `clone`, gives itself a signal stack and calls
+stack from there down, below the areas of its own stack and of its handlers, and its thread pointer at the context's word. The records of the
+context have those areas before the `clone`, since a signal may find the new thread at its first instruction. It starts after the `clone`, gives
+itself a signal stack and calls
 `workerMain` with the context. When that returns it stores `threadEndGone` in the context
 (`contextEndOffset`), a release after its last use of the stack, and exits (Go's `exitThread`): the next thread made may start on the
 stack at once, so no instruction between the two reads or writes memory. A thread's sema is a futex count in its block, and a note a futex
@@ -9184,8 +9186,9 @@ not grow. The size is for whoever moves the stack or asks for its bounds ("The g
   such entry is under way below it, or whether a signal came in the middle of a take. The area grows as that of a thread's own stack does where the
   thread has a context, and the entry gives the last block back (`endEntryArea`); on a thread without one only its first 8 KiB may be
   taken, to which the link holds what such an entry runs.
-  C may jump over an entry, or leave the stack that it stands on, and come back to the worker's code: so the one call of C there
-  (`stubCalledPlain`) puts the record that it had in use again.
+  C may jump over an entry, or leave the stack that it stands on. The words then name the record of that entry, on stack that C has taken again, until
+  C has come back to the worker's code. So an entry reads nothing by the words that it finds, the handler that ends the worker is an entry with a
+  record of its own too, and the one call of C in the worker (`stubCalledPlain`) puts the record that it had in use again.
 - **C on arm64** keeps x28 across a call as it keeps any register that AAPCS64 has a callee keep, but may have a value of its own in it
   while it runs. So what the system enters sets x28 first, and macOS's `rt.threadStart` gives pthread's back. `rt.asyncPreempt` neither
   saves nor loads it: the switch that has the stopped green thread go on, on whatever thread, sets it. An entry from C begins with
