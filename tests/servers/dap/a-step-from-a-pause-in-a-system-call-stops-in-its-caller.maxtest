@@ -1,0 +1,101 @@
+let CalledSystemCaseLabel = "dap-a-step-from-a-pause-in-a-system-call"
+
+let CalledSystemLockName = "held.lock"
+
+let CalledSystemAskingLine = "asking"
+
+let CalledSystemFunction = "export::waitOnLock"
+
+let CalledSystemLockCall = "acquire"
+
+let CalledSystemThreadId = 1
+
+// calledSystemSource says that it asks for the lock the case holds, and waits for it in a system call. The breakpoint of the
+// session is at the return after it, which a step that lets the program run comes to.
+function calledSystemSource(lock FilePath) returns String
+	return ["function waitOnLock()", "\tlet path = try FilePath.from({Json.quote(lock.path)}) otherwise panic(\"the lock's path\")", "\tprint(\"{CalledSystemAskingLine}\\n\")", "\tlet lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the lock\")", "\ttry lock.release() otherwise panic(\"the lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\twaitOnLock()", "\treturn 0 // anchor: {AfterAnchor}", "end 'main'", ""].joined(separator: "\n")
+end 'calledSystemSource'
+
+function calledSystemLockGivenUp(consumes held Option with FileLock)
+	match consumes held 'held'
+		some(lock) then try lock.release() otherwise panic("the gate could not run: could not give up the program's lock")
+		none then break
+	end 'held'
+end 'calledSystemLockGivenUp'
+
+type CalledSystemSession implements DapSession
+	let command as String
+	let executable as FilePath
+	let source as FilePath
+	var held as Option with FileLock
+	var stepReason as String
+	var frames as StringArray
+
+	static function create(command String, executable FilePath, source FilePath, consumes lock FileLock) returns CalledSystemSession
+		return Self{command: command.clone(), executable: executable.clone(), source: source.clone(), held: Option.some(lock), stepReason: "", frames: StringArray.create(0)}
+	end 'create'
+
+	// letGo gives up the lock that the program waits for.
+	function letGo(mutates self)
+		calledSystemLockGivenUp(exchange(self.held, value: Option.none as Option with FileLock))
+	end 'letGo'
+
+	// finish ends the session, its lock given up, and is what its last stop was for and the frames it stood in.
+	function finish(destructs self) returns (String, StringArray)
+		calledSystemLockGivenUp(self.held)
+		return (self.stepReason, self.frames)
+	end 'finish'
+
+	// waitsForLock is whether the program stands in the runtime's code that asks the system for the lock.
+	function waitsForLock() returns bool
+		if not dapFrameNameAt(self.frames, frame: 0).startsWith(RuntimeFramePrefix) then return false
+		for name in self.frames 'frames'
+			if name.contains(CalledSystemLockCall) then return true
+		end 'frames'
+		return false
+	end 'waitsForLock'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: anchorLine(self.source, anchor: AfterAnchor)))
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try client.awaitOutputContaining(CalledSystemAskingLine)
+		// A pause can land on the way from the program's line to the wait, which it then comes to and never leaves.
+		while true 'untilItWaits'
+			_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId))
+			_ = try client.awaitEvent(StoppedEvent)
+			self.frames = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId)))
+			if self.waitsForLock() then break 'untilItWaits'
+			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId))
+		end 'untilItWaits'
+		self.letGo()
+		let (why, stood) = try client.steppedToTheProgram(self.command, threadId: CalledSystemThreadId)
+		self.stepReason = why
+		self.frames = stood
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'CalledSystemSession'
+
+test 'next and stepIn from a pause inside a system call stop in the program function that made it'
+	if not (try harness.sessionsRun()) then return
+	for command in [NextCommand, StepInCommand] 'commands'
+		let staged = harness.testScratchDir().join(CalledSystemCaseLabel)
+		let lockFile = staged.join(CalledSystemLockName)
+		let executable = harness.debuggeeIn(CalledSystemCaseLabel, source: calledSystemSource(lockFile))
+		let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
+			panic("the gate could not run: could not take the lock {lockFile.path}: {e.name}")
+		end 'untaken'
+		var session = CalledSystemSession.create(command, executable: executable, source: staged.join(harness.StagedProgramFileName), lock: lock)
+		try dapRunSession(session, completing: "complete `{command}` from the wait") otherwise (failure) 'failed'
+			_ = session.finish()
+			throw failure
+		end 'failed'
+		let (reason, frames) = session.finish()
+		let stood = harness.joined(frames, separator: harness.Space)
+		try Expect.equal(reason, expected: StepReason, message: "`{command}` from a system call the program made is a step, and the program does not run on; it stopped in {stood}")
+		try Expect.equal(dapFrameNameAt(frames, frame: 0), expected: CalledSystemFunction, message: "`{command}` ends in the program's function that made the call; it stopped in {stood}")
+		harness.discardStagedDir(staged)
+	end 'commands'
+end 'next and stepIn from a pause inside a system call stop in the program function that made it'

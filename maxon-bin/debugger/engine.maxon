@@ -1369,6 +1369,16 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return frameWalk.returnOf(host, code: self, frame: try frames.get(p) otherwise panic("debugger: a frame with a caller is no frame"), changed: self.changedReturnOf(thread))
 	end 'callerReturn'
 
+	// programReturn is where the walk's thread, in the runtime's code, returns to in the innermost frame of the program's own that
+	// called it, none where none did, as past the end of main.
+	function programReturn() returns Option with Return
+		let frames = self.stoppedFrames()
+		return match consumes programFrame(reader, textBase: frameWalk.textBase, frames: frames) 'frame'
+			some(p) gives self.callerReturn(frames, p: table.predecessor(p))
+			none gives Option.none
+		end 'frame'
+	end 'programReturn'
+
 	// returnPointOf is a frame's return as the return point a run waits for.
 	function returnPointOf(r Return) returns ReturnPoint
 		return ReturnPoint.make(minus(r.address, by: frameWalk.textBase), sp: r.sp)
@@ -1550,8 +1560,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'walkOver'
 
 	// walkedTo is the walk where its thread now stands: ended where it entered the body of the function it steps into, returned
-	// to the program's code from the frame it started in, or reached a line that ends it; run on where that frame returned
-	// elsewhere; and else on to its next instruction.
+	// to the program's code from the frame it started in, or reached a line that ends it; run over to the program's frame that
+	// called the runtime where that frame returned into the runtime's, and run on where none did; and else on to its next
+	// instruction.
 	function walkedTo(mutates self, consumes walk Walk) returns Turn
 		var w = walk
 		// A return the runtime changed has not landed yet, and its stack pointer has passed the frame's.
@@ -1566,6 +1577,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'entering'
 		if hasReturned(frameWalk.arch, back: w.frameReturn, pc: pc, sp: sp) 'returned'
 			if isAuthoredAt(reader, offset: offset) then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
+			let outer = self.programReturn()
+			if outer.isSome() 'outer'
+				w.frameReturn = outer.clone()
+				return self.runOver(w, call: outer.unwrap())
+			end 'outer'
 			self.stepOffFrom(thread)
 			return Turn.goOn(Motion.run(RunTo.free()))
 		end 'returned'

@@ -89,6 +89,7 @@ public type DapClient
 	var reader as harness.FramedReader
 	var nextSequenceNumber as DapSequenceNumber
 	var stashed as StringArray
+	var asked as StringArray
 	var launchRefusal as Option with String
 	var adapterErrors as String
 
@@ -96,7 +97,7 @@ public type DapClient
 		let what = "`{binary.path} {DapCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: environment, what: what)
 		let out = harness.serverOutput(spawned, what: what)
-		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
+		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), asked: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
 	end 'start'
 
 	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time. Its standard error is
@@ -130,6 +131,7 @@ public type DapClient
 	end 'endedBy'
 
 	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
+		self.asked.push(command.clone())
 		let seq = self.nextSequenceNumber
 		self.nextSequenceNumber = try seq + 1 otherwise panic("DapClient: the requests' sequence numbers ran out")
 		let body = "\{\"seq\":{seq},\"type\":\"request\",\"command\":{Json.quote(command)},\"arguments\":{argumentsJson}\}"
@@ -140,6 +142,18 @@ public type DapClient
 		if command == LaunchCommand and not dapSuccess(response) then self.launchRefusal = Option.some(dapRefusalText(response))
 		return response
 	end 'request'
+
+	// steppedToTheProgram steps by command until a stop is outside the runtime's code, in which a step ends at each line of the
+	// function it stands in, and is that stop's reason and its frames; a stop that is no step ends it wherever it stands.
+	public function steppedToTheProgram(mutates self, command String, threadId DapNumber) returns (String, StringArray) throws DapClientError
+		for step in 1 to MostRuntimeSteps 'steps'
+			_ = try self.request(command, argumentsJson: dapThreadArguments(threadId))
+			let reason = dapBodyString(try self.awaitEvent(StoppedEvent), key: StopReasonKey)
+			let frames = dapStackFrameNames(try self.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+			if reason != StepReason or not dapFrameNameAt(frames, frame: 0).startsWith(RuntimeFramePrefix) then return (reason, frames)
+		end 'steps'
+		throw DapClientError.failed("{MostRuntimeSteps} of `{command}` did not leave the runtime's code")
+	end 'steppedToTheProgram'
 
 	public function awaitEvent(mutates self, kind String) returns JsonDoc throws DapClientError
 		try self.failOnRefusedLaunch("a `{kind}` event")
@@ -236,10 +250,15 @@ public type DapClient
 
 	function readBody(mutates self, wanted String) returns String throws DapClientError
 		return try self.reader.next() otherwise (failure) 'broken'
-			throw DapClientError.failed("the adapter's stream broke while the client waited for {wanted}: {failure.explained()}")
+			throw DapClientError.failed("the adapter's stream broke while the client waited for {wanted}, having asked {harness.joined(self.asked, separator: harness.Space)}: {failure.explained()}")
 		end 'broken'
 	end 'readBody'
 end 'DapClient'
+
+public let RuntimeFramePrefix = "runtime::"
+
+// MostRuntimeSteps is far past the lines of any function of the runtime, so more steps are a walk that goes nowhere.
+let MostRuntimeSteps = 100
 
 let TypeKey = "type"
 

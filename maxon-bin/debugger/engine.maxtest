@@ -629,6 +629,76 @@ test 'a step over whose return lands in rt.returnPreempt runs on to the caller, 
 	expectAtCaller(engine, at: mainReturned, steps: 1)
 end 'a step over whose return lands in rt.returnPreempt runs on to the caller, and ends there'
 
+// A program stopped in rt.inner, which rt.outer calls, which a caller of the origin given calls.
+let innerStart = 0x20 as Count
+
+let outerStart = 0x40 as Count
+
+let outerReturned = 0x48 as Count
+
+let runtimeCodeEnd = 0x60 as Count
+
+let innerSp = 0x1000 as Count
+
+let outerSp = 0x1008 as Count
+
+let runtimeCallerSp = 0x1010 as Count
+
+let runtimeStackWords = 8 as Count
+
+// engineInRuntime has the step of the walk return from rt.inner into rt.outer, and then the events given.
+function engineInRuntime(callerOrigin mxdbg.MxdbgOrigin, consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFile("main.maxon")
+	addFunctionAtLine(w, name: "main", origin: callerOrigin, codeStart: 0, codeEnd: innerStart as mxdbg.MxdbgIndex, line: 1)
+	addFunctionAtLine(w, name: "rt.inner", origin: mxdbg.MxdbgOrigin.runtime, codeStart: innerStart as mxdbg.MxdbgIndex, codeEnd: outerStart as mxdbg.MxdbgIndex, line: 5)
+	addFunctionAtLine(w, name: "rt.outer", origin: mxdbg.MxdbgOrigin.runtime, codeStart: outerStart as mxdbg.MxdbgIndex, codeEnd: runtimeCodeEnd as mxdbg.MxdbgIndex, line: 9)
+	addContractFigures(w)
+	var words = project.CountList.create(0)
+	for i in 0 upto runtimeStackWords 'zero'
+		words.push(0)
+	end 'zero'
+	placed(words, at: wordAt(innerSp, base: innerSp), value: outerReturned)
+	placed(words, at: wordAt(outerSp, base: innerSp), value: mainReturned)
+	var events = ScriptedEvents.create(0)
+	events.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: outerReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(outerReturned, sp: outerSp)))))
+	var rest = after
+	for event in rest.drain() 'after'
+		events.push(event)
+	end 'after'
+	var shown = ShownThreads.create(0)
+	shown.push(ShownThread.make(stepper, registers: changedRegisters(plus(innerStart, by: 4), sp: innerSp)))
+	let host = CodeHost.stepping(events, shown: shown, stack: WordMemory.of(innerSp, words: words), codeEnd: runtimeCodeEnd)
+	var engine = DebugEngine.make(host, reader: readSidecar(w, targetTriple: "x64-linux"), textRva: 0, budgetMs: 1000)
+	engine.thread = stepper
+	engine.state = ProgramState.stopped
+	engine.reason = Option.some(StopReason.pause)
+	return engine
+end 'engineInRuntime'
+
+test 'a walk from the runtime that returns into the runtime runs to the program frame that called it, past another frame there, and ends'
+	for mode in [WalkMode.over, WalkMode.into] 'modes'
+		var after = ScriptedEvents.create(0)
+		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: innerSp)))))
+		after.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: mainNextLine), shows: Option.none))
+		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: runtimeCallerSp)))))
+		var engine = engineInRuntime(mxdbg.MxdbgOrigin.authored, after: after)
+		if engine.walk(mode).isSome() then panic("the step answered before the program ran")
+		expectAtCaller(engine, at: mainReturned, steps: 2)
+	end 'modes'
+end 'a walk from the runtime that returns into the runtime runs to the program frame that called it, past another frame there, and ends'
+
+test 'a walk from the runtime that returns into the runtime with no program frame outside it runs on, with no trap left'
+	var after = ScriptedEvents.create(0)
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	var engine = engineInRuntime(mxdbg.MxdbgOrigin.synthesized, after: after)
+	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	_ = settledLine(engine)
+	if engine.state != ProgramState.ended then panic("the program did not run to its end")
+	if engine.host.stepsBegun != 1 then panic("the walk begun {engine.host.stepsBegun} steps, not 1")
+	if engine.trapAt(mainReturned).isSome() then panic("the walk left a trap")
+end 'a walk from the runtime that returns into the runtime with no program frame outside it runs on, with no trap left'
+
 test 'a finish from a function whose return was changed runs to the caller, not to rt.returnPreempt'
 	var engine = engineInWork(ScriptedEvents.create(0))
 	if engine.finish(0).isSome() then panic("the finish answered before the program ran")

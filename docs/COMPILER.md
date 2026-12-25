@@ -4404,7 +4404,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     `run` (`r`) and `continue` (`c`) run to the next stop; `step` (`s`) and `next` (`n`) walk a line one instruction at a
     time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its
-    frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
+    frame stops where it lands in the program's code; one that lands in the runtime's, as from a pause inside a `print`, runs
+    to its return into the program's frame that called the runtime and stops there, and runs on where none did, as past the end
+    of `main`. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
     its physical frame's return (the return point with its stack pointer), refused in the outermost frame; an inlined body,
     which has no return of its own, is walked out of from the depth it is inlined at, until control leaves the body, the walk
     beginning, for a body inlined into an outer physical frame, in the phase that runs a call over, at the return into that
