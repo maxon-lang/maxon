@@ -1,0 +1,305 @@
+// A closure that reads 'self' of an array reads what the array holds when it is called, also where the array was empty, and so
+// the box that every empty array may be, when the closure was made. Each method is called on an empty array of its own.
+//> read 0 1
+//> nested 10
+//> over another 11
+//> in a loop 1,2,3,
+//> beside a writer 1 1
+//> inside a writer 11 1
+//> for over another 1 2
+//> picked 1
+//> cleared and drained 1 0 1
+//> async 0 1
+//> parallel 1 1
+//> match one 1
+//> lazy 1 1
+//> operands 11
+//> before 1 1, 2 2, 3 3
+//> called 1 1, 2 2, 3 3
+//> asked 1 1
+//> failed failed 1 1
+//> room true
+//> told true
+//> found false true
+//> field 0 1 1
+//> element 0 1
+//> payload 0 1
+typealias Counts = Array with Count
+
+typealias Rows = Array with Counts
+
+typealias Size = function() returns Count
+
+typealias Grows = function() returns Count mutates captures
+
+interface Told
+	function told(mutates self) returns String
+end 'Told'
+
+type Bag
+	export var items as Counts
+
+	static function make() returns Self
+		return Self{items: Counts.create(0)}
+	end 'make'
+end 'Bag'
+
+union Slot
+	many(items Counts)
+	none
+end 'Slot'
+
+extension Array where Element implements Copyable
+	function pushed(mutates self, x Element) returns Count
+		self.push(x.clone())
+		return self.count()
+	end 'pushed'
+
+	function failing(mutates self, x Element) throws ArrayError
+		self.push(x.clone())
+		throw ArrayError.emptySlot
+	end 'failing'
+
+	static function run(f Size, n Count) returns String
+		return "{f()} {n}"
+	end 'run'
+
+	static function runGrowing(mutates f Grows) returns Count
+		return f()
+	end 'runGrowing'
+
+	static function sizedAfter(f Size, n Count) returns Count
+		return try f() * 10 + n otherwise 0
+	end 'sizedAfter'
+
+	static function later(lazy n Count) returns Count
+		sleep(1)
+		return n
+	end 'later'
+
+	function read(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let before = size()
+		self.push(x.clone())
+		return "{before} {size()}"
+	end 'read'
+
+	function nested(mutates self, x Element) returns String
+		let size = function() returns Count gives Self.sizedAfter(function() returns Count gives self.count(), n: 0)
+		self.push(x.clone())
+		return "{size()}"
+	end 'nested'
+
+	function overAnother(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let twice = function() returns Count gives Self.sizedAfter(size, n: size())
+		self.push(x.clone())
+		return "{twice()}"
+	end 'overAnother'
+
+	function inLoop(mutates self, x Element) returns String
+		var out = ""
+		for _ in 0 upto 3 'each'
+			let size = function() returns Count gives self.count()
+			self.push(x.clone())
+			out = "{out}{size()},"
+		end 'each'
+		return out
+	end 'inLoop'
+
+	function besideAWriter(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let y = x.clone()
+		let n = Self.runGrowing(function() gives self.pushed(y))
+		return "{n} {size()}"
+	end 'besideAWriter'
+
+	function insideAWriter(mutates self, x Element) returns String
+		let y = x.clone()
+		let n = Self.runGrowing(function() gives Self.sizedAfter(function() gives self.count(), n: self.pushed(y)))
+		return "{n} {self.count()}"
+	end 'insideAWriter'
+
+	function forOverOther(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		var other = [1 as Count, 2 as Count].clone()
+		for mutates v in other 'each'
+			self.push(x.clone())
+			v = size()
+		end 'each'
+		return "{try other.get(0) otherwise 9} {try other.get(1) otherwise 9}"
+	end 'forOverOther'
+
+	function picked(mutates self, x Element) returns String
+		let size = (function() returns Count gives self.count()) if self.count() < 100 else (function() returns Count gives 7)
+		self.push(x.clone())
+		return "{size()}"
+	end 'picked'
+
+	function clearedAndDrained(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		self.push(x.clone())
+		self.clear()
+		self.push(x.clone())
+		let cleared = size()
+		for v in self.drain() 'all'
+			_ = v.clone()
+		end 'all'
+		let drained = size()
+		self.push(x.clone())
+		return "{cleared} {drained} {size()}"
+	end 'clearedAndDrained'
+
+	function underAsync(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let early = await async size()
+		self.push(x.clone())
+		sleep(1)
+		return "{early} {await async size()}"
+	end 'underAsync'
+
+	function underParallel(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		self.push(x.clone())
+		var out = Counts.filled(3, value: 0)
+		parallel o in out 'each'
+			o = (function() returns Count gives size())()
+		end 'each'
+		return "{try out.get(0) otherwise 9} {try out.get(2) otherwise 9}"
+	end 'underParallel'
+
+	function aroundAMatch(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		return match self.pushed(x) 'n'
+			1 gives "one {size()}"
+			default gives "more {size()}"
+		end 'n'
+	end 'aroundAMatch'
+
+	function lazily(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		self.push(x.clone())
+		let started = async Self.later(size())
+		return "{Self.later(size())} {await started}"
+	end 'lazily'
+
+	function betweenOperands(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let n = try size() * 100 + self.pushed(x) * 10 + size() otherwise 0
+		return "{n}"
+	end 'betweenOperands'
+
+	function beforeAGrowingArgument(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let named = Self.run(size, n: self.pushed(x))
+		let inline = Self.run(function() gives self.count(), n: self.pushed(x))
+		let started = async Self.run(function() gives self.count(), n: self.pushed(x))
+		return "{named}, {inline}, {await started}"
+	end 'beforeAGrowingArgument'
+
+	function calledWithAGrowingArgument(mutates self, x Element) returns String
+		let tell = function(n Count) returns String gives "{self.count()} {n}"
+		let named = tell(self.pushed(x))
+		let inline = (function(n Count) returns String gives "{self.count()} {n}")(self.pushed(x))
+		return "{named}, {inline}, {await async tell(self.pushed(x))}"
+	end 'calledWithAGrowingArgument'
+
+	function askedBeforeAGrowth(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		let n = self.pushed(x) if size() == 0 else 5
+		return "{n} {size()}"
+	end 'askedBeforeAGrowth'
+
+	function afterAFailure(mutates self, x Element) returns String
+		let size = function() returns Count gives self.count()
+		try self.failing(x) otherwise return "failed {size()} {self.count()}"
+		return "no"
+	end 'afterAFailure'
+
+	function reservedRoom(mutates self) returns String
+		let roomy = function() returns bool gives self.capacity() >= 100
+		self.reserve(100)
+		return "{roomy()}"
+	end 'reservedRoom'
+end 'Array'
+
+extension Array implements Told where Element implements Copyable
+	function told(mutates self) returns String
+		let roomy = function() returns bool gives self.capacity() >= 8
+		self.reserve(8)
+		return "{roomy()}"
+	end 'told'
+end 'Array'
+
+extension Array where Element implements Copyable and Equatable
+	function found(mutates self, x Element) returns String
+		let has = function(y Element) returns bool gives self.contains(y)
+		let before = has(x)
+		self.push(x.clone())
+		return "{before} {has(x)}"
+	end 'found'
+end 'Array'
+
+function tellIt(mutates it T) uses T returns String where T implements Told
+	return it.told()
+end 'tellIt'
+
+function main() returns ExitCode
+	var a = Counts.create(0)
+	print("read {a.read(1)}\n")
+	var b = Counts.create(0)
+	print("nested {b.nested(1)}\n")
+	var c = Counts.create(0)
+	print("over another {c.overAnother(1)}\n")
+	var d = Counts.create(0)
+	print("in a loop {d.inLoop(1)}\n")
+	var e = Counts.create(0)
+	print("beside a writer {e.besideAWriter(1)}\n")
+	var f = Counts.create(0)
+	print("inside a writer {f.insideAWriter(1)}\n")
+	var g = Counts.create(0)
+	print("for over another {g.forOverOther(1)}\n")
+	var h = Counts.create(0)
+	print("picked {h.picked(1)}\n")
+	var i = Counts.create(0)
+	print("cleared and drained {i.clearedAndDrained(1)}\n")
+	var j = Counts.create(0)
+	print("async {j.underAsync(1)}\n")
+	var k = Counts.create(0)
+	print("parallel {k.underParallel(1)}\n")
+	var l = Counts.create(0)
+	print("match {l.aroundAMatch(1)}\n")
+	var m = Counts.create(0)
+	print("lazy {m.lazily(1)}\n")
+	var n = Counts.create(0)
+	print("operands {n.betweenOperands(1)}\n")
+	var o = Counts.create(0)
+	print("before {o.beforeAGrowingArgument(1)}\n")
+	var p = Counts.create(0)
+	print("called {p.calledWithAGrowingArgument(1)}\n")
+	var q = Counts.create(0)
+	print("asked {q.askedBeforeAGrowth(1)}\n")
+	var r = Counts.create(0)
+	print("failed {r.afterAFailure(1)}\n")
+	var s = Counts.create(0)
+	print("room {s.reservedRoom()}\n")
+	var t = Counts.create(0)
+	print("told {tellIt(t)}\n")
+	var u = Counts.create(0)
+	print("found {u.found(1)}\n")
+	var bag = Bag.make()
+	print("field {bag.items.read(1)} {bag.items.count()}\n")
+	var rows = Rows.create(0)
+	rows.push(Counts.create(0))
+	for mutates row in rows 'each'
+		print("element {row.read(1)}\n")
+	end 'each'
+	var slot = Slot.many(Counts.create(0))
+	match slot 'payload'
+		many(mutates items) then print("payload {items.read(1)}\n")
+		none then print("none\n")
+	end 'payload'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

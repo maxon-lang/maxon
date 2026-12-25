@@ -89,6 +89,7 @@ enum EmptiesHolder
 	coroutine = "coroutine"
 	tabled = "table"
 	served = "service"
+	watched = "watched"
 end 'EmptiesHolder'
 
 // EmptiesDialect is how a statement on an array of a scene is written.
@@ -628,7 +629,8 @@ type EmptiesWriter
 			coroutine or
 			served gives EmptiesDialect.direct
 			captured or
-			owned gives EmptiesDialect.captured
+			owned or
+			watched gives EmptiesDialect.captured
 			parameter gives EmptiesDialect.helper
 			method gives EmptiesDialect.method
 			interfaceValue gives EmptiesDialect.required
@@ -647,6 +649,10 @@ type EmptiesWriter
 			self.ownedScene(element)
 			return
 		end 'owned'
+		if holder == EmptiesHolder.watched 'watched'
+			self.watchedScene(element)
+			return
+		end 'watched'
 		var scene = EmptiesScene.new(holder, element: element, dialect: self.dialectOf(holder))
 		self.elementDeclarations(element)
 		if holder != EmptiesHolder.tabled 'kept'
@@ -675,7 +681,8 @@ type EmptiesWriter
 			lent then self.lentHolders(scene)
 			tabled then self.tableHolders(scene)
 			served or
-			owned panic("fuzz: the scenes of a service and of closures that own their arrays are written apart")
+			owned or
+			watched panic("fuzz: the scenes of a service, of closures that own their arrays and of closures that read one are written apart")
 		end 'holder'
 		self.steps(scene)
 		self.finishScene(scene, call: "{kwAwait} {kwAsync} " if holder == EmptiesHolder.coroutine else "")
@@ -737,7 +744,7 @@ type EmptiesWriter
 	// rowHolders are elements of an array, lent by get, by a 'for mutates' or to the parts of a parallel loop.
 	function rowHolders(mutates self, mutates scene EmptiesScene)
 		let k = scene.element.rawValue
-		if self.once("grid{k}") then declarations.append(["{kwTypealias} ZGrid{k} = Array {kwWith} {scene.element.arrayName()}", ""])
+		self.gridDeclaration(scene.element)
 		scene.setup.push("{tabs(1)}{kwVar} rows = ZGrid{k}.create(0)")
 		for _ in 0 upto 2 'pushed'
 			scene.setup.push("{tabs(1)}rows.push({self.held(scene)})")
@@ -809,6 +816,100 @@ type EmptiesWriter
 		self.finishScene(scene, call: "")
 	end 'ownedScene'
 
+	// watchedScene is a method of Array whose closures read self around what the method does to it, called on a local, a
+	// field and an element; a closure over a 'mutates' parameter that grows it between its reads; and a method of a Table
+	// whose closure reads self around a push.
+	function watchedScene(mutates self, element EmptiesElement)
+		self.elementDeclarations(element)
+		self.closureDeclaration()
+		self.putDeclaration()
+		self.boxDeclarations(element)
+		self.gridDeclaration(element)
+		self.tableDeclarations(element)
+		let k = element.rawValue
+		let n = self.next()
+		self.watchingMethods(n, element: element)
+		self.watchedParameter(n, element: element)
+		var scene = EmptiesScene.new(EmptiesHolder.watched, element: element, dialect: EmptiesDialect.captured)
+		scene.setup.push("{tabs(1)}{kwVar} a = {self.watchedStart(element)}")
+		scene.setup.push("{tabs(1)}{kwVar} rec = ZBox{k}.make({self.watchedStart(element)}, other: {self.watchedStart(element)})")
+		scene.setup.push("{tabs(1)}{kwVar} rows = ZGrid{k}.create(0)")
+		for _ in 0 upto 2 'rows'
+			scene.setup.push("{tabs(1)}rows.push({self.watchedStart(element)})")
+		end 'rows'
+		scene.setup.push("{tabs(1)}{kwVar} t = ZTable{k}.create()")
+		for (i, subject) in ["a", "rec.items"].enumerated() 'subjects'
+			scene.body.push("{tabs(1)}{kwLet} w{i} = {subject}.zWatch{n}({self.value(element)}, s: s)")
+			scene.body.push("{tabs(1)}{printed("w{i}")}")
+			scene.body.push("{tabs(1)}{printed("zShow{k}({subject})")}")
+		end 'subjects'
+		scene.body.push("{tabs(1)}{kwFor} {kwMutates} line {kwIn} rows 'r{n}'")
+		scene.body.push("{tabs(2)}{kwLet} w = line.zWatch{n}({self.value(element)}, s: s)")
+		scene.body.push("{tabs(2)}{printed("w")}")
+		scene.body.push("{tabs(1)}{kwEnd} 'r{n}'")
+		scene.body.push("{tabs(1)}zParam{n}(a, s: s)")
+		scene.body.push("{tabs(1)}{printed("zShow{k}(a)")}")
+		for i in 0 upto 2 'pushes'
+			scene.body.push("{tabs(1)}{kwLet} v{i} = t.zWatchTable{n}({self.value(element)})")
+			scene.body.push("{tabs(1)}{printed("v{i}")}")
+		end 'pushes'
+		scene.body.push("{tabs(1)}{printed("zShowTable{k}(t)")}")
+		self.finishScene(scene, call: "")
+	end 'watchedScene'
+
+	// watchedStart is an array that a watched scene starts from, empty more often than not.
+	function watchedStart(mutates self, element EmptiesElement) returns String
+		return self.maker(element, kept: Option.none) if rng.chance(75) else "zFull{element.rawValue}(s)"
+	end 'watchedStart'
+
+	// watchingMethods are the methods of a watched scene: of an array, one whose closures, a nested one among them, read
+	// self after each step, and of a Table, one that reads self around a push.
+	function watchingMethods(mutates self, n Count, element EmptiesElement)
+		if self.once("ask") then declarations.append(["{kwTypealias} ZSize = {kwFunction}() {kwReturns} Count", "", "{kwFunction} zAsk(f ZSize) {kwReturns} Count", "{tabs(1)}{kwReturn} f()", "{kwEnd} 'zAsk'", ""])
+		let count = "{kwFunction}() {kwReturns} Count {kwGives} {kwSelf}.count()"
+		var body = ["{kwLet} size = {count}", "{kwLet} deep = {kwFunction}() {kwReturns} Count {kwGives} zAsk({count})", "{kwVar} out = \"{braced("size()")}\""]
+		for _ in 0 upto rng.atLeast(2, extra: 3) 'steps'
+			body.append(self.flowed(self.drawFlow(), lines: self.watchedStep()))
+			body.push("out = \"{braced("out")} {braced("size()")} {braced("deep()")} {braced("zAsk(size)")}\"")
+		end 'steps'
+		body.push("{kwReturn} out")
+		declarations.push("{kwExtension} Array {kwWhere} Element {kwImplements} Copyable")
+		declarations.append(extensionMethod("zWatch{n}({kwMutates} {kwSelf}, x Element, s Count) {kwReturns} String", body: body, name: "zWatch{n}"))
+		declarations.append(["{kwEnd} 'Array'", ""])
+		declarations.push("{kwExtension} Table")
+		declarations.append(extensionMethod("zWatchTable{n}({kwMutates} {kwSelf}, {kwConsumes} v Element) {kwReturns} String {kwWhere} K {kwImplements} Droppable", body: ["{kwLet} size = {count}", "{kwLet} before = size()", "_ = {kwSelf}.push(v)", "{kwReturn} \"{braced("before")} {braced("size()")}\""], name: "zWatchTable{n}"))
+		declarations.append(["{kwEnd} 'Table'", ""])
+	end 'watchingMethods'
+
+	// watchedStep is what a watching method does to self between two reads: a growth, one by a closure that changes what it
+	// captures among them, or a clear.
+	function watchedStep(mutates self) returns StringList
+		let n = self.next()
+		return match rng.pick(7) 'step'
+			0 gives ["{kwSelf}.push(x.clone())"]
+			1 gives ["{kwSelf}.insert(0, value: x.clone())"]
+			2 gives ["{kwSelf}.growFilled({rng.pick(4)}, value: x.clone())"]
+			3 gives ["refill({rng.pick(3)}, value: x.clone())"]
+			4 gives ["{kwSelf}.reserve(6)"]
+			5 gives ["{kwIf} s > 0 'c{n}'", "{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {kwSelf}.push(x.clone())) {kwAs} ZGrow", "{tabs(1)}g{n}()", "{kwEnd} 'c{n}'"]
+			default gives ["{kwSelf}.clear()"]
+		end 'step'
+	end 'watchedStep'
+
+	// watchedParameter writes zParam, whose closure over its 'mutates' parameter prints it, grows it and prints it again,
+	// twice over.
+	function watchedParameter(mutates self, n Count, element EmptiesElement)
+		let k = element.rawValue
+		let array = element.arrayName()
+		let statement = self.growth(chosen(rng, from: self.growths(EmptiesDialect.direct, element: element)), dialect: EmptiesDialect.direct, element: element, x: "xs")
+		scenes.push("{kwFunction} zGrowShown{n}({kwMutates} xs {array}, s Count) {kwReturns} String")
+		scenes.append(indented(["{kwLet} before = zShow{k}(xs)", statement.clone(), "{kwReturn} \"{braced("before")} > {braced("zShow{k}(xs)")}\""]))
+		scenes.append(["{kwEnd} 'zGrowShown{n}'", ""])
+		scenes.push("{kwFunction} zParam{n}({kwMutates} xs {array}, s Count)")
+		scenes.append(indented(["{kwVar} g = ({kwFunction}() {kwGives} zGrowShown{n}(xs, s: s)) {kwAs} ZLook", printed("g()"), printed("g()")]))
+		scenes.append(["{kwEnd} 'zParam{n}'", ""])
+	end 'watchedParameter'
+
 	function boxedHolders(mutates self, mutates scene EmptiesScene)
 		let k = scene.element.rawValue
 		self.unionDeclarations(scene.element)
@@ -864,13 +965,23 @@ type EmptiesWriter
 		scene.places.push(EmptiesPlace.lent("rec.zPlace()", renewalHead: "rec.items = ", renewalTail: ""))
 	end 'lentHolders'
 
+	function gridDeclaration(mutates self, element EmptiesElement)
+		let k = element.rawValue
+		if self.once("grid{k}") then declarations.append(["{kwTypealias} ZGrid{k} = Array {kwWith} {element.arrayName()}", ""])
+	end 'gridDeclaration'
+
+	// tableDeclarations are the Table of the element and what prints one.
+	function tableDeclarations(mutates self, element EmptiesElement)
+		let k = element.rawValue
+		if self.once("key") then declarations.append(["{kwTypealias} ZKey = int(0 {kwTo} i64.max) {kwImplements} TableKey", ""])
+		if not self.once("table{k}") then return
+		declarations.append(["{kwTypealias} ZTable{k} = Table {kwWith} (ZKey, {element.elementName()})", ""])
+		declarations.append(["{kwFunction} zShowTable{k}(xs ZTable{k}) {kwReturns} String", "{tabs(1)}{kwVar} out = \"{braced("xs.count()")}\"", "{tabs(1)}{kwFor} x {kwIn} xs 'each'", "{tabs(2)}out = \"{braced("out")} {shownElement(element)}\"", "{tabs(1)}{kwEnd} 'each'", "{tabs(1)}{kwReturn} out", "{kwEnd} 'zShowTable{k}'", ""])
+	end 'tableDeclarations'
+
 	function tableHolders(mutates self, mutates scene EmptiesScene)
 		let k = scene.element.rawValue
-		if self.once("key") then declarations.append(["{kwTypealias} ZKey = int(0 {kwTo} i64.max) {kwImplements} TableKey", ""])
-		if self.once("table{k}") 'declared'
-			declarations.append(["{kwTypealias} ZTable{k} = Table {kwWith} (ZKey, {scene.element.elementName()})", ""])
-			declarations.append(["{kwFunction} zShowTable{k}(xs ZTable{k}) {kwReturns} String", "{tabs(1)}{kwVar} out = \"{braced("xs.count()")}\"", "{tabs(1)}{kwFor} x {kwIn} xs 'each'", "{tabs(2)}out = \"{braced("out")} {shownElement(scene.element)}\"", "{tabs(1)}{kwEnd} 'each'", "{tabs(1)}{kwReturn} out", "{kwEnd} 'zShowTable{k}'", ""])
-		end 'declared'
+		self.tableDeclarations(scene.element)
 		for name in ["a", "b"] 'two'
 			scene.setup.push("{tabs(1)}{kwVar} {name} = ZTable{k}.create()")
 			scene.shown.push("zShowTable{k}({name})")
