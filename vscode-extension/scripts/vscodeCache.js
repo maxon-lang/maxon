@@ -23,6 +23,23 @@ const idleTimeoutMs = 15_000;
 const heldRenameCodes = ['EPERM', 'EACCES', 'EBUSY'];
 const heldRenameBoundMs = 60_000;
 const heldRenamePollMs = 500;
+// The tries at finding and downloading VS Code that the network fails, the first among them, and the growing waits between them.
+const downloadTries = 4;
+const firstRetryWaitMs = 2_000;
+const retryWaitGrowth = 3;
+// No try begins later than this after the first did: the gate's step `driver tasks` ends the whole download at a deadline, and a
+// try that begins near it would only replace the error of the one before with that.
+const lastTryBeginBoundMs = 150_000;
+// The codes of the errors that another try can cure, besides those with the prefix.
+const networkCodes = new Set([
+	'EAI_AGAIN', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETDOWN', 'ENETRESET', 'ENETUNREACH', 'ENOTFOUND',
+	'EPIPE', 'ERR_SOCKET_CONNECTION_TIMEOUT', 'ERR_STREAM_PREMATURE_CLOSE', 'ETIMEDOUT',
+]);
+const networkCodePrefix = 'UND_ERR_';
+// The library's own error for a server that sends nothing has no code, only the name of its class.
+const libraryTimeoutName = 'TimeoutError';
+const tooManyRequests = 429;
+const firstServerError = 500;
 const progressStepPercent = 5;
 const bytesPerMegabyte = 1024 * 1024;
 const releasesUrl = 'https://update.code.visualstudio.com/api/releases/stable?released=true';
@@ -59,6 +76,47 @@ function isRunning(pid) {
 	}
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Whether another try can cure err: a fault of the network, or the answer of a server that is busy or broken, held by err itself,
+// its cause or the errors of an AggregateError.
+function isNetworkError(err) {
+	if (!(err instanceof Error)) return false;
+
+	return networkCodes.has(err.code) || String(err.code).startsWith(networkCodePrefix) || err.constructor.name === libraryTimeoutName
+		|| err.status === tooManyRequests || err.status >= firstServerError
+		|| isNetworkError(err.cause) || (err.errors ?? []).some(isNetworkError);
+}
+
+// err on one line, followed by what its cause says beyond it.
+function describeFailure(err) {
+	if (!(err instanceof Error)) return String(err).replace(/\s+/g, ' ');
+
+	const own = (err.message || (err.errors ?? []).map(describeFailure).join(', ') || String(err.code)).replace(/\s+/g, ' ');
+	const under = err.cause === undefined ? '' : describeFailure(err.cause);
+	return own.includes(under) ? own : `${own}: ${under}`;
+}
+
+// What `attempt` gives, tried again while the network fails it, with a line for each failed try.
+async function withNetworkRetries(attempt, { wait, now }) {
+	const began = now();
+	let waitMs = firstRetryWaitMs;
+	for (let tried = 1; ; tried += 1) {
+		try {
+			return await attempt();
+		} catch (err) {
+			const curable = isNetworkError(err);
+			const again = curable && tried < downloadTries && now() + waitMs - began <= lastTryBeginBoundMs;
+			console.error(`VS Code: try ${tried} of ${downloadTries} failed: ${describeFailure(err)}${again ? `; the next in ${waitMs / 1000} s` : ''}`);
+			if (!curable) throw err;
+			if (!again) throw new Error(`the download failed after ${tried} of ${downloadTries} tries: ${describeFailure(err)}`, { cause: err });
+
+			await wait(waitMs);
+			waitMs *= retryWaitGrowth;
+		}
+	}
+}
+
 // What a download that was ended left: no process will finish it.
 function removeAbandoned(cache) {
 	for (const entry of fs.readdirSync(cache)) {
@@ -83,7 +141,7 @@ async function moveIntoPlace(made, directory) {
 			if (!heldRenameCodes.includes(err.code) || Date.now() >= deadline) throw err;
 		}
 
-		await new Promise(resolve => setTimeout(resolve, heldRenamePollMs));
+		await sleep(heldRenamePollMs);
 	}
 }
 
@@ -127,7 +185,7 @@ function progressReporter() {
 			}
 		},
 		error(err) {
-			console.error(err);
+			this.fault = err;
 		},
 	};
 }
@@ -194,7 +252,7 @@ function libraryGet(url, onResponse, givenUp) {
 }
 
 // What came of one GET: the server's { statusCode, headers, body } (the body only where it is wanted), a proxy's
-// { statusCode, toConnect: true } where it refused the CONNECT, or { error } where nothing answered.
+// { statusCode, toConnect: true } where it refused the CONNECT, or { error, code } where nothing answered.
 function httpGet(url, { get = libraryGet, timeoutMs = requestBoundMs, wantsBody = false } = {}) {
 	return new Promise(resolve => {
 		// The library's proxy agent hands a refusal of the CONNECT on as if the server had answered: only its event tells them apart.
@@ -208,7 +266,7 @@ function httpGet(url, { get = libraryGet, timeoutMs = requestBoundMs, wantsBody 
 			request.destroy();
 			givenUp.abort();
 		};
-		const failed = err => settle({ error: err.message || err.code });
+		const failed = err => settle({ error: err.message || err.code, ...(err.code && { code: err.code }) });
 
 		request = get(url, response => {
 			const { statusCode, headers } = response;
@@ -227,7 +285,8 @@ function httpGet(url, { get = libraryGet, timeoutMs = requestBoundMs, wantsBody 
 			if (connect.statusCode !== 200) proxyStatus = connect.statusCode;
 		});
 		request.on('error', failed);
-		timer = setTimeout(() => failed(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+		const silent = () => Object.assign(new Error(`no answer within ${timeoutMs / 1000} s`), { code: 'ETIMEDOUT' });
+		timer = setTimeout(() => failed(silent()), timeoutMs);
 	});
 }
 
@@ -299,31 +358,67 @@ async function resolveVsCode(extensionDevelopmentPath, { cache = cacheDirectory(
 	return refused === undefined ? { kind: 'download', version: wanted } : insteadOfWanted(refused);
 }
 
+// The library's download of the version into a directory. The error that it throws for a download it gives up names no fault: that
+// goes to the reporter alone, so it is made the error's cause.
+function libraryDownload(library, version, platform) {
+	return async into => {
+		const reporter = progressReporter();
+		try {
+			return await library({ cachePath: into, version, platform, reporter, timeout: idleTimeoutMs });
+		} catch (err) {
+			if (reporter.fault !== undefined) err.cause = reporter.fault;
+			throw err;
+		}
+	};
+}
+
+// An answer of httpGet as an error that isNetworkError judges.
+function answerAsError({ error, code, statusCode }) {
+	if (error !== undefined) return Object.assign(new Error(error), { code });
+
+	return Object.assign(new Error(`answered ${statusCode}`), { status: statusCode });
+}
+
 // The executable of the VS Code that resolveVsCode names for the extension at extensionDevelopmentPath, downloaded first where that
-// calls for it.
-async function vsCodeExecutable(extensionDevelopmentPath) {
-	const cachePath = cacheDirectory();
-	const platform = downloadPlatform();
-	const found = await resolveVsCode(extensionDevelopmentPath, { cache: cachePath, platform });
-	switch (found.kind) {
-		case 'cached':
-			if (found.cause !== undefined) console.error(`VS Code: taking the cached ${found.version}, since ${found.cause}`);
-			break;
-		case 'download':
-			break;
-		case 'unavailable':
-			throw new Error(`no VS Code to run: ${found.cause}`);
-		default:
-			throw new Error(`no way to take a VS Code that is ${found.kind}`);
-	}
+// calls for it. A try of the library that the network cut can leave a program of its own running, so a caller ends its process
+// with process.exit.
+async function vsCodeExecutable(extensionDevelopmentPath, {
+	cache = cacheDirectory(),
+	platform = downloadPlatform(),
+	request = httpGet,
+	library = require('@vscode/test-electron').downloadAndUnzipVSCode,
+	wait = sleep,
+	now = Date.now,
+} = {}) {
+	return withNetworkRetries(async () => {
+		// The cause of an 'unavailable' is text alone: this is the error of the network among its questions.
+		let fault;
+		const noting = async (url, options) => {
+			const answer = await request(url, options);
+			const failed = answerAsError(answer);
+			if (isNetworkError(failed)) fault = failed;
+			return answer;
+		};
 
-	const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
-	const reporter = progressReporter();
-	const download = into => downloadAndUnzipVSCode({ cachePath: into, version: found.version, platform, reporter, timeout: idleTimeoutMs });
-	await cached(cachePath, copyName(platform, found.version), download);
+		const found = await resolveVsCode(extensionDevelopmentPath, { cache, platform, request: noting });
+		switch (found.kind) {
+			case 'cached':
+				if (found.cause !== undefined) console.error(`VS Code: taking the cached ${found.version}, since ${found.cause}`);
+				break;
+			case 'download':
+				break;
+			case 'unavailable':
+				throw new Error(`no VS Code to run: ${found.cause}`, { cause: fault });
+			default:
+				throw new Error(`no way to take a VS Code that is ${found.kind}`);
+		}
 
-	// The copy is there, so this only says where in it the executable is.
-	return download(cachePath);
+		const download = libraryDownload(library, found.version, platform);
+		await cached(cache, copyName(platform, found.version), download);
+
+		// The copy is there, so this only says where in it the executable is.
+		return download(cache);
+	}, { wait, now });
 }
 
 module.exports = { cacheDirectory, cached, downloadPlatform, httpGet, refusalOf, resolveVsCode, vsCodeExecutable };

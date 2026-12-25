@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { test } = require('node:test');
-const { cacheDirectory, cached, downloadPlatform, httpGet, refusalOf, resolveVsCode } = require('./vscodeCache');
+const { cacheDirectory, cached, downloadPlatform, httpGet, refusalOf, resolveVsCode, vsCodeExecutable } = require('./vscodeCache');
 
 const name = 'vscode-test-platform-1.0.0';
 const completeFile = 'is-complete';
@@ -307,7 +307,7 @@ test('a host whose name is not found gives no answer, which is "cannot be had"',
 
 	const answer = await asks({ error: notFound, code: 'ENOTFOUND' });
 
-	assert.deepStrictEqual(answer, { error: notFound });
+	assert.deepStrictEqual(answer, { error: notFound, code: 'ENOTFOUND' });
 	assert.strictEqual(refusalOf(releasesUrl, answer), `update.code.visualstudio.com: ${notFound}`);
 });
 
@@ -327,7 +327,7 @@ test('an answer\'s body is read where it is wanted, and else the request is ende
 });
 
 test('a server that says nothing gives no answer when the request\'s time is up', async () => {
-	assert.deepStrictEqual(await asks({ silent: true }, { timeoutMs: 50 }), { error: 'no answer within 0.05 s' });
+	assert.deepStrictEqual(await asks({ silent: true }, { timeoutMs: 50 }), { error: 'no answer within 0.05 s', code: 'ETIMEDOUT' });
 });
 
 test('a request that is given up aborts the signal that its proxy\'s socket takes', async () => {
@@ -405,4 +405,167 @@ test('a fault of the library rejects the finding, and is never taken as "cannot 
 
 	assert.deepStrictEqual([out.status, out.stdout], [1, '']);
 	assert.match(out.stderr, /the library is broken/);
+});
+
+const copy = `vscode-${platform}-1.151.1`;
+const coded = code => Object.assign(new Error(`connect ${code}`), { code });
+// A try that the library ends with the fault itself, as its check of the version does.
+const thrown = fault => () => { throw fault; };
+// A try that the library gives up: the fault goes to its reporter alone, and what it throws names none.
+const givenUp = fault => reporter => {
+	reporter.error(fault);
+	throw new Error('Failed to download and unzip VS Code 1.151.1');
+};
+
+// The library's download as vsCodeExecutable calls it: where the cache it is given lacks the copy, it begins one, does what
+// `failures` says of this try, and makes it whole where that is nothing. `tries` collects where each try was made.
+function fakeLibrary(failures, tries) {
+	return async ({ cachePath, version, platform, reporter }) => {
+		const directory = path.join(cachePath, `vscode-${platform}-${version}`);
+		if (!fs.existsSync(path.join(directory, completeFile))) {
+			tries.push(cachePath);
+			fs.mkdirSync(directory);
+			const failure = failures.shift();
+			if (failure) failure(reporter);
+			fs.writeFileSync(path.join(directory, completeFile), '');
+		}
+
+		return path.join(directory, 'code');
+	};
+}
+
+// vsCodeExecutable for a cache of its own, with a fake network and library, and a clock that the waits and each failing try's
+// `tryMs` alone move.
+function taking(t, { failures = [], request = answers(), tryMs = 0 } = {}) {
+	const cache = emptyCache(t);
+	const tries = [];
+	const waits = [];
+	let time = 0;
+	const slow = failures.map(failure => reporter => {
+		time += tryMs;
+		failure(reporter);
+	});
+	const executable = vsCodeExecutable(extensionTaking(t), {
+		cache,
+		platform,
+		request,
+		library: fakeLibrary(slow, tries),
+		wait: async ms => {
+			waits.push(ms);
+			time += ms;
+		},
+		now: () => time,
+	});
+	return { cache, tries, waits, executable };
+}
+
+test('a download that a network error ends is tried again, with nothing of the ended try left', async t => {
+	const { cache, tries, waits, executable } = taking(t, { failures: [thrown(coded('ETIMEDOUT'))] });
+
+	assert.strictEqual(await executable, path.join(cache, copy, 'code'));
+	assert.strictEqual(tries.length, 2);
+	assert.deepStrictEqual(waits, [2_000]);
+	assert.deepStrictEqual(fs.readdirSync(cache), [copy]);
+});
+
+test('an error that is not of the network is not tried again', async t => {
+	for (const failure of [
+		thrown(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })),
+		thrown(new Error('Invalid version 1.151.1')),
+		givenUp(new Error('Downloaded file checksum 00 does not match expected checksum ff')),
+		givenUp('Failed to get VS Code archive location'),
+	]) {
+		const { cache, tries, waits, executable } = taking(t, { failures: [failure] });
+
+		await assert.rejects(executable);
+		assert.deepStrictEqual([tries.length, waits, fs.readdirSync(cache)], [1, [], []]);
+	}
+
+	for (const statusCode of [403, 404]) {
+		const { waits, executable } = taking(t, { request: answers({ api: { statusCode, headers: {}, body: '' } }) });
+
+		await assert.rejects(executable, new RegExp(`answered ${statusCode}`));
+		assert.deepStrictEqual(waits, []);
+	}
+});
+
+test('a download that a network error ends every time fails with its last error and the number of tries', async t => {
+	const printed = t.mock.method(console, 'error', () => {});
+	const failures = ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ECONNREFUSED'].map(code => thrown(coded(code)));
+
+	const { cache, tries, waits, executable } = taking(t, { failures });
+
+	await assert.rejects(executable, /after 4 of 4 tries: connect ECONNREFUSED/);
+	assert.strictEqual(tries.length, 4);
+	assert.deepStrictEqual(waits, [2_000, 6_000, 18_000]);
+	assert.deepStrictEqual(fs.readdirSync(cache), []);
+	const lines = printed.mock.calls.map(call => call.arguments.join(' ')).filter(line => / failed: /.test(line));
+	assert.deepStrictEqual(lines, [
+		'VS Code: try 1 of 4 failed: connect ETIMEDOUT; the next in 2 s',
+		'VS Code: try 2 of 4 failed: connect ECONNRESET; the next in 6 s',
+		'VS Code: try 3 of 4 failed: connect EAI_AGAIN; the next in 18 s',
+		'VS Code: try 4 of 4 failed: connect ECONNREFUSED',
+	]);
+});
+
+test('a network error is found where it is nested: the library\'s report, a cause, the errors of an AggregateError', async t => {
+	class TimeoutError extends Error {}
+	for (const failure of [
+		givenUp(coded('ECONNRESET')),
+		thrown(new Error('fetch failed', { cause: coded('UND_ERR_CONNECT_TIMEOUT') })),
+		givenUp(new AggregateError([coded('ENOSPC'), coded('ENETUNREACH')], '')),
+		givenUp(new TimeoutError('the server sent nothing')),
+	]) {
+		const { tries, executable } = taking(t, { failures: [failure] });
+
+		await executable;
+		assert.strictEqual(tries.length, 2);
+	}
+});
+
+test('a question of the finding that the network fails, or that is answered 5xx or 429, is asked again', async t => {
+	for (const [url, failed] of [
+		[releasesUrl, { error: 'connect ETIMEDOUT', code: 'ETIMEDOUT' }],
+		[releasesUrl, { statusCode: 503, headers: {}, body: '' }],
+		[releasesUrl, { statusCode: 429, headers: {}, body: '' }],
+		[downloadUrl('1.151.1'), { statusCode: 502, toConnect: true }],
+		[archiveUrl, { error: 'read ECONNRESET', code: 'ECONNRESET' }],
+	]) {
+		const sound = answers();
+		let failures = 1;
+		const request = asked => asked === url && failures-- > 0 ? Promise.resolve(failed) : sound(asked);
+
+		const { waits, executable } = taking(t, { request });
+
+		await executable;
+		assert.deepStrictEqual(waits, [2_000], `${url} ${JSON.stringify(failed)}`);
+	}
+});
+
+test('no try begins so long after the first that the caller\'s deadline would end it at once', async t => {
+	const failures = Array.from({ length: 4 }, () => thrown(coded('ETIMEDOUT')));
+
+	const { tries, executable } = taking(t, { failures, tryMs: 100_000 });
+
+	await assert.rejects(executable, /after 2 of 4 tries/);
+	assert.strictEqual(tries.length, 2);
+});
+
+// The launcher finder, run with a finding that leaves a timer running, as a try of the library that was cut leaves its child.
+test('the launcher finder ends once it has written the path, whatever a failed try left running', t => {
+	const preload = path.join(emptyCache(t), 'finding.js');
+	fs.writeFileSync(preload, [
+		'const Module = require("module");',
+		'const load = Module._load;',
+		'const fakes = {',
+		'	"./vscodeCache": { vsCodeExecutable: async () => { setInterval(() => {}, 1000); return "executable"; } },',
+		'	"@vscode/test-electron": { resolveCliPathFromVSCodeExecutablePath: executable => "launcher of " + executable },',
+		'};',
+		'Module._load = function (name, ...rest) { return fakes[name] || load.call(this, name, ...rest); };',
+	].join('\n'));
+
+	const script = path.join(__dirname, 'vscode-cli.js');
+	const out = spawnSync(process.execPath, ['--require', preload, script], { encoding: 'utf8', timeout: 10_000 });
+
+	assert.deepStrictEqual([out.status, out.stdout], [0, 'launcher of executable\n']);
 });

@@ -92,9 +92,8 @@ async function main() {
             console.error(`Still running after the run: ${entry.pid} (parent ${entry.parentPid}): ${entry.commandLine}`);
         }
 
-        if (runFailure !== undefined) {
-            process.exit(1);
-        }
+        // The exit is explicit on success too: a program that vsCodeExecutable left running would else keep this process alive.
+        process.exit(runFailure === undefined ? 0 : 1);
     } catch (err) {
         console.error('Failed to run tests');
         console.error(err);

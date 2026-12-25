@@ -9,8 +9,9 @@ const path = require('path');
 const { resolveCliPathFromVSCodeExecutablePath } = require('@vscode/test-electron');
 const { vsCodeExecutable } = require('./vscodeCache');
 
+// The exit is explicit: a program that vsCodeExecutable left running would else keep this process alive until the caller's deadline.
 vsCodeExecutable(path.join(__dirname, '..'))
-	.then(executable => process.stdout.write(`${resolveCliPathFromVSCodeExecutablePath(executable)}\n`))
+	.then(executable => process.stdout.write(`${resolveCliPathFromVSCodeExecutablePath(executable)}\n`, () => process.exit(0)))
 	.catch(err => {
 		console.error(err);
 		process.exit(1);
