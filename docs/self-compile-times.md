@@ -1646,6 +1646,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 11:05:40 | d4e423f5 | The manual case of 2,000 child runs has a deadline that fits them | 452100 | 8415 | 7293 | 7100 | 21421348 | 1671.0 | 1759.1 | eric-pc x64-windows | Lint +61.2% since f6d02133 | 4368 | 103497 | 1.1 | 1.3 | 1.1 | 31206 | — | 211912216484 (index 92.480470, 8799f6a3) |
 | 2026-12-25 11:06:24 | 995a7a41 | The worker of a foreign library on macOS is held to how it starts, dies and leaves nothing (maxon#1012, piece A-P6) | 452146 | 8936 | 7511 | 7185 | 21422052 | 1669.9 | 1757.7 | eric-pc x64-windows | Lint +60.6% since f6d02133 | 4324 | 103883 | 0.3 | 2.0 | 0.2 | 31117 | — | 212095076694 (index 92.497043, d4e423f5) |
 | 2026-12-25 11:12:56 | 53d28c0f | A function value holds what its closure borrows wherever it waits, and until the await of a coroutine that has it | 452836 | 8671 | 7352 | 7138 | 21462884 | 1674.9 | 1762.6 | eric-pc x64-windows | Lint +60.7% since f6d02133 | 4376 | 103883 | 3.7 | 0.7 | 1.4 | 31167 | — | 212531972859 (index 92.468310, 995a7a41) |
+| 2026-12-25 11:46:04 | 6fe573da | The runtime lets C call a function of the program while a call of C runs, on x64-windows | 455485 | 8475 | 7396 | 7163 | 21524964 | 1698.4 | 1785.3 | eric-pc x64-windows | Lint +58.5% since f6d02133 | 4412 | 104830 | 0.7 | 1.7 | 2.3 | 30946 | — | 213611415472 (index 92.341494, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2451,6 +2452,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 11:05:40 | d4e423f5 | eric-pc x64-windows | 6 | 49320551 | 10701.6 | 13984 | 1103.3 | 1.998 | 2.09 | 1.84 | — | 32694612 | 2.000 |
 | 2026-12-25 11:06:24 | 995a7a41 | eric-pc x64-windows | 6 | 49322203 | 10701.9 | 14000 | 1108.5 | 1.998 | 1.99 | 1.81 | — | 32694612 | 2.000 |
 | 2026-12-25 11:12:56 | 53d28c0f | eric-pc x64-windows | 6 | 49449522 | 10708.0 | 14250 | 1113.6 | 1.998 | 2.70 | 1.91 | — | 32820324 | 2.000 |
+| 2026-12-25 11:46:04 | 6fe573da | eric-pc x64-windows | 6 | 49633786 | 10733.1 | 13937 | 1116.7 | 1.998 | 2.20 | 1.85 | — | 32818287 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
