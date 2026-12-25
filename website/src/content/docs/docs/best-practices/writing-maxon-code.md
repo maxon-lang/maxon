@@ -1664,8 +1664,9 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping.
 - A parameter is a `let` unless it says `mutates`, `consumes` or `sets`. A `mutates` argument is a `var`, a `mutates`
   parameter or a field of a mutable `self` (not a literal, an expression, a temporary or a module-level `let`). A
   `mutates` parameter may be replaced as a whole. A `sets` parameter starts without a value and must have one on every
-  path that returns (E3903); its argument is a variable with no value yet (E3904), and a function with a `sets` parameter
-  does not throw (E3924).
+  path that returns (E3903); its argument is a variable with no value at the call (E3904): `var x as T`, or one whose value
+  was ended or moved on. Where a call that throws fails, its `sets` argument has no value: the function drops what it gave
+  the parameter, so give it a value that cannot be dropped only after the last thing that can fail (E3919).
 - Constant data (a literal, a module-level `let`) is read-only and lasts the whole run. There is no module-level mutable
   state: a file-scope or `static` `var` is a syntax error (a `static let` is a constant).
 - A value of a type with no `Droppable` or `Copyable` capability (`noncopyable`, a destructor) is moved, never copied or dropped

@@ -147,8 +147,9 @@ function addPartBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'parts'
 end 'addPartBorrows'
 
-// addCallBorrows adds what the value a call gives borrows: what each of its lenders (callLenders) holds or is.
-function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+// addCallBorrows adds what the value a call gives borrows: what each of its lenders (callLenders) holds or is. The error of a
+// call that fails borrows none of its sets arguments, which have no value then.
+function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, fails bool = false)
 	let call = sharedCall(o, node: e)
 	if call.kind == ast.CallKind.callUnionCtor 'payload'
 		addPartBorrows(o, p: p, ms: ms, e: e, parts: call.ordered, fallback: fallback, out: out)
@@ -164,6 +165,7 @@ function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return
 	end 'copy'
 	for lender in callLenders(ms, e: e, call: call, receiver: receiver) 'lenders'
+		if fails and lender.conv == ast.Convention.convSets then continue 'lenders'
 		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: fallback, out: out)
 	end 'lenders'
 end 'addCallBorrows'
@@ -755,7 +757,7 @@ function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'throws' else if k == ast.NodeKind.awaitExpr 'awaits'
 		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
 	end 'awaits' else 'calls'
-		addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
+		addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out, fails: true)
 	end 'calls'
 	return out
 end 'errorBorrows'
@@ -770,7 +772,15 @@ function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms
 	// Everything the function declares ends before its caller has the error.
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let standing = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
-	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: errorSite(o, p: p, ms: ms, e: e), what: "passed on to the caller as an error")
+	let site = errorSite(o, p: p, ms: ms, e: e)
+	for local in standing.borrows.roots 'sets'
+		// The failure drops what a sets parameter holds, which the caller lends for a return alone.
+		if not o.setParams.contains(local) then continue 'sets'
+		let name = o.c.typing.localAt(local as Count).name.clone()
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value borrows the 'sets' parameter '{name}', which has no value once the function fails, so it cannot be passed on to the caller as an error; give the error a copy of what it borrows")
+		return
+	end 'sets'
+	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: site, what: "passed on to the caller as an error")
 end 'requireErrorOutlivesCall'
 
 // catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
@@ -816,7 +826,7 @@ function failCaught(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let isThrow = ms.tree().kindOf(e) == ast.NodeKind.throwStmt
 	let error = "the thrown error" if isThrow else "the error of this call"
 	let ty = errorTypeOwn(o, p: p, ms: ms, e: e)
-	let unnamed = "" if ty == ast.noType or lacksDroppable(o, p: p, ms: ms, t: ty) else ", or leave the error unnamed where the handler does not read it"
+	let unnamed = "" if ty == ast.noType or droppableLack(o, p: p, ms: ms, t: ty).missing else ", or leave the error unnamed where the handler does not read it"
 	fail(o, p: p, site: errorSite(o, p: p, ms: ms, e: e), code: diag.errBorrowEscapes, msg: "{error} borrows {borrowed}, which ends before the handler that names the error runs; {fix}{unnamed}")
 end 'failCaught'
 

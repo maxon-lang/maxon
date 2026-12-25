@@ -1,0 +1,208 @@
+// The cases of the ownership generator (ownership.maxon) that give a variable its value through the sets parameter of a function
+// that throws. Where the call fails, whatever the function gave the parameter is dropped and the variable has none.
+
+// SetKind is the type of the parameter: values of the heap, one that the caller's frame holds, one that borrows, and one that
+// must be ended.
+enum SetKind
+	text = "a String"
+	record = "a Pair"
+	list = "an array of Strings"
+	number = "a number"
+	view = "a view"
+	unended = "a Txn"
+
+	function typeName() returns String
+		return match self 'kind'
+			text gives "String"
+			record gives "Pair"
+			list gives "Texts"
+			number gives "Tag"
+			view gives "ArrayView {kwWith} Tag"
+			unended gives "Txn"
+		end 'kind'
+	end 'typeName'
+
+	// value makes a value of the kind from the number from. A view is of a constant: one that borrows an argument of the call, or
+	// may, is refused where a sets parameter gives it to the caller's variable (E3927).
+	function value(from String) returns String
+		return match self 'kind'
+			text gives made("given", from: from)
+			record gives "Pair.make({from})"
+			list gives "textsOf({from})"
+			number gives from.clone()
+			view gives slice("fixedTags", count: 2)
+			unended gives "Txn.make({from})"
+		end 'kind'
+	end 'value'
+
+	// read is the statement that reads the whole of the variable x, and ends one that must be ended.
+	function read() returns String
+		return match self 'kind'
+			text gives readText("x")
+			record gives readText("x.right")
+			list gives readText("x.joined(separator: {quoted(" ")})")
+			number gives printed("x")
+			view gives readTags("x")
+			unended gives printed("x.commit()")
+		end 'kind'
+	end 'read'
+end 'SetKind'
+
+// SetMoment is where in the function the failure lies.
+enum SetMoment
+	before = "before the value is given"
+	after = "after the value is given"
+	replaced = "after a second value is given"
+end 'SetMoment'
+
+// SetRoad is the statement that fails.
+enum SetRoad
+	thrown = "a throw"
+	passedOn = "a call that passes its failure on"
+	matched = "an arm of a match"
+	looped = "a throw in a loop"
+	handled = "a throw in a handler"
+
+	function lines() returns StringList
+		return match self 'road'
+			thrown gives ["{kwIf} fail {kwThen} {kwThrow} Boom.bang"]
+			passedOn gives ["_ = {kwTry} risky(fail)"]
+			matched gives labelled("{kwMatch} fail", label: "which", body: ["true {kwThrows} Boom.bang", "false {kwThen} {printedText("goes on")}"])
+			looped gives labelled("{kwFor} i {kwIn} 0 {kwUpto} 3", label: "turns", body: ["{kwIf} fail and i == 1 {kwThen} {kwThrow} Boom.bang"])
+			handled gives ["_ = {kwTry} risky(fail) {kwOtherwise} {kwThrow} Boom.bang"]
+		end 'road'
+	end 'lines'
+end 'SetRoad'
+
+// SetReach is how the call reaches the function: straight, or through one that passes its own sets parameter on, and may then
+// fail itself.
+enum SetReach
+	direct = "called"
+	passed = "called through a sets parameter"
+	failing = "called through a sets parameter, whose function then fails"
+end 'SetReach'
+
+// SetUse is what the caller does where the call fails.
+enum SetUse
+	left = "the handler returns"
+	ignored = "the handler runs off its end"
+	given = "a fallback value stands for the result"
+	retried = "the handler calls again"
+	read = "the handler reads the variable"
+end 'SetUse'
+
+// SetCase is what was drawn for a case.
+type SetCase
+	var kind as SetKind
+	var moment as SetMoment
+	var road as SetRoad
+	var reach as SetReach
+	var use as SetUse
+	// beside is whether the function takes a second sets parameter, which it gives a value first. A view has none beside it, which
+	// it could borrow.
+	var beside as bool
+
+	static function draw(mutates rng Rand) returns SetCase
+		let kind = chosen(rng, from: SetKind.allCases)
+		var use = chosen(rng, from: SetUse.allCases)
+		// A value that must be ended is refused for its drop alone, so that a case has one code.
+		if kind == SetKind.unended and use == SetUse.read then use = SetUse.left
+		return SetCase{kind: kind, moment: chosen(rng, from: SetMoment.allCases), road: chosen(rng, from: SetRoad.allCases), reach: chosen(rng, from: SetReach.allCases), use: use, beside: rng.chance(halfTheTime) and kind != SetKind.view}
+	end 'draw'
+
+	// dropsUnended is whether some path drops a value that must be ended: a failure past the place that gives it, the second
+	// value given, or a path of the caller that goes on where the failure's has none.
+	function dropsUnended() returns bool
+		if kind != SetKind.unended then return false
+		return moment != SetMoment.before or reach == SetReach.failing or use == SetUse.ignored or use == SetUse.given
+	end 'dropsUnended'
+
+	// calmed is the case with the fix that its code names: the value given after what can fail, and the variable left alone where
+	// the call failed.
+	function calmed() returns SetCase
+		var out = self.clone()
+		if self.dropsUnended() 'unended'
+			out.moment = SetMoment.before
+			out.reach = SetReach.passed
+		end 'unended'
+		if self.dropsUnended() or use == SetUse.read then out.use = SetUse.left
+		return out
+	end 'calmed'
+
+	function parameters() returns String
+		let second = ", {kwSets} beside String" if beside else ""
+		return "({kwSets} out {kind.typeName()}{second}, pick Tag, fail bool) {kwReturns} Tag {kwThrows} Boom"
+	end 'parameters'
+
+	function arguments(place String, second String, fail String) returns String
+		let other = ", beside: {second}" if beside else ""
+		return "({place}{other}, pick: pick, fail: {fail})"
+	end 'arguments'
+
+	// filling declares the function that gives the parameter its value, and the one it is passed on by.
+	function filling(helper String) returns Blocks
+		var body = StringList.create(0)
+		if beside then body.push("beside = {made("beside")}")
+		if moment == SetMoment.before then body.append(road.lines())
+		body.push("out = {kind.value("pick")}")
+		if moment == SetMoment.replaced then body.push("out = {kind.value("7")}")
+		if moment != SetMoment.before then body.append(road.lines())
+		body.push("{kwReturn} 1")
+		let fill = "{helper}Fill"
+		var out = [block("{kwFunction} {fill}{self.parameters()}", label: fill, body: body)]
+		if reach == SetReach.direct then return out
+		let outer = "{helper}Outer"
+		let fails = "false" if reach == SetReach.failing else "fail"
+		var passing = ["{kwLet} got = {kwTry} {fill}{self.arguments("out", second: "beside", fail: fails)}"]
+		if reach == SetReach.failing then passing.append(road.lines())
+		passing.push("{kwReturn} got")
+		out.push(block("{kwFunction} {outer}{self.parameters()}", label: outer, body: passing))
+		return out
+	end 'filling'
+
+	// calling is the caller's statements, whose call fails as the run does where fails.
+	function calling(helper String, fails bool) returns StringList
+		let name = "{helper}Fill" if reach == SetReach.direct else "{helper}Outer"
+		let call = "{name}{self.arguments("x", second: "y", fail: "pick {">" if not fails else "<"} neverBelow")}"
+		var body = ["{kwVar} x {kwAs} {kind.typeName()}"]
+		if beside then body.push("{kwVar} y {kwAs} String")
+		let reads = ["overwrite()", kind.read()]
+		match use 'use'
+			ignored then body.append(self.covering(call, handler: [printedText("failed")]))
+			given then body.push(printed(tried(call, fallback: "5")))
+			left then body.append(self.handling(call, handler: [printedText("failed"), "{kwReturn}"]))
+			retried then body.append(self.covering(call, handler: self.handling("{name}{self.arguments("x", second: "y", fail: "false")}", label: "again", handler: ["{kwReturn}"])))
+			read then body.append(self.handling(call, handler: joined(reads, after: ["{kwReturn}"])))
+		end 'use'
+		if use == SetUse.ignored or use == SetUse.given then return body
+		body.append(reads)
+		if beside then body.push(readText("y"))
+		return body
+	end 'calling'
+
+	function handling(call String, label String = "failed", handler StringList) returns StringList
+		return labelled("_ = {kwTry} {call} {kwOtherwise}", label: label, body: handler)
+	end 'handling'
+
+	// covering makes the call in a try block, whose handler may run off its end, as that of a try whose value is used may not.
+	function covering(call String, handler StringList) returns StringList
+		let covered = ["{kwTry} 'first'", "\t_ = {kwTry} {call}"]
+		return joined(covered, after: labelled("{kwEnd} 'first' {kwOtherwise}", label: "failed", body: handler))
+	end 'covering'
+end 'SetCase'
+
+// setGivenCase calls a function that throws and gives a variable its value through a sets parameter. It is refused where a path
+// drops a value that must be ended (E3919), which breaks nothing that runs, and where the handler reads the variable (E3902), which
+// breaks where the call fails.
+function setGivenCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let drawn = SetCase.draw(rng)
+	let c = drawn.calmed() if calm else drawn.clone()
+	var out = CaseText.make(c.calling(helper, fails: d.fails), facts: "{drawn.kind.rawValue}{" beside a String" if drawn.beside else ""}, {drawn.road.rawValue} {drawn.moment.rawValue}, {drawn.reach.rawValue}, {drawn.use.rawValue}, {failsText(d.fails)}")
+	out.helpers = c.filling(helper)
+	let reads = drawn.use == SetUse.read
+	out.judged(reads or drawn.dropsUnended(), broken: reads and d.fails, code: diag.errUseBeforeInit if reads else diag.errNotDroppable, shown: movedKinds())
+	// An implicit drop is held as provisional, which an earlier error takes back.
+	if drawn.dropsUnended() then out.stage = RefusalStage.drop
+	return out
+end 'setGivenCase'

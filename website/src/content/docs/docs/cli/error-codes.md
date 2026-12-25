@@ -1378,7 +1378,7 @@ A 'sets' parameter is unnamed or is not given a value on every path.
 
 ### E3904 — `setArgument`
 
-An argument for a 'sets' parameter already has a value.
+An argument for a 'sets' parameter has a value at the call, or is no variable: pass one declared without a value, or one whose value was ended or moved on.
 
 ### E3905 — `interfaceAsType`
 
@@ -1443,10 +1443,6 @@ An argument naming a type's capability is wrong for the type it is given.
 ### E3922 — `takeApartDestructible`
 
 A value of a type with destructors is taken apart outside them.
-
-### E3924 — `throws`
-
-A function that takes a 'sets' parameter declares 'throws'.
 
 ### E3925 — `closureBorrow`
 

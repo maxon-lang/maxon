@@ -1,0 +1,149 @@
+// A function that throws may take a `sets` parameter: past the call the variable has its value, and where the call failed it has
+// none, so a value that must be ended is ended on the one path and the other owes nothing, in every form of handler.
+//> ended 1
+//> 100 1
+//> block
+//> ended 2
+//> 100 2
+//> rethrew
+//> ended 3
+//> passed
+//> ended 4
+//> ended 5
+//> ended 61
+//> ended 63
+//> ended 71
+//> ended 72
+//> ended 9
+//> 0
+//> failed
+//> no
+//> got 10
+//> ended 10
+//> ended 11
+
+typealias Num = int(0 to 1000000)
+
+enum Fault implements Error
+	failed
+end 'Fault'
+
+type Db is noncopyable
+	export let n as Num
+
+	static function make(n Num) returns Db
+		return Db{n: n}
+	end 'make'
+
+	function abandon(destructs self)
+		print("ended {n}\n")
+	end 'abandon'
+end 'Db'
+
+function open(sets db Db, n Num, fail bool) returns Num throws Fault
+	if fail then throw Fault.failed
+	db = Db.make(n)
+	return n
+end 'open'
+
+function returns1(fail bool) returns Num
+	var db as Db
+	let got = try open(db, n: 1, fail: fail) otherwise return 100
+	db.abandon()
+	return got
+end 'returns1'
+
+function block(fail bool) returns Num
+	var db as Db
+	_ = try open(db, n: 2, fail: fail) otherwise 'h'
+		print("block\n")
+		return 100
+	end 'h'
+	db.abandon()
+	return 2
+end 'block'
+
+function rethrows(fail bool) throws Fault
+	var db as Db
+	_ = try open(db, n: 3, fail: fail) otherwise throw Fault.failed
+	db.abandon()
+end 'rethrows'
+
+function passes(fail bool) throws Fault
+	var db as Db
+	_ = try open(db, n: 4, fail: fail)
+	db.abandon()
+end 'passes'
+
+function panics()
+	var db as Db
+	_ = try open(db, n: 5, fail: false) otherwise panic("never")
+	db.abandon()
+end 'panics'
+
+function skips()
+	var i = 0 as Num
+	while i < 3 'l'
+		i = i + 1
+		var db as Db
+		_ = try open(db, n: 60 + i, fail: i == 2) otherwise continue
+		db.abandon()
+	end 'l'
+	var out as Db
+	i = 0
+	while i < 5 'm'
+		i = i + 1
+		_ = try open(out, n: 70 + i, fail: i == 3) otherwise break
+		out.abandon()
+	end 'm'
+end 'skips'
+
+function retry() returns Num
+	var db as Db
+	_ = try open(db, n: 8, fail: true) otherwise 'h'
+		_ = try open(db, n: 9, fail: false) otherwise return 1
+		db.abandon()
+		return 0
+	end 'h'
+	db.abandon()
+	return 2
+end 'retry'
+
+function tests(fail bool)
+	var db as Db
+	if let got = try open(db, n: 10, fail: fail) 'ok'
+		print("got {got}\n")
+		db.abandon()
+	end 'ok' else (e) 'bad'
+		print("{e}\n")
+	end 'bad'
+	try 'stmt'
+		_ = try open(db, n: 11, fail: fail)
+		db.abandon()
+	end 'stmt' otherwise 'no'
+		print("no\n")
+	end 'no'
+end 'tests'
+
+function main() returns ExitCode
+	print("{returns1(true)} {returns1(false)}\n")
+	print("{block(true)} {block(false)}\n")
+	try rethrows(true) otherwise 'a'
+		print("rethrew\n")
+	end 'a'
+	try rethrows(false) otherwise 'b'
+		print("rethrew\n")
+	end 'b'
+	try passes(true) otherwise 'c'
+		print("passed\n")
+	end 'c'
+	try passes(false) otherwise 'd'
+		print("passed\n")
+	end 'd'
+	panics()
+	skips()
+	print("{retry()}\n")
+	tests(true)
+	tests(false)
+	return 0
+end 'main'

@@ -4114,7 +4114,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   gone, and `BoxSlots` and `FrameAreas` make it a name of the slot that the field becomes. A `sets` parameter at the entry of
   its function, and a variable declared with no value, hold no value until something gives them one, whatever is in the place
   (`DebugEntry.awaiting`): each store through the parameter, and each call that takes the parameter or the variable by `sets`,
-  defines it from there on, and a copy gives its `sets` parameters no value at its entry. Where paths meet, such a name has a
+  where it returns, defines it from there on, and a copy gives its `sets` parameters no value at its entry. Where paths meet, such a name has a
   value only where every path gave it one, for a slot in registers too, whose block parameter then may stand for no value of
   the source (`Unassigned`, `opt/unassigned.maxon`). Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
@@ -6557,7 +6557,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which no command line sets, makes the checker take every `let` field for a `var`, so that a test runs under the interpreter
   the programs the checker refuses (`driver/letfields.maxtest`).
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
-  a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
+  a leak (a value still live when the program ends, a slot that owns a value when its function returns, or the place of a `sets`
+  parameter that owns one when its function throws), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
   another owner holds it, a stale borrow (an element's address used after its structure changed, or a frame area or frame
   box read through a reference made before it was given new contents), exclusivity (two argument
@@ -7178,6 +7179,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/fuzz/startedplaces.maxon`) a lent record, String or item of a tuple is changed through the await, a coroutine reads what a
   temporary cursor or its holder walks, a method would change a temporary, and generic code gives a coroutine, each way it can, a
   value that an instance binds to a machine pin or to what holds a `Reply`.
+  One door calls a function that throws and gives a variable its value through a `sets` parameter (`maxon-bin/fuzz/setgiven.maxon`): a
+  value of the heap, one that the frame holds, a view or a value that must be ended, the failure before or after it is given, by each
+  road out of the function and straight or through a `sets` parameter passed on, and each handler.
   Every program ends with cases of that door and then of defaults that leave out one another, one to three deep, each lent,
   copied, taken or read late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that

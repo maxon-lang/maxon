@@ -310,7 +310,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		moveOfProjection(o, p: p, ms: ms, e: e, call: projection, t: t, dest: dest)
 		return refusedMove(o, e: e, s: out)
 	end 'projection'
-	if lacksDroppable(o, p: p, ms: ms, t: t) then o.inFlight.push(e)
+	if droppableLack(o, p: p, ms: ms, t: t).missing then o.inFlight.push(e)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
@@ -2417,8 +2417,9 @@ function functionLocalIDs(o Ownership, p ast.Project, ms ast.ModuleState) return
 	return ast.LocalIDList.create(0)
 end 'functionLocalIDs'
 
-// initialise is an argument for a sets parameter: a variable that has no value yet, which has one afterwards.
-function initialise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
+// initialise is an argument for a sets parameter: a variable that has no value there, as an assignment there would drop none, and
+// has one once the call has returned. A call that fails leaves it without one.
+function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if refusedLazyChange(o, p: p, ms: ms, e: e, how: "passes", to: " to the 'sets' parameter '{dest.name}'") then return s
 	var local = ast.noLocal
@@ -2431,13 +2432,15 @@ function initialise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e as
 		return s
 	end 'notVariable'
 	if s.dead then return s
-	if not s.has(local) or s.factOf(local).kind != OwnFactKind.factUninitialised 'hasValue'
+	if heldAtExit(s, l: local) or (s.has(local) and s.factOf(local).kind == OwnFactKind.factLentChanged) 'hasValue'
 		let name = ast.nameExprName(ms.tree(), id: e)
 		fail(o, p: p, site: site, code: diag.errSetArgument, msg: "'{name}' already has a value, but the 'sets' parameter '{dest.name}' initialises its argument; declare a variable without a value: 'var x as T'")
 		return s
 	end 'hasValue'
+	requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(local), call: ast.noType, change: ChangeKind.rebinding)
 	o.initialising.push(local)
-	return s
+	// The call gives the value, so where it fails the variable has none for want of what is passed here.
+	return withFact(s, fact: OwnFact.make(local, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
 end 'initialise'
 
 // requireExclusive is the law of exclusivity for one call: an argument passed mutates, consumes or sets must not overlap

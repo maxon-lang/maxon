@@ -619,6 +619,21 @@ function requireSlotsDropped(mutates vm Vm, f ir.IrFunction) throws Halt
 	end 'slots'
 end 'requireSlotsDropped'
 
+// requireSetPlacesEmpty is a violation for each sets parameter whose place still owns a value when the function fails: the caller
+// takes the place for one that holds none, so its own later drop of the value would hide that the failure dropped nothing.
+function requireSetPlacesEmpty(mutates vm Vm) throws Halt
+	for word in vm.prog.fnSetWordsAt(vm.curFn).clone() 'words'
+		let held = vm.regRAt(vm.paramAt(word))
+		// A record that lies in the caller's frame is passed as its box, whose words own nothing.
+		if held >= 0 then continue 'words'
+		let c = try (0 - held) as Count otherwise panic("interp: an address past a word")
+		let o = vm.h.refOf(c)
+		if ownsLive(vm, c: c, o: o) 'owns'
+			throw violation(vm, kind: leak, message: "the place of the sets parameter in word {word} still owns {objectText(vm, o: o)} when the function throws: a failure drops what it was given")
+		end 'owns'
+	end 'words'
+end 'requireSetPlacesEmpty'
+
 // requireSettled is a violation where code of the program leaves a drop for other code, what says how, while a promise that the
 // drop cancelled is not waited for: the drops of a value are one stretch of a function's code, and rt.async.settleDrops ends it.
 function requireSettled(mutates vm Vm, what String) throws Halt
@@ -711,6 +726,7 @@ function execThrow(mutates vm Vm, f ir.IrFunction, t ir.Term) throws Halt
 		err = keyOf(vm, f: f, r: src) if f.kindAt(src) == ir.IrKind.kindTagged else managedErrorMark
 	end 'managed'
 	try requireSlotsDropped(vm, f: f)
+	try requireSetPlacesEmpty(vm)
 	try requireSettled(vm, what: "the function throws")
 	if vm.prog.failedTestAt(vm.curFn, block: vm.curBlock) then vm.testFailed = true
 	let errRef = vm.regRAt(vm.regAt(src))

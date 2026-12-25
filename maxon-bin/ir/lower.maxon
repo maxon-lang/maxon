@@ -217,7 +217,8 @@ function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	leaveTry(l)
 end 'lowerTestBody'
 
-// adoptParams moves each consumes parameter into a slot, which owns it from there on. A parameter the body does not name
+// adoptParams notes the sets parameters whose values a failure drops (Lowerer.setPlaces), and moves each consumes parameter into
+// a slot, which owns it from there on. A parameter the body does not name
 // (`_`) is dropped all the same, because the caller gave it away. The locals are the origin's, whose body an instance is;
 // the types are the instance's.
 function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
@@ -230,12 +231,14 @@ function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		end 'owned'
 	end 'self'
 	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn))
+	let fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy != ast.noType
 	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).params.count() 'each'
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramTypeAt(i)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramAt(i).conv != ast.Convention.convConsumes 'lent'
-			continue 'each'
-		end 'lent'
-		let slot = adoptOwned(l, p: p, ms: ms, index: try first + i otherwise panic("ir: too many parameters"), t: ty)
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramAt(i).conv
+		let index = try first + i otherwise panic("ir: too many parameters")
+		if fails and conv == ast.Convention.convSets and owning(kindOf(l, p: p, ms: ms, t: ty)) then l.setPlaces.push(SetPlace.make(index, ty: ty))
+		if conv != ast.Convention.convConsumes then continue 'each'
+		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: ty)
 		let local = ast.paramLocal(p, ms: ms, f: l.origin, index: i)
 		if slot != noSlot and local != ast.noLocal then l.ownerSlots.push(OwnerSlot.make(local, slot: slotIndex(slot)))
 	end 'each'
@@ -637,6 +640,7 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		emit(l, i: newStoreSlot(slotOf(l, e: sym), src: v, borrow: false))
 	end 'init' else 'declared'
 		awaitSlot(l, slot: slotOf(l, e: sym))
+		if l.chunk.active then l.chunk.unsetSlots.push(slotOf(l, e: sym))
 	end 'declared'
 	ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: sym), t: sym.ty)
 end 'visitLetStmt'

@@ -31,11 +31,12 @@ function unwind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, de
 	if depth == 0 and l.wipes.count() > 0 then emitWipes(l)
 end 'unwind'
 
-// hasSharedCleanup is whether leaving through dest has any drop of a slot, scope drain, or function-exit frame wipe that
-// a shared exit ladder can deduplicate. Exits with none emit their terminator directly so drop-free helpers keep direct
+// hasSharedCleanup is whether leaving through dest has any drop of a slot or a sets parameter, scope drain, or function-exit
+// frame wipe that a shared exit ladder can deduplicate. Exits with none emit their terminator directly so drop-free helpers keep direct
 // returns and throws without an extra merge block or phi.
 function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
 	if dest.leavesFunction() and l.wipes.count() > 0 then return true
+	if dest.same(ExitDest.throwErr) and l.setPlaces.count() > 0 then return true
 	let lowest = dest.lowestScope(l.scopes.count())
 	if not lowest.isSome() then return false
 	for s in lowest.unwrap() upto l.scopes.count() 'scopes'
@@ -100,7 +101,7 @@ function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'direct'
 	var entry = noBlock
 	match dest.lowestScope(l.scopes.count()) 'lowest'
-		none then entry = exitTerminal(l, dest: dest)
+		none then entry = exitTerminal(l, p: p, ms: ms, dest: dest)
 		some(floor) then entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
 	end 'lowest'
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
@@ -147,13 +148,13 @@ function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).walk.isSome()
 	let needed = try count - base otherwise 0 as Count
 	if needed == 0 and not drainsThis 'skip'
-		if scope == floor then return exitTerminal(l, dest: dest)
+		if scope == floor then return exitTerminal(l, p: p, ms: ms, dest: dest)
 		let below = table.predecessor(scope)
 		return ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: l.scopeAt(below).drops.count(), floor: floor)
 	end 'skip'
 	var parent = noBlock
 	if scope == floor 'bottom'
-		parent = exitTerminal(l, dest: dest)
+		parent = exitTerminal(l, p: p, ms: ms, dest: dest)
 	end 'bottom' else 'below'
 		let below = table.predecessor(scope)
 		parent = ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: l.scopeAt(below).drops.count(), floor: floor)
@@ -206,13 +207,13 @@ function openExitTerminal(mutates l Lowerer) returns BlockID
 	return blk
 end 'openExitTerminal'
 
-function exitTerminal(mutates l Lowerer, dest ExitDest) returns BlockID
+function exitTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest) returns BlockID
 	let resume = l.cur
 	let savedPos = l.b.pos
 	l.b.pos = noSpan
 	let blk = match dest 'dest'
 		ret gives returnTerminal(l)
-		throwErr gives throwTerminal(l)
+		throwErr gives throwTerminal(l, p: p, ms: ms)
 		jump(target, _) gives target
 		tryJump(target, _, _) gives target
 	end 'dest'
@@ -242,9 +243,18 @@ function returnTerminal(mutates l Lowerer) returns BlockID
 	return extendWipeChain(l, isThrow: false)
 end 'returnTerminal'
 
-function throwTerminal(mutates l Lowerer) returns BlockID
+// throwTerminal is the block that every failure leaves the function through, after its drops. It drops what the sets
+// parameters were given last, as the first of the locals: a place that was given nothing holds nothing to drop.
+function throwTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns BlockID
 	if l.throwTerms.count() == 0 'base'
 		let blk = openExitTerminal(l)
+		var i = l.setPlaces.count()
+		while i > 0 'sets'
+			i = i - 1
+			let place = (try l.setPlaces.get(i) otherwise panic("Lowerer.setPlaces: index out of range")).clone()
+			let addr = paramReg(l, index: place.param, kind: IrKind.kindScalar)
+			dropAt(l, p: p, ms: ms, addr: addr, t: place.ty)
+		end 'sets'
 		let err = fetch(l, slot: slotIndex(l.errSlot))
 		l.b.terminate(l.cur, t: newThrow(err))
 		l.throwTerms.push(blk)
@@ -629,8 +639,8 @@ function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'managed'
 end 'dropValue'
 
-// dropAt drops the value held at an address that is about to be assigned: the old value of a field, an element or an
-// mutates parameter.
+// dropAt drops the value held at an address and leaves it empty: the old value of a field, an element or a mutates parameter
+// that is about to be assigned, or what a sets parameter holds where the function fails.
 function dropAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID)
 	if holderOwns(l, p: p, ms: ms, t: t) 'managed'
 		let ty = dropType(l, p: p, ms: ms, t: t)

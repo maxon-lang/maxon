@@ -247,7 +247,8 @@ collection lends it, so a copy is written `.clone()` where one is meant. A `var 
 on every path before it is read (E3902).
 
 **Parameter conventions:** a parameter is `let` (no marker), `mutates` (written; the caller sees the change), `consumes`
-(the callee owns it) or `sets` (the callee initialises it; the argument is a `var x as T` with no value). A method's
+(the callee owns it) or `sets` (the callee initialises it; the argument is a `var` with no value at the call, and has none
+where the call throws). A method's
 receiver is `self`, `mutates self`, `consumes self` or `destructs self`. A place passed `mutates`, `consumes` or
 `sets` overlaps no other argument of the call (E3186). A temporary is not changed: a `mutates self` method on a call's
 result is E2013, so bind it to a `var` first.

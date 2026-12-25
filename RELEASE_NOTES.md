@@ -285,6 +285,9 @@ release's version as its heading when the release is cut.
   name and range is held to the rules of keys as one that lends it with no cast is: replacing the table while its owner holds
   keys of it, or storing a key that nothing proves, is `E3057`.
   Fix: name the owner and check the key, `try owner.nodes.check(k)`, or replace the owner whole.
+- A `sets` parameter whose value must be ended, given a value on one path and then assigned again, is `E3919`: the second
+  value would replace the first unended. 0.7.0 compiled it, and the first value was lost.
+  Fix: end the first value before the second assignment, or give the parameter its value once, on each path.
 
 #### Loops, iterators and views
 
@@ -495,6 +498,9 @@ release's version as its heading when the release is cut.
   is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
   message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
   Fix: read what the message needs before the loop, `let n = size(xs)`.
+- The body of a parallel loop that passes a variable around the loop as a `sets` argument is `E3962`, as an assignment to
+  it there is. 0.7.0 compiled it, and the iterations wrote the one variable at the same time.
+  Fix: declare the variable in the loop's body, and write what is wanted after the loop into the iteration's own element.
 
 #### Processes and subprocesses
 

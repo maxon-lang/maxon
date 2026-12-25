@@ -319,6 +319,19 @@ end 'Wipe'
 
 typealias WipeList = Array with Wipe
 
+// SetPlace is a sets parameter: the index of the word that holds the address of the caller's place, and the type of its value
+// as the body names it.
+type SetPlace
+	var param as Count
+	var ty as ast.TypeID
+
+	static function make(param Count, ty ast.TypeID) returns SetPlace
+		return SetPlace{param: param, ty: ty}
+	end 'make'
+end 'SetPlace'
+
+typealias SetPlaces = Array with SetPlace
+
 typealias ScopeList = Array with Scope
 
 // TryHandler is a try being lowered: where the failures of what it covers go. A failure leaves the scopes and the values
@@ -465,18 +478,21 @@ typealias CopiedPlaces = Array with CopiedPlace
 // A start body whose call has lazy arguments is active too, once it holds what it was given itself (startreads.maxon): it runs after
 // the code around it has gone on, so it reads each place that it knows by address as its start left it, from a slot of copies, and
 // the area of its result from areaSlot, or noSlot while nothing reads it.
+// unsetSlots are the slots of the locals that the body declares without a value: a call may give one its value by its address, so
+// that no store of the body shows the local to be its own (readsOfFrame).
 type ChunkState
 	var active as bool
 	var copiesPlaces as bool
 	var copies as CopiedPlaces
 	var areaSlot as Index
 	var paramSlots as Array with Index
+	var unsetSlots as Array with Count
 	var outerParams as DebugList
 	var errorSlot as Index
 	var errors as ChunkErrors
 
 	static function none() returns ChunkState
-		return ChunkState{active: false, copiesPlaces: false, copies: CopiedPlaces.create(0), areaSlot: noSlot, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
+		return ChunkState{active: false, copiesPlaces: false, copies: CopiedPlaces.create(0), areaSlot: noSlot, paramSlots: Array.create(0), unsetSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
 	end 'none'
 
 	function paramSlotAt(at Count) returns borrowed Index
@@ -587,6 +603,9 @@ type Lowerer
 	// wipes are the frame buffers of the function that __Raw.frameBufferWiped made, each written with zeros wherever the
 	// function is left (unwind, exitTerminal).
 	var wipes as WipeList
+	// setPlaces are the sets parameters of a function that throws whose values own something, which a failure that leaves the
+	// function drops (throwTerminal): the caller finds the place empty then, as it lent it.
+	var setPlaces as SetPlaces
 	var retSlot as Index
 	var errSlot as Index
 	var retTerms as BlockIDList
@@ -614,7 +633,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.

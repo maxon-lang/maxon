@@ -553,8 +553,7 @@ end 'sums'
   default and a behaviour's body), so an operation that can fail in a function that throws another error is covered by a
   `try ... otherwise`, as `try a / b otherwise throw AppError.badInput`. A handler that names a program's error refuses an
   operation that can fail with `ArithmeticError` (`E3991`); the handler of a `try` block whose body fails only by its
-  operations names the `ArithmeticError`. `main` cannot throw, and neither can a function with a `sets` parameter, which
-  a failure would leave set or not (`E3924`); a method throws exactly when the interface's signature does (`E3016`).
+  operations names the `ArithmeticError`. `main` cannot throw; a method throws exactly when the interface's signature does (`E3016`).
 - **A `try` that covers nothing that can fail is `E3944`**, whatever it covers: an operation the range analysis proves
   cannot fail, an access it proves inside its collection, or a call of a function that does not throw. The code would
   say a failure is possible where it is not, and its handler would be code that never runs. It is the same for a `try`
@@ -1096,8 +1095,19 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
   it is `E3902`. A `sets` parameter starts without a value and must have one on every path that returns
-  (`E3903`); its argument must be such a variable, which has a value after the call (`E3904`), and not before:
-  another argument of the same call that reads it is `E3902`.
+  (`E3903`); its argument must be a variable that has no value at the call (`E3904`), one declared without it or one whose
+  value was ended or moved on, which has a value after the call, and not before: another argument of the same call that
+  reads it is `E3902`. A variable that holds a droppable value on some path only is an argument as it may be assigned, which
+  drops what it holds; a promise that some path did not await is `E3904`.
+- **A failure gives a `sets` argument nothing.** A function that throws may have a `sets` parameter. Where the call returns
+  its argument has a value. Where the call fails its argument has no value, whatever the function gave it: a path that throws
+  leaves the parameter without one, so a failure that leaves the function drops what the parameter was given (`ir.throwTerminal`),
+  and one that must be ended is `E3919` there (a promise `E3213`), whether the function throws, passes a call's failure on or leaves
+  by a handler. The function borrows the parameter, so it cannot end the value itself: it keeps it in a variable of its own
+  until nothing can fail, and then gives it. Where the handler meets the path of the call that returned, the variable is one that
+  was assigned on one path: reading it is `E3902`, and a value that must be ended is `E3919`. The error may not borrow what
+  the function gave the parameter (`E3927`). Such a function is no function value, since no function type says that its
+  function throws (`E3101`), and an `async` call (`E2015`) and a message (`E3217`) take no `sets` parameter at all.
 
 ### Borrowing values
 

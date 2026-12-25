@@ -1086,7 +1086,7 @@ function leaveByReturn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		requireFlightKept(o, p: p, ms: ms, from: 0 as Count, past: flight, exit: "the 'return'", site: site)
 	end 'leaves'
 	o.exitValue = ast.returnStmtValue(ms.tree(), id: st)
-	requireEnded(o, p: p, ms: ms, from: 0 as Count, drains: 0 as Count, s: s, site: site, kind: OwnDropKind.dropReturn)
+	requireEnded(o, p: p, ms: ms, from: o.obligedSets, drains: 0 as Count, s: s, site: site, kind: OwnDropKind.dropReturn)
 	o.exitValue = 0 as ast.NodeID
 end 'leaveByReturn'
 
@@ -1935,7 +1935,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	end 'temporary'
 	let element = ownLocalOf(o, node: st)
 	let elementType = o.c.typing.localAt(element as Count).ty
-	let linear = held and lacksDroppable(o, p: p, ms: ms, t: elementType)
+	let linear = held and droppableLack(o, p: p, ms: ms, t: elementType).missing
 	if linear 'linear'
 		o.linearDrains.push(OwnDrain.make(o.frames.count(), catches: o.catches.count(), element: element, ty: elementType, name: pathText(o, p: p, ms: ms, path: path)))
 	end 'linear'
@@ -1963,7 +1963,7 @@ function leaveDrains(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	for i in from upto o.linearDrains.count() 'each'
 		let d = o.linearDrainAt(i).clone()
 		let promises = ast.hasTypeKind(ms.types, reads: p.types, t: d.ty, kind: ast.TypeKind.builtinPromise)
-		let held = drainElementHeld(o, s: s, d: d, promise: promises)
+		let held = drainElementHeld(o, s: s, d: d)
 		if promises 'promises'
 			let msg = promiseDrainText(o, p: p, ms: ms, d: d, held: held)
 			failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: msg)
@@ -1974,8 +1974,8 @@ function leaveDrains(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 end 'leaveDrains'
 
 // drainElementHeld is the name of the variable of the walk d of a drain where it still holds the current element in the state s.
-function drainElementHeld(o Ownership, s OwnState, d OwnDrain, promise bool) returns Option with String
-	if not heldAtExit(s, l: d.element, promise: promise) then return Option.none
+function drainElementHeld(o Ownership, s OwnState, d OwnDrain) returns Option with String
+	if not heldAtExit(s, l: d.element) then return Option.none
 	return Option.some(o.c.typing.localAt(d.element as Count).name.clone())
 end 'drainElementHeld'
 
@@ -2211,7 +2211,7 @@ function matchMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let binding = root.definedAt
 	if ms.tree().kindOf(binding) != ast.NodeKind.patternBinding or ast.patternBindingIsMutates(ms.tree(), id: binding) then return diag.Fix.none()
-	if rebindsVariable(change, path: path) and lacksDroppable(o, p: p, ms: ms, t: root.ty) then return diag.Fix.none()
+	if rebindsVariable(change, path: path) and droppableLack(o, p: p, ms: ms, t: root.ty).missing then return diag.Fix.none()
 	if firstLetField(p, ms: ms, steps: path.steps).isSome() then return diag.Fix.none()
 	var i = o.borrowingMatches.count()
 	while i > 0 'matches'

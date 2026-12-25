@@ -511,6 +511,39 @@ test 'a slot that still owns when the function returns'
 	expectViolation("slot", out: runMain(p, main: b.idle()), kind: "leak", fragments: says("slot s0 still owns", b: "", c: "", d: ""))
 end 'a slot that still owns when the function returns'
 
+// failingGiver is a function that gives its sets parameter a new box and then throws, once it has dropped the box where drops says so.
+function failingGiver(mutates p ast.Project, drops bool) returns ir.IrFunction
+	var b = Fn.new(p, name: "give", convs: convs1(ast.Convention.convSets))
+	let place = b.param(0, kind: ir.IrKind.kindScalar)
+	let box = b.alloc(1)
+	b.emit(ir.newStoreAt(place, src: box))
+	if drops 'dropped'
+		let dropping = b.b.dropAt(place, ty: b.stringTy)
+		b.emit(dropping)
+	end 'dropped'
+	return throwsOne(b)
+end 'failingGiver'
+
+// The caller drops its slot, so that no box is live at the end of either run: the throw alone shows what the callee left.
+test 'the place of a sets parameter that still owns when the function throws'
+	for drops in [false, true] 'each'
+		var p = ir.irProject()
+		let callee = failingGiver(p, drops: drops)
+		var b = Fn.main(p)
+		let s = b.slot(ir.IrKind.kindManaged)
+		let place = b.addr(s)
+		let failed = b.reg(ir.IrKind.kindScalar)
+		let calling = b.b.call(ir.noReg, target: callee.decl, args: ir.regs1(place), area: ir.noReg, err: failed, sig: ir.FloatSignature.words())
+		b.emit(calling)
+		let out = runAlone(p, main: b.endWith(s), other: callee)
+		if drops 'clean'
+			expectClean("dropped", out: out, exit: 0)
+			continue 'each'
+		end 'clean'
+		expectViolation("left", out: out, kind: "leak", fragments: says("in give", b: "the place of the sets parameter in word 0 still owns", c: "", d: ""))
+	end 'each'
+end 'the place of a sets parameter that still owns when the function throws'
+
 test 'using a moved value through its old owner'
 	var p = ir.irProject()
 	var b = Fn.main(p)

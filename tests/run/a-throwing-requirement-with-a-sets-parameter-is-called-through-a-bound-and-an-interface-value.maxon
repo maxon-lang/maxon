@@ -1,0 +1,135 @@
+// A requirement that throws and takes a `sets` parameter is met by a type and by an extension, and called by a bound and through an
+// interface value: a failure of either leaves the caller's variable without a value.
+//> bound 1 3
+//> ended 3
+//> bound 9 4
+//> ended 3
+//> bound 2 5
+//> ended 5
+//> bound failed
+//> bound failed
+//> bound failed
+//> value 4 3
+//> ended 3
+//> value 9 4
+//> ended 3
+//> value 5 5
+//> ended 5
+//> value failed
+//> value failed
+//> value failed
+
+typealias Num = int(0 to 1000000)
+
+enum Fault implements Error
+	failed
+end 'Fault'
+
+type Db is noncopyable
+	export let n as Num
+
+	static function make(n Num) returns Db
+		return Db{n: n}
+	end 'make'
+
+	function abandon(destructs self)
+		print("ended {n}\n")
+	end 'abandon'
+end 'Db'
+
+// Tag is a droppable value in a heap box.
+type Tag
+	export var text as String
+	export var n as Num
+
+	static function make(n Num) returns Tag
+		return Tag{text: "a text that is long enough for a box {n}", n: n}
+	end 'make'
+end 'Tag'
+
+interface Opener
+	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
+	function link(sets db Db, n Num) throws Fault
+end 'Opener'
+
+type Real implements Opener
+	var calls as Num
+
+	static function create() returns Real
+		return Real{calls: 0}
+	end 'create'
+
+	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
+		calls = try calls + 1 otherwise 0
+		t = Tag.make(n)
+		if n > 5 then throw Fault.failed
+		return calls
+	end 'open'
+
+	function link(sets db Db, n Num) throws Fault
+		if n > 5 then throw Fault.failed
+		db = Db.make(n)
+	end 'link'
+end 'Real'
+
+type Fake
+	export let shift as Num
+
+	static function create() returns Fake
+		return Fake{shift: 1}
+	end 'create'
+end 'Fake'
+
+extension Fake implements Opener
+	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
+		if n > 6 then throw Fault.failed
+		t = Tag.make(try n + shift otherwise 0)
+		if n > 4 then throw Fault.failed
+		return 9
+	end 'open'
+
+	function link(sets db Db, n Num) throws Fault
+		if n > 4 then throw Fault.failed
+		db = Db.make(n)
+	end 'link'
+end 'Fake'
+
+function byBound(mutates o T, n Num) uses T where T implements Opener
+	var t as Tag
+	let got = try o.open(t, n: n) otherwise 'h'
+		print("bound failed\n")
+		return
+	end 'h'
+	print("bound {got} {t.n}\n")
+	var d as Db
+	try o.link(d, n: n) otherwise return
+	d.abandon()
+end 'byBound'
+
+function byValue(mutates o Opener, n Num)
+	var t as Tag
+	let got = try o.open(t, n: n) otherwise 'h'
+		print("value failed\n")
+		return
+	end 'h'
+	print("value {got} {t.n}\n")
+	var d as Db
+	try o.link(d, n: n) otherwise return
+	d.abandon()
+end 'byValue'
+
+function main() returns ExitCode
+	var r = Real.create()
+	var f = Fake.create()
+	for n in [3, 5, 7] 'l'
+		byBound(r, n: n)
+		byBound(f, n: n)
+	end 'l'
+	var o = r as Opener
+	var q = f as Opener
+	for n in [3, 5, 7] 'm'
+		byValue(o, n: n)
+		byValue(q, n: n)
+	end 'm'
+	return 0
+end 'main'

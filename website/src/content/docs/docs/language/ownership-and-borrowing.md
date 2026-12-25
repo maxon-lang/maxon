@@ -68,11 +68,36 @@ A parameter states how it takes its argument; the marker comes before the name. 
 | none (`let`) | borrows it read-only | any value or place; it stays the caller's |
 | `mutates` | borrows it to change it; the caller sees the change | a mutable place: a `var`, a `mutates` or `sets` parameter, or a field of `mutates self` through `var` fields |
 | `consumes` | owns it, read-only like a `let` local (move it into a `var` to change it) | moves in |
-| `sets` | must give it a value on every path that returns (**E3903**) | a variable declared with no value (**E3904** if it has one) |
+| `sets` | must give it a value on every path that returns (**E3903**) | a variable with no value at the call: one declared without it, or whose value was ended or moved on (**E3904** if it has one) |
 
 A method's receiver is `self` (read-only), `mutates self`, `consumes self` or `destructs self` (see
 [Destructors](#destructors)), written as the first parameter. `var x as T` declares a variable with no value; reading it
 before every path has assigned it is **E3902**.
+
+A function that throws may have a `sets` parameter. Where the call returns, its argument has a value. Where the call
+fails, its argument has none: reading it in the handler is **E3902**, and the handler may give it one. A failure that
+leaves the function drops what the parameter was given, so giving it a value that cannot be dropped before something that
+can fail is **E3919**: keep the value in a variable until then, and end it where the function fails.
+
+```maxon
+typealias Port = int(0 to 65535)
+
+enum OpenError implements Error
+	refused
+end 'OpenError'
+
+function open(sets name String, port Port) throws OpenError
+	name = "port {port}"
+	if port == 0 then throw OpenError.refused // drops the name
+end 'open'
+
+function main() returns ExitCode
+	var name as String
+	try open(name, port: 80) otherwise return 1
+	print("{name}\n") // port 80
+	return 0
+end 'main'
+```
 
 ```maxon
 typealias Total = int(0 to 1000000)
@@ -950,7 +975,7 @@ home has no key 2
 | **E3900** | a borrowed value moved to where it would be owned |
 | **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |
 | **E3902** | a variable read before it has a value |
-| **E3903**, **E3904** | a `sets` parameter not given a value on every path, or an argument for one that already has a value |
+| **E3903**, **E3904** | a `sets` parameter not given a value on every path that returns, or an argument for one that has a value at the call |
 | **E3910** | `freeze` of a plain value |
 | **E3918** | a copy of a value that is not `Copyable` |
 | **E3919** | a value that is not `Droppable` dropped instead of ended or moved on |

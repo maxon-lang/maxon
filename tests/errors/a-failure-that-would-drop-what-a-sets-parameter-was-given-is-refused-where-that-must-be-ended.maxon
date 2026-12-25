@@ -1,0 +1,103 @@
+// A failure that leaves the function drops what its `sets` parameters were given, so where one may hold a value that must be
+// ended the failure is refused, by whatever road it leaves: a throw, a call that passes its failure on, an arm of a match, a
+// handler, a loop that goes round, and where only one path gave the value.
+typealias Num = int(0 to 1000000)
+
+enum Fault implements Error
+	failed
+end 'Fault'
+
+type Db is noncopyable
+	export let n as Num
+
+	static function make(n Num) returns Db
+		return Db{n: n}
+	end 'make'
+
+	function abandon(destructs self)
+		print("ended {n}\n")
+	end 'abandon'
+end 'Db'
+
+// Tag is a droppable value in a heap box.
+type Tag
+	export var text as String
+	export var n as Num
+
+	static function make(n Num) returns Tag
+		return Tag{text: "a text that is long enough for a box {n}", n: n}
+	end 'make'
+end 'Tag'
+
+function check(n Num) throws Fault
+	if n == 3 then throw Fault.failed
+end 'check'
+
+function thrown(sets db Db, fail bool) throws Fault
+	db = Db.make(1)
+	if fail then throw Fault.failed
+end 'thrown'
+
+function passedOn(sets db Db, n Num) throws Fault
+	db = Db.make(1)
+	try check(n)
+end 'passedOn'
+
+function inMatch(sets db Db, n Num) throws Fault
+	db = Db.make(1)
+	match n 'k'
+		1 throws Fault.failed
+		default then print("other\n")
+	end 'k'
+end 'inMatch'
+
+function inHandler(sets db Db, n Num) throws Fault
+	db = Db.make(1)
+	try check(n) otherwise throw Fault.failed
+end 'inHandler'
+
+function givenByACall(sets db Db, n Num) throws Fault
+	try passedOn(db, n: n)
+	if n == 4 then throw Fault.failed
+end 'givenByACall'
+
+function givenOnOnePath(sets db Db, n Num) throws Fault
+	if n < 9 then db = Db.make(1)
+	throw Fault.failed
+end 'givenOnOnePath'
+
+function besideAnother(sets tag Tag, sets db Db, n Num) throws Fault
+	db = Db.make(n)
+	tag = Tag.make(n)
+	if n == 3 then throw Fault.failed
+end 'besideAnother'
+
+function generic(sets x T, consumes from T, n Num) uses T throws Fault
+	x = from
+	try check(n)
+end 'generic'
+
+function later(n Num) returns Num
+	return n
+end 'later'
+
+function started(sets q Promise with Num, n Num) throws Fault
+	q = async later(n)
+	if n == 3 then throw Fault.failed
+end 'started'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3919 at 38:15
+// expect-error: E3919 at 43:6
+// expect-error: E3919 at 49:5
+// expect-error: E3919 at 56:25
+// expect-error: E3919 at 61:17
+// expect-error: E3919 at 66:2
+// expect-error: E3919 at 72:17
+// expect-error: E3919 at 77:6
+// expect-error: E3213 at 86:17
+
+// unsupported-targets: wasm32-wasi
