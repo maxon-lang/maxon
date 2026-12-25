@@ -47,6 +47,10 @@ type CodeHost implements DebugHost
 		if not scripted then panic("the program was waited on")
 		if events.count() == 0 then return HostEvent.timedOut
 		var next = events.remove(0)
+		match consumes exchange(next.moves, value: Option.none as Option with WordMemory) 'moves'
+			some(memory) then stack = memory
+			none then break
+		end 'moves'
 		match consumes exchange(next.shows, value: Option.none as Option with ShownThread) 'shows'
 			some(s) then self.show(s)
 			none then break
@@ -173,13 +177,15 @@ end 'ShownThread'
 
 typealias ShownThreads = Array with ShownThread
 
-// ScriptedEvent is an event a scripted host's wait gives, and the registers its thread shows from then on, none to leave them.
+// ScriptedEvent is an event a scripted host's wait gives, the registers its thread shows from then on, none to leave them, and
+// the memory the program has from then on, none to leave it.
 type ScriptedEvent
 	var event as HostEvent
 	var shows as Option with ShownThread
+	var moves as Option with WordMemory
 
 	static function make(consumes event HostEvent, consumes shows Option with ShownThread) returns ScriptedEvent
-		return ScriptedEvent{event: event, shows: shows}
+		return ScriptedEvent{event: event, shows: shows, moves: Option.none}
 	end 'make'
 end 'ScriptedEvent'
 
@@ -418,7 +424,7 @@ end 'replyLine'
 function landingText(landing StepLanding) returns String
 	return match landing 'landing'
 		landed gives "landed"
-		diverted(resume) gives "diverted to {resume.offset} at sp {resume.sp}"
+		diverted(resume) gives "diverted to {resume.offset} at {resume.place.key()}"
 		unresumable gives "unresumable"
 	end 'landing'
 end 'landingText'
@@ -427,7 +433,8 @@ test 'a step from outside rt.sigreturn that lands in it is diverted, to the pc a
 	let engine = DebugEngine.make(CodeHost.over(signalStack()), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 	let fromSpin = StepInFlight.make(stepper, pc: spinPc, standing: true)
 	let diverted = landingText(engine.stepLanding(fromSpin, registers: spinAt(divertedLanding, sp: stackBase)))
-	if diverted != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that landed in rt.sigreturn is {diverted}")
+	let resumed = "diverted to {spinPc} at {engine.placeOn(stepper, sp: spinSp).key()}"
+	if diverted != resumed then panic("a step from spin that landed in rt.sigreturn is {diverted}")
 	let past = landingText(engine.stepLanding(fromSpin, registers: spinAt(plus(spinPc, by: 4), sp: spinSp)))
 	if past != "landed" then panic("a step from spin that landed past its instruction is {past}")
 	let within = landingText(engine.stepLanding(StepInFlight.make(stepper, pc: trampolineStart, standing: false), registers: spinAt(divertedLanding, sp: stackBase)))
@@ -458,7 +465,7 @@ test 'a step two signals divert together resumes at the context the first was de
 	let engine = DebugEngine.make(CodeHost.over(nestedSignalStack()), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 	let landed = stoppedRegisters(ast.TargetArch.arm64, pc: divertedLanding, sp: stackBase, fp: spinFp, link: staleLink, context: nestedUcontextAt)
 	let landing = landingText(engine.stepLanding(StepInFlight.make(stepper, pc: spinPc, standing: true), registers: landed))
-	if landing != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that two signals diverted is {landing}")
+	if landing != "diverted to {spinPc} at {engine.placeOn(stepper, sp: spinSp).key()}" then panic("a step from spin that two signals diverted is {landing}")
 end 'a step two signals divert together resumes at the context the first was delivered, below the trampoline entry of the second'
 
 // expectRunResumed has thread t bring the diverted frame back to its resume trap, and holds the continue to the program's
@@ -574,32 +581,46 @@ function changedSidecar() returns mxdbg.MxdbgReader
 	addLineEntry(w, codeOffset: 0, line: 1)
 	addLineEntry(w, codeOffset: mainNextLine as mxdbg.MxdbgIndex, line: 2)
 	addFunctionAtLine(w, name: "work", origin: mxdbg.MxdbgOrigin.authored, codeStart: changedWorkStart as mxdbg.MxdbgIndex, codeEnd: changedStubStart as mxdbg.MxdbgIndex, line: 5)
+	addLineEntry(w, codeOffset: workNextLine as mxdbg.MxdbgIndex, line: 6)
 	addReturnStub(w, codeStart: changedStubStart as mxdbg.MxdbgIndex, codeEnd: changedCodeEnd as mxdbg.MxdbgIndex)
 	addContractFigures(w)
 	return readSidecar(w, targetTriple: "x64-linux")
 end 'changedSidecar'
 
-// changedEngine is the program stopped with thread 1 at pc with a stack pointer, work's return the stub, whose events are
-// those given.
-function changedEngine(pc Count, sp Count, consumes events ScriptedEvents) returns DebugEngine with CodeHost
+// greenNamedWords are the words of the program's memory from changedBase, the thread's context naming its green thread and every
+// other word 0.
+function greenNamedWords() returns project.CountList
 	var words = project.CountList.create(0)
 	for i in 0 upto changedMemoryWords 'zero'
 		words.push(0)
 	end 'zero'
 	placed(words, at: wordAt(changedBase, base: changedBase), value: changedContext)
 	placed(words, at: wordAt(plus(changedContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), base: changedBase), value: changedGreen)
+	return words
+end 'greenNamedWords'
+
+// changedEngine is the program stopped with thread 1 at pc with a stack pointer, work's return the stub, whose events are
+// those given.
+function changedEngine(pc Count, sp Count, consumes events ScriptedEvents) returns DebugEngine with CodeHost
+	var words = greenNamedWords()
 	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), base: changedBase), value: mainReturned)
 	placed(words, at: wordAt(changedSp, base: changedBase), value: changedStubStart)
+	return pausedOver(WordMemory.of(changedBase, words: words), pc: pc, sp: sp, events: events)
+end 'changedEngine'
+
+// pausedOver is the program stopped by a pause over its memory, thread 1 at pc with a stack pointer, whose events are those
+// given.
+function pausedOver(consumes memory WordMemory, pc Count, sp Count, consumes events ScriptedEvents) returns DebugEngine with CodeHost
 	var shown = ShownThreads.create(0)
 	shown.push(ShownThread.make(stepper, registers: changedRegisters(pc, sp: sp)))
-	var host = CodeHost.stepping(events, shown: shown, stack: WordMemory.of(changedBase, words: words), codeEnd: changedCodeEnd)
+	var host = CodeHost.stepping(events, shown: shown, stack: memory, codeEnd: changedCodeEnd)
 	host.bases.insert(stepper, value: changedBase)
 	var engine = DebugEngine.make(host, reader: changedSidecar(), textRva: 0, budgetMs: 1000)
 	engine.thread = stepper
 	engine.state = ProgramState.stopped
 	engine.reason = Option.some(StopReason.pause)
 	return engine
-end 'changedEngine'
+end 'pausedOver'
 
 function changedRegisters(pc Count, sp Count) returns RegisterFile
 	return stoppedRegisters(ast.TargetArch.x64, pc: pc, sp: sp, fp: 0, link: 0)
@@ -720,3 +741,104 @@ test 'a stop in rt.returnPreempt stands in the caller at its call, and a next fr
 	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
 	expectAtCaller(engine, at: mainNextLine, steps: 1)
 end 'a stop in rt.returnPreempt stands in the caller at its call, and a next from it runs to the caller and goes on to its next line'
+
+// The program of work's finish, its thread on green thread 3, whose stack the runtime moves while the program runs: from
+// firstStackLow..firstStackHigh to movedStackLow..movedStackHigh, what was on it at the same distance from the high end.
+let firstStackLow = 0x1580 as Count
+
+let firstStackHigh = 0x1620 as Count
+
+let movedStackLow = 0x1640 as Count
+
+let movedStackHigh = 0x16E0 as Count
+
+// The stack pointer of work's frame once it has moved, and of the same function a recursion deeper.
+let movedWorkSp = 0x16C0 as Count
+
+let movedDeeperSp = 0x16B0 as Count
+
+// work calls itself by the instruction before recursionReturned, and its next line starts at workNextLine.
+let recursionReturned = 0x29 as Count
+
+let workNextLine = 0x2C as Count
+
+// greenMemory is the program's memory while green thread 3's stack lies from low to high: the thread's context, the green
+// thread's record, work's return into main at returnAt, and the return of work's call of itself at pushedAt.
+function greenMemory(low Count, high Count, returnAt Count, pushedAt Count) returns WordMemory
+	var words = greenNamedWords()
+	placed(words, at: wordAt(plus(changedGreen, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), base: changedBase), value: 3)
+	let record = plus(changedGreen, by: figureNamed(mxdbg.GreenSwitchOffsetFigureName))
+	placed(words, at: wordAt(plus(record, by: figureNamed(mxdbg.SwitchStackLowOffsetFigureName)), base: changedBase), value: low)
+	placed(words, at: wordAt(plus(record, by: figureNamed(mxdbg.SwitchStackBaseOffsetFigureName)), base: changedBase), value: high)
+	placed(words, at: wordAt(returnAt, base: changedBase), value: mainReturned)
+	placed(words, at: wordAt(pushedAt, base: changedBase), value: recursionReturned)
+	return WordMemory.of(changedBase, words: words)
+end 'greenMemory'
+
+// onGreenStack is the program stopped in work past its first instruction, on green thread 3's stack.
+function onGreenStack(consumes events ScriptedEvents) returns DebugEngine with CodeHost
+	let memory = greenMemory(firstStackLow, high: firstStackHigh, returnAt: changedSp, pushedAt: minus(changedSp, by: wordBytes))
+	return pausedOver(memory, pc: plus(changedWorkStart, by: 4), sp: changedSp, events: events)
+end 'onGreenStack'
+
+// atStackPointer is an event after which the stepper stands at pc with a stack pointer.
+function atStackPointer(consumes event HostEvent, pc Count, sp Count) returns ScriptedEvent
+	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(pc, sp: sp))))
+end 'atStackPointer'
+
+// afterTheMove is an event before which the runtime has moved the green thread's stack.
+function afterTheMove(consumes event HostEvent, pc Count, sp Count) returns ScriptedEvent
+	var moved = atStackPointer(event, pc: pc, sp: sp)
+	moved.moves = Option.some(greenMemory(movedStackLow, high: movedStackHigh, returnAt: movedWorkSp, pushedAt: minus(movedWorkSp, by: wordBytes)))
+	return moved
+end 'afterTheMove'
+
+test 'a finish from a frame whose stack moved ends at that frame\'s return, and a deeper frame\'s return runs on'
+	var events = ScriptedEvents.create(0)
+	events.push(afterTheMove(HostEvent.breakpoint(stepper, address: mainReturned), pc: mainReturned, sp: plus(movedDeeperSp, by: wordBytes)))
+	events.push(atStackPointer(HostEvent.singleStep(stepper, address: plus(mainReturned, by: 1)), pc: plus(mainReturned, by: 1), sp: plus(movedDeeperSp, by: wordBytes)))
+	events.push(atStackPointer(HostEvent.breakpoint(stepper, address: mainReturned), pc: mainReturned, sp: plus(movedWorkSp, by: wordBytes)))
+	var engine = onGreenStack(events)
+	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	expectAtCaller(engine, at: mainReturned, steps: 1)
+end 'a finish from a frame whose stack moved ends at that frame\'s return, and a deeper frame\'s return runs on'
+
+test 'a next over a call during which the stack moved goes on in the same frame, past a deeper return, to its next line'
+	var events = ScriptedEvents.create(0)
+	events.push(atStackPointer(HostEvent.singleStep(stepper, address: changedWorkStart), pc: changedWorkStart, sp: minus(changedSp, by: wordBytes)))
+	events.push(afterTheMove(HostEvent.breakpoint(stepper, address: recursionReturned), pc: recursionReturned, sp: movedDeeperSp))
+	events.push(atStackPointer(HostEvent.singleStep(stepper, address: plus(recursionReturned, by: 1)), pc: plus(recursionReturned, by: 1), sp: movedDeeperSp))
+	events.push(atStackPointer(HostEvent.breakpoint(stepper, address: recursionReturned), pc: recursionReturned, sp: movedWorkSp))
+	events.push(atStackPointer(HostEvent.singleStep(stepper, address: workNextLine), pc: workNextLine, sp: movedWorkSp))
+	var engine = onGreenStack(events)
+	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	expectAtCaller(engine, at: workNextLine, steps: 3)
+	if engine.trapAt(recursionReturned).isSome() then panic("the next left a trap at the return of the call it ran over")
+end 'a next over a call during which the stack moved goes on in the same frame, past a deeper return, to its next line'
+
+// The thread's own stack in the memory of the cases below, which the context tells.
+let ownStackLow = 0x1400 as Count
+
+let ownStackHigh = 0x1500 as Count
+
+// withOwnStack is greenMemory with the green thread's stack from low to high, and the thread's own stack in its context.
+function withOwnStack(low Count, high Count) returns WordMemory
+	var memory = greenMemory(low, high: high, returnAt: minus(high, by: wordBytes), pushedAt: minus(high, by: 2 * wordBytes))
+	putBytes(memory.bytes, at: minus(plus(changedContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), by: changedBase), value: ownStackLow, width: wordBytes)
+	putBytes(memory.bytes, at: minus(plus(changedContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), by: changedBase), value: ownStackHigh, width: wordBytes)
+	return memory
+end 'withOwnStack'
+
+test 'a frame is told by the end of the stack it stands on, the green thread\'s or the thread\'s own'
+	var engine = onGreenStack(ScriptedEvents.create(0))
+	engine.host.stack = withOwnStack(firstStackLow, high: firstStackHigh)
+	let below = 0x18 as Count
+	let onGreen = engine.placeOn(stepper, sp: minus(firstStackHigh, by: below))
+	let onOwn = engine.placeOn(stepper, sp: minus(ownStackHigh, by: below))
+	if onGreen.same(onOwn) then panic("frames {below} bytes below the ends of two stacks are one: {onGreen.key()}")
+	engine.host.stack = withOwnStack(movedStackLow, high: movedStackHigh)
+	let moved = engine.placeOn(stepper, sp: minus(movedStackHigh, by: below))
+	if not moved.same(onGreen) then panic("the frame on the green stack is {moved.key()} once it moved, not {onGreen.key()}")
+	let stayed = engine.placeOn(stepper, sp: minus(ownStackHigh, by: below))
+	if not stayed.same(onOwn) then panic("the frame on the thread's own stack is {stayed.key()}, not {onOwn.key()}")
+end 'a frame is told by the end of the stack it stands on, the green thread\'s or the thread\'s own'
