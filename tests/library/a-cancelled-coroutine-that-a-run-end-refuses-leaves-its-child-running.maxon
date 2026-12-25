@@ -4,6 +4,7 @@
 // request for its dump and exits only once the test lets it go, and each coroutine sends messages until one is refused, so the RunEnd is
 // behind as the coroutine hands it the child. The children are this program run again, which the test lets go. No program on Windows
 // takes the request for its dump.
+// with: dumpholds
 // with: rendezvous
 // native-only: streams
 // unsupported-targets: x64-windows, wasm32-wasi
@@ -42,14 +43,6 @@ function streamed(arguments StringArray) returns StreamingSubprocess
 		panic("a child did not start: {e.displayReason()}")
 	end 'unspawned'
 end 'streamed'
-
-// holdQuit is the child that the RunEnd's end waits for: the request for its dump is a signal of its watch.
-function holdQuit(port String) returns ExitCode
-	let watch = try InterruptWatch.watch([Signal.quit]) otherwise panic("quit is watched on Linux and macOS")
-	heldByTest(port, line: "holds the RunEnd")
-	_ = watch.cancel()
-	return 0
-end 'holdQuit'
 
 // sleepUntilRefused returns once the coroutine that calls it is cancelled and the RunEnd refuses its messages. Each is an end asked for
 // again, whose reply is dropped, since a cancel of it would wait for the RunEnd.
@@ -117,7 +110,7 @@ end 'childRunsOn'
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	let args = CommandLine.args()
-	if args.count() > 1 then return holdQuit(args.get(1))
+	if args.count() > 1 then return takeQuit(args.get(1))
 	var rendezvous = Rendezvous.open(StepMs)
 	let port = rendezvous.port()
 	let runEnd = spawn RunEnd.create()
@@ -126,8 +119,10 @@ function main() returns ExitCode
 	var holder = streamed(holderArguments)
 	holder.setDumpGrace(WaitDeadline.within(FarMs))
 	try holder.setRunEnd(Option.some(runEnd.handle)) otherwise panic("no cancel refuses the RunEnd")
-	let held = rendezvous.met("the child that holds the RunEnd")
+	_ = rendezvous.told("the child that is to hold the RunEnd")
 	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	// A message that starts leaves room for one more, so the RunEnd is behind for good only once its end() has begun.
+	let held = rendezvous.met("the child that holds the RunEnd, asked for its dump")
 	let ran = async runLate(runEnd.handle, port: port)
 	Scheduler.yield()
 	ran.cancel()
