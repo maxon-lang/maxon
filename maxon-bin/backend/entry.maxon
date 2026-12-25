@@ -102,10 +102,10 @@ end 'entryStubOf'
 // unit's data.
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults, ir.Rt.rtContextlessRecord] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
@@ -117,24 +117,31 @@ function definedGlobals(target ast.Target) returns ir.RtList
 	return all
 end 'definedGlobals'
 
-// globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, a slot for a standard
-// stream's, the hash state's and the environment store's words, else a word.
+// globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, two words for the main thread's
+// slot (stackWordDisp), a stack record, a slot for a standard stream's, the hash state's and the environment store's words, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
+	if rt == ir.Rt.rtTlsSlot then return 2 * wordBytes
+	if rt == ir.Rt.rtContextlessRecord then return stackRecordBytes
 	if rt == ir.Rt.rtStdin or rt == ir.Rt.rtStdout or rt == ir.Rt.rtStderr then return slotBytes
 	if rt == ir.Rt.rtHashState then return hashStateBytes
 	if rt == ir.Rt.rtEnvironment then return environmentStoreBytes
 	return wordBytes
 end 'globalBytes'
 
+// defineGlobals has a unit define globals of the runtime.
+function defineGlobals(mutates u CodeUnit, globals ir.RtList)
+	for rt in globals 'globals'
+		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
+	end 'globals'
+end 'defineGlobals'
+
 // newRuntimeUnit is the unit of the runtime of the stub's executable that holds the globals the runtime's source reads and the
 // start data, which the entry and the routines that start main are written after.
 function newRuntimeUnit(stub EntryStub, options RuntimeOptions) returns CodeUnit
 	var u = CodeUnit.new()
 	u.origin = "the program's entry"
-	for rt in runtimeGlobals(stub) 'globals'
-		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
-	end 'globals'
+	defineGlobals(u, globals: runtimeGlobals(stub))
 	emitStartData(u, options: options)
 	// The link keeps it only in a program whose live code names it.
 	u.defineConstantZeros(ir.rtSymbol(ir.Rt.rtArrayEmpty), size: arrayHeaderBytes)
@@ -236,6 +243,7 @@ function emitGreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitReturnPreempt(u, system: system)
 	emitStackWipe(u, system: system)
 	emitVectorRegistersStore(u)
+	emitRunningStackRecord(u, system: system)
 	emitWorkerStackDoors(u, system: system)
 	// Windows's monitor stops a thread by suspending it, with no signal to handle.
 	if system == ast.TargetSystem.linux then emitPreemptHandler(u)
@@ -252,8 +260,8 @@ end 'callRuntime'
 // fault handler, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
 // process when it returns (start.maxon), and exits with what main returns (0 after the tests). Its frame record, over the return
 // into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
-// keepDebugStreamNames may come before the record. The context comes first, so that TlsAlloc is the one call the thread makes
-// with no record of it (callHostImport).
+// keepDebugStreamNames may come before the record. The context comes first, so that TlsAlloc's are the only calls the thread
+// makes with no record of them (callHostImport).
 function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions)
 	x64EnterFrame(u, start: start, below: windowsStubFrameBytes(x64FrameRecordPushes))
 	let pastTheTeb = u.asm.newLabel()
@@ -343,9 +351,20 @@ function emitStubPanic(mutates u CodeUnit, at LabelID, message String)
 	callRuntime(u, entry: ir.Rt.rtPanic, arg: argWord())
 end 'emitStubPanic'
 
-// emitTlsSetup takes the thread-local slot every thread keeps its context in, goes to pastTheTeb when the slot is not
-// inline in the TEB (TLS_OUT_OF_INDEXES among them), and stores the main thread's context in it.
+// emitTlsSetup takes the two thread-local slots of every thread, the one it keeps its context in and the one of the word for the
+// running stack, goes to pastTheTeb when either is not inline in the TEB, and stores the main thread's context and the record of its
+// stack in them.
 function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
+	emitTlsSlot(u, offset: ir.Rt.rtTlsOffset, from: 0, pastTheTeb: pastTheTeb)
+	emitTlsSlot(u, offset: ir.Rt.rtTlsStackOffset, from: target.tebTlsSlotsOffset, pastTheTeb: pastTheTeb)
+	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	emitTlsStore(u)
+	emitX64UseRecord(u, system: ast.TargetSystem.windows, context: rdx, at: contextSwitchOffset, record: rax, scratch: rcx)
+end 'emitTlsSetup'
+
+// emitTlsSlot takes a thread-local slot and keeps its offset in a global, from the TEB's first slot with `from` added, and goes to
+// pastTheTeb when TlsAlloc gives one that is not inline in the TEB (TLS_OUT_OF_INDEXES among them).
+function emitTlsSlot(mutates u CodeUnit, offset ir.Rt, from Imm32, pastTheTeb LabelID)
 	u.asm.callImport(ast.HostImport.tlsAlloc)
 	u.asm.storeWord32(rsp, disp: dwordSlot, src: rax)
 	u.asm.loadWord32(rax, base: rsp, disp: dwordSlot)
@@ -353,10 +372,9 @@ function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
 	u.asm.jcc(MCond.aboveEqual, label: pastTheTeb)
 	u.asm.movImm(rcx, imm: wordBytes)
 	u.asm.imul(rcx, src: rax)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsOffset), src: rcx)
-	u.asm.leaSymbol(rdx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	emitTlsStore(u)
-end 'emitTlsSetup'
+	if from != 0 then u.asm.addImm(rcx, imm: from)
+	u.asm.storeSymbol(ir.rtSymbol(offset), src: rcx)
+end 'emitTlsSlot'
 
 // emitTlsStore stores rdx in the running thread's thread-local slot, in the TEB as TlsSetValue stores a slot inline there, Go's
 // settls (sys_windows_amd64.s): a call into the system would run before the thread has a context, with no record of it.
@@ -413,7 +431,7 @@ function windowsStubFrameBytes(pushed Count) returns Count
 end 'windowsStubFrameBytes'
 
 // emitThreadStart writes the code a thread the runtime makes starts at, which CreateThread calls by Win64 with the
-// thread's context in rcx: it stores the context in the thread-local slot, keeps stack for the fault handler, and calls
+// thread's context in rcx: it stores the context and the record of the thread's stack in the thread-local slots, keeps stack for the fault handler, and calls
 // the runtime's workerMain with it by the internal convention. Its frame record, over the return into the system, ends a
 // walk of the thread's frames there.
 function emitThreadStart(mutates u CodeUnit)
@@ -429,6 +447,7 @@ function emitThreadStart(mutates u CodeUnit)
 	u.asm.store(context, disp: imm32Of(contextStackRootOffset), src: rbp)
 	u.asm.mov(rdx, src: context)
 	emitTlsStore(u)
+	emitX64UseRecord(u, system: ast.TargetSystem.windows, context: context, at: contextSwitchOffset, record: rdx, scratch: rcx)
 	emitStackGuarantee(u)
 	callRuntime(u, entry: ir.Rt.rtWorkerMain, arg: context)
 	u.asm.addImm(rsp, imm: frame)
@@ -970,7 +989,8 @@ end 'emitCopyText'
 
 // emitFaultExit is the fault's way through the runtime's fatal door, as Go's sighandler goes through startpanic_m: the exit claim
 // first (rt.exitClaim), so that no other failure's line and no exit of main's comes between, then the panic line whose opening rax
-// holds and the faulting address, then the listing of the green threads from the fault's registers and the end (rt.fatalEnd). A
+// holds and the faulting address, then the listing of the green threads from the fault's registers and the end (rt.fatalEnd). That
+// code runs with the stack record of the thread's handlers in use, on Windows on the stack that failed. A
 // thread with no context yet has no runtime to run the door's code, nor a monitor to wait out: it writes the line and ends the
 // process at once with the door's code, and so does one that faults once the program's ending has begun (g.fatalBegun, which
 // endFatally sets before it lists and names a call), since the ending may be what failed. The door's gate comes first (emitFatalDoorGate), and whereLine writes the where line after
@@ -983,6 +1003,7 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bo
 	emitLoadContext(u, system: system, dst: argWord())
 	u.asm.store(rsp, disp: faultContextSlot, src: argWord())
 	u.asm.jumpIfZero(argWord(), label: unclaimed)
+	emitX64UseRecord(u, system: system, context: argWord(), at: contextHandlerRecordOffset, record: r11, scratch: r10)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.load(rax, base: rsp, disp: faultOpeningSlot)

@@ -1,0 +1,121 @@
+// While a signal's handler runs the runtime's code on the thread's signal stack, the stack record in use is the thread's of its handlers,
+// and the code that the signal stopped goes on with its own: a green thread's, the thread's own in a call that left the green thread's
+// stack, and, where the signal stopped another handler, the one that handler put in use.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the preemption signal's handler over a green thread: its own record yes, given back yes
+//> the preemption signal's handler over a call that left its stack: its own record yes, given back yes
+//> the dump's handler over a green thread: its own record yes, given back yes
+//> the dump's handler over a call that left its stack: its own record yes, given back yes
+//> the dump's handler over the preemption signal's: its own record yes, given back yes
+
+// What the test's signals find, at the word of the running thread's context that a test has: the signal, how many handlers found the
+// thread's record of its handlers in use, how many ran, how many of the calls that the signals stopped found theirs again, and the signal
+// to send from inside the handler of the preemption signal, or 0.
+let testSignalOffset = 0 as Count
+
+let testRightOffset = 8 as Count
+
+let testRanOffset = 16 as Count
+
+let testKeptOffset = 24 as Count
+
+let testInnerOffset = 32 as Count
+
+let testRoomBytes = 40 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		// The green thread stays on the thread whose context the test changes.
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		let context = __Raw.threadContext()
+		let room = keep(testRoomBytes)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: room)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testPreempted"))
+		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("testDumped"))
+		testSignals("the preemption signal's handler", room: room, signal: preemptionSignal)
+		testSignals("the dump's handler", room: room, signal: dumpSignal)
+		__Raw.storeWord(room, offset: testInnerOffset, value: dumpSignal)
+		// The action of the preemption signal blocks SIGQUIT, which the handler lets through.
+		testStopped("the dump's handler over the preemption signal's", room: room, signal: preemptionSignal, left: false, handlers: 2)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testSignals(name String, room Count, signal Count)
+		testStopped("{name} over a green thread", room: room, signal: signal, left: false, handlers: 1)
+		testStopped("{name} over a call that left its stack", room: room, signal: signal, left: true, handlers: 1)
+	end 'testSignals'
+
+	// testStopped sends the running thread a signal, from the worker's stack where left is set.
+	function testStopped(name String, room Count, signal Count, left bool, handlers Count)
+		__Raw.storeWord(room, offset: testSignalOffset, value: signal)
+		__Raw.storeWord(room, offset: testRightOffset, value: 0)
+		__Raw.storeWord(room, offset: testRanOffset, value: 0)
+		__Raw.storeWord(room, offset: testKeptOffset, value: 0)
+		if left 'left'
+			_ = __Raw.onWorkerStack(__Raw.codeAddress("testSent"), arg1: room)
+		end 'left' else 'green'
+			_ = testSent(room)
+		end 'green'
+		let right = __Raw.loadWord(room, offset: testRanOffset) == handlers and __Raw.loadWord(room, offset: testRightOffset) == handlers
+		let kept = __Raw.loadWord(room, offset: testKeptOffset) == handlers
+		print("{name}: its own record {testYesNo(right)}, given back {testYesNo(kept)}\n")
+	end 'testStopped'
+
+	function testYesNo(yes bool) returns String
+		return "yes" if yes else "no"
+	end 'testYesNo'
+
+	// testSent sends the thread the signal, whose handler has run as the call returns, and counts where the word is as it was.
+	function testSent(room Count) returns Count
+		let found = __Raw.runningStackRecord()
+		signalOwnThread(__Raw.loadWord(room, offset: testSignalOffset))
+		if __Raw.runningStackRecord() == found then testCount(room, offset: testKeptOffset)
+		return 0
+	end 'testSent'
+
+	function testCount(room Count, offset Count)
+		__Raw.storeWord(room, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(room, offset: offset), right: 1))
+	end 'testCount'
+
+	// testHandled is what each handler runs, with the signal's context.
+	function testHandled(room Count)
+		testCount(room, offset: testRanOffset)
+		if __Raw.runningStackRecord() == __Raw.wrappingAdd(__Raw.threadContext(), right: contextHandlerRecordOffset) then testCount(room, offset: testRightOffset)
+	end 'testHandled'
+
+	function testPreempted(signalContext Count) returns Count
+		let room = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)
+		testHandled(room)
+		let inner = __Raw.loadWord(room, offset: testInnerOffset)
+		if inner != 0 'nested'
+			let found = __Raw.runningStackRecord()
+			let mask = __Raw.frameBuffer(wordBytes)
+			__Raw.storeWord(mask, offset: 0, value: signalSetBit(inner))
+			testUnblock(mask)
+			signalOwnThread(inner)
+			if __Raw.runningStackRecord() == found then testCount(room, offset: testKeptOffset)
+		end 'nested'
+		return 0
+	end 'testPreempted'
+
+	function testDumped(signalContext Count) returns Count
+		testHandled(__Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset))
+		return 0
+	end 'testDumped'
+
+	// testUnblock lets the signals of the set at mask through on the running thread.
+	function testUnblock(mask Count)
+		#if os(Linux)
+			let refused = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: mask, arg3: 0, arg4: wordBytes)
+		#endif
+		#if os(macOS)
+			let refused = __Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: mask, arg3: 0)
+		#endif
+		if refused != 0 then panic("the signal could not be let through")
+	end 'testUnblock'
+#endif

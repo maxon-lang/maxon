@@ -477,12 +477,12 @@ function switchToScheduler(context Count, intent Count)
 	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	shiftGreenHeap(context, g: g, arriving: false)
 	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
-		switchStacks(context, from: from, onto: threadBlockSwitch(context))
+		switchStacks(context, from: from, onto: threadSwitch(context))
 		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 		return
 	end 'unkept'
 	shiftGreenClock(g, arriving: false)
-	switchStacks(context, from: from, onto: threadBlockSwitch(context))
+	switchStacks(context, from: from, onto: threadSwitch(context))
 	shiftGreenClock(g, arriving: true)
 	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 end 'switchToScheduler'
@@ -600,7 +600,7 @@ function execute(context Count, entry Count, inherit bool)
 		end 'permit'
 		var intent = intentAsked
 		while true 'onStack'
-			switchStacks(thread, from: threadBlockSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+			switchStacks(thread, from: threadSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
 			intent = __Raw.loadWord(thread, offset: contextIntentOffset)
 			// An ask that stops nothing leaves the green thread on the thread and its processor, as Go's asyncPreempt2 returns.
 			if intent != intentAsked or asyncPreempted(thread, g: g) then break 'onStack'
@@ -666,7 +666,7 @@ function keepStopped(context Count, scheduler Count, g Count)
 	shiftGreenClock(g, arriving: false)
 	#if arch(arm64)
 		let vectors = takeVectorsRoom(scheduler)
-		moveVectors(__Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockVectorsOffset), to: vectors)
+		moveVectors(__Raw.wrappingAdd(threadBlock(context), right: threadBlockVectorsOffset), to: vectors)
 		__Raw.storeWord(g, offset: greenStoppedOffset, value: vectors)
 	#else
 		__Raw.storeWord(g, offset: greenStoppedOffset, value: stoppedWhole)
@@ -676,7 +676,7 @@ end 'keepStopped'
 function resumeStopped(context Count, scheduler Count, g Count)
 	#if arch(arm64)
 		let vectors = __Raw.loadWord(g, offset: greenStoppedOffset)
-		moveVectors(vectors, to: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockVectorsOffset))
+		moveVectors(vectors, to: __Raw.wrappingAdd(threadBlock(context), right: threadBlockVectorsOffset))
 		putVectorsRoom(scheduler, vectors: vectors)
 	#endif
 	__Raw.storeWord(g, offset: greenStoppedOffset, value: notStopped)
@@ -886,7 +886,7 @@ function schedPinToken() returns Count
 		// Before any link is written: from the links on, the threads that this one makes are the template's to start.
 		startTemplateThread(scheduler)
 		__Raw.storeWord(g, offset: greenLockedOffset, value: context)
-		__Raw.storeRelease(threadBlockSwitch(context), offset: threadBlockLockedOffset, value: g)
+		__Raw.storeRelease(threadBlock(context), offset: threadBlockLockedOffset, value: g)
 		_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: 1)
 	end 'first'
 	__Raw.storeWord(g, offset: greenPinsOffset, value: __Raw.wrappingAdd(pins, right: 1))
@@ -946,7 +946,7 @@ let mainMachine = 1 as Count
 function schedCurrentMachine() returns Count
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextSchedulerOffset) == noScheduler then return mainMachine
-	return __Raw.loadWord(threadBlockSwitch(context), offset: threadBlockMachineOffset)
+	return __Raw.loadWord(threadBlock(context), offset: threadBlockMachineOffset)
 end 'schedCurrentMachine'
 
 // unpinGreen frees a green thread and the thread it is pinned to of each other at its last unpin.
@@ -960,7 +960,7 @@ end 'unpinGreen'
 function unlinkPin(g Count) returns Count
 	let pinnedTo = __Raw.loadWord(g, offset: greenLockedOffset)
 	__Raw.storeWord(g, offset: greenPinsOffset, value: 0)
-	__Raw.storeRelease(threadBlockSwitch(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
+	__Raw.storeRelease(threadBlock(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenLockedOffset, value: noThread)
 	return pinnedTo
 end 'unlinkPin'

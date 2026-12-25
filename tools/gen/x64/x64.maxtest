@@ -52,7 +52,7 @@ test 'a row the reader cannot read is refused at its line'
 	Expect.equal(tableProblem("{smallTable()}bogus\tx\n"), expected: "maxon-bin/backend/x64.tsv:42: \"bogus\" is none of its column's words: write const, cond, form, operand, twins, named, wide, choice, sequence or step")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t83\t/0", new: "\t83\t/x")), expected: "maxon-bin/backend/x64.tsv:21: /x is no ModRM byte")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "\t0F 57\t", new: "\t0F 5\t")), expected: "maxon-bin/backend/x64.tsv:33: 5 is no byte")
-	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister")), expected: "maxon-bin/backend/x64.tsv:19: \"register\" is none of its column's words: write reg, byteReg, xmm, mem, memIndex, rip, imm8, imm32, imm32U, imm64, rel32 or cond")
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest\treg", new: "operand\tMovRegReg\tdest\tregister")), expected: "maxon-bin/backend/x64.tsv:19: \"register\" is none of its column's words: write reg, byteReg, xmm, mem, memIndex, rip, absolute, imm8, imm32, imm32U, imm64, rel32 or cond")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "operand\tMovRegReg\tdest", new: "operand\tMovRegRe\tdest")), expected: "maxon-bin/backend/x64.tsv:19: MovRegRe is not the form or sequence above")
 	Expect.equal(tableProblem("{smallTable()}const\tx\t0x\n"), expected: "maxon-bin/backend/x64.tsv:42: \"0x\" is no number")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "dest\treg\trm\twrite", new: "dest\treg\tmodrm\twrite")), expected: "maxon-bin/backend/x64.tsv:19: \"modrm\" is none of its column's words: write reg, rm, opcode or vvvv")
@@ -80,6 +80,18 @@ test 'a table that contradicts itself is refused at the row of the contradiction
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cond\tless\t0xC", new: "cond\tlesser\t0xC")), expected: "maxon-bin/backend/x64.tsv:13: condition 12 is lesser, and MCond's case 12 is less")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cond\tless\t0xC\n", new: "")), expected: "maxon-bin/backend/x64.tsv: the table has 15 conditions and the machine IR 16")
 end 'a table that contradicts itself is refused at the row of the contradiction'
+
+test 'a form addresses memory by a displacement alone from the segment that its prefix names, and is refused with no prefix'
+	let plain = fixture.replacedOnce(smallTable(), old: "\tMovRegReg\tdest\treg\trm\twrite\t-", new: "\tMovRegReg\tdisp\tabsolute\trm\t-\t-")
+	let stores = fixture.replacedOnce(plain, old: "\trexW\t-\t-\t-\t-\tmoves", new: "\trexW\twritesMemory\t-\t-\t-\tnone")
+	Expect.equal(tableProblem(stores), expected: "maxon-bin/backend/x64.tsv:18: MovRegReg addresses memory by a displacement alone, and its prefix names no segment")
+	let table = fixture.replacedOnce(stores, old: "\tMovRegReg\tmov\t-\t", new: "\tMovRegReg\tmov\t64\t")
+	let outs = try outputs(table, file: registers()) otherwise panic("the table is refused: {tableProblem(table)}")
+	let code = fixture.outputCode(outs, path: outputPath)
+	Expect.contains(code, needle: "// mov [disp], src: 64 REX.W 89 /r.\nfunction encodeMovRegReg(mutates code ByteArray, disp Imm32, src target.X64Register)\n\tcode.push(0x64)\n")
+	Expect.contains(code, needle: "\twriteModRmAbsolute(code, regBits: regLow3(src))\n\twriteImm32(code, value: disp)\n")
+	Expect.contains(code, needle: "\t\t0 then encodeMovRegReg(code, disp: aux, src: a)\n")
+end 'a form addresses memory by a displacement alone from the segment that its prefix names, and is refused with no prefix'
 
 test 'a form says what it does with an address into the stack, and what its operands and its effects bear out'
 	let effects = "write none, moves, adds, scales, subtracts, chooses, exchanges or mixes"
