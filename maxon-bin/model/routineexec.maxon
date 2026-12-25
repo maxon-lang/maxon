@@ -150,11 +150,19 @@ function copyBytes(mutates m Machine)
 		m.gap(GapKind.unmodelled, what: "a copy of {count} bytes from {from:x} to {to:x}, which overlap")
 		return
 	end 'overlap'
-	for k in 0 upto count 'bytes'
-		let byte = m.load(ir.wrapAdd(from, b: k as Count), width: ir.RawWidth.width8)
-		m.store(ir.wrapAdd(to, b: k as Count), value: byte, width: ir.RawWidth.width8)
+	var copied = 0 as Count
+	while copied < count 'runs'
+		let source = ir.wrapAdd(from, b: copied)
+		let target = ir.wrapAdd(to, b: copied)
+		// A run ends with a page of either range, so that a fault finds every byte before it copied.
+		var run = ir.wrapSub(count, b: copied)
+		for left in [bytesToPageEnd(source), bytesToPageEnd(target)] as Counts 'pages'
+			if left < run then run = left
+		end 'pages'
+		m.copyRun(source, target: target, count: run)
 		if m.halted() then return
-	end 'bytes'
+		copied = ir.wrapAdd(copied, b: run)
+	end 'runs'
 	m.thread.regs.setRole(backend.RoutineReg.copyFrom, value: ir.wrapAdd(from, b: count))
 	m.thread.regs.setRole(backend.RoutineReg.copyTo, value: ir.wrapAdd(to, b: count))
 	m.thread.regs.setRole(backend.RoutineReg.second, value: 0)

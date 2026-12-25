@@ -8007,6 +8007,8 @@ same routines and the same image.
   in the source, through each call that inlining removed.
 - **The report of a finding.** After an oracle's finding (but `probe`'s) the model sends the process `SIGQUIT`, as `kill -QUIT`
   does, and runs it on under the same schedule, unprobed, for at most 20,000,000 steps, so that the runtime writes its own dump.
+  The thread the finding stood still never stops, so the model first clears the test hold `testHoldFreeze`, whose freeze waits until
+  every running green thread has.
   The run's ending holds what was found, a line for each thread (what it does, when its wait ends by itself, whether it is the
   runtime's monitor, and the innermost functions of its frames) and that dump, or what was written of it with a line that says the
   dump did not end. The run's output and counts are those of the finding.

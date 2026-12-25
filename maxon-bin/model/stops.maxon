@@ -132,15 +132,29 @@ extension Machine
 	end 'isSetAt'
 
 	function testKeepsUnpreempted(mutates self, context Count) returns bool
-		let record = match consumes self.addressIn(context, offset: contextSchedulerOffset) 'scheduled'
-			some(found) gives found
-			none gives 0 as Count
-		end 'scheduled'
-		return match consumes self.addressIn(record, offset: schedTestHoldsOffset) 'holds'
-			some(holds) gives (holds and testHoldNoPreempt) != 0
+		return match consumes self.addressIn(context, offset: contextSchedulerOffset) 'scheduled'
+			some(record) gives (self.holdsAt(record, bits: testHoldNoPreempt) and testHoldNoPreempt) != 0
 			none gives false
-		end 'holds'
+		end 'scheduled'
 	end 'testKeepsUnpreempted'
+
+	// holdsAt is the word that bits names of the test holds in the scheduler's record, 0 where it holds none.
+	function holdsAt(mutates self, record Count, bits Count) returns Count
+		return match consumes self.addressIn(record, offset: holdsWord(bits)) 'holds'
+			some(holds) gives holds
+			none gives 0 as Count
+		end 'holds'
+	end 'holdsAt'
+
+	// dropFreezeHold clears testHoldFreeze, whose freeze waits until every running green thread has stopped, where one never will.
+	function dropFreezeHold(mutates self)
+		let scheduled = self.schedulerRecord()
+		if not scheduled.isSome() then return
+		let record = scheduled.unwrap()
+		let holds = self.holdsAt(record, bits: testHoldFreeze)
+		if (holds and testHoldFreeze) == 0 then return
+		self.storeWord(ir.wrapAdd(record, b: holdsWord(testHoldFreeze)), value: holds and not testHoldFreeze)
+	end 'dropFreezeHold'
 
 	function holdStop(mutates self, green Count)
 		let found = self.program.partAt(thread.pc)
@@ -318,3 +332,9 @@ extension Machine
 		stops.settled(asked)
 	end 'settleLeft'
 end 'Machine'
+
+// holdsWord is the offset of the word of the test hold set that the tag of bits names, as the runtime's holdsWord decodes it.
+function holdsWord(bits Count) returns Count
+	let tag = bits shr (bitsPerByte * bytesPerWord - testHoldWords)
+	return ir.wrapAdd(schedTestHoldsOffset, b: ir.wrapMul(ir.bitsOfWord(ir.evalTrailingZeros(ir.wordOfBits(tag))), b: bytesPerWord))
+end 'holdsWord'

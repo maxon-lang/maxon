@@ -368,6 +368,23 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'faulted'
 	end 'storeAs'
 
+	// copyRun copies a run of bytes, each word of which the race oracle has as one access: a word taken byte by byte would leave it an
+	// access for each, which no cell of its history holds. Where the target refuses the run, the copy has read its first byte alone.
+	function copyRun(mutates self, source Count, target Count, count Count)
+		if self.halted() then return
+		var read = count
+		try memory.reach(target, count: count, access: Access.write) otherwise 'refused'
+			read = 1
+		end 'refused'
+		let bytes = try memory.readBytes(source, count: read) otherwise (fault) 'unread'
+			self.faulted(fault)
+			return
+		end 'unread'
+		try memory.writeBytes(target, bytes: bytes) otherwise (fault) 'unwritten'
+			self.faulted(fault)
+		end 'unwritten'
+	end 'copyRun'
+
 	// peekWord is loadWord of a word that the model asks for itself where the native code loads none, or loads it later.
 	function peekWord(mutates self, address Count) returns Count
 		if self.halted() then return 0

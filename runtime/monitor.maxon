@@ -497,7 +497,7 @@ end 'exitClaimant'
 		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
 		// Read under the claim, as Go's preemptM reads mp.thread under its threadLock: a thread that ends closes it there
 		// (clearThreadIdentity), and a handle closed may be another object's by now.
-		let handle = __Raw.loadWord(context, offset: contextThreadOffset)
+		let handle = __Raw.loadAcquire(context, offset: contextThreadOffset)
 		let pending = handle != 0 and not ranSinceSuspended(context, handle: handle)
 		if pending then countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
 		if handle == 0 or pending 'left'
@@ -664,9 +664,10 @@ end 'exitClaimant'
 	end 'nanotime'
 
 	// setThreadIdentity keeps what the monitor stops the running thread by: a handle of its own, with the access to
-	// suspend it and read and set its registers.
+	// suspend it and read and set its registers. Go's minit stores mp.thread under its threadLock; the claim here may be held for good,
+	// so the store is a release, which the monitor's acquire of a context used again reads (preemptThread).
 	function setThreadIdentity(context Count)
-		__Raw.storeWord(context, offset: contextThreadOffset, value: ownThreadHandle())
+		__Raw.storeRelease(context, offset: contextThreadOffset, value: ownThreadHandle())
 	end 'setThreadIdentity'
 
 	// ownThreadHandle is a new handle of the running thread, which any thread may use.

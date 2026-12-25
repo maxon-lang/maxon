@@ -479,6 +479,42 @@ test 'a run that is not over after the steps it was given ends on the machine mo
 	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
 end 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 
+// heldFreezeSource is a program whose dump waits until every running green thread has stopped (testHoldFreeze), and whose main never
+// ends.
+let heldFreezeSource = "function main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldFreeze)\n\tvar n = 0 as Count\n\twhile n < 1 'spin'\n\t\tn = __Raw.wrappingAdd(n, right: 0)\n\tend 'spin'\n\treturn 0\nend 'main'\n"
+
+test 'a finding in a run whose freeze a test holds reports the whole dump, with the thread that the finding stood still as running'
+	let run = outcomeOfSource("held-freeze", source: heldFreezeSource, steps: spinningSteps, races: model.RaceMode.ends)
+	let text = run.outcome.text()
+	for wanted in ["the livelock oracle failed: ", "which did not stop in time", "maxon: SIGQUIT: end of runtime state"] 'lines'
+		if not text.contains(wanted) then panic("model run: the report of a held freeze does not say \"{wanted}\": {text}")
+	end 'lines'
+end 'a finding in a run whose freeze a test holds reports the whole dump, with the thread that the finding stood still as running'
+
+// copyingSource is a program that copies megabytes over bytes that it copied before, once a second thread runs and the race oracle
+// records. The atomic step before each copy is a release, so that the two are of different times of their thread.
+let copyingSource = "let copiedBytes = 10485760 as Count\n\nfunction main() returns ExitCode\n\tlet from = alloc(copiedBytes)\n\tlet to = alloc(copiedBytes)\n\t_ = schedulerOf(__Raw.threadContext())\n\tfor _ in 0 upto 2 'copies'\n\t\t_ = __Raw.atomicAdd(from, offset: 0, value: 0)\n\t\t__Raw.copyBytes(from, target: to, count: copiedBytes)\n\tend 'copies'\n\tif __Raw.loadWord(to, offset: 0) != __Raw.loadWord(from, offset: 0) then return 1\n\tfree(to)\n\tfree(from)\n\tprint(\"copied\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a copy of megabytes that one thread makes twice stays within what a run of the machine model may hold'
+	assertExitsWriting("copying", source: copyingSource, expected: "copied\n", label: "what the copying program wrote")
+end 'a copy of megabytes that one thread makes twice stays within what a run of the machine model may hold'
+
+// misalignedCopySource is a program that copies over the ends of pages between two ranges of other alignments, and looks at every byte
+// copied and at the one on each side.
+let misalignedCopySource = "let sourceBytes = 16384 as Count\n\nlet copiedBytes = 9001 as Count\n\nfunction main() returns ExitCode\n\tlet from = alloc(sourceBytes)\n\tlet to = alloc(sourceBytes)\n\tfor i in 0 upto sourceBytes 'fill'\n\t\t__Raw.storeByte(from, offset: i, value: (i mod 251) as Byte)\n\t\t__Raw.storeByte(to, offset: i, value: 255 as Byte)\n\tend 'fill'\n\t__Raw.copyBytes(__Raw.wrappingAdd(from, right: 3), target: __Raw.wrappingAdd(to, right: 5), count: copiedBytes)\n\tfor i in 0 upto copiedBytes 'copied'\n\t\tif __Raw.loadByte(to, offset: __Raw.wrappingAdd(i, right: 5)) != __Raw.loadByte(from, offset: __Raw.wrappingAdd(i, right: 3)) then return 1\n\tend 'copied'\n\tif __Raw.loadByte(to, offset: 4) != 255 as Byte or __Raw.loadByte(to, offset: __Raw.wrappingAdd(copiedBytes, right: 5)) != 255 as Byte then return 2\n\tfree(to)\n\tfree(from)\n\tprint(\"copied\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a copy over the ends of pages at two alignments moves each of its bytes and no other on the machine model'
+	assertExitsWriting("misaligned-copy", source: misalignedCopySource, expected: "copied\n", label: "what the misaligned copy wrote")
+end 'a copy over the ends of pages at two alignments moves each of its bytes and no other on the machine model'
+
+// faultingCopySource is a program whose copy faults at a page that refuses it, past its first words, while another thread writes a word of
+// the source past those, unordered with the copy. The handler looks at the address of the fault and at what was copied before it.
+let faultingCopySource = "let handlerFlags = 0x04000004 as Count\n\nlet ucontextBytes = 304 as Count\n\nlet siginfoAddressOffset = 16 as Count\n\nlet pageOffset = 256 as Count\n\nlet startedOffset = 248 as Count\n\nlet copiedBeforeFault = 16 as Count\n\nfunction main() returns ExitCode\n\tlet records = keep(512)\n\t__Raw.storeWord(records, offset: 0, value: 11)\n\t__Raw.storeWord(records, offset: 8, value: 22)\n\tlet page = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: 8192, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)\n\t_ = __Raw.syscall3(linuxSysMprotect, arg1: __Raw.wrappingAdd(page, right: 4096), arg2: 4096, arg3: linuxProtNone)\n\t__Raw.storeWord(records, offset: pageOffset, value: page)\n\tlet action = __Raw.wrappingAdd(records, right: 320)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: handlerFlags)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigsegv, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: records)\n\tlet context = newContext()\n\t__Raw.storeWord(context, offset: contextSchedulerOffset, value: records)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"writesPastTheFault\"))\n\tstartThread(context)\n\twhile __Raw.loadAcquire(records, offset: startedOffset) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\tfor _ in 0 upto 1000 'written'\n\t\t__Raw.spinPause()\n\tend 'written'\n\t__Raw.copyBytes(records, target: __Raw.wrappingAdd(page, right: 4096 - copiedBeforeFault), count: 64)\n\treturn 1\nend 'main'\n\nfunction writesPastTheFault(context Count)\n\tlet records = __Raw.loadWord(context, offset: contextSchedulerOffset)\n\t__Raw.storeRelease(records, offset: startedOffset, value: 1)\n\t__Raw.storeWord(records, offset: 32, value: 33)\nend 'writesPastTheFault'\n\nfunction onSignal(signal Count, context Count, third Count)\n\tlet records = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\tlet refused = __Raw.wrappingAdd(__Raw.loadWord(records, offset: pageOffset), right: 4096)\n\tlet copied = __Raw.wrappingSub(refused, right: copiedBeforeFault)\n\tvar code = 0 as Count\n\tif __Raw.loadWord(__Raw.wrappingAdd(context, right: ucontextBytes), offset: siginfoAddressOffset) != refused then code = 3\n\tif __Raw.loadWord(copied, offset: 0) != 11 or __Raw.loadWord(copied, offset: 8) != 22 then code = 4\n\t__Raw.exitProcess(code)\nend 'onSignal'\n"
+
+test 'a copy that faults part way has copied what is before the fault on the machine model, and read nothing past it'
+	assertExitsWriting("faulting-copy", source: faultingCopySource, expected: "", label: "what the faulting copy wrote")
+end 'a copy that faults part way has copied what is before the fault on the machine model, and read nothing past it'
+
 // sleepingSource is a program that runs the scheduler and never ends: main sleeps again and again and keeps its processor.
 let sleepingSource = "function main() returns ExitCode\n\t_ = schedulerOf(__Raw.threadContext())\n\tlet time = __Raw.frameBuffer(timespecBytes)\n\t__Raw.storeWord(time, offset: 0, value: 0)\n\t__Raw.storeWord(time, offset: wordBytes, value: 20000)\n\twhile __Raw.threadContext() != 0 'sleeps'\n\t\t_ = sysNanosleep(time, remaining: noRemaining)\n\tend 'sleeps'\n\treturn 0\nend 'main'\n"
 
