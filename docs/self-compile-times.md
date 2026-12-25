@@ -1691,6 +1691,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 18:46:14 | c81952e6 | A library module that calls an extension's method without naming its module is told to name it, whatever the program reaches | 458609 | 8752 | 7549 | 7347 | 21773284 | 1691.8 | 1776.6 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4457 | 105782 | 3.4 | 1.7 | 1.7 | 31314 | — | 216525190507 (index 93.052750, 2260ac38) |
 | 2026-12-25 18:49:35 | d8dc037f | A closure assigns a captured variable by a tuple assignment, and E3186 advises fields only where some can be assigned | 458660 | 8660 | 8300 | 7339 | 21776036 | 1710.3 | 1801.2 | eric-pc x64-windows | Lint +59.4% since f6d02133 | 4461 | 105782 | 1.5 | 1.6 | 0.5 | 31348 | — | 216016539092 (index 92.911538, c81952e6) |
 | 2026-12-25 18:51:50 | b237170f | Three tests wait for the processes they start on their own before they end | 458660 | 8668 | 7525 | 7384 | 21776036 | 1689.0 | 1777.9 | eric-pc x64-windows | Lint +59.5% since f6d02133 | 4449 | 105782 | 2.2 | 1.4 | 1.6 | 31369 | — | 216062486064 (index 93.096760, d8dc037f) |
+| 2026-12-25 18:59:53 | 79e0bf45 | The test of a RunEnd that refuses a cancelled coroutine waits until the RunEnd's end has begun | 458660 | 8709 | 7387 | 7273 | 21776036 | 1693.9 | 1782.2 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4504 | 105782 | 1.3 | 2.0 | 1.6 | 31467 | — | 216239653390 (index 93.160247, b237170f) |
 
 ## Accepted rises
 
@@ -2541,6 +2542,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 18:46:14 | c81952e6 | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14078 | 1112.0 | 1.998 | 2.21 | 1.86 | — | 32886106 | 2.000 |
 | 2026-12-25 18:49:35 | d8dc037f | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14312 | 1116.6 | 1.998 | 2.19 | 1.85 | — | 32886106 | 2.000 |
 | 2026-12-25 18:51:50 | b237170f | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14171 | 1107.9 | 1.998 | 2.02 | 1.81 | — | 32886106 | 2.000 |
+| 2026-12-25 18:59:53 | 79e0bf45 | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14218 | 1112.7 | 1.998 | 1.79 | 1.75 | — | 32886106 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
