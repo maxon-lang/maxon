@@ -2,6 +2,7 @@
 // gone: an overlapped read of a pipe and a TransmitFile. The program holds each between its issue and its wait
 // (testHoldPendingTransfer), has the kernel finish it there, lets the deadline pass and lets it go: the cancel of the wait that
 // expired finds nothing to cancel, and the operation's result is the answer, as Go's execIO reads it after its cancel.
+// with: runtime/fills
 // with: runtime/members
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> a pipe read finished before its wait saw the deadline: 4 bytes: ping
@@ -12,17 +13,9 @@ let deadlineNanos = (500 as Count) * nanosPerMilli
 
 let pastItNanos = (700 as Count) * nanosPerMilli
 
-let deadlineMillis = 500 as Count
-
 let connectWithinMs = 5000 as Count
 
 let readRoom = 65536 as Count
-
-// fillBytes is what one send that never waits is given while the connection is filled, and mostFills how many such sends it may
-// take until it takes no more.
-let fillBytes = 1048576 as Count
-
-let mostFills = 64 as Count
 
 // askedBytes is how much of the file, the running executable, the send asks for.
 let askedBytes = 4096 as Count
@@ -103,25 +96,14 @@ function testFileSend()
 	testCheck(error, what: "the connect")
 	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the accept")
-	let filling = bytesNewWith(fillBytes)
-	bytesFill(filling, count: fillBytes, value: 0)
-	var filled = 0 as Count
-	var fills = 0 as Count
-	var taken = socketTrySend(client, buffer: filling, at: 0, count: fillBytes, errorAddress: __Raw.addressOf(error))
-	while taken != 0 'filling'
-		testCheck(error, what: "a send that fills the connection")
-		filled = __Raw.wrappingAdd(filled, right: taken)
-		fills = __Raw.wrappingAdd(fills, right: 1)
-		if fills == mostFills then panic("the connection took {filled} bytes that nothing reads")
-		taken = socketTrySend(client, buffer: filling, at: 0, count: fillBytes, errorAddress: __Raw.addressOf(error))
-	end 'filling'
+	let filled = connectionFilled(client)
 	let path = osExecutablePathBytes()
 	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
 	testCheck(error, what: "the open of the program's own file")
 	let held = alloc(heldRecordBytes)
 	__Raw.storeWord(held, offset: heldSocketOffset, value: client)
 	__Raw.storeWord(held, offset: heldFileOffset, value: file)
-	socketSetWriteDeadline(client, ms: deadlineMillis)
+	__Raw.storeWord(held, offset: heldDeadlineOffset, value: eventDeadline(deadlineNanos))
 	let sending = startHeld(__Raw.codeAddress("heldSendFile"), argument: held, holds: testHoldPendingTransfer, step: "the file send")
 	let wanted = __Raw.wrappingAdd(filled, right: askedBytes)
 	var read = 0 as Count
@@ -137,22 +119,24 @@ function testFileSend()
 	greenSleep(pastItNanos)
 	letHeldGo()
 	let sent = greenAwait(sending)
-	let outcome = "timed out" if socketTimedOut(client) else "not timed out"
-	testWrite("a file send finished before its wait saw the deadline: {sent} bytes, {outcome}\n")
+	let outcome = "timed out" if sent == transferExpired else "{sent} bytes, not timed out"
+	testWrite("a file send finished before its wait saw the deadline: {outcome}\n")
 	fileClose(file, errorAddress: __Raw.addressOf(error))
 	socketClose(accepted, errorAddress: __Raw.addressOf(error))
 	socketClose(client, errorAddress: __Raw.addressOf(error))
 	socketClose(listener, errorAddress: __Raw.addressOf(error))
-	dropBytes(filling)
 	dropBytes(path)
 	dropBytes(address)
 	free(held)
 end 'testFileSend'
 
+// heldSendFile sends by TransmitFile on every version of Windows: a client version's socketSendFile makes no such call
+// (transmitsUnlimited).
 function heldSendFile(g Count) returns Count
 	let held = greenArgument(g, index: 0)
-	var error = 0 as Count
-	return socketSendFile(__Raw.loadWord(held, offset: heldSocketOffset), file: __Raw.loadWord(held, offset: heldFileOffset), count: askedBytes, errorAddress: __Raw.addressOf(error))
+	let fd = __Raw.loadWord(__Raw.loadWord(held, offset: heldSocketOffset), offset: socketFdOffset)
+	let file = __Raw.loadWord(__Raw.loadWord(held, offset: heldFileOffset), offset: fileHandleOffset)
+	return sendFileUntil(fd, file: file, count: askedBytes, deadline: __Raw.loadWord(held, offset: heldDeadlineOffset))
 end 'heldSendFile'
 
 function testCheck(error Count, what String)

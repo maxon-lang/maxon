@@ -220,7 +220,10 @@
 
 	let winsockSpareGroupsOffset = 240 as Count
 
-	let winsockTableBytes = 248 as Count
+	// transmitsUnlimitedOffset is where the table holds whether the system runs any number of TransmitFile calls at once (set or unset).
+	let transmitsUnlimitedOffset = 248 as Count
+
+	let winsockTableBytes = 256 as Count
 
 	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
 	// the sockets call found (keptOnce).
@@ -269,6 +272,7 @@
 		winsockFind(table, slot: wsaGetOverlappedResultSlot, module: winsock, name: "WSAGetOverlappedResult")
 		winsockFind(table, slot: transmitFileSlot, module: extensions, name: "TransmitFile")
 		winsockFind(table, slot: setFilePointerExSlot, module: kernel, name: "SetFilePointerEx")
+		__Raw.storeWord(table, offset: transmitsUnlimitedOffset, value: set if transmitsUnlimited(native) else unset)
 		let data = allocUncounted(winsockDataBytes)
 		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
 		freeUncounted(data)
@@ -276,6 +280,24 @@
 		connectExFind(table)
 		return table
 	end 'winsockMake'
+
+	// An RTL_OSVERSIONINFOEXW, whose first 32 bits are its size, and the product type of a client version of Windows in it.
+	let osVersionBytes = 284 as Count
+
+	let osVersionProductTypeOffset = 282 as Count
+
+	let productTypeWorkstation = 1 as Byte
+
+	// transmitsUnlimited is Go's SupportUnlimitedTransmitFile (internal/syscall/windows/version_windows.go): a client version of Windows
+	// runs two TransmitFile calls at a time for the whole system and keeps every other waiting for one of them to end.
+	function transmitsUnlimited(native Count) returns bool
+		let version = allocUncounted(osVersionBytes)
+		__Raw.storeWord32(version, offset: 0, value: osVersionBytes)
+		if dword(__Raw.callHost1(libraryFunction(native, name: "RtlGetVersion"), arg1: version)) != statusSuccess then panic("the operating system does not say which version it is")
+		let productType = __Raw.loadByte(version, offset: osVersionProductTypeOffset)
+		freeUncounted(version)
+		return productType != productTypeWorkstation
+	end 'transmitsUnlimited'
 
 	// connectExFind keeps the address of ConnectEx in the table, which WSAIoctl gives for a socket, any socket: one is opened for it
 	// and closed.
@@ -710,7 +732,7 @@
 
 	let overlappedEventOffset = 24 as Count
 
-	// transmitMostBytes is the most one TransmitFile is asked to send: a call that the peer does not take moves nothing until it
+	// transmitMostBytes is the most one slice of a file is. A TransmitFile is asked for no more: a call that the peer does not take moves nothing until it
 	// has taken what was asked, and one that is cancelled in the middle breaks the connection, so what is asked is a slice that a
 	// peer that reads takes at once; the library asks for the next when the call returns.
 	let transmitMostBytes = 262144 as Count
@@ -733,9 +755,39 @@
 	// the file's rest, and the position is moved on by what was sent.
 	function sendFileUntil(fd Count, file Count, count Count, deadline Count) returns Count
 		var position = 0 as Count
-		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: 0, arg3: __Raw.addressOf(position), arg4: fileCurrent)) == 0 'unplaced'
+		let asked = fileSlice(file, count: count, positionAddress: __Raw.addressOf(position))
+		if asked == 0 or failed(asked) then return asked
+		let moved = transmitOverlapped(fd, file: file, from: position, count: asked, deadline: deadline)
+		if failed(moved) then return moved
+		if not fileMoved(file, to: __Raw.wrappingAdd(position, right: moved)) then return __Raw.wrappingSub(0, right: einval)
+		return moved
+	end 'sendFileUntil'
+
+	// sendFileCopied is a send of a file where the system limits TransmitFile (transmitsUnlimited): a read of a slice and its send, as
+	// Go's TCPConn.ReadFrom copies a file there (net/sendfile_windows.go, supportsSendfile). It gives the count or a transfer's failure,
+	// 0 at the end of the file, which no deadline refuses, and moves the file's position on by what was sent. A deadline that ends it
+	// leaves the connection as it was, where a cancelled TransmitFile resets it.
+	function sendFileCopied(socket Count, file Count, count Count) returns Count
+		var position = 0 as Count
+		let asked = fileSlice(file, count: count, positionAddress: __Raw.addressOf(position))
+		if asked == 0 or failed(asked) then return asked
+		let slice = allocUncounted(asked)
+		var osError = 0 as Count
+		let got = readFileHandleAt(file, buffer: slice, length: asked, offset: position, osErrorAddress: __Raw.addressOf(osError))
+		var sent = __Raw.wrappingSub(0, right: einval)
+		if osError == 0 then sent = socketTransfer(socket, mode: eventWrite, call: plainCall, buffer: slice, length: got, aside: 0)
+		freeUncounted(slice)
+		if sent <= got and not fileMoved(file, to: __Raw.wrappingAdd(position, right: sent)) then return __Raw.wrappingSub(0, right: einval)
+		return sent
+	end 'sendFileCopied'
+
+	// fileSlice is how much of a file from its position, which it writes at an address, one send takes, up to count bytes and
+	// transmitMostBytes: 0 at the end of the file, or -error.
+	function fileSlice(file Count, count Count, positionAddress Count) returns Count
+		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: 0, arg3: positionAddress, arg4: fileCurrent)) == 0 'unplaced'
 			return __Raw.wrappingSub(0, right: einval)
 		end 'unplaced'
+		let position = __Raw.loadWord(positionAddress, offset: 0)
 		var size = 0 as Count
 		if dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: __Raw.addressOf(size))) == 0 'unsized'
 			return __Raw.wrappingSub(0, right: einval)
@@ -744,13 +796,13 @@
 		var asked = (size - position) as Count
 		if asked > count then asked = count
 		if asked > transmitMostBytes then asked = transmitMostBytes
-		let moved = transmitOverlapped(fd, file: file, from: position, count: asked, deadline: deadline)
-		if failed(moved) then return moved
-		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: __Raw.wrappingAdd(position, right: moved), arg3: 0, arg4: fileBegin)) == 0 'unplaced'
-			return __Raw.wrappingSub(0, right: einval)
-		end 'unplaced'
-		return moved
-	end 'sendFileUntil'
+		return asked
+	end 'fileSlice'
+
+	// fileMoved moves a file's position to an offset, and says whether the system did.
+	function fileMoved(file Count, to Count) returns bool
+		return dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: to, arg3: 0, arg4: fileBegin)) != 0
+	end 'fileMoved'
 
 	// transmitOverlapped sends count bytes of a file from an offset by one TransmitFile and parks the green thread until it
 	// has completed or a deadline has passed: the count it moved, transferExpired or -error. The event of its OVERLAPPED is

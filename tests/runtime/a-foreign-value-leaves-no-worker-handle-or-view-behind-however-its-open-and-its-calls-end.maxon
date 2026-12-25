@@ -1,7 +1,9 @@
 // Whatever becomes of a foreign type's `open` and of the calls of its value, the process is left with the handles, the views of a worker's
 // section and the child processes that it had: a value that is closed, one whose worker crashed, an open that finds no library or no
 // function, a call that fails while its arguments are written, a result out of its type, a coroutine that is cancelled while it holds a
-// value, whose calls go on, or before it begins, a service that is stopped, and an open that the system refuses a process.
+// value, whose calls go on, or before it begins, a service that is stopped, and an open that the system refuses a process. The system lists
+// a process for a moment after its end, which the test has waited for, so a child counts while it has not ended, and in the job that the
+// test joins, which holds the workers of this process and no other's.
 // Windows alone has the worker.
 // with: runtime/foreigners
 // with: foreigners
@@ -53,6 +55,8 @@
 	let regionBytesOffset = 24 as Count
 
 	let regionMapped = 0x40000 as Count
+
+	let queriedAndWaitedFor = processQueryLimited or processSynchronize
 
 	function closed() returns String
 		var c = try Crt.open() otherwise (e) 'failed'
@@ -171,7 +175,15 @@
 		return views
 	end 'viewsMapped'
 
-	function children() returns Count
+	// joinJob is a new job that the test has joined, whose processes are then the test and what it starts.
+	function joinJob() returns Count
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if job == 0 or not ntSuccess(jobJoinStatus(job, process: currentProcess)) then panic("the test did not join a job of its own")
+		return job
+	end 'joinJob'
+
+	// workersLeft is how many children of the test in its job have not ended.
+	function workersLeft(job Count) returns Count
 		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: windowsTh32csSnapProcess, arg2: 0)
 		if snapshot == invalidHandle then panic("the processes were not listed")
 		let entry = allocUncounted(windowsProcessEntry32Bytes)
@@ -179,15 +191,30 @@
 		var found = 0 as Count
 		var present = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
 		while present 'entries'
-			if dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset)) == osProcessId() then found = __Raw.wrappingAdd(found, right: 1)
+			let ours = dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset)) == osProcessId()
+			if ours and runsInJob(dword(__Raw.loadWord32(entry, offset: windowsProcessEntry32PidOffset)), job: job) then found = __Raw.wrappingAdd(found, right: 1)
 			present = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
 		end 'entries'
 		closeHandle(snapshot)
 		freeUncounted(entry)
 		return found
-	end 'children'
+	end 'workersLeft'
+
+	// runsInJob is whether a listed process is in the job and has not ended. An id that names no process is of one that has gone.
+	function runsInJob(pid Count, job Count) returns bool
+		let process = __Raw.callImport3("OpenProcess", arg1: queriedAndWaitedFor, arg2: 0, arg3: pid)
+		if process == 0 'unopened'
+			let refused = win32Error()
+			if refused != errorInvalidParameter then panic("a child of the test did not open: os error {refused}")
+			return false
+		end 'unopened'
+		let runs = processInJob(process, job: job) and not endedAlready(process)
+		closeHandle(process)
+		return runs
+	end 'runsInJob'
 
 	function harness() returns ExitCode
+		let job = joinJob()
 		print("closed: {closed()}\n")
 		print("crashed: {crashed()}\n")
 		print("no library: {noLibrary()}\n")
@@ -199,7 +226,6 @@
 		print("held by a service: {served()}\n")
 		let handles = handlesOpen()
 		let views = viewsMapped()
-		let already = children()
 		for _ in 0 upto rounds 'rounds'
 			_ = closed()
 			_ = crashed()
@@ -212,10 +238,10 @@
 		end 'rounds'
 		let after = handlesOpen()
 		let shown = "none" if after < __Raw.wrappingAdd(handles, right: handlesOfTheRuntime) else "{after} from {handles}"
-		print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {__Raw.wrappingSub(children(), right: already)}\n")
+		print("handles, views and children left behind by {rounds * workersOfARound} workers: {shown}, {__Raw.wrappingSub(viewsMapped(), right: views)}, {workersLeft(job)}\n")
 		joinJobOfOne()
 		var c = try Crt.open() otherwise (e) 'refused'
-			print("a process that the system refuses: {openText(e)}, {viewsMapped()} views, {children()} children\n")
+			print("a process that the system refuses: {openText(e)}, {viewsMapped()} views, {workersLeft(job)} children\n")
 			return 0
 		end 'refused'
 		c.close()

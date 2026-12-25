@@ -639,9 +639,9 @@ end 'armedWordOf'
 	let pairBuffers = 2 as Count
 
 	// socketSendFile sends up to count bytes of an open file from its position, which it moves on, on a connected socket, by the
-	// system's sendfile,
-	// with no copy into the process, and gives the count it took, which may be fewer, 0 at the end of the file, parking only
-	// while the socket takes none, until the socket's write deadline. A file the system cannot send from fails sendFailed.
+	// system's sendfile, with no copy into the process but where Windows limits it (transmitsUnlimited), and gives the count it took,
+	// which may be fewer, 0 at the end of the file, parking only while the socket takes none, until the socket's write deadline. A
+	// file the system cannot send from fails sendFailed.
 	function socketSendFile(socket Count, file Count, count Count, errorAddress Count) returns Count
 		__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
 		let asked = callBytes(count)
@@ -650,6 +650,11 @@ end 'armedWordOf'
 			return 0
 		end 'nothing'
 		let fileFd = __Raw.loadWord(file, offset: fileHandleOffset)
+		#if os(Windows)
+			if __Raw.loadWord(winsockTable(), offset: transmitsUnlimitedOffset) == unset 'limited'
+				return transferOutcome(sendFileCopied(socket, file: fileFd, count: asked), asked: asked, failure: socketSendFailed, errorAddress: errorAddress)
+			end 'limited'
+		#endif
 		let sent = socketTransferBy(socket, mode: eventWrite, call: fileCall, buffer: 0, length: asked, aside: fileFd)
 		return transferOutcome(sent, asked: asked, failure: socketSendFailed, errorAddress: errorAddress)
 	end 'socketSendFile'

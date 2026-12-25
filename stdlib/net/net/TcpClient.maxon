@@ -390,11 +390,22 @@ public extension TcpClient
 		var total = 0 as BytePos
 		while total < most 'slices'
 			try self.setWriteDeadline(deadlineMs)
-			let slice = atMost(most - total, most: SendFileSliceBytes as BytePos)
-			let sent = try source.file.sendOn(socket.word, count: slice as Count) otherwise throw self.sendFailure()
+			let sent = try self.sendFileSlice(source, most: most - total)
 			if sent == 0 then return total
 			total = try total + sent otherwise panic("sendFile: a file longer than a position")
 		end 'slices'
 		return total
 	end 'sendFileRest'
+
+	// sendFileSlice sends a slice of the file, `most` bytes at the most, under the write deadline that is set, and gives the
+	// count, 0 at the end of the file. The end is no slice, so a deadline that passed before it was asked for refuses nothing:
+	// the file has gone whole, as Go's SendFile (internal/poll/sendfile_windows.go) makes no call that a deadline could refuse
+	// once it has sent the size it read first.
+	function sendFileSlice(mutates self, mutates source file.FileSource, most BytePos) returns Count throws NetworkError
+		let slice = atMost(most, most: SendFileSliceBytes as BytePos)
+		return try source.file.sendOn(socket.word, count: slice as Count) otherwise 'refused'
+			if socket.timedOut() and source.atEnd() then return 0
+			throw self.sendFailure()
+		end 'refused'
+	end 'sendFileSlice'
 end 'TcpClient'

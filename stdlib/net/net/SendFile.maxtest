@@ -1,0 +1,43 @@
+// The slices of TcpClient.sendFile, each asked for as sendFileRest asks for it, with the write deadline passed between its being set
+// and the ask, where a machine may stop the program for as long as it likes.
+
+let passedDeadlineMs = 1
+
+let pastItMs = 20
+
+let content = "twenty bytes of file"
+
+function writeDeadlinePassed(mutates conn TcpClient)
+	try conn.setWriteDeadline(passedDeadlineMs) otherwise panic("the connection is open")
+	sleep.sleep(pastItMs)
+end 'writeDeadlinePassed'
+
+function sliceSent(mutates conn TcpClient, mutates source file.FileSource) returns String
+	let sent = try conn.sendFileSlice(source, most: AnyFileBytes) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "{sent} bytes"
+end 'sliceSent'
+
+test 'A deadline that passes once the whole file has gone does not end its send, and one that passes before a slice does'
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let path = area.join("maxon_send_file_slices_{Process.id()}")
+	try File.writeText(path, content: content) otherwise panic("cannot write the file")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
+	var conn = try listener.accept() otherwise panic("the connection is accepted")
+	var source = try file.FileSource.open(path.path) otherwise panic("the file opens")
+	writeDeadlinePassed(conn)
+	let before = sliceSent(conn, source: source)
+	try conn.setWriteDeadline(0) otherwise panic("the connection is open")
+	let whole = sliceSent(conn, source: source)
+	writeDeadlinePassed(conn)
+	let after = sliceSent(conn, source: source)
+	try source.close() otherwise ignore
+	try conn.close() otherwise ignore
+	try client.close() otherwise ignore
+	try listener.close() otherwise ignore
+	try File.delete(path) otherwise panic("cannot delete the file")
+	let slices = "{before}, {whole}, {after}"
+	if slices != "timedOut, 20 bytes, 0 bytes" then panic("past the deadline, with none, and at the end past it: {slices}")
+end 'A deadline that passes once the whole file has gone does not end its send, and one that passes before a slice does'

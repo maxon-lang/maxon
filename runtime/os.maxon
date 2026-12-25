@@ -1479,15 +1479,21 @@ let nanosPerFileTimeStep = 100 as Count
 	let overlappedOffset = 16 as Count
 
 	// readFileHandleAt is a ReadFile of an open file's HANDLE at offset, in the blocking bracket, with an OVERLAPPED zeroed but
-	// for its offset: the count it read, 0 at the end, or 0 with the Win32 error at osErrorAddress.
+	// for its offset: the count it read, 0 at the end, or 0 with the Win32 error at osErrorAddress. The read moves the file's
+	// position, which is put back, as Go's FD.Pread does (internal/poll/fd_windows.go).
 	function readFileHandleAt(file Count, buffer Count, length Count, offset Count, osErrorAddress Count) returns Count
 		if length == 0 then return 0
 		let overlapped = allocUncounted(overlappedBytes)
 		__Raw.storeWord(overlapped, offset: overlappedOffset, value: offset)
 		var got = 0 as Count
-		var win32 = 0 as Count
+		var position = 0 as Count
 		enterBlocking()
-		if dword(__Raw.callImport5("ReadFile", arg1: file, arg2: buffer, arg3: dword(callBytes(length)), arg4: __Raw.addressOf(got), arg5: overlapped)) == 0 then win32 = dword(win32Error())
+		var win32 = win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: 0, arg3: __Raw.addressOf(position), arg4: fileCurrent))
+		if win32 == 0 'placed'
+			win32 = win32ErrorUnless(__Raw.callImport5("ReadFile", arg1: file, arg2: buffer, arg3: dword(callBytes(length)), arg4: __Raw.addressOf(got), arg5: overlapped))
+			let unplaced = win32ErrorUnless(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: position, arg3: 0, arg4: fileBegin))
+			if win32 == 0 then win32 = unplaced
+		end 'placed'
 		exitBlocking()
 		freeUncounted(overlapped)
 		if win32 == errorHandleEof then return 0

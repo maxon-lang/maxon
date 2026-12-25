@@ -1,0 +1,49 @@
+// A read at an offset leaves the file's position where it was, so the next read goes on from there, as a pread does: Windows moves the
+// position to the end of such a read, and the runtime puts it back, as Go's FD.Pread does (internal/poll/fd_windows.go).
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> 4 bytes read, at 4; 8 bytes read at 100, at 4; 0 bytes read at the end, at 4
+
+let firstBytes = 4 as Count
+
+let laterBytes = 8 as Count
+
+let laterOffset = 100 as Count
+
+let room = 64 as Count
+
+function main() returns ExitCode
+	var error = 0 as Count
+	let path = osExecutablePathBytes()
+	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	let size = fileSize(file, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	let buffer = bytesWithOwnBox()
+	bytesReserve(buffer, count: room)
+	let first = fileReadAppending(file, buffer: buffer, most: firstBytes, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	let afterFirst = positionNow(file)
+	let later = fileReadAt(file, buffer: buffer, most: laterBytes, offset: laterOffset, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	let afterLater = positionNow(file)
+	let last = fileReadAt(file, buffer: buffer, most: laterBytes, offset: size, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	write(standardOutputStream, text: "{first} bytes read, at {afterFirst}; {later} bytes read at {laterOffset}, at {afterLater}; {last} bytes read at the end, at {positionNow(file)}\n")
+	dropBytes(buffer)
+	fileClose(file, errorAddress: __Raw.addressOf(error))
+	dropBytes(path)
+	return 0
+end 'main'
+
+function positionNow(file Count) returns Count
+	var error = 0 as Count
+	let position = filePosition(file, errorAddress: __Raw.addressOf(error))
+	testCheck(error)
+	return position
+end 'positionNow'
+
+function testCheck(error Count)
+	if error != 0 then panic("a call of the file failed")
+end 'testCheck'

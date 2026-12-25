@@ -1,8 +1,9 @@
 // TcpClient.sendFile sends each slice of a file under the deadline it is given, and leaves the connection the write deadline it
 // had: none where the program set none, so a later send has no deadline to be past, and the moment the program set with
 // setWriteDeadline where it set one, which a later send is refused past. A file whose send times out gives it back too, so the
-// next send waits for the peer to read; on Windows the cancel of that file's TransmitFile has reset the connection, so the
-// send there fails for the connection and never for a deadline.
+// next send waits for the peer to read; where the file went by Windows's TransmitFile its cancel has reset the connection, so the
+// send there fails for the connection and never for a deadline. A machine may stop the program for longer than the slices' deadline, so
+// a small file refused for it is sent again on a new connection under twice the time, unless it had arrived whole.
 //> with no deadline of the program's: sent 7 after the file, 27 bytes read
 //> with the program's still ahead: sent 7 after the file, 27 bytes read
 //> with the program's passed: the send after the file failed: timedOut, 20 bytes read
@@ -26,9 +27,11 @@ let NoDeadline = 0
 
 let SoonDeadlineMs = 300
 
-let FarDeadlineMs = 10000
+let MostSoonDeadlineMs = 9600
 
-let PastSoonMs = 400
+let FarDeadlineMs = 3600000
+
+let PastDeadlineMs = 100
 
 let NeverReadDeadlineMs = 200
 
@@ -62,8 +65,16 @@ function afterASmallFile(mutates listener TcpListener, name String, programs Soc
 	var conn = try listener.accept() otherwise panic("the connection is accepted")
 	try conn.setWriteDeadline(programs) otherwise panic("the connection is open")
 	let reader = try File.openRead(path(name)) otherwise panic("the file opens")
-	_ = try conn.sendFile(reader, deadlineMs: slices) otherwise panic("a small file is sent")
-	sleep(PastSoonMs)
+	try conn.sendFile(reader, deadlineMs: slices) otherwise (e) 'unsent'
+		if e != NetworkError.timedOut or slices >= MostSoonDeadlineMs then panic("a small file was not sent under a deadline of {slices} ms: {e.name}")
+		try conn.close() otherwise ignore
+		let arrived = readAll(client).count()
+		if arrived == SmallContent.byteLength() then panic("a small file arrived whole, and its send failed: {e.name}")
+		try client.close() otherwise ignore
+		return afterASmallFile(listener, name: name, programs: programs, slices: (slices * 2) as SocketDeadlineMs)
+	end 'unsent'
+	let sooner = slices if programs == NoDeadline or slices < programs else programs
+	sleep(sooner + PastDeadlineMs)
 	let said = trailer(conn)
 	try conn.close() otherwise ignore
 	let got = readAll(client)

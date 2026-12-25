@@ -2887,7 +2887,7 @@
   kind asks for at most 512 KB, since Windows takes a send that does not wait whole however large it is, so that a peer that stops reading
   would never park the sender and its write deadline would never apply); `sendFile(reader, deadlineMs:)` sends
   what a `File.openRead` reader holds unread and then the file from its position by `sendfile` on Linux and macOS and `TransmitFile` on
-  Windows, a slice at a time, each under its own write deadline, and closes the file. macOS's `sendfile` sends from an offset and does not
+  a server version of Windows, a slice at a time, each under its own write deadline, and closes the file. macOS's `sendfile` sends from an offset and does not
   move the file's position, so the runtime reads the position (`lseek`) and moves it on by what was sent, which on a socket that does not
   wait may be part of a slice before it fails with EAGAIN. On Windows a `TransmitFile` call is of at most 256 KB, made with an OVERLAPPED
   whose event a wait completion packet ties to the completion port, so the green thread parks on a user event's entry until
@@ -2896,7 +2896,11 @@
   do; the call's wait ends at the socket's write deadline (`sendFileUntil`, which the socket's transfer gives the deadline, where
   the other systems' `sendFileCall` waits in the transfer), which cancels the call (`CancelIoEx`, which resets the connection),
   waits for it to end, and, where the cancel ended it, sets the socket's timed-out flag as any send's deadline does (a call that
-  had completed keeps its count); a send made past the deadline starts no call. The interpreter sends
+  had completed keeps its count); a send made past the deadline starts no call. A client version of Windows runs two `TransmitFile`
+  calls at a time for the whole system and keeps every other waiting, so there the runtime asks which version it is (`transmitsUnlimited`,
+  by `RtlGetVersion`, as Go's `SupportUnlimitedTransmitFile`) and sends the file by reads of at most 256 KB and sends of what they
+  read (`sendFileCopied`), whose deadline leaves the connection open. The end of the file is no slice: a deadline that passes once the
+  whole file has gone ends no send. The interpreter sends
   the file's bytes from the handle's position on its loopback as `sendFrom` sends a buffer's, a count drawn from 1 up to what the peer has
   room for, and moves the position past it (`maxon-bin/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
   word (the record plus 1, beside a green thread's address), set by one compare-exchange and no system call, since the
