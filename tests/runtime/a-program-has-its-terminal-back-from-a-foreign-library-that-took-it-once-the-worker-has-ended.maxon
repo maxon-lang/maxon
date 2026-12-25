@@ -1,7 +1,9 @@
 // A foreign library that puts the worker's own group in front of the terminal, as a shell with jobs does, has it for as long as the worker
 // lives. The program has it back once the worker has ended, by itself in a call or by the close: its next read of the terminal would else
-// stop it. It takes the terminal from no other group that has a process, and takes none that it did not have as it opened the library: a shell may
-// have given it to another job since.
+// stop it. So it has where two libraries took it one after the other, whichever is closed first. It takes the terminal from no group but one
+// that this worker's tree made: another library's keeps it, and so does one of which only a process is left that has ended and is not waited
+// for, since a shell may be about to start the next process of a pipeline into it. The id of a worker that ended in a call is its own until
+// the close, so that its group is no other's.
 // with: runtime/foreigners
 // with: runtime/members
 // with: runtime/runs
@@ -11,11 +13,11 @@
 // model-gap: files
 //> in front at the open: true
 //> the library's group in front: true, closed: true
-//> the worker ends in a call: exited 3, before the close: true, after it: true
+//> the worker ends in a call: exited 3, before the close: true, its id held: true, after it: true
 //> a process that the library leaves takes the terminal again and again: true, and the close ends it and has the terminal back: true
 //> another library's group in front at a close: false, as that one is closed: true
-//> behind at the open: false, and after the close: false
-//> once the one that took it first is closed: true
+//> two that took it, the first closed: false, and the second: true
+//> a job in front whose only process has ended, after a close: still in front: true
 
 let atTerminalMode = "at-terminal"
 
@@ -34,7 +36,7 @@ function atTerminal() returns ExitCode
 	print("closed: {inFront()}\n")
 	let ends = tookTerminal(clibrary())
 	let status = calledOf(ends, name: "_exit", words: 1, first: 3)
-	print("the worker ends in a call: {endingName(ends, status: status)}, before the close: {inFront()}, ")
+	print("the worker ends in a call: {endingName(ends, status: status)}, before the close: {inFront()}, its id held: {isUnreaped(workerPid(ends))}, ")
 	foreignClose(ends)
 	print("after it: {inFront()}\n")
 	let leaves = clibrary()
@@ -49,14 +51,42 @@ function atTerminal() returns ExitCode
 	print("another library's group in front at a close: {inFront()}, ")
 	foreignClose(holds)
 	print("as that one is closed: {inFront()}\n")
-	let took = tookTerminal(clibrary())
-	print("behind at the open: {inFront()}, ")
-	foreignClose(tookTerminal(clibrary()))
-	print("and after the close: {inFront()}\n")
-	foreignClose(took)
-	print("once the one that took it first is closed: {inFront()}\n")
+	let one = tookTerminal(clibrary())
+	let other = tookTerminal(clibrary())
+	foreignClose(one)
+	print("two that took it, the first closed: {inFront()}, ")
+	foreignClose(other)
+	print("and the second: {inFront()}\n")
+	let stranger = clibrary()
+	let job = scriptRun(endedJob, port: "", output: spawnOutputCollect)
+	if not lookedUntil(__Raw.codeAddress("isEndedInFront"), subject: 0, deadline: boundAfter(monotonicNanos(), ms: memberWithinMs), greenThread: true) then panic("no ended job came to the front")
+	foreignClose(stranger)
+	print("a job in front whose only process has ended, after a close: still in front: {isEndedInFront(0) == set}\n")
+	broughtHome(inputStream as Count, home: ownGroup())
+	_ = runOutput(job, ms: memberWithinMs)
 	return 0
 end 'atTerminal'
+
+// A job whose only process ends once it is in front, and which is waited for once it is there no more.
+let endedJob = "exec perl -MPOSIX -e '$SIG\{TTOU\} = \"IGNORE\"; open(T, \"+<\", \"/dev/tty\"); pipe(R, W); $p = fork; if (!$p) \{ setpgrp(0, 0); close(W); <R>; POSIX::_exit(0) \} select(undef, undef, undef, 0.001) until tcsetpgrp(fileno(T), $p); close(W); select(undef, undef, undef, 0.001) while tcgetpgrp(fileno(T)) == $p'"
+
+// isUnreaped is whether a process has ended and is not waited for.
+function isUnreaped(pid Count) returns bool
+	#if os(Linux)
+		let scratch = allocUncounted(statScratchBytes)
+		let read = statRead(pid, scratch: scratch)
+		let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: read)
+		freeUncounted(scratch)
+	#else
+		let state = stateOf(pid)
+	#endif
+	return state == stateZombie
+end 'isUnreaped'
+
+function isEndedInFront(subject Count) returns Count
+	let front = groupInFront(inputStream as Count)
+	return set if front != ownGroup() and isSignalledGroup(front) and isUnreaped(front) else unset
+end 'isEndedInFront'
 
 // A process that puts its own group in front again and again, for as long as it runs. On Linux it leads that group; on macOS, where the end of a
 // run takes the members of the run's group, it stays in that.

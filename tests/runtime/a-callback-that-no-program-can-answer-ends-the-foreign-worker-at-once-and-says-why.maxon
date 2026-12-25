@@ -14,7 +14,8 @@
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
 //> a thread of C's: protocol broken, then ended
-//> a jump over a callback, the call in it: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 0 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 8 bytes above: protocol broken, the call around it: ended, then ended
 //> a return with another depth: protocol broken, then ended
 //> the unwind handler: protocol broken, then ended
 //> a gigabyte of arguments: too large, then ended
@@ -104,9 +105,9 @@
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
 		if kind == kindThread then startsThread()
-		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: 0)
-		// The frame lies as high as that of the callback that the call is made in.
-		if kind == kindJumpsInside then return handCalledIn(address, frame: wordAt(served, offset: servedFrame), words: words, count: 0)
+		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
+		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
+		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(served, offset: servedFrame), right: word), words: words, count: 0)
 		if kind == kindDepth then __Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: 1))
 		if kind == kindUnwinds then foreignJumped()
 		if kind == kindLarge then return handCalled(address, words: words, count: largeCount)
@@ -242,7 +243,7 @@
 			print("the call in the callback: {outcomeOf(bench, kind: kindEnds, word: ownEnd)}, the call around it, whose callback refuses: ")
 			return foreignTooLarge
 		end 'refuses'
-		if asks == asksJump then print("a jump over a callback, the call in it: {outcomeOf(bench, kind: kindJumpsInside, word: 0)}, the call around it: ")
+		if asks == asksJump then print("a jump over a callback, the call in it, {given(area, index: 1)} bytes above: {outcomeOf(bench, kind: kindJumpsInside, word: given(area, index: 1))}, the call around it: ")
 		if asks == asksKill then killed(worker)
 		gives(area, result: __Raw.wrappingAdd(given(area, index: 1), right: 1))
 		return foreignOk
@@ -333,6 +334,7 @@
 		tells("answered: ", kind: kindCalls)
 		tells("a thread of C's: ", kind: kindThread)
 		tells("", kind: kindJumps)
+		tells("", kind: kindJumps, word: wordBytes)
 		tells("a return with another depth: ", kind: kindDepth)
 		tells("the unwind handler: ", kind: kindUnwinds)
 		tells("a gigabyte of arguments: ", kind: kindLarge)

@@ -81,6 +81,13 @@
 		elsewhere
 	end 'TerminalPlace'
 
+	// groupGone is whether what groupInFront gave has no process left: the terminal goes on naming a group whose every process has ended
+	// until the last of them is waited for, and names none after.
+	function groupGone(front Count) returns bool
+		if failed(front) then return false
+		return not isSignalledGroup(front) or noSuchProcess(signalGroup(front, signal: noSignal))
+	end 'groupGone'
+
 	// brokerOpened makes the broker of the anchor of a run whose child has its starter's terminal, and lends the terminal to the run's group
 	// where the starter's has it, before the child is there to read it. The starter waits for this (anchorHeard). A starter that has ended,
 	// or a terminal that has gone, leaves a broker with none, for which every place is elsewhere.
@@ -403,13 +410,28 @@
 			let channel = __Raw.wrappingSub(held, right: 1)
 			_ = shutdownWriteCall(channel)
 			anchorHeard(channel, anchor: runGroup(run))
-			terminalTaken(runGroup(run), home: ownGroup())
+			terminalTaken(runGroup(run))
 			lendOver(channel)
 			closeFd(channel)
 			__Raw.storeRelease(run, offset: runTerminalOffset, value: noTerminalLent)
 		end 'lent'
 		mutexUnlock(wait, offset: waitLookLockOffset)
 	end 'terminalReturned'
+
+	// terminalTaken puts this process's group in front of its terminal where a run left it (tookLeft).
+	function terminalTaken(group Count)
+		let terminal = terminalAtHand()
+		if failed(terminal) then return
+		tookLeft(terminal, group: group, home: ownGroup())
+		terminalLetGo(terminal)
+	end 'terminalTaken'
+
+	// tookLeft puts the home in front of a terminal where a run's group, whose anchor has ended or given the terminal up, still is, or one
+	// that no process is left of, and leaves it with any other.
+	function tookLeft(terminal Count, group Count, home Count)
+		let front = groupInFront(terminal)
+		if home != noHome and (front == group or groupGone(front)) then broughtHome(terminal, home: home)
+	end 'tookLeft'
 
 	// A lend is this process's record of a run that has a broker, on a list that only grows. It is made under the trees' lock and read with
 	// none, since the end of the program reads it wherever it stopped the other threads (lendsEnded): the next lend, the run's end of its
@@ -500,21 +522,24 @@
 	end 'lendsEnded'
 
 	// lendEnded waits until a run's anchor has ended its channel, past the answer to the run's start where nobody has read it, and then
-	// takes the terminal itself from a run whose anchor was ended or does not answer (tookLeft). It opens the terminal with no heap and no
-	// bracket.
+	// takes the terminal itself from a run whose anchor was ended or does not answer (tookLeft). Where no standard stream is the terminal, it
+	// opens that with no heap and no bracket.
 	function lendEnded(lend Count, channel Count, deadline Count)
 		var answer = 0 as Count
 		while anchorAnswers(channel, anchor: __Raw.loadAcquire(lend, offset: lendGroupOffset), deadline: deadline) 'answers'
 			let got = sysRead(channel, buffer: __Raw.addressOf(answer), length: anchorAnswerBytes)
 			if got == 0 or (failed(got) and errnoOf(got) != eagain and not interrupted(got)) then break 'answers'
 		end 'answers'
-		let path = __Raw.frameBuffer(terminalPathRoom)
-		let length = __Raw.stringLength(controllingTerminalPath)
-		copyBytes(__Raw.stringBytes(controllingTerminalPath), target: path, count: length)
-		__Raw.storeByte(path, offset: length, value: terminatorByte)
-		let terminal = checkedInt(__Raw.callImport3("open", arg1: path, arg2: controllingTerminalFlags, arg3: 0))
-		if failed(terminal) then return
+		var terminal = standardTerminal()
+		if terminal == noFd 'opened'
+			let path = __Raw.frameBuffer(terminalPathRoom)
+			let length = __Raw.stringLength(controllingTerminalPath)
+			copyBytes(__Raw.stringBytes(controllingTerminalPath), target: path, count: length)
+			__Raw.storeByte(path, offset: length, value: terminatorByte)
+			terminal = aboveStreams(checkedInt(__Raw.callImport3("open", arg1: path, arg2: controllingTerminalFlags, arg3: 0)))
+			if failed(terminal) then return
+		end 'opened'
 		tookLeft(terminal, group: __Raw.loadWord(lend, offset: lendGroupOffset), home: __Raw.loadWord(lend, offset: lendHomeOffset))
-		closeFd(terminal)
+		terminalLetGo(terminal)
 	end 'lendEnded'
 #endif

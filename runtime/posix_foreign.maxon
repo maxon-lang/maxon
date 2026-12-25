@@ -5,7 +5,7 @@
 // What is the system's own is in the file of the system (linux_foreign.maxon and macos_foreign.maxon), which defines, besides what
 // foreign.maxon asks of it:
 //   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled,
-//     foreignGroup and foreignProcessLimits;
+//     foreignMade and foreignProcessLimits;
 //   - in the worker: loaderReason and servedSection, and foreignThread for callbacks;
 //   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
@@ -16,8 +16,8 @@
 
 	let foreignRun = 16 as Count
 
-	// The program's group where it had its terminal in front as it started the worker, or noHome.
-	let foreignHome = 24 as Count
+	// The group that the worker's tree had made and that was in front as the program heard of the worker's end, or noHome.
+	let foreignFront = 24 as Count
 
 	let foreignForcedMillis = 5000 as Count
 
@@ -38,7 +38,6 @@
 	// reason said. The program is started again by the path that its file has now: a file that was replaced since the program started
 	// is another program, and is refused, where Go's os.Executable gives the old path with " (deleted)" cut off.
 	function foreignStarted(worker Count) returns Count
-		__Raw.storeWord(worker, offset: foreignHome, value: homeInFront())
 		let room = allocUncounted(imagePathRoomBytes)
 		let stat = newStat()
 		var length as Count
@@ -230,15 +229,24 @@
 	// it would else stop it.
 	function foreignWaited(worker Count, socket Count, deadline Count) returns ForeignWait
 		let wait = foreignPolled(worker, socket: socket, deadline: deadline)
-		if wait == ForeignWait.ended then foreignTerminalBack(worker)
+		if wait == ForeignWait.ended 'ended'
+			let front = foreignTerminalBack(worker, made: noHome)
+			if front != noHome then __Raw.storeWord(worker, offset: foreignFront, value: front)
+		end 'ended'
 		return wait
 	end 'foreignWaited'
 
-	// foreignTerminalBack puts the program in front of its terminal again where a library left the worker's group there, or one that no
-	// process is left of. A program that was not in front as it opened the library takes nothing, and none takes what a shell has put in
-	// front since. The run still holds the worker's id, which no other group has.
-	function foreignTerminalBack(worker Count)
-		terminalTaken(foreignGroup(wordAt(worker, offset: foreignRun)), home: wordAt(worker, offset: foreignHome))
+	// foreignTerminalBack puts the program in front of its terminal where a group is that the worker's tree made (foreignMade), and gives
+	// that group, or else the one that is given, which an earlier look found to be such: its number is not held once the tree has ended.
+	// It takes the terminal from no other group, not even from one that seems gone, which a shell may be about to start a process into.
+	function foreignTerminalBack(worker Count, made Count) returns Count
+		let terminal = terminalAtHand()
+		if failed(terminal) then return made
+		let front = groupInFront(terminal)
+		let known = isSignalledGroup(front) and (front == made or foreignMade(waitOf(wordAt(worker, offset: foreignRun)), group: front))
+		if known then broughtHome(terminal, home: ownGroup())
+		terminalLetGo(terminal)
+		return front if known else made
 	end 'foreignTerminalBack'
 
 	// foreignEndedByForce kills the worker and waits until it has ended, as Go's Process.Kill and Wait
@@ -259,10 +267,13 @@
 		let run = wordAt(worker, offset: foreignRun)
 		if run != 0 'run'
 			let wait = waitOf(run)
+			// A process that the worker left may take the terminal again until it has ended. A group that was in front before is still the
+			// tree's only where the tree holds it.
+			let front = wordAt(worker, offset: foreignFront)
+			let made = foreignTerminalBack(worker, made: front if foreignMade(wait, group: front) else noHome)
 			_ = endTree(wait, names: false)
+			_ = foreignTerminalBack(worker, made: made)
 			_ = treeEnded(wait)
-			// A process that the worker left may have been in front.
-			foreignTerminalBack(worker)
 			finishRun(run)
 			freeStreams(run)
 			freeUncounted(run)

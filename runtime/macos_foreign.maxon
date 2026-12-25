@@ -276,23 +276,36 @@
 		if failed(result) and errnoOf(result) != macosEnoent then panic("the kqueue of a foreign library's worker did not let its socket go")
 	end 'foreignSocketUnheard'
 
-	// foreignGroup is the group of a run's worker, its anchor's. A library that makes the worker another's leader leaves one that no process
-	// is in once the worker has ended.
-	function foreignGroup(run Count) returns Count
-		return runGroup(run)
-	end 'foreignGroup'
+	// foreignMade is whether a group is one that the tree of a run's worker made: the run's, while its anchor holds that, or the one that the
+	// worker is in, which its zombie holds until the run is let go (foreignEndCode).
+	function foreignMade(wait Count, group Count) returns bool
+		let run = runOfWait(wait)
+		if group == runGroup(run) and holderHolds(group, unique: wordAt(run, offset: runAnchorUniqueOffset)) then return true
+		var own = 0 as Count
+		return not isReaped(wait) and groupOf(wordAt(wait, offset: waitChildOffset), groupAddress: __Raw.addressOf(own)) and own == group
+	end 'foreignMade'
 
 	// foreignKilled kills the worker. Its id is its own while no wait has reaped it.
 	function foreignKilled(wait Count)
 		if not isReaped(wait) then _ = signalProcess(wordAt(wait, offset: waitChildOffset), signal: killSignal)
 	end 'foreignKilled'
 
-	// foreignEndCode is the wait status that a worker which has ended did so with, by its run's one wait for it. The system tells of an exit
-	// a moment before a wait can take it, so the wait may last that moment.
+	// foreignEndCode is the wait status that a worker which has ended did so with. It leaves the worker for the close to reap, since the
+	// zombie holds the id of its group (foreignMade). The system tells of an exit a moment before a wait can take it, so the wait may last
+	// that moment.
 	function foreignEndCode(worker Count) returns Count
 		let wait = waitOf(wordAt(worker, offset: foreignRun))
-		_ = childWaited(wait, child: wordAt(wait, offset: waitChildOffset), options: noWaitOptions)
-		return wordAt(wait, offset: waitStatusOffset)
+		let info = __Raw.frameBuffer(macosSiginfoBytes)
+		var told = 0 as Count
+		enterBlocking()
+		while true 'waitid'
+			told = checkedInt(__Raw.callImport4("waitid", arg1: macosIdPid, arg2: wordAt(wait, offset: waitChildOffset), arg3: info, arg4: macosWaitExited or macosWaitNoWait))
+			if not interrupted(told) then break 'waitid'
+		end 'waitid'
+		exitBlocking()
+		if failed(told) then panic("cannot wait for a foreign library's worker that has not been waited for")
+		let status = __Raw.loadWord32(info, offset: macosSiginfoStatusOffset)
+		return (status and waitExitMask) shl waitExitShift if __Raw.loadWord32(info, offset: macosSiginfoCodeOffset) == macosChildExited else status and waitSignalMask
 	end 'foreignEndCode'
 
 	// The worker's directory of the program's file, with its last separator and a terminator, after the record that every system has.

@@ -266,10 +266,18 @@
 		return relayFd(runOfWait(wait), reaperEnd: false)
 	end 'foreignEndFd'
 
-	// foreignGroup is the group that a run's worker leads where a library has made it one: until then it is in the program's.
-	function foreignGroup(run Count) returns Count
-		return wordAt(waitOf(run), offset: waitPidOffset)
-	end 'foreignGroup'
+	// foreignMade is whether a group is one that the tree of a run's worker made: its leader is the worker, which the reaper holds until
+	// the run is let go, or descends from it. Of a group whose leader is not there it is not known.
+	function foreignMade(wait Count, group Count) returns bool
+		let reaper = wordAt(wait, offset: waitReaperOffset)
+		let scratch = allocUncounted(statScratchBytes)
+		var at = group
+		while at != reaper and isProcessId(at) 'parents'
+			at = wordAt(fieldAt(scratch, offset: detailsStatBytes), offset: statParentOffset) if statHas(statRead(at, scratch: scratch), wanted: statBitParent) else 0
+		end 'parents'
+		freeUncounted(scratch)
+		return at == reaper
+	end 'foreignMade'
 
 	// foreignKilled kills the worker by the identity that its run opened.
 	function foreignKilled(wait Count)

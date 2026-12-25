@@ -45,55 +45,32 @@
 		#endif
 	end 'bringToFront'
 
-	// groupGone is whether what groupInFront gave has no process left: the terminal goes on naming a group whose every process has ended.
-	// On Linux one that has ended counts until it is waited for. On macOS it does not, nor does an anchor: kill refuses a group of such
-	// alone with EPERM, as it does one that this user may not signal, so the listing tells the two apart.
-	function groupGone(front Count) returns bool
-		if failed(front) then return false
-		if not isSignalledGroup(front) 'none'
-			#if os(Linux)
-				return false
-			#else
-				return true
-			#endif
-		end 'none'
-		let asked = signalGroup(front, signal: noSignal)
-		#if os(macOS)
-			var live = 0 as Count
-			if failed(asked) and errnoOf(asked) == eperm then return groupLiveOthers(front, except: noneExcepted, countAddress: __Raw.addressOf(live)) and live == 0
-		#endif
-		return noSuchProcess(asked)
-	end 'groupGone'
+	// terminalAtHand is a descriptor of this process's terminal, or -errno: a standard stream that is the terminal, which needs no new
+	// descriptor, where none may be had, or else one that terminalLetGo closes.
+	function terminalAtHand() returns Count
+		let standard = standardTerminal()
+		return aboveStreams(openControllingTerminal()) if standard == noFd else standard
+	end 'terminalAtHand'
 
-	// homeInFront is this process's group where it has its terminal in front, or noHome.
-	function homeInFront() returns Count
-		let terminal = openControllingTerminal()
-		if failed(terminal) then return noHome
-		let own = ownGroup()
-		let front = groupInFront(terminal)
-		closeFd(terminal)
-		return own if front == own else noHome
-	end 'homeInFront'
+	function terminalLetGo(terminal Count)
+		if terminal > (errorStream as Count) then closeFd(terminal)
+	end 'terminalLetGo'
 
-	// terminalTaken puts the home, the group of this process, in front of its terminal where a group left it (tookLeft).
-	function terminalTaken(group Count, home Count)
-		if home == noHome then return
-		let terminal = openControllingTerminal()
-		if failed(terminal) then return
-		tookLeft(terminal, group: group, home: home)
-		closeFd(terminal)
-	end 'terminalTaken'
+	// standardTerminal is the first standard stream that is this process's terminal, or noFd.
+	function standardTerminal() returns Count
+		for stream in (inputStream as Count) to (errorStream as Count) 'streams'
+			if not failed(groupInFront(stream)) then return stream
+		end 'streams'
+		return noFd
+	end 'standardTerminal'
 
-	// tookLeft puts the home in front of a terminal where a group that has given the terminal up, or has ended, still is, or one that no
-	// process is left of, and leaves it with any other. SIGTTOU is blocked meanwhile, for a process that is not in front, on this
-	// thread alone: ignored by the process, it would be so in a child that another thread starts. The green thread stays on the thread, since
-	// the runtime's own code is never preempted.
-	function tookLeft(terminal Count, group Count, home Count)
-		let front = groupInFront(terminal)
-		if home == noHome or (front != group and not groupGone(front)) then return
+	// broughtHome puts the home, the group of this process, in front of a terminal. SIGTTOU is blocked meanwhile, for a process that is not in
+	// front, on this thread alone: ignored by the process, it would be so in a child that another thread starts. The green thread stays on the
+	// thread, since the runtime's own code is never preempted.
+	function broughtHome(terminal Count, home Count)
 		let mask = signalsBlocked()
 		if not changeSignalMask(signalMaskAdds, set: signalSetBit(writeBehindSignal)) then return
 		_ = bringToFront(terminal, group: home)
 		_ = changeSignalMask(signalMaskBecomes, set: mask)
-	end 'tookLeft'
+	end 'broughtHome'
 #endif
