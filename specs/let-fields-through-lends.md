@@ -1051,7 +1051,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/let-fields-through-lends/error.a-forwarded-lend-of-a-let-field-is-read-only.maxon:36:21: 'change' lends a place to be changed, and 'peek' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends
+error E3926: specs/let-fields-through-lends/error.a-forwarded-lend-of-a-let-field-is-read-only.maxon:36:21: 'change' lends a place to be changed, and 'peek' lends this one only to be read; lend a place in 'self', or one that a method lends to be changed
 error E2013: specs/let-fields-through-lends/error.a-forwarded-lend-of-a-let-field-is-read-only.maxon:42:2: 'outer' returns a borrowed place to be read, so what it gives cannot be assigned; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = outer(...).clone()'
 ```
 

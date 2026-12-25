@@ -1,7 +1,8 @@
 // The borrows of values that hold one in the ownership pass (docs/SUBSET.md, "Borrowing values"; check.holdsBorrow). Such a value
 // borrows places: a call that gives one borrows each managed argument it is lent, as a cursor of a buffer borrows the
-// buffer, and carries what each of its arguments that holds a borrow borrows; a call of a function value borrows the value
-// too, whose closure holds what it captured; a record literal carries what its fields borrow. A local bound to one holds
+// buffer, and carries what each of its arguments that holds a borrow borrows, and of these only what it may lend the value
+// from where it returns it borrowed (resultLenders); a call of a function value borrows the value too, whose closure holds
+// what it captured; a record literal carries what its fields borrow. A local bound to one holds
 // those places for its scope, so they cannot be changed or moved while it lives. It may be returned only where everything
 // it borrows is lent by the caller, and stored only in a place whose scope ends inside what it borrows.
 
@@ -37,7 +38,9 @@ end 'valueBorrows'
 // either holds a borrow (startedBorrow).
 function startedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
-	addCallBorrows(o, p: p, ms: ms, e: call, fallback: false, out: out)
+	let error = errorTypeOwn(o, p: p, ms: ms, e: call)
+	let fails = error != ast.noType and holdsBorrowOf(o, p: p, ms: ms, t: error)
+	addCallBorrows(o, p: p, ms: ms, e: call, fallback: false, out: out, gives: CallGift.either if fails else CallGift.result)
 	return out
 end 'startedBorrows'
 
@@ -147,9 +150,17 @@ function addPartBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'parts'
 end 'addPartBorrows'
 
-// addCallBorrows adds what the value a call gives borrows: what each of its lenders (callLenders) holds or is. The error of a
-// call that fails borrows none of its sets arguments, which have no value then.
-function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, fails bool = false)
+// CallGift is what of a call holds the borrows asked for: its result, its error, or whichever of the two an await gives.
+enum CallGift
+	result
+	error
+	either
+end 'CallGift'
+
+// addCallBorrows adds what gives, of the call e, borrows: what each of the lenders that it may borrow from holds or is, those of
+// resultLenders for a result, and any of callLenders for an error, which no return gives. The error of a call that fails
+// borrows none of its sets arguments, which have no value then.
+function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
 	let call = sharedCall(o, node: e)
 	if call.kind == ast.CallKind.callUnionCtor 'payload'
 		addPartBorrows(o, p: p, ms: ms, e: e, parts: call.ordered, fallback: fallback, out: out)
@@ -164,8 +175,9 @@ function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		addValueBorrows(o, p: p, ms: ms, e: receiver, fallback: fallback, out: out)
 		return
 	end 'copy'
-	for lender in callLenders(ms, e: e, call: call, receiver: receiver) 'lenders'
-		if fails and lender.conv == ast.Convention.convSets then continue 'lenders'
+	let from = resultLenders(o, p: p, ms: ms, e: e, call: call, receiver: receiver) if gives == CallGift.result else callLenders(ms, e: e, call: call, receiver: receiver)
+	for lender in from 'lenders'
+		if gives == CallGift.error and lender.conv == ast.Convention.convSets then continue 'lenders'
 		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: fallback, out: out)
 	end 'lenders'
 end 'addCallBorrows'
@@ -173,11 +185,11 @@ end 'addCallBorrows'
 // addAwaitedBorrows adds what the value that the await e gives, or the error it fails with, borrows, where the type of either holds
 // a borrow: what the call its promise started would give. A promise that no async call of this function made borrows what is not
 // known here.
-function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
 	let promise = ast.throughPlace(ms.tree(), typing: o.c.typing, e: ast.awaitExprE(ms.tree(), id: e))
 	let call = startedAt(o.c, ms: ms, e: promise)
 	if call != 0 'started'
-		addCallBorrows(o, p: p, ms: ms, e: call, fallback: fallback, out: out)
+		addCallBorrows(o, p: p, ms: ms, e: call, fallback: fallback, out: out, gives: gives)
 		return
 	end 'started'
 	if ms.tree().kindOf(promise) == ast.NodeKind.nameExpr and ownName(o, node: promise).kind == ast.NameKind.nameLocal 'named'
@@ -221,6 +233,22 @@ function callLenders(ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiv
 	out.append(passedLenders(e, call: call, receiver: receiver))
 	return out
 end 'callLenders'
+
+// resultLenders are those of callLenders that the result of the call e may borrow from. A value may borrow from any. What a call
+// lends lies in the receiver where it may be changed, and else in what some return of the callee may give a place of
+// (ast.lendsFrom). What the call stores in an argument, that argument borrows already (requireAbsorbedBorrows), so nothing that
+// a result lent from it borrows is left out.
+function resultLenders(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID) returns CallLenders
+	let passed = callLenders(ms, e: e, call: call, receiver: receiver)
+	if call.result != ast.ResultConv.resultBorrowed then return passed
+	let inSelf = callLendsToChange(o.c, p: p, ms: ms, info: call)
+	var out = CallLenders.create(0)
+	for lender in passed 'passed'
+		if inSelf and lender.position != 0 then continue 'passed'
+		if ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: call, position: lender.position) then out.push(lender.clone())
+	end 'passed'
+	return out
+end 'resultLenders'
 
 // passedLenders are what the call e passes: its receiver and an argument for each parameter, where one it leaves out is the
 // parameter's default. Whatever asks what the arguments of a call lend lists them here, so that none forgets a default.
@@ -758,9 +786,9 @@ function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if k == ast.NodeKind.throwStmt 'throws'
 		addValueBorrows(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: e), fallback: false, out: out)
 	end 'throws' else if k == ast.NodeKind.awaitExpr 'awaits'
-		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
+		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out, gives: CallGift.either)
 	end 'awaits' else 'calls'
-		addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out, fails: true)
+		addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out, gives: CallGift.error)
 	end 'calls'
 	return out
 end 'errorBorrows'

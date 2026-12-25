@@ -8462,9 +8462,12 @@ holds the place. A tuple literal over places of `self`, a cast of a function in 
 
 `mutates self` says that the call changes the receiver, not that it lends from it. A `mutates self` method that returns, on
 any `return`, a place in another parameter, or a string literal or a scalar's value, which lies in no place, lends what it
-returns only to be read, on every `return`: a change through it is **E2013**. Its result borrows what its `return`s lie in,
+returns only to be read, on every `return`: a change through it is **E2013**. So does one that returns what the compiler
+cannot follow to `self`, such as a place that a caught error borrows. Its result borrows what its `return`s lie in,
 so one that returns only places in a parameter may be called again while what it gave is used, and a change of the
-argument meanwhile is **E3186**; one that returns a place in `self` too borrows both.
+argument meanwhile is **E3186**; one that returns a place in `self` too borrows both. A method whose every `return` lies in
+`self` may not return what such a method lends (**E3926**): return the place without that call, or write the method as a
+function that takes the value as a `mutates` parameter, which lends only to be read.
 
 ```maxon
 typealias Names = Array with String
@@ -8689,8 +8692,8 @@ interface or a type parameter, and where a `return` cannot be followed (a place 
 say), the result borrows every argument that could hold it. A function whose body starts to return a place in
 another of its parameters can so make a caller of it fail to compile. Of an argument that a `consumes` or `destructs`
 parameter takes, which ends with the call, the result borrows only what the argument itself borrows, as a view does. A
-result that holds a borrow, such as an iterator, is judged by the signature, and borrows every argument that could hold
-it, whatever the body does.
+result that holds a borrow, such as an iterator, and that the function gives as a value, without `returns borrowed`, is
+judged by the signature, and borrows every argument that could hold it, whatever the body does.
 
 A tuple is lent as any other value is: one that lies in `self` is changed where it lies, whole or item by item, and so is
 one that an instance of a generic type binds to its type parameter. A tuple that the `return` writes, as

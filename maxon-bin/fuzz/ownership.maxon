@@ -1457,6 +1457,7 @@ enum LentShape
 	triedFallback
 	triedPlace
 	viewElement
+	viewItself
 end 'LentShape'
 
 function lentShapeText(shape LentShape) returns String
@@ -1466,8 +1467,20 @@ function lentShapeText(shape LentShape) returns String
 		triedFallback gives "on the fallback of a lent try"
 		triedPlace gives "through the lent try of a function it calls"
 		viewElement gives "as an element of a view of it"
+		viewItself gives "as a view of it"
 	end 'shape'
 end 'lentShapeText'
+
+// lendsOfTexts is whether the parameters of a lentParameter case are arrays, of which the shape takes a view.
+function lendsOfTexts(shape LentShape) returns bool
+	return shape == LentShape.viewElement or shape == LentShape.viewItself
+end 'lendsOfTexts'
+
+// readLent reads the String of e, what the function of a lentParameter case gives or a copy of it.
+function readLent(shape LentShape, e String) returns String
+	if shape == LentShape.viewItself then return readText(tried("{e}.get(0)", fallback: panicking("empty")))
+	return readText(e)
+end 'readLent'
 
 // SecondArgument is what a lentParameter case passes as b: nothing, so that its default is made, a value made in the call,
 // or a variable that the case may replace.
@@ -1502,22 +1515,31 @@ function lentByText(by LentBy) returns String
 end 'lentByText'
 
 // lentOwner is the type of the receiver of a lentParameter case, with the method helper on it: its body counts the call and
-// runs the lines of body, or returns the receiver's own String before them where own.
-function lentOwner(name String, helper String, parameters String, own bool, body StringList) returns StringList
-	var fields = ["{kwVar} calls {kwAs} Tag", "{kwVar} own {kwAs} String"]
-	fields.append(makeMethod("{kwConsumes} own String", fields: "calls: 0, own: own"))
+// runs the lines of body, or returns the receiver's own String, or a view of its own array, before them where own.
+function lentOwner(name String, helper String, shape LentShape, parameters String, own bool, body StringList) returns StringList
+	let views = shape == LentShape.viewItself
+	let ownType = "Texts" if views else "String"
+	var fields = ["{kwVar} calls {kwAs} Tag", "{kwVar} own {kwAs} {ownType}"]
+	fields.append(makeMethod("{kwConsumes} own {ownType}", fields: "calls: 0, own: own"))
 	var lines = ["{kwSelf}.calls = 1"]
-	if own then lines.push("{kwIf} {kwSelf}.calls == 1 {kwThen} {kwReturn} {kwSelf}.own")
+	let ownPlace = "{kwSelf}.own"
+	if own then lines.push("{kwIf} {kwSelf}.calls == 1 {kwThen} {kwReturn} {slice(ownPlace, count: 1) if views else ownPlace}")
 	lines.append(body.clone())
-	fields.append(member(block("{kwFunction} {helper}({kwMutates} {kwSelf}, {parameters}) {kwReturns} {kwBorrowed} String", label: helper, body: lines)))
+	fields.append(member(block("{kwFunction} {helper}({kwMutates} {kwSelf}, {parameters}) {lentShapeResult(shape)}", label: helper, body: lines)))
 	return block("{kwType} {name}", label: name, body: fields)
 end 'lentOwner'
 
-// lentValue is a value of a parameter of the function of a lentParameter case, its String made at run time: the String, or
-// for a shape that takes an element of a view the array of it.
+// lentShapeResult is what the function of a lentParameter case returns, as its signature writes it.
+function lentShapeResult(shape LentShape) returns String
+	let given = "ArrayView {kwWith} String" if shape == LentShape.viewItself else "String"
+	return "{kwReturns} {kwBorrowed} {given}"
+end 'lentShapeResult'
+
+// lentArgument is a value of a parameter of the function of a lentParameter case, its String made at run time: the String, or
+// for a shape that takes a view of the parameter the array of it.
 function lentArgument(shape LentShape, what String, from String = "pick") returns String
 	let text = made(what, from: from)
-	if shape == LentShape.viewElement then return "[{text}]"
+	if lendsOfTexts(shape) then return "[{text}]"
 	return text
 end 'lentArgument'
 
@@ -1527,14 +1549,14 @@ end 'lentArgument'
 function lentHelpers(shape LentShape, helper String, by LentBy, owner String, second bool, crossed bool, first bool) returns Blocks
 	let returned = "b" if second else "a"
 	let other = "a" if second else "b"
-	let typeName = "Texts" if shape == LentShape.viewElement else "String"
-	let size = "count()" if shape == LentShape.viewElement else "byteLength()"
+	let typeName = "Texts" if lendsOfTexts(shape) else "String"
+	let size = "count()" if lendsOfTexts(shape) else "byteLength()"
 	let next = "{helper}Next"
 	let passed = "{next}({other}, y: {returned})" if crossed else "{next}({returned}, y: {other})"
 	let given = "y" if crossed else "x"
 	let unused = "x" if crossed else "y"
 	let empty = "{kwIf} {other}.{size} == 0 {kwThen} {panicking("empty")}"
-	let lent = "{kwReturns} {kwBorrowed} String"
+	let lent = lentShapeResult(shape)
 	let throwing = "{lent} {kwThrows} ArrayError"
 	let thrown = "{kwThrow} ArrayError.emptySlot"
 	let body = match shape 'body'
@@ -1543,13 +1565,15 @@ function lentHelpers(shape LentShape, helper String, by LentBy, owner String, se
 		triedFallback gives ["{kwReturn} {tried("{next}({other})", fallback: returned)}"]
 		triedPlace gives ["{kwReturn} {tried(passed, fallback: quoted("none"))}"]
 		viewElement gives [empty, "{kwLet} v = {slice(returned, count: 1)}", "{kwReturn} {tried("v.get(0)", fallback: panicking("empty"))}"]
+		viewItself gives [empty, "{kwReturn} {slice(returned, count: 1)}"]
 	end 'body'
 	let parameters = "a {typeName}, b {typeName} = {lentArgument(shape, what: "default", from: "5")}"
-	let outer = block("{kwFunction} {helper}({parameters}) {lent}", label: helper, body: body) if by == LentBy.function else lentOwner(owner, helper: helper, parameters: parameters, own: by == LentBy.receiver, body: body)
+	let outer = block("{kwFunction} {helper}({parameters}) {lent}", label: helper, body: body) if by == LentBy.function else lentOwner(owner, helper: helper, shape: shape, parameters: parameters, own: by == LentBy.receiver, body: body)
 	var inner = Blocks.create(0)
 	match shape 'inner'
 		direct or
-		viewElement then break
+		viewElement or
+		viewItself then break
 		chained then inner.push(block("{kwFunction} {next}(x String, y String) {lent}", label: next, body: ["{kwIf} {unused}.byteLength() == 0 {kwThen} {panicking("empty")}", "{kwReturn} {given}"]))
 		triedFallback then inner.push(block("{kwFunction} {next}(x String) {throwing}", label: next, body: ["{kwIf} x.byteLength() > 0 {kwThen} {thrown}", "{kwReturn} {quoted("none")}"]))
 		triedPlace then inner.push(block("{kwFunction} {next}(x String, y String) {throwing}", label: next, body: ["{kwIf} {unused}.byteLength() == 0 {kwThen} {thrown}", "{kwReturn} {given}"]))
@@ -1567,9 +1591,14 @@ end 'lentHelpers'
 // and of a variable replaced before the result is read again E3186. Called by a method that changes its receiver, the same
 // holds, and a second call and a change of the receiver go between, which break nothing where the method returns the parameter
 // alone. Where it may return the receiver's own too, the change of the receiver is the conflict. Calmed, the result is a copy.
-function lentParameterCase(d CaseDraw, helper String, number Count, calm bool) returns CaseText
-	var rng = Rand.new(d.parts)
+function lentParameterCase(drawn CaseDraw, helper String, number Count, calm bool) returns CaseText
+	var rng = Rand.new(drawn.parts)
 	let shape = chosen(rng, from: LentShape.allCases)
+	let views = shape == LentShape.viewItself
+	var d = drawn.clone()
+	// A let bound to a view holds what the view borrows until its scope ends, read or not, so a change breaks something only
+	// where the view is read after it.
+	if views then d.readsAfter = true
 	let by = chosen(rng, from: LentBy.allCases)
 	// What the default or a temporary leaves is the parameter's to break, and this method returns the receiver's own.
 	let second = SecondArgument.variable if by == LentBy.receiver else chosen(rng, from: SecondArgument.allCases)
@@ -1586,28 +1615,28 @@ function lentParameterCase(d CaseDraw, helper String, number Count, calm bool) r
 		variable gives "{named}(s, b: t)"
 	end 'call'
 	var body = ["{kwLet} s = {lentArgument(shape, what: "lender")}"]
-	if by != LentBy.function then body.push("{kwVar} o = {owner}.make({made("own")})")
-	let ownChanged = "o.own = {made("changed")}"
+	if by != LentBy.function then body.push("{kwVar} o = {owner}.make({"[{made("own")}]" if views else made("own")})")
+	let ownChanged = "o.own = {"[{made("changed")}]" if views else made("changed")}"
 	if held then body.push("{introducer(d.changes and by != LentBy.receiver)} t = {lentArgument(shape, what: "held")}")
 	let change = onlyIf(held and d.changes, line: ownChanged.clone() if by == LentBy.receiver else "t = {lentArgument(shape, what: "changed")}")
 	if not bound 'statement'
-		body.push(readText(call))
+		body.push(readLent(shape, e: call))
 		body.append(change)
 	end 'statement' else 'kept'
-		body.push("{kwLet} r = {copiedIf(call, calm: calm)}")
+		body.push("{kwLet} r = {"{call}.toArray()" if calm and views else copiedIf(call, calm: calm)}")
 		if by == LentBy.method 'again'
-			body.push(readText("o.{helper}(s, b: s)"))
+			body.push(readLent(shape, e: "o.{helper}(s, b: s)"))
 			body.push(ownChanged)
 		end 'again'
 		if held 'variable'
-			body.push(readText("r"))
-			body.append(arranged(d, conflict: change, read: [readText("r")]))
+			body.push(readLent(shape, e: "r"))
+			body.append(arranged(d, conflict: change, read: [readLent(shape, e: "r")]))
 		end 'variable' else 'ended'
 			// The read is what shows that the argument is gone, so it is written whatever was drawn.
 			var reading = d.clone()
 			reading.readsAfter = true
 			body.push("{kwLet} other = {made("other")}")
-			body.append(arranged(reading, conflict: [readText("other")], read: [readText("r")]))
+			body.append(arranged(reading, conflict: [readText("other")], read: [readLent(shape, e: "r")]))
 		end 'ended'
 	end 'kept'
 	var facts = "returns {"b" if returnsSecond else "a"} {lentShapeText(shape)} {lentByText(by)}, b {secondArgumentText(second)}, {"bound to a let" if bound else "read in the call's statement"}"

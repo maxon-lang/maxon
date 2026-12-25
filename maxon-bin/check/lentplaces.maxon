@@ -4,14 +4,16 @@
 
 // LentFound is what the walk of one return finds: the positions the place may lie in, every where it lies in what the walk
 // cannot follow, which is every position, and apart where it may lie in no position and still be returned: a String literal,
-// a scalar's value, the default of an argument left out.
+// a scalar's value, the default of an argument left out. unjudged is whether it lies in what a method lends that is assumed to
+// lend by address (assumeUnjudged).
 type LentFound
 	var positions as ast.LentPositions
 	var every as bool
 	var apart as bool
+	var unjudged as bool
 
 	static function new() returns LentFound
-		return LentFound{positions: ast.LentPositions.create(0), every: false, apart: false}
+		return LentFound{positions: ast.LentPositions.create(0), every: false, apart: false, unjudged: false}
 	end 'new'
 end 'LentFound'
 
@@ -41,7 +43,7 @@ function decideLent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let modID = c.modID
 	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	var o = Ownership.make(checker, errs: diag.ErrorList.create(0))
-	lending = decideReading(o, p: p, ms: ms, lending: lending, returned: returned)
+	lending = decideReading(o, p: p, ms: ms, lending: lending, followed: isFollowed, returned: returned)
 	decideLentPlaces(o, p: p, ms: ms, lending: lending, returned: returned)
 	o.fn = ast.noFunc
 	c = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
@@ -49,41 +51,85 @@ end 'decideLent'
 
 // decideReading is the functions of lending without the methods that lend to be changed (ast.lendsToChange). A method that is
 // declared to lend so (ast.declaresLendToChange) lends to be read where some return may give what lies outside self
-// (liesOutsideSelf). The places of the module's functions grow from none meanwhile, as in decideLentPlaces, so that a call of
-// a method not decided yet says where its place lies and nothing of whether it may be changed.
-function decideReading(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.FuncIDList, returned LentReturnList) returns ast.FuncIDList
-	var asked = BoolIntMap.new()
+// (liesOutsideSelf). The places of the module's functions, and the methods found to lend to be read (Ownership.deciding), grow
+// from none meanwhile, and what a return finds only grows with them, so the order of the declarations changes nothing. A
+// call of a method that is not found to lend to be read says where its place lies and nothing of whether it may be changed.
+// followed are the functions of lending whose bodies are sound.
+function decideReading(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.FuncIDList, followed BoolIntMap, returned LentReturnList) returns ast.FuncIDList
 	for f in lending 'asked'
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-		if ast.declaresLendToChange(entry.result, selfConv: entry.selfConv) then asked.insert(f as Count, value: true)
+		if ast.declaresLendToChange(entry.result, selfConv: entry.selfConv) then o.deciding.insert(f as Count, value: false)
 	end 'asked'
-	if asked.isEmpty() then return lending.clone()
+	if o.deciding.isEmpty() then return lending.clone()
 	openLentPlaces(o, lending: lending)
-	var reading = BoolIntMap.new()
+	var unjudged = false
 	var grew = true
 	while grew 'passes'
 		grew = false
 		for r in returned 'each'
-			if not asked.has(r.fn as Count) 'read'
+			if not o.deciding.has(r.fn as Count) 'read'
 				if growLentPlaces(o, p: p, ms: ms, r: r) then grew = true
 				continue 'each'
 			end 'read'
 			o.fn = r.fn
 			for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: r.value) 'values'
-				var walk = summaryWalk(o, p: p, ms: ms, value: given.value, traces: true)
-				followReturnedValue(o, p: p, ms: ms, e: given.value, walk: walk)
-				if liesOutsideSelf(o, p: p, ms: ms, e: given.value, found: walk.found) then reading.insert(r.fn as Count, value: true)
-				if notePositions(o, f: r.fn, positions: walk.found.positions) then grew = true
+				let found = tracedValue(o, p: p, ms: ms, e: given.value)
+				unjudged = unjudged or found.unjudged
+				if not isFoundReading(o, f: r.fn) and liesOutsideSelf(o, p: p, ms: ms, e: given.value, found: found) 'reading'
+					o.deciding.insert(r.fn as Count, value: true)
+					grew = true
+				end 'reading'
+				if notePositions(o, f: r.fn, positions: found.positions) then grew = true
 			end 'values'
 		end 'each'
 	end 'passes'
+	assumeUnjudged(o, p: p, ms: ms, lending: lending, followed: followed, returned: returned, met: unjudged)
 	var read = ast.FuncIDList.create(0)
 	for f in lending 'decided'
-		if not asked.has(f as Count) or reading.has(f as Count) then read.push(f)
+		if not o.deciding.has(f as Count) or isFoundReading(o, f: f) or o.c.typing.facts.lendsPlace.has(f as Count) then read.push(f)
 		_ = o.c.typing.facts.lentFrom.remove(f as Count)
 	end 'decided'
+	o.deciding = BoolIntMap.new()
 	return read
 end 'decideReading'
+
+// isFoundReading is whether decideReading, which decides f, has found that it lends only to be read.
+function isFoundReading(o Ownership, f ast.FuncID) returns bool
+	return o.deciding.getOr(f as Count, fallback: false)
+end 'isFoundReading'
+
+// tracedValue is what the value e lies in that a method being decided returns, through each scalar to the place it is read from.
+function tracedValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns LentFound
+	var walk = summaryWalk(o, p: p, ms: ms, value: e, traces: true)
+	followReturnedValue(o, p: p, ms: ms, e: e, walk: walk)
+	return exchange(walk.found, value: LentFound.new())
+end 'tracedValue'
+
+// assumeUnjudged takes each method declared to lend to be changed that decideReading cannot judge to lend by address
+// (CallFacts.lendsPlace), as assumeLender does a method that takes self as a let, so that no use of what it lends is refused for
+// an error elsewhere: one whose body holds an error, and one that is not found to lend to be read and returns what such a
+// method lends. It records the places that the returns it can follow lie in, as it does of every function. met is whether
+// a return meets such a method of another module.
+function assumeUnjudged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.FuncIDList, followed BoolIntMap, returned LentReturnList, met bool)
+	var grew = met
+	for f in lending 'refused'
+		if not o.deciding.has(f as Count) or followed.has(f as Count) then continue 'refused'
+		o.c.typing.facts.lendsPlace.insert(f as Count, value: true)
+		grew = true
+	end 'refused'
+	while grew 'passes'
+		grew = false
+		for r in returned 'each'
+			if not o.deciding.has(r.fn as Count) or isFoundReading(o, f: r.fn) or o.c.typing.facts.lendsPlace.has(r.fn as Count) then continue 'each'
+			o.fn = r.fn
+			for given in ast.returnedValues(ms.tree(), typing: o.c.typing, e: r.value) 'values'
+				if not tracedValue(o, p: p, ms: ms, e: given.value).unjudged then continue 'values'
+				o.c.typing.facts.lendsPlace.insert(r.fn as Count, value: true)
+				grew = true
+			end 'values'
+		end 'each'
+	end 'passes'
+end 'assumeUnjudged'
 
 // liesOutsideSelf is whether what the walk of the returned value e found may lie outside self: in another position, or in none.
 // A scalar that the walk finds made in the function is a value, which a method that lends to be read may give; any other value

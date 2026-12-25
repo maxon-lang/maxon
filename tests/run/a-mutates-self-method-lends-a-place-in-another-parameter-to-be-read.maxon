@@ -1,7 +1,9 @@
 // A 'mutates self' method that returns a place in another parameter lends it to be read, and the result borrows that parameter and
 // not the receiver: through an extension of an interface, called on the type, on a type parameter and on the interface's value,
 // a second call changes the receiver while the element of the first is used. One that returns a place in 'self' on another
-// return borrows both, and one that gives a String literal or a scalar's value borrows nothing for it.
+// return borrows both, and one that gives a String literal or a scalar's value borrows nothing for it. A scalar's value that
+// another method of the module gives is passed on, whichever is declared first, and so is what a local lends of a parameter. A
+// view borrows what the returns lie in alone, too, from a method and a function.
 typealias Num = int(0 to 1000000)
 
 typealias Names = Array with String
@@ -61,9 +63,18 @@ type Counter implements Source
 		return self.last if self.next() > 100 else "a literal"
 	end 'word'
 
+	function passedOn(mutates self) returns borrowed Num
+		return self.nextTwice()
+	end 'passedOn'
+
 	function nextTwice(mutates self) returns borrowed Num
 		return try self.next() * 2 otherwise 0
 	end 'nextTwice'
+
+	function passedAgain(mutates self, most Num) returns borrowed Num
+		if self.at < most then return self.passedAgain(most - 1)
+		return self.passedOn()
+	end 'passedAgain'
 
 	function partOf(mutates self, mutates cell Cell) returns borrowed String
 		cell.n = self.next()
@@ -78,7 +89,32 @@ type Counter implements Source
 	function sliced(mutates self, names Names) returns borrowed ArrayView with String
 		return try names.slice(0, endIndex: self.next() + 1) otherwise panic("range")
 	end 'sliced'
+
+	function throughLocal(mutates self, names Names) returns borrowed ArrayView with String
+		_ = self.next()
+		var kept = Kept.make(names)
+		return kept.lent()
+	end 'throughLocal'
 end 'Counter'
+
+type Kept
+	var part as ArrayView with String
+	var tag as String
+
+	static function make(names Names) returns Self
+		return Self{part: names.slice(0, endIndex: names.count()), tag: "kept {names.count()}"}
+	end 'make'
+
+	function lent(mutates self) returns borrowed ArrayView with String
+		self.tag = "lent"
+		return self.part
+	end 'lent'
+end 'Kept'
+
+function slicedBy(mutates c Counter, names Names) returns borrowed ArrayView with String
+	_ = c.next()
+	return names.slice(0, endIndex: names.count())
+end 'slicedBy'
 
 function byParameter(mutates source S, items Names) uses S returns borrowed String where S implements Source
 	let first = try source.choose(items) otherwise panic("empty")
@@ -123,6 +159,12 @@ function main() returns ExitCode
 	print("{pair.0} {pair.1}\n")
 	var few = Counter.make()
 	print("{few.sliced(names).count()}\n")
+	let part = few.sliced(names)
+	let whole = slicedBy(few, names: names)
+	let local = few.throughLocal(names)
+	few = Counter.make()
+	print("{part.count()} {whole.count()} {local.count()}\n")
+	print("{few.passedOn()} {few.passedAgain(9)}\n")
 	print("{givenAway(c)} {first}\n")
 	return 0
 end 'main'
@@ -140,4 +182,6 @@ end 'main'
 //> seven 12
 //> seven seven
 //> 1
+//> 2 3 3
+//> 0 2
 //> 15 ann

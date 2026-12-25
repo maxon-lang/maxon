@@ -347,6 +347,11 @@ release's version as its heading when the release is cut.
 
 #### Loops, iterators and views
 
+- What a function `returns borrowed` borrows only the arguments that its `return`s lie in, a view and an iterator too, so a
+  `var` that holds such a view takes no view later of another argument (`E3927`): `var r = first(a, other: b)`, where
+  `first` returns only its first parameter, and then `r = b`. 0.7.0 compiled it, and held every argument until the
+  variable's scope ended.
+  Fix: declare a new variable for the second view.
 - What a value lent is not read past a `break` or other way out that leaves a call for a failure, where the value had moved into
   an earlier argument of that call and the failure drops it (`E3186`).
   Fix: bind a `.clone()` of what was lent before the call.

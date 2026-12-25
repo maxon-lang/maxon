@@ -383,7 +383,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/returned-places/error.branch-a-literal-lent-to-be-changed.maxon:17:21: 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = pick(...).clone()'
+error E2013: specs/returned-places/error.branch-a-literal-lent-to-be-changed.maxon:17:21: 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = pick(...).clone()'
 ```
 
 <!-- test: error.branch-a-change-of-either-parameter -->
@@ -1342,8 +1342,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3926: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:23:10: 'viewed' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
-error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:28:21: 'number' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = number(...).clone()'
-error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:29:21: 'made' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = made(...).clone()'
+error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:28:21: 'number' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = number(...).clone()'
+error E2013: specs/returned-places/error.let-a-scalar-lent-to-be-changed.maxon:29:21: 'made' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = made(...).clone()'
 ```
 
 <!-- test: error.for-over-a-local -->
@@ -2438,7 +2438,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/returned-places/error.cursor-a-scalar-of-a-record-that-owns-nothing.maxon:31:22: 'counter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = counter(...).clone()'
+error E2013: specs/returned-places/error.cursor-a-scalar-of-a-record-that-owns-nothing.maxon:31:22: 'counter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = counter(...).clone()'
 ```
 
 <!-- test: error.cursor-a-scalar-given-at-its-address-by-a-record-that-owns-nothing -->

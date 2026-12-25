@@ -777,7 +777,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:34:22: 'lentFrom' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = lentFrom(...).clone()'
+error E2013: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:34:22: 'lentFrom' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = lentFrom(...).clone()'
 ```
 
 <!-- test: error.the-subject-is-changed-in-the-arm-before-the-return -->
@@ -1183,7 +1183,7 @@ end 'main'
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:35:26: 'b' is part of the subject of its 'match': 'fromLetField' lends a place to be changed, and 'self.fixed' lies in the let field 'fixed', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:42:26: 'b' is part of the subject of its 'match': 'fromValue' returns a borrowed place, and that subject is a value made here, which nothing owns once it returns; return a place in 'self', or declare 'returns T' to give a value
 error E3926: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:49:26: 'b' is part of the subject of its 'match': 'fromFallback' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value
-error E2013: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:59:22: 'fromParameter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = fromParameter(...).clone()'
+error E2013: specs/lent-match-bindings/error.a-plain-binding-of-a-subject-that-cannot-be-lent-to-be-changed.maxon:59:22: 'fromParameter' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there, so what it gives cannot be passed to the 'mutates' parameter 'place'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = fromParameter(...).clone()'
 ```
 
 <!-- test: error.a-frozen-payload-itself-is-lent-to-be-changed -->

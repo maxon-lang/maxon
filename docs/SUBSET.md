@@ -915,8 +915,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   same ones, and each call asks its own arguments' types.
   Where no body decides (a call through a bound or an interface value) or the proof cannot follow a `return`, it borrows
   each of them, as a
-  `let` projection in Hylo borrows its `let` arguments. The body decides for a returned place alone: a value that holds
-  a borrow, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
+  `let` projection in Hylo borrows its `let` arguments. The body decides for what `returns borrowed` gives alone, a place or a
+  view: a value that holds a borrow and is given without it, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
   judged by the signature. Everywhere a place is held (an argument while later ones are evaluated, an operand, a for
   over it, a match binding of it) the result holds each of those, and an argument passed `mutates`, `consumes` or `sets`
   beside it that overlaps one is `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view
@@ -1001,13 +1001,18 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   changes the receiver, and the body says what it lends: `function choose(mutates self, items Array with T) uses T returns
   borrowed T` draws from `self` and gives an element of `items`. Such a `return` gives a place in another parameter, whatever its
   convention, or a value that lies in nothing and that a method lending to be read may give: a String literal or a
-  scalar's value, a cast of a number among them. The method is then under the laws of the first form: a `let` field, frozen
+  scalar's value, a cast of a number among them, and one that a method lending so gives. What the compiler cannot follow to
+  `self`, as what a caught error or a promise in a local borrows, counts as outside it. The method is then under the laws of the first form: a `let` field, frozen
   contents, a converted place and a tuple written in a `return` are lent to be read, each value is given where it lends, and
   a change through the lend is `E2013`. The result borrows what the returns lie in (`ast.lendsFrom`), and the receiver only
   where one of them lies in `self`: `choose` may be called again while an element that it gave is used, and a change of
   `items` meanwhile is `E3186`. The checker decides it of the module's methods together (`check.decideReading`), before the
-  passes that follow values, since one may give what another lends: a call of a method that is not decided says where its
-  place lies alone. It publishes with the module's facts the positions of each method that lends to be read, whatever they
+  passes that follow values, since one may give what another lends: a call of a method that is not found to lend to be read
+  says where its place lies alone, and each one found has the rest followed again until nothing more is found, so the order of
+  the declarations and a cycle of calls change nothing. A method whose body holds an error, and one that returns what such a
+  method lends and is not found to lend to be read, are taken to lend by address and borrow nothing for what is not known
+  (`check.assumeUnjudged`), so no call of them, no change through them and no conformance is refused for that error. A method whose
+  every `return` lies in `self` gives nothing that a method lending to be read lends (`E3926`). It publishes with the module's facts the positions of each method that lends to be read, whatever they
   are, and of none that lends to be changed (`ast.CallFacts.lentFrom`), so a body that starts or stops lending so has the
   modules that call it checked and lowered again.
 - **A place of a byte-sized type that a call lends by address is one byte wide** (`ir.lentInByte`): of a type that an array
@@ -1146,7 +1151,11 @@ and an index, and nothing counts references.
 
 - **What a value borrows.** A call that gives one borrows each managed place it is lent (`let` or `mutates`, the receiver
   among them), as `names.managed.createCursor()` borrows `names`, and carries what each argument that holds a borrow
-  borrows, the default of an argument it leaves out among them; a record literal carries what its fields borrow, the default
+  borrows, the default of an argument it leaves out among them. A call of a function that `returns borrowed` lends the value,
+  which borrows of those arguments the ones alone that some `return` may give a place of (`check.resultLenders`,
+  `ast.lendsFrom`), and of a method that lends to be changed the receiver alone: what the call stores in an argument, that
+  argument borrows already. So a `var` that a call gives a view takes no view later of an argument that no `return` gives
+  (`E3927`). A record literal carries what its fields borrow, the default
   of one it leaves out among them. `createIterator()` and `cursor()` return one as a function
   that `returns borrowed` returns a place, with no word for it in the signature. A union case with no payload borrows
   nothing, though another case of its union holds a borrow.

@@ -1454,11 +1454,16 @@ function letSelfCompiles(o Ownership, p ast.Project, ms ast.ModuleState, lender 
 	for link in lendingChain(o, ms: ms, call: lender) 'links'
 		if ast.declaresLendToChange(ownCall(o, node: link).result, selfConv: ownCall(o, node: link).selfConv) then return false
 	end 'links'
+	return not meetsChangingRequirement(o, p: p, ms: ms)
+end 'letSelfCompiles'
+
+// meetsChangingRequirement is whether the method being checked meets a requirement that takes 'mutates self'.
+function meetsChangingRequirement(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
 	let byExtension = requirementsMetByExtensions(o.c, p: p, ms: ms)
 	let met = requirementMetBy(o.c, p: p, ms: ms, fid: o.fn, byExtension: byExtension)
-	if not met.isSome() then return true
-	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.unwrap().sig).selfConv != ast.Convention.convMutates
-end 'letSelfCompiles'
+	if not met.isSome() then return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.unwrap().sig).selfConv == ast.Convention.convMutates
+end 'meetsChangingRequirement'
 
 // requireReturnedInPlace refuses the return, to be changed, of what is returned itself, e, where no place holds it: 'self'
 // that is not held in place, its value the address of the caller's words, or a payload that a match binds. A place that a
@@ -1507,6 +1512,10 @@ function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Node
 	return path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen
 end 'liesInFrozen'
 
+// givesOutsideSelf is what a refusal says that a return of a method declared to lend to be changed does, which so lends only to be
+// read (liesOutsideSelf).
+let givesOutsideSelf = "gives what does not lie in its 'self', or what the compiler cannot follow there"
+
 // failLentReadOnly refuses the place that call lends, which fnName returns to be changed, where the call lends it only to be
 // read. Where the receiver it lends from by address is part of a frozen value or lies in a let field, that is the reason,
 // through every call that lends the receiver in turn; otherwise the call is.
@@ -1536,7 +1545,13 @@ function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		end 'named'
 	end 'receiver'
 	let inner = projectionName(o, p: p, ms: ms, call: call)
-	refuseReturn(o, p: p, walk: walk.law, site: site, code: walk.law.code, msg: "'{walk.law.fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
+	let lends = "'{walk.law.fnName}' lends a place to be changed"
+	if not ast.declaresLendToChange(info.result, selfConv: info.selfConv) 'reader'
+		refuseReturn(o, p: p, walk: walk.law, site: site, code: walk.law.code, msg: "{lends}, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a method lends to be changed")
+		return
+	end 'reader'
+	let instead = "" if meetsChangingRequirement(o, p: p, ms: ms) else ", declare 'returns T' to give a value, or write '{walk.law.fnName}' as a function that takes its 'self' as a 'mutates' parameter, which lends only to be read"
+	refuseReturn(o, p: p, walk: walk.law, site: site, code: walk.law.code, msg: "{lends}, and '{inner}' lends this one only to be read, since a return of '{inner}' {givesOutsideSelf}; return a place in 'self' without that call{instead}")
 end 'failLentReadOnly'
 
 // failPlainBinding refuses the lend, to be changed, of what lies in the binding at the root of path, written without

@@ -1,0 +1,61 @@
+// What a 'mutates self' method lends is not known where its body holds an error, nor what one lends that passes it on, so
+// nothing is refused for it: not a second call while what the first gave is used, not a change through it, not a conformance,
+// not a place that only a method lending to be read may return beside it. A method that lends a place in 'self' too holds the
+// receiver for that.
+typealias Num = int(0 to 1000)
+
+typealias Names = Array with String
+
+interface Picks
+	function pick(mutates self, from Names) returns borrowed String
+end 'Picks'
+
+type Picker implements Picks
+	var at as Num
+	let fixed as String
+	var own as String
+
+	static function make() returns Self
+		return Self{at: 0, fixed: "fixed", own: "own"}
+	end 'make'
+
+	function passedOn(mutates self, from Names) returns borrowed String
+		if from.count() == 1 then return self.fixed
+		return self.passed(from)
+	end 'passedOn'
+
+	function passed(mutates self, from Names) returns borrowed String
+		return self.pick(from)
+	end 'passed'
+
+	function pick(mutates self, from Names) returns borrowed String
+		self.at = missing
+		return try from.get(0) otherwise panic("empty")
+	end 'pick'
+
+	function either(mutates self, from Names) returns borrowed String
+		if from.count() == 1 then return self.own
+		return self.passed(from)
+	end 'either'
+end 'Picker'
+
+function bump(mutates name String)
+	name = "changed"
+end 'bump'
+
+function main() returns ExitCode
+	var p = Picker.make()
+	let names = ["ann", "bob"] as Names
+	let picked = p.pick(names)
+	let passed = p.passed(names)
+	bump(p.pick(names))
+	bump(p.passed(names))
+	print("{picked} {passed}\n")
+	let either = p.either(names)
+	bump(p.either(names))
+	print("{either}\n")
+	return 0
+end 'main'
+
+// expect-error: E2004 at 32:13 containing Undefined variable 'missing'
+// expect-error: E3186 at 55:7 containing 'p' is lent to 'either'

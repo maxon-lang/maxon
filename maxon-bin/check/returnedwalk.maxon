@@ -105,11 +105,13 @@ function followLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if walk.law.changing and refusesLendToChange(o, p: p, ms: ms, e: e, call: call, site: site, walk: walk) then return
 	let result = ownType(o, node: call)
 	let info = sharedCall(o, node: call)
+	if isUnjudged(o, p: p, ms: ms, info: info) then walk.found.unjudged = true
 	if walk.traces and givesScalar(o, p: p, ms: ms, info: info, result: result) 'value'
 		walk.found.apart = true
 		return
 	end 'value'
-	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: result) and lendsAtAddress(o.c, p: p, ms: ms, info: info)
+	let atAddress = isDeciding(o, p: p, ms: ms, info: info) or lendsAtAddress(o.c, p: p, ms: ms, info: info)
+	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: result) and atAddress
 	// A scalar traced past givesScalar is given at its address, which lies in the lender itself.
 	let inPlace = walk.traces and not ast.lendsPlace(ms.types, reads: p.types, t: result)
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
@@ -122,12 +124,28 @@ function followLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 end 'followLent'
 
 // givesScalar is whether the call of info, whose result is of the type result, gives a scalar and not the place it is read from. A
-// method of the module that decideReading has not decided yet is followed to what it lends from.
+// method that decideReading decides gives one once it is found to lend to be read, and is followed to what it lends from until then.
 function givesScalar(o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID) returns bool
-	if ast.lendsPlace(ms.types, reads: p.types, t: result) or lendsAtAddress(o.c, p: p, ms: ms, info: info) then return false
-	let own = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).module == o.c.modID
-	return not own or not ast.declaresLendToChange(info.result, selfConv: info.selfConv)
+	if ast.lendsPlace(ms.types, reads: p.types, t: result) then return false
+	if isDeciding(o, p: p, ms: ms, info: info) then return isFoundReading(o, f: originOfCall(p, ms: ms, info: info))
+	return not lendsAtAddress(o.c, p: p, ms: ms, info: info)
 end 'givesScalar'
+
+// isDeciding is whether the call of info is of a method that decideReading decides now.
+function isDeciding(o Ownership, p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return not o.deciding.isEmpty() and o.deciding.has(originOfCall(p, ms: ms, info: info) as Count)
+end 'isDeciding'
+
+function originOfCall(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.FuncID
+	return ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: info.signature())
+end 'originOfCall'
+
+// isUnjudged is whether the call of info is of a method that an error keeps from being judged (assumeUnjudged): it lends by
+// address, though it is declared to lend to be changed and does not.
+function isUnjudged(o Ownership, p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	if not ast.declaresLendToChange(info.result, selfConv: info.selfConv) or callLendsToChange(o.c, p: p, ms: ms, info: info) then return false
+	return lendsReceiverByAddress(o.c, p: p, ms: ms, info: info)
+end 'isUnjudged'
 
 // followGiven follows e, which a call or a local is given: its place, or, where view says that it stands for that, what it
 // borrows.
@@ -275,8 +293,8 @@ end 'followHeld'
 
 // followMade is followHeld of e by the form it is written in. It follows from the typing alone every form that
 // addValueBorrows follows for the holds of the pass: a local borrows what it stands for does (standingOf), which for a var is a
-// superset of what the pass holds it to (requireHeldBy), and a value that a call makes what each argument of the call does,
-// by the signature.
+// superset of what the pass holds it to (requireHeldBy), and a value that a call makes what each argument of the call does
+// that the value may borrow from (resultLenders).
 function followMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
 	let n = placeThrough(o, ms: ms, e: e)
 	let path = pathOf(o, p: p, ms: ms, e: n)
@@ -347,7 +365,7 @@ function followMadeByCall(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		followHeld(o, p: p, ms: ms, e: receiver, site: site, walk: walk)
 		return
 	end 'copy'
-	for passed in callLenders(ms, e: e, call: call, receiver: receiver) 'lenders'
+	for passed in resultLenders(o, p: p, ms: ms, e: e, call: call, receiver: receiver) 'lenders'
 		match passed.lender 'lender'
 			written(value) then followArgument(o, p: p, ms: ms, arg: value, conv: passed.conv, site: site, walk: walk)
 			omitted(at, place) then meetBorrowedDefault(o, p: p, ms: ms, e: at, place: place, site: site, walk: walk)

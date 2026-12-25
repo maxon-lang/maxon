@@ -635,7 +635,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:13:10: 'firstMut' lends a place to be changed, and 'get' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends
+error E3926: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:13:10: 'firstMut' lends a place to be changed, and 'get' lends this one only to be read; lend a place in 'self', or one that a method lends to be changed
 error E2013: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:41:19: 'first' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = first(...).clone()'
 ```
 

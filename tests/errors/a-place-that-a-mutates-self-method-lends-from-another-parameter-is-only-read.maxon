@@ -1,6 +1,8 @@
 // A 'mutates self' method that may return a place in another parameter lends what it returns only to be read, on every return,
 // so a change through it is E2013. The result borrows what the returns lie in: the argument, which may not be changed or moved
-// while it is used, and the receiver only where another return lies in 'self'.
+// while it is used, and the receiver only where another return lies in 'self'. So does a view, until its scope ends, while an
+// error that holds a borrow may borrow whatever the call is lent. What a caught error borrows is not followed. A method each of
+// whose returns lies in 'self' does not lend what it is only lent to read.
 typealias Num = int(0 to 1000)
 
 typealias Names = Array with String
@@ -59,7 +61,50 @@ type Picker
 		let mine = Cell.make(self.at)
 		return cell if self.at > 5 else mine
 	end 'ofALocal'
+
+	function part(mutates self, from Names) returns borrowed ArrayView with String throws Held
+		self.next()
+		if from.count() == 9 then throw Held.names(try self.names.createIterator() otherwise panic("empty"))
+		return from.slice(0, endIndex: from.count())
+	end 'part'
+
+	function caught(mutates self) returns borrowed String
+		_ = try counted(self.names) otherwise (e) 'held'
+			match e 'e'
+				names(walk) then return walk.current()
+				plain then return try self.names.get(0) otherwise panic("empty")
+			end 'e'
+		end 'held'
+		return try self.names.get(0) otherwise panic("empty")
+	end 'caught'
 end 'Picker'
+
+type Owner
+	export var picker as Picker
+	export var names as Names
+
+	static function make() returns Self
+		return Self{picker: Picker.make(), names: ["owned"]}
+	end 'make'
+
+	function ownName(mutates self) returns borrowed String
+		return self.picker.name(self.names)
+	end 'ownName'
+end 'Owner'
+
+union Held implements Error
+	plain
+	names(walk ArrayIterator with String)
+end 'Held'
+
+function counted(names Names) returns Count throws Held
+	if names.count() == 9 then throw Held.names(try names.createIterator() otherwise panic("empty"))
+	return names.count()
+end 'counted'
+
+function bumpName(mutates name String)
+	name = "changed"
+end 'bumpName'
 
 function bump(mutates cell Cell)
 	cell.n = 2
@@ -72,6 +117,26 @@ end 'take'
 function madeNames() returns Names
 	return ["made"]
 end 'madeNames'
+
+function views()
+	var p = Picker.make()
+	bumpName(p.caught())
+	var lent = ["bob"] as Names
+	let part = try p.part(lent) otherwise panic("held")
+	p.next()
+	lent.push("cy")
+	print("{part.count()}\n")
+	_ = try p.part(lent) otherwise (e) 'failed'
+		p.names.clear()
+		match e 'e'
+			names(walk) then print("{walk.current()}\n")
+			plain then print("plain\n")
+		end 'e'
+		return
+	end 'failed'
+	var owner = Owner.make()
+	print("{owner.ownName()}\n")
+end 'views'
 
 function main() returns ExitCode
 	var p = Picker.make()
@@ -96,17 +161,22 @@ function main() returns ExitCode
 	print("{moved}\n")
 	let made = p.name(madeNames())
 	print("{made} {p.name(p.names)}\n")
+	views()
 	return 0
 end 'main'
 
-// expect-error: E3926 at 55:15 containing 'madeHere' returns a borrowed place, and this is a value made here, which nothing owns once it returns
-// expect-error: E3926 at 60:35 containing 'mine' lies in the local 'mine', which ends when 'ofALocal' returns
-// expect-error: E2013 at 80:2 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
-// expect-error: E2013 at 81:9 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
-// expect-error: E2013 at 82:2 containing 'given' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
-// expect-error: E2013 at 83:2 containing 'either' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
-// expect-error: E3186 at 85:2 containing 'cells' is lent to 'picked'
-// expect-error: E3186 at 88:2 containing 'p' is lent to 'both'
-// expect-error: E3186 at 91:2 containing 'cell' is lent to 'again'
-// expect-error: E3186 at 95:15 containing 'names' is lent to 'moved'
-// expect-error: E3927 at 97:20 containing 'made' is bound to what 'name' lends from this value, which ends with the statement, so 'made' would outlive it
+// expect-error: E3926 at 57:15 containing 'madeHere' returns a borrowed place, and this is a value made here, which nothing owns once it returns
+// expect-error: E3926 at 62:35 containing 'mine' lies in the local 'mine', which ends when 'ofALocal' returns
+// expect-error: E3926 at 91:22 containing 'name' lends this one only to be read, since a return of 'name' gives what does not lie in its 'self', or what the compiler cannot follow there; return a place in 'self' without that call
+// expect-error: E2013 at 123:13 containing 'caught' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self', or what the compiler cannot follow there
+// expect-error: E3186 at 127:2 containing 'lent' is borrowed by 'part'
+// expect-error: E3186 at 130:5 containing 'p' is borrowed by 'e'
+// expect-error: E2013 at 145:2 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 146:9 containing 'pick' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 147:2 containing 'given' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E2013 at 148:2 containing 'either' returns a borrowed place to be read, since a return of it gives what does not lie in its 'self'
+// expect-error: E3186 at 150:2 containing 'cells' is lent to 'picked'
+// expect-error: E3186 at 153:2 containing 'p' is lent to 'both'
+// expect-error: E3186 at 156:2 containing 'cell' is lent to 'again'
+// expect-error: E3186 at 160:15 containing 'names' is lent to 'moved'
+// expect-error: E3927 at 162:20 containing 'made' is bound to what 'name' lends from this value, which ends with the statement, so 'made' would outlive it
