@@ -8765,9 +8765,10 @@ guard for calls that make no check. The rest runs on the worker's stack, as Go's
   finds a bracketed call begun stops nothing: the scheduler switches straight back, with the green thread on its thread and its processor.
   Any other puts the green thread on the global run queue. The link bounds what the judgement and its calls take of the worker's stack
   (`asyncPreemptJudgeBytes`), and refuses a recursion under it.
-- **The record** of a green thread that is stopped so says that the stub's frame is on its stack (`greenStoppedOffset`), from the stop until
-  it runs again. `keepStopped` and `resumeStopped` keep its heap's figures and its CPU clock over that time, as `switchToScheduler` does for
-  one that switches by itself.
+- **The record** of a green thread that is stopped so says that the stub's frame is on its stack, from the stop until it runs again. It says so in
+  the word that takes its code's result once it has finished (`greenResultOffset`), so the stop has no word of its own that every switch to a
+  green thread would read. `keepStopped` and `resumeStopped` keep its heap's figures and its CPU clock over that time, as `switchToScheduler`
+  does for one that switches by itself.
 - **The vector registers.** x64's frame holds xmm0 to xmm15 whole. The upper halves of the ymm registers are in no code that may be stopped:
   only the runtime's module names a 256-bit vector, its own code is never stopped, and the backend marks no function of a test of the
   runtime's that holds one as stoppable (`encodeX64Function`). arm64's v0 to v31 take 512 bytes, so the stub saves them in the thread's block
