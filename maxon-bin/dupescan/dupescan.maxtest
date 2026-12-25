@@ -956,7 +956,7 @@ test 'a group whose every place lies in a different place of another is not repo
 	placeSets.push(regionsOf([0, 10, 20, 30]))
 	placeSets.push(regionsOf([2, 8, 31, 35]))
 	var kept = ""
-	for i in undominatedSets(c, placeSets: placeSets) 'kept'
+	for i in undominatedSets(placeSets) 'kept'
 		kept = "{kept} {i}"
 	end 'kept'
 	if kept != " 1 2" then panic("dupescan: the sets kept are{kept}")
@@ -1952,8 +1952,8 @@ function handGroups(c Corpus, copies Verifieds, least Count) returns Groups
 	return traversedGroups(c, copies: copies, least: least, traversal: Traversal.ascending)
 end 'handGroups'
 
-// traversedGroups is the groups of the copies handed over in the traversal's order (traversedCopies), the clique search's
-// roots, the sets judged and each narrowing's steps taken in that order too.
+// traversedGroups is the groups of the copies handed over in the traversal's order (traversedCopies), each narrowing's
+// steps taken in that order too.
 function traversedGroups(c Corpus, copies Verifieds, least Count, traversal Traversal) returns Groups
 	return groupsOf(c, periodic: emptyPeriodic(), verified: traversedCopies(copies, traversal: traversal), families: PlaceSets.create(0), options: Options.make(least, similarity: alikeEnough), spread: Spread.make(workChunks, workers: everyProcessor(), traversal: traversal))
 end 'traversedGroups'
@@ -2229,7 +2229,7 @@ end 'uncoveredCopies'
 
 // oracleShown is the places of the search's groups of the copies, held to those bruteGroups finds, to each copy no other
 // holds lying whole inside two places of one of them (no stretch counts one period here), and to the same groups with the
-// copies, roots and steps in the other order.
+// copies and steps in the other order.
 function oracleShown(c Corpus, copies Verifieds, least Count) returns String
 	let found = coveredShown(c, copies: copies, least: least)
 	let brute = handShown(c, placeSets: bruteGroups(c, copies: copies, least: least))
@@ -2429,8 +2429,8 @@ function traversedCopies(copies Verifieds, traversal Traversal) returns Verified
 end 'traversedCopies'
 
 // A guard: the copies' order is their positions', whatever order the search is handed them in, a copy another holds too,
-// and the groups are the maximal sets that are one, whatever order the roots, the sets and the narrowing's steps take.
-test 'copies handed over, roots taken, sets judged and places narrowed in another order make the same groups'
+// and the groups are the same whatever order the narrowing's steps take.
+test 'copies handed over and places narrowed in another order make the same groups'
 	let c = handCorpus(handUnits)
 	var copies = handCopies(c, specs: handSpecs)
 	copies.append(handCopies(c, specs: [0, 5, 25, 1, 5, 25]))
@@ -2440,7 +2440,7 @@ test 'copies handed over, roots taken, sets judged and places narrowed in anothe
 		let otherShown = shownGroups(traversedGroups(c, copies: copies, least: fewTokens, traversal: traversal))
 		if forwardShown != otherShown then panic("dupescan: the groups are{forwardShown} ascending and{otherShown} {traversal}")
 	end 'orders'
-end 'copies handed over, roots taken, sets judged and places narrowed in another order make the same groups'
+end 'copies handed over and places narrowed in another order make the same groups'
 
 // shownCopies is each copy as its two ends, unit:start-limit in tokens, in order.
 function shownCopies(copies Verifieds) returns String
@@ -2592,22 +2592,31 @@ end 'three copies of one stretch each in three callables and a short copy inside
 // unlikeMembers is how many units share one copy each with every other, a unit unlike them all besides.
 let unlikeMembers = 20 as Count
 
-// A guard: the set with the unlike unit is no group, nor is any of its subsets that holds it, and only the cores that
-// decide so keep the search from trying each of those subsets.
-test 'a unit whose copy toward each of twenty others is less alike at its place than they are leaves the twenty one group'
-	let c = handCorpus(forward(unlikeMembers, by: 1))
+// unlikeCopies is a copy between every two units from 1 through members, and one of each with unit 0, less alike at the
+// place the others leave it.
+function unlikeCopies(c Corpus, members Count) returns Verifieds
 	var copies = Verifieds.create(0)
-	var expected = StringArray.create(0)
-	var twenty = ""
-	for i in 1 to unlikeMembers 'members'
+	for i in 1 to members 'members'
 		var matches = diagonal(c, a: handRegion(c, callable: 0, from: 0, until: 20), b: handRegion(c, callable: i, from: 0, until: 20))
 		matches.append(diagonal(c, a: handRegion(c, callable: 0, from: 60, until: 80), b: handRegion(c, callable: i, from: 20, until: 40)))
 		copies.push(Verified.make(handRegion(c, callable: 0, from: 0, until: 80), b: handRegion(c, callable: i, from: 0, until: 40), unitA: 0, unitB: i, matches: matches))
-		expected.push(" u0:0-80 u{i}:0-40")
-		twenty = "{twenty} u{i}:0-40"
-		for j in forward(i, by: 1) to unlikeMembers 'others'
+		for j in forward(i, by: 1) to members 'others'
 			copies.append(handCopies(c, specs: [i, 0, 40, j, 0, 40]))
 		end 'others'
+	end 'members'
+	return copies
+end 'unlikeCopies'
+
+// A guard: the set with the unlike unit is no group, nor is any of its subsets that holds it, and the unlike unit takes
+// none of the others with it.
+test 'a unit whose copy toward each of twenty others is less alike at its place than they are leaves the twenty one group'
+	let c = handCorpus(forward(unlikeMembers, by: 1))
+	let copies = unlikeCopies(c, members: unlikeMembers)
+	var expected = StringArray.create(0)
+	var twenty = ""
+	for i in 1 to unlikeMembers 'members'
+		expected.push(" u0:0-80 u{i}:0-40")
+		twenty = "{twenty} u{i}:0-40"
 	end 'members'
 	expected.push(twenty)
 	expected.sortBy(function(x String, y String) gives x.compare(y))
@@ -2618,6 +2627,171 @@ test 'a unit whose copy toward each of twenty others is less alike at its place 
 	let found = coveredShown(c, copies: copies, least: fewTokens)
 	if found != shown then panic("dupescan: the groups are{found}")
 end 'a unit whose copy toward each of twenty others is less alike at its place than they are leaves the twenty one group'
+
+// GraphPairs is a graph of units, each two of them joined by one copy or by none, so that each unit is one site.
+type GraphPairs
+	var units as Count
+	var pairs as Pairs
+
+	static function make(units Count, consumes pairs Pairs) returns GraphPairs
+		return GraphPairs{units: units, pairs: pairs}
+	end 'make'
+
+	function joins(a Count, b Count) returns bool
+		for pair in pairs 'pairs'
+			if (pair.tail == a and pair.head == b) or (pair.tail == b and pair.head == a) then return true
+		end 'pairs'
+		return false
+	end 'joins'
+
+	// isClique is whether every two of the units are joined.
+	function isClique(set Links) returns bool
+		for i in 0 upto set.count() 'first'
+			for j in forward(i, by: 1) upto set.count() 'second'
+				if not self.joins(table.itemAt(set, at: i), b: table.itemAt(set, at: j)) then return false
+			end 'second'
+		end 'first'
+		return true
+	end 'isClique'
+
+	// maximalCliques is every maximal set of two or more units every two of which are joined, each subset tried.
+	function maximalCliques() returns Vertices
+		var cliques = Vertices.create(0)
+		for mask in 1 upto powerOfTwo(units) 'subsets'
+			let set = subsetOf(table.placesUpTo(units), mask: mask)
+			if set.count() > 1 and self.isClique(set) then cliques.push(set)
+		end 'subsets'
+		var maximal = Vertices.create(0)
+		for set in cliques 'maximal'
+			if not inLarger(set, among: cliques) then maximal.push(set.clone())
+		end 'maximal'
+		return maximal
+	end 'maximalCliques'
+
+	function copies(c Corpus) returns Verifieds
+		var copies = Verifieds.create(0)
+		for pair in pairs 'pairs'
+			copies.append(handCopies(c, specs: [pair.tail, 0, 40, pair.head, 0, 40]))
+		end 'pairs'
+		return copies
+	end 'copies'
+
+	// reported is the units of each group a search of the copies reports.
+	function reported(c Corpus) returns Vertices
+		var found = Vertices.create(0)
+		for g in handGroups(c, copies: self.copies(c), least: fewTokens) 'groups'
+			var set = Links.create(0)
+			for p in g.places 'places'
+				set.push(c.callableHolding(p.region.start))
+			end 'places'
+			set.sortBy(function(x Count, y Count) gives table.countOrder(x, b: y))
+			found.push(set)
+		end 'groups'
+		return found
+	end 'reported'
+end 'GraphPairs'
+
+// everyTwo is every two of the units.
+function everyTwo(units Count) returns Pairs
+	var pairs = Pairs.create(0)
+	for a in 0 upto units 'first'
+		for b in forward(a, by: 1) upto units 'second'
+			pairs.push(Pair.make(a, head: b))
+		end 'second'
+	end 'first'
+	return pairs
+end 'everyTwo'
+
+// randomGraph joins each two of the units with a chance of tenths in ten, by the next numbers of Park and Miller's
+// generator.
+function randomGraph(units Count, tenths Count, mutates state Count) returns GraphPairs
+	var pairs = Pairs.create(0)
+	for pair in everyTwo(units) 'pairs'
+		state = try state * 48271 mod 2147483647 otherwise panic("dupescan: a random number past a count")
+		if state / 64 mod 10 < tenths then pairs.push(pair.clone())
+	end 'pairs'
+	return GraphPairs.make(units, pairs: pairs)
+end 'randomGraph'
+
+function holdsClique(groups Vertices, set Links) returns bool
+	for group in groups 'groups'
+		if isSubset(set, of: group) then return true
+	end 'groups'
+	return false
+end 'holdsClique'
+
+// graphFindings is how the groups of a graph's copies break the promise of the cover: a joined pair in no group, a group
+// with two units no copy joins, more groups than pairs, or, where the maximal cliques are no more than the groups, other
+// groups than those.
+function graphFindings(c Corpus, graph GraphPairs) returns String
+	let groups = graph.reported(c)
+	var findings = ""
+	for pair in graph.pairs 'pairs'
+		var covered = false
+		for set in groups 'groups'
+			if set.contains(pair.tail) and set.contains(pair.head) then covered = true
+		end 'groups'
+		if not covered then findings = "{findings} the pair {pair.tail} {pair.head} is in no group"
+	end 'pairs'
+	for set in groups 'cliques'
+		if not graph.isClique(set) then findings = "{findings} a group holds two units no copy joins"
+	end 'cliques'
+	if groups.count() > graph.pairs.count() then findings = "{findings} {groups.count()} groups of {graph.pairs.count()} pairs"
+	let every = graph.maximalCliques()
+	for set in every 'every'
+		if every.count() <= groups.count() and not holdsClique(groups, set: set) then findings = "{findings} a maximal clique of {set.count()} units is no group"
+	end 'every'
+	return findings
+end 'graphFindings'
+
+let graphUnits = 9 as Count
+
+test 'the groups of random graphs of copies cover each joined pair with cliques no more than the pairs, and are the maximal cliques where those are no more'
+	let c = handCorpus(graphUnits)
+	var state = 20261225 as Count
+	for tenths in 2 to 9 'densities'
+		for _ in 0 upto 6 'graphs'
+			let graph = randomGraph(graphUnits, tenths: tenths, state: state)
+			let findings = graphFindings(c, graph: graph)
+			if findings != "" then panic("dupescan: at {tenths} pairs in ten,{findings}")
+		end 'graphs'
+	end 'densities'
+end 'the groups of random graphs of copies cover each joined pair with cliques no more than the pairs, and are the maximal cliques where those are no more'
+
+// apartInTwos joins every two of the units but each even one with the next, as rows a generator writes are: its maximal
+// cliques take one unit of each two, so there are two to the power of half the units.
+function apartInTwos(units Count) returns GraphPairs
+	var pairs = Pairs.create(0)
+	for pair in everyTwo(units) 'pairs'
+		if pair.tail / 2 != pair.head / 2 then pairs.push(pair.clone())
+	end 'pairs'
+	return GraphPairs.make(units, pairs: pairs)
+end 'apartInTwos'
+
+test 'units every two of which are copies but one pair in each two make groups that grow with the units, not with the cliques'
+	for units in [12, 20] 'sizes'
+		let c = handCorpus(units)
+		let groups = apartInTwos(units).reported(c).count()
+		if groups > units then panic("dupescan: {units} units make {groups} groups")
+	end 'sizes'
+end 'units every two of which are copies but one pair in each two make groups that grow with the units, not with the cliques'
+
+// judgedSets is how many sets the cover of the copies judges.
+function judgedSets(c Corpus, copies Verifieds) returns Count
+	let kept = copiesOf(copies)
+	let sites = sitesOf(c, copies: kept, least: fewTokens)
+	let links = SiteLinks.of(c, sites: sites, copies: kept, least: fewTokens, traversal: Traversal.ascending)
+	return coverOf(c, periodic: emptyPeriodic(), sites: sites, copies: kept, links: links, options: Options.make(fewTokens, similarity: alikeEnough)).judged
+end 'judgedSets'
+
+test 'the sets judged for a unit unlike each of the others grow with the pairs, not with the subsets of the others'
+	for members in [10, 20] 'sizes'
+		let c = handCorpus(forward(members, by: 1))
+		let judged = judgedSets(c, copies: unlikeCopies(c, members: members))
+		let pairs = members * (members + 1) / 2
+		if judged > pairs * 2 then panic("dupescan: {members} units and one unlike them, {pairs} pairs, judge {judged} sets")
+	end 'sizes'
+end 'the sets judged for a unit unlike each of the others grow with the pairs, not with the subsets of the others'
 
 // reportOf is each group's figures and places with theirs, as a scan reports them.
 function reportOf(groups Groups) returns String
@@ -2633,8 +2807,8 @@ function reportOf(groups Groups) returns String
 end 'reportOf'
 
 // scanFindings is what the scan of the texts breaks: each copy it verifies, no other holding it, whose ends do not each lie
-// wholly inside a distinct place of one group it reports, and its report when the copies, the roots, the sets and the
-// narrowing's steps taken in another order report otherwise.
+// wholly inside a distinct place of one group it reports, and its report when the copies and the narrowing's steps taken in
+// another order report otherwise.
 function scanFindings(texts StringArray, options Options) returns String
 	var c = parsedCorpusOf(numberedPaths(texts), texts: texts)
 	let found = verificationOf(c, options: options, spread: everySpread())

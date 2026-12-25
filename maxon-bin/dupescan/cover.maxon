@@ -1,0 +1,526 @@
+// Cover: the groups of three or more sites, as a cover of the pairs of sites a copy joins. Rows a generator writes join
+// nearly every two of their sites, and the sets every two of which are joined then number exponentially in the sites, so
+// they are never listed: each joined pair, in the order of its sites, that no set found before holds has one set grown
+// from it. Each pair is thus in a set where the search finds it one, and there are no more sets than pairs.
+
+// leastSites is the fewest sites a group of sites holds: a kept copy is a group of its two ends by itself.
+let leastSites = 3 as Count
+
+// Cover is the found sets of sites that are groups, and how many sets were judged for them.
+type Cover
+	var measured as Measured
+	var judged as Count
+
+	static function make(consumes measured Measured, judged Count) returns Cover
+		return Cover{measured: measured, judged: judged}
+	end 'make'
+end 'Cover'
+
+// coverOf is the cover of the joined pairs by sets that are a group, but a set another found one holds.
+function coverOf(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, options Options) returns Cover
+	var growth = Growth.of(links)
+	var found = Vertices.create(0)
+	var groups = SiteGroups.create(0)
+	for u in 0 upto sites.count() 'sites'
+		for arc in growth.arcs.firstOf(u) upto growth.arcs.limitOf(u) 'joined'
+			let v = growth.arcs.headAt(arc)
+			if v < u or table.itemAt(growth.held, at: arc) then continue 'joined'
+			let holding = groupHolding(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options, growth: growth, pair: Pair.make(u, head: v))
+			if not holding.isSome() then continue 'joined'
+			let group = holding.unwrap()
+			growth.hold(group.set.members)
+			found.push(group.set.members.clone())
+			groups.push(group)
+		end 'joined'
+	end 'sites'
+	var measured = Measured.new()
+	for k in maximalSets(found, vertices: sites.count(), least: leastSites) 'kept'
+		let group = table.itemAt(groups, at: k)
+		measured.add(group.places.clone(), group: group.group.clone(), family: false)
+	end 'kept'
+	return Cover.make(measured, judged: growth.judged)
+end 'coverOf'
+
+// groupHolding is a set of three or more sites that is a group and holds the pair. The largest set the growth reaches is
+// judged first. One that is no group has the members that make it none left out and is grown again, since the others'
+// places are wider without them, and one the search ends at is offered what it left out. Where that ends at the pair alone,
+// each set of the pair and one site more is tried, and offered every other.
+function groupHolding(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, options Options, mutates growth Growth, pair Pair) returns Option with SiteGroup
+	let common = growth.commonOf(pair)
+	var leftOut = Links.create(0)
+	while common.count() > leftOut.count() 'tries'
+		let set = grownSet(c, sites: sites, copies: copies, links: links, least: options.minTokens, growth: growth, pair: pair, among: common, but: leftOut)
+		if set.members.count() < leastSites then break 'tries'
+		match consumes judgedSet(c, periodic: periodic, copies: copies, links: links, growth: growth, set: set, options: options) 'verdict'
+			grouped(group) then return Option.some(offered(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options, growth: growth, group: group, more: leftOut))
+			unalike(pairs) then leftOut.append(unalikeMembers(set.members, unalike: pairs, pair: pair))
+			undersized(first, others) then leftOut.append(undersizedMembers(set.members, first: first, others: others, pair: pair))
+		end 'verdict'
+	end 'tries'
+	let start = pairSet(c, sites: sites, copies: copies, links: links, growth: growth, pair: pair, least: options.minTokens)
+	if not start.isSome() then return Option.none
+	let two = start.unwrap()
+	for v in common 'thirds'
+		let three = groupWith(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options, growth: growth, set: two, v: v)
+		if three.isSome() then return Option.some(offered(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options, growth: growth, group: three.unwrap(), more: common))
+	end 'thirds'
+	return Option.none
+end 'groupHolding'
+
+// offered is the set's group with each of more's sites, in order, that is joined to every member and leaves it a group.
+function offered(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, options Options, mutates growth Growth, consumes group SiteGroup, more Links) returns SiteGroup
+	var best = group
+	for v in more 'more'
+		if holds(best.set.members, v: v) or not growth.joinsAll(v, set: best.set.members) then continue 'more'
+		let wider = groupWith(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options, growth: growth, set: best.set, v: v)
+		if wider.isSome() then best = wider.unwrap()
+	end 'more'
+	return best
+end 'offered'
+
+// groupWith is the group of the set with the site v, joined to every member, if that is one.
+function groupWith(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, options Options, mutates growth Growth, set SiteSet, v Count) returns Option with SiteGroup
+	let larger = widened(c, sites: sites, copies: copies, links: links, growth: growth, set: set, v: v, least: options.minTokens)
+	if not larger.isSome() then return Option.none
+	return match consumes judgedSet(c, periodic: periodic, copies: copies, links: links, growth: growth, set: larger.unwrap(), options: options) 'verdict'
+		grouped(group) gives Option.some(group)
+		unalike(_) gives Option.none
+		undersized(_, _) gives Option.none
+	end 'verdict'
+end 'groupWith'
+
+// unalikeMembers is members of the set to leave out so that no two unalike ones stay, but the pair's two: the member unalike
+// the most others first, since one site unlike all the rest must not take them with it, the last of those.
+function unalikeMembers(members Links, unalike Pairs, pair Pair) returns Links
+	var out = Links.create(0)
+	var unalikeTo = Links.create(members.count())
+	var gone = Flags.create(members.count())
+	for two in unalike 'counts'
+		table.countUp(unalikeTo, at: two.tail)
+		table.countUp(unalikeTo, at: two.head)
+	end 'counts'
+	while true 'members'
+		var most = 0 as Count
+		var worst = 0 as Count
+		for i in 0 upto members.count() 'worst'
+			let v = table.itemAt(members, at: i)
+			if v == pair.tail or v == pair.head or table.itemAt(unalikeTo, at: i) == 0 or table.itemAt(unalikeTo, at: i) < most then continue 'worst'
+			most = table.itemAt(unalikeTo, at: i)
+			worst = i
+		end 'worst'
+		if most == 0 then break 'members'
+		out.push(table.itemAt(members, at: worst))
+		table.setItemAt(gone, at: worst, value: true)
+		table.setItemAt(unalikeTo, at: worst, value: 0)
+		for two in unalike 'partners'
+			if two.tail != worst and two.head != worst then continue 'partners'
+			let partner = two.head if two.tail == worst else two.tail
+			if table.itemAt(gone, at: partner) then continue 'partners'
+			table.setItemAt(unalikeTo, at: partner, value: backward(table.itemAt(unalikeTo, at: partner), by: 1))
+		end 'partners'
+	end 'members'
+	if out.count() > 0 then return out
+	return laterHalf(members, pair: pair)
+end 'unalikeMembers'
+
+// undersizedMembers is members of the set to leave out, but the pair's two, when the sites others are under the size
+// against its first place: those others, or the first where most of the set is under the size against it.
+function undersizedMembers(members Links, first Count, others Links, pair Pair) returns Links
+	var out = Links.create(0)
+	for v in others 'others'
+		if v != pair.tail and v != pair.head then out.push(v)
+	end 'others'
+	let most = forward(others.count(), by: others.count()) >= members.count()
+	if first != pair.tail and first != pair.head and (most or out.count() == 0) 'first'
+		out.truncate(0)
+		out.push(first)
+	end 'first'
+	if out.count() > 0 then return out
+	return laterHalf(members, pair: pair)
+end 'undersizedMembers'
+
+// laterHalf is the later half of the members but the pair's two: the pair itself fails at the places the others leave it,
+// and halving them widens those places in few tries.
+function laterHalf(members Links, pair Pair) returns Links
+	var rest = Links.create(0)
+	for v in members 'rest'
+		if v != pair.tail and v != pair.head then rest.push(v)
+	end 'rest'
+	return table.itemsFrom(rest, from: rest.count() / 2)
+end 'laterHalf'
+
+// Growth is the sites' graph, which of its arcs a found set holds, and what growing a set fills, each a flat list over the
+// sites kept from one set to the next: whether a site is a candidate, how many candidates it is joined to, how many of the
+// set's members it is joined to by an arc no found set holds, and whether the site taken last is joined to it.
+type Growth
+	var arcs as Arcs
+	var held as Flags
+	var candidate as Flags
+	var joinedTo as Links
+	var unheldTo as Links
+	var beside as Flags
+	var settled as Settled
+	var judged as Count
+
+	static function of(links SiteLinks) returns Growth
+		let arcs = links.arcs.clone()
+		let n = arcs.vertices()
+		let held = Flags.create(arcs.heads.count())
+		return Growth{arcs: arcs, held: held, candidate: Flags.create(n), joinedTo: Links.create(n), unheldTo: Links.create(n), beside: Flags.create(n), settled: Settled.new(links.links.count()), judged: 0}
+	end 'of'
+
+	// commonOf is the sites joined to both of the pair, in order.
+	function commonOf(pair Pair) returns Links
+		var common = Links.create(0)
+		var at = arcs.firstOf(pair.head)
+		let limit = arcs.limitOf(pair.head)
+		for k in arcs.firstOf(pair.tail) upto arcs.limitOf(pair.tail) 'joined'
+			let v = arcs.headAt(k)
+			while at < limit and arcs.headAt(at) < v 'skip'
+				at = forward(at, by: 1)
+			end 'skip'
+			if at < limit and arcs.headAt(at) == v then common.push(v)
+		end 'joined'
+		return common
+	end 'commonOf'
+
+	function joinsAll(v Count, set Links) returns bool
+		for w in set 'members'
+			if not arcs.joins(v, w: w) then return false
+		end 'members'
+		return true
+	end 'joinsAll'
+
+	// hold marks the arcs of every two members of the set held.
+	function hold(mutates self, set Links)
+		for s in set 'first'
+			for t in set 'second'
+				if s != t then table.setItemAt(held, at: arcs.arcOf(s, w: t), value: true)
+			end 'second'
+		end 'first'
+	end 'hold'
+
+	// open makes the sites the candidates for a set of the pair.
+	function open(mutates self, sites Links, pair Pair)
+		for v in sites 'candidates'
+			table.setItemAt(candidate, at: v, value: true)
+		end 'candidates'
+		for v in sites 'joined'
+			var n = 0 as Count
+			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'heads'
+				if table.itemAt(candidate, at: arcs.headAt(k)) then n = forward(n, by: 1)
+			end 'heads'
+			table.setItemAt(joinedTo, at: v, value: n)
+			table.setItemAt(unheldTo, at: v, value: 0)
+		end 'joined'
+		self.countUnheld(pair.tail)
+		self.countUnheld(pair.head)
+	end 'open'
+
+	// countUnheld counts the member's arcs that no found set holds to the candidates.
+	function countUnheld(mutates self, member Count)
+		for k in arcs.firstOf(member) upto arcs.limitOf(member) 'heads'
+			if table.itemAt(candidate, at: arcs.headAt(k)) and not table.itemAt(held, at: k) then table.countUp(unheldTo, at: arcs.headAt(k))
+		end 'heads'
+	end 'countUnheld'
+
+	// next is, of the sites, the candidate that brings the set the most arcs no found set holds, which keeps the sets few, of
+	// those the one joined to the most other candidates, and the first of those.
+	function next(sites Links) returns Option with Count
+		var best = Option.none as Option with Count
+		var unheld = 0 as Count
+		var joined = 0 as Count
+		for v in sites 'candidates'
+			if not table.itemAt(candidate, at: v) then continue 'candidates'
+			let mine = table.itemAt(unheldTo, at: v)
+			if best.isSome() and (mine < unheld or (mine == unheld and table.itemAt(joinedTo, at: v) <= joined)) then continue 'candidates'
+			best = Option.some(v)
+			unheld = mine
+			joined = table.itemAt(joinedTo, at: v)
+		end 'candidates'
+		return best
+	end 'next'
+
+	function close(mutates self, v Count)
+		table.setItemAt(candidate, at: v, value: false)
+		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'heads'
+			let w = arcs.headAt(k)
+			if table.itemAt(candidate, at: w) then table.setItemAt(joinedTo, at: w, value: backward(table.itemAt(joinedTo, at: w), by: 1))
+		end 'heads'
+	end 'close'
+
+	// take closes the site and, of the sites, each candidate not joined to it.
+	function take(mutates self, v Count, sites Links)
+		self.close(v)
+		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'beside'
+			table.setItemAt(beside, at: arcs.headAt(k), value: true)
+		end 'beside'
+		for w in sites 'apart'
+			if table.itemAt(candidate, at: w) and not table.itemAt(beside, at: w) then self.close(w)
+		end 'apart'
+		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'reset'
+			table.setItemAt(beside, at: arcs.headAt(k), value: false)
+		end 'reset'
+		self.countUnheld(v)
+	end 'take'
+end 'Growth'
+
+// Settled is, of each link, the two places the link's copy last mapped whole onto each other, and how alike they are once
+// that was asked: a site has the same place in most of the sets that hold it, and the matches of two places are long.
+type Settled
+	var first as Regions
+	var second as Regions
+	var asked as Flags
+	var similarity as Links
+
+	static function new(links Count) returns Settled
+		return Settled{first: noPlaces(links), second: noPlaces(links), asked: Flags.create(links), similarity: Links.create(links)}
+	end 'new'
+
+	function holds(link Count, p Region, q Region) returns bool
+		return regionOrder(table.itemAt(first, at: link), y: p) == Ordering.equalTo and regionOrder(table.itemAt(second, at: link), y: q) == Ordering.equalTo
+	end 'holds'
+
+	function settle(mutates self, link Count, p Region, q Region)
+		table.setItemAt(first, at: link, value: p.clone())
+		table.setItemAt(second, at: link, value: q.clone())
+		table.setItemAt(asked, at: link, value: false)
+	end 'settle'
+
+	function answer(mutates self, link Count, alike Count)
+		table.setItemAt(asked, at: link, value: true)
+		table.setItemAt(similarity, at: link, value: alike)
+	end 'answer'
+end 'Settled'
+
+function noPlaces(count Count) returns Regions
+	var places = Regions.create(0)
+	for _ in 0 upto count 'places'
+		places.push(Region.make(0, limit: 0))
+	end 'places'
+	return places
+end 'noPlaces'
+
+// SiteSet is sites every two of which are joined, in order, with the place of each: the part its ends of the copies that
+// join it to the other members share, narrowed by each such copy to what it maps of each of its two members' places onto
+// the other's, until no place changes. Places only shrink, so where that ends depends on no order, and a set holding this
+// one has places inside these.
+type SiteSet
+	var members as Links
+	var places as Regions
+
+	static function make(consumes members Links, consumes places Regions) returns SiteSet
+		return SiteSet{members: members, places: places}
+	end 'make'
+end 'SiteSet'
+
+// pairSet is the set of the pair's two sites, when their places reach the size.
+function pairSet(c Corpus, sites Sites, copies Verifieds, links SiteLinks, mutates growth Growth, pair Pair, least Count) returns Option with SiteSet
+	var members = Links.create(0)
+	members.push(pair.tail)
+	var places = Regions.create(0)
+	places.push(Region.make(0, limit: c.count()))
+	return widened(c, sites: sites, copies: copies, links: links, growth: growth, set: SiteSet.make(members, places: places), v: pair.head, least: least)
+end 'pairSet'
+
+// grownSet is the pair's set grown by the sites of among, each joined to both, but those left out, while every place
+// reaches the size: a site whose place, or another's for it, falls under the size in a set does so in every larger one, so
+// no such site can be added to the grown set. It is empty when the pair's own places fall under.
+function grownSet(c Corpus, sites Sites, copies Verifieds, links SiteLinks, least Count, mutates growth Growth, pair Pair, among Links, but Links) returns SiteSet
+	let two = pairSet(c, sites: sites, copies: copies, links: links, growth: growth, pair: pair, least: least)
+	if not two.isSome() then return SiteSet.make(Links.create(0), places: Regions.create(0))
+	var set = two.unwrap()
+	var candidates = Links.create(0)
+	for v in among 'candidates'
+		if not but.contains(v) then candidates.push(v)
+	end 'candidates'
+	growth.open(candidates, pair: pair)
+	while true 'growing'
+		let next = growth.next(candidates)
+		if not next.isSome() then return set
+		let v = next.unwrap()
+		let larger = widened(c, sites: sites, copies: copies, links: links, growth: growth, set: set, v: v, least: least)
+		if not larger.isSome() 'refused'
+			growth.close(v)
+			continue 'growing'
+		end 'refused'
+		set = larger.unwrap()
+		growth.take(v, sites: candidates)
+	end 'growing'
+end 'grownSet'
+
+// widened is the set with the site v, joined to every member, when each place still reaches the size. The members' places
+// are those the set has, narrowed further only from where the site's copies narrow them.
+function widened(c Corpus, sites Sites, copies Verifieds, links SiteLinks, mutates growth Growth, set SiteSet, v Count, least Count) returns Option with SiteSet
+	let (found, isMember) = set.members.binarySearch(v)
+	if isMember then panic("dupescan: a site added to a set that holds it")
+	let at = found as Count
+	var members = Links.create(0)
+	var places = Regions.create(0)
+	var mine = Region.make(0, limit: c.count())
+	var pending = Links.create(0)
+	for i in 0 upto set.members.count() 'members'
+		if i == at 'here'
+			members.push(v)
+			places.push(mine.clone())
+		end 'here'
+		let s = table.itemAt(set.members, at: i)
+		var theirs = regionAt(set.places, at: i)
+		let arc = links.arcs.arcOf(s, w: v)
+		for k in table.itemAt(links.starts, at: arc) upto table.itemAt(links.starts, at: forward(arc, by: 1)) 'copies'
+			let link = table.itemAt(links.links, at: k)
+			let copy = table.itemAt(copies, at: link.copy)
+			theirs = sharedPart(theirs, y: copy.endOf(link.onA))
+			mine = sharedPart(mine, y: copy.endOf(not link.onA))
+		end 'copies'
+		if regionOrder(theirs, y: regionAt(set.places, at: i)) != Ordering.equalTo then pending.push(members.count())
+		members.push(s)
+		places.push(theirs)
+	end 'members'
+	if at == set.members.count() 'last'
+		members.push(v)
+		places.push(mine.clone())
+	end 'last'
+	table.setItemAt(places, at: at, value: mine)
+	pending.push(at)
+	if not narrowFrom(c, copies: copies, links: links, settled: growth.settled, members: members, places: places, pending: pending) then return Option.none
+	for i in 0 upto members.count() 'sized'
+		if not holdsSize(c, region: regionAt(places, at: i), unit: sites.unitOf(table.itemAt(members, at: i), copies: copies), least: least) then return Option.none
+	end 'sized'
+	return Option.some(SiteSet.make(members, places: places))
+end 'widened'
+
+function sharedPart(x Region, y Region) returns Region
+	let start = x.start if x.start > y.start else y.start
+	let limit = x.limit if x.limit < y.limit else y.limit
+	if limit <= start then panic("dupescan: a site of a group that shares no part with the others")
+	return Region.make(start, limit: limit)
+end 'sharedPart'
+
+// narrowFrom narrows the members' places by the copies that join them until none changes, given that only the places of
+// the members pending may be wider than a copy maps, and is whether a place is left to each.
+function narrowFrom(c Corpus, copies Verifieds, links SiteLinks, mutates settled Settled, members Links, mutates places Regions, consumes pending Links) returns bool
+	let n = members.count()
+	var queue = pending
+	var queued = Flags.create(n)
+	for i in queue 'queued'
+		table.setItemAt(queued, at: i, value: true)
+	end 'queued'
+	while queue.count() > 0 'narrowing'
+		let i = queue.pop()
+		table.setItemAt(queued, at: i, value: false)
+		let s = table.itemAt(members, at: i)
+		for y in 0 upto n 'others'
+			let j = stepAt(links.traversal, step: y, count: n)
+			if j == i then continue 'others'
+			let t = table.itemAt(members, at: j)
+			let arc = links.arcs.arcOf(s, w: t)
+			let joining = table.itemAt(links.starts, at: arc)
+			let joined = backward(table.itemAt(links.starts, at: forward(arc, by: 1)), by: joining)
+			for z in 0 upto joined 'copies'
+				let at = forward(joining, by: stepAt(links.traversal, step: z, count: joined))
+				let p = regionAt(places, at: i)
+				let q = regionAt(places, at: j)
+				if settled.holds(at, p: p, q: q) then continue 'copies'
+				let link = table.itemAt(links.links, at: at)
+				let narrowed = narrowedBy(c, copies: copies, copy: link.copy, onA: link.onA, p: p, q: q)
+				if not narrowed.isSome() then return false
+				let pair = narrowed.unwrap()
+				let mine = placeNarrowed(places, at: i, to: pair.a)
+				let theirs = placeNarrowed(places, at: j, to: pair.b)
+				if not mine and not theirs then settled.settle(at, p: pair.a, q: pair.b)
+				if mine and not table.itemAt(queued, at: i) 'mine'
+					table.setItemAt(queued, at: i, value: true)
+					queue.push(i)
+				end 'mine'
+				if theirs and not table.itemAt(queued, at: j) 'theirs'
+					table.setItemAt(queued, at: j, value: true)
+					queue.push(j)
+				end 'theirs'
+			end 'copies'
+		end 'others'
+	end 'narrowing'
+	return true
+end 'narrowFrom'
+
+// placeNarrowed sets the place, and is whether that changed it.
+function placeNarrowed(mutates places Regions, at Count, to Region) returns bool
+	if regionOrder(to, y: regionAt(places, at: at)) == Ordering.equalTo then return false
+	table.setItemAt(places, at: at, value: to.clone())
+	return true
+end 'placeNarrowed'
+
+// SiteGroup is a set of sites that is a group, the places it is reported with, in their order, and its figures.
+type SiteGroup
+	var set as SiteSet
+	var places as Regions
+	var group as Group
+
+	static function make(consumes set SiteSet, consumes places Regions, consumes group Group) returns SiteGroup
+		return SiteGroup{set: set, places: places, group: group}
+	end 'make'
+end 'SiteGroup'
+
+typealias SiteGroups = Array with SiteGroup
+
+// SiteVerdict is a set's group, or what makes it none.
+union SiteVerdict
+	grouped(group SiteGroup)
+	// each two members, by their positions in the set, whose places are less alike than the options ask
+	unalike(pairs Pairs)
+	// the site of the first place, and each other site whose place or the first is under the size against the other
+	undersized(first Count, others Links)
+end 'SiteVerdict'
+
+// judgedSet is whether the set, whose every place reaches the size, is a group. Its places' alignments are those of the
+// first copy that joins each two.
+function judgedSet(c Corpus, periodic Periodic, copies Verifieds, links SiteLinks, mutates growth Growth, set SiteSet, options Options) returns SiteVerdict
+	growth.judged = forward(growth.judged, by: 1)
+	let n = set.members.count()
+	var unalike = Pairs.create(0)
+	for i in 0 upto n 'first'
+		for j in forward(i, by: 1) upto n 'second'
+			if pairSimilarity(c, copies: copies, links: links, settled: growth.settled, s: table.itemAt(set.members, at: i), t: table.itemAt(set.members, at: j), p: table.itemAt(set.places, at: i), q: table.itemAt(set.places, at: j)) < options.similarity then unalike.push(Pair.make(i, head: j))
+		end 'second'
+	end 'first'
+	if unalike.count() > 0 then return SiteVerdict.unalike(unalike)
+	// Two places never share a token, so their starts order them.
+	var starts = Pairs.create(0)
+	for i in 0 upto n 'starts'
+		starts.push(Pair.make(regionAt(set.places, at: i).start, head: table.itemAt(set.members, at: i)))
+	end 'starts'
+	starts.sortBy(pairOrder)
+	var ordered = Regions.create(0)
+	for st in starts 'ordered'
+		let (at, _) = set.members.binarySearch(st.head)
+		ordered.push(significantPart(c, region: regionAt(set.places, at: at as Count)))
+	end 'ordered'
+	let first = arcAt(starts, at: 0).head
+	var alignments = Alignments.create(0)
+	for y in 1 upto n 'others'
+		alignments.push(pairAlignment(c, copies: copies, links: links, s: first, t: arcAt(starts, at: y).head, p: regionAt(ordered, at: 0), q: regionAt(ordered, at: y)))
+	end 'others'
+	let group = groupOf(c, periodic: periodic, regions: ordered, alignments: alignments, family: false)
+	if isReported(group, family: false, options: options) then return SiteVerdict.grouped(SiteGroup.make(set.clone(), places: ordered, group: group))
+	var others = Links.create(0)
+	for y in 1 upto n 'under'
+		if copiedSize(c, periodic: periodic, first: regionAt(ordered, at: 0), other: regionAt(ordered, at: y), matches: table.itemAt(alignments, at: backward(y, by: 1)).matches) < options.minTokens then others.push(arcAt(starts, at: y).head)
+	end 'under'
+	if others.count() == 0 then panic("dupescan: a set of sites of the size that is no group")
+	return SiteVerdict.undersized(first, others: others)
+end 'judgedSet'
+
+// pairSimilarity is the similarity of the places p of the site s and q of the site t by the first copy that joins them.
+function pairSimilarity(c Corpus, copies Verifieds, links SiteLinks, mutates settled Settled, s Count, t Count, p Region, q Region) returns Count
+	let link = table.itemAt(links.starts, at: links.arcs.arcOf(s, w: t))
+	if settled.holds(link, p: p, q: q) and table.itemAt(settled.asked, at: link) then return table.itemAt(settled.similarity, at: link)
+	let similarity = pairAlignment(c, copies: copies, links: links, s: s, t: t, p: p, q: q).similarity()
+	if settled.holds(link, p: p, q: q) then settled.answer(link, alike: similarity)
+	return similarity
+end 'pairSimilarity'
+
+// pairAlignment is the alignment of the places p of the site s and q of the site t by the first copy that joins them.
+function pairAlignment(c Corpus, copies Verifieds, links SiteLinks, s Count, t Count, p Region, q Region) returns Alignment
+	let link = table.itemAt(links.links, at: table.itemAt(links.starts, at: links.arcs.arcOf(s, w: t)))
+	return restricted(c, copies: copies, copy: link.copy, onA: link.onA, p: significantPart(c, region: p), q: significantPart(c, region: q))
+end 'pairAlignment'

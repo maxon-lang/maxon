@@ -95,45 +95,34 @@ end 'reach'
 
 // Band is the cells of the alignment's table that it fills: row i, a token of the first region, holds the columns from
 // i - back to i + ahead, which hold the diagonal from the start of both regions to their ends and every alignment that
-// leaves at most its unpaired tokens unpaired.
+// leaves at most its unpaired tokens unpaired. It keeps each cell's step, stepsPerWord to a word, and the scores of one row
+// alone: two long regions fill hundreds of millions of cells.
 type Band
 	var rows as Count
 	var columns as Count
 	var back as Count
 	var ahead as Count
+	var steps as Steps
 	var scores as Scores
+	var rowWords as Count
 	var pairScore as Count
 
-	// of is the band of the rows and columns over the scores, whose cells it reads only once the fill wrote them but row 0's
-	// and column 0's, which it sets to 0.
-	static function of(rows Count, columns Count, unpaired Count, consumes scores Scores) returns Band
+	// of is the band of the rows and columns over the steps, whose words it reads only once the fill wrote them, and the
+	// scores, which it makes row 0's: 0 in each slot and in the one past the band.
+	static function of(rows Count, columns Count, unpaired Count, consumes steps Steps, consumes scores Scores) returns Band
 		let back = reach(unpaired, rows: columns, columns: rows)
 		let ahead = reach(unpaired, rows: rows, columns: columns)
 		let width = try back + ahead + 1 otherwise panic("dupescan: a band past a count")
-		let cells = try (rows + 1) * width otherwise panic("dupescan: a band past a count")
+		let rowWords = forward(width / stepsPerWord, by: 1)
+		let words = try (rows + 1) * rowWords otherwise panic("dupescan: a band past a count")
 		var least = rows
 		if columns < least then least = columns
 		let pairScore = try (least + 1) * (textBonus + columnBonus) + 1 otherwise panic("dupescan: a band past a count")
-		var band = Band{rows: rows, columns: columns, back: back, ahead: ahead, scores: scores, pairScore: pairScore}
-		if band.scores.count() < cells then band.scores = Scores.create(cells)
-		for j in 0 to band.lastColumn(0) 'top'
-			band.setScore(forward(back, by: j), score: 0)
-		end 'top'
-		for i in 1 to (back if back < rows else rows) 'left'
-			band.setScore(band.rowBase(i), score: 0)
-		end 'left'
+		var band = Band{rows: rows, columns: columns, back: back, ahead: ahead, steps: steps, scores: scores, rowWords: rowWords, pairScore: pairScore}
+		if band.steps.count() < words then band.steps = Steps.create(words)
+		table.resetCounts(band.scores, n: forward(width, by: 1))
 		return band
 	end 'of'
-
-	function width() returns Count
-		return try back + ahead + 1 otherwise panic("dupescan: a band past a count")
-	end 'width'
-
-	function holds(i Count, j Count) returns bool
-		if j > columns then return false
-		if j >= i then return j - i <= ahead
-		return i - j <= back
-	end 'holds'
 
 	function firstColumn(i Count) returns Count
 		if i > back then return i - back
@@ -146,28 +135,34 @@ type Band
 		return columns
 	end 'lastColumn'
 
-	// rowBase is where row i's column 0 would be: a cell of the row is at its base plus its column.
-	function rowBase(i Count) returns Count
-		return try i * self.width() + back - i otherwise panic("dupescan: a cell past the band")
-	end 'rowBase'
+	// slotOf is the place in row i of the column's cell: the cell a row up in the same column is one slot on, and the one
+	// before that in the same slot.
+	function slotOf(i Count, j Count) returns Count
+		return try back + j - i otherwise panic("dupescan: a cell past the band")
+	end 'slotOf'
 
-	// at is the score of the cell, and 0 outside the band, which no path through the band leaves.
-	function at(i Count, j Count) returns Count
-		if not self.holds(i, j: j) then return 0
-		return self.score(forward(self.rowBase(i), by: j))
-	end 'at'
+	// wordOf is the place of the word of row i that holds the slot.
+	function wordOf(i Count, slot Count) returns Count
+		return try i * rowWords + slot / stepsPerWord otherwise panic("dupescan: a cell past the band")
+	end 'wordOf'
 
-	function score(cell Count) returns Count
-		return try scores.get(cell) otherwise panic("dupescan: a cell past the band")
+	function setSteps(mutates self, i Count, slot Count, word Word64)
+		table.setItemAt(steps, at: self.wordOf(i, slot: slot), value: word)
+	end 'setSteps'
+
+	// stepAt is the step the fill wrote for the cell of row i and column j, neither of them 0.
+	function stepAt(i Count, j Count) returns Word64
+		let slot = self.slotOf(i, j: j)
+		return (table.itemAt(steps, at: self.wordOf(i, slot: slot)) shr (slot mod stepsPerWord * stepBits)) and stepMask
+	end 'stepAt'
+
+	function score(slot Count) returns Count
+		return try scores.get(slot) otherwise panic("dupescan: a cell past the band")
 	end 'score'
 
-	function setScore(mutates self, cell Count, score Count)
-		try scores.set(cell, value: score) otherwise panic("dupescan: a cell past the band")
+	function setScore(mutates self, slot Count, score Count)
+		try scores.set(slot, value: score) otherwise panic("dupescan: a cell past the band")
 	end 'setScore'
-
-	function gain(c Corpus, a Count, b Count) returns Count
-		return self.gainOf(c.textOf(a), textB: c.textOf(b), columnA: c.columnAt(a), columnB: c.columnAt(b))
-	end 'gain'
 
 	function gainOf(textA Count, textB Count, columnA Count, columnB Count) returns Count
 		var score = pairScore
@@ -177,9 +172,30 @@ type Band
 	end 'gainOf'
 end 'Band'
 
-// Scratch is what align and alikeShared fill, kept from one call to the next so that neither allocates: the band's cells,
+// A cell's step is where the best alignment that ends at the cell goes back to: nowhere, its score 0; the cell a row and a
+// column before, pairing the two tokens; or the cell a row or a column before, leaving one unpaired. Of steps of one score
+// a pair goes before a row, and a row before a column.
+let stepNone = 0 as Word64
+
+let stepPair = 1 as Word64
+
+let stepRow = 2 as Word64
+
+let stepColumn = 3 as Word64
+
+let stepMask = 3 as Word64
+
+let stepBits = 2 as Count
+
+let stepsPerWord = 32 as Count
+
+typealias Steps = Array with Word64
+
+// Scratch is what align and alikeShared fill, kept from one call to the next so that neither allocates: the band's
+// steps and a row of its scores,
 // the regions' keys, the second region's texts and columns, and the regions' keys that alikeShared sorts.
 type Scratch
+	var steps as Steps
 	var scores as Scores
 	var keysA as Links
 	var keysB as Links
@@ -189,17 +205,17 @@ type Scratch
 	var sharedB as Links
 
 	static function new() returns Scratch
-		return Scratch{scores: Scores.create(0), keysA: Links.create(0), keysB: Links.create(0), textsB: Links.create(0), columnsB: Links.create(0), sharedA: Links.create(0), sharedB: Links.create(0)}
+		return Scratch{steps: Steps.create(0), scores: Scores.create(0), keysA: Links.create(0), keysB: Links.create(0), textsB: Links.create(0), columnsB: Links.create(0), sharedA: Links.create(0), sharedB: Links.create(0)}
 	end 'new'
 end 'Scratch'
 
 // align is the alignment of the two regions, exactly the longest whenever one is as alike as threshold percent. It fills
-// the band a row at a time, carrying the cell to the left and the row above's cell to the upper left from one column to the
-// next: the cell above the row's last column is past the band only when that column is i + ahead.
+// the band a row at a time, a row's scores written over the row above's: a slot holds the cell to the upper left until its
+// own cell is scored, and the slot after it the cell above, 0 past the band.
 function align(c Corpus, a Region, b Region, threshold Count, mutates scratch Scratch) returns Alignment
 	let n = a.tokens()
 	let m = b.tokens()
-	var band = Band.of(n, columns: m, unpaired: unpairedLimit(c, a: a, b: b, threshold: threshold), scores: exchange(scratch.scores, value: Scores.create(0)))
+	var band = Band.of(n, columns: m, unpaired: unpairedLimit(c, a: a, b: b, threshold: threshold), steps: exchange(scratch.steps, value: Steps.create(0)), scores: exchange(scratch.scores, value: Scores.create(0)))
 	c.alikeKeysOf(a, keys: scratch.keysA)
 	c.alikeKeysOf(b, keys: scratch.keysB)
 	scratch.textsB.truncate(0)
@@ -212,60 +228,65 @@ function align(c Corpus, a Region, b Region, threshold Count, mutates scratch Sc
 		var first = band.firstColumn(i)
 		if first == 0 then first = 1
 		let last = band.lastColumn(i)
+		if last < first then continue 'rows'
 		let keyA = table.itemAt(scratch.keysA, at: i - 1)
 		let ta = forward(a.start, by: i - 1)
 		let textA = c.textOf(ta)
 		let columnA = c.columnAt(ta)
-		let row = band.rowBase(i)
-		let above = band.rowBase(i - 1)
-		let aboveLimit = forward(i - 1, by: band.ahead)
-		var left = band.at(i, j: first - 1)
-		var upperLeft = band.at(i - 1, j: first - 1)
+		var slot = band.slotOf(i, j: first)
+		var left = 0 as Count
+		var upperLeft = band.score(slot)
+		var word = 0 as Word64
 		for j in first to last 'columns'
-			var up = 0 as Count
-			if j <= aboveLimit then up = band.score(forward(above, by: j))
+			let next = forward(slot, by: 1)
+			let up = band.score(next)
 			var best = up
-			if left > best then best = left
-			if keyA == table.itemAt(scratch.keysB, at: j - 1) 'pair'
+			var step = stepRow
+			if left > best 'column'
+				best = left
+				step = stepColumn
+			end 'column'
+			if best == 0 then step = stepNone
+			if keyA == (try scratch.keysB.get(j - 1) otherwise panic("dupescan: a token past the region")) 'pair'
 				let diagonal = forward(upperLeft, by: band.gainOf(textA, textB: table.itemAt(scratch.textsB, at: j - 1), columnA: columnA, columnB: table.itemAt(scratch.columnsB, at: j - 1)))
-				if diagonal > best then best = diagonal
+				if diagonal >= best 'longest'
+					best = diagonal
+					step = stepPair
+				end 'longest'
 			end 'pair'
-			band.setScore(forward(row, by: j), score: best)
+			band.setScore(slot, score: best)
+			let place = slot mod stepsPerWord
+			word = word or (step shl (place * stepBits))
+			if place == stepsPerWord - 1 'full'
+				band.setSteps(i, slot: slot, word: word)
+				word = 0
+			end 'full'
 			left = best
 			upperLeft = up
+			slot = next
 		end 'columns'
+		if slot mod stepsPerWord != 0 then band.setSteps(i, slot: slot, word: word)
 	end 'rows'
 	let alignment = traceBack(c, band: band, a: a, b: b)
+	scratch.steps = exchange(band.steps, value: Steps.create(0))
 	scratch.scores = exchange(band.scores, value: Scores.create(0))
 	return alignment
 end 'align'
 
-// traceBack walks the band from its last cell back to a cell of score 0, taking each pair that made a score.
+// traceBack follows the steps from the band's last cell back to a cell of score 0, taking each pair.
 function traceBack(c Corpus, band Band, a Region, b Region) returns Alignment
 	var reversed = Matches.create(0)
 	var i = band.rows
 	var j = band.columns
-	while i > 0 and j > 0 and band.at(i, j: j) > 0 'cells'
-		let score = band.at(i, j: j)
-		let ta = try a.start + i - 1 otherwise panic("dupescan: a token past the region")
-		let tb = try b.start + j - 1 otherwise panic("dupescan: a token past the region")
-		if c.alike(ta, b: tb) and score == (try band.at(i - 1, j: j - 1) + band.gain(c, a: ta, b: tb) otherwise panic("dupescan: a score past its range")) 'pair'
-			reversed.push(Match.make(ta, b: tb))
-			i = i - 1
-			j = j - 1
-		end 'pair' else if score == band.at(i - 1, j: j) 'up'
-			i = i - 1
-		end 'up' else 'left'
-			j = j - 1
-		end 'left'
+	while i > 0 and j > 0 'cells'
+		let step = band.stepAt(i, j: j)
+		if step == stepNone then break 'cells'
+		if step == stepPair then reversed.push(Match.make(try a.start + i - 1 otherwise panic("dupescan: a token past the region"), b: try b.start + j - 1 otherwise panic("dupescan: a token past the region")))
+		if step != stepColumn then i = i - 1
+		if step != stepRow then j = j - 1
 	end 'cells'
-	var matches = Matches.create(0)
-	var k = reversed.count()
-	while k > 0 'order'
-		k = k - 1
-		matches.push(try reversed.get(k).clone() otherwise panic("dupescan: a match past the alignment"))
-	end 'order'
-	return alignmentOf(c, matches: matches, a: a, b: b)
+	table.reverse(reversed)
+	return alignmentOf(c, matches: reversed, a: a, b: b)
 end 'traceBack'
 
 // alignmentOf is the alignment of the regions that the matches, in order, make.

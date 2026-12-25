@@ -1,6 +1,6 @@
 // Groups: the region pairs cut into runs of whole statements that each lie in one callable and verify again, the copies,
-// the sites where their ends meet in each unit, and the groups: each kept copy whole, and each maximal set of three or
-// more sites every two of which a copy maps onto each other, a site's place narrowed until every copy between two members
+// the sites where their ends meet in each unit, and the groups: each kept copy whole, and sets of three or more sites
+// every two of which a copy maps onto each other (the cover), a site's place narrowed until every copy between two members
 // maps one place onto the other. A unit that repeats itself holds several sites of one group.
 
 // Options are what a scan reports: copies of at least minTokens tokens that are at least similarity percent alike.
@@ -166,6 +166,10 @@ type Verified
 	static function make(consumes a Region, consumes b Region, unitA Count, unitB Count, consumes matches Matches) returns Verified
 		return Verified{a: a, b: b, unitA: unitA, unitB: unitB, matches: matches}
 	end 'make'
+
+	function endOf(first bool) returns Region
+		return a.clone() if first else b.clone()
+	end 'endOf'
 
 	// swapped is the copy with its ends the other way round.
 	function swapped() returns Verified
@@ -1008,16 +1012,15 @@ end 'Arcs'
 
 // groupsOf is the groups of the verified runs and the families of whole callables, the largest saving first, then by the
 // files and lines of their places: each kept copy whole, those of one pair of units that overlap at both ends joined
-// (wholeCopies), the groups of three or more of the copies' sites, and the families, each one isReported passes, one of
+// (wholeCopies), the groups of three or more of the copies' sites (coverOf), and the families, each one isReported passes, one of
 // those with the same places, but a group another such holds place by place.
 function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes families PlaceSets, options Options, spread Spread) returns Groups
 	let copies = maximalCopies(c, copies: copiesOf(verified))
 	let sites = sitesOf(c, copies: copies, least: options.minTokens)
 	let links = SiteLinks.of(c, sites: sites, copies: copies, least: options.minTokens, traversal: spread.traversal)
-	var search = CliqueSearch.of(links.arcs(sites.count()), traversal: spread.traversal)
-	search.run()
 	// A group is measured before dominance: one under the size must not hide the smaller groups it holds.
-	var measured = sizedSiteSets(c, periodic: periodic, sites: sites, copies: copies, links: links, cliques: search.cliques, options: options)
+	var cover = coverOf(c, periodic: periodic, sites: sites, copies: copies, links: links, options: options)
+	var measured = exchange(cover.measured, value: Measured.new())
 	var scratch = Scratch.new()
 	let whole = wholeCopies(c, copies: copies, similarity: options.similarity, scratch: scratch)
 	for k in 0 upto whole.count() 'copies'
@@ -1048,7 +1051,7 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 		kept.push(setAt(measured.placeSets, at: i))
 	end 'distinct'
 	var groups = Groups.create(0)
-	for k in undominatedSets(c, placeSets: kept) 'groups'
+	for k in undominatedSets(kept) 'groups'
 		groups.push(try measured.groups.get(table.itemAt(distinct, at: k)).clone() otherwise panic("dupescan: a group past the measured ones"))
 	end 'groups'
 	groups.sortBy(groupOrder)
@@ -1108,281 +1111,6 @@ type Measured
 		ofFamily.push(family)
 	end 'add'
 end 'Measured'
-
-// leastSites is the fewest sites a group of sites holds: a kept copy is a group of its two ends by itself.
-let leastSites = 3 as Count
-
-// sizedSiteSets is the places of the maximal sets of three or more sites, every two of them joined, that are a group,
-// with those groups. A set that is not is replaced by its sets of one member fewer, down to three, so the groups are the
-// maximal sets that are one, whatever order the sets are tried in. A failing set's core decides more: every set that
-// holds the core, up to the core's scope, fails as the set did, so of the set's sets of one member fewer only those
-// without a member of the core are tried, and a set a core found before decides is not judged again. The groups are the
-// same; without the cores a clique with one member unlike the rest would try every subset of the others.
-function sizedSiteSets(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, cliques Vertices, options Options) returns Measured
-	var pending = Vertices.create(0)
-	for x in 0 upto cliques.count() 'cliques'
-		var set = try cliques.get(stepAt(links.traversal, step: x, count: cliques.count())).clone() otherwise panic("dupescan: a clique past the cliques")
-		if set.count() < leastSites then continue 'cliques'
-		set.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
-		pending.push(set)
-	end 'cliques'
-	var tried = Seen.new()
-	var cores = Cores.create(0)
-	var sized = Vertices.create(0)
-	var sizedPlaces = PlaceSets.create(0)
-	var sizedGroups = Groups.create(0)
-	while pending.count() > 0 'sets'
-		let set = pending.pop()
-		let key = setKey(set)
-		if tried.has(key) then continue 'sets'
-		tried.insert(key, value: true)
-		var dropped = coreDeciding(cores, set: set)
-		if not dropped.isSome() 'judged'
-			var verdict = judgedSites(c, periodic: periodic, sites: sites, copies: copies, links: links, set: set, options: options)
-			if verdict.group.isSome() 'reported'
-				var group = exchange(verdict.group, value: MaybeSiteGroup.none).unwrap()
-				sized.push(set)
-				sizedPlaces.push(exchange(group.places, value: Regions.create(0)))
-				sizedGroups.push(exchange(group.group, value: Group.make(Places.create(0), tokens: 0, similarity: 0, substitutions: Substitutions.create(0))))
-				continue 'sets'
-			end 'reported'
-			let core = exchange(verdict.core, value: MaybeCore.none).unwrap()
-			dropped = Option.some(core.members.clone())
-			cores.push(core)
-		end 'judged'
-		if set.count() == leastSites then continue 'sets'
-		for v in dropped.unwrap() 'members'
-			pending.push(withoutOne(set, v: v))
-		end 'members'
-	end 'sets'
-	var measured = Measured.new()
-	for k in maximalSets(sized, vertices: sites.count(), least: leastSites) 'kept'
-		measured.add(setAt(sizedPlaces, at: k), group: try sizedGroups.get(k).clone() otherwise panic("dupescan: a group past the sized sets"), family: false)
-	end 'kept'
-	return measured
-end 'sizedSiteSets'
-
-// SiteGroup is a group of sites: its places, in order, and its figures.
-type SiteGroup
-	var places as Regions
-	var group as Group
-
-	static function make(consumes places Regions, consumes group Group) returns SiteGroup
-		return SiteGroup{places: places, group: group}
-	end 'make'
-end 'SiteGroup'
-
-// Core is members of a set that is no group, which decide that: every set that holds them is no group either, or, when
-// bounded, every such set that the scope, the set the core was found in, holds.
-type Core
-	var members as Links
-	var bounded as bool
-	var scope as Links
-
-	static function make(consumes members Links, bounded bool, consumes scope Links) returns Core
-		return Core{members: members, bounded: bounded, scope: scope}
-	end 'make'
-
-	function decides(set Links) returns bool
-		return isSubset(members, of: set) and (not bounded or isSubset(set, of: scope))
-	end 'decides'
-end 'Core'
-
-typealias Cores = Array with Core
-
-// coreDeciding is the members of a core that decides the set, if one does.
-function coreDeciding(cores Cores, set Links) returns Option with Links
-	for core in cores 'cores'
-		if core.decides(set) then return Option.some(core.members.clone())
-	end 'cores'
-	return Option.none
-end 'coreDeciding'
-
-typealias MaybeSiteGroup = Option with SiteGroup
-
-typealias MaybeCore = Option with Core
-
-// SiteVerdict is a set of sites' group, or the core that decides it is none.
-type SiteVerdict
-	var group as MaybeSiteGroup
-	var core as MaybeCore
-
-	static function grouped(consumes group SiteGroup) returns SiteVerdict
-		return SiteVerdict{group: Option.some(group), core: Option.none}
-	end 'grouped'
-
-	static function failing(consumes core Core) returns SiteVerdict
-		return SiteVerdict{group: Option.none, core: Option.some(core)}
-	end 'failing'
-end 'SiteVerdict'
-
-// judgedSites is the set's group, or its core. Places under the size are so in every set that holds the core, since its
-// copies narrow them further there. Two places not alike are the same two places in every set between the core and the
-// set, which narrows them no less than the set and no more than the core. A group isReported refuses decides only itself.
-function judgedSites(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, set Links, options Options) returns SiteVerdict
-	let found = sitePlaces(c, sites: sites, copies: copies, links: links, set: set, least: options.minTokens)
-	if not found.isSome() then return SiteVerdict.failing(Core.make(undersizedCore(c, sites: sites, copies: copies, links: links, set: set, least: options.minTokens), bounded: false, scope: Links.create(0)))
-	let places = found.unwrap()
-	let unalike = unalikePair(c, sites: sites, copies: copies, links: links, set: set, places: places, similarity: options.similarity)
-	if unalike.isSome() then return SiteVerdict.failing(Core.make(unalikeCore(c, sites: sites, copies: copies, links: links, set: set, places: places, pair: unalike.unwrap(), least: options.minTokens), bounded: true, scope: set.clone()))
-	let group = siteGroup(c, periodic: periodic, sites: sites, copies: copies, links: links, set: set, places: places, options: options)
-	if group.isSome() then return SiteVerdict.grouped(group.unwrap())
-	return SiteVerdict.failing(Core.make(set.clone(), bounded: true, scope: set.clone()))
-end 'judgedSites'
-
-// pairAlignment is the alignment of the places p of the site s and q of the site t by the first copy that joins them.
-function pairAlignment(c Corpus, sites Sites, copies Verifieds, links SiteLinks, s Count, t Count, p Region, q Region) returns Alignment
-	let k = links.copyAt(links.firstOf(s, other: t))
-	return restricted(c, copies: copies, copy: k, onA: sites.endIn(k, site: s) mod 2 == 0, p: significantPart(c, region: p), q: significantPart(c, region: q))
-end 'pairAlignment'
-
-// unalikePair is the positions in the set of the first two members whose places are less alike than similarity, if any.
-function unalikePair(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, similarity Count) returns Option with Pair
-	for i in 0 upto set.count() 'first'
-		for j in forward(i, by: 1) upto set.count() 'second'
-			let alignment = pairAlignment(c, sites: sites, copies: copies, links: links, s: set.get(i), t: set.get(j), p: regionAt(places, at: i), q: regionAt(places, at: j))
-			if alignment.similarity() < similarity then return Option.some(Pair.make(i, head: j))
-		end 'second'
-	end 'first'
-	return Option.none
-end 'unalikePair'
-
-// unalikeCore is the members of the set, the pair's two among them, with which those two keep the places the set gives
-// them: each other member is left out in turn and stays out while they keep them.
-function unalikeCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, pair Pair, least Count) returns Links
-	let a = table.itemAt(set, at: pair.tail)
-	let b = table.itemAt(set, at: pair.head)
-	let placeA = regionAt(places, at: pair.tail)
-	let placeB = regionAt(places, at: pair.head)
-	var core = set.clone()
-	var k = 0 as Count
-	while k < core.count() 'members'
-		let v = table.itemAt(core, at: k)
-		if v == a or v == b 'pair'
-			k = forward(k, by: 1)
-			continue 'members'
-		end 'pair'
-		let without = withoutOne(core, v: v)
-		if keepsPlaces(c, sites: sites, copies: copies, links: links, set: without, a: a, placeA: placeA, b: b, placeB: placeB, least: least) 'left'
-			core = without
-		end 'left' else 'needed'
-			k = forward(k, by: 1)
-		end 'needed'
-	end 'members'
-	return core
-end 'unalikeCore'
-
-// keepsPlaces is whether sitePlaces gives the set's members a and b the places placeA and placeB.
-function keepsPlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, a Count, placeA Region, b Count, placeB Region, least Count) returns bool
-	let found = sitePlaces(c, sites: sites, copies: copies, links: links, set: set, least: least)
-	if not found.isSome() then return false
-	let places = found.unwrap()
-	return hasPlace(set, places: places, site: a, place: placeA) and hasPlace(set, places: places, site: b, place: placeB)
-end 'keepsPlaces'
-
-// hasPlace is whether the site, a member of the ordered set, has the place among the set's places.
-function hasPlace(set Links, places Regions, site Count, place Region) returns bool
-	let (at, found) = set.binarySearch(site)
-	if not found then panic("dupescan: a site outside its set")
-	return regionOrder(regionAt(places, at: at as Count), y: place) == Ordering.equalTo
-end 'hasPlace'
-
-// undersizedCore is a set of the members of the set, which sitePlaces refuses, that sitePlaces still refuses with any one
-// of them left out, or two members: each member is left out in turn and stays out while the rest are refused.
-function undersizedCore(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, least Count) returns Links
-	var core = set.clone()
-	var k = 0 as Count
-	while k < core.count() and core.count() > 2 'members'
-		let without = withoutOne(core, v: table.itemAt(core, at: k))
-		if sitePlaces(c, sites: sites, copies: copies, links: links, set: without, least: least).isSome() 'needed'
-			k = forward(k, by: 1)
-		end 'needed' else 'left'
-			core = without
-		end 'left'
-	end 'members'
-	return core
-end 'undersizedCore'
-
-// sitePlaces is the places of the set of two or more sites, in its order, when each reaches the size. A member's place
-// starts as the part its ends of the copies that join it to another member share; then each such copy narrows the places
-// of its two members to what it maps of each onto the other, until no place changes. Places only shrink, so where that
-// ends depends on no order, and a set holding this one has places inside these.
-function sitePlaces(c Corpus, sites Sites, copies Verifieds, links SiteLinks, set Links, least Count) returns Option with Regions
-	let n = set.count()
-	var places = Regions.create(0)
-	for i in 0 upto n 'members'
-		let s = table.itemAt(set, at: i)
-		var start = 0 as Count
-		var limit = 0 as Count
-		var any = false
-		for t in set 'others'
-			if t == s then continue 'others'
-			for at in links.firstOf(s, other: t) upto links.firstOf(s, other: forward(t, by: 1)) 'copies'
-				let r = endRegion(copies, number: sites.endIn(links.copyAt(at), site: s))
-				if not any or r.start > start then start = r.start
-				if not any or r.limit < limit then limit = r.limit
-				any = true
-			end 'copies'
-		end 'others'
-		if not any or limit <= start then panic("dupescan: a site of a group that shares no part with the others")
-		places.push(Region.make(start, limit: limit))
-	end 'members'
-	var changed = true
-	while changed 'narrowing'
-		changed = false
-		for x in 0 upto n 'first'
-			let i = stepAt(links.traversal, step: x, count: n)
-			for y in 0 upto n 'second'
-				let j = stepAt(links.traversal, step: y, count: n)
-				if j <= i then continue 'second'
-				let s = table.itemAt(set, at: i)
-				let t = table.itemAt(set, at: j)
-				let joining = links.firstOf(s, other: t)
-				let joined = backward(links.firstOf(s, other: forward(t, by: 1)), by: joining)
-				for z in 0 upto joined 'copies'
-					let k = links.copyAt(forward(joining, by: stepAt(links.traversal, step: z, count: joined)))
-					let narrowed = narrowedBy(c, copies: copies, copy: k, onA: sites.endIn(k, site: s) mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j))
-					if not narrowed.isSome() then return Option.none
-					let pair = narrowed.unwrap()
-					if regionOrder(pair.a, y: regionAt(places, at: i)) == Ordering.equalTo and regionOrder(pair.b, y: regionAt(places, at: j)) == Ordering.equalTo then continue 'copies'
-					try places.set(i, value: pair.a.clone()) otherwise panic("dupescan: a member past the places")
-					try places.set(j, value: pair.b.clone()) otherwise panic("dupescan: a member past the places")
-					changed = true
-				end 'copies'
-			end 'second'
-		end 'first'
-	end 'narrowing'
-	for i in 0 upto n 'sized'
-		if not holdsSize(c, region: regionAt(places, at: i), unit: sites.unitOf(table.itemAt(set, at: i), copies: copies), least: least) then return Option.none
-	end 'sized'
-	return Option.some(places)
-end 'sitePlaces'
-
-// siteGroup is the group of the set of sites whose places sitePlaces found, every two of them alike, if isReported passes
-// its figures, taken against the first place by the first copy that joins it to each other.
-function siteGroup(c Corpus, periodic Periodic, sites Sites, copies Verifieds, links SiteLinks, set Links, places Regions, options Options) returns Option with SiteGroup
-	let n = set.count()
-	// Two places never share a token, so their starts order them.
-	var starts = Pairs.create(0)
-	for i in 0 upto n 'starts'
-		starts.push(Pair.make(regionAt(places, at: i).start, head: i))
-	end 'starts'
-	starts.sortBy(pairOrder)
-	var order = Links.create(0)
-	var ordered = Regions.create(0)
-	for st in starts 'ordered'
-		order.push(st.head)
-		ordered.push(significantPart(c, region: regionAt(places, at: st.head)))
-	end 'ordered'
-	var alignments = Alignments.create(0)
-	let first = table.itemAt(set, at: table.itemAt(order, at: 0))
-	for y in 1 upto n 'others'
-		alignments.push(pairAlignment(c, sites: sites, copies: copies, links: links, s: first, t: table.itemAt(set, at: table.itemAt(order, at: y)), p: regionAt(ordered, at: 0), q: regionAt(ordered, at: y)))
-	end 'others'
-	let group = groupOf(c, periodic: periodic, regions: ordered, alignments: alignments, family: false)
-	if not isReported(group, family: false, options: options) then return Option.none
-	return Option.some(SiteGroup.make(ordered, group: group))
-end 'siteGroup'
 
 // narrowedBy is the copy's correspondence, the one every part of the grouping maps by: p and q narrowed to the hulls of
 // the copy's pairs that lie inside p, on the copy's first end when onA and else its second, and inside q on the other
@@ -1490,9 +1218,11 @@ type SiteLink
 	var site as Count
 	var other as Count
 	var copy as Count
+	// onA is whether the site holds the copy's first end, and the other its second.
+	var onA as bool
 
-	static function make(site Count, other Count, copy Count) returns SiteLink
-		return SiteLink{site: site, other: other, copy: copy}
+	static function make(site Count, other Count, copy Count, onA bool) returns SiteLink
+		return SiteLink{site: site, other: other, copy: copy, onA: onA}
 	end 'make'
 end 'SiteLink'
 
@@ -1506,10 +1236,12 @@ function siteLinkOrder(x SiteLink, y SiteLink) returns Ordering
 	return table.countOrder(x.copy, b: y.copy)
 end 'siteLinkOrder'
 
-// SiteLinks is the sites' graph with the copies of each edge: each link both ways, in order, so that the copies joining
-// one site to another are a slice, and the traversal a narrowing takes them in.
+// SiteLinks is the sites' graph with the copies of each edge: each link both ways, in order, those of arc k from starts[k]
+// up to starts[k + 1], starts' last their count, and the traversal a narrowing takes them in.
 type SiteLinks
 	var links as SiteLinkList
+	var arcs as Arcs
+	var starts as Links
 	var traversal as Traversal
 
 	static function of(c Corpus, sites Sites, copies Verifieds, least Count, traversal Traversal) returns SiteLinks
@@ -1526,54 +1258,28 @@ type SiteLinks
 					if not narrowed.isSome() then continue 'second'
 					let pair = narrowed.unwrap()
 					if not holdsSize(c, region: pair.a, unit: copies.get(k).unitA, least: least) or not holdsSize(c, region: pair.b, unit: copies.get(k).unitB, least: least) then continue 'second'
-					links.push(SiteLink.make(s, other: t, copy: k))
-					links.push(SiteLink.make(t, other: s, copy: k))
+					links.push(SiteLink.make(s, other: t, copy: k, onA: true))
+					links.push(SiteLink.make(t, other: s, copy: k, onA: false))
 				end 'second'
 			end 'first'
 		end 'copies'
 		links.sortBy(siteLinkOrder)
-		return SiteLinks{links: links, traversal: traversal}
-	end 'of'
-
-	function arcs(vertices Count) returns Arcs
 		var pairs = Pairs.create(0)
-		for link in links 'links'
-			pairs.push(Pair.make(link.site, head: link.other))
-		end 'links'
-		return Arcs.of(vertices, pairs: pairs)
-	end 'arcs'
-
-	// firstOf is the first link from the site to the other or past it.
-	function firstOf(site Count, other Count) returns Count
-		let (first, _) = links.binarySearchBy(function(link SiteLink) gives Ordering.lessThan if link.site < site or (link.site == site and link.other < other) else Ordering.greaterThan)
-		return first
-	end 'firstOf'
-
-	function copyAt(at Count) returns Count
-		if at >= links.count() then panic("dupescan: a link past the links")
-		return links.get(at).copy
-	end 'copyAt'
+		var starts = Links.create(0)
+		for at in 0 upto links.count() 'arcs'
+			let pair = Pair.make(links.get(at).site, head: links.get(at).other)
+			if pairs.count() > 0 and pairOrder(arcAt(pairs, at: backward(pairs.count(), by: 1)), y: pair) == Ordering.equalTo then continue 'arcs'
+			pairs.push(pair)
+			starts.push(at)
+		end 'arcs'
+		starts.push(links.count())
+		return SiteLinks{links: links, arcs: Arcs.of(sites.count(), pairs: pairs), starts: starts, traversal: traversal}
+	end 'of'
 end 'SiteLinks'
-
-function setKey(set Links) returns String
-	var members = StringArray.create(0)
-	for v in set 'members'
-		members.push("{v}")
-	end 'members'
-	return joinedKey(members)
-end 'setKey'
-
-function withoutOne(set Links, v Count) returns Links
-	var out = Links.create(0)
-	for u in set 'members'
-		if u != v then out.push(u)
-	end 'members'
-	return out
-end 'withoutOne'
 
 // copiesOf is the verified copies, each with its ends in the order of their positions, in the order of the positions of
 // both ends, each once: a copy's number is its place in that order, and the numbers of its ends twice that and one more,
-// so that neither the order the runs verified in nor the order of the roots reaches a group.
+// so that the order the runs verified in reaches no group.
 function copiesOf(verified Verifieds) returns Verifieds
 	var ordered = Verifieds.create(0)
 	for v in verified 'verified'
@@ -1766,10 +1472,7 @@ function matchesOrder(x Matches, y Matches) returns Ordering
 end 'matchesOrder'
 
 function endRegion(copies Verifieds, number Count) returns Region
-	let copy = number / 2
-	if copy >= copies.count() then panic("dupescan: an end past the copies")
-	if number mod 2 == 0 then return copies.get(copy).a.clone()
-	return copies.get(copy).b.clone()
+	return table.itemAt(copies, at: number / 2).endOf(number mod 2 == 0)
 end 'endRegion'
 
 // Sites is each unit's sites: the maximal sets of its copies' ends that share a part of the size, each in order.
@@ -1791,14 +1494,6 @@ type Sites
 	function commonOf(site Count) returns Region
 		return regionAt(commons, at: site)
 	end 'commonOf'
-
-	// endIn is the end of the copy that the site holds.
-	function endIn(copy Count, site Count) returns Count
-		let a = try copy * 2 otherwise panic("dupescan: an end past a count")
-		if holding.joins(a, w: site) then return a
-		if holding.joins(forward(a, by: 1), w: site) then return forward(a, by: 1)
-		panic("dupescan: a site that holds no end of a copy that joins it")
-	end 'endIn'
 
 	// unitOf is the unit the site lies in, its first end's.
 	function unitOf(site Count, copies Verifieds) returns Count
@@ -1924,168 +1619,6 @@ function removeLink(mutates links Links, value Count)
 	panic("dupescan: a link removed that its list does not hold")
 end 'removeLink'
 
-// CliqueSearch finds the maximal cliques of a graph: Bron–Kerbosch with Tomita's pivot, its top level in a degeneracy
-// order (Eppstein, Löffler and Strash). The excluded and the candidates of each level are a slice of one stack, the
-// excluded first, so that a level allocates nothing.
-type CliqueSearch
-	var arcs as Arcs
-	var clique as Links
-	var stack as Links
-	// processed is a candidate whose branch its level has taken, and so excluded from the branches after it.
-	var processed as Flags
-	var cliques as Vertices
-	var traversal as Traversal
-
-	static function of(consumes arcs Arcs, traversal Traversal) returns CliqueSearch
-		let n = arcs.vertices()
-		return CliqueSearch{arcs: arcs, clique: Links.create(0), stack: Links.create(0), processed: Flags.create(n), cliques: Vertices.create(0), traversal: traversal}
-	end 'of'
-
-	// run takes the roots in any order the traversal gives, since each root's excluded are those before it: the order
-	// bounds the cost, never which cliques are found.
-	function run(mutates self)
-		let degeneracy = degeneracyOrder(arcs)
-		var order = Links.create(0)
-		for i in 0 upto degeneracy.count() 'order'
-			order.push(table.itemAt(degeneracy, at: stepAt(traversal, step: i, count: degeneracy.count())))
-		end 'order'
-		var position = Links.create(order.count())
-		for i in 0 upto order.count() 'positions'
-			table.setItemAt(position, at: order.get(i), value: i)
-		end 'positions'
-		for v in order 'vertices'
-			let mine = table.itemAt(position, at: v)
-			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'excluded'
-				let w = arcs.headAt(k)
-				if table.itemAt(position, at: w) < mine then stack.push(w)
-			end 'excluded'
-			let candidates = stack.count()
-			for k in arcs.firstOf(v) upto arcs.limitOf(v) 'candidates'
-				let w = arcs.headAt(k)
-				if table.itemAt(position, at: w) > mine then stack.push(w)
-			end 'candidates'
-			clique.push(v)
-			self.expand(0, candidates: candidates, limit: stack.count())
-			_ = try clique.pop() otherwise panic("dupescan: a clique search with no vertex")
-			stack.truncate(0)
-		end 'vertices'
-	end 'run'
-
-	// expand adds the maximal cliques that hold the clique, take the rest of their vertices from the stack's candidates,
-	// from candidates up to limit, and none of its excluded, from excluded up to candidates.
-	function expand(mutates self, excluded Count, candidates Count, limit Count)
-		if candidates == limit 'leaf'
-			if excluded == candidates then cliques.push(clique.clone())
-			return
-		end 'leaf'
-		let pivot = self.pivotOf(excluded, candidates: candidates, limit: limit)
-		for i in candidates upto limit 'branches'
-			let v = table.itemAt(stack, at: i)
-			if arcs.joins(pivot, w: v) then continue 'branches'
-			let base = stack.count()
-			for k in excluded upto candidates 'excluded'
-				let w = table.itemAt(stack, at: k)
-				if arcs.joins(v, w: w) then stack.push(w)
-			end 'excluded'
-			self.pushJoined(v, from: candidates, limit: limit, done: true)
-			let next = stack.count()
-			self.pushJoined(v, from: candidates, limit: limit, done: false)
-			clique.push(v)
-			self.expand(base, candidates: next, limit: stack.count())
-			_ = try clique.pop() otherwise panic("dupescan: a clique search with no vertex")
-			stack.truncate(base)
-			table.setItemAt(processed, at: v, value: true)
-		end 'branches'
-		for i in candidates upto limit 'reset'
-			table.setItemAt(processed, at: table.itemAt(stack, at: i), value: false)
-		end 'reset'
-	end 'expand'
-
-	function pushJoined(mutates self, v Count, from Count, limit Count, done bool)
-		for k in from upto limit 'each'
-			let w = table.itemAt(stack, at: k)
-			if table.itemAt(processed, at: w) == done and arcs.joins(v, w: w) then stack.push(w)
-		end 'each'
-	end 'pushJoined'
-
-	// pivotOf is, of the excluded and the candidates, the vertex joined to the most candidates.
-	function pivotOf(excluded Count, candidates Count, limit Count) returns Count
-		var best = table.itemAt(stack, at: candidates)
-		var bestCount = 0 as Count
-		var any = false
-		for i in excluded upto limit 'vertices'
-			let u = table.itemAt(stack, at: i)
-			var n = 0 as Count
-			for k in candidates upto limit 'candidates'
-				if arcs.joins(u, w: table.itemAt(stack, at: k)) then n = forward(n, by: 1)
-			end 'candidates'
-			if not any or n > bestCount 'better'
-				best = u
-				bestCount = n
-				any = true
-			end 'better'
-		end 'vertices'
-		return best
-	end 'pivotOf'
-end 'CliqueSearch'
-
-// degeneracyOrder is the vertices, each taken when it has the fewest neighbours not yet taken: Batagelj and Zaversnik's
-// buckets, the vertices kept sorted by their degree left, each degree's bucket a slice of one list.
-function degeneracyOrder(arcs Arcs) returns Links
-	let n = arcs.vertices()
-	var degree = Links.create(0)
-	var most = 0 as Count
-	for v in 0 upto n 'degrees'
-		let d = backward(arcs.limitOf(v), by: arcs.firstOf(v))
-		degree.push(d)
-		if d > most then most = d
-	end 'degrees'
-	var bin = Links.create(forward(most, by: 1))
-	for d in degree 'counts'
-		table.setItemAt(bin, at: d, value: forward(table.itemAt(bin, at: d), by: 1))
-	end 'counts'
-	var start = 0 as Count
-	for d in 0 to most 'starts'
-		let count = table.itemAt(bin, at: d)
-		table.setItemAt(bin, at: d, value: start)
-		start = forward(start, by: count)
-	end 'starts'
-	var position = Links.create(n)
-	var order = Links.create(n)
-	for v in 0 upto n 'place'
-		let d = table.itemAt(degree, at: v)
-		table.setItemAt(position, at: v, value: table.itemAt(bin, at: d))
-		table.setItemAt(order, at: table.itemAt(bin, at: d), value: v)
-		table.setItemAt(bin, at: d, value: forward(table.itemAt(bin, at: d), by: 1))
-	end 'place'
-	var d = most
-	while d > 0 'shift'
-		table.setItemAt(bin, at: d, value: table.itemAt(bin, at: backward(d, by: 1)))
-		d = backward(d, by: 1)
-	end 'shift'
-	table.setItemAt(bin, at: 0, value: 0)
-	for i in 0 upto n 'take'
-		let v = table.itemAt(order, at: i)
-		for k in arcs.firstOf(v) upto arcs.limitOf(v) 'neighbours'
-			let u = arcs.headAt(k)
-			let du = table.itemAt(degree, at: u)
-			if du <= table.itemAt(degree, at: v) then continue 'neighbours'
-			let pu = table.itemAt(position, at: u)
-			let pw = table.itemAt(bin, at: du)
-			let w = table.itemAt(order, at: pw)
-			if u != w 'swap'
-				table.setItemAt(position, at: u, value: pw)
-				table.setItemAt(order, at: pu, value: w)
-				table.setItemAt(position, at: w, value: pu)
-				table.setItemAt(order, at: pw, value: u)
-			end 'swap'
-			table.setItemAt(bin, at: du, value: forward(pw, by: 1))
-			table.setItemAt(degree, at: u, value: backward(du, by: 1))
-		end 'neighbours'
-	end 'take'
-	return order
-end 'degeneracyOrder'
-
 // maximalSets is the indexes of the found ordered sets of least or more of the vertices, in setOrder, each set once, but
 // those another holds.
 function maximalSets(found Vertices, vertices Count, least Count) returns Links
@@ -2205,10 +1738,8 @@ function groupOf(c Corpus, periodic Periodic, regions Regions, alignments Alignm
 		place.missing = unmatchedLines(c, region: first, matches: alignment.matches, second: false)
 		if place.similarity < similarity then similarity = place.similarity
 		if not family 'size'
-			let size = sizeOf(c, periodic: periodic, region: first, matches: alignment.matches, second: false)
-			let theirs = sizeOf(c, periodic: periodic, region: r, matches: alignment.matches, second: true)
+			let size = copiedSize(c, periodic: periodic, first: first, other: r, matches: alignment.matches)
 			if k == 1 or size < tokens then tokens = size
-			if theirs < tokens then tokens = theirs
 		end 'size'
 		places.push(place)
 	end 'members'
@@ -2216,6 +1747,13 @@ function groupOf(c Corpus, periodic Periodic, regions Regions, alignments Alignm
 	let substitutions = substitutionsOf(c, first: first, alignments: alignments)
 	return Group.make(places, tokens: tokens, similarity: similarity, substitutions: substitutions)
 end 'groupOf'
+
+// copiedSize is the least size of the two regions, each as the matches copy it from the other.
+function copiedSize(c Corpus, periodic Periodic, first Region, other Region, matches Matches) returns Count
+	let size = sizeOf(c, periodic: periodic, region: first, matches: matches, second: false)
+	let theirs = sizeOf(c, periodic: periodic, region: other, matches: matches, second: true)
+	return theirs if theirs < size else size
+end 'copiedSize'
 
 // placeOf is the region's place, its scope its callable's, or for a run of callables its first's and last's apart by `..`.
 function placeOf(c Corpus, region Region) returns Place

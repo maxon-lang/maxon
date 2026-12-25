@@ -522,22 +522,32 @@ function callableHashOrder(x CallableHash, y CallableHash) returns Ordering
 end 'callableHashOrder'
 
 // undominatedSets is the indexes, in order, of the distinct sets no other holds place by place, each of its places in a
-// different place of the other's. Only a set with a place holding a set's first place can hold it, and such a place starts
-// no later in its file.
-function undominatedSets(c Corpus, placeSets PlaceSets) returns Links
+// different place of the other's. Only a set with a place holding a set's first place can hold it: such a place starts no
+// later, and none lies before the places from which on no limit reaches that place's.
+function undominatedSets(placeSets PlaceSets) returns Links
 	var starts = Pairs.create(0)
+	var limits = Links.create(0)
+	var setOf = Links.create(0)
 	for i in 0 upto placeSets.count() 'sets'
 		for r in placeSets.get(i) 'places'
-			starts.push(Pair.make(r.start, head: i))
+			starts.push(Pair.make(r.start, head: limits.count()))
+			limits.push(r.limit)
+			setOf.push(i)
 		end 'places'
 	end 'sets'
 	starts.sortBy(pairOrder)
+	// reach is, of each of the starts in order, the farthest limit of the places up to it.
+	var reach = Links.create(0)
+	var farthest = 0 as Count
+	for st in starts 'reach'
+		if table.itemAt(limits, at: st.head) > farthest then farthest = table.itemAt(limits, at: st.head)
+		reach.push(farthest)
+	end 'reach'
 	var dominated = Flags.create(placeSets.count())
 	var checkedFor = Links.create(placeSets.count())
 	for i in 0 upto placeSets.count() 'sets'
 		let mine = setAt(placeSets, at: i)
 		let r = regionAt(mine, at: 0)
-		let file = c.fileAt(r.start)
 		var at = 0 as Count
 		var high = starts.count()
 		while at < high 'search'
@@ -550,12 +560,12 @@ function undominatedSets(c Corpus, placeSets PlaceSets) returns Links
 		end 'search'
 		while at > 0 'before'
 			at = backward(at, by: 1)
-			let e = arcAt(starts, at: at)
-			if c.fileAt(e.tail) != file then break 'before'
-			if e.head == i or table.itemAt(checkedFor, at: e.head) == forward(i, by: 1) then continue 'before'
-			table.setItemAt(checkedFor, at: e.head, value: forward(i, by: 1))
-			let theirs = setAt(placeSets, at: e.head)
-			if not holdsEach(theirs, small: mine) then continue 'before'
+			if table.itemAt(reach, at: at) < r.limit then break 'before'
+			let place = table.itemAt(starts, at: at).head
+			let holder = table.itemAt(setOf, at: place)
+			if table.itemAt(limits, at: place) < r.limit or holder == i or table.itemAt(checkedFor, at: holder) == forward(i, by: 1) then continue 'before'
+			table.setItemAt(checkedFor, at: holder, value: forward(i, by: 1))
+			if not holdsEach(table.itemAt(placeSets, at: holder), small: mine) then continue 'before'
 			table.setItemAt(dominated, at: i, value: true)
 			break 'before'
 		end 'before'
