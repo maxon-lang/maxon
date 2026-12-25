@@ -8960,7 +8960,7 @@ the offset of the limit's slot is loaded first, and 24 on arm64, which reads the
 at most 128 bytes of the stack (`uncheckedChainBytes`). One that takes more compares the place 128 above the end of what it takes and hands
 it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page first asks that the place is not past 0. The way back
 from `rt.moreStack` is to the body and not to the check, which a stack that is moved at every check would never pass. It runs in the room under
-the limit, keeps every register that may hold an argument, and makes a second frame record with the function's own return, so that a walk of
+the limit, keeps every register that may hold an argument in the thread's block, off the short stack, and makes a second frame record with the function's own return, so that a walk of
 the callers misses none. A function that calls nothing and takes at most 128 bytes has no
 check, unless it asks for its whole depth (below). WebAssembly has none. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
 the head of its section (`CodeSection.headBytes`): the link aligns the body, not the head, and the loops and tables of a body are

@@ -347,14 +347,14 @@ function keptVectorsBytes(arch ast.TargetArch) returns Count
 	return target.product(changedVectors(arch).count(), b: vectorBytes)
 end 'keptVectorsBytes'
 
-// keptBytes is what all of them take.
-function keptBytes(arch ast.TargetArch) returns Count
-	return target.sum(keptVectorsBytes(arch), b: target.product(keptGenerals(arch).count(), b: wordBytes))
+// keptBytes is what those take with a number of general ones.
+function keptBytes(arch ast.TargetArch, generals Count) returns Count
+	return target.sum(keptVectorsBytes(arch), b: target.product(generals, b: wordBytes))
 end 'keptBytes'
 
 // areaFrameBelow is the frame of the slow path below its frame record.
 function areaFrameBelow(arch ast.TargetArch) returns Count
-	return target.alignUp(target.sum(areaCallBytes, b: keptBytes(arch)), alignment: areaAlignment)
+	return target.alignUp(target.sum(areaCallBytes, b: keptBytes(arch, generals: keptGenerals(arch).count())), alignment: areaAlignment)
 end 'areaFrameBelow'
 
 // emitX64AreaSlowPaths writes both halves of the way over the edge of a block on x64.
@@ -372,7 +372,7 @@ function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry 
 	u.defineCode(ir.rtSymbol(entry))
 	let below = areaFrameBelow(x64Arch)
 	x64EnterFrame(u, start: u.asm.pos(), below: below)
-	emitX64KeptRegisters(u, at: areaCallBytes, saves: true)
+	emitX64KeptRegisters(u, generals: keptGenerals(x64Arch), base: rsp, at: areaCallBytes, saves: true)
 	u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: word)
 	emitX64LoadStackWord(u, system: system, dst: word)
 	u.asm.store(rsp, disp: imm32Of(areaCallRecordOffset), src: word)
@@ -380,30 +380,31 @@ function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry 
 	u.asm.mov(x64InternalArg(1), src: rsp)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
 	if answers then u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: resultWord())
-	emitX64KeptRegisters(u, at: areaCallBytes, saves: false)
+	emitX64KeptRegisters(u, generals: keptGenerals(x64Arch), base: rsp, at: areaCallBytes, saves: false)
 	if answers then u.asm.load(word, base: rsp, disp: imm32Of(areaCallWordOffset))
 	x64LeaveFrame(u)
 	u.asm.ret()
 	u.setSectionStack(target.sum(below, b: (x64FrameRecordPushes + 1) * wordBytes))
 end 'emitX64AreaSlowPath'
 
-// emitX64KeptRegisters stores the registers that a slow path keeps from at above the stack pointer up, or loads them.
-function emitX64KeptRegisters(mutates u CodeUnit, at Count, saves bool)
+// emitX64KeptRegisters stores the vector registers that a slow path keeps, and general ones by their numbers, from at above a base up, or
+// loads them.
+function emitX64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.X64Register, at Count, saves bool)
 	for (i, n) in changedVectors(x64Arch).enumerated() 'vectors'
 		let disp = imm32Of(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
 		if saves 'save'
-			u.asm.storeVector(rsp, disp: disp, n: n as Count)
+			u.asm.storeVector(base, disp: disp, n: n as Count)
 		end 'save' else 'load'
-			u.asm.loadVector(n as Count, base: rsp, disp: disp)
+			u.asm.loadVector(n as Count, base: base, disp: disp)
 		end 'load'
 	end 'vectors'
-	for (i, n) in keptGenerals(x64Arch).enumerated() 'generals'
+	for (i, n) in generals.enumerated() 'generals'
 		let disp = imm32Of(target.sum(target.sum(at, b: keptVectorsBytes(x64Arch)), b: target.product(i as Count, b: wordBytes)))
 		let r = target.x64RegisterOf(regNumOfCount(n))
 		if saves 'save'
-			u.asm.store(rsp, disp: disp, src: r)
+			u.asm.store(base, disp: disp, src: r)
 		end 'save' else 'load'
-			u.asm.load(r, base: rsp, disp: disp)
+			u.asm.load(r, base: base, disp: disp)
 		end 'load'
 	end 'generals'
 end 'emitX64KeptRegisters'
@@ -422,37 +423,37 @@ function emitArm64AreaSlowPath(mutates u CodeUnit, entry ir.Rt, code ir.Rt, word
 	u.defineCode(ir.rtSymbol(entry))
 	let below = areaFrameBelow(arm64Arch)
 	arm64EnterFrame(u, below: below)
-	emitArm64KeptRegisters(u, at: areaCallBytes, saves: true)
+	emitArm64KeptRegisters(u, generals: keptGenerals(arm64Arch), base: sp, at: areaCallBytes, saves: true)
 	u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: word)
 	u.asm.arm64Store(sp, disp: arm64Disp(areaCallRecordOffset), src: arm64StackWord)
 	u.asm.arm64Address(arm64ArgWord(), symbol: ir.rtSymbol(code))
 	u.asm.arm64Mov(arm64InternalArg(1), src: sp)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
 	if answers then u.asm.arm64Store(sp, disp: arm64Disp(areaCallWordOffset), src: arm64ResultWord())
-	emitArm64KeptRegisters(u, at: areaCallBytes, saves: false)
+	emitArm64KeptRegisters(u, generals: keptGenerals(arm64Arch), base: sp, at: areaCallBytes, saves: false)
 	if answers then u.asm.arm64Load(word, base: sp, disp: arm64Disp(areaCallWordOffset))
 	arm64LeaveFrame(u)
 	u.asm.arm64Ret()
 	u.setSectionStack(target.sum(below, b: arm64FrameRecordBytes))
 end 'emitArm64AreaSlowPath'
 
-function emitArm64KeptRegisters(mutates u CodeUnit, at Count, saves bool)
-	let sp = target.Arm64Register.sp
+// emitArm64KeptRegisters is emitX64KeptRegisters on arm64.
+function emitArm64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.Arm64Register, at Count, saves bool)
 	for (i, n) in changedVectors(arm64Arch).enumerated() 'vectors'
 		let disp = arm64Disp(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
 		if saves 'save'
-			u.asm.arm64StoreVectorWhole(sp, disp: disp, n: n as Count)
+			u.asm.arm64StoreVectorWhole(base, disp: disp, n: n as Count)
 		end 'save' else 'load'
-			u.asm.arm64LoadVectorWhole(n as Count, base: sp, disp: disp)
+			u.asm.arm64LoadVectorWhole(n as Count, base: base, disp: disp)
 		end 'load'
 	end 'vectors'
-	for (i, n) in keptGenerals(arm64Arch).enumerated() 'generals'
+	for (i, n) in generals.enumerated() 'generals'
 		let disp = arm64Disp(target.sum(target.sum(at, b: keptVectorsBytes(arm64Arch)), b: target.product(i as Count, b: wordBytes)))
 		let r = target.arm64RegisterOf(regNumOfCount(n))
 		if saves 'save'
-			u.asm.arm64Store(sp, disp: disp, src: r)
+			u.asm.arm64Store(base, disp: disp, src: r)
 		end 'save' else 'load'
-			u.asm.arm64Load(r, base: sp, disp: disp)
+			u.asm.arm64Load(r, base: base, disp: disp)
 		end 'load'
 	end 'generals'
 end 'emitArm64KeptRegisters'

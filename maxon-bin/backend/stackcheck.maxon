@@ -220,24 +220,38 @@ end 'arm64BranchBack'
 // rt.moreStack is what a check calls that its stack has too little room for, and rt.moreStackBig one that asks for more than
 // uncheckedChainBytes, with the place that it asks for in checkWanted (arm64CheckWanted). They run on the stack that is too short, in the
 // room that every check leaves under its limit, and have it grown on the thread's own stack (rt.moveStack, runtime/stacks.maxon). Every
-// register may hold an argument of the function whose check called, so they keep all that a call may change. Their frame is copied with the
-// rest of the stack, and they give the registers back from the copy and go on in the function's body there.
+// register may hold an argument of the function whose check called, so they keep all that a call may change, but for the registers that the
+// check works in. Their frame is copied with the rest of the stack, and they go on in the function's body there.
 //
 // A function in its check has made no frame record, so a walk of the callers would miss the one that called it. rt.moreStackBig makes
-// two records: its own, over the return into the check, and under the caller's frame pointer one with the return of the function.
+// two records: its own, over the return into the check, and under the caller's frame pointer one with the return of the function. They are
+// all that it takes of the stack: the more it took, the less would functions without a check have (backend's CheckChoice.growth).
+//
+// The registers are kept in the thread's block (threadBlockArgumentsOffset), and one place for each thread is enough, since nothing between
+// the save and the way back can come to a save on the same thread. Only the check of a stack that has a limit comes here, a green thread's:
+// what grows the stack runs on the thread's own, and the handler of a signal, or on Windows of a fault, with the record of the thread's
+// handlers, neither of which has a limit. The green thread stays on the thread, since a stop that finds it here or on the thread's own stack
+// is refused or changes a return that it has yet to take. So the thread whose block is asked for on the way back is the same.
 
-// moreStackRecordBytes is a frame record, and moreStackRecordsBytes the two.
+// moreStackRecordBytes is a frame record, and moreStackFrameBytes the two.
 let moreStackRecordBytes = 16 as Count
 
-let moreStackRecordsBytes = 32 as Count
+let moreStackFrameBytes = 32 as Count
 
-// moreStackKept is what the registers take under the two records.
-function moreStackKept(arch ast.TargetArch) returns Count
-	return target.alignUp(keptBytes(arch), alignment: areaAlignment)
-end 'moreStackKept'
+// moreStackGenerals are the general registers that it keeps, by their numbers.
+function moreStackGenerals(arch ast.TargetArch) returns project.CountList
+	var kept = project.CountList.create(0)
+	for n in keptGenerals(arch) 'generals'
+		let r = regNumOfCount(n)
+		let checks = [checkScratch, checkWanted].contains(target.x64RegisterOf(r)) if arch == x64Arch else [arm64CheckLimit, arm64CheckWanted, arm64CheckReturn].contains(target.arm64RegisterOf(r))
+		if not checks then kept.push(n)
+	end 'generals'
+	if keptBytes(arch, generals: kept.count()) > threadBlockArgumentsBytes then panic("backend: a thread's block has no room for the registers that rt.moreStack keeps")
+	return kept
+end 'moreStackGenerals'
 
 // emitX64MoreStack writes both on x64.
-function emitX64MoreStack(mutates u CodeUnit)
+function emitX64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
 	// The stack pointer that the function was entered with lies over the return into its check.
@@ -247,32 +261,38 @@ function emitX64MoreStack(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 	let start = u.asm.pos()
-	let own = moreStackKept(x64Arch)
-	let caller = target.sum(own, b: moreStackRecordBytes)
-	let frame = target.sum(own, b: moreStackRecordsBytes)
-	u.asm.subImm(rsp, imm: imm32Of(frame))
-	u.asm.load(checkScratch, base: rsp, disp: imm32Of(frame))
-	u.asm.store(rsp, disp: imm32Of(target.sum(own, b: wordBytes)), src: checkScratch)
-	u.asm.load(checkScratch, base: rsp, disp: imm32Of(target.sum(frame, b: wordBytes)))
-	u.asm.store(rsp, disp: imm32Of(target.sum(caller, b: wordBytes)), src: checkScratch)
-	u.asm.store(rsp, disp: imm32Of(caller), src: rbp)
-	u.asm.lea(rbp, base: rsp, disp: imm32Of(caller))
-	u.asm.store(rsp, disp: imm32Of(own), src: rbp)
-	u.asm.lea(rbp, base: rsp, disp: imm32Of(own))
-	_ = describeWrittenFrame(u, start: start, size: frame)
-	emitX64KeptRegisters(u, at: 0, saves: true)
+	let generals = moreStackGenerals(x64Arch)
+	u.asm.subImm(rsp, imm: imm32Of(moreStackFrameBytes))
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes))
+	u.asm.store(rsp, disp: imm32Of(wordBytes), src: checkScratch)
+	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes + wordBytes))
+	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes + wordBytes), src: checkScratch)
+	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes), src: rbp)
+	u.asm.lea(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
+	u.asm.store(rsp, disp: 0, src: rbp)
+	u.asm.mov(rbp, src: rsp)
+	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	emitX64LoadBlock(u, system: system, dst: checkScratch)
+	emitX64KeptRegisters(u, generals: generals, base: checkScratch, at: threadBlockArgumentsOffset, saves: true)
 	u.asm.leaSymbol(argWord(), symbol: ir.rtSymbol(ir.Rt.rtStackGrown))
 	u.asm.mov(x64InternalArg(1), src: checkWanted)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtMoveStack))
-	emitX64KeptRegisters(u, at: 0, saves: false)
-	u.asm.load(rbp, base: rsp, disp: imm32Of(caller))
-	u.asm.addImm(rsp, imm: imm32Of(frame))
+	emitX64LoadBlock(u, system: system, dst: checkScratch)
+	emitX64KeptRegisters(u, generals: generals, base: checkScratch, at: threadBlockArgumentsOffset, saves: false)
+	u.asm.load(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
+	u.asm.addImm(rsp, imm: imm32Of(moreStackFrameBytes))
 	u.asm.ret()
-	u.setSectionStack(target.sum(frame, b: wordBytes))
+	u.setSectionStack(target.sum(moreStackFrameBytes, b: wordBytes))
 end 'emitX64MoreStack'
 
+// emitX64LoadBlock sets dst to the address of the thread's block, and changes no other register.
+function emitX64LoadBlock(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
+	emitLoadContext(u, system: system, dst: dst)
+	u.asm.load(dst, base: dst, disp: imm32Of(contextBlockOffset))
+end 'emitX64LoadBlock'
+
 // emitArm64MoreStack writes both on arm64.
-function emitArm64MoreStack(mutates u CodeUnit)
+function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	let sp = target.Arm64Register.sp
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
@@ -282,27 +302,34 @@ function emitArm64MoreStack(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 	let start = u.asm.pos()
-	let own = moreStackKept(arm64Arch)
-	let caller = target.sum(own, b: moreStackRecordBytes)
-	let frame = target.sum(own, b: moreStackRecordsBytes)
-	u.asm.arm64ReserveStack(frame)
-	u.asm.arm64Store(sp, disp: arm64Disp(caller), src: arm64FramePointer)
-	u.asm.arm64Store(sp, disp: arm64Disp(target.sum(caller, b: wordBytes)), src: arm64CheckReturn)
-	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(caller))
-	u.asm.arm64Store(sp, disp: arm64Disp(own), src: arm64FramePointer)
-	u.asm.arm64Store(sp, disp: arm64Disp(target.sum(own, b: wordBytes)), src: arm64LinkRegister)
-	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(own))
-	_ = describeWrittenFrame(u, start: start, size: frame)
-	emitArm64KeptRegisters(u, at: 0, saves: true)
+	let generals = moreStackGenerals(arm64Arch)
+	u.asm.arm64ReserveStack(moreStackFrameBytes)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes), src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes + wordBytes), src: arm64CheckReturn)
+	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(moreStackRecordBytes))
+	u.asm.arm64Store(sp, disp: 0, src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(wordBytes), src: arm64LinkRegister)
+	u.asm.arm64Mov(arm64FramePointer, src: sp)
+	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	// The return into the check is in the frame, so that its register is free for the block's address.
+	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
+	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: true)
 	u.asm.arm64Address(arm64ArgWord(), symbol: ir.rtSymbol(ir.Rt.rtStackGrown))
 	u.asm.arm64Mov(arm64InternalArg(1), src: arm64CheckWanted)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtMoveStack))
-	emitArm64KeptRegisters(u, at: 0, saves: false)
+	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
+	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: false)
 	// The return of the function goes back into the link register, where its body expects it, and the one into the check into a scratch.
-	u.asm.arm64Load(arm64FramePointer, base: sp, disp: arm64Disp(caller))
-	u.asm.arm64Load(arm64LinkRegister, base: sp, disp: arm64Disp(target.sum(caller, b: wordBytes)))
-	u.asm.arm64Load(arm64CheckReturn, base: sp, disp: arm64Disp(target.sum(own, b: wordBytes)))
-	u.asm.arm64ReleaseStack(frame)
+	u.asm.arm64Load(arm64FramePointer, base: sp, disp: arm64Disp(moreStackRecordBytes))
+	u.asm.arm64Load(arm64LinkRegister, base: sp, disp: arm64Disp(moreStackRecordBytes + wordBytes))
+	u.asm.arm64Load(arm64CheckReturn, base: sp, disp: arm64Disp(wordBytes))
+	u.asm.arm64ReleaseStack(moreStackFrameBytes)
 	u.asm.arm64JumpRegister(arm64CheckReturn)
-	u.setSectionStack(frame)
+	u.setSectionStack(moreStackFrameBytes)
 end 'emitArm64MoreStack'
+
+// emitArm64LoadBlock is emitX64LoadBlock on arm64. It changes arm64Scratch too, which no argument is in.
+function emitArm64LoadBlock(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register)
+	emitArm64LoadContext(u, system: system, dst: dst)
+	u.asm.arm64Load(dst, base: dst, disp: arm64Disp(contextBlockOffset))
+end 'emitArm64LoadBlock'
