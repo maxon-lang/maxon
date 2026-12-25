@@ -118,9 +118,22 @@ export type RecordedFunction
 	static function of(name String, x64 StringArray, arm64 StringArray, apple StringArray) returns Self
 		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone(), apple: apple.clone()}
 	end 'of'
+
+	// reaches is whether the code of any of the processors has a relocation to a name.
+	function reaches(other String) returns bool
+		let mark = "<{other}>"
+		return anyHolds(x64, mark: mark) or anyHolds(arm64, mark: mark) or anyHolds(apple, mark: mark)
+	end 'reaches'
 end 'RecordedFunction'
 
 export typealias RecordedFunctions = Array with RecordedFunction
+
+function anyHolds(lines StringArray, mark String) returns bool
+	for line in lines 'lines'
+		if line.contains(mark) then return true
+	end 'lines'
+	return false
+end 'anyHolds'
 
 // RecordedC is recorded functions, in the order in which a library has them.
 export type RecordedC
@@ -138,7 +151,34 @@ export type RecordedC
 	function addsApart(mutates self, name String, x64 StringArray, arm64 StringArray, apple StringArray)
 		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: apple))
 	end 'addsApart'
+
+	function named(name String) returns RecordedFunction
+		for entry in functions 'functions'
+			if entry.name == name then return entry.clone()
+		end 'functions'
+		panic("no function {name} is recorded")
+	end 'named'
 end 'RecordedC'
+
+// recordedFor is the recorded functions of these names and those that their code reaches, in the order of recordedC. A library that holds no
+// more costs what those cost to write, however many are recorded.
+export function recordedFor(asked StringArray) returns RecordedC
+	let all = recordedC()
+	var names = asked.clone()
+	var at = 0 as Count
+	while at < names.count() 'reached'
+		let entry = all.named(names.get(at))
+		for other in all.functions 'others'
+			if not names.contains(other.name) and entry.reaches(other.name) then names.push(other.name.clone())
+		end 'others'
+		at = at + 1
+	end 'reached'
+	var image = RecordedC.empty()
+	for entry in all.functions 'functions'
+		if names.contains(entry.name) then image.functions.push(entry.clone())
+	end 'functions'
+	return image
+end 'recordedFor'
 
 // recordedC is every function recorded here but mx_asks_needed.
 export function recordedC() returns RecordedC
