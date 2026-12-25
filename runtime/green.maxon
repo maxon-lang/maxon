@@ -463,11 +463,31 @@ function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
 	if __Raw.loadWord(context, offset: contextLocksOffset) != 0 then lockFatal("a green thread switched away while its thread holds a lock of the runtime's")
+	if inHandler(context) then lockFatal("a green thread switched away while its thread runs a handler of the system's")
 	leaveForScheduler(context, intent: intent)
 end 'switchToScheduler'
 
-// leaveForScheduler is the switch without switchToScheduler's check, for a stop alone: a stop is refused to a thread that holds a lock
-// (stopFinding, honourAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would pass.
+// inHandler is whether the running thread, whose context it is given, runs a handler that the system called: a signal's on Linux and
+// macOS, on the thread's signal stack, or on Windows a fault's, on its way through the fatal door. A handler's code never switches the green
+// thread that it interrupted away: the thread's next signal would write over the handler's calls on the signal stack, which another thread
+// would go on with. So a switch from there is a fatal error (switchToScheduler), and what may lead to one does nothing there: a blocking
+// call keeps the processor (enterBlocking, exitBlocking), and an ask of the monitor's waits (takeAsk). A thread that waits for the exit claim
+// leaves its processor for good and takes none back (exitClaimWait).
+function inHandler(context Count) returns bool
+	#if os(Linux) or os(macOS)
+		return __Raw.wrappingSub(__Raw.framePointer(), right: __Raw.loadWord(context, offset: contextSignalStackOffset)) < faultStackGuarantee
+	#endif
+	#if os(Windows)
+		return __Raw.loadWord(context, offset: contextDyingOffset) != 0
+	#endif
+	#if os(Wasi)
+		return false
+	#endif
+end 'inHandler'
+
+// leaveForScheduler is the switch without switchToScheduler's checks, for a stop alone: a stop is refused to a thread that holds a lock
+// or runs a handler (stopFinding, takeAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would
+// pass.
 function leaveForScheduler(context Count, intent Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -1143,7 +1163,7 @@ end 'trimStack'
 // monitor's ask reaches the green thread through the call.
 function enterBlocking()
 	let context = __Raw.threadContext()
-	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
+	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen or inHandler(context) then return
 	// A thread that sleeps on a lock keeps its processor (lock2), which a holder whose call's end found no processor would wait for.
 	// The fatal door takes the exit claim and may enter a blocking call, so the failure ends the process as a broken lock does. A
 	// claimant that ends the process with a lock held, as a fatal error raised under one does, keeps its processor through the call.
@@ -1151,12 +1171,17 @@ function enterBlocking()
 		if __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedExitingOffset) == exitClaimant(context) then return
 		lockFatal("a blocking call was entered while the thread holds a lock of the runtime's")
 	end 'locked'
+	leaveProcToMonitor(context)
+end 'enterBlocking'
+
+// leaveProcToMonitor marks the processor of a thread as in a blocking call.
+function leaveProcToMonitor(context Count)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	stepCount(proc, offset: procSyscallsOffset)
 	__Raw.storeRelease(context, offset: contextSyscallOffset, value: addShared(proc, offset: procSyscallTickOffset, change: 1))
 	blockingCallHold(context, hold: testHoldEnterBlocking, held: testEnterBlockingHeld)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
-end 'enterBlocking'
+end 'leaveProcToMonitor'
 
 // blockingCallHold marks held and sleeps until the test clears it, where a test sets hold; one load of the word otherwise.
 function blockingCallHold(context Count, hold Count, held Count)
@@ -1170,7 +1195,8 @@ end 'blockingCallHold'
 function exitBlocking()
 	let context = __Raw.threadContext()
 	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
-	if entered == unset then return
+	// In a handler the call under way is the one that it interrupted.
+	if entered == unset or inHandler(context) then return
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
@@ -1300,9 +1326,10 @@ function askPending(g Count) returns bool
 	return __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
 end 'askPending'
 
-// takeAsk is honourAsk of a green thread that was asked: it stops there unless a stop is held off.
+// takeAsk is honourAsk of a green thread that was asked: it stops there unless a stop is held off, or the thread runs a handler
+// (inHandler), which leaves the ask to the code that it interrupted.
 function takeAsk(context Count, g Count)
-	if not stopHeldOff(context) then stopAsked(context, g: g)
+	if not stopHeldOff(context) and not inHandler(context) then stopAsked(context, g: g)
 end 'takeAsk'
 
 // stopHeldOff is whether no ask may stop a thread's green thread now: the thread holds a lock of the runtime's (Go's canPreemptM),

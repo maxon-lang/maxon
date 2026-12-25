@@ -1,0 +1,25 @@
+// Code of a handler on its thread's signal stack that would switch the green thread away, as a yield does, ends the process with a fatal
+// error (switchToScheduler): the thread's next signal would write over the handler's calls, which another thread would go on with.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: fatal error: a green thread switched away while its thread runs a handler of the system's
+//> a handler yields
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "a handler yields\n")
+	#if os(Linux) or os(macOS)
+		// The green thread stays on the thread whose context the test changes.
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress("testYields"))
+		signalOwnThread(preemptionSignal)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testYields(signalContext Count) returns Count
+		greenYield()
+		return 0
+	end 'testYields'
+#endif

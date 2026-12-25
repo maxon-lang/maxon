@@ -387,6 +387,11 @@ goroutine's is. Where it differs from Go, and why:
   longer than the slice and one entry of the runtime; a long entry runs to its end. An ask is also looked at where a message starts
   (`startOnGreen`), a blocking call ends (`exitBlocking`), a park returns (`parkGreen`) and a clock is read
   (`preemptionPoint`), each through `honourAsk` but a message's start, which makes its two halves itself (`askPending`, `takeAsk`).
+- **A handler never switches its green thread away** (`inHandler`). Code that runs in a signal's handler stands on the thread's
+  signal stack, where the thread's next signal would write over it once the thread ran another green thread; Go's stays on
+  `gsignal`. In a handler, a fault's fatal door among them, a blocking call keeps the processor, an ask waits, and a switch that
+  is tried all the same is a fatal error (`switchToScheduler`). The door waits for another's exit claim without its processor,
+  which that one may need, and takes none back (`exitClaimWait`).
 - **Asking again.** The monitor asks again (`askAgain`), 100 µs after an ask that the tick shows was not taken, then after
   twice as long each time up to 1 ms (`reaskFirstNanos`, `reaskLongestNanos`), until the tick moves, since an ask may change
   nothing: a thread in the entry stub's code, or in a DLL or libSystem with no record of the call. A thread that its first ask

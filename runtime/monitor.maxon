@@ -432,7 +432,23 @@ end 'takeExitClaim'
 
 // exitClaimWait is the wait for the exit claim in a blocking call, which takeExitClaim calls through its address
 // (schedClaimWaitCodeOffset): the call's end reaches the fatal door, which takes the claim again.
+//
+// A handler's fatal door ends no blocking call, whose end may switch the green thread away (inHandler). Where another has the claim it
+// leaves its processor to the monitor for good, since that one may end the process and need a processor to come back from a call of its
+// own, and goes on without one: the door needs none.
 function exitClaimWait(scheduler Count) returns Count
+	let context = __Raw.threadContext()
+	if inHandler(context) 'handler'
+		if not tryLock(scheduler, offset: schedExitClaimOffset) 'held'
+			// A fault in a blocking call left the processor already.
+			if __Raw.loadWord(context, offset: contextGreenOffset) != noGreen and __Raw.loadWord(context, offset: contextSyscallOffset) == unset then leaveProcToMonitor(context)
+			lock(scheduler, offset: schedExitClaimOffset)
+		end 'held'
+		locksHeldStep(stepDown)
+		// A blocking call's end stops at a freeze (exitBlocking), and so does the door, which would write into the dump.
+		if stopsAtFreeze(scheduler, context: context) then freezeStop(context)
+		return 0
+	end 'handler'
 	enterBlocking()
 	exitClaimLock(scheduler)
 	exitBlocking()
