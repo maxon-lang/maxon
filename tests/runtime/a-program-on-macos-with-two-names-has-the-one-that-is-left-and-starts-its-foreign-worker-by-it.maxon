@@ -1,0 +1,76 @@
+// A program's file may have several names (hard links). Once one of them is removed the program is found by another, the one that it was started
+// by where that is there, and a foreign library's worker starts from it.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> started by the first, the second removed: found by the first, the worker answers true
+//> started by the second, the first removed: found by the second, the worker answers true
+//> started by the first, the first removed: found by the second, the worker answers true
+//> started by the second, the second removed: found by the first, the worker answers true
+//> started by the first, none removed: found by the first, the worker answers true
+//> started by the second, none removed: found by the second, the worker answers true
+
+let foundMode = "found"
+
+let runMs = 20000 as Count
+
+let nothing = "/nothing-there"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: foundMode) then return found(ownArgument(2), first: ownArgument(3), second: ownArgument(4))
+	print("started by the first, the second removed: {told(1, removed: 2)}")
+	print("started by the second, the first removed: {told(2, removed: 1)}")
+	print("started by the first, the first removed: {told(1, removed: 1)}")
+	print("started by the second, the second removed: {told(2, removed: 2)}")
+	print("started by the first, none removed: {told(1, removed: 0)}")
+	print("started by the second, none removed: {told(2, removed: 0)}")
+	return 0
+end 'main'
+
+// told is what a copy of this program says that has two names, is started by one and removes one.
+function told(started Count, removed Count) returns String
+	let copies = "{ownPath()}-{osProcessId()}"
+	let first = "{copies}-first"
+	let second = "{copies}-second"
+	shellRun("cp \"$0\" \"$1-first\" && ln \"$1-first\" \"$1-second\"", copies: copies)
+	let argv = bytesWithOwnBox()
+	token(argv, text: nameOf(started, first: first, second: second))
+	token(argv, text: foundMode)
+	token(argv, text: nameOf(removed, first: first, second: second))
+	token(argv, text: first)
+	token(argv, text: second)
+	let said = runOutput(runStarted(argv, argc: 5, output: spawnOutputCollect, flags: 0), ms: runMs)
+	shellRun("rm -f \"$1-first\" \"$1-second\"", copies: copies)
+	return said
+end 'told'
+
+// shellRun runs a script that finds this program at "$0" and what the names of the copies begin with at "$1".
+function shellRun(script String, copies String)
+	_ = runOutput(scriptRun(script, port: copies, output: spawnOutputCollect), ms: runMs)
+end 'shellRun'
+
+function nameOf(index Count, first String, second String) returns String
+	if index == 0 then return nothing.clone()
+	return first.clone() if index == 1 else second.clone()
+end 'nameOf'
+
+// found asks for the name before the other is removed too: the system keeps what it found then.
+function found(removed String, first String, second String) returns ExitCode
+	if stringLength(ownPath()) == 0 then panic("the copy has no name")
+	if not streq(removed, right: nothing) 'removes'
+		var refused = 0 as Count
+		osDelete(removed, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{removed} was not removed: {refused}")
+	end 'removes'
+	let name = ownPath()
+	var by = "neither"
+	if streq(name, right: first) then by = "the first"
+	if streq(name, right: second) then by = "the second"
+	let worker = clibrary()
+	print("found by {by}, the worker answers {(resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)}\n")
+	foreignClose(worker)
+	return 0
+end 'found'
