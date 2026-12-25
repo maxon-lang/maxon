@@ -22,6 +22,14 @@ test 'the description of E3104 names the targets of the list and the condition t
 	if not described.contains(wanted) then panic("the row of E3104 in codes.tsv is to hold: {wanted}")
 end 'the description of E3104 names the targets of the list and the condition that holds on them'
 
+// Whether the runtime of target, which serves a foreign worker or does not, is to have entry.
+function entryDue(entry ir.Rt, target ast.Target, serves bool) returns bool
+	if entry == ir.Rt.rtForeignSlots then return ast.hasCallbacks(target)
+	// The reaper of a Linux run waits for the worker's first thread, which the system of no other needs told.
+	if entry == ir.Rt.rtForeignServerWatched or entry == ir.Rt.rtForeignServerLooked then return serves and target.system == ast.TargetSystem.linux
+	return serves
+end 'entryDue'
+
 // A system may have the worker before its targets are of the list, as macOS does.
 test 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
 	var entries = 0 as Count
@@ -33,8 +41,7 @@ test 'the runtime of a target has every entry of a foreign worker or none, the s
 			if entry == ir.Rt.rtNone then continue 'entries'
 			if not ir.rtText(entry).startsWith("rt.foreign.") and entry != ir.Rt.rtServeForeign then continue 'entries'
 			entries = entries + 1
-			let due = ast.hasCallbacks(target) if entry == ir.Rt.rtForeignSlots else serves
-			if ir.entryMissingOn(entry, system: target.system) == due then panic("the runtime of {target.name()} has {ir.rtText(entry)}, or not, against the worker's entry")
+			if ir.entryMissingOn(entry, system: target.system) == entryDue(entry, target: target, serves: serves) then panic("the runtime of {target.name()} has {ir.rtText(entry)}, or not, against the worker's entry")
 		end 'entries'
 	end 'targets'
 	if entries < 100 then panic("the table has {entries} entries of a foreign worker")
