@@ -268,7 +268,9 @@ end 'orderArgs'
 // literals, and the calls whose type arguments literals alone fixed (noteRead), which are read for their parameters once the
 // type arguments are known (closeArguments). A literal or a call whose parameter's type is known from where the result
 // goes (statedWant) is read for that at once: a call in a call in a call, each read alone and then for its place, would be read
-// as often at each level as there are levels around it.
+// as often at each level as there are levels around it. Any other argument is read alone first, so that what has a type by
+// itself chooses the type arguments, and one with an error that its place could mend, whose parameter's type hangs on no
+// argument, waits to be read for it.
 function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, sets ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, ordered: ordered, errs: errs) then return false
@@ -276,14 +278,16 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// A lone argument that nothing is hinted of has nothing to join.
 	let joins = hints.count() > 0 or ordered.count() > 1
 	let places = hints.isEmpty() and c.expect != ast.noType
-	let known = statedTypes(c, p: p, ms: ms, params: params, result: result) if hints.isEmpty() else openArgs(params.count())
+	let placed = placedTypes(c, p: p, ms: ms, params: params, result: result)
+	let known = statedTypes(p, ms: ms, placed: placed) if hints.isEmpty() else openArgs(params.count())
 	var untyped = false
 	for i in 0 upto ordered.count() 'each'
 		let e = ordered.get(i)
 		if e == 0 then continue 'each'
 		let hint = hintAt(hints, index: i)
 		let literal = isWrittenForItsPlace(c, p: p, ms: ms, e: e)
-		let called = ms.tree().kindOf(ast.through(ms.tree(), e: e)) == ast.NodeKind.callExpr
+		let kind = ms.tree().kindOf(ast.through(ms.tree(), e: e))
+		let called = kind == ast.NodeKind.callExpr
 		if hint == ast.noType and (literal or called) 'stated'
 			let want = statedWant(p, ms: ms, spec: table.itemAt(specs, at: i), params: params, known: known)
 			if want != ast.noType and readsAsStated(c, p: p, ms: ms, call: call, e: e, want: want, parts: parts, slot: i, errs: errs) then continue 'each'
@@ -298,8 +302,15 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			end 'kept'
 			_ = try parts.pop() otherwise panic("checkedArgs: typesAlone added no part")
 		end 'literal'
+		// What the parameter takes whatever the arguments are, for a value that may have no type but its place's.
+		let wanted = ast.noType if hint != ast.noType or literal or hasOneType(kind) else atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: i)), params: params, args: placed)
 		let marks = marksBefore(c, ms: ms, node: e, joins: joins or (called and places))
-		let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
+		var t = ast.noType
+		if wanted == ast.noType 'standing'
+			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
+		end 'standing' else 'placeable'
+			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise continue 'each'
+		end 'placeable'
 		let erred = failedSince(errs, mark: mark)
 		if t != ast.noType and marks.isSome() and hint == ast.noType and not erred 'read'
 			_ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: marks.unwrap(), slot: i)
@@ -339,54 +350,91 @@ function settledPart(c Checker, e ast.NodeID, t ast.TypeID, from LeftMarks, slot
 	return JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from.clone(), c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e))
 end 'settledPart'
 
-// typesAlone types the expression e, which has the type then, and is whether it has one whatever the place it stands in expects:
-// hint is all that the place suggests of it, a sibling's type it may take or leave. Where it has none nothing of the attempt is kept, neither its errors nor what it left for later passes: the caller types e
-// again as its place expects it, where what is wrong with it is told. That is found out once for e, so that a value in a
-// value in a value, none of which types alone, is not read twice as often at each level. e is added to parts, at slot: where it
-// has a type as one that is judged no further unless it holds messages, and where it has none as one that waits to be read
-// where it stands (placeWaiting). One that has a type, and errors that no place could mend, is marked so (refusedAlone), which
-// its caller may read for itself to tell them.
-function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count, hint ast.TypeID = ast.noType) returns bool
+// NoneKept is thrown where no reading of a value with nothing expected of it is kept (readsAlone), and the value waits.
+enum NoneKept implements Error
+	waits
+end 'NoneKept'
+
+// AloneKeeps says which readings of a value with nothing expected of it are kept (readsAlone): those that find a type and
+// nothing wrong, or every one with no error that the type of its place could mend.
+enum AloneKeeps
+	typedOnly
+	placeIndependent
+end 'AloneKeeps'
+
+// readsAlone reads the expression e with nothing expected of it, and gives the type of a reading that is kept: hint is all
+// that the place suggests of it, a sibling's type it may take or leave. A reading that is not kept is forgotten, its errors
+// and what it left for later passes with it, and e is added to parts, at slot, as one that waits to be read where it stands
+// (placeWaiting) as its place expects it, which tells what is wrong with it. That is found out once for e, so that a value
+// in a value in a value, none of which types alone, is not read twice as often at each level. told takes what is wrong with
+// a reading that is kept.
+function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, hint ast.TypeID, keeps AloneKeeps, mutates parts JoinedParts, slot Count, mutates told diag.ErrorList) returns ast.TypeID throws NoneKept
+	let trial = keeps == AloneKeeps.typedOnly
 	let from = leftNow(c)
-	let stood = from.clone()
 	if failedAs(c, p: p, ms: ms, e: e, want: hint, brand: ast.noBrand) 'failed'
-		var part = JoinedPart.waiting(e, stood: stood, slot: slot)
-		part.refusedAlone = c.refusedAlone.has(e as Count)
-		parts.push(part)
-		return false
+		let refused = c.refusedAlone.has(e as Count)
+		if trial or not refused 'waits'
+			parts.push(waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refused))
+			throw NoneKept.waits
+		end 'waits'
 	end 'failed'
 	let halted = c.halted
 	let named = c.constNamesParams
 	let unknown = c.tries.count() > 0 and c.tries.get(c.tries.count() - 1).unknown
-	let bodies = exchange(c.typing.unsoundBodies, value: ast.FuncFlagMap.new())
-	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new())
-	var untold = diag.ErrorList.create(0)
-	c.trials = table.successor(c.trials)
-	let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: untold, isHint: true)
-	let typed = t != ast.noType and untold.count() == 0
-	c.trials = table.predecessor(c.trials)
+	// A trial starts from nothing, to tell whether this reading reached what an error refused.
+	let bodies = exchange(c.typing.unsoundBodies, value: ast.FuncFlagMap.new() if trial else c.typing.unsoundBodies.clone())
+	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new() if trial else c.typing.unsoundValues.clone())
+	var found = diag.ErrorList.create(0)
+	let untold = c.failuresUntold
+	if trial then c.trials = table.successor(c.trials)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: found, isHint: true)
+	if trial then c.trials = table.predecessor(c.trials)
+	// A reading that failed with nothing to show for it is not one that found nothing wrong.
+	let silent = c.failuresUntold != untold
+	var mends = false
+	for error in found 'found'
+		mends = mends or needsPlaceType(error)
+	end 'found'
+	if not trial and not mends 'stands'
+		told.append(found)
+		return t
+	end 'stands'
 	let reachesRefused = c.typing.unsoundBodies.count() > 0 or c.typing.unsoundValues.count() > 0
 	c.typing.unsoundBodies = bodies
 	c.typing.unsoundValues = values
-	if typed 'kept'
-		parts.push(joinablePart(c, p: p, ms: ms, e: e, t: t, from: from, slot: slot))
+	if trial and t != ast.noType and found.count() == 0 and not silent 'typed'
 		if reachesRefused then noteReachesRefused(c)
-		return true
-	end 'kept'
-	var refusedAlone = t != ast.noType
-	for error in untold 'untold'
-		refusedAlone = refusedAlone and not needsPlaceType(error)
-	end 'untold'
-	forgetReading(c, p: p, ms: ms, reading: Reading.since(e, from: from, c: c))
+		return t
+	end 'typed'
+	let refusedAlone = t != ast.noType and not mends and not silent
+	forgetReading(c, p: p, ms: ms, reading: Reading.since(e, from: from.clone(), c: c))
 	c.halted = halted
 	c.constNamesParams = named
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = unknown
 	noteFailedAs(c, p: p, ms: ms, e: e, stores: c.brandsTaken.count(), want: hint, brand: ast.noBrand)
 	if refusedAlone then c.refusedAlone.insert(e as Count, value: true)
+	parts.push(waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refusedAlone))
+	throw NoneKept.waits
+end 'readsAlone'
+
+// waitingAlone is the part of the value e, no reading of which alone is kept, that waits at slot from stood on. One that is
+// read only where its place could mend it is read for that place (JoinedPart.literal).
+function waitingAlone(e ast.NodeID, consumes stood LeftMarks, slot Count, keeps AloneKeeps, refusedAlone bool) returns JoinedPart
 	var part = JoinedPart.waiting(e, stood: stood, slot: slot)
 	part.refusedAlone = refusedAlone
-	parts.push(part)
-	return false
+	part.literal = keeps == AloneKeeps.placeIndependent
+	return part
+end 'waitingAlone'
+
+// typesAlone is readsAlone for e as one of the values that parts joins, at slot, which keeps a type found with nothing wrong:
+// e is added to parts, where it has one as one that is judged no further unless it holds messages, and otherwise as one that
+// waits. It is whether it has one.
+function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count, hint ast.TypeID = ast.noType) returns bool
+	let from = leftNow(c)
+	var told = diag.ErrorList.create(0)
+	let t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.typedOnly, parts: parts, slot: slot, told: told) otherwise return false
+	parts.push(joinablePart(c, p: p, ms: ms, e: e, t: t, from: from.clone(), slot: slot))
+	return true
 end 'typesAlone'
 
 // needsPlaceType is whether error is of a value that the type of its place could mend.
@@ -432,16 +480,19 @@ function checkRefusedArg(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'checkRefusedArg'
 
 // checkArgsExpecting types each of the arguments ordered of call that is given as a value of the type of its parameter, one of
-// specs, up to the first that is refused, and is whether none was. In a reading whose errors are dropped (typesAlone) an
-// argument that such a reading found wrong there before is not read again. parts are those of the call's arguments that are
-// read already or wait among ordered (typesAlone).
+// specs, up to the first that is refused, and is whether none was. In a reading whose errors are dropped (readsAlone) an
+// argument that such a reading found wrong there before is not read again, which is counted (Checker.failuresUntold). parts
+// are those of the call's arguments that are read already or wait among ordered (typesAlone).
 function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
 	for i in 0 upto specs.count() 'each'
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
 		if e == 0 then continue 'each'
 		let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
 		let want = specs.get(i).ty
-		if c.trials > 0 and failedAs(c, p: p, ms: ms, e: e, want: want, brand: brand) then return false
+		if c.trials > 0 and failedAs(c, p: p, ms: ms, e: e, want: want, brand: brand) 'known'
+			c.failuresUntold = table.successor(c.failuresUntold)
+			return false
+		end 'known'
 		let mark = errs.count()
 		let stores = c.brandsTaken.count()
 		let from = Option.some(leftNow(c)) if parts.count() > 0 else Option.none as MarksBefore

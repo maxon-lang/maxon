@@ -1647,7 +1647,12 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return ast.noType
 	end 'inferred'
 	let isFree = intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy == ast.noType
-	if isFree 'checkFirst'
+	// A built-in is judged by the types of its arguments, so where one waits for its parameter the call is judged once that is read.
+	var judgesFirst = isFree
+	for part in parts 'waiting'
+		judgesFirst = judgesFirst and not part.waits.isSome()
+	end 'waiting'
+	if judgesFirst 'checkFirst'
 		judgeBuiltinCall(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 	end 'checkFirst'
@@ -1699,7 +1704,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	if intrinsic == ast.Intrinsic.intrNone 'user'
 		recordUse(c, call: call)
-	end 'user' else if not isFree 'checkAfter'
+	end 'user' else if not judgesFirst 'checkAfter'
 		judgeBuiltinCall(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 	end 'checkAfter'

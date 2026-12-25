@@ -1688,9 +1688,13 @@ end 'wrap'
   there the one whose type's name sorts first is told, as of the elements of a literal. A `let` above `i64.max` in them is
   `E2011` where they alone fix the type argument, as in one literal, and admitted by the alias of an argument with a declared
   type or of the place of the result. One whose type the place of the result gives is typed once, for that. One with no type by itself, a
-  conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. With nothing to go by the call
-  is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two bindings are the
-  reason it names both.
+  conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. So does any other argument
+  with no type by itself, a case with no payload, a value built of one or a closure that leaves out its parameters' types, where
+  its parameter names no type parameter or where the result goes gives every one that it names: it is typed for its
+  parameter once the type arguments are fixed, as `take(Option.some(Option.none))` over a
+  `take(o Option with (Option with Stock))`, and one that has a type by itself chooses as any argument does. With nothing to
+  go by the call is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two
+  bindings are the reason it names both.
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service

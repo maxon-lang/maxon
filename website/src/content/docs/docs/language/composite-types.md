@@ -783,6 +783,13 @@ A call infers `T` from its arguments, whichever is written first:
   `exchange(best, value: ("a", 1))` over a `best` of `(String, Score)` puts a `(String, Score)` there. Where no argument
   declares a type, the literals take the one that the result needs where it goes, and else what they have by themselves.
   A call that only literals fixed adopts it too: `Option.some(5)` beside an `Option with Score` is an `Option with Score`.
+- An argument that has no type by itself, a case with no payload (`Option.none`), a value built of one, or a closure that
+  leaves out its parameters' types, takes the type of its parameter: the type the parameter is declared with where that
+  names no type parameter, and otherwise the one that where the result goes gives it. So where an
+  `Option with (Option with Score)` is taken, returned or assigned, `Option.some(Option.none)` is one. Such an argument
+  chooses no type argument: one that has a type by itself chooses as above, and the others are held to what it chose. This
+  holds for every call that infers type arguments, a generic function, a static of a generic type and a case of a generic
+  union.
 - A type parameter binds a value of any type but one that holds a borrow, a view or an iterator (**E3927**). A type
   parameter no parameter is declared with is **E3179**.
 - An inferred type that does not conform to a `where` interface is **E3017**.

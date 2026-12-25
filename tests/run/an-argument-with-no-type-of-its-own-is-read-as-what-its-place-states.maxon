@@ -1,0 +1,214 @@
+// An argument of a generic call that has no type by itself, a case with no payload or a value built of one, is read as what its
+// parameter takes where the parameter is declared so or where the result of the call goes fixes it.
+//> some-none some-none
+//> some-some-none
+//> full-empty
+//> none some-none
+//> some-none some-none 1 2
+//> some-none none
+//> some-none some-none
+//> some-none
+//> some-none
+//> some-none some-none some-none
+//> neither-none some-none
+//> none 1 none
+//> none 1 some
+//> 7 1 none
+//> 5 some-none
+//> some-none some
+typealias Integer = int(i64.min to i64.max)
+
+type Res
+	export var id as Integer
+
+	static function make(id Integer) returns Self
+		return Self{id: id}
+	end 'make'
+end 'Res'
+
+typealias MaybeRes = Option with Res
+
+typealias Nested = Option with MaybeRes
+
+typealias Deep = Option with Nested
+
+typealias Nesteds = Array with Nested
+
+typealias Change = function(Integer) returns Integer
+
+typealias OptChange = Option with Change
+
+typealias Maker = function() returns MaybeRes
+
+typealias Thunk = function() returns Nested
+
+union Box uses T
+	full(v T)
+	empty
+end 'Box'
+
+typealias BoxRes = Box with Res
+
+typealias Boxed = Box with BoxRes
+
+type Wrap uses T
+	export var item as T
+
+	static function of(consumes item T) returns Self
+		return Self{item: item}
+	end 'of'
+end 'Wrap'
+
+typealias WrapMaybe = Wrap with MaybeRes
+
+typealias WrapNested = Wrap with Nested
+
+union Two uses T
+	both(a T, b T)
+	neither
+end 'Two'
+
+typealias TwoMaybe = Two with MaybeRes
+
+union Tagged uses T
+	of(a T, tag MaybeRes)
+end 'Tagged'
+
+enum Trouble implements Error
+	bad
+end 'Trouble'
+
+function ofNested(x Nested) returns String
+	return match x 'outer'
+		some(inner) gives "some-none" if not inner.isSome() else "some-some"
+		none gives "none"
+	end 'outer'
+end 'ofNested'
+
+function ofDeep(x Deep) returns String
+	return match x 'outer'
+		some(inner) gives match inner 'inner'
+			some(i) gives "some-some-none" if not i.isSome() else "some-some-some"
+			none gives "some-none"
+		end 'inner'
+		none gives "none"
+	end 'outer'
+end 'ofDeep'
+
+function ofBox(x Boxed) returns String
+	return match x 'outer'
+		full(inner) gives match inner 'inner'
+			full(_) gives "full-full"
+			empty gives "full-empty"
+		end 'inner'
+		empty gives "empty"
+	end 'outer'
+end 'ofBox'
+
+function ofTwo(x TwoMaybe) returns String
+	return match x 'two'
+		both(a, b) gives "{"some" if a.isSome() else "neither"}-{"some-some" if b.isSome() else "none"}"
+		neither gives "neither"
+	end 'two'
+end 'ofTwo'
+
+function wrapSome(consumes x T) uses T returns Option with T
+	return Option.some(x)
+end 'wrapSome'
+
+function same(consumes x T) uses T returns T
+	return x
+end 'same'
+
+function second(a T, consumes b T) uses T returns T
+	return b
+end 'second'
+
+function beside(n T, tag MaybeRes) uses T returns T where T implements Copyable
+	print("{"some" if tag.isSome() else "none"} ")
+	return n.clone()
+end 'beside'
+
+function changed(n T, f Change) uses T returns T where T implements Copyable
+	print("{f(7)} ")
+	return n.clone()
+end 'changed'
+
+function made(n T, f Maker) uses T returns T where T implements Copyable
+	print("{"some" if f().isSome() else "none"}\n")
+	return n.clone()
+end 'made'
+
+function returned() returns Nested
+	return Option.some(Option.none)
+end 'returned'
+
+function failing() returns Nested throws Trouble
+	throw Trouble.bad
+end 'failing'
+
+function pick(flag bool) returns String
+	return ofNested(Option.some(Option.none) if flag else Option.none)
+end 'pick'
+
+function arm(n Integer) returns String
+	return ofNested(match n 'n'
+		0 gives Option.none
+		default gives Option.some(Option.none)
+	end 'n')
+end 'arm'
+
+function thunked(f Thunk) returns String
+	return ofNested(f())
+end 'thunked'
+
+function optChanged(f OptChange) returns Integer
+	return match f 'f'
+		some(g) gives g(5)
+		none gives 0
+	end 'f'
+end 'optChanged'
+
+function swapped(flag bool) returns Nested
+	var held as Nested
+	held = Option.some(Option.none)
+	return exchange(held, value: Option.some(Option.none) if flag else Option.none)
+end 'swapped'
+
+function emptied() returns MaybeRes
+	var held as MaybeRes
+	held = Option.some(Res.make(3))
+	return exchange(held, value: Option.none)
+end 'emptied'
+
+function main() returns ExitCode
+	print("{ofNested(Option.some(Option.none))} {ofNested(Option.some(Option.none))}\n")
+	print("{ofDeep(Option.some(Option.some(Option.none)))}\n")
+	print("{ofBox(Box.full(Box.empty))}\n")
+	let plain = Wrap.of(Option.none) as WrapMaybe
+	let nested = Wrap.of(Option.some(Option.none)) as WrapNested
+	print("{"some" if plain.item.isSome() else "none"} {ofNested(nested.item)}\n")
+	var assigned as Nested
+	assigned = Option.some(Option.none)
+	var all as Nesteds
+	all = [Option.some(Option.none)]
+	all.push(Option.some(Option.none))
+	print("{ofNested(returned())} {ofNested(assigned)} 1 {all.count()}\n")
+	print("{pick(true)} {pick(false)}\n")
+	print("{arm(1)} {ofNested(try failing() otherwise Option.some(Option.none))}\n")
+	print("{thunked(function() gives Option.some(Option.none))}\n")
+	print("{ofNested(wrapSome(Option.none))}\n")
+	print("{ofNested(same(Option.some(Option.none)))} {ofNested(same(same(Option.some(Option.none))))} {ofNested(second(Option.none, b: Option.some(Option.none)))}\n")
+	print("{ofTwo(Two.both(Option.none, b: Option.none))} {ofTwo(Two.both(Option.some(Res.make(1)), b: Option.none))}\n")
+	let kept = beside(1, tag: Option.none)
+	let tagged = Tagged.of(1, tag: Option.none)
+	match tagged 'tagged'
+		of(a, tag) then print("{a} {"some" if tag.isSome() else "none"}\n")
+	end 'tagged'
+	print("{kept} {"some" if Option.some(beside(1, tag: Option.none)).isSome() else "none"}\n")
+	print("{changed(1, f: function(v) gives v)} ")
+	_ = made(7, f: function() gives Option.none)
+	print("{optChanged(Option.some(function(v) gives v))} {ofNested(Option.some(Option.none if kept == 1 else Option.none))}\n")
+	print("{ofNested(swapped(true))} {"some" if emptied().isSome() else "none"}\n")
+	return 0
+end 'main'

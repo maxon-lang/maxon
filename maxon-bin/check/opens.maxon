@@ -745,29 +745,34 @@ function isStatable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns boo
 	return kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayOrigin
 end 'isStatable'
 
-// statedTypes are the types that where the result of a call goes, result being the type it gives, fixes params at where no
-// argument does and that are known before one is read (isStatable), and noType for any other.
-function statedTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID) returns ast.TypeIDList
-	var known = openArgs(params.count())
-	if c.expect == ast.noType or c.expectIsHint then return known
-	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: known)
+// placedTypes are what where the result of a call goes, result being the type it gives, fixes params at, and noType for each
+// that it says nothing of. The type of a sibling places nothing (Checker.expectIsHint).
+function placedTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID) returns ast.TypeIDList
+	var placed = openArgs(params.count())
+	if c.expect == ast.noType or c.expectIsHint then return placed
+	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: placed)
+	return placed
+end 'placedTypes'
+
+// statedTypes are those of placed that are their parameter's whatever else gives it one (isStatable), so that they are known
+// before an argument is read, and noType for any other.
+function statedTypes(p ast.Project, ms ast.ModuleState, placed ast.TypeIDList) returns ast.TypeIDList
+	var known = placed.clone()
 	for i in 0 upto known.count() 'params'
 		if not isStatable(p, ms: ms, t: table.itemAt(known, at: i)) then table.setItemAt(known, at: i, value: ast.noType)
 	end 'params'
 	return known
 end 'statedTypes'
 
-// statedWant is the type of the parameter spec where known says every one of params that it names, and noType otherwise.
+// statedWant is the type of the parameter spec where it names one of params and known says every one that it names, and noType
+// otherwise.
 function statedWant(p ast.Project, mutates ms ast.ModuleState, spec ast.ParamSpec, params ast.TypeIDList, known ast.TypeIDList) returns ast.TypeID
 	let declared = argumentWant(spec)
 	if declared == ast.noType then return ast.noType
-	var isNamed = false
-	for (i, param) in params.enumerated() 'params'
-		if not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then continue 'params'
-		if table.itemAt(known, at: i as Count) == ast.noType then return ast.noType
-		isNamed = true
+	for param in params 'params'
+		if ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then return atKnown(p, ms: ms, declared: declared, params: params, args: known)
 	end 'params'
-	return ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: known) if isNamed else ast.noType
+	return ast.noType
 end 'statedWant'
 
 // readsAsStated reads the argument e of call at slot as a value of want, what its parameter is known to take, and is whether it is
@@ -964,9 +969,7 @@ end 'refusesApart'
 // the place of the call's result says of it, where the argument by itself is no value of that and can be read as one. A value
 // that the place converts, in an interface's box say, keeps its own type, and the result is converted there.
 function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, result ast.TypeID, mutates args ast.TypeIDList)
-	if c.expect == ast.noType or c.expectIsHint then return
-	var placed = openArgs(params.count())
-	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: placed)
+	let placed = placedTypes(c, p: p, ms: ms, params: params, result: result)
 	for (pi, param) in params.enumerated() 'params'
 		var want = table.itemAt(placed, at: pi as Count)
 		if want == ast.noType or table.itemAt(args, at: pi as Count) != ast.noType then continue 'params'
