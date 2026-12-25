@@ -73,14 +73,7 @@ function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	let unpublished = u.asm.newLabel()
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
-	// fs points at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
-	// the slot at the top of the worker's stack.
-	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
-	u.asm.movImm(rdi, imm: linuxArchSetFs)
-	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
-	stubSyscall(u, number: linuxSysArchPrctl)
-	u.asm.jumpIfNotZero(rax, label: unpublished)
+	emitMainContext(u, unpublished: unpublished)
 	emitMainStack(u, unmapped: unmapped)
 	emitSignalStack(u, failed: unstacked)
 	emitFaultActions(u)
@@ -168,6 +161,17 @@ end 'foreignMarker'
 function foreignImportDisp(kind WorkerImport) returns Imm32
 	return imm32Of(try kind.ordinal * wordBytes otherwise panic("backend: an import past memory"))
 end 'foreignImportDisp'
+
+// emitMainContext makes fs point at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
+// the slot at the top of the worker's stack, and goes to unpublished where the kernel refuses.
+function emitMainContext(mutates u CodeUnit, unpublished LabelID)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
+	u.asm.movImm(rdi, imm: linuxArchSetFs)
+	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	stubSyscall(u, number: linuxSysArchPrctl)
+	u.asm.jumpIfNotZero(rax, label: unpublished)
+end 'emitMainContext'
 
 // emitDeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread: a walk of its frames ends at a frame
 // record that holds 0. A thread that clone starts holds its parent's frame pointer, which would lead a walk into the parent's

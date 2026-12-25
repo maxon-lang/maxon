@@ -1,0 +1,138 @@
+// A call into the system's code, and a function given to __Raw.onWorkerStack, run on the stack that the thread had when it switched to
+// the running green thread, below everything it holds there, as Go's asmcgocall and systemstack run them on g0's. The thread's system
+// record says where the green thread was left, so a walk from inside goes on in the green thread's stack; a second call from inside
+// stays where it is, below the frames of the first; and after the call the record is free again. The code that the system calls back
+// stands for the system's own. Linux reaches no code of a library, so both calls are the runtime's there.
+// unsupported-targets: wasm32-wasi
+//> a function of the runtime's: on the worker's stack yes, below what the worker holds yes, the record in the green one yes
+//> a function of the runtime's: walked to the green thread's callers yes
+//> a function of the runtime's: a call from inside stays below yes, and leaves the outer frame yes
+//> a function of the runtime's: the result yes, the record free after it yes
+//> a call into the system: on the worker's stack yes, below what the worker holds yes, the record in the green one yes
+//> a call into the system: walked to the green thread's callers yes
+//> a call into the system: a call from inside stays below yes, and leaves the outer frame yes
+//> a call into the system: the result yes, the record free after it yes
+//> off a green thread: where it stands yes
+
+// What the inner code finds, for the outer to say: the frame it runs in, that of a call from inside, and the returns it walks to.
+let testFrameOffset = 0 as Count
+
+let testRecordSpOffset = 8 as Count
+
+let testNestedOffset = 16 as Count
+
+let testIntactOffset = 24 as Count
+
+let testFoundOffset = 32 as Count
+
+let testFramesOffset = 40 as Count
+
+let testFramesMost = 32 as Count
+
+let testRoomBytes = 296 as Count
+
+let testAnswer = 0x5A5A5A5A5A5A5A as Count
+
+// testPatternWords is how many words of its frame the inner code holds across the call from inside.
+let testPatternWords = 64 as Count
+
+let testPatternBytes = 512 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testCalled("a function of the runtime's", system: false)
+	testCalled("a call into the system", system: true)
+	testOffGreen()
+	return 0
+end 'main'
+
+// testCall calls a function of the runtime with a word through one door or the other.
+function testCall(code Count, word Count, system bool) returns Count
+	#if os(Windows) or os(macOS)
+		if system 'system'
+			// The function gives its result in the internal convention's register, which is no result of the host's on x64.
+			_ = __Raw.callHost1(code, arg1: word)
+			return testAnswer
+		end 'system'
+	#endif
+	return __Raw.onWorkerStack(code, arg1: word)
+end 'testCall'
+
+function testCalled(name String, system bool)
+	let g = greenCurrent()
+	let context = __Raw.threadContext()
+	let top = switchedStackTop(g)
+	let floor = switchedStackFloor(top)
+	let kept = __Raw.loadWord(threadBlockSwitch(context), offset: switchSpOffset)
+	let room = keep(testRoomBytes)
+	let answer = testCall(__Raw.codeAddress("testInside"), word: room, system: system)
+	let frame = __Raw.loadWord(room, offset: testFrameOffset)
+	let left = __Raw.loadWord(room, offset: testRecordSpOffset)
+	let nested = __Raw.loadWord(room, offset: testNestedOffset)
+	let below = frame < kept and __Raw.wrappingSub(kept, right: frame) < faultStackGuarantee
+	print("{name}: on the worker's stack {testYesNo(frame < floor or frame > top)}, below what the worker holds {testYesNo(below)}, the record in the green one {testYesNo(left > __Raw.wrappingSub(__Raw.framePointer(), right: testPatternBytes) and left <= __Raw.framePointer())}\n")
+	print("{name}: walked to the green thread's callers {testYesNo(testEndsWithOwn(room))}\n")
+	print("{name}: a call from inside stays below {testYesNo(nested < frame and __Raw.wrappingSub(frame, right: nested) < faultStackGuarantee)}, and leaves the outer frame {testYesNo(__Raw.loadWord(room, offset: testIntactOffset) == 1)}\n")
+	print("{name}: the result {testYesNo(answer == testAnswer)}, the record free after it {testYesNo(not recordedCall(context) and not offGreenStack(context))}\n")
+end 'testCalled'
+
+// testInside is what a call runs: it notes where it runs, what the record of its thread says and what a walk from it finds, then calls
+// again from its place, with its own frame full of a pattern that the inner call must leave.
+function testInside(room Count) returns Count
+	let context = __Raw.threadContext()
+	__Raw.storeWord(room, offset: testFrameOffset, value: __Raw.framePointer())
+	__Raw.storeWord(room, offset: testRecordSpOffset, value: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset))
+	__Raw.storeWord(room, offset: testFoundOffset, value: runningFrames(__Raw.framePointer(), into: __Raw.wrappingAdd(room, right: testFramesOffset), most: testFramesMost))
+	let held = __Raw.frameBuffer(testPatternBytes)
+	for i in 0 upto testPatternWords 'fill'
+		__Raw.storeWord(held, offset: frameWordsBytes(i), value: __Raw.wrappingAdd(testAnswer, right: i))
+	end 'fill'
+	_ = testCall(__Raw.codeAddress("testNested"), word: room, system: true)
+	_ = testCall(__Raw.codeAddress("testNested"), word: room, system: false)
+	var intact = 1 as Count
+	for i in 0 upto testPatternWords 'check'
+		if __Raw.loadWord(held, offset: frameWordsBytes(i)) != __Raw.wrappingAdd(testAnswer, right: i) then intact = 0
+	end 'check'
+	__Raw.storeWord(room, offset: testIntactOffset, value: intact)
+	return testAnswer
+end 'testInside'
+
+function testNested(room Count) returns Count
+	__Raw.storeWord(room, offset: testNestedOffset, value: __Raw.framePointer())
+	return 0
+end 'testNested'
+
+// testEndsWithOwn is whether the walk from inside ends with the calls that a walk of the caller's own stack finds, its own return first.
+function testEndsWithOwn(room Count) returns bool
+	let own = __Raw.frameBuffer(256)
+	let count = runningFrames(__Raw.framePointer(), into: own, most: testFramesMost)
+	let found = __Raw.loadWord(room, offset: testFoundOffset)
+	if count >= testFramesMost or found >= testFramesMost or found <= count then return false
+	// The innermost return is into testCalled, elsewhere than the call that the walk from inside came through.
+	for i in 1 upto count 'returns'
+		let walked = __Raw.loadWord(__Raw.wrappingAdd(room, right: testFramesOffset), offset: frameWordsBytes(__Raw.wrappingAdd(__Raw.wrappingSub(found, right: count), right: i)))
+		if walked != __Raw.loadWord(own, offset: frameWordsBytes(i)) then return false
+	end 'returns'
+	return true
+end 'testEndsWithOwn'
+
+// testOffGreen is whether a function that a thread of no green thread runs through the door runs right below its caller.
+function testOffGreen()
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	let room = keep(testRoomBytes)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testNested"), arg1: room)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	let nested = __Raw.loadWord(room, offset: testNestedOffset)
+	let own = __Raw.framePointer()
+	print("off a green thread: where it stands {testYesNo(nested < own and __Raw.wrappingSub(own, right: nested) < testPatternBytes)}\n")
+end 'testOffGreen'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'

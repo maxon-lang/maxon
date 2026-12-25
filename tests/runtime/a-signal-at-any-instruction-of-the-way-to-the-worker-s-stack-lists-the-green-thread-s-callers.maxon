@@ -1,12 +1,12 @@
 // A call that leaves the green thread's stack changes the stack pointer and the frame pointer one after the other, on the way out and on
-// the way back (rt.hostCall). A signal that stops the thread between any two instructions of either finds one of the pairs below, and the
-// dump lists the green thread's callers from the place that the call was made at. A call that the scheduler makes on its own stack, while
-// the thread still names the green thread that it has just switched from, leaves no green thread's stack, and is listed as the thread's own.
+// the way back. A signal that stops the thread between any two instructions of either finds one of the pairs below, and the trace lists
+// the green thread's callers from the place that the call was made at. A call that the scheduler makes on its own stack, while the thread
+// still names the green thread that it has just switched from, leaves no green thread's stack, and is listed as the thread's own.
 //
 // The registers are made by the test, over the real stacks: no signal is sure to land on one instruction. Nothing is written to the
 // thread's own stack, and no case makes a call into the system.
 // with: runtime/stops
-// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 //> about to leave: yes
 //> the stack pointer on the worker's stack: yes
 //> its frame record begun: yes
@@ -40,7 +40,7 @@ function testStates()
 	__Raw.storeWord(door, offset: 0, value: __Raw.loadWord(__Raw.framePointer(), offset: 0))
 	__Raw.storeWord(door, offset: frameReturnOffset, value: testReturn())
 	let kept = __Raw.loadWord(threadBlockSwitch(context), offset: switchSpOffset)
-	let made = testWorkerFrame(kept)
+	let made = workerFrame(context)
 	let below = __Raw.wrappingSub(made, right: testBelow)
 	report("about to leave", ok: testListed(door, stackPointer: door, framePointer: door))
 	report("the stack pointer on the worker's stack", ok: testListed(door, stackPointer: kept, framePointer: door))
@@ -56,17 +56,6 @@ function report(name String, ok bool)
 	print("{name}: {"yes" if ok else "no"}\n")
 end 'report'
 
-// testWorkerFrame is where the door makes its frame record on the thread's own stack, below the stack pointer that the switch to the green
-// thread kept: on x64 over the return of that switch, on arm64 as a pair of words of its own.
-function testWorkerFrame(kept Count) returns Count
-	#if arch(arm64)
-		let record = frameRecordBytes
-	#else
-		let record = wordBytes
-	#endif
-	return __Raw.wrappingSub(kept, right: record)
-end 'testWorkerFrame'
-
 function testReturn() returns Count
 	return __Raw.wrappingAdd(__Raw.codeAddress("testStates"), right: testInAFrame)
 end 'testReturn'
@@ -79,8 +68,8 @@ function testRecord(sp Count, fp Count, pc Count)
 	__Raw.storeWord(record, offset: systemRecordPcOffset, value: pc)
 end 'testRecord'
 
-// testListed is whether a dump of code stopped with a stack pointer and a frame pointer, in the call whose frame record on the green
-// thread's stack is door, lists the green thread from the return of the call and then what a walk of the caller's own stack finds.
+// testListed is whether a trace of code stopped with a stack pointer and a frame pointer, in the call whose frame record on the green
+// thread's stack is door, lists the return of the call and then what a walk of the caller's own stack finds.
 function testListed(door Count, stackPointer Count, framePointer Count) returns bool
 	let g = greenCurrent()
 	let caller = __Raw.loadWord(door, offset: 0)
@@ -88,46 +77,28 @@ function testListed(door Count, stackPointer Count, framePointer Count) returns 
 	let count = runningFrames(caller, into: wanted, most: testMost)
 	var first as Count
 	var frame as Count
-	var stopped as Count
 	var low as Count
 	var high as Count
+	var slot = 0 as Count
 	testRecord(__Raw.wrappingAdd(door, right: frameRecordBytes), fp: caller, pc: testReturn())
-	let registers = stoppedWith(testReturn(), stackPointer: stackPointer, framePointer: framePointer, link: testReturn())
-	let live = listingStart(registers, own: stackPointer, first: first, fp: frame, stopped: stopped)
+	let live = failingStart(stoppedWith(testReturn(), stackPointer: stackPointer, framePointer: framePointer, link: testReturn()), own: stackPointer, first: first, fp: frame)
 	var same = runningStack(live, low: low, high: high) == RunningStack.green
-	// A thread on the green thread's stack is listed from the stopped instruction, which is the door's, so the door's record gives the
-	// return of the call.
-	if stackPointer == door 'inDoor'
-		same = same and first == testReturn() and testWalks(g, frame: frame, low: low, high: high, returned: testReturn())
-	end 'inDoor' else 'left'
-		same = same and first == placeOfCall(testReturn(), callee: noCallee)
-	end 'left'
+	same = same and nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) and __Raw.loadWord(slot, offset: 0) == testReturn()
 	for i in 0 upto count 'callers'
-		same = same and testWalks(g, frame: frame, low: low, high: high, returned: __Raw.loadWord(wanted, offset: frameWordsBytes(i)))
+		same = same and nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) and __Raw.loadWord(slot, offset: 0) == __Raw.loadWord(wanted, offset: frameWordsBytes(i))
 	end 'callers'
-	same = same and not nextFrameRecord(frame, low: low, high: high)
+	same = same and not nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot)
 	testRecord(0, fp: 0, pc: noReturn)
 	return same
 end 'testListed'
 
-// testWalks is whether a walk's next record lies at frame and holds a return.
-function testWalks(g Count, mutates frame Count, mutates low Count, high Count, returned Count) returns bool
-	let record = frame
-	return nextFrameRecord(frame, low: low, high: high) and returnHeld(g, slot: __Raw.wrappingAdd(record, right: frameReturnOffset)) == returned
-end 'testWalks'
-
-// testOwn is whether code of the scheduler on the thread's own stack, in a call that was made there, is listed from its own registers, as on
-// that stack.
+// testOwn is whether code of the scheduler on the thread's own stack, in a call that was made there, is on that stack for a trace.
 function testOwn(live Count) returns bool
 	let context = __Raw.threadContext()
-	var first as Count
-	var fp as Count
-	var stopped as Count
 	var low as Count
 	var high as Count
 	testRecord(__Raw.wrappingAdd(live, right: frameRecordBytes), fp: live, pc: testReturn())
-	let registers = stoppedWith(testReturn(), stackPointer: live, framePointer: live, link: testReturn())
-	let stands = runningStack(listingStart(registers, own: live, first: first, fp: fp, stopped: stopped), low: low, high: high)
+	let stands = runningStack(live, low: low, high: high)
 	testRecord(0, fp: 0, pc: noReturn)
-	return stopped == registers and stands == RunningStack.thread and high == __Raw.loadWord(context, offset: contextStackRootOffset)
+	return stands == RunningStack.thread and high == __Raw.loadWord(context, offset: contextStackRootOffset)
 end 'testOwn'
