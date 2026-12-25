@@ -6296,12 +6296,15 @@ nothing.
   address space names the arena that holds the last byte there, since an arena starts at any page. A run is the
   lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only
   its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
-  only by a release pass (Go's scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,
-  until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`). The monitor's round decides when
-  one is due, at most once a second by the clock it reads for its round anyway, and runs it once the trim before it has ended; a program without the scheduler has no
+  by a release pass (Go's scavenger in its simplest form), which gives back the free pages that were free at the pass before too, from the highest down,
+  until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`), and by a take that commits new pages
+  while the heap keeps more than that, which gives back as many. Either way the pages go a piece at a time, at most 4 MB, marked
+  given out under the lock and handed to the system with the lock let go (Go's `scavengeOne`), one piece away at a time under
+  the release's lock. The monitor's round decides when
+  a pass is due, at most once a second by the clock it reads for its round anyway, and runs it once the trim before it has ended; a program without the scheduler has no
   monitor, and there a pass is due once 8 MB of pages have been freed since the last, so the run freed last stays committed until the program frees more or
   scavenges. No path of the page heap reads the
-  clock, so a free under its lock costs no system call. A busy program keeps its free pages and faults none in again; an
+  clock, and no thread holds its lock through a system call that gives memory back. A busy program keeps its free pages and faults none in again; an
   idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
   runtime is the same code whatever the build: each heap counts the slots it carves and the large boxes it holds, less those

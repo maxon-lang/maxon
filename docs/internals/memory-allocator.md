@@ -121,11 +121,28 @@ arena's start is in the arena of the range before.
 
 ## Scavenging
 
-`runtime/pages.maxon` tracks `bitmapRecent` across scavenging passes and releases committed free pages that
-stayed free for two passes, scanning from highest page down in aligned pairs (`releasePages = 2`, 16 KiB)
-until free committed pages drop to `1/retainDivisor` (10% of in-use pages). Scavenging is paced by the
-scheduler monitor every `scavengePeriodNanos` (1 second), or every `scavengeFreedPages` (1024) freed pages
-when no monitor runs (the pass that a long run's own free makes due finds that run just freed, and leaves it), plus `releaseForGrowth` on commit.
+A release pass gives back the committed free pages that were free at the pass before as well, from the highest page down,
+in aligned groups (`releasePages = 2`, 16 KiB, or the system's page where it is larger), until free committed pages drop to
+`1/retainDivisor` (10% of in-use pages). `bitmapRecent` marks the pages freed since the last pass began; a pass that begins
+moves them to `bitmapPassRecent` and leaves the groups with a page in either, so it gives back no page freed since the pass
+before began, however long either took. A pass is due once the monitor's clock is `scavengePeriodNanos` (1 second) past the
+last, or, without the monitor, once `scavengeFreedPages` (1024) pages are freed (the pass that a long run's own free makes
+due finds that run just freed, and leaves it). A take that commits released pages while the heap retains more than the goal
+gives back as many at once, recent or not (`releaseForGrowth`).
+
+Memory goes back a piece at a time, as Go's `scavengeOne` does it: at most `releasePiecePages` (512 pages, 4 MB) of
+neighbouring groups are marked given out under the page heap's lock, the system is called with the lock let go, and the pages
+are then marked free and released. A take meanwhile finds them in use and goes on to the next free run, and an extension into
+them fails. The lock of a release (`pagesReleaseLockOffset`) is held for one piece at a time, so at most one piece is away. It
+comes after the trim's and the central record's locks and before the page heap's: whoever holds it takes no other lock but the
+page heap's, and no thread that holds the page heap's takes it.
+
+The pass under way is in the page heap's header: its number, whether the monitor's rounds run it (timed) or the thread that
+began it (untimed), its goal and the arena and group it goes on from, so it examines no group twice. The monitor only tries the
+release lock: where another release holds it, the pass stays under way and the next round goes on with it, which is due at
+once. `HeapStats.scavenge()` waits for the lock a piece at a time, finishes a pass under way down to that pass's goal, then runs
+its own down to none, and answers the bytes of the pieces it gave back itself. A take's release for growth, and the pass that a
+free's count makes due, run once the lock is let go.
 
 While a thread runs `HeapStats.scavenge()`, none of the pages it takes or frees decides a release: the flush of
 its stacks may commit released pages, and giving back its kept runs and the pages its trim empties may reach the count of
