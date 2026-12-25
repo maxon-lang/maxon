@@ -1635,6 +1635,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 08:22:38 | 547cd060 | A program that ends by its own code takes the terminal back from its child before it ends | 451911 | 8494 | 7339 | 7282 | 21410852 | 1666.8 | 1754.3 | eric-pc x64-windows | Lint +58.5% since f6d02133 | 4349 | 103204 | 2.7 | 1.7 | 0.3 | 30662 | — | 211925055483 (index 92.854892, 4757232d) |
 | 2026-12-25 08:40:13 | 5a671f12 | A float of C is the nearest one whatever rounding a library left on | 451823 | 8446 | 7253 | 7099 | 21407460 | 1668.4 | 1755.9 | eric-pc x64-windows | Lint +60.1% since f6d02133 | 4374 | 103205 | 0.3 | 0.7 | 1.4 | 30968 | — | 211996293417 (index 92.858394, 547cd060) |
 | 2026-12-25 09:07:11 | a96843dc | A test can write a dynamic library for macOS (maxon#1012, piece B-P3) | 451823 | 8504 | 7249 | 7070 | 21407460 | 1670.8 | 1755.5 | eric-pc x64-windows | Lint +60.3% since f6d02133 | 4354 | 103205 | 6.2 | 0.7 | 1.6 | 31000 | — | 211888852215 (index 92.901781, 5a671f12) |
+| 2026-12-25 09:08:35 | 3a0d14af | A foreign library's worker on Linux holds up no program, dies of no limit, and is one process | 451825 | 8557 | 7496 | 7142 | 21407972 | 1665.7 | 1753.0 | eric-pc x64-windows | Lint +58.6% since f6d02133 | 4374 | 103323 | 4.9 | 0.4 | 0.4 | 30675 | — | 212106936556 (index 92.832940, a96843dc) |
 
 ## Accepted rises
 
@@ -2429,6 +2430,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 08:22:38 | 547cd060 | eric-pc x64-windows | 6 | 49312646 | 10699.1 | 14000 | 1107.1 | 1.998 | 1.93 | 1.80 | — | 32694576 | 2.000 |
 | 2026-12-25 08:40:13 | 5a671f12 | eric-pc x64-windows | 6 | 49312639 | 10699.0 | 14296 | 1111.1 | 1.998 | 2.19 | 1.87 | — | 32694576 | 2.000 |
 | 2026-12-25 09:07:11 | a96843dc | eric-pc x64-windows | 6 | 49312639 | 10699.0 | 14093 | 1108.8 | 1.998 | 2.41 | 1.88 | — | 32694576 | 2.000 |
+| 2026-12-25 09:08:35 | 3a0d14af | eric-pc x64-windows | 6 | 49315773 | 10699.4 | 13921 | 1107.0 | 1.998 | 2.15 | 1.85 | — | 32694576 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
