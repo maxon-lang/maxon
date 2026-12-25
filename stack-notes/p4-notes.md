@@ -6,6 +6,8 @@
 - K5a (entrychecks.maxon, linker.maxon): a check is described by `CodeSection.headBytes`/`tailBytes` (`setSectionCheck`). `LinkUnit.placed` is the ONE place that turns an offset of a unit's code
   into a place in the image. New hand-written code that is called on a green stack must state its stack, or the link refuses it by name.
 
+- Sections that the link reaches by a table it writes itself (the foreign stubs) have no fixup that names them: the proof takes them from the table. A new table of that kind needs the same.
+
 ## K5b (areas)
 - The self build has 9,648 objects in 5,611 functions whose address leaves (x64-linux). Slots of those functions: median 24 bytes, 90% at most 120, 99% at most 480; 46 pass 512. onlineProcessors and pinProcess have 4,104.
 - 1,087 objects are only held over a call; making the address again after the call would spare most of them an area (192 are bytes of a String, where that may not work). Worth it only if simple.
@@ -13,6 +15,11 @@
 - `stringJoinDigits` returns an address of its frame on a way that cannot run. Once the object lies in an area the check sees no returned address any more: say how a returned address of an area that ends with the function is refused.
 - Every clock read takes an area. The allocator's functions under its locks do too (K3 has them on the worker's stack; their slow path of an area must not lock again).
 - The check cannot see an address loaded from a record, or one that hand-written code gives a compiled function, such as the CONTEXT of a fault handler.
+
+- K3: the locks of the page heap and the central record are taken by `lockHeap`/`tryLockHeap` alone, never on a green stack, and no other lock is taken under them. The page heap's lock may be taken
+  under `schedLock`, never the reverse. The image of the arguments that `pageAlloc` and its like hand to the door will be an area object, so the area's own take of a page must call the `...OnWorker` functions,
+  which need none.
+- `onGreenStack` asks the bounds of the green stack, not the system record, which a signal's handler makes wrong.
 
 ## K6 (the check)
 - The head compares against the section's `stackBytes` less the return address, pushes included.
@@ -30,6 +37,6 @@
 - The rule of K5a cuts the check of `aesGcmSealRangeSpans`, a function that wipes. The checks that ask for a whole depth must be forced to stay.
 
 ## K9 (small stacks)
-- A foreign function of more than about 90 arguments passes 800 bytes in its stub; the link then stops with an internal error. Make it a diagnostic, or have the stub check.
+- A foreign function of more than about 90 arguments, or with a large record by value, passes 800 bytes in its stub; the link then stops with an internal error. Make it a diagnostic, or have the stub check.
 - Stack and area blocks lie above every worker's stack in the address space (Windows' __chkstk against the TEB's StackLimit).
 - Windows: 4,096 bytes of room hold the dispatch of a fault (about 2,600) and two special APCs (3,872).
