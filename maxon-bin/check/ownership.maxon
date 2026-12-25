@@ -1094,22 +1094,29 @@ type CallAccess
 	// caller is, for a place that a function value reaches when the callee calls it, how a message names that value, and "" for
 	// any other.
 	var caller as String
+	// receiver is whether the access is what the call is made on.
+	var receiver as bool
+	// readFirst is whether the call is of a C function, which gets a copy of the argument made before it starts (readsFirst).
+	var readFirst as bool
 
 	static function make(expr ast.NodeID, consumes path AccessPath, conv ast.Convention) returns CallAccess
-		return CallAccess{expr: expr, path: path, conv: conv, scalar: false, held: false, caller: ""}
+		return CallAccess{expr: expr, path: path, conv: conv, scalar: false, held: false, caller: "", receiver: false, readFirst: false}
 	end 'make'
 
 	// reached is the place held that the function value of expr, which a message names as caller, reaches.
 	static function reached(expr ast.NodeID, held HeldPlace, consumes caller String) returns CallAccess
-		let conv = ast.Convention.convMutates if held.changes else ast.Convention.convLet
-		return CallAccess{expr: expr, path: held.path.clone(), conv: conv, scalar: false, held: false, caller: caller}
+		var access = CallAccess.make(expr, path: held.path.clone(), conv: ast.Convention.convMutates if held.changes else ast.Convention.convLet)
+		access.caller = caller
+		return access
 	end 'reached'
 
-	// copiedOutOf is whether this access is a scalar read, copied into the call before it runs, out of what the access other
-	// passes: other is no scalar, so the scalar is a part of it, and the callee that changes the whole reaches the copy
-	// through no name. A scalar passed beside its own place is that place, and overlaps it.
+	// copiedOutOf is whether this access is only read, and copied before the callee runs, out of what the access other
+	// passes, so that the callee that changes other reaches the copy through no name. A scalar is copied into any call: where
+	// other is no scalar, it is a part of other. A scalar passed beside its own place is that place, and overlaps it. What a C
+	// function is lent may be a part of the value that the call is made on, and of no other argument, since the optimizer
+	// takes a place passed mutates to overlap no other argument.
 	function copiedOutOf(other CallAccess) returns bool
-		return scalar and conv == ast.Convention.convLet and not other.scalar
+		return conv == ast.Convention.convLet and ((scalar and not other.scalar) or (readFirst and other.receiver))
 	end 'copiedOutOf'
 end 'CallAccess'
 
@@ -1457,8 +1464,9 @@ function truncate(mutates xs Array with T, mark Count) uses T where T implements
 end 'truncate'
 
 // checkOwnership is the ownership pass over a module: what the borrowed result of each function of declared lies in
-// (decideLentPlaces), which the pass reads of every call, then the values its declarations hold outside any function, as values
-// says, then the functions of functions, in the order of their declarations.
+// (decideLentPlaces) and which parameters their bodies may replace (decideReplaced), which the pass reads of every call, then
+// the values its declarations hold outside any function, as values says, then the functions of functions, in the order of their
+// declarations.
 function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, functions ast.FuncIDList, values HeldValues, mutates errs diag.ErrorList)
 	let modID = c.modID
 	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
@@ -1469,6 +1477,8 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		isDeclared.insert(functions.get(i) as Count, value: true)
 	end 'mark'
 	decideLentPlaces(o, p: p, ms: ms, declared: declared, walked: isDeclared)
+	decideReplaced(o, p: p, ms: ms, declared: declared)
+	refuseReplacingWitnesses(o, p: p, ms: ms)
 	for i in 0 upto p.moduleAt(o.c.modIdx).decls.count() 'each'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		match values 'values'

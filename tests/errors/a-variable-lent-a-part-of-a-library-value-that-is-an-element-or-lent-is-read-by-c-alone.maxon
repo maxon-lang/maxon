@@ -1,0 +1,91 @@
+// A variable that is lent a part of a library value is read by the call of a C function on that value, also where the value is an
+// element of an array or what a method lends, and by nothing after it: no statement, no fallback of the call, no next pass of a
+// loop. What evaluating the library value changes is changed before C is lent the part, by a method that lends it to be
+// changed or that takes what the variable is lent from. A later argument changes no part, and a binding of a match holds the
+// part for its whole arm.
+// expect-error: E3186 at 57:11 containing 's.crts' is lent to 'read', which is still used at line 58
+// expect-error: E3186 at 60:11 containing 's.crts' is lent to 'fallback', which is still used at line 60, after this change
+// expect-error: E3186 at 63:12 containing 's.crts' is lent to 'again', which is still used at line 63, after this change
+// expect-error: E3186 at 66:121 containing 's.crts' is lent to 'later', and 'later' is passed to this call as well
+// expect-error: E3186 at 71:12 containing 's.lib.app' is lent to 'read', which is still used at line 72
+// expect-error: E3186 at 74:10 containing 's.lib.app' is lent to 'renewed', which is still used at line 74, after this change
+// expect-error: E3186 at 77:19 containing 'given' is lent to 'part', which is still used at line 77, after this change
+// expect-error: E3186 at 82:27 containing 'c' is borrowed by a binding of an enclosing match on 'c.app.note'
+typealias Crts = Array with Crt
+
+type App
+	export var title as String
+	export var note as Option with String
+
+	export function name() returns borrowed String
+		return title
+	end 'name'
+
+	export function changed(mutates self) returns CSize
+		title = "{title}!"
+		return 1
+	end 'changed'
+end 'App'
+
+foreign type Crt has library "ucrtbase.dll"
+	export var app as App
+	foreign function strlen(text String) returns CSize
+	foreign function strnlen(text String, most CSize) returns CSize
+end 'Crt'
+
+type Shelf
+	export var crts as Crts
+	export var lib as Crt
+
+	export function first() returns borrowed Crt
+		return lib
+	end 'first'
+
+	export function renewed(mutates self) returns borrowed Crt
+		lib.app.title = "{lib.app.title}!"
+		return lib
+	end 'renewed'
+
+	export function titled(consumes title String) returns borrowed Crt
+		if title == "" then print("untitled")
+		return lib
+	end 'titled'
+end 'Shelf'
+
+function onAnElement(mutates s Shelf) throws ForeignError
+	let read = (try s.crts.get(0) otherwise panic("empty")).app.name()
+	_ = try (try s.crts.get(0) otherwise panic("empty")).strlen(read)
+	print("{read}")
+	let fallback = (try s.crts.get(0) otherwise panic("empty")).app.name()
+	_ = try (try s.crts.get(0) otherwise panic("empty")).strlen(fallback) otherwise fallback.byteLength() as CSize
+	let again = (try s.crts.get(0) otherwise panic("empty")).app.name()
+	for _ in 0 upto 2 'laps'
+		_ = try (try s.crts.get(0) otherwise panic("empty")).strlen(again)
+	end 'laps'
+	let later = (try s.crts.get(1) otherwise panic("empty")).app.name()
+	_ = try (try s.crts.get(0) otherwise panic("empty")).strnlen(later, most: (try s.crts.get(1) otherwise panic("empty")).app.changed())
+end 'onAnElement'
+
+function onWhatAMethodLends(mutates s Shelf) throws ForeignError
+	let read = s.lib.app.name()
+	_ = try s.first().strlen(read)
+	print("{read}")
+	let renewed = s.lib.app.name()
+	_ = try s.renewed().strlen(renewed)
+	let given = "a title{1}"
+	let part = given.trim()
+	_ = try s.titled(given).strlen(part)
+end 'onWhatAMethodLends'
+
+function inAMatch(mutates c Crt) throws ForeignError
+	match c.app.note 'note'
+		some(note) then _ = try c.strlen(note)
+		none then print("none")
+	end 'note'
+end 'inAMatch'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: arm64-macos, wasm32-wasi

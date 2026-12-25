@@ -1,0 +1,167 @@
+// A value of a foreign library's type that is lent `mutates` is passed to no parameter whose function may replace the whole
+// value: `exchange`, by itself, behind a cast or in a closure that captured the value; a generic function that reaches it,
+// through others, through a recursion or in a coroutine; a method that an extension of an interface adds; and a requirement whose
+// parameter is a type parameter, which some method may meet by replacing it. The `self` of a foreign type is lent alike.
+typealias Tally = int(0 to 1000)
+
+foreign type Libc has library "ucrtbase.dll"
+	export var clicks as Tally
+	foreign function abs(x CInt) returns CInt
+end 'Libc'
+
+function direct(mutates c Libc, consumes other Libc) returns Libc
+	return exchange(c, value: other)
+end 'direct'
+
+function behindCast(mutates c Libc, consumes other Libc) returns Libc
+	return exchange(c as Libc, value: other)
+end 'behindCast'
+
+function renew(mutates place T, consumes by T) uses T returns T
+	return exchange(place, value: by)
+end 'renew'
+
+function reach(mutates place T, consumes by T) uses T returns T
+	return renew(place, by: by)
+end 'reach'
+
+function throughGeneric(mutates c Libc, consumes other Libc) returns Libc
+	return reach(c, by: other)
+end 'throughGeneric'
+
+function inCoroutine(mutates c Libc, consumes other Libc) returns Libc
+	return await async renew(c, by: other)
+end 'inCoroutine'
+
+function onEven(mutates place T, consumes by T, left Tally) uses T returns T
+	if left > 0 then return onOdd(place, by: by, left: (left - 1) as Tally)
+	return by
+end 'onEven'
+
+function onOdd(mutates place T, consumes by T, left Tally) uses T returns T
+	if left > 0 then return onEven(place, by: by, left: (left - 1) as Tally)
+	return exchange(place, value: by)
+end 'onOdd'
+
+function throughRecursion(mutates c Libc, consumes other Libc) returns Libc
+	return onEven(c, by: other, left: 2)
+end 'throughRecursion'
+
+function one(mutates place T, consumes by T) uses T returns T
+	return two(place, by: by)
+end 'one'
+
+function two(mutates place T, consumes by T) uses T returns T
+	return three(place, by: by)
+end 'two'
+
+function three(mutates place T, consumes by T) uses T returns T
+	return four(place, by: by)
+end 'three'
+
+function four(mutates place T, consumes by T) uses T returns T
+	return reach(place, by: by)
+end 'four'
+
+function throughMany(mutates c Libc, consumes other Libc) returns Libc
+	return one(c, by: other)
+end 'throughMany'
+
+typealias Give = function(consumes Libc) returns Libc mutates captures
+
+function give(mutates to Give, consumes other Libc) returns Libc
+	return to(other)
+end 'give'
+
+function inClosure(mutates c Libc, consumes other Libc) returns Libc
+	return give(function(consumes by Libc) gives exchange(c, value: by), other: other)
+end 'inClosure'
+
+typealias Swap = function(mutates Libc, consumes Libc) returns Libc
+
+function ofClosure() returns Swap
+	return function(mutates c Libc, consumes by Libc) gives exchange(c, value: by)
+end 'ofClosure'
+
+interface Taker uses E
+	function take(mutates place E, consumes by E) returns E
+end 'Taker'
+
+extension Taker
+	function takeTwice(mutates place E, consumes by E) returns E
+		let first = exchange(place, value: by)
+		return first
+	end 'takeTwice'
+end 'Taker'
+
+interface LibcTaker extends Taker with Libc
+	function count() returns Tally
+end 'LibcTaker'
+
+type Kept implements LibcTaker
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function take(mutates place Libc, consumes by Libc) returns Libc
+		place.clicks = 1
+		return by
+	end 'take'
+
+	function count() returns Tally
+		return 0
+	end 'count'
+end 'Kept'
+
+function throughExtension(mutates c Libc, consumes other Libc) returns Libc
+	return Kept.make().takeTwice(c, by: other)
+end 'throughExtension'
+
+function throughInterface(mutates c Libc, consumes other Libc, taker LibcTaker) returns Libc
+	return taker.take(c, by: other)
+end 'throughInterface'
+
+function throughBound(mutates c Libc, consumes other Libc, taker T) uses T returns Libc where T implements Taker with Libc
+	return taker.take(c, by: other)
+end 'throughBound'
+
+interface Meets
+	function meet(mutates self, mutates other Self)
+end 'Meets'
+
+extension Libc implements Meets
+	function meet(mutates self, mutates other Libc)
+		other.clicks = 1
+	end 'meet'
+
+	function renewed(mutates self, consumes by Libc) returns Libc
+		return reach(self, by: by)
+	end 'renewed'
+end 'Libc'
+
+function meetBoth(mutates a T, mutates b T) uses T where T implements Meets
+	a.meet(b)
+end 'meetBoth'
+
+function throughSelfRequirement(mutates a Libc, mutates b Libc)
+	meetBoth(a, b: b)
+end 'throughSelfRequirement'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 13:18 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 17:20 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 29:15 containing 'c' is a 'Libc' that is lent here, and 'reach' may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// expect-error: E2013 at 33:27 containing 'c' is a 'Libc' that is lent here, and 'renew' may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 47:16 containing 'c' is a 'Libc' that is lent here, and 'onEven' may replace the whole value at its parameter 'place' (through 'onOdd' → 'exchange')
+// expect-error: E2013 at 67:13 containing 'c' is a 'Libc' that is lent here, and 'one' may replace the whole value at its parameter 'place' (through 'two' → 'three' → 'four' → '...' → 'exchange')
+// expect-error: E2013 at 77:56 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 83:67 containing 'c' is a 'Libc' that is lent here, and 'exchange' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 117:31 containing 'c' is a 'Libc' that is lent here, and 'Taker.takeTwice' may replace the whole value at its parameter 'place' (through 'exchange')
+// expect-error: E2013 at 121:20 containing 'c' is a 'Libc' that is lent here, and a method that meets the requirement 'Taker.take' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 125:20 containing 'c' is a 'Libc' that is lent here, and a method that meets the requirement 'Taker.take' may replace the whole value at its parameter 'place'
+// expect-error: E2013 at 138:16 containing 'self' is the 'Libc' that this method is called on, and 'reach' may replace the whole value at its parameter 'place' (through 'renew' → 'exchange')
+// expect-error: E2013 at 147:17 containing 'b' is a 'Libc' that is lent here, and 'meetBoth' may replace the whole value at its parameter 'b' (through 'Meets.meet')
+// unsupported-targets: arm64-macos, wasm32-wasi

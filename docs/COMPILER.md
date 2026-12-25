@@ -3461,7 +3461,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
   whether it takes a count, whether it defers its reply and then the types its senders await), the inferred bits of its
   parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's `CallFacts` (the places its functions lend, which
-  parameters the borrowed result of each may lie in, which of them may wait on another party (that one only parks its thread is no
+  parameters the borrowed result of each may lie in, whether its body may replace whole each value of a type parameter's type
+  that it is lent to change, which functions may wait on another party (that one only parks its thread is no
   fact, `ast.Typing.parks`: it refuses nothing), their bound and parameter calls, the calls the check
   cannot see, the kinds they send that have no policy: each found once of a function, at its own type parameters, and read so by the
   calls of its own module too). A digest names a function or a type by its link name, never by its handle,
@@ -6113,7 +6114,9 @@ crosses only where every field of it, at any depth, is visible at the declaratio
 The code asks the worker through static functions of the library's `__ForeignWorker` (`stdlib/foreign/foreignWorker.maxon`), which call
 the `foreign*` rows of `builtins_library.tsv` and make a `ForeignError` or a `ForeignOpenError` of the status that each gives. A C
 function is `begin`, its arguments, `called` or, where the result is a text, `text` or `optionalText`, and then the checks and the
-values of what came back (`lowerForeignCall`). Each argument has a word in the request, at the offset that the call of `begin` made
+values of what came back (`lowerForeignCall`). What C is lent is copied into the request before C is asked and not read again,
+since the check lets it be a part of the receiver (`ast.isReadBeforeCall`; a test of the driver,
+`driver/foreignlentparts.maxtest`, holds the lowered code to it). Each argument has a word in the request, at the offset that the call of `begin` made
 room for: `rt.foreign.word` writes a number, a `bool` or an address there, `lendText` and `lendWide` lend a text, and `block` makes room for what
 C gets the address of, a number, a record or the elements of an array, and has the word point at it. The parts of a value are written to
 the block, and read from it, at the offsets and in the widths that C has for them (`ast.foreignShape`, `maxon-bin/ir/foreignvalues.maxon`):

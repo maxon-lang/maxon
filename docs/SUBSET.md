@@ -1079,6 +1079,12 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   copied into the call before it runs: it may go beside an argument passed `mutates` that holds it, so `b.assign(b.v)`,
   `a.push(try a.get(0) otherwise 0)` and `try a.set(0, value: try a.get(1) otherwise 0)` are fine for integers, and only
   beside its own place passed `mutates` (`raise(n, by: n)`) is it refused, as maxon decides both (`CallAccess.copiedOutOf`).
+  Whatever a C function is lent is copied into the call before C starts (`ast.isReadBeforeCall`), so it may overlap the
+  foreign value that the call is made on, `c.puts(c.app.title)`, named there or by a `let` that nothing reads later, and
+  nothing else that C writes. That value may be an element or a lend as well as a variable or a field, and what evaluating it
+  changes is changed before the arguments are read, so a `let` lent from what a `mutates self` lend is called on is stale by
+  then. This is of a call that names the C function, with `async` too, never of a Maxon function, a requirement or a function
+  value.
   A scalar that a method lends to be changed stands for every scalar place of its receiver, since which one it is lies in
   the method's body. A scalar read out of the same receiver beside it is refused as its own place is (`E3186`); pass a copy
   (`.clone()`) or a local.
@@ -2201,9 +2207,18 @@ names the type and the function. Every copy decision goes through it:
 - `match consumes x` moves an owned `x` into the match and each arm owns the payload it binds, where a plain `match`
   borrows the payload from `x`, or lends it to be changed with `case(mutates p)`, a marker that a consuming match refuses
   since its arm owns the payload. Lowering moves each payload out of the box with `moveat` and drops the box alone.
-- `exchange(place, value: v)` moves `v` into a place (`mutates`) and gives back what was there, so a place that holds
-  a value that cannot be dropped can still be replaced. It finds the place first, so what holds it is lent until the swap and a
-  `v` that changes that is `E3186`.
+- `exchange(place, value: v)` moves `v` into a place (`mutates`) and gives back what was there, so a place that holds a
+  value that cannot be dropped can still be replaced. It finds the place first, so what holds it is lent until the swap
+  and a `v` that changes that is `E3186`. A foreign library's value that is lent `mutates`, and the `self` of its type, is
+  never replaced whole, so it goes to no parameter whose function may do so (`E2013`, LANGUAGE_REFERENCE.md, "Calls,
+  Threads and Processes"). What a body does with each `mutates` parameter of a type parameter, its receiver in an
+  extension of an interface among them, is found once for a module, going back over the calls from `exchange`
+  (`check.decideReplaced`), and published (`ast.CallFacts.lentParams`), where one that is not listed may be replaced; a
+  requirement's may be replaced unless its type is the library's, to which each method that meets it is then held at the
+  conformance. Which value an argument may be the whole of one function says (`check.wholePlaces`): through a cast that
+  changes nothing, a `try` that gives a place, and a call that lends one whose type may be the lender's. A closure of
+  generic code is judged at each instance that is lowered (`ir.requireLentStays`). A `foreign pointer` has no worker and
+  is under no such rule. `maxon interp` stops at `open`, so no run of it sees a value replaced under a call.
 - **Closures.** A closure drops what it owns with its last copy, so a value it owns must be `Droppable` (`E3919`); what it
   borrows it does not drop.
 - A message that would have the reader write `.clone()` suggests it only for a type that has `Copyable`; for another it

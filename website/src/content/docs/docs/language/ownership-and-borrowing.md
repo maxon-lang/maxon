@@ -554,7 +554,8 @@ end 'main'
 The fix is `xs.append(xs.clone())`. Operands are evaluated left to right, and an operand that only reads the place is
 a value of its own before a later operand changes it, so `sum(s.byteLength(), b: put(s))` is accepted. A scalar read for
 a `let` or `consumes` parameter is copied into the call first: `a.push(try a.get(0) otherwise 0)` is accepted for an
-array of integers.
+array of integers. So is all that a C function is lent, which may be a part of the foreign value that the call is made on
+(see [What Crosses](/docs/language/foreign-libraries/#what-crosses)).
 
 ## Moving Fields Out and `match consumes`
 

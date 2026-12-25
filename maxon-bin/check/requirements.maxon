@@ -11,28 +11,34 @@
 // generic type's conformance is judged at its declaration, where the methods of its type parameters are not seen, so a
 // requirement's method that calls one is refused.
 
-// PendingRequirement is a method that meets a requirement of an interface that requires service, noted where the
-// conformance is declared, whose facts exist once the bodies of the module are checked.
+// PendingRequirement is a method that meets a requirement, noted where the conformance is declared, whose facts exist once the
+// bodies of the module are checked (noteRequirementMet).
 export type PendingRequirement
 	export var site as ast.NodeID
 	export var sig as ast.FuncID
 	export var method as ast.FuncID
+	// own is the type whose conformance it is.
+	export var own as ast.TypeID
 
-	export static function make(site ast.NodeID, sig ast.FuncID, method ast.FuncID) returns PendingRequirement
-		return PendingRequirement{site: site, sig: sig, method: method}
+	export static function make(site ast.NodeID, sig ast.FuncID, method ast.FuncID, own ast.TypeID) returns PendingRequirement
+		return PendingRequirement{site: site, sig: sig, method: method, own: own}
 	end 'make'
 end 'PendingRequirement'
 
 export typealias PendingRequirementList = Array with PendingRequirement
 
-// noteRequirementMet notes the method that meets the requirement req at the conformance site, if its interface requires service.
-function noteRequirementMet(mutates c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, req ast.Requirement, method ast.FuncID)
+// noteRequirementMet notes the method that meets the requirement req of the type own at the conformance site, if its
+// interface requires service or it lends a library's value to be changed (refuseReplacingWitnesses).
+function noteRequirementMet(mutates c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, own ast.TypeID, req ast.Requirement, method ast.FuncID)
 	ast.requireShownFunction(p, ms: ms, f: method)
-	if not ast.requirementRequiresService(ms.types, reads: p.types, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).ownerTy) 'plain'
-		return
-	end 'plain'
-	c.pendingRequirements.push(PendingRequirement.make(site, sig: req.sig, method: method))
+	if not requiresServiceOf(p, ms: ms, sig: req.sig) and not takesLentLibrary(p, ms: ms, sig: req.sig, own: own) then return
+	c.pendingRequirements.push(PendingRequirement.make(site, sig: req.sig, method: method, own: own))
 end 'noteRequirementMet'
+
+// requiresServiceOf is whether the requirement sig is one of an interface that requires service.
+function requiresServiceOf(p ast.Project, ms ast.ModuleState, sig ast.FuncID) returns bool
+	return ast.requirementRequiresService(ms.types, reads: p.types, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).ownerTy)
+end 'requiresServiceOf'
 
 // requirementRoots are the methods that meet a requirement of an interface that requires service, at their origins, each once for each
 // conformance that makes it one.
@@ -40,8 +46,9 @@ function requirementRoots(c Checker, p ast.Project, ms ast.ModuleState) returns 
 	var roots = PendingRequirementList.create(0)
 	var listed = ReportedAt.new()
 	for requirement in c.pendingRequirements 'pending'
+		if not requiresServiceOf(p, ms: ms, sig: requirement.sig) then continue 'pending'
 		let method = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: requirement.method)
-		if listed.adds(requirement.site, f: method) then roots.push(PendingRequirement.make(requirement.site, sig: requirement.sig, method: method))
+		if listed.adds(requirement.site, f: method) then roots.push(PendingRequirement.make(requirement.site, sig: requirement.sig, method: method, own: requirement.own))
 	end 'pending'
 	return roots
 end 'requirementRoots'

@@ -1,0 +1,65 @@
+// The rule of foreignlentparts.maxtest over every program of tests/ that declares a foreign type, checked with the rule and with
+// the rule left out (Options.refusesForeignLentParts). It is run by hand when the rule changes.
+
+// judgedApart are the programs whose errors the rule changes.
+let judgedApart = ["errors/a-part-of-a-library-value-is-lent-to-no-maxon-function-that-changes-the-value.maxon", "errors/a-part-of-a-library-value-that-a-c-function-is-lent-is-held-until-the-call-has-its-arguments.maxon", "errors/a-variable-lent-a-part-of-a-library-value-that-is-an-element-or-lent-is-read-by-c-alone.maxon", "modules/a-part-of-a-library-value-of-another-module-is-lent-to-its-c-function", "run/a-c-function-is-lent-a-part-of-the-library-value-it-is-called-on.maxon", "run/a-c-function-is-lent-a-record-of-texts-that-is-a-part-of-its-library-value.maxon"]
+
+// declaresForeignType is whether a file of the program or project at path declares a foreign type.
+function declaresForeignType(path String) returns bool
+	if not project.isDirectoryPath(path) then return readText(path).contains("foreign type ")
+	var errs = diag.ErrorList.create(0)
+	for file in project.sourceFiles(path, errs: errs) 'files'
+		if readText(file).contains("foreign type ") then return true
+	end 'files'
+	if errs.count() > 0 then panic("lent parts: {joinErrors(errs)}")
+	return false
+end 'declaresForeignType'
+
+// judgedErrors is a line for each error of the program or project at path, its place and then its code, with the rule left out where
+// refusesLentParts says.
+function judgedErrors(path String, refusesLentParts bool) returns ast.StringList
+	var process = TestProcess.start()
+	let options = foreignCheckOptions(process, refusesLentParts: refusesLentParts)
+	var p = projectFor(options)
+	var errs = diag.ErrorList.create(0)
+	if not frontEndOfProject(p, rootPath: path, testsRoot: Option.none, options: options, errs: errs) then panic("lent parts: {path}: {joinErrors(errs)}")
+	ast.locateAllErrors(p, errs: errs)
+	process.ended()
+	var lines = ast.StringList.create(0)
+	for e in errs 'errors'
+		lines.push("{e.file}:{e.line}:{e.col} {e.code}")
+	end 'errors'
+	return lines
+end 'judgedErrors'
+
+test 'the rule of lent parts takes E3186 from the programs that call C, and changes nothing else that the check says of them'
+	let root = foundTier(checkoutHome().tests)
+	var entries as CorpusEntries
+	match consumes corpusEntriesOf(ast.StringList from [root.clone()]) 'read'
+		entries(found) then entries = found
+		refused(reason) then panic("lent parts: {reason}")
+		unlisted(errs) then panic("lent parts: {joinErrors(errs)}")
+	end 'read'
+	var faults = ""
+	var apart = ast.StringList.create(0)
+	var compared = 0 as Count
+	for entry in entries 'programs'
+		if not declaresForeignType(entry.file) then continue 'programs'
+		compared = table.successor(compared)
+		let byRule = judgedErrors(entry.file, refusesLentParts: false)
+		let withoutRule = judgedErrors(entry.file, refusesLentParts: true)
+		for line in byRule 'added'
+			if not withoutRule.contains(line) then faults = "{faults}\nthe rule adds {line}"
+		end 'added'
+		var isApart = false
+		for line in withoutRule 'taken'
+			if byRule.contains(line) then continue 'taken'
+			isApart = true
+			if not line.endsWith(" E3186") then faults = "{faults}\nthe rule takes {line}"
+		end 'taken'
+		if isApart then apart.push(entry.file.sliceBytes(root.byteLength() + 1, endPos: entry.file.byteLength()).replace("\\", with: "/"))
+	end 'programs'
+	if compared == 0 then panic("lent parts: no program of {root} declares a foreign type")
+	if apart.joined(separator: "\n") != judgedApart.joined(separator: "\n") then faults = "{faults}\nthe programs judged apart are, of {compared}:\n{apart.joined(separator: "\n")}"
+	if faults != "" then panic("lent parts:{faults}")
+end 'the rule of lent parts takes E3186 from the programs that call C, and changes nothing else that the check says of them'
