@@ -34,3 +34,6 @@ or a wrong one (`a-fault-in-a-library-s-code-...`), a quit signal's listing (`a-
 It takes the arms in turn for 7 rounds after one that is thrown away, and prints median, least and most for each. `main` against `stack` says what the three changes cost.
 `stack` against `x28` says what the register costs: the compiler for arm64 has 31% more spills without it, and 0.1% less text. A cost of more than 3% in nbody, fannkuch-redux,
 spectral-norm or `self` is worth knowing before stacks that grow are built on it. `ROUNDS=3` makes it shorter.
+
+A program that ends with a code other than 0 has it at the end of its line: `fannkuch-redux` ends with its answer, 51 for 11. Any other program that shows one
+has failed in the same way in every arm.

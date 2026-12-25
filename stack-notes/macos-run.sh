@@ -37,7 +37,7 @@ run_tests() {
 now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
 
 run_times() {
-	local rounds=${ROUNDS:-7} out d p name args t0 t1 round order
+	local rounds=${ROUNDS:-7} out d p name args t0 t1 round order code
 	out=$(mktemp -d); export MAXON_RUN_CACHE_ROOT=off
 	local programs=${PROGRAMS:-"examples/nbody:20000000 examples/fannkuch-redux:11 examples/spectral-norm:2000 examples/binary-trees:18 bench/concurrency/thread-ring:5000000 bench/concurrency/ping-pong:2000000 bench/concurrency/shared-counter:20000 bench/concurrency/spawn-many:1000000"}
 	local n=0
@@ -54,9 +54,16 @@ run_times() {
 			name=$(basename "${p%%:*}"); args=${p##*:}
 			for d in $order; do
 				t0=$(now)
-				if [ "$name" = self ]; then (cd "${!d}" && $M check maxon-bin) > /dev/null 2>&1
-				else "$out/$d-$name" "$args" > /dev/null 2>&1; fi || { echo "FAIL  $name of arm $d"; exit 1; }
+				code=0
+				if [ "$name" = self ]; then (cd "${!d}" && $M check maxon-bin) > /dev/null 2>&1 || code=$?
+				else "$out/$d-$name" "$args" > /dev/null 2>&1 || code=$?; fi
 				t1=$(now)
+				# A program may end with its answer (fannkuch-redux): a code is a failure where another run of it gave another one, where a
+				# signal or the shell gave it, and any but 0 of the compiler.
+				[ -f "$out/$name.code" ] || echo "$code" > "$out/$name.code"
+				if [ "$code" != "$(cat "$out/$name.code")" ] || [ "$code" -ge 126 ] || { [ "$name" = self ] && [ "$code" != 0 ]; }; then
+					echo "FAIL  $name of arm $d ended with $code, the first run with $(cat "$out/$name.code")"; exit 1
+				fi
 				[ "$round" = 0 ] || echo "$((t1 - t0))" >> "$out/$name.$d.ms"
 			done
 		done
@@ -64,7 +71,7 @@ run_times() {
 	for p in $programs self:0; do
 		name=$(basename "${p%%:*}")
 		for d in $(seq 1 $n); do
-			sort -n "$out/$name.$d.ms" | awk -v who="$name" -v arm="$(basename "${!d}")" '{ v[NR] = $1 } END { printf "%-16s %-10s median %6d  min %6d  max %6d\n", who, arm, v[int((NR + 1) / 2)], v[1], v[NR] }'
+			sort -n "$out/$name.$d.ms" | awk -v who="$name" -v arm="$(basename "${!d}")" -v code="$(cat "$out/$name.code")" '{ v[NR] = $1 } END { printf "%-16s %-10s median %6d  min %6d  max %6d%s\n", who, arm, v[int((NR + 1) / 2)], v[1], v[NR], code ? "  exit " code : "" }'
 		done
 	done
 	rm -rf "$out"
