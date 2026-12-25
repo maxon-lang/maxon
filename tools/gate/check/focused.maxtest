@@ -781,6 +781,44 @@ test 'an earlier landing runs the changed tests of the library and programs of t
 	if steps != "compiler through C1, {suites.libraryTestsStep}, {landedSteps.replace("compiler through C1, ", with: "")}, debug info" then panic("an earlier landing runs {steps}")
 end 'an earlier landing runs the changed tests of the library and programs of the debug info step'
 
+// supportLinted are the support files that the plan of the run lints, none where it plans no lint of them.
+function supportLinted(run Focused) returns String
+	if not plannedNames(run).contains(suites.lintSupportFilesStep) then return ""
+	let paths = try suites.supportPaths(run.suite) otherwise (error) 'unlisted'
+		panic("cannot list support files: {error.text()}")
+	end 'unlisted'
+	return paths.joined(separator: " ")
+end 'supportLinted'
+
+// expectEarlierLint holds an earlier landing that changes the paths, separated by spaces, in the repository at root to planning the
+// lint of the support files or not, and to the files it lints.
+function expectEarlierLint(root String, changed String, planned bool, linted String)
+	var run = focusedAt(root, paths: changedOf(changed), generatorPaths: StringArray.create(0))
+	run.earlier = true
+	if plannedNames(run).contains(suites.lintSupportFilesStep) != planned then panic("{changed}: the lint of the support files is {"not planned" if planned else "planned"}")
+	let got = supportLinted(run)
+	if got != linted then panic("{changed}: an earlier landing lints \"{got}\", want \"{linted}\"")
+end 'expectEarlierLint'
+
+// The step is planned for a deleted file, as in every focused gate, and finds no file to lint.
+test 'an earlier landing lints the support files that it changes, and no other'
+	let root = try sys.temporaryDirectory("maxon-support-") otherwise panic("no directory")
+	put(root, path: "tests/support/changed.maxon", text: "a\n")
+	put(root, path: "tests/support/unchanged.maxon", text: "a\n")
+	expectEarlierLint(root, changed: "tests/support/changed.maxon", planned: true, linted: "tests/support/changed.maxon")
+	expectEarlierLint(root, changed: "tests/support/deleted.maxon", planned: true, linted: "")
+	expectEarlierLint(root, changed: "tests/run/a.maxon", planned: false, linted: "")
+	sys.removeTree(root)
+end 'an earlier landing lints the support files that it changes, and no other'
+
+test 'a round of an earlier landing lints the support files that its rebase calls for'
+	var since = "HEAD"
+	let shared = "tests/support/with_directive.maxon"
+	let run = try rebasedRun(repositoryRoot, r: sharedRebase(shared), part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	let linted = supportLinted(run)
+	if linted != shared then panic("a round of an earlier landing lints \"{linted}\"")
+end 'a round of an earlier landing lints the support files that its rebase calls for'
+
 // skipping is the focused gate over the paths with the step left out by --skip.
 function skipping(changed String, step String) returns Focused
 	var run = focusedOn(changed)

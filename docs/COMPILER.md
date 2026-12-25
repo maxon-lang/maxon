@@ -806,8 +806,9 @@ in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`
 
 **A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one
 is gated in full. `--earlier` is a landing of a task that lands again: its focused gate, and the recheck of its rounds, run the
-compiler through C1, which builds the compiler from its own sources, and what runs the cases that the branch changes: the case steps,
-`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step. It runs neither `layout`
+compiler through C1, which builds the compiler from its own sources, what runs the cases that the branch changes (the case steps,
+`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), and `lint support
+files` over the support files that the branch changes. It runs neither `layout`
 nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
 (so it refuses `--accept-rise=`), its pass is recorded as none that `--gated` may stand on, and its line reads
 `Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is the last landing, with
