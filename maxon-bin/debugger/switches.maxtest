@@ -225,7 +225,7 @@
 
 	function sampleEverySwitch()
 		let built = BuiltProgram.build("switches", source: switchingSource, options: StringArray.create(0))
-		let caller = deliveryTarget(built.reader(), name: switchCaller)
+		let caller = deliveryTarget(built.code, name: switchCaller)
 		var wrong = StringArray.create(0)
 		var own = 0 as Count
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
@@ -278,7 +278,7 @@
 
 	// enterStub takes the program to the first instruction of a routine.
 	function enterStub(mutates engine DebugEngine with PtraceHost, entry Count, stop StubStop)
-		let at = deliveryTarget(engine.reader, name: stop.name)
+		let at = deliveryTarget(engine, name: stop.name)
 		match stop.signal 'signal'
 			none then requireReached(reachFrom(engine, entry: entry, offset: at, name: stop.name))
 			some(signal) then deliverInSpin(engine, entry: entry, signal: signal)
@@ -293,7 +293,7 @@
 
 	// A step that delivers a signal ends at the first instruction of its handler.
 	function deliverInSpin(mutates engine DebugEngine with PtraceHost, entry Count, signal String)
-		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine.reader, name: spinName), name: spinName))
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: spinName), name: spinName))
 		let thread = engine.thread as DebuggeeThreadId
 		if not engine.host.trace.resume(thread, signal: signalOf(signal), stepping: true) then panic("the spin takes no {signal}")
 		if stopSignalAfterStep(engine.host.trace, thread: thread) != signalOf(trapSignalName) then panic("{signal} entered no handler")
@@ -456,7 +456,7 @@
 
 	function stepEveryDoor()
 		let program = StubbedProgram.make("doors")
-		let door = deliveryTarget(program.built.reader(), name: ir.rtSymbol(ir.Rt.rtHostCall))
+		let door = deliveryTarget(program.built.code, name: ir.rtSymbol(ir.Rt.rtHostCall))
 		var engine = program.launched()
 		var own = 0 as Count
 		requireReached(reachFrom(engine, entry: program.entry, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall)))
@@ -545,10 +545,10 @@
 	function placeSwitched(mutates words project.CountList, code ImageCode, record Count, at Count, caller String, first String)
 		let frame = plus(at, by: target.switchReturnBytes(ast.TargetArch.arm64))
 		let outer = plus(frame, by: 0x200)
-		placeWalkWord(words, address: at, value: plus(deliveryTarget(code.reader, name: switchCaller), by: returnInto))
+		placeWalkWord(words, address: at, value: plus(deliveryTarget(code, name: switchCaller), by: returnInto))
 		placeWalkWord(words, address: frame, value: outer)
-		placeWalkWord(words, address: plus(frame, by: wordBytes), value: plus(deliveryTarget(code.reader, name: caller), by: returnInto))
-		placeWalkWord(words, address: plus(outer, by: wordBytes), value: plus(deliveryTarget(code.reader, name: first), by: wordBytes))
+		placeWalkWord(words, address: plus(frame, by: wordBytes), value: plus(deliveryTarget(code, name: caller), by: returnInto))
+		placeWalkWord(words, address: plus(outer, by: wordBytes), value: plus(deliveryTarget(code, name: first), by: wordBytes))
 		placeSwitchRecord(words, record: record, sp: at, fp: frame)
 	end 'placeSwitched'
 
@@ -560,7 +560,7 @@
 	// walkArm64Switch runs the arm64 code from a stack that calls the switch, whose record would go back to it, to the stack of another
 	// record, and walks the thread at every instruction.
 	function walkArm64Switch(code ImageCode, consumes words project.CountList, from Count, onto Count, left String, reached String)
-		let switchStart = deliveryTarget(code.reader, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
+		let switchStart = deliveryTarget(code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
 		let switchCode = code.codeOf(code.reader.functionAt(switchStart).unwrap()).unwrap()
 		let pair = minus(figureNamed(mxdbg.ContextSwitchToOffsetFigureName), by: wordBytes)
 		let spAt = figureNamed(mxdbg.SwitchSpOffsetFigureName)
@@ -613,7 +613,7 @@
 		placeSwitched(words, code: built.code, record: greenRecordAt, at: greenStackAt, caller: "runtime::switchToScheduler", first: ir.rtSymbol(ir.Rt.rtGreenStart))
 		walkArm64Switch(built.code, words: words.clone(), from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: greenNames)
 		walkArm64Switch(built.code, words: words, from: greenRecordAt, onto: threadRecordAt, left: greenNames, reached: threadNames)
-		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code.reader, name: ir.rtSymbol(ir.Rt.rtGreenStart)))
+		placeWalkWord(unrun, address: greenStackAt, value: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtGreenStart)))
 		placeSwitchRecord(unrun, record: greenRecordAt, sp: greenStackAt, fp: deepestFramePointer)
 		walkArm64Switch(built.code, words: unrun, from: threadRecordAt, onto: greenRecordAt, left: threadNames, reached: unrunCalls)
 		built.discard()

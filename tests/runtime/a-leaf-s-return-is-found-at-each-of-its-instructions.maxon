@@ -2,10 +2,12 @@
 // pops above those that are pushed then, and in its body above them all (x64OwnReturn). The runtime has no leaf of more than one push for a
 // call to be stopped in, so the code is the test's: three pushes, one of them a register of one byte, a body of two instructions, the pops
 // and the return. A function that keeps one has its return at the stack pointer until it has pushed the frame pointer, and one word above
-// before it points the frame pointer there.
+// before it points the frame pointer there. In the entry check that the link leaves a function, a row of its own, it is at the stack pointer
+// whatever the function is.
 // unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 //> a leaf: 0 1 2 3 3 3 2 1 0
 //> a function with a frame: 0 1 record 0
+//> an entry check: 0 0 0 0 0
 
 // The code: push rbx, push r12, push r13, nop, nop, pop r13, pop r12, pop rbx, ret.
 let testLeafCode = [0x53, 0x41, 0x54, 0x41, 0x55, 0x90, 0x90, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0xC3] as ByteArray
@@ -21,6 +23,11 @@ let testFramedCode = [0x55, 0x48, 0x89, 0xE5, 0x90, 0xC3, 0x90, 0x90] as ByteArr
 
 let testFramedStarts = [0, 1, 4, 5] as Counts
 
+// call, jmp, mov r11 fs:[8], cmp rsp [r11], jbe: backend/stackcheck.maxon.
+let testCheckCode = [0xE8, 0x00, 0x00, 0x00, 0x00, 0xEB, 0x0E, 0x64, 0x4C, 0x8B, 0x1C, 0x25, 0x08, 0x00, 0x00, 0x00, 0x49, 0x3B, 0x23, 0x76, 0xEB, 0x90, 0x90, 0x90] as ByteArray
+
+let testCheckStarts = [0, 5, 7, 16, 19] as Counts
+
 typealias Counts = Array with Count
 
 let testStack = 4096 as Count
@@ -28,6 +35,7 @@ let testStack = 4096 as Count
 function main() returns ExitCode
 	print("a leaf:{testFound(testLeafCode, starts: testLeafStarts, row: codeLeaf or (testLeafPushes shl codeRowPushesShift) or (testLeafPrologue shl codeRowPrologueShift))}\n")
 	print("a function with a frame:{testFound(testFramedCode, starts: testFramedStarts, row: codeFramed)}\n")
+	print("an entry check:{testFound(testCheckCode, starts: testCheckStarts, row: codeLeaf)}\n")
 	return 0
 end 'main'
 

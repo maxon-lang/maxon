@@ -1,0 +1,76 @@
+// The entry check of a function: its bytes, and which functions have one.
+
+// checkBytes is the check of a function that takes bytes of the stack, in hexadecimal, with a bar where the function's symbol is.
+function checkBytes(arch ast.TargetArch, system ast.TargetSystem, bytes Count) returns String
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.compiled)
+	u.defineCode("function")
+	emitEntryCheck(u, a: arch, system: system, bytes: bytes)
+	let section = try u.sections.get(0) otherwise panic("a unit of no section")
+	if section.headBytes != u.asm.code.count() or section.checkedBytes != maxOf(bytes, b: uncheckedChainBytes) then panic("a check of {section.headBytes} bytes that asks for {section.checkedBytes}")
+	if u.codeSymbolAt(0).offset != section.growBytes then panic("the symbol of the function is not at its check")
+	table.assertEqStr(u.asm.symbolFixupAt(0).symbol, expected: ir.rtSymbol(ir.Rt.rtMoreStack if bytes <= uncheckedChainBytes else ir.Rt.rtMoreStackBig), label: "what the check of {bytes} bytes calls")
+	var text = ""
+	for (at, byte) in u.asm.code.enumerated() 'code'
+		if at as Count == section.growBytes then text = "{text}|"
+		text = "{text}{byte:02x}"
+	end 'code'
+	return text
+end 'checkBytes'
+
+test 'the entry check of a small, a big and a huge frame on x64'
+	// call rt.moreStack; jmp body | mov r11, fs:[8]; cmp rsp, [r11]; jbe back
+	table.assertEqStr(checkBytes(ast.TargetArch.x64, system: ast.TargetSystem.linux, bytes: 128), expected: "e800000000eb0e|644c8b1c2508000000493b2376eb", label: "small on Linux")
+	// lea r10, [rsp - 1]; mov r11, fs:[8]; cmp r10, [r11]; jbe back
+	table.assertEqStr(checkBytes(ast.TargetArch.x64, system: ast.TargetSystem.linux, bytes: 129), expected: "e800000000eb13|4c8d5424ff644c8b1c25080000004d3b1376e6", label: "big on Linux")
+	table.assertEqStr(checkBytes(ast.TargetArch.x64, system: ast.TargetSystem.linux, bytes: 4096), expected: "e800000000eb16|4c8d942480f0ffff644c8b1c25080000004d3b1376e3", label: "the largest that is no huge one")
+	// mov r10, rsp; sub r10, 4224; jb back; mov r11, fs:[8]; cmp r10, [r11]; jbe back
+	table.assertEqStr(checkBytes(ast.TargetArch.x64, system: ast.TargetSystem.linux, bytes: 4352), expected: "e800000000eb1a|4989e24981ea8010000072ed644c8b1c25080000004d3b1376df", label: "huge on Linux")
+	// mov r11, [rip + g.tlsStackOffset]; mov r11, gs:[r11]
+	table.assertEqStr(checkBytes(ast.TargetArch.x64, system: ast.TargetSystem.windows, bytes: 128), expected: "e800000000eb10|4c8b1d00000000654d8b1b493b2376e9", label: "small on Windows")
+end 'the entry check of a small, a big and a huge frame on x64'
+
+test 'the entry check of a small, a big and a huge frame on arm64'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		// mov x9, x30; bl rt.moreStack; b body | ldr x16, [x28]; cmp sp, x16; b.ls back
+		table.assertEqStr(checkBytes(ast.TargetArch.arm64, system: system, bytes: 128), expected: "e9031eaa0000009404000014|900340f9ff6330eb69ffff54", label: "small on {system.name}")
+		// sub x10, sp, #16; ldr x16, [x28]; cmp x10, x16; b.ls back
+		table.assertEqStr(checkBytes(ast.TargetArch.arm64, system: system, bytes: 144), expected: "e9031eaa0000009405000014|ea4300d1900340f95f0110eb49ffff54", label: "big on {system.name}")
+		// mov x16, sp; mov x10, #4224; cmp x16, x10; b.lo back; sub x10, x16, x10; ldr x16, [x28]; cmp x10, x16; b.ls back
+		table.assertEqStr(checkBytes(ast.TargetArch.arm64, system: system, bytes: 4352), expected: "e9031eaa0000009409000014|f00300910a1082d21f020aeb43ffff540a020acb900340f95f0110ebc9feff54", label: "huge on {system.name}")
+	end 'systems'
+end 'the entry check of a small, a big and a huge frame on arm64'
+
+// checkedMir is a function that calls another where calls says so, and keeps slots words in its frame.
+function checkedMir(arch ast.TargetArch, calls bool, slots Count) returns CodeSection
+	var fn = newTestMir("app::function", arch: arch)
+	fn.fixedSlots = slots
+	if calls 'call'
+		emitCallTo(fn, symbol: "app::callee")
+	end 'call' else 'return'
+		match arch 'arch'
+			x64 then fn.emit(newX64Target(X64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+			arm64 then fn.emit(newArm64Target(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+			wasm32 then panic("wasm32 has no entry check")
+		end 'arch'
+	end 'return'
+	fn.endBlock()
+	var u = CodeUnit.new()
+	writeFunction(u, fn: fn)
+	return (try u.sections.get(0) otherwise panic("a unit of no section")).clone()
+end 'checkedMir'
+
+function expectChecked(arch ast.TargetArch, calls bool, slots Count, checked bool)
+	let section = checkedMir(arch, calls: calls, slots: slots)
+	if (section.headBytes > 0) != checked then panic("{arch.name}: a function of {slots} slots that {"calls" if calls else "calls nothing"} has a check of {section.headBytes} bytes")
+	if checked and section.checkedBytes < uncheckedChainBytes then panic("{arch.name}: a check that asks for {section.checkedBytes} bytes")
+end 'expectChecked'
+
+test 'a function that calls or takes more than 128 bytes has an entry check, and a small leaf has none'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'archs'
+		expectChecked(arch, calls: false, slots: 0, checked: false)
+		expectChecked(arch, calls: false, slots: 4, checked: false)
+		expectChecked(arch, calls: false, slots: 64, checked: true)
+		expectChecked(arch, calls: true, slots: 0, checked: true)
+	end 'archs'
+end 'a function that calls or takes more than 128 bytes has an entry check, and a small leaf has none'

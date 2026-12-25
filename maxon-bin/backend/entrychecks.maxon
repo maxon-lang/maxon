@@ -1,23 +1,29 @@
 // Which functions of an executable check at their entry that the stack has room for them, and the proof that no chain of calls leaves
-// it. A unit holds every check: the head of a function's section compares the stack pointer with the stack's limit and goes to its tail
-// where the stack is too short, and the tail has the stack grown and goes on to the body. A function whose code can take but little
+// it. A unit holds every check, at the start of a function's section (stackcheck.maxon): it compares the stack pointer with the stack's limit, and
+// where the stack is too short has it grown before it goes on to the body. A function whose code can take but little
 // stack down to the next check needs none, and only the link knows its callees, so the link cuts those out (Go's NOSPLIT, which its
 // compiler gives a function that calls nothing, and its linker's stackcheck, cmd/link/internal/ld/stackcheck.go).
 //
 // A function that has passed its check may take its stack pointer to at most uncheckedChainBytes under the limit, whatever its frame.
 // Below that lie handWrittenChainBytes more. Code without a check draws on them, down from the last check: a chain of functions
-// uncheckedChainBytes, which leaves a stop of the green thread its room wherever it lands in them, and hand-written code all of them.
+// uncheckedChainBytes, which leaves a stop of the green thread its room wherever it lands in them, and hand-written code, which no stop
+// lands in, what is left of all of them.
 // Everything a section takes counts as in CodeSection.stackBytes, from its caller's stack pointer down.
 
 // uncheckedChainBytes is the most of the stack that functions without a check take below the last check (Go's StackSmall).
-let uncheckedChainBytes = 128 as Count
+export let uncheckedChainBytes = 128 as Count
 
 // handWrittenChainBytes is the most that any code takes below what the last check left it (Go's StackNosplitBase).
 let handWrittenChainBytes = 800 as Count
 
-// sharedCheckCallers is how many functions must call one for a check of its own to be better than one of a caller's: it serves them all.
-// Of 1, 2, 4, 8 and 32 it left the fewest checks in the compiler.
+// sharedCheckCallers is how many functions must call one for a check of its own to be better than one of a caller's, and how many must then
+// go without one for it: it serves them all. Of 1, 2, 4, 8 and 32 it left the fewest checks in the compiler.
 let sharedCheckCallers = 4 as Count
+
+// sharedCheckShare is of how many callers of a function that has a check for others one at least must go without a check for it. All the
+// others make the call through a check that serves nobody: the free of a box is called from thousands of functions, and most of them have
+// a check anyway. In the compiler this runs half the checks that sharedCheckCallers alone would, for an eighth more of them in the code.
+let sharedCheckShare = 12 as Count
 
 // returnAddressBytes is what a call takes of its caller's stack before the callee runs: x64's return address, which arm64 keeps in x30.
 function returnAddressBytes(arch ast.TargetArch) returns Count
@@ -85,7 +91,7 @@ end 'codeByte'
 // inBody is whether an offset of the code of a section is outside its entry check.
 function inBody(links LinkUnitList, unit Count, section Count, offset Count) returns bool
 	let l = linkAt(links, i: unit)
-	return offset >= l.bodyStart(section) and offset < l.bodyEnd(section)
+	return offset >= l.bodyStart(section) and offset < l.sectionAt(table.successor(section)).code
 end 'inBody'
 
 // hasEntryChecks is whether any live section of a link has an entry check. Without one no stack of the program grows.
@@ -98,18 +104,35 @@ function hasEntryChecks(links LinkUnitList) returns bool
 	return false
 end 'hasEntryChecks'
 
-// cutEntryChecks chooses which live sections go without their entry check, and has the link leave the head and the tail of each out.
-function cutEntryChecks(mutates links LinkUnitList, units LinkUnits, defined LinkTargetList, arch ast.TargetArch)
+// cutEntryChecks chooses which live sections go without their entry check, and has the link leave it out of each. grows is whether the
+// program has a stack that grows, which only one with the scheduler has: without one every check goes.
+function cutEntryChecks(mutates links LinkUnitList, units LinkUnits, defined LinkTargetList, arch ast.TargetArch, grows bool)
 	if not hasEntryChecks(links) then return
-	var choice = CheckChoice.of(links, units: units, defined: defined, arch: arch)
-	choice.choose()
+	var count as Count
+	let firstOf = firstSections(links, count: count)
+	let kept = CheckChoice.made(links, units: units, defined: defined, arch: arch).kept.clone() if grows else falses(count)
 	for u in 0 upto links.count() 'units'
 		for s in 0 upto links.get(u).liveCode.count() 'sections'
-			if not links.get(u).liveCodeAt(s) or not links.get(u).hasCheck(s) or choice.keptAt(choice.nodeOf(u, section: s)) then continue 'sections'
+			if not links.get(u).liveCodeAt(s) or not links.get(u).hasCheck(s) or table.itemAt(kept, at: addCounts(table.itemAt(firstOf, at: u), b: s)) then continue 'sections'
 			try links.get(u).cut.set(s, value: true) otherwise panic("LinkUnit.cut: an index past the end")
 		end 'sections'
 	end 'units'
 end 'cutEntryChecks'
+
+// CheckNeed is what a chain of calls takes of the stack: down to the last function on it, and with the hand-written code under that.
+type CheckNeed
+	var functions as Count
+	var all as Count
+
+	static function make(functions Count, all Count) returns CheckNeed
+		return CheckNeed{functions: functions, all: all}
+	end 'make'
+
+	// isTooDeep is whether the chain has no room under one check.
+	function isTooDeep() returns bool
+		return functions > uncheckedChainBytes or all > handWrittenChainBytes
+	end 'isTooDeep'
+end 'CheckNeed'
 
 // CheckState is how far the walk of a CheckChoice is with a section.
 enum CheckState
@@ -130,10 +153,11 @@ function firstSections(links LinkUnitList, sets count Count) returns project.Cou
 end 'firstSections'
 
 // CheckChoice is the choice of the checks that a link keeps, over the sections of all units numbered in the order of the layout, which
-// alone decides it. It walks the calls depth first, callees before callers: a function goes without a check where its stack and the most
-// under any of its calls fit uncheckedChainBytes. A callee that keeps its check counts as the return address, and any other as all it
-// needs, hand-written code too. Where a function does not fit, the callees that are too deep get the checks if each has enough callers
-// (sharedCheckCallers), and otherwise the function keeps its own. A call that closes a cycle has its target keep one, and a call that no
+// alone decides it. It walks the calls depth first, callees before callers: a function goes without a check where its stack and that of the
+// functions under any of its calls fit uncheckedChainBytes, and with the hand-written code there handWrittenChainBytes. A callee that keeps
+// its check counts as the return address. Where a function does not fit, the callees that are too deep get the checks if each has enough callers
+// (sharedCheckCallers), and otherwise the function keeps its own. It walks them twice: the first time shows which of those checks let enough
+// functions go without one, and the second gives no other callee one for its callers. A call that closes a cycle has its target keep one, and a call that no
 // symbol names has the function that makes it.
 type CheckChoice
 	var returnBytes as Count
@@ -148,22 +172,36 @@ type CheckChoice
 	var stack as project.CountList
 	var checks as BoolList
 	var kept as BoolList
+	// required are the checks that are kept whatever a walk finds.
+	var required as BoolList
+	// sharable is whether a check of the section may serve its callers, and shared whether it is kept for them alone.
+	var sharable as BoolList
+	var shared as BoolList
+	// stopped is whether a stop may land in the section, which every function is: its stack counts among that of functions.
+	var stopped as BoolList
 	// needs is what the code of a section takes of the stack below its caller's down to the next checks, once its state is settled.
-	var needs as project.CountList
+	var needs as Array with CheckNeed
 	var states as Array with CheckState
 
-	static function of(links LinkUnitList, units LinkUnits, defined LinkTargetList, arch ast.TargetArch) returns CheckChoice
+	static function made(links LinkUnitList, units LinkUnits, defined LinkTargetList, arch ast.TargetArch) returns CheckChoice
 		var count as Count
 		let firstOf = firstSections(links, count: count)
-		var choice = CheckChoice{returnBytes: returnAddressBytes(arch), firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), needs: zeros(count), states: Array.filled(count, value: CheckState.unseen)}
+		var choice = CheckChoice{returnBytes: returnAddressBytes(arch), firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), required: BoolList.create(0), sharable: BoolList.create(0), shared: falses(count), stopped: BoolList.create(0), needs: Array.filled(count, value: CheckNeed.make(0, all: 0)), states: Array.filled(count, value: CheckState.unseen)}
 		// seen is, for each section, the place among callees of the last call of it, one past, by which a function's second call of it is found.
 		var seen = zeros(count)
 		for u in 0 upto links.count() 'read'
 			choice.readUnit(links.get(u), u: units.at(u), defined: defined, seen: seen)
 		end 'read'
 		choice.callsFrom.push(choice.callees.count())
+		choice.required = choice.kept.clone()
+		for n in 0 upto count 'sharable'
+			choice.sharable.push(table.itemAt(choice.callers, at: n) >= sharedCheckCallers)
+		end 'sharable'
+		choice.choose()
+		choice.keepWorthwhile()
+		choice.choose()
 		return choice
-	end 'of'
+	end 'made'
 
 	function nodeOf(unit Count, section Count) returns Count
 		return addCounts(try firstOf.get(unit) otherwise panic("CheckChoice.firstOf: an index past the end"), b: section)
@@ -208,6 +246,7 @@ type CheckChoice
 			// Code that says nothing of its stack is too deep for whatever calls it.
 			stack.push(section.stackBytes if section.stackKnown else handWrittenChainBytes)
 			checks.push(l.hasCheck(s))
+			stopped.push(l.hasCheck(s) or section.kind == SectionKind.compiled)
 			while unnamed < u.asm.unnamedCalls.count() and u.asm.unnamedCalls.get(unnamed) < finish 'unnamed'
 				if u.asm.unnamedCalls.get(unnamed) >= section.code then self.keep(n)
 				unnamed = table.successor(unnamed)
@@ -223,7 +262,7 @@ type CheckChoice
 		for j in section.symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
 			let t = try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")
 			let fixup = u.asm.symbolFixupAt(j)
-			if t.kind != LinkTargetKind.linkCode or fixup.pos < l.bodyStart(s) or fixup.pos >= l.bodyEnd(s) then continue 'fixups'
+			if t.kind != LinkTargetKind.linkCode or fixup.pos < l.bodyStart(s) then continue 'fixups'
 			let how = referenceOf(u, fixup: fixup)
 			if how == CodeReference.address then continue 'fixups'
 			let passes = jumpsOn(section.kind, how: how)
@@ -244,6 +283,8 @@ type CheckChoice
 
 	// choose settles every section, callees first: a cycle of calls has a call that goes back to a section still open.
 	function choose(mutates self)
+		kept = required.clone()
+		states = Array.filled(stack.count(), value: CheckState.unseen)
 		var path = project.CountList.create(0)
 		var at = callsFrom.clone()
 		for root in 0 upto stack.count() 'roots'
@@ -268,6 +309,23 @@ type CheckChoice
 		end 'roots'
 	end 'choose'
 
+	// keepWorthwhile leaves sharable only what the walk made shared for enough of its callers.
+	function keepWorthwhile(mutates self)
+		var served = zeros(stack.count())
+		for n in 0 upto stack.count() 'callers'
+			if self.keptAt(n) then continue 'callers'
+			for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
+				let callee = self.calleeAt(at)
+				if table.itemAt(shared, at: callee) and self.over(n, at: at, under: table.itemAt(needs, at: callee).clone()).isTooDeep() then table.setItemAt(served, at: callee, value: table.successor(table.itemAt(served, at: callee)))
+			end 'calls'
+		end 'callers'
+		for n in 0 upto stack.count() 'shared'
+			if not table.itemAt(shared, at: n) then continue 'shared'
+			let serves = table.itemAt(served, at: n)
+			table.setItemAt(sharable, at: n, value: serves >= sharedCheckCallers and target.product(serves, b: sharedCheckShare) >= table.itemAt(callers, at: n))
+		end 'shared'
+	end 'keepWorthwhile'
+
 	function enter(mutates self, n Count, mutates path project.CountList)
 		try states.set(n, value: CheckState.open) otherwise panic("CheckChoice.states: an index past the end")
 		path.push(n)
@@ -284,7 +342,7 @@ type CheckChoice
 		try states.set(n, value: CheckState.settled) otherwise panic("CheckChoice.states: an index past the end")
 		if self.hasCheckAt(n) and self.keptAt(n) then return
 		var need = self.needOf(n)
-		if self.hasCheckAt(n) and need > uncheckedChainBytes 'deep'
+		if self.hasCheckAt(n) and need.isTooDeep() 'deep'
 			if not self.sharesChecks(n) 'own'
 				self.keep(n)
 				return
@@ -295,22 +353,29 @@ type CheckChoice
 	end 'settle'
 
 	// needOf is what the code of n takes of the stack below its caller's down to the next checks.
-	function needOf(n Count) returns Count
-		var most = self.stackAt(n)
+	function needOf(n Count) returns CheckNeed
+		let own = self.stackAt(n)
+		var most = CheckNeed.make(own if (try stopped.get(n) otherwise panic("CheckChoice.stopped: an index past the end")) else 0, all: own)
 		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
-			most = maxOf(most, b: self.through(n, at: at))
+			let call = self.through(n, at: at)
+			most = CheckNeed.make(maxOf(most.functions, b: call.functions), all: maxOf(most.all, b: call.all))
 		end 'calls'
 		return most
 	end 'needOf'
 
 	// through is what needOf counts for the call of n at place at among callees.
-	function through(n Count, at Count) returns Count
+	function through(n Count, at Count) returns CheckNeed
 		let callee = self.calleeAt(at)
-		let under = returnBytes if self.hasCheckAt(callee) and self.keptAt(callee) else (try needs.get(callee) otherwise panic("CheckChoice.needs: an index past the end"))
-		let passes = try passing.get(at) otherwise panic("CheckChoice.passing: an index past the end")
-		if passes then return under
-		return addCounts(self.stackAt(n), b: under)
+		let under = CheckNeed.make(returnBytes, all: returnBytes) if self.hasCheckAt(callee) and self.keptAt(callee) else table.itemAt(needs, at: callee).clone()
+		return self.over(n, at: at, under: under)
 	end 'through'
+
+	// over is what the call of n at place at among callees takes whose callee needs under.
+	function over(n Count, at Count, consumes under CheckNeed) returns CheckNeed
+		if table.itemAt(passing, at: at) then return under
+		let own = self.stackAt(n)
+		return CheckNeed.make(addCounts(own, b: under.functions) if under.functions > 0 else 0, all: addCounts(own, b: under.all))
+	end 'over'
 
 	// sharesChecks has each callee that is too deep for n keep its check, and says whether it did: only where that is enough for n to go
 	// without one, and where enough functions call each.
@@ -318,10 +383,12 @@ type CheckChoice
 		if addCounts(self.stackAt(n), b: returnBytes) > uncheckedChainBytes then return false
 		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
 			let callee = self.calleeAt(at)
-			if self.through(n, at: at) > uncheckedChainBytes and (not self.hasCheckAt(callee) or (try callers.get(callee) otherwise panic("CheckChoice.callers: an index past the end")) < sharedCheckCallers) then return false
+			if self.through(n, at: at).isTooDeep() and not (self.hasCheckAt(callee) and table.itemAt(sharable, at: callee)) then return false
 		end 'calls'
 		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'deep'
-			if self.through(n, at: at) > uncheckedChainBytes then self.keep(self.calleeAt(at))
+			if not self.through(n, at: at).isTooDeep() then continue 'deep'
+			self.keep(self.calleeAt(at))
+			table.setItemAt(shared, at: self.calleeAt(at), value: true)
 		end 'deep'
 		return true
 	end 'sharesChecks'
@@ -501,7 +568,7 @@ type StackRoom
 		for j in l.sectionAt(at.index).symbolFixups upto l.sectionAt(table.successor(at.index)).symbolFixups 'fixups'
 			let t = try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")
 			let pos = u.asm.symbolFixupAt(j).pos
-			if t.kind != LinkTargetKind.linkCode or pos < l.keptStart(at.index) or pos >= l.keptEnd(at.index) then continue 'fixups'
+			if t.kind != LinkTargetKind.linkCode or pos < l.keptStart(at.index) then continue 'fixups'
 			let inCheck = not inBody(links, unit: at.unit, section: at.index, offset: pos)
 			if checked and not inCheck then continue 'fixups'
 			let how = referenceOf(u, fixup: u.asm.symbolFixupAt(j))
@@ -559,7 +626,12 @@ type StackRoom
 			let most = handWrittenChainBytes if section.kind == SectionKind.intrinsic or (section.kind == SectionKind.routine and not l.hasCheck(at.index)) else uncheckedChainBytes
 			if taken > most then panic("link: {self.chainTo(links, units: units, at: at)} takes {taken} bytes under the last check of the stack, past the {most} there are for it")
 			if makesUnnamedCall(units.at(at.unit), begin: section.code, finish: l.sectionAt(table.successor(at.index)).code) and not (section.kind == SectionKind.intrinsic and callsOffGrowingStack(nameOf(links, units: units, at: at))) then panic("link: {nameOf(links, units: units, at: at)} has no check of the stack, and calls code that no symbol names")
-		end 'unchecked'
+		end 'unchecked' else 'checked'
+			let own = after(returnBytes, at: section.stackBytes)
+			if own > section.checkedBytes then panic("link: the entry check of {nameOf(links, units: units, at: at)} asks its stack for {section.checkedBytes} bytes, and its code takes {own}")
+			// A stop may land in the check, which is entered with nothing but the return address of its own on the stack.
+			if addCounts(entered, b: returnBytes) > uncheckedChainBytes then panic("link: {self.chainTo(links, units: units, at: at)} is entered {entered} bytes under the last check of the stack, and no stop has room in its own")
+		end 'checked'
 		let (first, last) = self.callRange(countOf(places, at: at))
 		for i in first upto last 'calls'
 			let call = self.callAt(i).clone()

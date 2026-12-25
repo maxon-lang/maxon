@@ -67,6 +67,9 @@ let rThunkWord = RoutineReg.thunkWord
 // RoutineOp is an instruction of the routines, whatever the architecture writes it as. An op that names an argument by its
 // index names the internal convention's word argument of that place; a label is one of the section's, bound by its bind.
 export union RoutineOp
+	// checkStack is the entry check of a routine that takes bytes of the stack, not counting its return address (stackcheck.maxon):
+	// it comes before every other op, and the link may leave it out.
+	checkStack(bytes Count)
 	// prologue opens the routine's frame, words below the frame pointer, and stores the argument in the first.
 	prologue(words Count)
 	// leaveFrame gives the frame of prologue back, leaving the stack as the routine was entered with it.
@@ -142,6 +145,7 @@ export union RoutineOp
 	export function synchronises() returns bool
 		return match self 'op'
 			lockAdd gives true
+			checkStack or
 			prologue or
 			leaveFrame or
 			enterStub or
@@ -189,6 +193,7 @@ export union RoutineOp
 	export function boundLabel() returns Option with LabelID
 		return match self 'op'
 			bind(label) gives Option.some(label)
+			checkStack or
 			prologue or
 			leaveFrame or
 			enterStub or
@@ -258,6 +263,7 @@ function routineSymbolOf(op RoutineOp) returns Option with String
 		address(_, symbol) gives Option.some(symbol.clone())
 		loadSymbol(_, symbol) gives Option.some(symbol.clone())
 		storeSymbol(symbol, _) gives Option.some(symbol.clone())
+		checkStack or
 		prologue or
 		leaveFrame or
 		enterStub or
@@ -333,6 +339,7 @@ function takesStackValue(op RoutineOp) returns bool
 		lockAdd(_, _, src) gives isStackRole(src)
 		passArg(_, src) gives isStackRole(src)
 		argOfRole(_, src) gives isStackRole(src)
+		checkStack or
 		prologue or
 		leaveFrame or
 		enterStub or
@@ -411,7 +418,8 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		roleOfArg or
 		addImmArg or
 		loadPlace or
-		resultFromFloat gives (0, 0)
+		resultFromFloat or
+		checkStack gives (0, 0)
 	end 'op'
 end 'routineStackOf'
 
@@ -475,6 +483,7 @@ end 'arm64RoutineRegister'
 
 function x64Op(mutates u CodeUnit, op RoutineOp)
 	match op 'op'
+		checkStack(bytes) then emitEntryCheck(u, a: x64Arch, system: checkedSystem(u), bytes: bytes)
 		prologue(words) then x64RoutinePrologue(u, bytes: routineFrameBytes(words))
 		leaveFrame then x64LeaveFrame(u)
 		enterStub then x64EnterFrame(u, start: u.asm.pos(), below: 0)
@@ -521,6 +530,7 @@ end 'x64Op'
 
 function arm64Op(mutates u CodeUnit, op RoutineOp)
 	match op 'op'
+		checkStack(bytes) then emitEntryCheck(u, a: arm64Arch, system: checkedSystem(u), bytes: bytes)
 		prologue(words) then arm64RoutinePrologue(u, bytes: routineFrameBytes(words))
 		leaveFrame then arm64LeaveFrame(u)
 		enterStub then arm64EnterFrame(u, below: 0)
@@ -564,6 +574,14 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		resultFromFloat then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))
 	end 'op'
 end 'arm64Op'
+
+// checkedSystem is the system whose word for the running stack a routine's entry check reads.
+function checkedSystem(u CodeUnit) returns ast.TargetSystem
+	return match u.system 'system'
+		some(system) gives system
+		none gives panic("routines: a routine with an entry check in a unit that names no system")
+	end 'system'
+end 'checkedSystem'
 
 // routineFrameBytes is the room below the frame pointer of a routine's frame of words.
 export function routineFrameBytes(words Count) returns Count

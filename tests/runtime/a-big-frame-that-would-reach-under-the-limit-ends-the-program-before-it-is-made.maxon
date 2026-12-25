@@ -1,0 +1,43 @@
+// The entry check of a function whose frame is larger than what lies under the limit of a stack asks for the place that the frame ends at:
+// the stack pointer itself is above the limit here, and the frame would go under it.
+// with: runtime/frames
+// expect-exit: 2
+// expect-stderr: fatal error: stack check failed
+// unsupported-targets: wasm32-wasi
+//> a small frame fits: 6
+
+// testFrameBytes is the frame's object, and testAboveBytes how far above the limit the stack pointer is where the function is called: more
+// than what the functions called there take, and less than the frame.
+let testFrameBytes = 4096 as Count
+
+let testAboveBytes = 2048 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let limit = __Raw.wrappingSub(callersFrame(), right: testAboveBytes)
+	testLimit(limit)
+	let small = testSmall(3)
+	testLimit(0)
+	print("a small frame fits: {small}\n")
+	testLimit(limit)
+	let big = __Raw.callCode1(__Raw.codeAddress("testBig"), arg1: 3)
+	testLimit(0)
+	panic("a big frame went under the limit of its stack and gave {big}")
+end 'main'
+
+function testLimit(limit Count)
+	__Raw.storeWord(__Raw.runningStackRecord(), offset: stackRecordLimitOffset, value: limit)
+end 'testLimit'
+
+function testSmall(n Count) returns Count
+	if n == 0 then return 0
+	return __Raw.wrappingAdd(testSmall(n - 1), right: n)
+end 'testSmall'
+
+// testBig calls nothing, so no check but its own stops it, and it is called by its address, so that no caller has a copy of it.
+function testBig(n Count) returns Count
+	let room = __Raw.frameBuffer(testFrameBytes)
+	__Raw.storeWord(room, offset: 0, value: n)
+	return __Raw.wrappingAdd(n, right: __Raw.loadWord(room, offset: 0))
+end 'testBig'

@@ -284,9 +284,10 @@ type WalkCounts
 	var leaves as Count
 	var pushing as Count
 	var opaque as Count
+	var checks as Count
 
 	static function none() returns WalkCounts
-		return WalkCounts{program: 0, framed: 0, leaves: 0, pushing: 0, opaque: 0}
+		return WalkCounts{program: 0, framed: 0, leaves: 0, pushing: 0, opaque: 0, checks: 0}
 	end 'none'
 
 	function add(mutates self, walk backend.CodeWalk)
@@ -313,9 +314,22 @@ function intrinsicWalk(name String) returns backend.CodeWalk
 	return backend.CodeWalk.framed if ir.isWorkerStackDoor(name) or backend.isAreaSlowPath(name) else backend.CodeWalk.opaque
 end 'intrinsicWalk'
 
-// holdSection holds a live section of code to its row of the map, and the instructions to what the row says.
+// holdCheck holds the entry check that a section keeps to its row of the map: a stop outside the program's code finds the return of a
+// function in its check as that of a leaf that pushes nothing.
+function holdCheck(image CodeImage, section backend.LinkedSection, name String, mutates counts WalkCounts)
+	if section.body == section.start then return
+	let says = section.walk.row(0) if section.walk.isProgram() else backend.CodeWalk.leaf(0, prologue: 0).row(0)
+	for address in [section.start, section.entry, table.predecessor(section.body)] 'check'
+		let row = image.rowAt(past(image.code, address: address))
+		if (row and rowSays) != says then panic("{name}: the map's row of its entry check is {row:x}")
+	end 'check'
+	counts.checks = table.successor(counts.checks)
+end 'holdCheck'
+
+// holdSection holds a live section of code to its row of the map, and the instructions of its body to what the row says.
 function holdSection(image CodeImage, section backend.LinkedSection, name String, compiled bool, intrinsic bool, arch ast.TargetArch, mutates counts WalkCounts)
-	let start = past(image.code, address: section.start)
+	holdCheck(image, section: section, name: name, counts: counts)
+	let start = past(image.code, address: section.body)
 	let finish = past(image.code, address: section.finish)
 	for at in [start, table.predecessor(finish)] 'ends'
 		let row = image.rowAt(at)
@@ -360,6 +374,7 @@ test 'the map of a linked image says of each function what its instructions do t
 		end 'sections'
 		if (image.rowAt(past(image.code, address: image.codeEnd)) and rowSays) != 0 then panic("{machine.name()}: the byte past the code is in it")
 		if counts.program == 0 or counts.framed == 0 or counts.leaves == 0 or counts.opaque == 0 then panic("{machine.name()}: the image has no code of some kind")
+		if counts.checks == 0 then panic("{machine.name()}: the image has no entry check")
 		// An arm64 function that keeps a register has a frame.
 		if (counts.pushing > 0) != (machine.arch == ast.TargetArch.x64) then panic("{machine.name()}: {counts.pushing} leaves push")
 		made.ended()

@@ -35,6 +35,30 @@ type CheckedCode
 		u.setSectionStack(stack)
 	end 'plain'
 
+	// callsByRegister says that the body of a section of the unit calls code that no symbol names, by moving nothing: the unit says where.
+	function callsByRegister(mutates self, section Count)
+		u.asm.unnamedCalls.push(linkAt(DepthLink.of(u).links, i: 0).bodyStart(section))
+	end 'callsByRegister'
+
+	// callersOf writes count functions with a check, each of which takes stack bytes and calls callee, and gives their names, which start
+	// with name.
+	function callersOf(mutates self, callee String, name String, count Count, stack Count) returns StringArray
+		let names = numberedNames(name, count: count)
+		for caller in names 'callers'
+			self.checked(caller, stack: stack, calls: [callee.clone()])
+		end 'callers'
+		return names
+	end 'callersOf'
+
+	// uncheckedRoutine writes a routine with no check that takes 128 bytes of the stack on x64 and calls one function.
+	function uncheckedRoutine(mutates self, symbol String, callee String)
+		u.beginSection(SectionKind.routine)
+		u.defineCode(symbol)
+		RoutineOp.prologue(14).emit(u, a: arch)
+		RoutineOp.callSymbol(callee.clone()).emit(u, a: arch)
+		rEpilogue(u, a: arch)
+	end 'uncheckedRoutine'
+
 	function call(mutates self, symbol String)
 		match arch 'arch'
 			x64 then u.asm.callSymbol(symbol)
@@ -61,17 +85,30 @@ type CheckedCode
 
 	// checked writes a function with a check that says it takes stack bytes: its body calls each of calls and counts in checkBodies.
 	function checked(mutates self, symbol String, stack Count, calls StringArray)
+		self.checkedFor(symbol, stack: stack, calls: calls, asks: maxOf(stack, b: uncheckedChainBytes))
+	end 'checked'
+
+	// checkedFor is checked with a check that asks the stack for asks bytes.
+	function checkedFor(mutates self, symbol String, stack Count, calls StringArray, asks Count)
 		u.beginSection(SectionKind.compiled)
 		u.defineCode(symbol)
 		let start = u.asm.pos()
 		let grow = u.asm.newLabel()
 		let body = u.asm.newLabel()
+		u.asm.bind(grow)
+		match arch 'grow'
+			x64 then x64CheckGrow(u, body: body)
+			arm64 then arm64CheckGrow(u, body: body)
+			wasm32 then panic("wasm32 has no entry check")
+		end 'grow'
+		u.enterHere()
+		let entry = u.asm.pos()
 		match arch 'head'
 			x64 then x64CheckHead(u, grow: grow)
 			arm64 then arm64CheckHead(u, grow: grow)
 			wasm32 then panic("wasm32 has no entry check")
 		end 'head'
-		let head = after(start, at: u.asm.pos())
+		u.setSectionCheck(after(start, at: entry), bytes: asks)
 		u.asm.bind(body)
 		if arch == ast.TargetArch.arm64 then u.asm.arm64Push(arm64LinkRegister, second: arm64ZeroRegister)
 		for callee in calls 'calls'
@@ -80,16 +117,8 @@ type CheckedCode
 		self.count(checkBodies)
 		if arch == ast.TargetArch.arm64 then u.asm.arm64Pop(arm64LinkRegister, second: arm64ZeroRegister)
 		self.finish()
-		let tail = u.asm.pos()
-		u.asm.bind(grow)
-		match arch 'tail'
-			x64 then x64CheckTail(u, body: body)
-			arm64 then arm64CheckTail(u, body: body)
-			wasm32 then panic("wasm32 has no entry check")
-		end 'tail'
 		u.setSectionStack(stack)
-		u.setSectionCheck(head, tail: after(tail, at: u.asm.pos()))
-	end 'checked'
+	end 'checkedFor'
 
 	// slowPath writes what a check goes to, hand-written code that counts in checkSlow.
 	function slowPath(mutates self, stack Count)
@@ -106,10 +135,18 @@ type CheckedCode
 	// linked is a link of the unit, marked from its first function, with the choice made of it.
 	function linked() returns DepthLink
 		var linked = DepthLink.of(u)
-		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch)
+		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, grows: true)
 		return linked
 	end 'linked'
 end 'CheckedCode'
+
+function numberedNames(name String, count Count) returns StringArray
+	var names = StringArray.create(0)
+	for i in 0 upto count 'names'
+		names.push("{name}{i}")
+	end 'names'
+	return names
+end 'numberedNames'
 
 function x64CheckHead(mutates u CodeUnit, grow LabelID)
 	u.asm.loadSymbol(target.X64Register.r11, symbol: checkLimit)
@@ -124,17 +161,17 @@ function arm64CheckHead(mutates u CodeUnit, grow LabelID)
 	u.asm.arm64BranchIf(MCond.belowEqual, label: grow)
 end 'arm64CheckHead'
 
-function x64CheckTail(mutates u CodeUnit, body LabelID)
+function x64CheckGrow(mutates u CodeUnit, body LabelID)
 	u.asm.callSymbol(checkSlowPath)
 	u.asm.jmp(body)
-end 'x64CheckTail'
+end 'x64CheckGrow'
 
-function arm64CheckTail(mutates u CodeUnit, body LabelID)
+function arm64CheckGrow(mutates u CodeUnit, body LabelID)
 	u.asm.arm64Mov(target.Arm64Register.x9, src: arm64LinkRegister)
 	u.asm.arm64CallSymbol(checkSlowPath)
 	u.asm.arm64Mov(arm64LinkRegister, src: target.Arm64Register.x9)
 	u.asm.arm64Jump(body)
-end 'arm64CheckTail'
+end 'arm64CheckGrow'
 
 // keptChecks are the functions that keep their check, in the order of the unit.
 function keptChecks(linked DepthLink) returns String
@@ -200,8 +237,7 @@ test 'a function that calls code that no symbol names keeps its check'
 		var code = CheckedCode.new(arch)
 		code.checked(checkRoot, stack: 16, calls: ["a"])
 		code.checked("a", stack: 16, calls: noCalls)
-		// The call is written into the body, ahead of the tail, by moving nothing: the unit says where it is.
-		code.u.asm.unnamedCalls.push(linkAt(DepthLink.of(code.u).links, i: 0).bodyStart(1))
+		code.callsByRegister(1)
 		code.slowPath(wordBytes)
 		expectKept(code, kept: "a", label: "a call through a register")
 	end 'archs'
@@ -210,30 +246,73 @@ end 'a function that calls code that no symbol names keeps its check'
 test 'where four functions call one that is too deep for them, it keeps the check that serves them all'
 	for callers in [3, 4] as project.CountList 'counts'
 		var code = CheckedCode.new(ast.TargetArch.x64)
-		var names = StringArray.create(0)
-		for i in 0 upto callers 'names'
-			names.push("caller{i}")
-		end 'names'
-		code.checked(checkRoot, stack: 16, calls: names)
-		for name in names 'callers'
-			code.checked(name, stack: 48, calls: ["deep"])
-		end 'callers'
+		code.checked(checkRoot, stack: 16, calls: numberedNames("caller", count: callers))
+		let names = code.callersOf("deep", name: "caller", count: callers, stack: 48)
 		code.checked("deep", stack: 96, calls: noCalls)
 		code.slowPath(wordBytes)
 		expectKept(code, kept: "deep" if callers == 4 else names.joined(separator: " "), label: "{callers} callers")
 	end 'counts'
 end 'where four functions call one that is too deep for them, it keeps the check that serves them all'
 
-test 'hand-written code counts in full in its caller'
-	for depth in [96, 104] as project.CountList 'depths'
+test 'a check that serves few of the many callers of its function is left out, and those few keep their own'
+	// Four functions fit where deep has a check, and the others that call it have checks of their own.
+	for others in [44, 45] as project.CountList 'counts'
+		var code = CheckedCode.new(ast.TargetArch.x64)
+		var all = numberedNames("few", count: 4)
+		all.append(numberedNames("large", count: others))
+		code.checked(checkRoot, stack: 16, calls: all)
+		let names = code.callersOf("deep", name: "few", count: 4, stack: 48)
+		let large = code.callersOf("deep", name: "large", count: others, stack: 136)
+		code.checked("deep", stack: 96, calls: noCalls)
+		code.slowPath(wordBytes)
+		let served = "{large.joined(separator: " ")} deep"
+		let alone = "{names.joined(separator: " ")} {large.joined(separator: " ")}"
+		expectKept(code, kept: served if others == 44 else alone, label: "four of {others + 4} callers")
+	end 'counts'
+end 'a check that serves few of the many callers of its function is left out, and those few keep their own'
+
+test 'a cycle of calls through the table of an interface value keeps the check of the function that calls through it'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 16, calls: ["through"])
+		// through calls the method that the table names by an address that it is given, and the method calls through again.
+		code.checked("through", stack: 16, calls: noCalls)
+		code.callsByRegister(1)
+		match arch 'table'
+			x64 then code.u.asm.leaSymbol(rax, symbol: "table")
+			arm64 then code.u.asm.arm64Address(target.Arm64Register.x9, symbol: "table")
+			wasm32 then panic("wasm32 has no entry check")
+		end 'table'
+		code.u.beginSection(SectionKind.routine)
+		code.u.defineCode("table")
+		RoutineOp.jumpSymbol("method").emit(code.u, a: arch)
+		code.checked("method", stack: 16, calls: ["through"])
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "through", label: "a call through a table")
+	end 'archs'
+end 'a cycle of calls through the table of an interface value keeps the check of the function that calls through it'
+
+test 'a program with no scheduler keeps no check, however deep its calls go'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 4096, calls: [checkRoot])
+		code.slowPath(wordBytes)
+		var linked = DepthLink.of(code.u)
+		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, grows: false)
+		table.assertEqStr(keptChecks(linked), expected: "", label: arch.name)
+	end 'archs'
+end 'a program with no scheduler keeps no check, however deep its calls go'
+
+test 'hand-written code under a function without a check may take 800 bytes with it, and no more'
+	for depth in [768, 776] as project.CountList 'depths'
 		var code = CheckedCode.new(ast.TargetArch.x64)
 		code.checked(checkRoot, stack: 32, calls: ["hand"])
 		code.plain("hand", kind: SectionKind.intrinsic, stack: depth - 8, calls: ["under"])
 		code.plain("under", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
 		code.slowPath(wordBytes)
-		expectKept(code, kept: "" if depth == 96 else checkRoot, label: "hand-written code {depth} bytes deep")
+		expectKept(code, kept: "" if depth == 768 else checkRoot, label: "hand-written code {depth} bytes deep")
 	end 'depths'
-end 'hand-written code counts in full in its caller'
+end 'hand-written code under a function without a check may take 800 bytes with it, and no more'
 
 test 'a routine without a check that jumps on takes nothing of the stack, and one that calls has its callee check'
 	for arch in checkArchs 'archs'
@@ -259,7 +338,7 @@ end 'a routine without a check that jumps on takes nothing of the stack, and one
 function expectKeptOf(code CheckedCode, replaced String, by String, kept String)
 	var linked = DepthLink.of(code.u)
 	_ = substitute(linked.defined, symbols: linked.symbols, substitutes: [Substitute.make(replaced.clone(), alone: by.clone())] as SubstituteList)
-	cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: code.arch)
+	cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: code.arch, grows: true)
 	table.assertEqStr(keptChecks(linked), expected: kept, label: "{by} in place of {replaced}")
 	proveRoom(linked, arch: code.arch)
 end 'expectKeptOf'
@@ -292,6 +371,8 @@ enum RoomFault
 	callsBack
 	unlisted
 	foreignStub
+	asksTooLittle
+	noStopRoom
 end 'RoomFault'
 
 function hasCutFault(fault RoomFault) returns bool
@@ -304,7 +385,9 @@ function hasCutFault(fault RoomFault) returns bool
 		silent or
 		callsBack or
 		unlisted or
-		foreignStub gives false
+		foreignStub or
+		asksTooLittle or
+		noStopRoom gives false
 	end 'fault'
 end 'hasCutFault'
 
@@ -321,7 +404,9 @@ function proveFault(fault RoomFault)
 		deepSlowPath or
 		silent or
 		callsBack or
-		foreignStub then break 'root'
+		foreignStub or
+		asksTooLittle or
+		noStopRoom then break 'root'
 	end 'root'
 	match fault 'callee'
 		deepChain then code.checked("a", stack: 64, calls: ["b"])
@@ -333,17 +418,21 @@ function proveFault(fault RoomFault)
 		callsBack or
 		unlisted then code.checked("a", stack: 136, calls: ["hand"])
 		deepSlowPath then code.checked("a", stack: 40, calls: ["b"])
+		asksTooLittle then code.checkedFor("a", stack: 144, calls: noCalls, asks: 128)
+		noStopRoom then code.uncheckedRoutine("a", callee: "b")
 	end 'callee'
 	match fault 'under'
 		deepChain then code.checked("b", stack: 72, calls: noCalls)
 		recursion then code.checked("b", stack: 8, calls: ["a"])
-		unnamed then code.u.asm.unnamedCalls.push(linkAt(DepthLink.of(code.u).links, i: 0).bodyStart(1))
+		unnamed then code.callsByRegister(1)
 		deepHand then code.plain("hand", kind: SectionKind.intrinsic, stack: 400, calls: ["under"])
 		deepSlowPath then code.checked("b", stack: 136, calls: noCalls)
 		silent then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
 		callsBack then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: ["a"])
 		unlisted then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
 		foreignStub then code.plain(foreignStubTableSymbol, kind: SectionKind.intrinsic, stack: 808, calls: noCalls)
+		asksTooLittle then break 'under'
+		noStopRoom then code.checked("b", stack: 136, calls: noCalls)
 	end 'under'
 	if fault == RoomFault.deepHand then code.plain("under", kind: SectionKind.intrinsic, stack: 408, calls: noCalls)
 	if fault == RoomFault.silent then (try code.u.sections.get(2) otherwise panic("no hand-written code")).stackKnown = false
@@ -382,6 +471,14 @@ end 'a recursion of cut checks is refused'
 test 'a cut check of a function that calls code that no symbol names is refused'
 	expectRoomRefused(RoomFault.unnamed, expected: "link: a has no check of the stack, and calls code that no symbol names")
 end 'a cut check of a function that calls code that no symbol names is refused'
+
+test 'a check that asks its stack for less than its function takes is refused'
+	expectRoomRefused(RoomFault.asksTooLittle, expected: "link: the entry check of a asks its stack for 128 bytes, and its code takes 136")
+end 'a check that asks its stack for less than its function takes is refused'
+
+test 'a check that is entered with no room left for a stop is refused'
+	expectRoomRefused(RoomFault.noStopRoom, expected: "link: a -> b is entered 128 bytes under the last check of the stack, and no stop has room in its own")
+end 'a check that is entered with no room left for a stop is refused'
 
 test 'a chain of hand-written code past 800 bytes is refused, naming the chain'
 	expectRoomRefused(RoomFault.deepHand, expected: "link: hand -> under takes 808 bytes under the last check of the stack, past the 800 there are for it")
@@ -527,14 +624,16 @@ test 'a function whose check is cut starts at its body wherever the link names i
 			let part = s as Count
 			let cuts = whole.hasCheck(part) and symbol != "top"
 			let from = whole.bodyStart(part) if cuts else whole.sectionAt(part).code
-			let to = whole.bodyEnd(part) if cuts else whole.sectionAt(table.successor(part)).code
+			let to = whole.sectionAt(table.successor(part)).code
+			let entry = whole.bodyStart(part) if cuts else whole.entryAt(part)
 			let address = addressOf(linked, symbol: symbol)
 			let held = match consumes linked.sectionAt(address) 'section'
 				some(section) gives section
 				none gives panic("no part of the image holds {symbol}")
 			end 'section'
-			table.assertEqStr("{held.start} {held.finish}", expected: "{address} {address + after(from, at: to)}", label: "{arch.name}: the part of {symbol}")
-			let body = address + after(from, at: whole.bodyStart(part))
+			let start = after(after(from, at: entry), at: address)
+			let body = start + after(from, at: whole.bodyStart(part))
+			table.assertEqStr("{held.start} {held.entry} {held.body} {held.finish}", expected: "{start} {address} {body} {start + after(from, at: to)}", label: "{arch.name}: the part of {symbol}")
 			if body mod functionAlignment != 0 then panic("{arch.name}: the body of {symbol} is not on the boundary of a function")
 			// The first instruction of a body holds no field that the link fills in: a push of the link register, or a call's opcode.
 			let first = codeByte(code.u.asm.code, at: whole.bodyStart(part))
@@ -576,7 +675,7 @@ type PlacedUnit
 	end 'link'
 end 'PlacedUnit'
 
-test 'the map of the code has the head and the tail of a check as leaves of their own, and no row of a cut one'
+test 'the map of the code has a check as a leaf of its own, and no row of a cut one'
 	for arch in checkArchs 'archs'
 		var code = CheckedCode.new(arch)
 		code.plain("entry", kind: SectionKind.intrinsic, stack: 0, calls: noCalls)
@@ -596,11 +695,11 @@ test 'the map of the code has the head and the tail of a check as leaves of thei
 			let framed = "framed at {l.placed(1, offset: l.bodyStart(1))}"
 			let leaf = "leaf 1 1 at {l.placed(2, offset: l.bodyStart(2))}"
 			let last = "program at {l.placedStart(3)}, outside at {l.codeSize}"
-			let expected = "opaque at 0, {framed}, {leaf}, {last}" if cuts else "opaque at 0, leaf 0 0 at {l.placedStart(1)}, {framed}, leaf 0 0 at {l.placed(1, offset: l.bodyEnd(1))}, {leaf}, leaf 0 0 at {l.placed(2, offset: l.bodyEnd(2))}, {last}"
+			let expected = "opaque at 0, {framed}, {leaf}, {last}" if cuts else "opaque at 0, leaf 0 0 at {l.placedStart(1)}, {framed}, leaf 0 0 at {l.placedStart(2)}, {leaf}, {last}"
 			table.assertEqStr(rows.joined(separator: ", "), expected: expected, label: "{arch.name}, {"cut" if cuts else "kept"}")
 		end 'ways'
 	end 'archs'
-end 'the map of the code has the head and the tail of a check as leaves of their own, and no row of a cut one'
+end 'the map of the code has a check as a leaf of its own, and no row of a cut one'
 
 // describedChecks are the lines of the unit u, described with every check or with none.
 function describedChecks(u CodeUnit, arch ast.TargetArch, cuts bool) returns CodeLines
@@ -610,7 +709,7 @@ function describedChecks(u CodeUnit, arch ast.TargetArch, cuts bool) returns Cod
 	return exchange(unit.lines, value: CodeLines.none())
 end 'describedChecks'
 
-test 'the rows, the frame and the places of a cut check go to the body or away'
+test 'the rows, the frame and the places of a cut check go to the body'
 	for arch in checkArchs 'archs'
 		var code = CheckedCode.new(arch)
 		code.checked("one", stack: 8, calls: noCalls)
@@ -618,11 +717,11 @@ test 'the rows, the frame and the places of a cut check go to the body or away'
 		let whole = newLinkUnit(code.u)
 		code.u.lineOrigins.push(ir.SpanOrigin.make(0 as diag.ModuleID, anchor: 0, site: ir.ownBody))
 		// The row of one's first statement starts at its head and goes on into its body; two's body starts with a row of its own.
-		for at in [whole.sectionAt(0).code, whole.bodyStart(0) + 1, whole.bodyEnd(0), whole.sectionAt(1).code, whole.bodyStart(1)] as project.CountList 'rows'
+		for at in [whole.sectionAt(0).code, whole.bodyStart(0) + 1, whole.sectionAt(1).code, whole.bodyStart(1)] as project.CountList 'rows'
 			code.u.pushRow(at, span: statementSpan(1), continues: true)
 		end 'rows'
 		code.u.debugFrames.push(DebugFrame.make(whole.sectionAt(0).code, size: 8, params: 0, prologue: whole.sectionAt(0).headBytes + 2))
-		code.u.debugPlaces.push(DebugPlace.make(whole.bodyEnd(0) + 1, span: statementSpan(1), when: mxdbg.MxdbgPlaceWhen.always))
+		code.u.debugPlaces.push(DebugPlace.make(whole.sectionAt(1).code, span: statementSpan(1), when: mxdbg.MxdbgPlaceWhen.always))
 		code.u.debugPlaces.push(DebugPlace.make(whole.bodyStart(1) + 1, span: statementSpan(1), when: mxdbg.MxdbgPlaceWhen.always))
 		for cuts in [false, true] 'ways'
 			let l = PlacedUnit.of(code.u, arch: arch, cuts: cuts).link().clone()
@@ -630,7 +729,7 @@ test 'the rows, the frame and the places of a cut check go to the body or away'
 			let one = l.placedStart(0)
 			let two = l.placed(1, offset: l.bodyStart(1))
 			let oneBody = l.placed(0, offset: l.bodyStart(0))
-			let rows = "{one} {oneBody + 1} {two}" if cuts else "{one} {oneBody + 1} {l.placed(0, offset: l.bodyEnd(0))} {l.placedStart(1)} {two}"
+			let rows = "{one} {oneBody + 1} {two}" if cuts else "{one} {oneBody + 1} {l.placedStart(1)} {two}"
 			let label = "{arch.name}, {"cut" if cuts else "kept"}"
 			table.assertEqStr(joinedCounts(lines.rowOffsets), expected: rows, label: "{label}: the rows")
 			table.assertEqStr("{lines.frameAt(0).start} {lines.frameAt(0).prologue}", expected: "{oneBody} 2" if cuts else "{one} {l.sectionAt(0).headBytes + 2}", label: "{label}: the frame")
@@ -638,10 +737,10 @@ test 'the rows, the frame and the places of a cut check go to the body or away'
 			for place in lines.places 'places'
 				places.push(place.at)
 			end 'places'
-			table.assertEqStr(joinedCounts(places), expected: "{two + 1}" if cuts else "{l.placed(0, offset: l.bodyEnd(0)) + 1} {two + 1}", label: "{label}: the places")
+			table.assertEqStr(joinedCounts(places), expected: "{l.placedStart(1)} {two + 1}", label: "{label}: the places")
 		end 'ways'
 	end 'archs'
-end 'the rows, the frame and the places of a cut check go to the body or away'
+end 'the rows, the frame and the places of a cut check go to the body'
 
 function joinedCounts(counts project.CountList) returns String
 	var texts = StringArray.create(0)
@@ -654,10 +753,12 @@ end 'joinedCounts'
 test 'a routine says what it takes of the stack by its steps'
 	for arch in checkArchs 'archs'
 		var u = CodeUnit.new()
+		u.system = Option.some(ast.TargetSystem.linux)
 		u.beginSection(SectionKind.routine)
 		RoutineOp.ret.emit(u, a: arch)
 		u.beginSection(SectionKind.routine)
-		routinePrologue(u, a: arch, locals: 2)
+		u.defineCode("routine")
+		routinePrologue(u, a: arch, locals: 2, args: 3)
 		RoutineOp.openArgs(1).emit(u, a: arch)
 		RoutineOp.closeArgs(1).emit(u, a: arch)
 		RoutineOp.openArgs(3).emit(u, a: arch)
@@ -672,15 +773,20 @@ test 'a routine says what it takes of the stack by its steps'
 	end 'archs'
 end 'a routine says what it takes of the stack by its steps'
 
+// emitCallTo has a function call another by its symbol, which takes arguments in the registers argRegs.
+function emitCallTo(mutates fn MirFunction, symbol String, argRegs RegMask = 0)
+	let callee = fn.addSymbol(symbol, addend: 0)
+	match fn.arch 'arch'
+		x64 then fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: argRegs))
+		arm64 then fn.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: argRegs))
+		wasm32 then panic("wasm32 has no register to call")
+	end 'arch'
+end 'emitCallTo'
+
 // registerCaller is a function that calls app::callee by its symbol and then the code whose address a register holds.
 function registerCaller(arch ast.TargetArch) returns MirFunction
 	var fn = newTestMir("app::caller", arch: arch)
-	let callee = fn.addSymbol("app::callee", addend: 0)
-	match arch 'arch'
-		x64 then fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: 0))
-		arm64 then fn.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: 0))
-		wasm32 then panic("wasm32 has no register to call")
-	end 'arch'
+	emitCallTo(fn, symbol: "app::callee")
 	match arch 'register'
 		x64 then fn.emit(newCall(X64Form.callReg, a: x64PhysReg(rax), ref: MRef.none, aux: 0, argRegs: 0))
 		arm64 then fn.emit(newArm64Call(Arm64Form.blr, a: arm64PhysReg(target.Arm64Register.x9), ref: MRef.none, aux: 0, argRegs: 0))
@@ -707,7 +813,7 @@ test 'a kept unit keeps the lengths of its checks'
 	code.checked(checkRoot, stack: 8, calls: noCalls)
 	let section = code.u.sections.get(0)
 	let kept = keptUnit(code.u).sections.get(0).clone()
-	table.assertEqStr("{kept.headBytes} {kept.tailBytes}", expected: "{section.headBytes} {section.tailBytes}", label: "the head and the tail")
+	table.assertEqStr("{kept.headBytes} {kept.growBytes} {kept.checkedBytes}", expected: "{section.headBytes} {section.growBytes} {section.checkedBytes}", label: "the check")
 end 'a kept unit keeps the lengths of its checks'
 
 test 'the stubs of foreign functions are held to the room, though no code names them'
