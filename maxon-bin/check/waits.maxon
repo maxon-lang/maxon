@@ -68,7 +68,7 @@ end 'WaitFact'
 // it waits on another party (a reply it keeps, or the start of a service whose factory throws), or that it calls what the check
 // cannot see, through a function value or an interface that does not require service, which counts as a wait on another party
 // too.
-enum WaitNote
+enum WaitNote implements Cloneable
 	waits
 	onParty
 	unseen
@@ -83,7 +83,7 @@ typealias WaitNotes = Array with WaitNote
 // implementation of, which a built-in call or a construct lowers to (targetreach.maxon), kept only where the target lacks it; or a
 // value of the type src put in a value of the interface iface, which makes the witness of the one for the other. The walk follows
 // each alike (followCall).
-export union WaitCall
+export union WaitCall implements Cloneable
 	call(callee ast.FuncID, args ast.TypeIDList, at ast.NodeID)
 	named(callee ast.FuncID, at ast.NodeID)
 	stored(code ast.StoredCode, at ast.NodeID)
@@ -104,7 +104,7 @@ end 'WaitCall'
 export typealias WaitCallList = Array with WaitCall
 
 // WaitBound is a call a function makes through a bound of a type parameter, and the node that makes it.
-export type WaitBound
+export type WaitBound implements Cloneable
 	export var bound as ast.BoundCall
 	export var at as ast.NodeID
 
@@ -498,7 +498,7 @@ end 'storedKey'
 // that makes the call, with its place among the parameters, or a value whose origin the check cannot see (a field, a variable, a
 // call's result). A closure written as the argument is no such value, since its body is checked as the caller's own code, nor is a
 // function named there, which the caller is taken to call.
-export type PassedValue
+export type PassedValue implements Cloneable
 	export var at as PassedAt
 	export var callee as ast.FuncID
 	export var value as ast.NodeID
@@ -554,16 +554,57 @@ function finishWaits(mutates c Checker)
 end 'finishWaits'
 
 function takeFact(mutates c Checker) returns WaitFact
-	var fact = WaitFact.make(c.waitNotes.contains(WaitNote.waits), calls: exchange(c.waitCalls, value: WaitCallList.create(0)), bounds: exchange(c.waitBounds, value: WaitBoundList.create(0)))
-	fact.blind = c.waitNotes.contains(WaitNote.unseen)
-	fact.partyWaits = fact.blind or c.waitNotes.contains(WaitNote.onParty)
-	fact.blindVia = try c.blindVias.get(0) otherwise ast.noType
+	var fact = factNoting(c.waitNotes, vias: c.blindVias, calls: exchange(c.waitCalls, value: WaitCallList.create(0)), bounds: exchange(c.waitBounds, value: WaitBoundList.create(0)))
 	fact.sends = exchange(c.waitSends, value: ast.FuncIDList.create(0))
 	fact.params = exchange(c.waitParams, value: ast.ParamIndexList.create(0))
 	fact.passes = exchange(c.waitPasses, value: PassedValues.create(0))
 	fact.named = exchange(c.waitNamed, value: ast.FuncIDList.create(0))
 	return fact
 end 'takeFact'
+
+// factNoting is the facts of code that noted notes, calls through the interfaces vias what the check cannot see, and runs calls
+// and bounds.
+function factNoting(notes WaitNotes, vias ast.TypeIDList, consumes calls WaitCallList, consumes bounds WaitBoundList) returns WaitFact
+	var fact = WaitFact.make(notes.contains(WaitNote.waits), calls: calls, bounds: bounds)
+	fact.blind = notes.contains(WaitNote.unseen)
+	fact.partyWaits = fact.blind or notes.contains(WaitNote.onParty)
+	fact.blindVia = try vias.get(0) otherwise ast.noType
+	return fact
+end 'factNoting'
+
+// WaitMarks is how many entries each list of what the code being checked may wait for holds at one moment. The list of the
+// parameters it calls has none: a closure's body calls none, each being a function value the check cannot see there.
+export type WaitMarks
+	var notes as Count
+	var vias as Count
+	var calls as Count
+	var bounds as Count
+	var sends as Count
+	var passes as Count
+	var named as Count
+
+	static function of(c Checker) returns Self
+		return Self{notes: c.waitNotes.count(), vias: c.blindVias.count(), calls: c.waitCalls.count(), bounds: c.waitBounds.count(), sends: c.waitSends.count(), passes: c.waitPasses.count(), named: c.waitNamed.count()}
+	end 'of'
+end 'WaitMarks'
+
+typealias ClosureHolders = table.IntMap with JudgedRoot
+
+// keepClosureWaits keeps what the body of the closure literal fid, which began at from, may wait for. It stays in the lists,
+// part of the facts of the code the closure is written in, as a function that makes a closure is held to what it does.
+function keepClosureWaits(mutates c Checker, fid ast.FuncID, from WaitMarks)
+	var holder = JudgedRoot.function(c.rootFn)
+	match c.storedNow 'stored'
+		some(code) then holder = JudgedRoot.stored(code.clone())
+		none then break
+	end 'stored'
+	var fact = factNoting(table.itemsFrom(c.waitNotes, from: from.notes), vias: table.itemsFrom(c.blindVias, from: from.vias), calls: table.itemsFrom(c.waitCalls, from: from.calls), bounds: table.itemsFrom(c.waitBounds, from: from.bounds))
+	fact.sends = table.itemsFrom(c.waitSends, from: from.sends)
+	fact.passes = table.itemsFrom(c.waitPasses, from: from.passes)
+	fact.named = table.itemsFrom(c.waitNamed, from: from.named)
+	c.closureHolders.insert(fid as Count, value: holder)
+	c.closureWaits.insert(fid as Count, value: fact)
+end 'keepClosureWaits'
 
 // startStoredCode begins the check of stored code: a parameter's default, a field's, a constant's value or a raw value, which
 // runs at each reader (ast.storedCodeAt). The calls it makes are kept with its node, and what it waits on and
@@ -607,23 +648,23 @@ function noteStoredReads(mutates c Checker, p ast.Project, ms ast.ModuleState, s
 	end 'each'
 end 'noteStoredReads'
 
-// noteStoredReadsOf is noteStoredReads for a call of another module whose arguments the verify bound, which the function or the
-// stored code readerFn or readerStored made (PendingCall): the edges go to its facts, which its check kept.
-function noteStoredReadsOf(mutates c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, readerFn ast.FuncID, readerStored Option with ast.StoredCode)
+// noteStoredReadsOf is noteStoredReads for a call of another module whose arguments the verify bound, which pending holds: the
+// edges go to the facts of the code that made it, which its check kept.
+function noteStoredReadsOf(mutates c Checker, p ast.Project, ms ast.ModuleState, pending PendingCall)
 	let from = c.waitCalls.count()
-	noteStoredReads(c, p: p, ms: ms, site: site)
+	noteStoredReads(c, p: p, ms: ms, site: pending.callNode)
 	let edges = edgesFrom(c, from: from)
-	keepEdgesOf(c, edges: edges, readerFn: readerFn, readerStored: readerStored)
+	keepEdgesOf(c, edges: edges, pending: pending)
 end 'noteStoredReadsOf'
 
 // keepBoxesOf keeps the boxes that binding the arguments of such a call noted, the edges past the first from, in their order.
-function keepBoxesOf(mutates c Checker, from Count, readerFn ast.FuncID, readerStored Option with ast.StoredCode)
+function keepBoxesOf(mutates c Checker, from Count, pending PendingCall)
 	var noted = edgesFrom(c, from: from)
 	var edges = WaitCallList.create(0)
 	while noted.count() > 0 'order'
 		edges.push(noted.pop())
 	end 'order'
-	keepEdgesOf(c, edges: edges, readerFn: readerFn, readerStored: readerStored)
+	keepEdgesOf(c, edges: edges, pending: pending)
 end 'keepBoxesOf'
 
 // edgesFrom takes the edges past the first from that the checker noted, the last first.
@@ -635,14 +676,18 @@ function edgesFrom(mutates c Checker, from Count) returns WaitCallList
 	return edges
 end 'edgesFrom'
 
-// keepEdgesOf adds edges to the facts of the function or the stored code that made the call they are of.
-function keepEdgesOf(mutates c Checker, consumes edges WaitCallList, readerFn ast.FuncID, readerStored Option with ast.StoredCode)
+// keepEdgesOf adds edges to the facts of each closure literal that the call of pending, which they are of, is written in, and of
+// the function or the stored code that made it.
+function keepEdgesOf(mutates c Checker, consumes edges WaitCallList, pending PendingCall)
 	if edges.count() == 0 then return
-	if readerFn != ast.noFunc 'function'
-		addEdges(c.waits, key: readerFn as Count, edges: edges)
+	for closure in pending.readerClosures 'closures'
+		addEdges(c.closureWaits, key: closure as Count, edges: edges.clone())
+	end 'closures'
+	if pending.readerFn != ast.noFunc 'function'
+		addEdges(c.waits, key: pending.readerFn as Count, edges: edges)
 		return
 	end 'function'
-	match readerStored 'stored'
+	match pending.readerStored 'stored'
 		some(code) then addEdges(c.storedWaits, key: code.node as Count, edges: edges)
 		none then break
 	end 'stored'
@@ -1243,6 +1288,7 @@ function mayWaitOnParty(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'mayWaitOnParty'
 
 function partyVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isClosure then return closureVerdict(c, p: p, ms: ms, f: f, walk: walk)
 	let given = paramsUse(c, p: p, ms: ms, f: f, walk: walk)
 	if not given.isNone() 'given'
 		walk.why.noteUnseen(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f), lies: ast.CallDepth.within)
@@ -1259,6 +1305,31 @@ function partyVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f as
 	if walk.stops() then return waits
 	return waitsPast(c, p: p, ms: ms, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f), walk: walk) or waits
 end 'partyVerdict'
+
+// closureVerdict is partyVerdict of a closure literal of the module: by what its body does, walked as part of the code it is
+// written in, whose type parameters its bounds name. A function value among its parameters is one the check cannot see where the
+// body calls it, and so is a call written too deep to follow, which no publication judges apart for a closure.
+function closureVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk) returns bool
+	let holder = c.closureHolders.expect(f as Count, what: "the code a closure literal is written in")
+	walk.chain = ChainPlace.of(holder)
+	walk.looksPast = true
+	let fact = c.closureWaits.expect(f as Count, what: "the facts of a closure literal")
+	let waits = runsBody(c, p: p, ms: ms, fact: fact, params: paramsOf(p, ms: ms, root: holder), place: f, walk: walk) == ast.Waiting.waitsOnParty
+	if waits or walk.left.count() == 0 then return waits
+	walk.why.noteUnseen(f, lies: ast.CallDepth.pastUnnamed)
+	return true
+end 'closureVerdict'
+
+// judgeClosureWaits keeps in the module's typing what each closure literal may wait for: the cause of its wait on another party,
+// or none. Only a test asks for it (ast.Project.judgesClosureWaits).
+function judgeClosureWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
+	for slot in c.closureWaits.inKeyOrder() 'closures'
+		let f = try c.closureWaits.keyAt(slot) as ast.FuncID otherwise panic("check: a key of the closure facts is no function")
+		c.partyWhy = ast.PartyWhy.none()
+		let waits = mayWaitOnParty(c, p: p, ms: ms, f: f)
+		c.typing.closureWaits.insert(f as Count, value: c.partyWhy.clone() if waits else ast.PartyWhy.none())
+	end 'closures'
+end 'judgeClosureWaits'
 
 // bodyWaiting is what f, a function of the module that is held to a message's rules on its own, may wait for: what its body does, with
 // each type parameter of its own one that the check cannot see.

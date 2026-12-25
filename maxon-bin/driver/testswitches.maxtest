@@ -1,0 +1,54 @@
+// The switches of Options and of ast.Project that only a test turns on: a source of the compiler may copy one or set it false, and no
+// command line option and no environment variable sets it.
+
+// testSwitches are the names of the fields of Options and of ast.Project that are such switches.
+function testSwitches() returns ast.StringList
+	return ["missesLetFields", "refusesForeignLentParts", "judgesClosureWaits"]
+end 'testSwitches'
+
+// switchValues are what the statement sets the switch named to, at each place that it sets it: by an assignment, a literal's
+// field or a labelled argument.
+function switchValues(statement String, named String) returns ast.StringList
+	var values = ast.StringList.create(0)
+	var rest = statement.clone()
+	while true 'places'
+		var at as Count
+		match findText(rest, needle: named) 'found'
+			some(found) then at = found
+			none then break 'places'
+		end 'found'
+		rest = rest.sliceBytes(try at + named.byteLength() otherwise panic("test switches: a line past a word"), endPos: rest.byteLength()).clone()
+		for setting in [" = ", ": "] 'settings'
+			if not rest.startsWith(setting) then continue 'settings'
+			var value = rest.sliceBytes(setting.byteLength(), endPos: rest.byteLength()).clone()
+			for terminator in [",", "\}", ")"] 'ends'
+				value = (try value.split(terminator).get(0) otherwise panic("test switches: a split with no part")).clone()
+			end 'ends'
+			values.push(value)
+		end 'settings'
+	end 'places'
+	return values
+end 'switchValues'
+
+test 'no command line option and no environment variable sets a switch that only a test sets'
+	var errs = diag.ErrorList.create(0)
+	let files = project.sourceFiles(foundTier(checkoutHome().compiler), errs: errs)
+	if errs.count() > 0 then panic("test switches: {joinErrors(errs)}")
+	for name in testSwitches() 'switches'
+		var copies = 0 as Count
+		for file in files 'files'
+			let text = readText(file)
+			if not text.contains(name) then continue 'files'
+			for line in text.lines() 'lines'
+				let statement = line.trim()
+				if statement.startsWith("//") then continue 'lines'
+				for value in switchValues(statement, named: name) 'values'
+					if value == "false" then continue 'values'
+					if value != name and not value.endsWith(".{name}") then panic("test switches: {file} sets {name} to `{value}`, where a source may only copy it or set false, so that only a test turns it on: {statement}")
+					copies = table.successor(copies)
+				end 'values'
+			end 'lines'
+		end 'files'
+		if copies == 0 then panic("test switches: no source copies {name}, so the scan reads none of the doors it is held to")
+	end 'switches'
+end 'no command line option and no environment variable sets a switch that only a test sets'

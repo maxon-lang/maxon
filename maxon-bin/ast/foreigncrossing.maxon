@@ -55,6 +55,8 @@ export union ForeignCrossing
 	// pointer is a foreign pointer, by its own value where it is lent, moved or returned, and by the address of one where it is
 	// set.
 	pointer(nullable bool)
+	// callback is a parameter of a function type, which C would call. No stub passes one: the check refuses it with fault.
+	callback(fault ForeignFault)
 	refused(fault ForeignFault)
 
 	// passed is what the stub passes or gives back: the value itself, or an address.
@@ -65,10 +67,27 @@ export union ForeignCrossing
 			elements or
 			text or
 			pointer gives CValue.scalar(CType.pointer)
+			callback(fault) gives panic("ast: {fault.place} does not cross to C")
 			refused(fault) gives panic("ast: {fault.place} does not cross to C")
 		end 'crossing'
 	end 'passed'
 end 'ForeignCrossing'
+
+// readBeforeCall is whether what a C function is given through a parameter of the convention conv, which crosses as crossing,
+// is copied into the call before C starts, so that no other access of the call meets it: a value that is lent. A callback
+// is not: its box is needed while C runs.
+function readBeforeCall(crossing ForeignCrossing, conv Convention) returns bool
+	let copied = match crossing 'crossing'
+		byValue or
+		address or
+		elements or
+		text or
+		pointer gives true
+		callback or
+		refused gives false
+	end 'crossing'
+	return copied and conv == Convention.convLet
+end 'readBeforeCall'
 
 // ForeignFaultKind is why a value does not cross.
 export enum ForeignFaultKind
@@ -248,6 +267,7 @@ export function foreignParameter(p Project, ms ModuleState, from diag.ModuleID, 
 	let place = "the parameter '{param.name}'"
 	if t == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: t)
 	if param.has(ParamFlag.lazy) then return refusedAt(place, kind: ForeignFaultKind.lazyArgument, t: t)
+	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.funcTy then return ForeignCrossing.callback(ForeignFault.make(ForeignFaultKind.otherKind, ty: t, place: place.clone()))
 	let given = NullableType.of(p, ms: ms, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) 'pointer'
 		if param.conv == Convention.convMutates then return refusedAt(place, kind: ForeignFaultKind.pointerChanged, t: t)

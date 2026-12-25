@@ -1,0 +1,27 @@
+typealias Crossings = Array with ForeignCrossing
+
+// lentAndCopied are a lent value of each crossing that C gets a copy of.
+function lentAndCopied() returns Crossings
+	let word = CValue.scalar(CType.pointer)
+	return [ForeignCrossing.byValue(word.clone()), ForeignCrossing.address(word.clone(), nullable: false), ForeignCrossing.elements(word.clone()), ForeignCrossing.text(false, nullable: false), ForeignCrossing.pointer(false)]
+end 'lentAndCopied'
+
+// heldWhileCRuns are the crossings that are not: a callback, whose box C needs, and a value that does not cross.
+function heldWhileCRuns() returns Crossings
+	let fault = ForeignFault.make(ForeignFaultKind.otherKind, ty: noType, place: "the parameter 'f'")
+	return [ForeignCrossing.callback(fault.clone()), ForeignCrossing.refused(fault.clone())]
+end 'heldWhileCRuns'
+
+test 'only a lent value, address, elements, text or pointer is read into the call before C starts'
+	let conventions = [Convention.convLet, Convention.convMutates, Convention.convSets, Convention.convConsumes, Convention.convDestructs]
+	for crossing in lentAndCopied() 'copied'
+		for conv in conventions 'conventions'
+			if readBeforeCall(crossing, conv: conv) != (conv == Convention.convLet) then panic("a crossing by '{conv.name}' is taken for read before the call, or not")
+		end 'conventions'
+	end 'copied'
+	for crossing in heldWhileCRuns() 'held'
+		for conv in conventions 'conventions'
+			if readBeforeCall(crossing, conv: conv) then panic("a callback or a refused value is taken for read before the call, by '{conv.name}'")
+		end 'conventions'
+	end 'held'
+end 'only a lent value, address, elements, text or pointer is read into the call before C starts'

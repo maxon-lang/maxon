@@ -1,0 +1,72 @@
+// What the check finds each closure literal may wait for, by itself, apart from the code it is written in: the cause of a wait on
+// another party, in the words of E3210 and E3221, or none. No program shows it, so a test asks for it (Options.judgesClosureWaits).
+
+let closurePeer = "typealias Amount = int(0 to 1000000)\n\ntypealias Step = function(Amount) returns Amount\n\ntypealias Go = function(Amount, Step) returns Amount\n\nservice Peer has stopPolicy Drain\n\tvar n as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\texport function value() returns Amount\n\t\treturn self.n\n\tend 'value'\nend 'Peer'\n\nfunction stall(k Amount) returns Amount\n\tlet peer = spawn Peer.create()\n\tlet v = try await peer.value() otherwise k\n\tpeer.stop()\n\treturn v\nend 'stall'\n\nfunction calm(k Amount) returns Amount\n\treturn k\nend 'calm'\n\nfunction apply(k Amount, f Step) returns Amount\n\treturn f(k)\nend 'apply'\n"
+
+// judgedClosures is a line for each closure literal of the program of files, of the module at path, naming the closure and saying
+// why it may wait on another party, or that it may not.
+function judgedClosures(files project.SourceFiles, path String) returns String
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome(), cache: TestCache.cold)
+	options.judgesClosureWaits = true
+	var p = compiledFixture(files, options: options, addsFixtureLibrary: false, errs: errs)
+	process.ended()
+	if errs.count() > 0 'failed'
+		ast.locateAllErrors(p, errs: errs)
+		panic("the program reports {joinErrors(errs)}")
+	end 'failed'
+	let reader = ast.lendProject(p)
+	let place = modulePlace(p, path: path)
+	var lines = ""
+	for slot in p.typingAt(place).closureWaits.inKeyOrder() 'closures'
+		let f = try p.typingAt(place).closureWaits.keyAt(slot) as ast.FuncID otherwise panic("a key of the closure waits is no function")
+		let why = p.typingAt(place).closureWaits.valueAt(slot).clone()
+		var said = "never"
+		if why.cause != ast.PartyCause.noCause then said = check.partyWaitText(p, tt: reader.types, ft: reader.funcs, method: f, why: why)
+		lines = "{lines}{ast.funcEntry(reader.funcs, funcReads: p.funcs, f: f).name}: {said}\n"
+	end 'closures'
+	return lines
+end 'judgedClosures'
+
+// expectClosures fails unless judgedClosures of the program text, after closurePeer, is expected.
+function expectClosures(text String, expected String)
+	let found = judgedClosures(fixtureProgramFiles("{closurePeer}{text}"), path: "")
+	if found != expected then panic("the closures are:\n{found}not\n{expected}")
+end 'expectClosures'
+
+let replyWait = "it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws"
+
+let unseenWait = "it calls what the check cannot see: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party"
+
+test 'a closure that runs nothing that waits may not wait on another party, and one that does says why'
+	expectClosures("\nfunction main() returns ExitCode\n\tlet none = function(k Amount) gives calm(k)\n\tlet named = function(k Amount) gives stall(k)\n\tlet peer = spawn Peer.create()\n\tlet h = peer.handle\n\tlet direct = function(k Amount) gives try await h.value() otherwise k\n\tprint(\"\{apply(1, f: none) + apply(2, f: named) + apply(3, f: direct)\}\\n\")\n\tpeer.stop()\n\treturn 0\nend 'main'\n", expected: "main$fn0: never\nmain$fn1: {replyWait}, in 'stall', which it calls\nmain$fn3: {replyWait}\n")
+end 'a closure that runs nothing that waits may not wait on another party, and one that does says why'
+
+test 'a closure that calls a function value it is not written to name is one the check cannot see into'
+	expectClosures("\nfunction relay(k Amount, f Step) returns Amount\n\tlet g = function(j Amount) gives f(j)\n\treturn apply(k, f: g)\nend 'relay'\n\nfunction main() returns ExitCode\n\tlet own = function(k Amount, f Step) gives f(k)\n\tprint(\"\{relay(1, f: calm) + own(2, calm)\}\\n\")\n\treturn 0\nend 'main'\n", expected: "relay$fn0: {unseenWait}\nmain$fn0: {unseenWait}\n")
+end 'a closure that calls a function value it is not written to name is one the check cannot see into'
+
+test 'a closure holds what the closures written in it may wait for, and each has its own'
+	expectClosures("\nfunction main() returns ExitCode\n\tlet outer = function(k Amount) gives apply(k, f: function(j Amount) gives stall(j))\n\tlet quiet = function(k Amount) gives apply(k, f: function(j Amount) gives calm(j))\n\tprint(\"\{apply(1, f: outer) + apply(2, f: quiet)\}\\n\")\n\treturn 0\nend 'main'\n", expected: "main$fn0: {replyWait}, in 'stall', which it calls\nmain$fn0$fn0: {replyWait}, in 'stall', which it calls\nmain$fn1: never\nmain$fn1$fn0: never\n")
+end 'a closure holds what the closures written in it may wait for, and each has its own'
+
+test 'a closure in a default, in a constant or calling through a bound has an answer'
+	expectClosures("\nlet SHARED = function(k Amount) gives stall(k)\n\nfunction defaulted(k Amount, f Step = function(j Amount) gives stall(j)) returns Amount\n\treturn f(k)\nend 'defaulted'\n\ninterface Pinger\n\tfunction ping(k Amount) returns Amount\nend 'Pinger'\n\nfunction through(x T, k Amount) uses T returns Amount where T implements Pinger\n\treturn apply(k, f: function(j Amount) gives x.ping(j))\nend 'through'\n\ntype Calm implements Pinger\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction ping(k Amount) returns Amount\n\t\treturn k\n\tend 'ping'\nend 'Calm'\n\nfunction main() returns ExitCode\n\tprint(\"\{defaulted(1) + apply(2, f: SHARED) + through(Calm.make(), k: 3)\}\\n\")\n\treturn 0\nend 'main'\n", expected: "SHARED$fn0: {replyWait}, in 'stall', which it calls\ndefaulted.f$fn0: {replyWait}, in 'stall', which it calls\nthrough$fn0: {unseenWait}\n")
+end 'a closure in a default, in a constant or calling through a bound has an answer'
+
+// A call that the closure writes with type arguments nested too deep for an instance is not followed, and what a function
+// reaches past such a call is judged apart for no closure. Nothing calls unused, so the program is not refused for the depth.
+test 'a closure that calls at type arguments nested too deep is one the check cannot see into'
+	expectClosures("\ntype Wrap uses T\n\tvar inner as T\n\n\tstatic function make(consumes inner T) returns Self\n\t\treturn Self\{inner: inner\}\n\tend 'make'\nend 'Wrap'\n\nfunction park(consumes x T) uses T returns Amount where T implements Droppable\n\treturn stall(1)\nend 'park'\n\nfunction unused(x T) uses T returns Amount\n\tlet deep = function(k Amount) gives park(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(k))))))))))))))))))\n\treturn apply(1, f: deep)\nend 'unused'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", expected: "unused$fn0: it calls what the check cannot see, past a call at type arguments that nest more than 16 levels deep: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party\n")
+end 'a closure that calls at type arguments nested too deep is one the check cannot see into'
+
+// The default of a parameter of another module's function runs where the call that leaves it out is written, which the verify
+// stage binds: the closure that makes the call holds it too.
+test 'a closure holds what the defaults that a call of another module runs may wait for'
+	var files = fixtureProgramFiles("typealias Step = function(helper.Amount) returns helper.Amount\n\nfunction main() returns ExitCode\n\tlet across = function(k helper.Amount) gives helper.settle()\n\tlet plain = function(k helper.Amount) gives helper.settle(k)\n\tprint(\"\{helper.apply(1, f: across) + helper.apply(2, f: plain)\}\\n\")\n\treturn 0\nend 'main'\n")
+	files.add(fixtureFile(FilePath.joinedSpelling(FilePath.joinedSpelling(fixtureProgram, name: "helper"), name: "helper.maxon"), text: "export typealias Amount = int(0 to 1000000)\n\nexport typealias Step = function(Amount) returns Amount\n\nservice Peer has stopPolicy Drain\n\tvar n as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\texport function value() returns Amount\n\t\treturn self.n\n\tend 'value'\nend 'Peer'\n\nfunction stall() returns Amount\n\tlet peer = spawn Peer.create()\n\tlet v = try await peer.value() otherwise 0\n\tpeer.stop()\n\treturn v\nend 'stall'\n\nexport function settle(k Amount = stall()) returns Amount\n\treturn k\nend 'settle'\n\nexport function apply(k Amount, f Step) returns Amount\n\treturn f(k)\nend 'apply'\n"))
+	let found = judgedClosures(files, path: "")
+	let expected = "main$fn0: it calls 'settle', which may wait on another party or call what the check cannot see\nmain$fn1: never\n"
+	if found != expected then panic("the closures are:\n{found}not\n{expected}")
+end 'a closure holds what the defaults that a call of another module runs may wait for'
