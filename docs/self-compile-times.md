@@ -1589,6 +1589,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 01:09:28 | 91a3ff39 | The statements of an inlined copy go with its code, so a chain of functions compiles in its own size again | 441045 | 8446 | 7803 | 7859 | 20847012 | 1720.5 | 1809.9 | eric-pc x64-windows | Cached +23.3% since cf5def37, Lint +72.3% since f6d02133 | 5497 | 101226 | 3.0 | 1.8 | 0.3 | 32552 | — | 210073151703 (index 93.964413, per 1000 lines) |
 | 2026-12-25 01:13:09 | 542510f6 | C's records by value are in the table of conventions, and the x64 stub passes and returns them | 441509 | 8580 | 7758 | 7777 | 20859492 | 1718.0 | 1809.9 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +71.3% since f6d02133 | 5511 | 101226 | 0.6 | 0.4 | 0.9 | 32391 | — | 210272603457 (index 94.000867, 91a3ff39) |
 | 2026-12-25 01:15:52 | 2fa3185f | A request to a foreign library's worker has a number and a list of places, and a late answer is never the next call's | 441523 | 8452 | 7713 | 7811 | 20860260 | 1719.5 | 1810.5 | eric-pc x64-windows | Cached +23.8% since cf5def37, Lint +70.3% since f6d02133 | 5527 | 101278 | 0.3 | 0.8 | 0.1 | 32216 | — | 210209263666 (index 93.982234, 542510f6) |
+| 2026-12-25 01:31:30 | 40708ec9 | The monitor gives free pages back a slice of a round at a time | 441523 | 8301 | 7792 | 7692 | 20860068 | 1720.9 | 1811.6 | eric-pc x64-windows | Cached +23.7% since cf5def37, Lint +70.2% since f6d02133 | 5522 | 101297 | 1.1 | 1.3 | 0.2 | 32183 | — | 210333827063 (index 93.973593, 2fa3185f) |
 
 ## Accepted rises
 
@@ -2337,6 +2338,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 01:09:28 | 91a3ff39 | eric-pc x64-windows | 6 | 73129087 | 11224.5 | 15390 | 1164.6 | 1.999 | 1.95 | 1.85 | — | 50980835 | 2.000 |
 | 2026-12-25 01:13:09 | 542510f6 | eric-pc x64-windows | 6 | 73129087 | 11224.5 | 14656 | 1171.8 | 1.999 | 2.26 | 1.89 | — | 50980835 | 2.000 |
 | 2026-12-25 01:15:52 | 2fa3185f | eric-pc x64-windows | 6 | 73136229 | 11224.5 | 14734 | 1165.9 | 1.999 | 2.12 | 1.85 | — | 50980838 | 2.000 |
+| 2026-12-25 01:31:30 | 40708ec9 | eric-pc x64-windows | 6 | 73137342 | 11224.8 | 15421 | 1161.5 | 1.999 | 2.01 | 1.80 | — | 50980838 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
