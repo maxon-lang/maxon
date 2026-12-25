@@ -467,6 +467,7 @@ function findRunnable(context Count) returns Count
 		end 'take'
 		if mayStartSpinning(context, scheduler: scheduler) 'steal'
 			let stolen = stealWork(context, proc: proc)
+			tally(tallySearchFound if stolen != noGreen else tallySearchNone)
 			if stolen != noGreen then return stolen
 		end 'steal'
 		sweepForQuiet(scheduler)
@@ -554,7 +555,10 @@ function idleProc(context Count, scheduler Count) returns Idled
 	end 'again'
 	idleProcPut(scheduler, proc: releaseProc(context))
 	let idled = Idled.askedDrain if unlockForDrain(scheduler) else Idled.mayWait
+	if not spinning then tally(tallyParksUnspun)
 	if not spinning then return idled
+	tally(tallySpinnerIdled)
+	tallySpinEnds(context)
 	lostWakeHold(scheduler, mark: testSpinnerIdled, waitFor: testRequeueDone)
 	stopSpinning(context, scheduler: scheduler)
 	return Idled.lookAgain if takeProcForQueued(context, scheduler: scheduler) else idled
@@ -907,6 +911,8 @@ end 'ringsQueued'
 // resetSpinning is Go's resetspinning: a spinning thread that found work stops spinning and wakes another (wakeProc), which may
 // find more.
 function resetSpinning(context Count)
+	tally(tallySpinnerGotWork)
+	tallySpinEnds(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	stopSpinning(context, scheduler: scheduler)
 	wakeProc(scheduler)
@@ -1388,11 +1394,13 @@ function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
 	if p == noProc 'any'
 		p = idleProcGetSpinning(scheduler) if spinning else idleProcGet(scheduler)
 		if p == noProc 'none'
+			if spinning then tally(tallyReadyNoIdle)
 			if spinning then _ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
 			unlock(scheduler, offset: schedLockOffset)
 			return false
 		end 'none'
 	end 'any'
+	if spinning then tally(tallyReadyWokeIdle)
 	let thread = getIdleThread(scheduler)
 	// The hold that finds no idle thread reserves the new one, as Go's startm does.
 	if thread == noThread 'new'
@@ -1728,8 +1736,10 @@ function runqGrab(victim Count, into Count, at Count, takesNext bool) returns Co
 				if next != noGreen 'queued'
 					if __Raw.loadAcquire(victim, offset: procStatusOffset) == procRunning then runNextBackoff()
 					if __Raw.compareExchange(victim, offset: procRunNextOffset, expected: next, desired: noGreen) != next 'moved'
+						tally(tallyNextGone)
 						continue 'grab'
 					end 'moved'
+					tally(tallyNextStolen)
 					__Raw.storeRelease(runqSlot(into, index: at), offset: 0, value: next)
 					return 1
 				end 'queued'
@@ -1923,6 +1933,7 @@ function lock2(record Count, offset Count)
 		if (v8 and mutexSleeping) != 0 then or8(record, offset: offset, bits: mutexSleeping)
 		return
 	end 'free'
+	tally(tallyLockContended)
 	let context = __Raw.threadContext()
 	let block = semaBlock(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -2104,9 +2115,11 @@ end 'spinRound'
 // osyield is Go's osyield: the processor the thread runs on given to another thread of the system.
 function osyield()
 	#if os(Windows)
+		tallyHost(tallyHostYield)
 		_ = __Raw.callImport0("SwitchToThread")
 	#endif
 	#if os(Linux)
+		tallyHost(tallyHostYield)
 		_ = __Raw.syscall0(linuxSysSchedYield)
 	#endif
 	#if os(macOS)
@@ -2137,6 +2150,7 @@ function semasleep(block Count)
 		end 'sleep'
 	#endif
 	#if os(Windows)
+		tallyHost(tallyHostSleepForWake)
 		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset), arg2: waitForever))
 		if waited != waitObjectSignalled then lockFatal(semaSleepFailed)
 	#endif
@@ -2161,7 +2175,11 @@ function semawakeup(block Count)
 		if (v and semaCountMask) == 0 then futexWake(__Raw.wrappingAdd(block, right: threadBlockSemaOffset), sleepers: wakeOneSleeper)
 	#endif
 	#if os(Windows)
-		if dword(__Raw.callImport1("SetEvent", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset))) == 0 then lockFatal("semawakeup: a thread's event could not be set")
+		tallyHost(tallyHostWakeSleeper)
+		let start = tallyNow()
+		let waked = dword(__Raw.callImport1("SetEvent", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset)))
+		tallyHostTime(tallyNanosOfWakesGreen, start: start)
+		if waked == 0 then lockFatal("semawakeup: a thread's event could not be set")
 	#endif
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
@@ -2374,15 +2392,19 @@ end 'shortWaitsHeld'
 // stop. What the waker stored before its wake, the processor it hands over among it, is seen after the note's exchange.
 function waitStopped(context Count)
 	let block = semaBlock(context)
+	tally(tallyParks)
 	notesleep(block, offset: threadBlockParkOffset)
 	noteclear(block, offset: threadBlockParkOffset)
 	__Raw.storeRelease(context, offset: contextStoppedOffset, value: unset)
+	tallyWoken(context)
 	countParkWake(__Raw.loadWord(context, offset: contextSchedulerOffset))
 end 'waitStopped'
 
 // wakeThread wakes a stopped thread, which the waker has taken off the idle list or handed its processor: Go's notewakeup of its
 // m.park.
 function wakeThread(context Count)
+	tally(tallyWakes)
+	tallyWakeAsked(context)
 	notewakeup(threadBlockSwitch(context), offset: threadBlockParkOffset)
 end 'wakeThread'
 
@@ -2778,6 +2800,7 @@ end 'carveLocked'
 
 	// createThread makes a thread with the main thread's stack reserve and the creation flags given, and is its handle.
 	function createThread(context Count, flags Count) returns Count
+		tallyHost(tallyHostNewThread)
 		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: stackReserveBytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: flags, arg6: noThreadId)
 		if thread == 0 then panic("cannot start a thread")
 		return thread
