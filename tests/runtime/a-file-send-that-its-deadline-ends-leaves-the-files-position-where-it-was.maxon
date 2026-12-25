@@ -1,0 +1,54 @@
+// A TransmitFile that its deadline ends leaves the file's position where it was, though the system has read the slice by then, which
+// moves it: a position at the end would tell the library's sendFile that the whole file had gone. The connection holds all it takes, so
+// the call cannot finish before its deadline.
+// with: runtime/fills
+// with: runtime/members
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> timed out, the file's position 0
+
+let deadlineNanos = (100 as Count) * nanosPerMilli
+
+let connectWithinMs = 5000 as Count
+
+// askedBytes is how much of the file, the running executable, the send asks for.
+let askedBytes = 4096 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the listen")
+	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count
+	let client = socketConnect(address, port: port, ms: connectWithinMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the connect")
+	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the accept")
+	_ = connectionFilled(client)
+	let path = osExecutablePathBytes()
+	let file = fileOpen(path, how: openToRead, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the open of the program's own file")
+	let handle = __Raw.loadWord(file, offset: fileHandleOffset)
+	let sent = sendFileUntil(__Raw.loadWord(client, offset: socketFdOffset), file: handle, count: askedBytes, deadline: eventDeadline(deadlineNanos))
+	let outcome = "timed out" if sent == transferExpired else "sent {sent}"
+	var position = 0 as Count
+	if dword(__Raw.callImport4("SetFilePointerEx", arg1: handle, arg2: 0, arg3: __Raw.addressOf(position), arg4: fileCurrent)) == 0 then panic("the file has no position")
+	write(standardOutputStream, text: "{outcome}, the file's position {position}\n")
+	fileClose(file, errorAddress: __Raw.addressOf(error))
+	socketClose(accepted, errorAddress: __Raw.addressOf(error))
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	dropBytes(path)
+	dropBytes(address)
+	return 0
+end 'testCoordinator'
+
+function testCheck(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testCheck'

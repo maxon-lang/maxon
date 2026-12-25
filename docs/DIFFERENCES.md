@@ -2892,11 +2892,14 @@
   wait may be part of a slice before it fails with EAGAIN. On Windows a `TransmitFile` call is of at most 256 KB, made with an OVERLAPPED
   whose event a wait completion packet ties to the completion port, so the green thread parks on that event's entry until
   the peer has taken the bytes (a call without an OVERLAPPED blocks the thread, and a call cannot be cancelled in the middle
-  without resetting the connection), and the file's position is read and moved on by the runtime, which the call does not
-  do; the call's wait ends at the socket's write deadline (`sendFileUntil`, which the socket's transfer gives the deadline, where
-  the other systems' `sendFileCall` waits in the transfer), which cancels the call (`CancelIoEx`, which resets the connection),
+  without resetting the connection), and the file's position is read and set by the runtime to what was sent, since the call's own
+  read of the file moves it even where the call is then cancelled; the call's wait ends at the socket's write deadline
+  (`sendFileUntil`, which the socket's transfer gives the deadline, where the other systems' `sendFileCall` waits in the transfer), which cancels the
+  call (`CancelIoEx`, which resets the connection),
   waits for it to end, and, where the cancel ended it, sets the socket's timed-out flag as any send's deadline does (a call that
-  had completed keeps its count); a send made past the deadline starts no call. A client version of Windows runs two `TransmitFile`
+  had completed keeps its count); a send made past the deadline starts no call. On the loopback of a server version a call whose bytes
+  the peer's system holds, unread, completes once the peer reads them, or else only 1 to 2.5 s later, as Go's does, so a deadline
+  sooner than that ends the send of even a small file and takes back what had arrived. A client version of Windows runs two `TransmitFile`
   calls at a time for the whole system and keeps every other waiting, so there the runtime asks which version it is (`transmitsUnlimited`,
   by `RtlGetVersion`, as Go's `SupportUnlimitedTransmitFile`) and sends the file by reads of at most 256 KB and sends of what they
   read (`sendFileCopied`), whose deadline leaves the connection open. The end of the file is no slice: a deadline that passes once the

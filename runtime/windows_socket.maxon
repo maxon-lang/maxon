@@ -750,17 +750,22 @@
 	// held, whatever the peer takes. A peer that stops reading holds the call until the deadline, which cancels it: a cancel in
 	// the middle of a slice resets the connection, which is the price of a deadline that has passed.
 	//
-	// A call with an OVERLAPPED sends from the offset the OVERLAPPED holds and leaves the file's position where it was, and one
-	// asked for more than the file holds from its offset fails WSAEINVAL, so the position is read first, the count is held to
-	// the file's rest, and the position is moved on by what was sent.
+	// On the loopback of a server version of Windows a call whose bytes the peer's system holds, unread, completes once the peer reads
+	// them, or else only 1 to 2.5 s later, whatever its flags, and its cancel takes them back: a deadline sooner than that ends it.
+	//
+	// A call with an OVERLAPPED sends from the offset the OVERLAPPED holds, and one asked for more than the file holds from its
+	// offset fails WSAEINVAL, so the position is read first and the count is held to the file's rest. The system's own read of the
+	// file for the call moves the position, however the call then ends, so the position is set after it, to what was sent and no
+	// further: one at the end tells the library that the whole file has gone (sendFileSlice).
 	function sendFileUntil(fd Count, file Count, count Count, deadline Count) returns Count
 		var position = 0 as Count
 		let asked = fileSlice(file, count: count, positionAddress: __Raw.addressOf(position))
 		if asked == 0 or failed(asked) then return asked
 		let moved = transmitOverlapped(fd, file: file, from: position, count: asked, deadline: deadline)
-		if failed(moved) then return moved
-		if not fileMoved(file, to: __Raw.wrappingAdd(position, right: moved)) then return __Raw.wrappingSub(0, right: einval)
-		return moved
+		let sent = 0 if failed(moved) else moved
+		let placed = fileMoved(file, to: __Raw.wrappingAdd(position, right: sent))
+		if failed(moved) or placed then return moved
+		return __Raw.wrappingSub(0, right: einval)
 	end 'sendFileUntil'
 
 	// sendFileCopied is a send of a file where the system limits TransmitFile (transmitsUnlimited): a read of a slice and its send, as
