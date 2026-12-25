@@ -25,6 +25,7 @@ The steps are in the gate's part `fuzz`, in this order.
 | scheduler | `fuzz scheduler` | `fuzz --scheduler --seed=1 --count=200` | one | the host of the role `services` |
 | stacks | `fuzz stacks` | `fuzz --stacks --seed=1 --count=12` | one each processor | every host whose gate runs the part `fuzz` |
 | joins | `fuzz joins` | `fuzz --joins --seed=1 --count=120` | one each processor | every host whose gate runs the part `fuzz` |
+| foreign | `fuzz foreign` | `fuzz --foreign --sanitize --seed=1 --count=40` | one each processor | every host whose gate runs the part `fuzz` |
 
 ## The nightly
 
@@ -45,3 +46,4 @@ No night runs `proofs` and `concurrent`.
 | scheduler | `fuzz-scheduler` | `fuzz --scheduler` | 20000 | one each processor, `MAXON_MAX_PROCS=1` | the services runner | 180, 165 | `fuzz-scheduler-failures` |
 | stacks | `fuzz-stacks` | `fuzz --stacks` | 2000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-stacks-failures-<target>` |
 | joins | `fuzz-joins` | `fuzz --joins` | 5000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-joins-failures-<target>` |
+| foreign | `fuzz-foreign` | `fuzz --foreign --sanitize` | 2000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-foreign-failures-<target>` |

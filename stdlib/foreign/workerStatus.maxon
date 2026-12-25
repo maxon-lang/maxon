@@ -2,7 +2,7 @@
 
 // The systems that have a worker (runtime/foreign.maxon); a foreign type is refused on the others.
 #if os(Windows) or os(Linux) or os(macOS)
-	// WorkerStatus is the status of a request: the foreignOk to foreignNotStarted rows of maxon-bin/backend/abi.tsv, in the order
+	// WorkerStatus is the status of a request: the foreignOk to foreignCallbackOther rows of abi.tsv, in the order
 	// of their values.
 	enum WorkerStatus
 		done
@@ -14,13 +14,21 @@
 		exited
 		ended
 		notStarted
+		callbackAsked
+		protocolBroken
+		callbackEnded
+		callbacksFull
+		callbackOutside
+		callbackNull
+		callbackOther
 	end 'WorkerStatus'
 
 	function statusOf(status Count) returns WorkerStatus
 		return try WorkerStatus.fromRawValue(status) otherwise panic("a request to a foreign library's worker has a status of the runtime's")
 	end 'statusOf'
 
-	// held fails with the error of a request of a call that was not done.
+	// held fails with the error of a request of a call that was not done. What a callback did wrong is named by the type of its function, which
+	// the runtime gives as the text.
 	function held(worker Count, status Count, cName String) throws ForeignError
 		match statusOf(status) 'status'
 			done then return
@@ -29,9 +37,16 @@
 			crashed then throw ForeignError.crashed(doubleWord(__Builtins.foreignDetail(worker)) as WorkerExitCode)
 			exited then throw ForeignError.exited(doubleWord(__Builtins.foreignDetail(worker)) as WorkerExitCode)
 			ended then throw ForeignError.ended
+			protocolBroken then throw ForeignError.protocolBroken
+			callbackEnded then throw ForeignError.callbackEnded(__Builtins.foreignResultText(worker))
+			callbacksFull then throw ForeignError.callbacksFull(cName.clone())
+			callbackOutside then throw ForeignError.outOfRange(__Builtins.foreignResultText(worker))
+			callbackNull then throw ForeignError.nullPointer(__Builtins.foreignResultText(worker))
+			callbackOther then throw ForeignError.pointerOfAnother(__Builtins.foreignResultText(worker))
 			nullText or
 			notFound or
-			notStarted panic("a call of a foreign function has a status that no call has")
+			notStarted or
+			callbackAsked panic("a call of a foreign function has a status that no call has")
 		end 'status'
 	end 'held'
 
@@ -49,9 +64,16 @@
 			exited gives ForeignOpenError.workerNotStarted("the worker process exited with code {detail} {during}")
 			ended gives ForeignOpenError.workerNotStarted("the worker process had ended {during}")
 			tooLarge gives ForeignOpenError.workerNotStarted("the machine had no memory {during}")
+			notStarted or
+			protocolBroken gives ForeignOpenError.workerNotStarted("the library called the program back {during}")
 			done or
 			nullText or
-			notStarted gives panic("a request of the open of a foreign type has a status that none has")
+			callbackAsked or
+			callbackEnded or
+			callbacksFull or
+			callbackOutside or
+			callbackNull or
+			callbackOther gives panic("a request of the open of a foreign type has a status that none has")
 		end 'status'
 	end 'openFailure'
 

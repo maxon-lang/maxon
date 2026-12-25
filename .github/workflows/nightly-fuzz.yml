@@ -21,7 +21,7 @@ on:
         default: ""
         type: string
       count:
-        description: "Number of seeds of every mode that takes seeds (default: 20000, 5000 of --modules, 2000 of --stacks and 5000 of --joins)"
+        description: "Number of seeds of every mode that takes seeds (default: 20000, 5000 of --modules, 2000 of --stacks, 5000 of --joins and 2000 of --foreign)"
         required: false
         default: ""
         type: string
@@ -41,6 +41,7 @@ env:
   MODULES_SEEDS_PER_NIGHT: "5000"
   STACKS_SEEDS_PER_NIGHT: "2000"
   JOINS_SEEDS_PER_NIGHT: "5000"
+  FOREIGN_SEEDS_PER_NIGHT: "2000"
   # 2026-01-01 in days since 1970-01-01.
   EPOCH_DAY: "20454"
 
@@ -55,6 +56,7 @@ jobs:
       modules-count: ${{ steps.range.outputs.modules-count }}
       stacks-count: ${{ steps.range.outputs.stacks-count }}
       joins-count: ${{ steps.range.outputs.joins-count }}
+      foreign-count: ${{ steps.range.outputs.foreign-count }}
       lanes: ${{ steps.lanes.outputs.lanes }}
     steps:
       - uses: actions/checkout@v5
@@ -95,13 +97,15 @@ jobs:
           modules_count=${COUNT:-$MODULES_SEEDS_PER_NIGHT}
           stacks_count=${COUNT:-$STACKS_SEEDS_PER_NIGHT}
           joins_count=${COUNT:-$JOINS_SEEDS_PER_NIGHT}
-          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules_count of --modules, $stacks_count of --stacks, $joins_count of --joins), commit $GITHUB_SHA"
+          foreign_count=${COUNT:-$FOREIGN_SEEDS_PER_NIGHT}
+          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules_count of --modules, $stacks_count of --stacks, $joins_count of --joins, $foreign_count of --foreign), commit $GITHUB_SHA"
           echo "start=$start" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "modules-count=$modules_count" >> "$GITHUB_OUTPUT"
           echo "stacks-count=$stacks_count" >> "$GITHUB_OUTPUT"
           echo "joins-count=$joins_count" >> "$GITHUB_OUTPUT"
-          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules_count of \`--modules\`, $stacks_count of \`--stacks\`, $joins_count of \`--joins\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "foreign-count=$foreign_count" >> "$GITHUB_OUTPUT"
+          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules_count of \`--modules\`, $stacks_count of \`--stacks\`, $joins_count of \`--joins\`, $foreign_count of \`--foreign\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
@@ -456,9 +460,43 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  fuzz-foreign:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 105
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.foreign-count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --foreign --sanitize
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-foreign-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-scheduler, fuzz-stacks, fuzz-joins]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-scheduler, fuzz-stacks, fuzz-joins, fuzz-foreign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

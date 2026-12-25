@@ -1,18 +1,21 @@
-// A foreign type is a C library that a worker process runs, and a foreign pointer a pointer that a function of one gives. Here:
+// A foreign type is a C library that a worker process runs, a foreign pointer a pointer that a function of one gives, and a kept
+// function one that a library value holds for its library to call. Here:
 // the body their members have not, and the libraries that the clause of a foreign type names. What of a value crosses to C is
 // foreigncrossing.maxon's.
 
-// ForeignKind is what a declaration makes a type by the word `foreign`.
+// ForeignKind is what a declaration makes a type by the word `foreign`, or, for the library's Kept, by its name.
 export enum ForeignKind
 	ordinary
 	library
 	pointer
+	kept
 
 	// supplied are the members that the compiler gives a type of the kind.
 	export function supplied() returns ForeignMembers
 		return match self 'kind'
-			ordinary gives ForeignMembers.create(0)
-			library gives [ForeignMember.open, ForeignMember.close, ForeignMember.lastError]
+			ordinary or
+			kept gives ForeignMembers.create(0)
+			library gives [ForeignMember.open, ForeignMember.close, ForeignMember.lastError, ForeignMember.keep, ForeignMember.release]
 			pointer gives [ForeignMember.abandon, ForeignMember.pointer, ForeignMember.equality]
 		end 'kind'
 	end 'supplied'
@@ -23,6 +26,7 @@ export enum ForeignKind
 			ordinary gives "type"
 			library gives "foreign type"
 			pointer gives "foreign pointer"
+			kept gives "kept function"
 		end 'kind'
 	end 'noun'
 end 'ForeignKind'
@@ -34,6 +38,8 @@ export enum ForeignMember
 	open
 	close
 	lastError
+	keep
+	release
 	abandon
 	pointer
 	equality
@@ -45,6 +51,8 @@ export enum ForeignMember
 			open or
 			close or
 			lastError or
+			keep or
+			release or
 			abandon or
 			pointer gives self.name.clone()
 			cFunction gives panic("ast: a C function has the name that the program gives it")
@@ -115,6 +123,9 @@ let wideTextName = "WideText"
 // foreignPointerName names the library's type of a bare address of C's, which any foreign pointer gives.
 export let foreignPointerName = "ForeignPointer"
 
+// keptName names the library's type of a function that a library value keeps, which its `keep` gives.
+export let keptName = "Kept"
+
 export let libraryOptionName = "Option"
 
 // suppliesForeign is whether the compiler supplies every type of the kind a member of the name.
@@ -141,6 +152,15 @@ end 'foreignCallsAvailable'
 export function hasCallbacks(target Target) returns bool
 	return target.arch == TargetArch.x64 and target.system == TargetSystem.windows
 end 'hasCallbacks'
+
+// callbackTargets are the targets of foreignTargets on which C can call the program, in the order that a message names them.
+export function callbackTargets() returns TargetList
+	var targets = TargetList.create(0)
+	for target in foreignTargets() 'targets'
+		if hasCallbacks(target) then targets.push(target.clone())
+	end 'targets'
+	return targets
+end 'callbackTargets'
 
 export function foreignKindOf(p Project, ms ModuleState, t TypeID) returns ForeignKind
 	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).foreignKind

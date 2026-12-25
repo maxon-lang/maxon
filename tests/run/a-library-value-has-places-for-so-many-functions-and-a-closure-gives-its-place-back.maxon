@@ -1,0 +1,119 @@
+// A library value has places for 1,024 functions that C may call. With none left the function is not given, C is not called, the function
+// that was to be kept is dropped, and the value goes on. A function by its name has one place for good, however often it is given, and a
+// closure one from its keep to its release and from its call to the return, whichever way the call ends. So 3,000 closures, one after another, need
+// no more than one place at a time.
+// with: foreigners
+// with: dlls
+// with: callbackcode
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> one more to keep: callbacksFull(keep)
+//> one more for a call: callbacksFull(which_copy), 0 runs
+//> one that has its place: 7
+//> each kept one gives its own number: 1023 of 1023
+//> a closure for a call after the releases: 9
+//> 3000 closures one after another: 3000
+//> boxes left: 0
+//> left behind: 0
+
+let passing = "mx-passing.dll"
+
+// One place is the function's that is given by its name.
+let closures = 1023 as Number
+
+let rounds = 3000
+
+typealias Number = int(0 to 1000000) implements CInt
+
+typealias Numbers = Array with Number
+
+foreign type Passing has library [passing, "user32.dll"]
+	export var runs as Number
+	export var right as Number
+	foreign function which_copy(f Numbered, n Number) returns Number
+	// It calls the function with the four arguments after it.
+	foreign function CallWindowProcW(f ForeignPointer, window ForeignPointer, message CUint, wide CUint64, long CInt64) returns CInt64
+end 'Passing'
+
+typealias Numbered = function(mutates Passing, Number) returns Number
+
+typealias Kepts = function(mutates Passing, ForeignPointer) returns CInt64
+
+function more(n Number) returns Number
+	return try n + 1 otherwise panic("more than the test has")
+end 'more'
+
+function first(numbers Numbers) returns Number
+	return try numbers.get(0) otherwise panic("no number")
+end 'first'
+
+function same(mutates c Passing, n Number) returns Number
+	c.runs = more(c.runs)
+	return n
+end 'same'
+
+// given is how a call with a closure ended, which gives what it captured.
+function given(mutates c Passing, numbers Numbers) returns String
+	let n = try c.which_copy(function(lib, i) gives same(lib, n: first(numbers) if i == 0 else i), n: 0) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{n}"
+end 'given'
+
+function kept(mutates c Passing, consumes numbers Numbers) returns Kept with Kepts throws ForeignError
+	return try c.keep((function(mutates _ Passing, _ ForeignPointer) gives first(numbers) as CInt64) as Kepts)
+end 'kept'
+
+// filled keeps a function at each level until none is left to keep, and releases it on the way back.
+function filled(mutates c Passing, left Number)
+	if left == 0 'full'
+		tellFull(c)
+		return
+	end 'full'
+	let one = try kept(c, numbers: [left]) otherwise panic("a place too few")
+	filled(c, left: left - 1)
+	let number = try c.CallWindowProcW(one.pointer(), window: ForeignPointer.none, message: 0, wide: 0, long: 0) otherwise panic("a call failed")
+	if number == left as CInt64 then c.right = more(c.right)
+	try c.release(one) otherwise panic("a release failed")
+end 'filled'
+
+function tellFull(mutates c Passing)
+	print("one more to keep: {keptText(c)}\n")
+	c.runs = 0
+	let how = given(c, numbers: [1])
+	print("one more for a call: {how}, {c.runs} runs\n")
+	print("one that has its place: {try c.which_copy(same, n: 7) otherwise 0}\n")
+end 'tellFull'
+
+function keptText(mutates c Passing) returns String
+	let one = try kept(c, numbers: [1]) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	try c.release(one) otherwise panic("a release failed")
+	return "kept"
+end 'keptText'
+
+function all(mutates c Passing)
+	_ = try c.which_copy(same, n: 7) otherwise panic("a call failed")
+	filled(c, left: closures)
+	print("each kept one gives its own number: {c.right} of {closures}\n")
+	print("a closure for a call after the releases: {given(c, numbers: [9])}\n")
+	c.runs = 0
+	for i in 1 upto rounds + 1 'closures'
+		if given(c, numbers: [i as Number]) != "{i}" then panic("a closure gave another's number")
+	end 'closures'
+	print("{rounds} closures one after another: {c.runs}\n")
+end 'all'
+
+function main() returns ExitCode
+	let top = libraryPlaced(passing, image: dllRunning(passingCode()))
+	var c = try Passing.open(0, right: 0) otherwise panic("open")
+	let before = HeapStats.allocationsLive()
+	all(c)
+	let after = HeapStats.allocationsLive()
+	print("boxes left: {try after - before otherwise panic("fewer boxes than before")}\n")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

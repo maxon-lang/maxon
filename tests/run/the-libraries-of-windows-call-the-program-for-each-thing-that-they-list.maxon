@@ -1,0 +1,110 @@
+// The libraries of Windows call the program: for each installed locale with its name, as a text of bytes and as a wide one, for each window with
+// a pointer that they take back, for each monitor with a record, and for each point of a line with two numbers and no result. A
+// function that gives false ends the listing, and one that counts in a variable of the caller has counted when the call returns.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> locales as texts: some, each of 8 digits: true
+//> locales as wide texts, ended after 3: 3 seen, the call says done: true
+//> windows: each is one: true, each came with the number that the call was given: true
+//> monitors: each has an area: true
+//> a line: 0,0 1,0 2,1 3,1
+
+typealias Tally = int(0 to 1000000)
+
+type Rectangle // RECT
+	export let left as CInt32
+	export let top as CInt32
+	export let right as CInt32
+	export let bottom as CInt32
+end 'Rectangle'
+
+foreign pointer Window
+
+foreign type Windows has library ["kernel32.dll", "user32.dll", "gdi32.dll", "ucrtbase.dll"]
+	export var seen as Tally
+	export var good as bool
+	export var points as String
+	foreign function EnumSystemLocalesA(f LocaleText, flags CUint32) returns CInt
+	foreign function EnumSystemLocalesEx(mutates f LocaleWide, flags CUint32, parameter CInt64, reserved ForeignPointer) returns CInt
+	foreign function EnumWindows(f EachWindow, parameter CInt64) returns CInt
+	foreign function IsWindow(window Window) returns CInt
+	foreign function EnumDisplayMonitors(context ForeignPointer, clip Option with Rectangle, f EachMonitor, parameter CInt64) returns CInt
+	foreign function LineDDA(left CInt, top CInt, right CInt, bottom CInt, f EachPoint, parameter CInt64) returns CInt
+	foreign function wcslen(text WideText) returns CSize
+end 'Windows'
+
+typealias LocaleText = function(mutates Windows, String) returns CInt
+
+typealias LocaleWide = function(mutates Windows, WideText, CUint32, CInt64) returns CInt mutates captures
+
+typealias EachWindow = function(mutates Windows, Window, CInt64) returns CInt
+
+typealias EachMonitor = function(mutates Windows, ForeignPointer, ForeignPointer, Rectangle, CInt64) returns CInt
+
+typealias EachPoint = function(mutates Windows, CInt, CInt, CInt64)
+
+// LCID_INSTALLED and LOCALE_ALL.
+let installed = 1 as CUint32
+
+let everyLocale = 0 as CUint32
+
+let given = 0x123456789A as CInt64
+
+function more(n Tally) returns Tally
+	return try n + 1 otherwise panic("more than any machine has")
+end 'more'
+
+function eachText(mutates c Windows, name String) returns CInt
+	c.seen = more(c.seen)
+	if name.count() != 8 then c.good = false
+	return 1
+end 'eachText'
+
+function threeOf(mutates count Tally, mutates c Windows, name WideText) returns CInt
+	count = more(count)
+	let units = try c.wcslen(name) otherwise 1000
+	if units > 84 then c.good = false
+	return 1 if count < 3 else 0
+end 'threeOf'
+
+function eachWindow(mutates c Windows, window Window, parameter CInt64) returns CInt
+	c.seen = more(c.seen)
+	if parameter != given then c.good = false
+	// A window may end between the listing and this question, so one that is there is enough.
+	if (try c.IsWindow(window) otherwise 0) != 0 then c.points = "one"
+	return 1
+end 'eachWindow'
+
+function eachMonitor(mutates c Windows, _ ForeignPointer, _ ForeignPointer, area Rectangle, _ CInt64) returns CInt
+	if area.right <= area.left or area.bottom <= area.top then c.good = false
+	return 1
+end 'eachMonitor'
+
+function eachPoint(mutates c Windows, x CInt, y CInt, _ CInt64)
+	c.points = "{c.points} {x},{y}"
+end 'eachPoint'
+
+function all(mutates c Windows) throws ForeignError
+	_ = try c.EnumSystemLocalesA(eachText, flags: installed)
+	print("locales as texts: {"some" if c.seen > 0 else "none"}, each of 8 digits: {c.good}\n")
+	var count = 0 as Tally
+	let done = try c.EnumSystemLocalesEx(function(lib, name, _, _) gives threeOf(count, c: lib, name: name), flags: everyLocale, parameter: 0, reserved: ForeignPointer.none)
+	print("locales as wide texts, ended after 3: {count} seen, the call says done: {done == 1 and c.good}\n")
+	c.seen = 0
+	_ = try c.EnumWindows(eachWindow, parameter: given)
+	print("windows: each is one: {c.seen == 0 or c.points == "one"}, each came with the number that the call was given: {c.good}\n")
+	_ = try c.EnumDisplayMonitors(ForeignPointer.none, clip: Option.none, f: eachMonitor, parameter: 0)
+	print("monitors: each has an area: {c.good}\n")
+	c.points = ""
+	_ = try c.LineDDA(0, top: 0, right: 4, bottom: 2, f: eachPoint, parameter: 0)
+	print("a line:{c.points}\n")
+end 'all'
+
+function main() returns ExitCode
+	var c = try Windows.open(0, good: true, points: "") otherwise panic("open")
+	try all(c) otherwise (e) 'failed'
+		print("failed: {e}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

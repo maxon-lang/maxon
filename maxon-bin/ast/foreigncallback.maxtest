@@ -1,0 +1,57 @@
+// CallbackProject is a project whose library has the module 'foreign' with CInt8 alone, and whose program declares a foreign type.
+type CallbackProject
+	var project as Project
+	var number as TypeID
+	var library as TypeID
+
+	static function made() returns CallbackProject
+		var p = moduleProject("stdlib")
+		let root = 0 as diag.ModuleID
+		var names = DeclIndex.new()
+		names.insert(ForeignScalar.CInt8.name.clone(), value: 0 as DeclOrdinal)
+		var scalars = pathModule("stdlib.{libraryForeignModule}")
+		scalars.names = freeze(names)
+		let foreign = addModule(p, m: scalars)
+		let program = addModule(p, m: pathModule(heldPath))
+		p.moduleToChange(modIndex(root)).leaves.add(LibraryLeaf.make(libraryForeignModule.clone(), id: foreign))
+		p.library = Option.some(root)
+		var narrow = TypeEntry.make(TypeKind.intRange, name: ForeignScalar.CInt8.name.clone())
+		narrow.setRange(TargetRange.single(I128.fromInt(-128 as FullRangeInt), hi: I128.fromInt(127 as FullRangeInt)))
+		let number = makeType(p, module: foreign, e: narrow)
+		p.moduleToChange(modIndex(foreign)).tables.setDeclType(0 as DeclOrdinal, t: number)
+		var opened = TypeEntry.make(TypeKind.record, name: "Library")
+		opened.decl = DeclRef.make(program, ordinal: 0 as DeclOrdinal)
+		let library = makeType(p, module: program, e: opened)
+		return CallbackProject{project: p, number: number, library: library}
+	end 'made'
+
+	// layout is that of a function of the library value and as many numbers of 8 bits as given, which gives one.
+	function layout(mutates ms ModuleState, given Count) returns CallbackLayout
+		var params = TypeIDList from [library]
+		var convs = ConventionList from [Convention.convMutates]
+		for _ in 0 upto given 'numbers'
+			params.push(number)
+			convs.push(Convention.convLet)
+		end 'numbers'
+		let t = internFuncType(ms.types, reads: project.types, params: params, shape: FuncShape.make(convs, mutatesCaptures: false), result: number)
+		var unrecorded = TargetReads.none()
+		return CallbackLayout.of(project, ms: ms, t: t, reads: unrecorded)
+	end 'layout'
+end 'CallbackProject'
+
+test 'the area of a callback has a word for the result, however narrow that is, and each argument lies past it'
+	var made = CallbackProject.made()
+	var ms = lendProject(made.project)
+	for given in [0 as Count, 1 as Count, 3 as Count] 'given'
+		let layout = made.layout(ms, given: given)
+		expectCount(layout.arguments.count(), expected: given, label: "the arguments of the layout")
+		expectCount(layout.resultBytes(), expected: 1, label: "the bytes of the result in C")
+		if not layout.resultIsWholeNumber() then panic("a result of 8 bits is no integer")
+		var past = sizeofWord
+		for argument in layout.arguments 'arguments'
+			if argument.word < past then panic("of {given} arguments one lies at {argument.word}, before {past}")
+			past = argument.word + sizeofWord
+		end 'arguments'
+		if layout.fixedBytes < past then panic("the area of {given} arguments has {layout.fixedBytes} bytes, and they end at {past}")
+	end 'given'
+end 'the area of a callback has a word for the result, however narrow that is, and each argument lies past it'

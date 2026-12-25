@@ -1269,6 +1269,10 @@ type LetHold
 		return Self{why: why, ends: ends, holder: "", borrower: ast.noType}
 	end 'make'
 
+	static function captured(name String) returns Self
+		return Self.make("'{name}' is captured by the closure passed to this call", ends: HoldEnd.lastUse)
+	end 'captured'
+
 	// of is the hold held of the let name.
 	static function of(held OwnProjection, name String) returns Self
 		return Self{why: heldText(held, name: name), ends: held.ends(), holder: held.holder.clone(), borrower: held.borrower}
@@ -1286,7 +1290,7 @@ function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		if o.projectionAt(j).lender != ast.noLocal then continue 'each'
 		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return Option.some(LetHold.of(o.projectionAt(j), name: name))
 		let node = o.projectionAt(j).at
-		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return Option.some(LetHold.make("'{name}' is captured by the closure passed to this call", ends: HoldEnd.lastUse))
+		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return Option.some(LetHold.captured(name))
 	end 'each'
 	for h in 0 upto o.holders.count() 'holders'
 		if o.holders.get(h).borrows.roots.contains(local) 'holder'
@@ -1404,9 +1408,20 @@ end 'lentEnded'
 function refusedBeside(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale, args ast.NodeIDList, by OwnProjectionKind) returns bool
 	if not passesLent(o, p: p, ms: ms, args: args, local: change.local) then return false
 	let holder = o.c.typing.localAt(change.local as Count).name.clone()
-	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, hold: LetHold.of(OwnProjection.capture(AccessPath.none(), kind: by, ty: ast.noType, holder: ""), name: holder), bound: change.bound, root: change.path.root)
+	let hold = heldBeside(o, p: p, ms: ms, local: change.local, args: args, by: by)
+	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, hold: hold, bound: change.bound, root: change.path.root)
 	return true
 end 'refusedBeside'
+
+// heldBeside is the hold that a value of args, taken as by says, has of the let local: by a closure that captured it, or by the value
+// that is the let or was lent from it.
+function heldBeside(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, args ast.NodeIDList, by OwnProjectionKind) returns LetHold
+	let name = o.c.typing.localAt(local as Count).name.clone()
+	for arg in args 'args'
+		if capturedBy(o, p: p, ms: ms, e: arg, local: local) then return LetHold.captured(name)
+	end 'args'
+	return LetHold.of(OwnProjection.capture(AccessPath.none(), kind: by, ty: ast.noType, holder: ""), name: name)
+end 'heldBeside'
 
 // refuseReadByCoroutine refuses change, whose let a coroutine reads until its promise is awaited.
 function refuseReadByCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale)
@@ -2456,8 +2471,21 @@ function refusesUndroppableCapture(mutates o Ownership, p ast.Project, mutates m
 	if s.has(capture.outerLocal) and not s.factOf(capture.outerLocal).isRefusedCapture() then return false
 	let t = ownType(o, node: capture.refNode)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.dropSettles(ms.types, reads: p.types, t: t) then return false
-	return failUndroppable(o, p: p, ms: ms, e: capture.refNode, what: "a closure drops what it owns, '{capture.name}' among it", advice: captureAdvice(capture.name))
+	let lacking = droppableLack(o, p: p, ms: ms, t: t)
+	if not lacking.missing then return false
+	failUndroppable(o, p: p, ms: ms, e: capture.refNode, what: "a closure drops what it owns, '{capture.name}' among it", advice: undroppableCaptureAdvice(p, ms: ms, name: capture.name, lacking: lacking))
+	return true
 end 'refusesUndroppableCapture'
+
+// undroppableCaptureAdvice is captureAdvice for a local that cannot be dropped, as lacking says. Where that is for a library value,
+// the call may be one of that value, which holds it: a closure that C calls in it borrows the local from no parameter, and one that
+// is kept borrows nothing.
+function undroppableCaptureAdvice(p ast.Project, ms ast.ModuleState, name String, lacking ast.LackInfo) returns String
+	let ended = lacking.stepAt(table.predecessor(lacking.steps.count())).owner
+	if not ast.isForeignLibrary(p, ms: ms, t: ended) then return captureAdvice(name)
+	let library = nameOfType(p, ms: ms, t: ended)
+	return "copy what the closure reads of '{name}' into a 'let' before it and capture that, or, where C calls the closure in a call of that '{library}', use the '{library}' that it is given; for a call that neither changes what the closure reads nor keeps it, make it in a function that is lent '{name}' by a parameter, which the closure borrows"
+end 'undroppableCaptureAdvice'
 
 // captureRefused is the state past a closure whose capture was refused: the local holds nothing, as if the closure had taken it,
 // and nothing more is said of it (OwnFact.isRefusedCapture).

@@ -1,0 +1,35 @@
+// A function that C calls panics as any code of the program does: the program ends with the panic's own code, after what it wrote, however
+// many calls of C are around the panic.
+// expect-exit: 2
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> compares 3
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+foreign type Libc has library "ucrtbase.dll"
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+end 'Libc'
+
+function depth(mutates c Libc, left CInt) returns CInt
+	if left == 0 then panic("a comparison that the program cannot make")
+	var values = [2, 1] as CIntArray
+	try c.qsort(values, count: 2, width: 4, compare: function(lib, _, _) gives depth(lib, left: try left - 1 otherwise 0)) otherwise panic("a sort failed")
+	print("a sort came back\n")
+	return left
+end 'depth'
+
+function main() returns ExitCode
+	var c = try Libc.open() otherwise panic("open")
+	print("compares {3}\n")
+	_ = depth(c, left: 3)
+	print("the program went on\n")
+	c.close()
+	return 0
+end 'main'

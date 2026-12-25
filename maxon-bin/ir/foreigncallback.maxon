@@ -1,6 +1,6 @@
 // What a program has for each type of function that C calls, of which there is one in the executable however many functions make it
 // (IrFunction.callbackType): the thunk, which runs a function of the type in the program on its own copy of what C gave, the two routines that the
-// worker runs around it (runtime/foreignentry.maxon), and the routine that drops a function value of the type.
+// worker runs around it (foreignArgumentsCopied and foreignResultLaid of the runtime), and the routine that drops a function value of the type.
 
 // CallbackBody is one of the bodies of a callback type, by the first words of its link name.
 enum CallbackBody
@@ -15,8 +15,8 @@ export function isWorkerCallbackSymbol(symbol String) returns bool
 	return symbol.startsWith(CallbackBody.arguments.rawValue) or symbol.startsWith(CallbackBody.result.rawValue)
 end 'isWorkerCallbackSymbol'
 
-// callbackTypeRecord writes, at the address record, what the runtime binds a function of the callback type t to a slot by (foreignCallbackType... of
-// maxon-bin/backend/abi.tsv).
+// callbackTypeRecord writes, at the address record, what the runtime binds a function of the callback type t to a slot by (the foreignCallbackType... rows
+// of abi.tsv).
 function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, record Reg)
 	let thunk = callbackAddress(l, p: p, ms: ms, body: CallbackBody.thunk, t: t)
 	let arguments = callbackAddress(l, p: p, ms: ms, body: CallbackBody.arguments, t: t)
@@ -37,6 +37,70 @@ function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeWritesOffset, v: writes)
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeDropOffset, v: drop)
 end 'callbackTypeRecord'
+
+// newCallbackType is the address of a frame area with the record of the callback type t.
+function newCallbackType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	let record = newArea(l, words: foreignCallbackTypeBytes / wordBytes)
+	callbackTypeRecord(l, p: p, ms: ms, t: t, record: record)
+	return record
+end 'newCallbackType'
+
+// lendCallback binds the function that argument is, to a slot until the call ends: C gets the slot's address as the argument.
+function lendCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, entry ast.FuncEntry, argument ForeignArgument)
+	let box = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty)) if ast.isByAddress(argument.conv) else argument.given
+	let library = selfOf(l, p: p, ms: ms, entry: entry)
+	let callbackType = newCallbackType(l, p: p, ms: ms, t: argument.ty)
+	var args = argsOf4(call.worker, b: argument.at, c: box, d: library)
+	args.push(callbackType)
+	let status = runtime(l, symbol: Rt.rtForeignCallbackLent, kind: IrKind.kindScalar, args: args)
+	_ = workerCall(l, p: p, ms: ms, name: "bound", args: argsOf3(call.worker, b: status, c: call.cName))
+end 'lendCallback'
+
+// lowerForeignKeep binds the function that the member is given to a slot until its release, and gives the Kept that names the binding. The
+// runtime owns the function from the call on, also where that fails.
+function lowerForeignKeep(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	let given = entry.paramAt(0).clone()
+	let box = passedParam(l, p: p, ms: ms, index: 1, conv: given.conv, byAddress: false, t: given.ty)
+	let library = selfOf(l, p: p, ms: ms, entry: entry)
+	let callbackType = newCallbackType(l, p: p, ms: ms, t: given.ty)
+	let status = runtime(l, symbol: Rt.rtForeignCallbackKept, kind: IrKind.kindScalar, args: argsOf4(worker, b: box, c: library, d: callbackType))
+	let name = strReg(l, value: entry.name)
+	_ = workerCall(l, p: p, ms: ms, name: "bound", args: argsOf3(worker, b: status, c: name))
+	let binding = runtime(l, symbol: Rt.rtForeignKept, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let address = runtime(l, symbol: Rt.rtForeignKeptPointer, kind: IrKind.kindScalar, args: argsOf2(worker, b: binding))
+	let number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let pointer = addressValue(l, p: p, ms: ms, number: number, address: address, t: partType(p, ms: ms, t: entry.retTy, index: keptAddressField))
+	let kept = unfilledRecord(l, p: p, ms: ms, t: entry.retTy)
+	placePart(l, p: p, ms: ms, record: kept, t: entry.retTy, index: keptAddressField, v: pointer)
+	placePart(l, p: p, ms: ms, record: kept, t: entry.retTy, index: keptBindingField, v: binding)
+	leaveGiving(l, p: p, ms: ms, v: kept, t: entry.retTy)
+end 'lowerForeignKeep'
+
+// The fields of a Kept (stdlib/foreign/kept.maxon).
+let keptAddressField = 0 as Count
+
+let keptBindingField = 1 as Count
+
+// lowerForeignRelease ends the binding that the Kept names, and the Kept, whose own end is no more than that of its box: one of another
+// library value's leaves that value's binding as it is.
+function lowerForeignRelease(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let t = entry.paramAt(0).ty
+	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 1, t: t))
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	let cName = strReg(l, value: entry.name)
+	var call = ForeignCall.make(worker, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
+	call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let kept = load(l, slot: slot)
+	let address = lentPart(l, p: p, ms: ms, record: kept, t: t, index: keptAddressField)
+	_ = checkedAddress(l, p: p, ms: ms, call: call, t: partType(p, ms: ms, t: t, index: keptAddressField), v: address)
+	let binding = lentPart(l, p: p, ms: ms, record: kept, t: t, index: keptBindingField)
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignCallbackReleased, args: argsOf2(worker, b: binding), routine: ast.noFunc)
+	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+	failForeign(l, p: p, ms: ms, call: call, thrown: entry.errTy)
+end 'lowerForeignRelease'
 
 function storeRecordWord(mutates l Lowerer, record Reg, offset Count, v Reg)
 	storePlaced(l, place: ForeignPlace.at(record, offset: offset), cType: ast.CType.uint64, v: v)
@@ -206,15 +270,24 @@ function answerCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let held = heldForCallback(l, p: p, ms: ms, v: v, t: t)
 	let place = ForeignPlace.at(call.area)
 	match crossing 'crossing'
-		byValue(_) then writeValue(l, p: p, ms: ms, call: call, place: place, t: t, v: held)
+		byValue(value) then answerByValue(l, p: p, ms: ms, call: call, place: place, t: t, v: held, value: value)
 		pointer(nullable) then answerPointer(l, p: p, ms: ms, call: call, place: place, t: t, v: held, nullable: nullable)
 		address(_, _) then panic("ir: a callback that gives an address of no foreign pointer")
 		text(_, _) then panic("ir: a callback that gives a text")
 		elements(_) then panic("ir: a callback that gives an array")
-		callback(fault) then panic("ir: {fault.place} does not cross to C")
+		callback then panic("ir: a callback that gives a function")
 		refused(fault) then panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
 end 'answerCallback'
+
+// answerByValue writes an integer as the word that the worker gives C (ast.CValue.isWholeNumber), and any other value as C lays it out.
+function answerByValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg, value ast.CValue)
+	if value.isWholeNumber() 'integer'
+		storePlaced(l, place: place, cType: ast.CType.int64, v: v)
+	end 'integer' else 'other'
+		writeValue(l, p: p, ms: ms, call: call, place: place, t: t, v: v)
+	end 'other'
+end 'answerByValue'
 
 function answerPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg, nullable bool)
 	if not nullable 'pointer'
@@ -258,7 +331,7 @@ function requireCallbackArgument(mutates l Lowerer, p ast.Project, mutates ms as
 		text(wide, nullable) then requireText(l, call: call, place: place, wide: wide, nullable: nullable)
 		pointer(nullable) then requireWritten(l, call: call, place: place, nullable: nullable)
 		elements(_) then panic("ir: an array that C gives a callback")
-		callback(fault) then panic("ir: {fault.place} does not cross to a callback")
+		callback then panic("ir: a function that C gives a callback")
 		refused(fault) then panic("ir: {fault.place} does not cross to a callback")
 	end 'crossing'
 end 'requireCallbackArgument'
@@ -305,7 +378,7 @@ function givenArgumentValue(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		text(wide, nullable) gives textValue(l, p: p, ms: ms, call: call, place: place, t: argument.ty, wide: wide, nullable: nullable)
 		pointer(nullable) gives pointerGiven(l, p: p, ms: ms, call: call, argument: argument, nullable: nullable)
 		elements(_) gives panic("ir: an array that C gives a callback")
-		callback(fault) gives panic("ir: {fault.place} does not cross to a callback")
+		callback gives panic("ir: a function that C gives a callback")
 		refused(fault) gives panic("ir: {fault.place} does not cross to a callback")
 	end 'crossing'
 end 'givenArgumentValue'

@@ -1,0 +1,178 @@
+// A `mutates self` method that lends a place in a library value that it is given lends it only to be read, and its result borrows that value.
+// A function that C calls takes the value to change it, so the call is refused while the lend is used after it, or in the function, and so is
+// one that gives C a function that lies in the value. The same holds in a function that C calls, whose library value is lent to it, and for
+// what is lent of a `Kept`, which no lend releases.
+// expect-error: E3186 at 75:73 containing 'c' and 'c' overlap, and 'c' is passed mutates, so the callee would reach one place through two names
+// expect-error: E3186 at 77:10 containing 'c' is lent to 'hook', and 'hook' is passed to this call as well
+// expect-error: E3186 at 82:10 containing 'c' is lent to 'title', which is still used at line 83
+// expect-error: E3186 at 88:10 containing 'c' is lent to 'title', and 'title' is captured by the closure passed to this call
+// expect-error: E3186 at 93:10 containing 'c' is lent to 'whole', and 'whole' is captured by the closure passed to this call
+// expect-error: E3102 at 98:10 containing 'c': it is lent to the coroutine of the `async` call at 97:16 until that promise is awaited or cancelled
+// expect-error: E3186 at 105:10 containing 'c' is lent to 'title', which is still used at line 107
+// expect-error: E3186 at 109:10 containing 'c' is lent to 'whole', which is still used at line 110
+// expect-error: E3900 at 111:14 containing 'same' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'title'
+// expect-error: E3186 at 118:16 containing 'kept' is lent to 'lent', which is still used at line 119
+// expect-error: E3901 at 124:18 containing 'same' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'kept'
+// expect-error: E3221 at 128:26 containing the check cannot see which function it is
+typealias Compare = function(mutates Crt, String, Cell) returns CInt
+
+typealias Ids = Array with CInt
+
+typealias Num = int(0 to 1000)
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+let one = 1 as CSize
+
+let width = 4 as CSize
+
+foreign type Crt has library "ucrtbase.dll"
+	export var title as String
+	export var hook as Compare
+	foreign function abs(x CInt) returns CInt
+	foreign function strlen(text String) returns CSize
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare Compare) returns ForeignPointer
+end 'Crt'
+
+type Picker
+	var at as Num
+
+	static function made() returns Self
+		return Self{at: 0}
+	end 'made'
+
+	function titleOf(mutates self, c Crt) returns borrowed String
+		at = 1
+		return c.title
+	end 'titleOf'
+
+	function hookOf(mutates self, c Crt) returns borrowed Compare
+		at = 2
+		return c.hook
+	end 'hookOf'
+
+	function whole(mutates self, mutates c Crt) returns borrowed Crt
+		at = 3
+		return c
+	end 'whole'
+
+	function same(mutates self, v T) uses T returns borrowed T
+		at = 4
+		return v
+	end 'same'
+end 'Picker'
+
+function compared(mutates c Crt, _ String, cell Cell) returns CInt
+	c.title = "other"
+	return cell.value
+end 'compared'
+
+function hooked(mutates c Crt, ids Ids, mutates p Picker) throws ForeignError
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: p.same(compared as Compare))
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: p.hookOf(c).clone())
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: p.hookOf(c))
+	let hook = p.hookOf(c)
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: hook)
+end 'hooked'
+
+function readAfter(mutates c Crt, ids Ids, mutates p Picker) throws ForeignError
+	let title = p.titleOf(c)
+	_ = try c.bsearch(title, base: ids, count: one, width: width, compare: compared)
+	print("{title}")
+end 'readAfter'
+
+function readMeanwhile(mutates c Crt, ids Ids, mutates p Picker) throws ForeignError
+	let title = p.titleOf(c)
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: function(_, _, _) gives 1 if title == "a" else 2)
+end 'readMeanwhile'
+
+function wholeMeanwhile(mutates c Crt, ids Ids, mutates p Picker) throws ForeignError
+	let whole = p.whole(c)
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: function(_, _, _) gives 1 if whole.title == "a" else 2)
+end 'wholeMeanwhile'
+
+function readBesideACoroutine(mutates c Crt, ids Ids, mutates p Picker) throws ForeignError
+	let finding = async c.bsearch(p.titleOf(c), base: ids, count: one, width: width, compare: compared)
+	print("{c.title}")
+	_ = try await finding
+end 'readBesideACoroutine'
+
+function calledByC(mutates c Crt, key String, _ Cell) returns CInt
+	var p = Picker.made()
+	let title = p.titleOf(c)
+	_ = try c.strlen(title) otherwise 0
+	c.title = "other"
+	print("{title}")
+	let whole = p.whole(c)
+	_ = try c.abs(1) otherwise 0
+	print("{whole.title}")
+	c.title = p.same(key)
+	return 1
+end 'calledByC'
+
+function releasedUnderALend(mutates c Crt, mutates p Picker) throws ForeignError
+	let kept = try c.keep(calledByC as Compare)
+	let lent = p.same(kept)
+	try c.release(kept)
+	print("{lent.pointer() == ForeignPointer.none}")
+end 'releasedUnderALend'
+
+function releasedByALend(mutates c Crt, mutates p Picker) throws ForeignError
+	let kept = try c.keep(calledByC as Compare)
+	try c.release(p.same(kept))
+end 'releasedByALend'
+
+function keptByALend(mutates c Crt, mutates p Picker) throws ForeignError
+	let kept = try c.keep(p.hookOf(c))
+	try c.release(kept)
+end 'keptByALend'
+
+typealias CompareListed = function(mutates Listed, String, Cell) returns CInt
+
+typealias IdsView = ArrayView with CInt
+
+foreign type Listed has library "ucrtbase.dll"
+	export var ids as Ids
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare CompareListed) returns ForeignPointer
+end 'Listed'
+
+type Viewer
+	var at as Num
+
+	static function made() returns Self
+		return Self{at: 0}
+	end 'made'
+
+	function viewOf(mutates self, c Listed) returns borrowed IdsView
+		at = 1
+		return c.ids.slice(0, endIndex: c.ids.count())
+	end 'viewOf'
+
+	function viewBeside(mutates self, c Listed, other Ids) returns borrowed IdsView
+		at = 2
+		if c.ids.count() == 0 then panic("empty")
+		return other.slice(0, endIndex: other.count())
+	end 'viewBeside'
+end 'Viewer'
+
+function listed(mutates c Listed, _ String, cell Cell) returns CInt
+	c.ids = [9]
+	return cell.value
+end 'listed'
+
+function viewAfter(mutates c Listed, ids Ids, mutates v Viewer) throws ForeignError
+	let beside = v.viewBeside(c, other: ids)
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: listed)
+	let view = v.viewOf(c)
+	_ = try c.bsearch("a", base: ids, count: one, width: width, compare: listed)
+	print("{view.count()} {beside.count()}")
+end 'viewAfter'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 169:10 containing 'c' is borrowed by 'view', which holds a borrow of it until its scope ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi

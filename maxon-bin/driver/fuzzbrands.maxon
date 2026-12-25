@@ -4,34 +4,12 @@
 
 // brandsPrograms are the programs of a seed as the brands generator writes them: the program and its calm form.
 function brandsPrograms(program fuzz.BrandProgram) returns SeedPrograms
-	var others = FormPrograms.create(0)
-	others.push(FormProgram.make(SeedForm.calmed, program: fuzz.GeneratedProgram.make(program.calmed.clone())))
-	return SeedPrograms.ofForms(fuzz.GeneratedProgram.make(program.files.clone()), others: others)
+	return calmedPair(fuzz.GeneratedProgram.make(program.files.clone()), calmed: fuzz.GeneratedProgram.make(program.calmed.clone()))
 end 'brandsPrograms'
-
-// mainRefusals is what the errors of the check say of a program of units in main.maxon: one in another file is on no line of a unit's.
-function mainRefusals(errs diag.ErrorList, program fuzz.GeneratedProgram) returns GeneratedRun
-	var run = GeneratedRun.new()
-	if errs.isEmpty() then return run
-	run.refuse(errs)
-	if program.files.count() == 1 then return run
-	for (i, error) in errs.enumerated() 'errors'
-		if not error.file.endsWith(fuzz.brandsMain) then try run.rejectedLines.set(i, value: 0) otherwise panic("fuzz: an error with no line")
-	end 'errors'
-	return run
-end 'mainRefusals'
 
 // brandsFault is why the program of a seed fails the run, or none.
 function brandsFault(options FuzzOptions, program fuzz.BrandProgram, libraries FixLibraries, mutates tally FuzzTally) returns Option with String
-	let programs = brandsPrograms(program)
-	let checked = mainRefusals(checkedOnLibrary(options, program: programs.program, libraries: libraries), program: programs.program)
-	var verdict = refusalVerdict(checked, units: program.cases, tally: tally.judged)
-	if not verdict.explained then return joinedFaults(verdict.faults)
-	let holes = holesOf(program.cases, refused: verdict.refused)
-	if holes.count() > 0 then verdict.faults.push("the checker accepts cases whose value goes to a place of another brand:{unitsText(program.cases, numbers: holes)}")
-	let calmed = checkedOnLibrary(options, program: (try programs.others.get(0) otherwise panic("fuzz: a program of brands without its calm form")).program, libraries: libraries)
-	if not calmed.isEmpty() then verdict.faults.push("the checker refuses the program with an 'as' before each place of another brand: {joinErrors(calmed)}")
-	return joinedFaults(verdict.faults)
+	return joinedFaults(calmedPairFaults(options, programs: brandsPrograms(program), units: program.cases, libraries: libraries, accepts: "whose value goes to a place of another brand", calm: "an 'as' before each place of another brand", tally: tally))
 end 'brandsFault'
 
 // judgeBrands judges the program of a seed of the brands generator and adds what it came to to the tally.

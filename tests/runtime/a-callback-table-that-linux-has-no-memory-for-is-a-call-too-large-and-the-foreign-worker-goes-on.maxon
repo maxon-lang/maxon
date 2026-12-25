@@ -1,0 +1,62 @@
+// The table of the functions that C may call is made at the first of them. Where the system has no memory for it, the call that was to lend a
+// function and the keep are too large, C is not called, and the function that was to be kept is dropped once. The worker goes on. The kernel's
+// answer is a filter of this program's one thread.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> before: returned 7
+//> a function for a call: too large
+//> a function to keep: too large, dropped 1
+//> strlen after them: returned 5
+
+let strlenIndex = 0 as Count
+
+let functionIndex = 1 as Count
+
+// calls is the C function: it calls the address where it is one, and gives 7.
+function calls(call Count) returns Count
+	let address = handArgument(call, index: 0)
+	if address != 0 then _ = handCalled(address, words: 0, count: 0)
+	return 7
+end 'calls'
+
+function thunk(_ Count, _ Count, _ Count) returns Count
+	panic("a function ran that was never lent")
+end 'thunk'
+
+// called says how a call of the C function ended, with a box bound for it, or with none where that is 0.
+function called(worker Count, box Count, callbackType Count) returns String
+	foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+	foreignWord(worker, at: argumentAt(0), value: 0)
+	var status = foreignOk
+	if box != 0 then status = foreignCallbackLent(worker, at: argumentAt(0), box: box, library: 0, callbackType: callbackType)
+	if status == foreignOk then status = foreignCall(worker, index: functionIndex, givesText: 0)
+	let outcome = outcomeName(worker, status: status)
+	foreignLeave(worker)
+	return outcome
+end 'called'
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let worker = handWorker()
+	known(worker, index: strlenIndex, name: "strlen", words: 1)
+	handKnown(worker, index: functionIndex, code: __Raw.codeAddress("calls"))
+	let callbackType = callbackTypeOf(__Raw.codeAddress("thunk"), name: "Refused")
+	print("before: {called(worker, box: 0, callbackType: callbackType)}\n")
+	callRefusedFrom(linuxSysMmap, argument: 1, value: foreignSlots * boundSlotBytes, errno: linuxEnomem)
+	let lent = boxOf(0, captured: 0)
+	print("a function for a call: {called(worker, box: lent, callbackType: callbackType)}\n")
+	freeUncounted(lent)
+	var drops = 0 as Count
+	let kept = outcomeName(worker, status: foreignCallbackKept(worker, box: boxOf(0, captured: __Raw.addressOf(drops)), library: 0, callbackType: callbackType))
+	print("a function to keep: {kept}, dropped {drops}\n")
+	print("strlen after them: returned {wordOfText(worker, index: strlenIndex, word: 0, text: "maxon")}\n")
+	foreignClose(worker)
+	callbackTypeDropped(callbackType)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

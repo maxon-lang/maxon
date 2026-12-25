@@ -1,0 +1,112 @@
+// Each iteration of a parallel loop calls C on the library value that it is lent, with functions that change that value, count in a
+// variable of the iteration and read what lies around the loop; it keeps a function, and lends C a part of its value. An iteration that
+// opens a value of its own does the same.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 0: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 6
+//> 1: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 7
+//> 2: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 8
+//> 3: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 9
+//> its own: 1 2 3, by weight 3 1 2, found: true, by the kept: true, compared: true, counted: true, title 7
+typealias Tally = int(0 to 1000000)
+
+typealias Values = Array with CInt
+
+typealias Texts = Array with String
+
+typealias Libcs = Array with Libc
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+typealias Counting = function(mutates Libc, Cell, Cell) returns CInt mutates captures
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+foreign type Libc has library "ucrtbase.dll"
+	export var compared as Tally
+	export var title as String
+	export var told as String
+	foreign function qsort(mutates values Values, count CSize, width CSize, compare Compare)
+	foreign function bsearch(key Cell, values Values, count CSize, width CSize, mutates compare Counting) returns ForeignPointer
+	foreign function _lfind(key Cell, values Values, mutates count CUint, width CUint, compare ForeignPointer) returns ForeignPointer
+	foreign function strlen(text String) returns CSize
+end 'Libc'
+
+function order(a CInt, b CInt) returns CInt
+	if a < b then return -1
+	return 1 if a > b else 0
+end 'order'
+
+function counting(mutates c Libc, a Cell, b Cell) returns CInt
+	c.compared = try c.compared + 1 otherwise panic("many")
+	return order(a.value, b: b.value)
+end 'counting'
+
+function weightOf(weights Values, value CInt) returns CInt
+	let at = try value as Count otherwise panic("a weight below none")
+	return try weights.get(at) otherwise panic("no weight")
+end 'weightOf'
+
+function counted(mutates calls Tally, a Cell, b Cell) returns CInt
+	calls = try calls + 1 otherwise panic("many")
+	return order(a.value, b: b.value)
+end 'counted'
+
+function told(mutates c Libc, weights Values) returns String throws ForeignError
+	var up = [2, 3, 1] as Values
+	try c.qsort(up, count: 3, width: 4, compare: counting)
+	var weighed = [2, 3, 1] as Values
+	try c.qsort(weighed, count: 3, width: 4, compare: function(_, a, b) gives order(weightOf(weights, value: a.value), b: weightOf(weights, value: b.value)))
+	var calls = 0 as Tally
+	let found = try c.bsearch(Cell.of(3), values: up, count: 3, width: 4, compare: function(_, a, b) gives counted(calls, a: a, b: b))
+	let least = try up.get(0) otherwise panic("nothing sorted")
+	let kept = try c.keep((function(_, _, b) gives order(b.value, b: least)) as Compare)
+	var count = 3 as CUint
+	let first = try c._lfind(Cell.of(0), values: weighed, count: count, width: 4, compare: kept.pointer()) otherwise ForeignPointer.none
+	try c.release(kept)
+	return "{up.joined(" ")}, by weight {weighed.joined(" ")}, found: {found != ForeignPointer.none}, by the kept: {first != ForeignPointer.none}, compared: {c.compared >= 2}, counted: {calls >= 2}, title {try c.strlen(c.title)}"
+end 'told'
+
+function toldOrFailed(mutates c Libc, weights Values) returns String
+	return try told(c, weights: weights) otherwise (e) 'failed'
+		return "{e}"
+	end 'failed'
+end 'toldOrFailed'
+
+function opened(consumes title String) returns Libc
+	return try Libc.open(0, title: title, told: "") otherwise panic("open")
+end 'opened'
+
+function main() returns ExitCode
+	let weights = [0, 5, 9, 1] as Values
+	var libs = [opened("title1"), opened("title22"), opened("title333"), opened("title4444")] as Libcs
+	parallel c in libs 'each'
+		let told = toldOrFailed(c, weights: weights)
+		c.told = told
+	end 'each'
+	for (i, c) in libs.enumerated() 'each'
+		print("{i}: {c.told}\n")
+	end 'each'
+	while libs.count() > 0 'close'
+		libs.pop().close()
+	end 'close'
+	libs.dropEmpty()
+	var ends = Texts.create(0)
+	for _ in 0 upto 4 'room'
+		ends.push("")
+	end 'room'
+	parallel text in ends 'each'
+		var own = opened("its own")
+		text = toldOrFailed(own, weights: weights)
+		own.close()
+	end 'each'
+	print("its own: {try ends.get(3) otherwise "none"}\n")
+	return 0
+end 'main'

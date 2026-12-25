@@ -13,6 +13,7 @@
 // each program is built and run natively alone and judged by the truth it carries (judgeStacks). With --brands each case is judged by whether its value goes to a place
 // of another brand (fuzzbrands.maxon), with --mutants each program is nearly right and must be answered (fuzzmutants.maxon), and with
 // --joins each program places one multiset of values where they meet in every order, which must all be judged alike (fuzzjoins.maxon).
+// With --foreign each case lends C a part of a library value that changes while C runs (fuzzforeign.maxon).
 
 // programsPerWorker is how many seeds one worker process runs: what an internal compiler error costs is the other programs of its
 // chunk, run again.
@@ -89,6 +90,8 @@ let joinsLibraryFileName = "joins.txt"
 
 let mutantsLibraryFileName = "mutants.txt"
 
+let foreignLibraryFileName = "foreign.txt"
+
 // recordDirName is the directory of a run's scratch directory where its workers record their programs (fuzzkept.maxon).
 let recordDirName = "record"
 
@@ -162,7 +165,7 @@ type RefusedProgram
 end 'RefusedProgram'
 
 // SeedPrograms is what the generator of a lane writes for a seed: the program, in the modules lane its one-module twin and the
-// program after each of its edits, in the order they are made, and after the refused one, and in the splits and the brands lane the other forms of it.
+// program after each of its edits, in the order they are made, and after the refused one, and in the splits, the brands and the foreign lane the other forms of it.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
 	var twin as Option with fuzz.GeneratedProgram
@@ -196,7 +199,7 @@ type SeedPrograms
 	end 'formPrograms'
 
 	// forms are every program the seed writes but the one after a refused edit, each of which the checker accepts in every lane but
-	// splits, brands and mutants.
+	// splits, brands, mutants and foreign.
 	function forms() returns GeneratedPrograms
 		var all = GeneratedPrograms.create(0)
 		for held in self.formPrograms() 'held'
@@ -221,6 +224,7 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		stacks gives SeedPrograms.alone(stacksGenerated(seed))
 		brands gives brandsPrograms(fuzz.generateBrands(seed, library: library))
 		joins gives SeedPrograms.alone(joinsGenerated(seed, library: library))
+		foreign gives foreignPrograms(fuzz.generateForeign(seed, library: library))
 		mutants gives SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
@@ -283,6 +287,9 @@ enum FuzzLane
 	// mutants is the mutants generator's programs (--mutants), which are nearly right and which the compiler must answer
 	// (fuzzmutants.maxon).
 	mutants
+	// foreign is the foreign generator's programs (--foreign), whose cases lend C parts of a library value and are judged against E3186
+	// and by what C read (fuzzforeign.maxon).
+	foreign
 	// scheduler is the tests of the runtime that exercise the scheduler (--scheduler), run on the machine model under the
 	// search of each seed and judged as the corpus judges them (fuzzscheduler.maxon).
 	scheduler
@@ -302,6 +309,7 @@ enum FuzzLane
 			brands gives Option.some(commandline.fuzzBrandsFlag.clone())
 			joins gives Option.some(commandline.fuzzJoinsFlag.clone())
 			mutants gives Option.some(commandline.fuzzMutantsFlag.clone())
+			foreign gives Option.some(commandline.fuzzForeignFlag.clone())
 			scheduler gives Option.some(commandline.fuzzSchedulerFlag.clone())
 		end 'lane'
 	end 'flag'
@@ -320,6 +328,7 @@ enum FuzzLane
 			brands gives Option.some(brandsLibraryFileName.clone())
 			joins gives Option.some(joinsLibraryFileName.clone())
 			mutants gives Option.some(mutantsLibraryFileName.clone())
+			foreign gives Option.some(foreignLibraryFileName.clone())
 			modules or
 			stacks gives Option.none
 			scheduler panic("fuzz: the scheduler lane runs the tests of the runtime, which have no library of a generator")
@@ -338,6 +347,7 @@ enum FuzzLane
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
 			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's and the interpreter's, which no executable has")
 			joins or
+			foreign or
 			stacks gives Option.some("{commandline.fuzzNativeFlag} does not apply to {self.flag().unwrap()}, which always runs its programs natively: run it without {commandline.fuzzNativeFlag}")
 			brands or
 			mutants gives Option.some("{commandline.fuzzNativeFlag} does not apply to {self.flag().unwrap()}, whose verdicts are the checker's, which no executable has")
@@ -360,6 +370,7 @@ enum FuzzLane
 			stacks or
 			brands or
 			joins or
+			foreign or
 			mutants gives false
 			scheduler panic("fuzz: the scheduler lane writes no program to stage")
 		end 'lane'
@@ -380,7 +391,8 @@ enum FuzzLane
 			brands or
 			joins or
 			mutants or
-			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants and scheduler lanes are judged by their own lanes")
+			foreign or
+			scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants, foreign and scheduler lanes are judged by their own lanes")
 		end 'lane'
 	end 'fixesNeedlessTries'
 
@@ -397,6 +409,7 @@ enum FuzzLane
 			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
 			brands gives "seed<N>.maxon, or the directory seed<N>/ where its declarations are a module of their own, and as seed<N>-calmed what the lane checks with an `as` before each place of another brand"
 			joins gives "seed<N>.maxon, the smallest program of the orders that the lane told apart, or the program that its worker died on"
+			foreign gives "seed<N>.maxon, and as seed<N>-calmed what the lane runs, with a copy lent in each case that breaks the rule"
 			mutants gives "seed<N>.maxon, the program before the mutations, and seed<N>-variant<K>.maxon, its mutant K, of which the last failed"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
@@ -407,6 +420,7 @@ enum FuzzLane
 	function runsNatively() returns bool
 		return match self 'lane'
 			joins or
+			foreign or
 			stacks gives true
 			standard or
 			proofs or
@@ -433,7 +447,8 @@ enum FuzzLane
 			modules or
 			brands or
 			joins or
-			mutants gives true
+			mutants or
+			foreign gives true
 			services or
 			splits or
 			stacks or
@@ -1232,7 +1247,8 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 		brands or
 		joins or
 		mutants or
-		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants and scheduler lanes are judged by their own lanes")
+		foreign or
+		scheduler panic("fuzz: the programs of the services, waits, ownership, splits, stacks, brands, joins, mutants, foreign and scheduler lanes are judged by their own lanes")
 	end 'lane'
 end 'refusalFault'
 
@@ -1315,6 +1331,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
 			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, tally: one)
+			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
 			standard or
 			proofs or
@@ -1343,6 +1360,7 @@ function workerLibraries(options FuzzOptions) returns FixLibraries
 		brands or
 		joins or
 		mutants gives hostLibraries(options.count, given: options.base)
+		foreign gives foreignLibraries(options.count, given: options.base)
 		waits or
 		ownership or
 		modules or
@@ -1661,6 +1679,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		brands then print(brandsSummary(tally, options: options))
 		joins then print(joinsSummary(tally, options: options))
 		mutants then print(mutantsSummary(tally, options: options))
+		foreign then print(foreignSummary(tally, options: options))
 		services or
 		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 	end 'lane'

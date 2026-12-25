@@ -1422,8 +1422,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A closure's body is one expression. A closure never copies what it captures on its own: it borrows what it reads, and
-owns what it moves in. A closure written where a function type is expected may omit its parameter types and result.
+A closure's body is one expression. A closure never clones what it captures: it owns a local that owns
+something, also where it only reads it, and borrows a parameter, `self`, a match binding and a loop variable. A closure
+written where a function type is expected may omit its parameter types and result.
 
 ### Function Types
 

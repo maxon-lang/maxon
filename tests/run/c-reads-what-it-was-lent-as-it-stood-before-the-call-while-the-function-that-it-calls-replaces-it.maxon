@@ -1,0 +1,232 @@
+// C reads what it was lent as it stood before the call, whatever a function that it calls does to it meanwhile. Each call below is lent
+// parts of the fields of its own library value, and at its first call the function replaces those fields, which frees what they held:
+// what C hands the function from then on, and what C answers, are of the values that are gone, and after the call the fields hold the
+// new ones. A search finds nothing in the new ones.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> rows by a row: found true, C handed (3 a row of the old) 4:40 2:20 3:30, then 9 a key of the new
+//> numbers by a text: found true, C handed the title of the old, 4 2 3, then the title of the new
+//> numbers by a wide text: found true, C handed 21 units and 21, 4 2 3, then 9 numbers
+//> by an array of numbers: found true, C handed 3, 4 2 3
+//> by a part of a part: found true, C handed (3 the inner of the old), 4 2 3
+//> by a let: found true, C handed the title of the old, 4 2 3
+//> by a coroutine: found true, C handed (3 a row of the old) 4:40 2:20 3:30, then 9 a key of the new
+
+typealias Tally = int(0 to 1000000)
+
+type Row
+	export let id as CInt
+	export let name as String
+
+	static function of(id CInt, consumes name String) returns Self
+		return Self{id: id, name: name}
+	end 'of'
+end 'Row'
+
+type Mark
+	export let id as CInt
+	export let mark as CInt
+
+	static function of(id CInt, mark CInt) returns Self
+		return Self{id: id, mark: mark}
+	end 'of'
+end 'Mark'
+
+typealias Marks = Array with Mark
+
+typealias Ids = Array with CInt
+
+type Id
+	export let value as CInt
+end 'Id'
+
+type Outer
+	export let inner as Row
+
+	static function of(consumes inner Row) returns Self
+		return Self{inner: inner}
+	end 'of'
+end 'Outer'
+
+type App
+	export var key as Row
+	export var rows as Marks
+	export var title as String
+	export var wide as WideText
+	export var ids as Ids
+	export var one as Ids
+	export var outer as Outer
+	export var said as String
+	export var replaced as bool
+
+	static function old() returns Self
+		let rows = [Mark.of(1, mark: 10), Mark.of(2, mark: 20), Mark.of(3, mark: 30), Mark.of(4, mark: 40), Mark.of(5, mark: 50), Mark.of(6, mark: 60), Mark.of(7, mark: 70)] as Marks
+		return Self{key: Row.of(3, name: "a row of the old"), rows: rows, title: "the title of the old", wide: WideText.from("the wide title of old"), ids: [1, 2, 3, 4, 5, 6, 7], one: [3], outer: Outer.of(Row.of(3, name: "the inner of the old")), said: "", replaced: false}
+	end 'old'
+
+	static function other(consumes said String) returns Self
+		let rows = [Mark.of(9, mark: 1), Mark.of(9, mark: 2), Mark.of(9, mark: 3), Mark.of(9, mark: 4), Mark.of(9, mark: 5), Mark.of(9, mark: 6), Mark.of(9, mark: 7)] as Marks
+		return Self{key: Row.of(9, name: "a key of the new"), rows: rows, title: "the title of the new", wide: WideText.from("new"), ids: [9, 9, 9, 9, 9, 9, 9], one: [9], outer: Outer.of(Row.of(9, name: "the inner of the new")), said: said, replaced: true}
+	end 'other'
+end 'App'
+
+// The width of a row, of two numbers, and of a number in C.
+let rowBytes = 8 as CSize
+
+let idBytes = 4 as CSize
+
+let seven = 7 as CSize
+
+let wanted = 3 as CInt
+
+foreign type Finder has library "ucrtbase.dll"
+	export var app as App
+	foreign function bsearch(key Row, base Marks, count CSize, width CSize, compare CompareRows) returns ForeignPointer
+end 'Finder'
+
+typealias CompareRows = function(mutates Finder, Row, Mark) returns CInt
+
+// changes replaces what the calls were lent parts of, at the first call of a function.
+function changes(mutates app App)
+	if app.replaced then return
+	let said = app.said.clone()
+	app = App.other(said)
+end 'changes'
+
+function ordered(left CInt, right CInt) returns CInt
+	if left == right then return 0
+	return -1 if left < right else 1
+end 'ordered'
+
+function compared(mutates c Finder, key Row, row Mark) returns CInt
+	let first = not c.app.replaced
+	changes(c.app)
+	if first then c.app.said = " ({key.id} {key.name})"
+	c.app.said = "{c.app.said} {row.id}:{row.mark}"
+	return ordered(key.id, right: row.id)
+end 'compared'
+
+function rowsByRow()
+	var c = try Finder.open(App.old()) otherwise panic("open")
+	let found = try c.bsearch(c.app.key, base: c.app.rows, count: seven, width: rowBytes, compare: compared) otherwise panic("the call failed")
+	print("rows by a row: found {found != ForeignPointer.none}, C handed{c.app.said}, then {c.app.key.id} {c.app.key.name}\n")
+	c.close()
+end 'rowsByRow'
+
+function rowsByRowOfACoroutine()
+	var c = try Finder.open(App.old()) otherwise panic("open")
+	let finding = async c.bsearch(c.app.key, base: c.app.rows, count: seven, width: rowBytes, compare: compared)
+	let found = try await finding otherwise panic("the call failed")
+	print("by a coroutine: found {found != ForeignPointer.none}, C handed{c.app.said}, then {c.app.key.id} {c.app.key.name}\n")
+	c.close()
+end 'rowsByRowOfACoroutine'
+
+foreign type TextFinder has library "ucrtbase.dll"
+	export var app as App
+	foreign function bsearch(key String, base Ids, count CSize, width CSize, compare CompareText) returns ForeignPointer
+end 'TextFinder'
+
+typealias CompareText = function(mutates TextFinder, String, Id) returns CInt
+
+function comparedText(mutates c TextFinder, key String, id Id) returns CInt
+	let first = not c.app.replaced
+	changes(c.app)
+	if first then c.app.said = " {key},"
+	c.app.said = "{c.app.said} {id.value}"
+	return ordered(wanted, right: id.value)
+end 'comparedText'
+
+function idsByText()
+	var c = try TextFinder.open(App.old()) otherwise panic("open")
+	let found = try c.bsearch(c.app.title, base: c.app.ids, count: seven, width: idBytes, compare: comparedText) otherwise panic("the call failed")
+	print("numbers by a text: found {found != ForeignPointer.none}, C handed{c.app.said}, then {c.app.title}\n")
+	c.close()
+end 'idsByText'
+
+function idsByALet()
+	var c = try TextFinder.open(App.old()) otherwise panic("open")
+	let title = c.app.title.trim()
+	let found = try c.bsearch(title, base: c.app.ids, count: seven, width: idBytes, compare: comparedText) otherwise panic("the call failed")
+	print("by a let: found {found != ForeignPointer.none}, C handed{c.app.said}\n")
+	c.close()
+end 'idsByALet'
+
+foreign type WideFinder has library "ucrtbase.dll"
+	export var app as App
+	foreign function bsearch(key WideText, base Ids, count CSize, width CSize, compare CompareWide) returns ForeignPointer
+	foreign function wcslen(text WideText) returns CSize
+end 'WideFinder'
+
+typealias CompareWide = function(mutates WideFinder, WideText, Id) returns CInt
+
+function comparedWide(mutates c WideFinder, key WideText, id Id) returns CInt
+	let first = not c.app.replaced
+	let before = try c.wcslen(key) otherwise 0
+	changes(c.app)
+	let after = try c.wcslen(key) otherwise 0
+	if first then c.app.said = " {before} units and {after},"
+	c.app.said = "{c.app.said} {id.value}"
+	return ordered(wanted, right: id.value)
+end 'comparedWide'
+
+function idsByWideText()
+	var c = try WideFinder.open(App.old()) otherwise panic("open")
+	let found = try c.bsearch(c.app.wide, base: c.app.ids, count: seven, width: idBytes, compare: comparedWide) otherwise panic("the call failed")
+	print("numbers by a wide text: found {found != ForeignPointer.none}, C handed{c.app.said}, then {try c.app.ids.get(0) otherwise 0} numbers\n")
+	c.close()
+end 'idsByWideText'
+
+foreign type IdFinder has library "ucrtbase.dll"
+	export var app as App
+	foreign function bsearch(key Ids, base Ids, count CSize, width CSize, compare CompareIds) returns ForeignPointer
+end 'IdFinder'
+
+typealias CompareIds = function(mutates IdFinder, Id, Id) returns CInt
+
+function comparedIds(mutates c IdFinder, key Id, id Id) returns CInt
+	let first = not c.app.replaced
+	changes(c.app)
+	if first then c.app.said = " {key.value},"
+	c.app.said = "{c.app.said} {id.value}"
+	return ordered(key.value, right: id.value)
+end 'comparedIds'
+
+function idsByIds()
+	var c = try IdFinder.open(App.old()) otherwise panic("open")
+	let found = try c.bsearch(c.app.one, base: c.app.ids, count: seven, width: idBytes, compare: comparedIds) otherwise panic("the call failed")
+	print("by an array of numbers: found {found != ForeignPointer.none}, C handed{c.app.said}\n")
+	c.close()
+end 'idsByIds'
+
+foreign type InnerFinder has library "ucrtbase.dll"
+	export var app as App
+	foreign function bsearch(key Row, base Ids, count CSize, width CSize, compare CompareInner) returns ForeignPointer
+end 'InnerFinder'
+
+typealias CompareInner = function(mutates InnerFinder, Row, Id) returns CInt
+
+function comparedInner(mutates c InnerFinder, key Row, id Id) returns CInt
+	let first = not c.app.replaced
+	changes(c.app)
+	if first then c.app.said = " ({key.id} {key.name}),"
+	c.app.said = "{c.app.said} {id.value}"
+	return ordered(key.id, right: id.value)
+end 'comparedInner'
+
+function idsByAPartOfAPart()
+	var c = try InnerFinder.open(App.old()) otherwise panic("open")
+	let found = try c.bsearch(c.app.outer.inner, base: c.app.ids, count: seven, width: idBytes, compare: comparedInner) otherwise panic("the call failed")
+	print("by a part of a part: found {found != ForeignPointer.none}, C handed{c.app.said}\n")
+	c.close()
+end 'idsByAPartOfAPart'
+
+function main() returns ExitCode
+	rowsByRow()
+	idsByText()
+	idsByWideText()
+	idsByIds()
+	idsByAPartOfAPart()
+	idsByALet()
+	rowsByRowOfACoroutine()
+	return 0
+end 'main'
