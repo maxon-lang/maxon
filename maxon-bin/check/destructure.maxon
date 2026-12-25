@@ -47,6 +47,12 @@ function writtenText(tree ast.Tree, e ast.NodeID) returns String
 	end 'extent'
 end 'writtenText'
 
+// targetNameRef is the name that a target of a tuple assignment writes: a target that declares it or discards is an
+// assignTarget, and one that is assigned the name expression the resolve made of it.
+function targetNameRef(tree ast.Tree, target ast.NodeID) returns diag.U32
+	return ast.nameExprNameRef(tree, id: target) if tree.kindOf(target) == ast.NodeKind.nameExpr else ast.assignTargetNameRef(tree, id: target)
+end 'targetNameRef'
+
 // patternText is the names that the statement s, which takes a tuple apart, gives its elements, as the program writes them.
 function patternText(tree ast.Tree, s ast.NodeID) returns String
 	let k = tree.kindOf(s)
@@ -59,7 +65,7 @@ function patternText(tree ast.Tree, s ast.NodeID) returns String
 	end 'binds' else if k == ast.NodeKind.tupleAssignStmt 'targets'
 		let targets = ast.tupleAssignStmtTargetsRef(tree, id: s)
 		for i in 0 upto tree.listLen(targets) 'each'
-			refs.push(ast.assignTargetNameRef(tree, id: tree.listAt(targets, index: i) as ast.NodeID))
+			refs.push(targetNameRef(tree, target: tree.listAt(targets, index: i) as ast.NodeID))
 		end 'each'
 	end 'targets' else 'other'
 		panic("destructure: a statement of kind {k.name} takes no tuple apart")
@@ -280,17 +286,14 @@ function assignElements(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	var steps = syn
 	for i in 0 upto ms.tree().listLen(targetsRef) 'each'
 		let at = ms.tree().listAt(targetsRef, index: i) as ast.NodeID
-		let ref = ast.assignTargetNameRef(ms.tree(), id: at)
-		if ms.tree().nameAt(ref) == "_" then continue 'each'
-		let declares = ast.assignTargetIsLet(ms.tree(), id: at) or ast.assignTargetIsVar(ms.tree(), id: at)
-		if declares 'declare'
+		let ref = targetNameRef(ms.tree(), target: at)
+		if ms.tree().kindOf(at) == ast.NodeKind.assignTarget 'declaresOrDiscards'
+			if ms.tree().nameAt(ref) == ast.discardName then continue 'each'
 			bindElement(c, p: p, ms: ms, source: source, index: i, at: at, ref: ref, isVar: ast.assignTargetIsVar(ms.tree(), id: at), syn: steps, errs: errs)
 			continue 'each'
-		end 'declare'
+		end 'declaresOrDiscards'
 		let assign = ast.newAssignStmt(ms.ownTree, start: ms.tree().startOf(at))
-		let target = ast.newNameExpr(ms.ownTree, start: ms.tree().startOf(at))
-		ast.setNameExprNameRef(ms.ownTree, id: target, ref: ref)
-		ast.setAssignStmtTarget(ms.ownTree, id: assign, value: target)
+		ast.setAssignStmtTarget(ms.ownTree, id: assign, value: at)
 		let elem = elementRead(c, p: p, ms: ms, obj: source.node, ownerTy: source.ty, index: i, binding: ref)
 		ast.setAssignStmtValue(ms.ownTree, id: assign, value: elem)
 		checkAssign(c, p: p, ms: ms, s: assign, errs: errs)
@@ -332,7 +335,7 @@ end 'putStepsBeforeBody'
 function allDiscarded(tree ast.Tree, targetsRef diag.U32) returns bool
 	for i in 0 upto tree.listLen(targetsRef) 'each'
 		let at = tree.listAt(targetsRef, index: i) as ast.NodeID
-		if tree.nameAt(ast.assignTargetNameRef(tree, id: at)) != "_" then return false
+		if tree.nameAt(targetNameRef(tree, target: at)) != ast.discardName then return false
 	end 'each'
 	return true
 end 'allDiscarded'

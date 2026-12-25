@@ -1,0 +1,96 @@
+// A tuple pattern that assigns a captured variable changes it, as any other assignment does: the closure borrows it to be
+// changed, so it is not replaced under a second holder of it, no iteration of a parallel loop lets the closure run, and a
+// 'let' is refused by name.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Counting = function() returns Num mutates captures
+
+typealias Reading = function() returns Num
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses() returns Num throws Refusal
+	throw Refusal.refused
+end 'refuses'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function run(mutates f Counting) returns Num
+	return f()
+end 'run'
+
+function reads(f Reading) returns Num
+	return f()
+end 'reads'
+
+function beside(texts Texts, mutates f Counting) returns Num
+	_ = f()
+	return sized(texts)
+end 'beside'
+
+function underAReader(mutates t Texts) returns Num
+	var f = (function() gives sized(t)) as Counting
+	let n = run(function() gives try refuses() otherwise 'refused'
+		(t, _) = (["assigned {1}"], 0 as Num)
+		return 1
+	end 'refused')
+	return f() if n < 5 else 0
+end 'underAReader'
+
+function besideAnArgument(mutates t Texts)
+	let n = beside(t, f: function() gives try refuses() otherwise 'refused'
+		(t, _) = (["assigned {1}"], 0 as Num)
+		return 1
+	end 'refused')
+	print("{n}\n")
+end 'besideAnArgument'
+
+function iterations(mutates libs Texts, mutates t Texts)
+	parallel lib in libs 'libs'
+		let n = run(function() gives try refuses() otherwise 'refused'
+			(t, _) = (["assigned {1}"], 0 as Num)
+			return 1
+		end 'refused')
+		lib = "{n}"
+	end 'libs'
+end 'iterations'
+
+function withoutAMutatingType(mutates t Texts) returns Num
+	return reads(function() gives try refuses() otherwise 'refused'
+		(t, _) = (["assigned {1}"], 0 as Num)
+		return 1
+	end 'refused')
+end 'withoutAMutatingType'
+
+function ofALetParameter(t Texts) returns Num
+	return run(function() gives try refuses() otherwise 'refused'
+		(t, _) = (["assigned {1}"], 0 as Num)
+		return 1
+	end 'refused')
+end 'ofALetParameter'
+
+let limit = 3
+
+function ofAModuleLet() returns Num
+	return run(function() gives try refuses() otherwise 'refused'
+		(limit, let r) = (4 as Num, 5 as Num)
+		return r
+	end 'refused')
+end 'ofAModuleLet'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 40:4 containing replaced while that lives; replace it after the function value
+// expect-error: E3186 at 48:4
+// expect-error: E3962 at 57:5
+// expect-error: E3210 at 66:4
+// expect-error: E2013 at 73:4
+// expect-error: E2013 at 82:4 containing is a let and cannot be reassigned

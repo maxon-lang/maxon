@@ -3017,7 +3017,9 @@ declaration.
 
 **Resolution rewrites in place.** `a.b.c(x)` where `a.b` is a path of modules parses as members, and resolution makes the member
 that ends the path the name of the declaration, by changing its kind in place (`Tree.becomeName`): it keeps its `NodeID`, so the
-member of `c` above it still holds it, and the module has no node more than the parser made. A closure that captures a variable
+member of `c` above it still holds it, and the module has no node more than the parser made. A target of a tuple assignment
+that declares no name is made a name the same way (`Tree.becomeAssignedName`), so it is bound and captured as the target of
+any other assignment is. A closure that captures a variable
 of the function around it reads it through a node that stands for the name where the closure is made
 (`Tree.appendCaptureRefs`, one copy of the name for each closure around it, after the last record). Resolution is the only
 phase that adds a node, and every phase after it finds the tree complete.

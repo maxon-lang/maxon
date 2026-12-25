@@ -1,0 +1,164 @@
+// A closure assigns a variable it captured by a tuple pattern as it does by any other assignment, whether or not anything
+// else in it names the variable: a local, one a closure within another reaches, a 'mutates' parameter, a field of the
+// receiver written bare, a value that owns memory, and a variable named twice. Each write is the variable's.
+//> local 5 4
+//> twice 5 5
+//> nested 5 4
+//> nested both 0 11 21
+//> parameter 5 4
+//> field 5 4
+//> nested field 5 4
+//> text 1 s3 3
+//> array 3 3 3
+//> let 5 1
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Counting = function() returns Num mutates captures
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses() returns Num throws Refusal
+	throw Refusal.refused
+end 'refuses'
+
+function run(mutates f Counting) returns Num
+	return f()
+end 'run'
+
+function textAndCount(k Num) returns (String, Num)
+	return ("s{k}", k)
+end 'textAndCount'
+
+function pairOf(k Num) returns (Nums, Num)
+	var made = Nums.create(0)
+	made.push(k)
+	made.push(k)
+	made.push(k)
+	return (made, k)
+end 'pairOf'
+
+function local()
+	var p = 1 as Num
+	let n = run(function() gives try refuses() otherwise 'refused'
+		(p, let r) = (4 as Num, 5 as Num)
+		return r
+	end 'refused')
+	print("local {n} {p}\n")
+end 'local'
+
+function twice()
+	var p = 1 as Num
+	_ = run(function() gives try refuses() otherwise 'refused'
+		(p, p) = (4 as Num, 5 as Num)
+		return 0
+	end 'refused')
+	print("twice {p} {p}\n")
+end 'twice'
+
+function nested()
+	var p = 1 as Num
+	let n = run(function() gives try refuses() otherwise 'refused'
+		return run(function() gives try refuses() otherwise 'again'
+			(p, let r) = (4 as Num, 5 as Num)
+			return r
+		end 'again')
+	end 'refused')
+	print("nested {n} {p}\n")
+end 'nested'
+
+function nestedBoth()
+	var p = 1 as Num
+	var q = 2 as Num
+	let n = run(function() gives try refuses() otherwise 'refused'
+		(p, q) = (11, 21)
+		return run(function() gives try refuses() otherwise 'again'
+			(q, p) = (q, p)
+			return 0
+		end 'again')
+	end 'refused')
+	print("nested both {n} {p} {q}\n")
+end 'nestedBoth'
+
+function parameter(mutates p Num) returns Num
+	return run(function() gives try refuses() otherwise 'refused'
+		(p, let r) = (4 as Num, 5 as Num)
+		return r
+	end 'refused')
+end 'parameter'
+
+type Box
+	export var v as Num
+
+	static function make() returns Self
+		return Self{v: 1}
+	end 'make'
+
+	function field(mutates self) returns Num
+		return run(function() gives try refuses() otherwise 'refused'
+			(v, let r) = (4 as Num, 5 as Num)
+			return r
+		end 'refused')
+	end 'field'
+
+	function nestedField(mutates self) returns Num
+		return run(function() gives try refuses() otherwise 'refused'
+			return run(function() gives try refuses() otherwise 'again'
+				(v, let r) = (4 as Num, 5 as Num)
+				return r
+			end 'again')
+		end 'refused')
+	end 'nestedField'
+end 'Box'
+
+function text()
+	var t = "one{1}"
+	var k = 0 as Num
+	_ = run(function() gives try refuses() otherwise 'refused'
+		(t, k) = textAndCount(3)
+		return 0
+	end 'refused')
+	print("text 1 {t} {k}\n")
+end 'text'
+
+function array()
+	var items = Nums.create(0)
+	var k = 0 as Num
+	_ = run(function() gives try refuses() otherwise 'refused'
+		(items, k) = pairOf(3)
+		return 0
+	end 'refused')
+	print("array {items.count()} {k} {try items.get(0) otherwise panic("no first element")}\n")
+end 'array'
+
+function constant()
+	let p = 1 as Num
+	let n = run(function() gives try refuses() otherwise 'refused'
+		(_, let r) = (p, 5 as Num)
+		return r
+	end 'refused')
+	print("let {n} {p}\n")
+end 'constant'
+
+function main() returns ExitCode
+	local()
+	twice()
+	nested()
+	nestedBoth()
+	var p = 1 as Num
+	let n = parameter(p)
+	print("parameter {n} {p}\n")
+	var box = Box.make()
+	let held = box.field()
+	print("field {held} {box.v}\n")
+	var inner = Box.make()
+	let deep = inner.nestedField()
+	print("nested field {deep} {inner.v}\n")
+	text()
+	array()
+	constant()
+	return 0
+end 'main'

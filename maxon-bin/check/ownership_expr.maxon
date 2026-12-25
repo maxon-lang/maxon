@@ -1532,6 +1532,17 @@ function projectionWords(k OwnProjectionKind, text String, held String) returns 
 	end 'kind'
 end 'projectionWords'
 
+// holdsAssignableField is whether a value of the type t has a field that the code being checked can assign: a 'var' field
+// of a record, a tuple's too, that the module can name.
+function holdsAssignableField(o Ownership, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return false
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	for field in entry.fields 'fields'
+		if field.isVar and (not entry.hasDecl or ast.isVisibleFrom(p, v: field.level, owner: entry.decl.module, from: o.c.modID)) then return true
+	end 'fields'
+	return false
+end 'holdsAssignableField'
+
 // projectionConflict refuses at site the change of path, or its move where not byChange, that the hold pr is in the way of.
 function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath, site diag.U32, byChange bool)
 	let text = pathText(o, p: p, ms: ms, path: path)
@@ -1593,7 +1604,8 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'target'
 	if k == OwnProjectionKind.projectCapture 'capture'
 		let replaced = "it" if text == held else "'{text}'"
-		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so {replaced} cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends")
+		let ofFields = "change its fields instead, or " if holdsAssignableField(o, p: p, ms: ms, t: o.c.typing.localAt(path.root as Count).ty) else ""
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so {replaced} cannot be replaced while that lives; {ofFields}replace it after the function value's scope ends")
 		return
 	end 'capture'
 	if k == OwnProjectionKind.projectBorrow 'borrow'

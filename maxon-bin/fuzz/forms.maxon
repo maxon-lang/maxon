@@ -372,33 +372,66 @@ end 'keepsPromise'
 function keptSpans(tree ast.Tree, nodes ast.NodeIDList) returns KeptSpans
 	var spans = KeptSpans.create(0)
 	for node in nodes 'nodes'
-		let kind = tree.kindOf(node)
-		var name = ""
-		var started = false
-		if kind == ast.NodeKind.letStmt 'bound'
-			if ast.letStmtInit(tree, id: node) != 0 'initialized'
-				name = ast.letStmtName(tree, id: node).clone()
-				started = tree.kindOf(ast.letStmtInit(tree, id: node)) == ast.NodeKind.asyncExpr
-			end 'initialized'
-		end 'bound' else if kind == ast.NodeKind.assignStmt 'given'
-			let target = ast.assignStmtTarget(tree, id: node)
-			if tree.kindOf(target) == ast.NodeKind.assignTarget then name = ast.assignTargetName(tree, id: target).clone()
-			started = tree.kindOf(ast.assignStmtValue(tree, id: node)) == ast.NodeKind.asyncExpr
+		for given in namesGiven(tree, node: node) 'given'
+			let from = tree.startOf(node) as Count
+			var to = 0 as Count
+			for used in nodes 'uses'
+				if endsPromise(tree, node: used, name: given.name) then to = laterOffset(to, b: tree.startOf(used) as Count)
+			end 'uses'
+			if to <= from 'unended'
+				if not given.started then continue 'given'
+				to = tree.text.byteLength()
+			end 'unended'
+			spans.push(KeptSpan.make(from, to: to))
 		end 'given'
-		if name == "" then continue 'nodes'
-		let from = tree.startOf(node) as Count
-		var to = 0 as Count
-		for used in nodes 'uses'
-			if endsPromise(tree, node: used, name: name) then to = laterOffset(to, b: tree.startOf(used) as Count)
-		end 'uses'
-		if to <= from 'unended'
-			if not started then continue 'nodes'
-			to = tree.text.byteLength()
-		end 'unended'
-		spans.push(KeptSpan.make(from, to: to))
 	end 'nodes'
 	return spans
 end 'keptSpans'
+
+// GivenName is a name that a statement gives a value, and whether an 'async' starts the value.
+type GivenName
+	var name as String
+	var started as bool
+
+	static function make(consumes name String, started bool) returns GivenName
+		return GivenName{name: name, started: started}
+	end 'make'
+end 'GivenName'
+
+typealias GivenNames = Array with GivenName
+
+// namesGiven are the names that node declares or assigns where it is a statement that does, and none otherwise.
+function namesGiven(tree ast.Tree, node ast.NodeID) returns GivenNames
+	var out = GivenNames.create(0)
+	let kind = tree.kindOf(node)
+	if kind == ast.NodeKind.letStmt 'declared'
+		let init = ast.letStmtInit(tree, id: node)
+		if init != 0 then out.push(GivenName.make(ast.letStmtName(tree, id: node).clone(), started: tree.kindOf(init) == ast.NodeKind.asyncExpr))
+	end 'declared' else if kind == ast.NodeKind.assignStmt 'assigned'
+		let target = ast.assignStmtTarget(tree, id: node)
+		if tree.kindOf(target) == ast.NodeKind.nameExpr 'named'
+			let started = tree.kindOf(ast.assignStmtValue(tree, id: node)) == ast.NodeKind.asyncExpr
+			out.push(GivenName.make(ast.nameExprName(tree, id: target).clone(), started: started))
+		end 'named'
+	end 'assigned' else if kind == ast.NodeKind.destructStmt 'destructured'
+		pushElements(out, tree: tree, targets: ast.destructStmtNamesRef(tree, id: node), value: ast.destructStmtInit(tree, id: node))
+	end 'destructured' else if kind == ast.NodeKind.tupleAssignStmt 'tupled'
+		pushElements(out, tree: tree, targets: ast.tupleAssignStmtTargetsRef(tree, id: node), value: ast.tupleAssignStmtValue(tree, id: node))
+	end 'tupled'
+	return out
+end 'namesGiven'
+
+// pushElements gives each name of targets, which take a tuple apart, the element that it takes of value.
+function pushElements(mutates out GivenNames, tree ast.Tree, targets diag.U32, value ast.NodeID)
+	let written = tree.kindOf(value) == ast.NodeKind.tupleExpr
+	for i in 0 upto tree.listLen(targets) 'targets'
+		let target = tree.listAt(targets, index: i) as ast.NodeID
+		let name = ast.bindNameName(tree, id: target).clone() if tree.kindOf(target) == ast.NodeKind.bindName else ast.assignTargetName(tree, id: target).clone()
+		if name == ast.discardName then continue 'targets'
+		let started = written and tree.kindOf(tree.listAt(ast.tupleExprElemsRef(tree, id: value), index: i) as ast.NodeID) == ast.NodeKind.asyncExpr
+		out.push(GivenName.make(name, started: started))
+	end 'targets'
+end 'pushElements'
 
 function laterOffset(a Count, b Count) returns Count
 	if a > b then return a
