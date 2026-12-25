@@ -1650,6 +1650,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 11:51:58 | 43b3aade | The start of a foreign library's worker on macOS frees no text through a counted door | 455485 | 8526 | 7394 | 7201 | 21524964 | 1684.0 | 1765.4 | eric-pc x64-windows | Lint +58.3% since f6d02133 | 4376 | 104831 | 5.4 | 0.6 | 1.7 | 30913 | — | 213584428761 (index 92.450148, 6fe573da) |
 | 2026-12-25 12:07:11 | 6dab508b | The case of a jump over a callback takes its frame from the worker's record | 455486 | 8461 | 7332 | 7193 | 21524964 | 1678.5 | 1765.5 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4402 | 104979 | 1.1 | 1.6 | 1.7 | 31052 | — | 213483662291 (index 92.474510, 43b3aade) |
 | 2026-12-25 12:24:06 | 176f8e37 | The runtime's functions that a link may replace are listed once for each module lowered | 455502 | 8557 | 7432 | 7305 | 21526052 | 1677.0 | 1763.0 | eric-pc x64-windows | Lint +58.1% since f6d02133 | 4375 | 104979 | 0.9 | 1.7 | 1.9 | 30874 | — | 213713965631 (index 92.479131, 6dab508b) |
+| 2026-12-25 12:44:07 | 3cdaf583 | A parallel loop that changes its elements holds the array against every read and every older borrow | 455708 | 8681 | 7266 | 7314 | 21541988 | 1696.7 | 1787.3 | eric-pc x64-windows | Lint +61.8% since f6d02133 | 4417 | 104979 | 3.4 | 0.9 | 1.5 | 31604 | — | 213927771349 (index 92.560770, 176f8e37) |
 
 ## Accepted rises
 
@@ -2459,6 +2460,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 11:51:58 | 43b3aade | eric-pc x64-windows | 6 | 49633784 | 10733.1 | 13968 | 1118.9 | 1.998 | 2.10 | 1.83 | — | 32818287 | 2.000 |
 | 2026-12-25 12:07:11 | 6dab508b | eric-pc x64-windows | 6 | 49635773 | 10733.3 | 14093 | 1109.9 | 1.998 | 2.27 | 1.85 | — | 32818287 | 2.000 |
 | 2026-12-25 12:24:06 | 176f8e37 | eric-pc x64-windows | 6 | 49390505 | 10725.7 | 14234 | 1109.1 | 1.998 | 2.21 | 1.88 | — | 32818287 | 2.000 |
+| 2026-12-25 12:44:07 | 3cdaf583 | eric-pc x64-windows | 6 | 49390782 | 10725.7 | 15484 | 1109.7 | 1.998 | 2.50 | 1.94 | — | 32818563 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
