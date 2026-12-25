@@ -194,6 +194,15 @@ function zeros(count Count) returns project.CountList
 	return project.CountList.filled(count, value: 0 as Count)
 end 'zeros'
 
+// requireWholeParts stops the compiler where a part of a unit, whose starts end with the end of the last, holds no byte: an offset finds
+// the part that holds it (containing), which is never an empty one, so a symbol there would be the next part's, whose code the link then
+// keeps, and whose stack it reads, in its place.
+function requireWholeParts(starts project.CountList, part String)
+	for i in 1 upto starts.count() 'each'
+		if table.itemAt(starts, at: i) <= table.itemAt(starts, at: table.predecessor(i)) then panic("link: a {part} that holds no byte")
+	end 'each'
+end 'requireWholeParts'
+
 function newLinkUnit(u CodeUnit) returns LinkUnit
 	var sections = CodeSectionList.create(0)
 	if u.sections.count() == 0 'single'
@@ -211,6 +220,7 @@ function newLinkUnit(u CodeUnit) returns LinkUnit
 	for i in 0 upto sections.count() 'starts'
 		sectionStarts.push(sections.get(i).code)
 	end 'starts'
+	if u.sections.count() > 0 then requireWholeParts(sectionStarts, part: "section of the code")
 	var pieces = project.CountList.create(0)
 	var readOnly = BoolList.create(0)
 	var wide = BoolList.create(0)
@@ -226,14 +236,7 @@ function newLinkUnit(u CodeUnit) returns LinkUnit
 		end 'copy'
 	end 'some'
 	pieces.push(u.data.bytes.count())
-	if u.data.pieces.count() > 0 'held'
-		// An offset finds the piece that holds it (containing), which a piece of no bytes never is.
-		for i in 1 upto pieces.count() 'each'
-			if pieces.get(i) <= (try pieces.get(table.predecessor(i)) otherwise panic("pieces: index out of range")) 'empty'
-				panic("link: a piece of the data that holds no byte")
-			end 'empty'
-		end 'each'
-	end 'held'
+	if u.data.pieces.count() > 0 then requireWholeParts(pieces, part: "piece of the data")
 	let sectionCount = sections.count() - 1
 	let pieceCount = pieces.count() - 1
 	return LinkUnit.make(sections, sectionStarts: sectionStarts, pieces: pieces, liveCode: falses(sectionCount), liveData: falses(pieceCount), cut: falses(sectionCount), readOnly: readOnly, wide: wide, codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()))
@@ -877,8 +880,8 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 	end 'symbols'
 end 'markSection'
 
-// foreignStubTable is where the table of the stubs of foreign functions is defined: none in a program that declares no foreign type,
-// though a test of the runtime there may ask for the table of the functions.
+// foreignStubTable is where the table of the stubs of foreign functions is defined: none in a program that declares no foreign function,
+// though one that opens a foreign type without any, or a test of the runtime, asks for the table of the functions.
 function foreignStubTable(symbols SymbolIds, defined LinkTargetList) returns Option with LinkTarget
 	if lookupSymbol(symbols, symbol: foreignStubTableSymbol) == 0 then return Option.none
 	return Option.some(codeTarget(symbols, defined: defined, symbol: foreignStubTableSymbol))
