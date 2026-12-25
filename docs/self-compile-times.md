@@ -1612,6 +1612,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 05:24:37 | 93e091cf | Every x64-windows program can name the count of foreign workers | 446539 | 8352 | 7207 | 7271 | 21165668 | 1669.7 | 1756.7 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4338 | 101578 | 3.7 | 1.6 | 1.1 | 30340 | — | 209211455660 (index 92.256778, 7b0676a9) |
 | 2026-12-25 05:29:15 | 7840db26 | A wait in the event queue reads the timers once, so a last timer fired meanwhile leaves no thread waiting for good | 446539 | 8433 | 7262 | 7025 | 21165668 | 1652.6 | 1738.0 | eric-pc x64-windows | Lint +59.5% since f6d02133 | 4344 | 101583 | 0.8 | 1.9 | 1.3 | 30462 | — | 209341480819 (index 92.286851, 93e091cf) |
 | 2026-12-25 05:31:07 | 59de85c6 | Two cases of a file that changes as it is sent write their large file once, and safe FFI credits Vale | 446539 | 8556 | 7294 | 7106 | 21165668 | 1653.7 | 1740.0 | eric-pc x64-windows | Lint +59.9% since f6d02133 | 4278 | 101583 | 4.9 | 1.3 | 1.1 | 30545 | — | 209223141646 (index 92.357182, 7840db26) |
+| 2026-12-25 05:36:48 | 9cbcfc0b | A Linux run can name descriptors that its child keeps | 446539 | 8352 | 7432 | 7019 | 21165668 | 1669.1 | 1756.0 | eric-pc x64-windows | Lint +58.8% since f6d02133 | 4321 | 101611 | 9.4 | 1.3 | 2.2 | 30326 | — | 209289039245 (index 92.465278, 59de85c6) |
 
 ## Accepted rises
 
@@ -2383,6 +2384,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 05:24:37 | 93e091cf | eric-pc x64-windows | 6 | 49192821 | 10681.9 | 14796 | 1108.2 | 1.998 | 2.34 | 1.94 | — | 32674870 | 2.000 |
 | 2026-12-25 05:29:15 | 7840db26 | eric-pc x64-windows | 6 | 49193071 | 10681.9 | 14171 | 1108.3 | 1.998 | 2.30 | 1.88 | — | 32674870 | 2.000 |
 | 2026-12-25 05:31:07 | 59de85c6 | eric-pc x64-windows | 6 | 49193071 | 10681.9 | 14343 | 1104.7 | 1.998 | 1.80 | 1.77 | — | 32674870 | 2.000 |
+| 2026-12-25 05:36:48 | 9cbcfc0b | eric-pc x64-windows | 6 | 49193080 | 10681.9 | 14046 | 1107.1 | 1.998 | 2.33 | 1.89 | — | 32674870 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
