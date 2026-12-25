@@ -336,4 +336,12 @@ Attacks that failed, not to be repeated: late addresses made by spilling, SSA de
 9. **Stack and area pages are counted apart** from the heap's in `HeapStats` and the scavenger's goal, and the sanitizer knows that they hold no box.
 10. **The mode is `MAXON_MOVE_STACKS=<n>`**, a move at every nth check, 1 for each. Programs for it are linked with every check kept.
 
-Open until probed: whether Windows dispatches an exception on a small stack outside the TEB's bounds (Go relies on it); whether taking x28 from arm64's allocator refuses a hot loop that compiles today (E5001); the growth of the text, computed as about 5.6% on x64 Linux and 6.2% on x64 Windows, where the word of the running stack takes one load more.
+Open until probed: whether taking x28 from arm64's allocator refuses a hot loop that compiles today (E5001); the growth of the text, computed as about 5.6% on x64 Linux and 6.2% on x64 Windows, where the word of the running stack takes one load more.
+
+**2026-12-25, from a probe on Windows 11 (x64, AVX2) of a hand-made 8 KiB stack outside the TEB's bounds, with no guard page.**
+
+1. **Windows dispatches a fault from such a stack.** The program's trace and exit are as today. The TEB's bounds stay the worker's while program code runs on a small stack.
+2. **The fault handlers go to the worker's stack before they claim the exit and trace.** The system's dispatch takes about 2,600 bytes below the fault and fits the 4,096 of room; the handler, the fatal door and the trace bring it to as much as 4,928, which does not.
+3. **An overflow without a check is silent:** the process ends with no line. Only the entry check can name it.
+4. **Stack and area blocks lie above every worker's stack in the address space.** A library's code that runs on a green stack all the same, such as another library's vectored handler, probes its stack against the TEB's StackLimit, and dies where the green stack lies below it.
+5. **Special user APCs.** The runtime queues none: it stops a thread by SuspendThread and SetThreadContext, and it waits nowhere alertably. A burst of them from a foreign tool, each given before the last is over, takes about 4 KB for each and has no bound, so it ends a program on a small stack. That is Go's exposure too, and is accepted. What a single one takes is being measured.
