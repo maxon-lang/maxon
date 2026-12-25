@@ -473,17 +473,18 @@ function switchToScheduler(context Count, intent Count)
 	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
-	shiftGreenFigures(context, g: g, arriving: false)
-	switchStacks(context, from: __Raw.wrappingAdd(g, right: greenSwitchOffset), onto: threadBlockSwitch(context))
-	shiftGreenFigures(__Raw.threadContext(), g: g, arriving: true)
+	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	shiftGreenHeap(context, g: g, arriving: false)
+	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+		switchStacks(context, from: from, onto: threadBlockSwitch(context))
+		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+		return
+	end 'unkept'
+	shiftGreenClock(g, arriving: false)
+	switchStacks(context, from: from, onto: threadBlockSwitch(context))
+	shiftGreenClock(g, arriving: true)
+	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 end 'switchToScheduler'
-
-// shiftGreenFigures keeps what a green thread counts by the thread that it runs on, its heap's figures and its CPU clock, over its time
-// off that thread: it leaves the thread of context, or comes to it.
-function shiftGreenFigures(context Count, g Count, arriving bool)
-	shiftGreenHeap(context, g: g, arriving: arriving)
-	shiftGreenClock(g, arriving: arriving)
-end 'shiftGreenFigures'
 
 // offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
 // rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
@@ -512,17 +513,16 @@ end 'shiftGreenWord'
 // clock does not move between them, the reading before added to greenCpuClockOffset and the reading after taken out. Both
 // run on the same thread with no switch between them, and read the clock only for a green thread that keeps it.
 function setGreenClockAside(context Count)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g != noGreen then shiftGreenClock(g, arriving: false)
+	shiftGreenClock(__Raw.loadWord(context, offset: contextGreenOffset), arriving: false)
 end 'setGreenClockAside'
 
 function takeGreenClockBack(context Count)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g != noGreen then shiftGreenClock(g, arriving: true)
+	shiftGreenClock(__Raw.loadWord(context, offset: contextGreenOffset), arriving: true)
 end 'takeGreenClockBack'
 
 function shiftGreenClock(g Count, arriving bool)
 	#if os(Windows) or os(Linux) or os(macOS)
+		if g == noGreen then return
 		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
 		shiftGreenWord(g, offset: greenCpuClockOffset, count: threadCpuTime(), arriving: arriving)
 	#endif
@@ -597,11 +597,13 @@ function execute(context Count, entry Count, inherit bool)
 			// A ready that came while the green thread ran or waited on a queue is still its permit (markReady, leaveGreen).
 			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenNotified)
 		end 'permit'
-		var intent = runOnStack(thread, g: g)
-		// An ask that stops nothing leaves the green thread on the thread and its processor, as Go's asyncPreempt2 returns.
-		while intent == intentAsked and not asyncPreempted(thread, g: g) 'declined'
-			intent = runOnStack(thread, g: g)
-		end 'declined'
+		var intent = intentAsked
+		while true 'onStack'
+			switchStacks(thread, from: threadBlockSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+			intent = __Raw.loadWord(thread, offset: contextIntentOffset)
+			// An ask that stops nothing leaves the green thread on the thread and its processor, as Go's asyncPreempt2 returns.
+			if intent != intentAsked or asyncPreempted(thread, g: g) then break 'onStack'
+		end 'onStack'
 		let held = __Raw.loadWord(thread, offset: contextProcOffset)
 		// Whatever the intent, the run ends here (Go's traceGoStop); one that lost its processor in a blocking call holds none,
 		// and the monitor ended its run as it took it (retake).
@@ -652,20 +654,15 @@ function execute(context Count, entry Count, inherit bool)
 	end 'runs'
 end 'execute'
 
-// runOnStack has the running thread go on its green thread's stack until the green thread switches back, and gives what that asks.
-function runOnStack(context Count, g Count) returns Count
-	switchStacks(context, from: threadBlockSwitch(context), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
-	return __Raw.loadWord(context, offset: contextIntentOffset)
-end 'runOnStack'
-
 // keepStopped takes over from a thread what it holds of a green thread that it was made to stop anywhere in its code (rt.asyncPreempt),
 // once the thread names it no longer, and resumeStopped gives that to the thread that the green thread goes on on, before the thread names
 // it: the figures that switchToScheduler keeps for one that switches by itself, and on arm64 the vector registers, for which the green
 // thread's stack need not have the room. The green thread holds a room for them only while it is stopped: Go's xRegSave and xRegRestore.
 // The room is taken here and not by the stopped code, which may be anywhere but in the runtime's: the thread runs its scheduler, holds no
-// lock of the runtime's (askStands) and may take the scheduler's as for any green thread that it queues.
+// lock of the runtime's (asyncPreempted) and may take the scheduler's as for any green thread that it queues.
 function keepStopped(context Count, scheduler Count, g Count)
-	shiftGreenFigures(context, g: g, arriving: false)
+	shiftGreenHeap(context, g: g, arriving: false)
+	shiftGreenClock(g, arriving: false)
 	#if arch(arm64)
 		let vectors = takeVectorsRoom(scheduler)
 		moveVectors(__Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockVectorsOffset), to: vectors)
@@ -682,7 +679,8 @@ function resumeStopped(context Count, scheduler Count, g Count)
 		putVectorsRoom(scheduler, vectors: vectors)
 	#endif
 	__Raw.storeWord(g, offset: greenStoppedOffset, value: notStopped)
-	shiftGreenFigures(context, g: g, arriving: true)
+	shiftGreenClock(g, arriving: true)
+	shiftGreenHeap(context, g: g, arriving: true)
 end 'resumeStopped'
 
 #if arch(arm64)
@@ -1329,7 +1327,7 @@ end 'procTakenBack'
 // looked at again. The return may be enterBlocking's own, into the bracket of a blocking call, whose processor the monitor may take: there
 // the ask is left for the call's end (exitBlocking).
 function asyncPreempted(context Count, g Count) returns bool
-	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset or not askStands(context, g: g) then return false
+	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset or __Raw.loadAcquire(g, offset: greenPreemptOffset) != set or stopHeldOff(context) then return false
 	askTaken(context, g: g)
 	return true
 end 'asyncPreempted'
@@ -1364,15 +1362,17 @@ end 'preemptionPoint'
 // (a sleeper's timer and what it waits for), run almost wholly in the runtime's code on a slice they inherit (runqGet) and may each
 // end before an ask reaches them, so without the check their slice would never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
-	if not askStands(context, g: g) then return
-	askTaken(context, g: g)
-	switchToScheduler(context, intent: intentPreempted)
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
+	if stopHeldOff(context) then return
+	stopAsked(context, g: g)
 end 'honourAsk'
 
-// askStands is whether the monitor asks the running green thread g to stop and nothing holds the stop off.
-function askStands(context Count, g Count) returns bool
-	return __Raw.loadAcquire(g, offset: greenPreemptOffset) == set and not stopHeldOff(context)
-end 'askStands'
+// stopAsked has the running green thread g stop where an ask found it at a check of the runtime's: Go's gopreempt_m. It is apart from
+// honourAsk, which a park and a message's start run each time and which finds no ask.
+function stopAsked(context Count, g Count)
+	askTaken(context, g: g)
+	switchToScheduler(context, intent: intentPreempted)
+end 'stopAsked'
 
 // stopHeldOff is whether no ask may stop a thread's green thread now: the thread holds a lock of the runtime's (Go's canPreemptM),
 // or is off the green thread's stack, since a stop switches away, which switchToScheduler refuses then, or a test keeps every green
