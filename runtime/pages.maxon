@@ -24,21 +24,25 @@
 // pages of a run are zeroed, and only the bytes of them that the caller asks for, as Go's needzero spares memory fresh
 // from the system, and growslice clears only the tail that its copy does not write.
 //
-// The memory of free pages goes back to the system only by a release pass, Go's scavenger in its simplest sound form: a
-// pass gives back the free pages that were free at the pass before as well, from the highest page down, until the
-// committed free pages are no more than retainDivisor-th of the pages in use, Go's retainExtraPercent. The monitor's round
+// The memory of free pages goes back to the system by a release pass, Go's scavenger in its simplest sound form, and by a
+// take that commits new pages while the page heap keeps more than a pass leaves (releaseForGrowth). A pass gives back the free
+// pages that were free at the pass before as well, from the highest page down, until the committed free pages are no more than
+// retainDivisor-th of the pages in use, Go's retainExtraPercent. The monitor's round
 // decides when one is due, at most once a scavengePeriodNanos by the clock it reads for its round anyway, as Go's sysmon
 // wakes the scavenger, and the monitor's sleep while every processor is idle ends at the next one (pagesNextPass), so an idle
 // program still gives its pages back; a program without the scheduler has no monitor, so there a count of the pages freed since the last
-// pass decides it (scavengeFreedPages). No path of the page heap reads the clock: a free, under the lock that every
+// pass decides it (scavengeFreedPages). No take or free of pages reads the clock: a free, under the lock that every
 // thread's slow path takes, pays a word's add at most. A program that keeps freeing and allocating keeps its free pages
 // and faults none in again; one that goes idle gives them back within two periods, down to a tenth of what it holds.
 //
 // A release gives back one piece at a time, Go's scavengeOne (mgcscavenge.go): neighbouring groups, at most
 // releasePiecePages of them, are marked given out under the lock, so no take has them, and the system's call is made with the
-// lock let go, so no thread's slow path waits for it. At most one piece is away at once, under the release's lock
-// (pagesReleaseLockOffset), which is taken before the page heap's lock and never under it: a thread that holds it takes no other
-// lock but the page heap's, and nothing under it allocates or waits for a green thread.
+// lock let go, so no thread's slow path waits for it; nor does a hold of the lock examine more than a piece of groups for one
+// (takePiece). The pieces of a pass are taken one at a time under the release's lock (pagesReleaseLockOffset), which guards the
+// pass's place: it is taken before the page heap's lock and never under it, a thread that holds it takes no other lock but the
+// page heap's, and nothing under it allocates (but the end of a refused call) or waits for a green thread. A release for growth
+// takes the page heap's lock alone, so no take waits for another release's system call. A round of the monitor runs pieces of
+// its pass for a slice and leaves the rest to the rounds after it (runPass); every other release runs to its end.
 //
 // What it leaves out of Go's: the spans, mcentral and the sweep, which serve a collector that this runtime has not; the
 // radix tree of summaries over the bitmaps (a search walks an arena's bitmap a word at a time, which a heap of a few arenas
@@ -127,8 +131,9 @@ let passUntimed = 0 as Count
 // long, until as many more pages are freed or the program scavenges: the pass that its own free makes due finds it just freed.
 let scavengeFreedPages = 1024 as Count
 
-// releasePiecePages is the most pages that one piece of a release gives back at a system call, Go's pallocChunkPages, 4 MB: a
-// multiple of the largest release group, so a piece holds whole groups.
+// releasePiecePages is the most pages that one piece of a release gives back at a system call, and the most that a hold of the
+// page heap's lock examines for one, Go's pallocChunkPages, 4 MB: a multiple of the largest release group, so a piece holds
+// whole groups.
 let releasePiecePages = 512 as Count
 
 // The states of the release pass under way (pagesPassStateOffset). The monitor's rounds run the pieces of a timed pass, which it
@@ -279,7 +284,7 @@ function pageFree(pages Count, run Count, count Count)
 			let number = beginPass(pages, state: passStateUntimed, goal: retainGoal(pages), timedAt: passUntimed)
 			unlock(pages, offset: pagesLockOffset)
 			var given = 0 as Count
-			_ = runPass(pages, number: number, waits: true, given: given)
+			_ = runPass(pages, number: number, inRound: false, given: given)
 			return
 		end 'due'
 	end 'unmonitored'
@@ -307,7 +312,7 @@ end 'pageExtend'
 // decide them, and a free no longer counts toward one.
 function pagesMonitored(pages Count)
 	lock(pages, offset: pagesLockOffset)
-	__Raw.storeWord(pages, offset: pagesTrimSliceOffset, value: trimSliceNanos)
+	__Raw.storeWord(pages, offset: pagesRoundSliceOffset, value: trimSliceNanos)
 	__Raw.storeRelease(pages, offset: pagesMonitoredOffset, value: set)
 	unlock(pages, offset: pagesLockOffset)
 end 'pagesMonitored'
@@ -319,15 +324,15 @@ end 'pagesMonitored'
 // and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw. A round with a pass
 // due trims the central record first (trimRound), before the page heap's lock, which a trim takes under its own. A trim that its
 // slice of the round leaves under way goes on in the next, and pagesTick says so: the pass waits for its end, so that it finds the
-// trim's pages recent and the next one, a period later, gives them back. The round runs the pieces of its pass to the end, unless
-// another release holds the release's lock: the pass is then left under way for the next round, which pagesTick says too.
+// trim's pages recent and the next one, a period later, gives them back. The round then runs pieces of its pass for a slice of its
+// own (runPass), a second one where a trim ended in the round, and pagesTick says so where it leaves the pass under way.
 function pagesTick(pages Count, now Count) returns bool
 	if pagesNextPass(pages, now: now) > now then return false
 	if trimRound(pages, starts: passDue(pages, now: now)) then return true
 	lock(pages, offset: pagesLockOffset)
 	if __Raw.loadWord(pages, offset: pagesScavengedAtOffset) == passUntimed 'start'
 		__Raw.storeRelease(pages, offset: pagesScavengedAtOffset, value: now)
-	end 'start' else if passDue(pages, now: now) and __Raw.loadWord(pages, offset: pagesPassStateOffset) == passStateIdle 'due'
+	end 'start' else if passDue(pages, now: now) 'due'
 		_ = beginPass(pages, state: passStateTimed, goal: retainGoal(pages), timedAt: now)
 	end 'due'
 	let timed = __Raw.loadWord(pages, offset: pagesPassStateOffset) == passStateTimed
@@ -335,11 +340,13 @@ function pagesTick(pages Count, now Count) returns bool
 	unlock(pages, offset: pagesLockOffset)
 	if not timed then return false
 	var given = 0 as Count
-	return runPass(pages, number: number, waits: false, given: given)
+	return runPass(pages, number: number, inRound: true, given: given)
 end 'pagesTick'
 
-// passDue is whether the last release pass has a time on the monitor's clock and that was a period ago.
+// passDue is whether a release pass is due to begin: none is under way, and the last has a time on the monitor's clock that was a
+// period ago. A pass may take rounds for longer than a period, and those begin no trim (pagesTick).
 function passDue(pages Count, now Count) returns bool
+	if __Raw.loadAcquire(pages, offset: pagesPassStateOffset) != passStateIdle then return false
 	let timed = __Raw.loadAcquire(pages, offset: pagesScavengedAtOffset)
 	return timed != passUntimed and __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos
 end 'passDue'
@@ -591,25 +598,26 @@ end 'useReleased'
 // releaseForGrowth is Go's scavenging when the heap grows (mheap.go, allocSpan, which scavenges once its lock is let go): a run
 // that committed pages the program did not hold grows what it holds, so as many committed free pages as that go back to the
 // system at once, however recently they were freed, down to the tenth of the pages in use that a release pass leaves. A program
-// whose buffers outgrow the free runs then holds what it uses, not that and every smaller run it outgrew. It runs with the
-// page heap's lock let go, and where another release has a piece away it waits for that piece.
+// whose buffers outgrow the free runs then holds what it uses, not that and every smaller run it outgrew.
+//
+// It takes the page heap's lock alone, as Go's pageAlloc.scavenge does, so a take waits for no other release's system call. It
+// counts what it gave back itself and reads the goal anew before each piece, as Go's scavenge(nbytes) counts to nbytes: it gives
+// back no more than the run grew by, but for the rest of its last group, whatever other threads free or release meanwhile.
 function releaseForGrowth(pages Count, grew Count)
 	if scavengingNow() then return
-	let goal = retainGoal(pages)
-	let retained = __Raw.loadAcquire(pages, offset: pagesRetainedOffset)
-	if retained <= goal then return
-	var floor = goal as Count
-	if __Raw.wrappingSub(retained, right: goal) > grew then floor = __Raw.wrappingSub(retained, right: grew)
+	if __Raw.loadAcquire(pages, offset: pagesRetainedOffset) <= retainGoal(pages) then return
 	var arena = pages
 	var below = groupCount(pages)
 	var given = 0 as Count
 	var more = true
-	while more 'pieces'
-		lock(pages, offset: pagesReleaseLockOffset)
+	while more and given < grew 'pieces'
+		let left = __Raw.wrappingSub(grew, right: given)
 		lock(pages, offset: pagesLockOffset)
-		more = releasePiece(pages, goal: floor, aged: false, arena: arena, below: below, given: given)
+		var goal = retainGoal(pages)
+		let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
+		if retained > goal and __Raw.wrappingSub(retained, right: goal) > left then goal = __Raw.wrappingSub(retained, right: left)
+		more = releasePiece(pages, goal: goal, aged: false, arena: arena, below: below, given: given)
 		unlock(pages, offset: pagesLockOffset)
-		unlock(pages, offset: pagesReleaseLockOffset)
 	end 'pieces'
 end 'releaseForGrowth'
 
@@ -636,24 +644,31 @@ function beginPass(pages Count, state Count, goal Count, timedAt Count) returns 
 end 'beginPass'
 
 // runPass runs the pieces of the pass of a number while it is under way, each under a hold of the release's lock (passPiece),
-// Go's scavenge loop over scavengeOne (mgcscavenge.go). It says whether it leaves the pass under way, which it does only where
-// waits is false and another release holds the lock: the monitor waits for none, as Go's sysmon wakes the scavenger and goes on.
-function runPass(pages Count, number Count, waits bool, mutates given Count) returns bool
+// Go's scavenge loop over scavengeOne (mgcscavenge.go), and says whether it leaves the pass under way. It runs the pass to its
+// end, but in a round of the monitor (inRound). Go's sysmon only wakes the background scavenger (bgscavenge), a goroutine of its
+// own; this monitor runs the pieces itself, as trimRound runs a trim's steps, and its other work waits meanwhile. So a round
+// waits for no other release's lock, and runs one step of the pass and then more while its slice lasts (pagesRoundSliceOffset).
+function runPass(pages Count, number Count, inRound bool, mutates given Count) returns bool
+	var until = 0 as Count
+	if inRound then until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWord(pages, offset: pagesRoundSliceOffset))
 	var more = true
-	while more 'pieces'
-		if waits 'waits'
+	var inSlice = true
+	while more and inSlice 'pieces'
+		if not inRound 'waits'
 			lock(pages, offset: pagesReleaseLockOffset)
 		end 'waits' else if not tryLock(pages, offset: pagesReleaseLockOffset) 'busy'
 			return true
 		end 'busy'
 		more = passPiece(pages, number: number, given: given)
 		unlock(pages, offset: pagesReleaseLockOffset)
+		if inRound then inSlice = monotonicNanos() < until
 	end 'pieces'
-	return false
+	return more
 end 'runPass'
 
-// passPiece gives back the next piece of the pass of a number, under the release's lock, adds its committed pages to given, and
-// says whether the pass is still under way; where no piece is left it ends the pass.
+// passPiece gives back the next piece of the pass of a number, where one hold of the page heap's lock finds it (takePiece), adds
+// its committed pages to given, and says whether the pass is still under way; where no piece is left it ends the pass. Its caller
+// holds the release's lock.
 function passPiece(pages Count, number Count, mutates given Count) returns bool
 	lock(pages, offset: pagesLockOffset)
 	var more = __Raw.loadWord(pages, offset: pagesPassStateOffset) != passStateIdle and __Raw.loadWord(pages, offset: pagesPassNumberOffset) == number
@@ -673,28 +688,26 @@ function passPiece(pages Count, number Count, mutates given Count) returns bool
 end 'passPiece'
 
 // releasePiece gives back to the system the next piece of free pages below a place (takePiece), adds the committed pages of it
-// to given and says whether there was one, Go's scavengeOne (mgcscavenge.go): the pages are marked given out, the lock is let go
-// for the system's call, and they are then marked free, released and clean. Its caller holds the release's lock and the page
-// heap's, and holds both again at the return. Unlike Go, one piece is away at a time, so that a scavenge that holds the
-// release's lock finds every page that another release took back in the heap.
+// to given and says whether the release goes on, Go's scavengeOne (mgcscavenge.go): the pages are marked given out, the lock is
+// let go for the system's call, and they are then marked free, released and clean. Its caller holds the page heap's lock, and
+// holds it again at the return. Releases for growth and a pass may each have a piece away at once (pagesAwayOffset). A refused
+// piece of a pass ends the process with the release's lock held: the end does not take it, since a free on the way there makes no
+// pass due while one is under way.
 function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, mutates below Count, mutates given Count) returns bool
 	var first as Count
 	var past as Count
 	if not takePiece(pages, goal: goal, aged: aged, arena: arena, below: below, first: first, past: past) then return false
+	if first == noPage then return true
 	let count = __Raw.wrappingSub(past, right: first)
 	let committed = __Raw.wrappingSub(count, right: countBits(arena, bitmap: bitmapReleased, first: first, count: count))
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: true)
 	clearReleasable(arena, first: first, count: count)
 	_ = addShared(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
-	__Raw.storeWord(pages, offset: pagesAwayOffset, value: committed)
+	_ = addWord(pages, offset: pagesAwayOffset, change: committed)
 	unlock(pages, offset: pagesLockOffset)
 	holdPieceAway()
 	let unused = unusedPages(pageAddress(arena, page: first), bytes: runBytes(count))
-	if unused != 0 'refused'
-		// The end allocates, and a run that commits pages takes the release's lock.
-		unlock(pages, offset: pagesReleaseLockOffset)
-		pagesRefused(noArena, errno: unused, reason: unusedRefused)
-	end 'refused'
+	if unused != 0 then pagesRefused(noArena, errno: unused, reason: unusedRefused)
 	lock(pages, offset: pagesLockOffset)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
 	setBits(arena, bitmap: bitmapReleased, first: first, count: count, value: true)
@@ -702,7 +715,7 @@ function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, m
 	if first < __Raw.loadWord(arena, offset: arenaHintOffset) 'lower'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: first)
 	end 'lower'
-	__Raw.storeWord(pages, offset: pagesAwayOffset, value: 0)
+	_ = addWord(pages, offset: pagesAwayOffset, change: __Raw.wrappingSub(0, right: committed))
 	_ = addWord(pages, offset: pagesReleasePiecesOffset, change: 1)
 	given = __Raw.wrappingAdd(given, right: committed)
 	return true
@@ -720,47 +733,53 @@ function holdPieceAway()
 	if hold != 0 then _ = __Raw.callCode1(hold, arg1: context)
 end 'holdPieceAway'
 
-// pieceAwayHold is testHoldPieceAway's hold of the thread whose context it is given.
+// pieceAwayHold is testHoldPieceAway's hold of the thread whose context it is given. It holds one release at a time, so that a
+// test can have another release give back a piece beside the one held.
 function pieceAwayHold(context Count) returns Count
-	_ = holdAt(__Raw.loadWord(context, offset: contextSchedulerOffset), hold: testHoldPieceAway, mark: testPieceAwayHeld, bits: testPieceAwayHeld, value: 0, blocking: false)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if not testHeld(scheduler, bits: testPieceAwayHeld) then _ = holdAt(scheduler, hold: testHoldPieceAway, mark: testPieceAwayHeld, bits: testPieceAwayHeld, value: 0, blocking: false)
 	return 0
 end 'pieceAwayHold'
 
-// takePiece finds the next piece a release gives back, under the lock, and says whether there is one, as Go's
-// findScavengeCandidate (mgcscavenge.go) does from the highest address down: the highest neighbouring groups below the group
-// below of an arena that may go back (where aged says so, only those with no page freed lately, freedLately), at most
-// releasePiecePages, in that arena or the next that has one, while the committed free pages are above goal. It leaves arena
-// and below at the place the next piece is looked for, so a walk examines no group twice. It examines only the groups whose
-// releasable bit is set, so a release costs the groups it may give back, not the arena's size: it runs on every run that
-// commits pages.
+// takePiece looks for the next piece a release gives back, in one hold of the lock, and says whether the release goes on, from
+// the highest address down as Go's findScavengeCandidate (mgcscavenge.go) does: the highest neighbouring groups below the group
+// below of an arena that may go back (where aged says so, only those with no page freed lately, freedLately), while the
+// committed free pages are above goal. A hold examines at most releasePiecePages pages of groups of one arena, as Go's
+// scavengeOne looks at one chunk, so a release over pages all freed lately holds the lock no longer at a time than one that
+// gives pages back: a hold that finds none leaves first noPage. It leaves arena and below at the place the next hold looks from,
+// so a release examines no group twice. It examines only the groups whose releasable bit is set, so a release costs the groups
+// it may give back, not the arena's size: it runs on every run that commits pages.
 function takePiece(pages Count, goal Count, aged bool, mutates arena Count, mutates below Count, sets first Count, sets past Count) returns bool
 	first = noPage
 	past = noPage
 	let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
+	if retained <= goal then return false
+	let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
 	var committed = 0 as Count
-	while arena != noArena and retained > goal 'arenas'
-		let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
-		var group = highestReleasable(arena, below: below)
-		while group != noReleasable and __Raw.wrappingSub(retained, right: committed) > goal 'groups'
-			let at = groupPage(group, span: span)
-			let top = __Raw.wrappingAdd(at, right: span)
-			if first != noPage and (top != first or __Raw.wrappingSub(past, right: at) > releasePiecePages) then break 'groups'
-			_ = addWord(pages, offset: pagesReleaseVisitsOffset, change: 1)
-			below = group
-			if not aged or not freedLately(arena, first: at, count: span) 'takes'
-				if first == noPage then past = top
-				first = at
-				committed = __Raw.wrappingAdd(committed, right: __Raw.wrappingSub(span, right: countBits(arena, bitmap: bitmapReleased, first: at, count: span)))
-			end 'takes' else if first != noPage 'apart'
-				break 'groups'
-			end 'apart'
-			group = highestReleasable(arena, below: below)
-		end 'groups'
-		if first != noPage then return true
+	var examined = 0 as Count
+	var group = highestReleasable(arena, below: below)
+	while group != noReleasable and examined < releasePiecePages and __Raw.wrappingSub(retained, right: committed) > goal 'groups'
+		let at = groupPage(group, span: span)
+		let top = __Raw.wrappingAdd(at, right: span)
+		if first != noPage and top != first then break 'groups'
+		_ = addWord(pages, offset: pagesReleaseVisitsOffset, change: 1)
+		examined = __Raw.wrappingAdd(examined, right: span)
+		below = group
+		if not aged or not freedLately(arena, first: at, count: span) 'takes'
+			if first == noPage then past = top
+			first = at
+			committed = __Raw.wrappingAdd(committed, right: __Raw.wrappingSub(span, right: countBits(arena, bitmap: bitmapReleased, first: at, count: span)))
+		end 'takes' else if first != noPage 'apart'
+			break 'groups'
+		end 'apart'
+		group = highestReleasable(arena, below: below)
+	end 'groups'
+	if first == noPage and group == noReleasable 'next'
 		arena = arenaAfter(arena)
-		if arena != noArena then below = groupCount(arena)
-	end 'arenas'
-	return false
+		if arena == noArena then return false
+		below = groupCount(arena)
+	end 'next'
+	return true
 end 'takePiece'
 
 // freedLately is whether a page of count from first was freed since the release pass before the one under way began.
@@ -782,12 +801,12 @@ function scavengeNow(pages Count) returns Count
 	while __Raw.loadWord(pages, offset: pagesPassStateOffset) != passStateIdle 'finish'
 		let underWay = __Raw.loadWord(pages, offset: pagesPassNumberOffset)
 		unlock(pages, offset: pagesLockOffset)
-		_ = runPass(pages, number: underWay, waits: true, given: given)
+		_ = runPass(pages, number: underWay, inRound: false, given: given)
 		lock(pages, offset: pagesLockOffset)
 	end 'finish'
 	let number = beginPass(pages, state: passStateUntimed, goal: 0, timedAt: passUntimed)
 	unlock(pages, offset: pagesLockOffset)
-	_ = runPass(pages, number: number, waits: true, given: given)
+	_ = runPass(pages, number: number, inRound: false, given: given)
 	return runBytes(given)
 end 'scavengeNow'
 

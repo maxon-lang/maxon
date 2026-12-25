@@ -1,0 +1,82 @@
+// A release for growth gives back as many committed free pages as the run that grew the heap committed, whatever other threads
+// free while it has a piece away. On a page heap of its own, which is marked monitored so that no free makes a pass, two runs of
+// 512 pages are freed, and a thread of the test takes a run longer than either, so it comes from pages never used. Its release
+// for that growth is held by testHoldPieceAway with its first piece away, the higher run, and main frees 4000 pages meanwhile.
+// The release then gives back the rest of what the run grew by, and no more.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> committed free pages while the piece is away 512
+//> committed free pages after the release 4504
+// unsupported-targets: wasm32-wasi
+
+let testFreedPages = 512 as Count
+
+let testGrownPages = 520 as Count
+
+let testMeanwhilePages = 4000 as Count
+
+// A live run of this many pages keeps two freed runs apart.
+let testApartPages = 8 as Count
+
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
+
+// The record the thread shares with main: the page heap and the gate it starts at.
+let sharedPagesOffset = 0 as Count
+
+let sharedGoOffset = 8 as Count
+
+let sharedBytes = 16 as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
+end 'testRun'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let pages = newArena(noArena, count: 1)
+	pagesMonitored(pages)
+	// The pages from the header's end to a group's start, so that each run below starts one.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header))
+	let meanwhile = testRun(pages, count: testMeanwhilePages)
+	_ = testRun(pages, count: testApartPages)
+	let low = testRun(pages, count: testFreedPages)
+	_ = testRun(pages, count: testApartPages)
+	let high = testRun(pages, count: testFreedPages)
+	_ = testRun(pages, count: testApartPages)
+	pageFree(pages, run: low, count: testFreedPages)
+	pageFree(pages, run: high, count: testFreedPages)
+	let shared = alloc(sharedBytes)
+	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	holdMonitor(scheduler)
+	let thread = startTestThread(scheduler, code: __Raw.codeAddress("grower"), argument: shared)
+	testHoldsChange(scheduler, clear: testPieceAwayHeld, add: testHoldPieceAway)
+	__Raw.storeRelease(shared, offset: sharedGoOffset, value: set)
+	testStateChanged(scheduler)
+	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
+	let during = __Raw.loadAcquire(pages, offset: pagesRetainedOffset)
+	pageFree(pages, run: meanwhile, count: testMeanwhilePages)
+	testHoldsChange(scheduler, clear: testHoldPieceAway, add: 0)
+	awaitStopped(thread)
+	releaseMonitor(scheduler)
+	free(shared)
+	print("committed free pages while the piece is away {during}\n")
+	print("committed free pages after the release {__Raw.loadAcquire(pages, offset: pagesRetainedOffset)}\n")
+	return 0
+end 'main'
+
+function grower(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedGoOffset))
+	_ = testRun(pages, count: testGrownPages)
+	endTestThread(context)
+	return 0
+end 'grower'

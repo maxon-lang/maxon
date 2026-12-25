@@ -1,0 +1,97 @@
+// A release pass of the monitor's goes back a piece a round, and every round that leaves it under way says so and that the next
+// is due at once. The test is the monitor, at a clock of its own, on a page heap of its own with a slice of no time, so that each
+// round takes one step of the pass. A run of more than four pieces is freed beside a live one. The first pass leaves it, and
+// each of its rounds examines no more than a piece of groups. The rounds of the second give it back down to a tenth of the pages
+// in use. Its rounds after the first come a period and more after it began, and none begins a trim of the central record, which
+// would write the key that the test leaves in its place.
+// expect-scheduler: none
+//> no round of the pass that ages the freed run examined more than a piece of groups true
+//> the pass that ages the freed run gave back none of it true
+//> the pass took at least five rounds true
+//> each round that left it under way gave back one piece true
+//> no round gave back more than a piece true
+//> no page was away between rounds true
+//> every round said whether the pass was under way, and that the next was due at once true
+//> it ended with a tenth of the pages in use committed and free true
+//> the pass is timed at its start true
+//> no round of it began a trim true
+
+let testStart = 5000000000 as Count
+
+let testFreedPages = 4 * releasePiecePages + 100
+
+// With the central record's page, a tenth of the pages in use that leaves whole release groups of the freed run to give back,
+// for a system page of any size up to 64 KB.
+let testLivePages = 525 as Count
+
+let testRoundNanos = 20000 as Count
+
+let testLeastRounds = 5 as Count
+
+// A key that a trim's beginning writes over.
+let testUnbegunKey = 1 as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
+end 'testRun'
+
+function testWord(pages Count, offset Count) returns Count
+	return __Raw.loadWord(pages, offset: offset)
+end 'testWord'
+
+function main() returns ExitCode
+	let pages = newPageHeap()
+	pagesMonitored(pages)
+	__Raw.storeWord(pages, offset: pagesRoundSliceOffset, value: 0)
+	let freed = testRun(pages, count: testFreedPages)
+	_ = testRun(pages, count: testLivePages)
+	if pagesTick(pages, now: testStart) then panic("the first round, which starts the period, left work under way")
+	pageFree(pages, run: freed, count: testFreedPages)
+	let committed = testWord(pages, offset: pagesRetainedOffset)
+	let aging = testStart + scavengePeriodNanos
+	var now = aging
+	var walking = true
+	var bounded = true
+	while walking 'aging'
+		let visits = testWord(pages, offset: pagesReleaseVisitsOffset)
+		walking = pagesTick(pages, now: now)
+		let groups = __Raw.wrappingSub(testWord(pages, offset: pagesReleaseVisitsOffset), right: visits)
+		if groups > releasePiecePages shr testWord(pages, offset: arenaGroupShiftOffset) then bounded = false
+		now = __Raw.wrappingAdd(now, right: testRoundNanos)
+	end 'aging'
+	print("no round of the pass that ages the freed run examined more than a piece of groups {bounded}\n")
+	print("the pass that ages the freed run gave back none of it {testWord(pages, offset: pagesRetainedOffset) == committed}\n")
+	let started = aging + scavengePeriodNanos
+	now = started
+	var rounds = 0 as Count
+	var onePiece = true
+	var withinPiece = true
+	var noneAway = true
+	var said = true
+	var more = true
+	while more 'rounds'
+		let retained = testWord(pages, offset: pagesRetainedOffset)
+		let pieces = testWord(pages, offset: pagesReleasePiecesOffset)
+		more = pagesTick(pages, now: now)
+		rounds = __Raw.wrappingAdd(rounds, right: 1)
+		if more and __Raw.wrappingSub(testWord(pages, offset: pagesReleasePiecesOffset), right: pieces) != 1 then onePiece = false
+		if __Raw.wrappingSub(retained, right: testWord(pages, offset: pagesRetainedOffset)) > releasePiecePages then withinPiece = false
+		if testWord(pages, offset: pagesAwayOffset) != 0 then noneAway = false
+		if more != (testWord(pages, offset: pagesPassStateOffset) == passStateTimed) then said = false
+		if more and pagesNextPass(pages, now: now) != now then said = false
+		if rounds == 1 'late'
+			__Raw.storeWord(pages, offset: pagesTrimKeyOffset, value: testUnbegunKey)
+			now = __Raw.wrappingAdd(now, right: scavengePeriodNanos)
+		end 'late'
+		now = __Raw.wrappingAdd(now, right: testRoundNanos)
+	end 'rounds'
+	print("the pass took at least five rounds {rounds >= testLeastRounds}\n")
+	print("each round that left it under way gave back one piece {onePiece}\n")
+	print("no round gave back more than a piece {withinPiece}\n")
+	print("no page was away between rounds {noneAway}\n")
+	print("every round said whether the pass was under way, and that the next was due at once {said}\n")
+	print("it ended with a tenth of the pages in use committed and free {testWord(pages, offset: pagesRetainedOffset) == retainGoal(pages)}\n")
+	print("the pass is timed at its start {testWord(pages, offset: pagesScavengedAtOffset) == started}\n")
+	print("no round of it began a trim {testWord(pages, offset: pagesTrimKeyOffset) == testUnbegunKey}\n")
+	return 0
+end 'main'

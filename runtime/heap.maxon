@@ -129,8 +129,8 @@ let trimPages = arenaPages
 // trimWaiterNanos bounds how long a trim waits between two holds of the central lock for a waiter to take it.
 let trimWaiterNanos = 100000 as Count
 
-// trimSliceNanos is how long a round of the monitor runs steps of a trim, Go's minScavWorkTime, for which its background scavenger
-// works at least before it paces itself (mgcscavenge.go).
+// trimSliceNanos is how long a round of the monitor runs steps of a trim, and how long it runs pieces of its release pass, Go's
+// minScavWorkTime, for which its background scavenger works at least before it paces itself (mgcscavenge.go).
 let trimSliceNanos = 1000000 as Count
 
 // What the trim under way does next (pagesTrimPhaseOffset): nothing, none being under way, count the slots above the marks, claim covered
@@ -1279,14 +1279,14 @@ end 'addCovered'
 
 // trimRound is the trim of the monitor's round (pagesTick), and says whether it leaves one under way: it goes on with the one that is,
 // or begins one where starts says that one is due. It runs a step, and more while the slice lasts
-// (pagesTrimSliceOffset): Go's sysmon wakes a goroutine for such work (bgscavenge), and here the monitor's other work waits for it.
+// (pagesRoundSliceOffset): Go's sysmon wakes a goroutine for such work (bgscavenge), and here the monitor's other work waits for it.
 // It waits for no other thread's trim, which would keep that work longer. Whether the trim pays (trimPays) shows only once its first
 // phase has counted what the record holds, so one that does not ends there, in the same round.
 function trimRound(pages Count, starts bool) returns bool
 	if not starts and not trimUnderWay(pages) then return false
 	if not tryLock(pages, offset: pagesTrimLockOffset) then return false
 	if starts and not trimUnderWay(pages) then beginTrim(pages)
-	let until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWord(pages, offset: pagesTrimSliceOffset))
+	let until = __Raw.wrappingAdd(monotonicNanos(), right: __Raw.loadWord(pages, offset: pagesRoundSliceOffset))
 	var more = trimUnderWay(pages)
 	while more 'steps'
 		trimStep(pages)

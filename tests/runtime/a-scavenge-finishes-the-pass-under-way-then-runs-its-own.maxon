@@ -1,6 +1,6 @@
 // A scavenge that finds a release pass under way finishes it and then runs one of its own, and neither gives back a page freed
 // after the pass under way began. On a page heap of its own, which is marked monitored so that no free makes a pass, a run of
-// 1500 pages is freed and aged by a scavenge, and a pass begun on it is left with one piece given back. Another run is freed, and
+// 1504 pages is freed and aged by a scavenge, and a pass begun on it is left with one piece given back. Another run is freed, and
 // the scavenge that follows gives back the rest of the first and keeps that one committed.
 // expect-scheduler: none
 //> the pass is under way after one piece true
@@ -9,9 +9,12 @@
 //> the run freed during that pass is still committed true
 //> no pass is under way and none is timed true
 
-let testLongPages = 1500 as Count
+let testLongPages = 1504 as Count
 
-let testLatePages = 100 as Count
+let testLatePages = 104 as Count
+
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
 
 function testRun(pages Count, count Count) returns Count
 	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
@@ -24,8 +27,9 @@ end 'testWord'
 function main() returns ExitCode
 	let pages = newArena(noArena, count: 1)
 	pagesMonitored(pages)
-	// The arena's header ends at an odd page, which this takes, so that each run below starts a release group.
-	_ = testRun(pages, count: 1)
+	// The pages from the header's end to a group's start, so that each run below starts one.
+	let header = headerPages(arenaPages)
+	_ = testRun(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header))
 	let long = testRun(pages, count: testLongPages)
 	let late = testRun(pages, count: testLatePages)
 	pageFree(pages, run: long, count: testLongPages)

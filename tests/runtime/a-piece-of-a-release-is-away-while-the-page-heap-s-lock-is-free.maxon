@@ -27,6 +27,9 @@ let testTakenPages = 7168 as Count
 // Longer than the pages left committed below the piece.
 let testFreshPages = 600 as Count
 
+// The largest release group, a system page of 64 KB.
+let testLargestGroup = 8 as Count
+
 // The record the thread shares with main: the page heap, the gate it starts at, where the freed runs end and what the second
 // scavenge gave back.
 let sharedPagesOffset = 0 as Count
@@ -45,6 +48,9 @@ function main() returns ExitCode
 	_ = schedPin()
 	let pages = newArena(noArena, count: testFreedPages)
 	pagesMonitored(pages)
+	// The pages from the header's end to a group's start, so that each run below starts one.
+	let header = headerPages(__Raw.loadWord(pages, offset: arenaPagesOffset))
+	_ = pageAlloc(pages, count: __Raw.wrappingSub(alignedUp(header, unit: testLargestGroup), right: header), zeroFrom: 0, zeroTo: 0)
 	let shared = alloc(sharedBytes)
 	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
 	holdMonitor(scheduler)
@@ -53,7 +59,6 @@ function main() returns ExitCode
 	__Raw.storeRelease(shared, offset: sharedGoOffset, value: set)
 	testStateChanged(scheduler)
 	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
-	// Nothing is allocated from the program's page heap until the hold ends: a release there would be held too.
 	let lockFree = tryLock(pages, offset: pagesLockOffset)
 	var away = false
 	var fresh = false
