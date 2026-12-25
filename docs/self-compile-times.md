@@ -1689,6 +1689,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 18:40:40 | 35f311d5 | A built-in that a bound reaches reads what a frozen argument holds | 458559 | 8961 | 7776 | 7320 | 21772196 | 1689.4 | 1776.8 | eric-pc x64-windows | Lint +59.8% since f6d02133 | 4476 | 105674 | 3.3 | 2.1 | 1.6 | 31415 | — | 216532051616 (index 93.234836, 64464625) |
 | 2026-12-25 18:42:54 | 2260ac38 | A seed gives the same random numbers on every target, and `Random` is a value beside it | 458570 | 8699 | 7774 | 7270 | 21772260 | 1684.5 | 1775.9 | eric-pc x64-windows | Lint +60.9% since f6d02133 | 4457 | 105782 | 1.0 | 1.5 | 1.8 | 31636 | — | 216102629930 (index 93.001463, 35f311d5) |
 | 2026-12-25 18:46:14 | c81952e6 | A library module that calls an extension's method without naming its module is told to name it, whatever the program reaches | 458609 | 8752 | 7549 | 7347 | 21773284 | 1691.8 | 1776.6 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4457 | 105782 | 3.4 | 1.7 | 1.7 | 31314 | — | 216525190507 (index 93.052750, 2260ac38) |
+| 2026-12-25 18:49:35 | d8dc037f | A closure assigns a captured variable by a tuple assignment, and E3186 advises fields only where some can be assigned | 458660 | 8660 | 8300 | 7339 | 21776036 | 1710.3 | 1801.2 | eric-pc x64-windows | Lint +59.4% since f6d02133 | 4461 | 105782 | 1.5 | 1.6 | 0.5 | 31348 | — | 216016539092 (index 92.911538, c81952e6) |
 
 ## Accepted rises
 
@@ -2537,6 +2538,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 18:40:40 | 35f311d5 | eric-pc x64-windows | 6 | 49506603 | 10731.9 | 14203 | 1114.9 | 1.998 | 2.29 | 1.87 | — | 32885917 | 2.000 |
 | 2026-12-25 18:42:54 | 2260ac38 | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14187 | 1117.5 | 1.998 | 2.05 | 1.83 | — | 32886106 | 2.000 |
 | 2026-12-25 18:46:14 | c81952e6 | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14078 | 1112.0 | 1.998 | 2.21 | 1.86 | — | 32886106 | 2.000 |
+| 2026-12-25 18:49:35 | d8dc037f | eric-pc x64-windows | 6 | 49506792 | 10731.9 | 14312 | 1116.6 | 1.998 | 2.19 | 1.85 | — | 32886106 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
