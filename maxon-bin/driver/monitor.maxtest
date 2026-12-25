@@ -1,0 +1,15 @@
+// The program that a monitor gives up reads its input, which the test holds open, and so would run on.
+let monitoredSource = "function main() returns ExitCode\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise return 3\n\treturn 0\nend 'main'\n"
+
+test 'a monitor that cannot follow its program ends it'
+	var made = TestDirectory.make("monitor", of: "gave-up")
+	let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
+	_ = buildStagedProgram(made, shared: shared, name: "monitored", source: monitoredSource, options: sharedBuildOptions(shared), what: "monitor")
+	let program = try FilePath.from(stagedExecutable(made.path, name: "monitored", target: hostTarget())) otherwise panic("monitor: the program has no path")
+	var child = try StreamingSubprocess.spawn(Executable.path(program), arguments: StringArray.create(0)) otherwise panic("monitor: the program did not start")
+	let opened = try child.openProcess() otherwise panic("monitor: the program cannot be opened")
+	monitorGaveUp(child)
+	try Expect.isTrue(try opened.hasEnded() otherwise false, message: "the program is over once the monitor has given it up")
+	opened.close()
+	made.ended()
+end 'a monitor that cannot follow its program ends it'

@@ -427,7 +427,11 @@
 		var there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		if there == 0 and looks 'look'
 			unlock(hub, offset: traceLockOffset)
-			traceLooked(hub)
+			while traceLooked(hub) 'hidden'
+				// The child is reaped before the mutex that its maker holds is free (traceTakerStopped).
+				mutexLock(hub, offset: traceMutexOffset)
+				mutexUnlock(hub, offset: traceMutexOffset)
+			end 'hidden'
 			lock(hub, offset: traceLockOffset)
 			there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		end 'look'
@@ -464,22 +468,26 @@
 	end 'traceAwaited'
 
 	// traceLooked takes every report that the kernel has now, and waits for none. It may be made by any thread and beside the taker, since
-	// each report it takes is kept for the trace that it is of. The child that ends the taker is the taker's. Where the sampler alone holds
+	// each report it takes is kept for the trace that it is of. The child that ends the taker is the taker's, and the kernel may give it
+	// first until it is reaped: the look says whether it ended there, with a report perhaps behind it. Where the sampler alone holds
 	// threads it takes nothing: an end taken here would have the thread's process collected while the sampler still holds it.
-	function traceLooked(hub Count)
-		if not traceTraces(hub) then return
+	function traceLooked(hub Count) returns bool
+		if not traceTraces(hub) then return false
 		let info = allocUncounted(linuxSiginfoBytes)
 		var looking = true
+		var hidden = false
 		while looking 'reports'
 			let found = traceePeeked(info, options: linuxWaitNoHang)
 			lock(hub, offset: traceLockOffset)
-			looking = found != 0 and found != noTraceeLeft and found != __Raw.loadWord(hub, offset: traceEnderOffset)
+			hidden = found != 0 and found == __Raw.loadWord(hub, offset: traceEnderOffset)
+			looking = found != 0 and found != noTraceeLeft and not hidden
 			let ended = looking and traceTakenIn(hub, tid: found)
 			if not looking then traceLookCounted(hub, empty: true)
 			unlock(hub, offset: traceLockOffset)
 			if ended then descendantReaped(found)
 		end 'reports'
 		freeUncounted(info)
+		return hidden
 	end 'traceLooked'
 
 	// traceTakerStarted starts the taker where a wait is listed and none runs, under the mutex, which a detach that ends the taker holds until

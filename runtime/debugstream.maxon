@@ -250,6 +250,9 @@ function dsAttach(state Count) returns Count
 		end 'refused'
 		__Raw.storeWord(state, offset: dsStateDoorName, value: dsDoorNameKept(viewOf(room, length: length, ascii: false)))
 		freeUncounted(room)
+		// A door that is there is opened now: a program that has used up its descriptors by its first ring could not open it then, and
+		// its reader would sleep on.
+		_ = dsDoorOpening(state)
 		return base
 	#endif
 	#if os(Wasi)
@@ -478,7 +481,7 @@ end 'dsCommit'
 		let state = dsState()
 		match dsDoorOpening(state) 'door'
 			held then dsRung(base, door: __Raw.loadAcquire(state, offset: dsStateDoor))
-			gone then return
+			gone then dsDoorAbandoned(state)
 			refused then _ = __Raw.compareExchange(base, offset: dsOffDoorFill, expected: 0, desired: wanted)
 		end 'door'
 	end 'dsRing'
@@ -495,8 +498,6 @@ end 'dsCommit'
 			let fd = dsFifoOpened(name, flags: dsDoorRingFlags)
 			if failed(fd) 'unopened'
 				let error = errnoOf(fd)
-				// A FIFO that nothing reads is what a killed reader left, since a reader arms only while it holds its end.
-				if error == dsNoReader then dsFifoUnlinked(name)
 				return DoorOpening.gone if error == dsNotThere or error == dsNoReader else DoorOpening.refused
 			end 'unopened'
 			// A door is kept as its fd and one, so that no fd reads as dsNoDoor.
@@ -505,9 +506,17 @@ end 'dsCommit'
 		return DoorOpening.held
 	end 'dsDoorOpening'
 
+	// dsDoorAbandoned removes the FIFO that a killed reader left: one that nothing reads as a ring is due, since a reader arms only while
+	// it holds its end.
+	function dsDoorAbandoned(state Count)
+		#if not os(Windows)
+			dsFifoUnlinked(__Raw.loadWord(state, offset: dsStateDoorName))
+		#endif
+	end 'dsDoorAbandoned'
+
 	// dsRung counts a ring and makes it: the count first, so that a reader the ring wakes reads it. A full FIFO (EAGAIN) holds
 	// rings the reader has not taken, which wake it; a FIFO its reader closed refuses the write (EPIPE), and raises nothing,
-	// since the runtime ignores SIGPIPE (reaperAtStart).
+	// since the runtime ignores SIGPIPE (reaperAtStart), and is removed.
 	function dsRung(base Count, door Count)
 		_ = __Raw.atomicAdd(base, offset: dsOffDoorRings, value: 1)
 		#if os(Windows)
@@ -520,6 +529,7 @@ end 'dsCommit'
 			while failed(written) and errnoOf(written) == dsInterrupted 'again'
 				written = sysWrite(fd, data: ring, length: doorRingBytes)
 			end 'again'
+			if failed(written) and errnoOf(written) == epipe then dsDoorAbandoned(dsState())
 		#endif
 	end 'dsRung'
 

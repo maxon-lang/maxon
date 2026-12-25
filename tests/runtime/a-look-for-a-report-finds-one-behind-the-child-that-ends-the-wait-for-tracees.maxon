@@ -1,0 +1,61 @@
+// A look of no time for a traced thread's report gives the report though the kernel gives first the child that is to end the wait for every
+// tracee (traceEnderMade), which the look leaves to the child's maker. The maker holds the trace's mutex until it has reaped the child, as a
+// detach does. The kernel goes through the children of a thread before its tracees, so the child that this thread makes comes first.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the kernel gives the child that ends the wait first: true
+//> the look found the thread's report: true
+
+function main() returns ExitCode
+	if not schedPin() then panic("main cannot keep its thread")
+	let child = testChild()
+	if failed(traceSeized(child, options: 0)) then panic("the child cannot be traced")
+	if failed(__Raw.syscall2(linuxSysKill, arg1: child, arg2: linuxSigstop)) then panic("the child takes no signal")
+	testReported(child)
+	let hub = traceHub()
+	mutexLock(hub, offset: traceMutexOffset)
+	traceEnderMade(hub)
+	let info = allocUncounted(linuxSiginfoBytes)
+	testEnded(__Raw.loadWord(hub, offset: traceEnderOffset), info: info)
+	let first = traceePeeked(info, options: linuxWaitNoHang)
+	freeUncounted(info)
+	print("the kernel gives the child that ends the wait first: {first == __Raw.loadWord(hub, offset: traceEnderOffset)}\n")
+	let look = async testLook(child)
+	Scheduler.yield()
+	traceEnderReaped(hub)
+	mutexUnlock(hub, offset: traceMutexOffset)
+	print("the look found the thread's report: {await look == child}\n")
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	_ = reaped(child, options: 0)
+	return 0
+end 'main'
+
+// testChild is a child that waits until it is killed.
+function testChild() returns Count
+	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+	if child == 0 'child'
+		while true 'untilKilled'
+			_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0)
+		end 'untilKilled'
+	end 'child'
+	return child
+end 'testChild'
+
+// testEnded returns once a child has ended, and leaves it to be reaped: its maker runs on as soon as the child has left its memory, before
+// the kernel has a report of it.
+function testEnded(child Count, info Count)
+	if failed(__Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: tracePeekOptions, arg5: noUsage)) then panic("the child that ends the wait cannot be waited for")
+end 'testEnded'
+
+// testReported returns once the kernel holds a report of the child, which it leaves there.
+function testReported(child Count)
+	let info = allocUncounted(linuxSiginfoBytes)
+	if traceePeeked(info, options: 0) != child then panic("another thread than the child reported")
+	freeUncounted(info)
+end 'testReported'
+
+function testLook(child Count) returns Count
+	var status = 0 as Count
+	return traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventNoDeadline, looks: true, leaves: false, cancels: false)
+end 'testLook'

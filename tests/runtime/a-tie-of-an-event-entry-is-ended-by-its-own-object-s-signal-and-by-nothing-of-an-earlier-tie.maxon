@@ -1,9 +1,10 @@
 // An event entry is tied to a waitable object anew for each park (eventObjectTied). A signal that stands before the tie ends the wait
-// at once, one that comes while the wait is parked ends it, and what an earlier tie brought, a kept event or a completion that a take
+// at once, and that wait alone, one that comes while the wait is parked ends it, and what an earlier tie brought, a kept event or a completion that a take
 // has yet to deliver, ends no later wait: after a signal that is taken back, a wait on the next tie runs to its deadline. A cancel ends
 // a parked wait and leaves the entry to be tied again, and the entry's end ends a parked wait and unties the object.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> a signal before the tie ended the wait
+//> waits past the first that one signal ended: 0
 //> a signal under the parked wait ended it
 //> waits that an earlier tie's signal ended: 0
 //> waits that an earlier tie's kept event ended: 0
@@ -25,6 +26,7 @@ function main() returns ExitCode
 	testTie(entry, object: object)
 	if testWait(entry) != eventReady then panic("a signalled object did not end the wait")
 	testWrite("a signal before the tie ended the wait\n")
+	testWrite("waits past the first that one signal ended: {testUnaskedWakes(entry)}\n")
 	testUnsignal(object)
 	testParkedThenSignalled(entry, object: object)
 	testWrite("a signal under the parked wait ended it\n")
@@ -64,11 +66,10 @@ function testStaleWakes(entry Count, object Count) returns Count
 	return stale
 end 'testStaleWakes'
 
-// testKeptWakes ties the entry to the signalled object, which keeps an event in the entry that no wait takes, and ties it anew.
+// testKeptWakes has an event come to the entry that no wait takes, which the entry keeps, and ties it anew.
 function testKeptWakes(entry Count, object Count) returns Count
-	testSignal(object)
 	testTie(entry, object: object)
-	testUnsignal(object)
+	_ = eventQueuedInto(entry, mode: eventRead, list: noGreen)
 	testTie(entry, object: object)
 	return testUnaskedWakes(entry)
 end 'testKeptWakes'

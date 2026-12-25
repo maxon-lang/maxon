@@ -104,7 +104,7 @@ reader's next arm resets it.
 The reader arms the word at offset 80 with the fill it wants a wake at, in bytes, then looks at the ring again, and waits
 only where the ring holds less than the fill or its oldest unread entry is uncommitted. A producer's commit loads the word;
 where it is armed and the unread bytes reach it, the producer that exchanges it for 0 rings, so one arm is rung at most
-once: it opens the doorbell on its first ring and keeps it, counts the ring at offset 88, and writes one byte to the FIFO or
+once: it opens the doorbell at its first event, or on its first ring where the reader had made none by then, and keeps it, counts the ring at offset 88, and writes one byte to the FIFO or
 sets the event. A commit while nothing is armed costs one acquire load. The arm and the look, and the commit and the load of
 the word, are sequentially consistent, so no entry is committed unseen by both sides. Opening, the exchange and the write
 take no lock and allocate nothing.
@@ -114,7 +114,8 @@ signal since the runtime ignores `SIGPIPE`), and one into a FIFO already holding
 that dies armed therefore costs its producer one ring. The reader removes the FIFO when the first ring reaches it, since the
 producer then holds it open, and on the drop of the doorbell otherwise. A reader that is killed before either leaves a FIFO
 that nothing reads: its producer removes it on the ring that finds it so, and where none rings the next publisher of the same
-name replaces it.
+name replaces it. A producer that cannot open the doorbell, since it has no file descriptor left, arms it again for its next
+commit; its reader wakes at that commit, once the doorbell opens, or at the program's end.
 
 The doorbell is the library tier's `__RingDoor` and `__RingWatch` (`stdlib/system/sharedmemory`); a watch's `untilFilled`
 waits for a fill, may be one member of an `awaitAny` and is awaited again after another member wins.
@@ -132,7 +133,7 @@ refuses a producer announcing another schema version. Only the program
 the monitor spawns reports into the ring; the processes that program starts report none.
 
 While the program runs, the monitor waits for the ring's doorbell, armed for any entry, and for the program's end, and drains
-the ring at each.
+the ring at each. It makes the doorbell before it starts the program, and ends the program where it cannot follow it.
 
 Each drain (`drainTrace` in `maxon-bin/debugger/stream.maxon`) reads the committed prefix of the ring one
 entry at a time (8-byte header, then payload, relying on tail padding and the 64 KiB reserve so no entry

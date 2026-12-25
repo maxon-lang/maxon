@@ -16,12 +16,10 @@ let monitorFailedExitCode = 2 as ExitCode
 
 // MonitorStop is why the monitor could not follow its program to its end.
 union MonitorStop implements Error
-	noDoor
 	unwatched(reason String)
 
 	function text() returns String
 		return match self 'stop'
-			noDoor gives "the debug stream's doorbell could not be made"
 			unwatched(reason) gives "the program's end could not be watched ({reason})"
 		end 'stop'
 	end 'text'
@@ -68,17 +66,27 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 		printError("{commandline.programName} {commandline.monitorCommandName}: the shared segment {name} could not be published ({e})\n")
 		return monitorFailedExitCode
 	end 'noRing'
+	#if not bootstrap(true)
+		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
+			printError("{commandline.programName} {commandline.monitorCommandName}: the doorbell of the debug stream's segment {name} could not be made ({e})\n")
+			return monitorFailedExitCode
+		end 'noDoor'
+	#endif
 	var child = try projectfile.spawnForwarded(path, arguments: arguments, environment: debugger.streamEnvironment(name), directory: WorkingDirectory.inherit, input: input) otherwise (e) 'unstarted'
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'unstarted'
-	var fault = try followedToExit(child, segment: segment, names: names, filter: filter) otherwise (e) 'unfollowed'
-		child.release()
-		printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
-		return monitorFailedExitCode
-	end 'unfollowed'
+	#if bootstrap(true)
+		var fault = followedToExit(child, segment: segment, names: names, filter: filter)
+	#else
+		var fault = try followedToExit(child, door: door, segment: segment, names: names, filter: filter) otherwise (e) 'unfollowed'
+			monitorGaveUp(child)
+			printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
+			return monitorFailedExitCode
+		end 'unfollowed'
+	#endif
 	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'failed'
-		child.release()
+		monitorGaveUp(child)
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'failed'
@@ -90,6 +98,12 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	end 'fault'
 end 'monitorCommand'
 
+// monitorGaveUp ends the program of a monitor that cannot follow it, which would run on with nobody to end it.
+function monitorGaveUp(mutates child StreamingSubprocess)
+	_ = child.endTree()
+	child.release()
+end 'monitorGaveUp'
+
 // drainedRunning prints what the ring holds of a program that still runs, and gives the count of its lines.
 function drainedRunning(mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Count throws debugger.TraceFault
 	let drain = try debugger.drainTrace(segment, names: names, ended: false, filter: filter)
@@ -100,7 +114,7 @@ end 'drainedRunning'
 #if bootstrap(true)
 	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
 	// stopped the reading, if one did.
-	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
+	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault
 		var fault as Option with debugger.TraceFault
 		fault = Option.none
 		while not hasEnded(child) 'running'
@@ -136,8 +150,7 @@ end 'drainedRunning'
 
 	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
 	// stopped the reading, if one did. A ring whose reading faulted is read no more, and its doorbell is not waited for.
-	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
-		let door = try __RingDoor.open(segment) otherwise throw MonitorStop.noDoor
+	function followedToExit(mutates child StreamingSubprocess, door __RingDoor, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
 		let watched = try child.openProcess() otherwise (e) 'unopened'
 			throw MonitorStop.unwatched("{e.name}")
 		end 'unopened'

@@ -2,14 +2,17 @@
 // of its input asks for and says so, so that each look at the ring and each ring of the doorbell has a known number of entries
 // behind it.
 
-// doorProducerSource writes, for each line of its input that is a number, that many log texts, and answers written once it has.
-let doorProducerSource = "typealias Count = int(0 to u32.max)\n\n// told writes the entries a line of the input asks for, and says whether it asked for any.\nfunction told(text String) returns bool\n\tlet entries = try Count.fromString(text) otherwise return false\n\tfor _ in 0 upto entries 'entries'\n\t\t__DebugStream.text(1, 2, 1, \"door\")\n\tend 'entries'\n\tprint(\"written\\n\")\n\treturn true\nend 'told'\n\nfunction main() returns ExitCode\n\tvar input = Console.stdin()\n\twhile true 'commands'\n\t\tlet read = try input.readLine() otherwise return 3\n\t\tlet goes = match read 'read'\n\t\t\tline(text) gives told(text)\n\t\t\tended gives false\n\t\tend 'read'\n\t\tif not goes then return 0\n\tend 'commands'\n\treturn 0\nend 'main'\n"
+// doorProducerSource writes, for each line of its input that is a number, that many log texts, and answers written once it has. At the
+// line `full` it opens files until the system gives it no more.
+let doorProducerSource = "typealias Count = int(0 to u32.max)\n\n// told writes the entries a line of the input asks for, and says whether it asked for any.\nfunction told(text String) returns bool\n\tlet entries = try Count.fromString(text) otherwise return false\n\tfor _ in 0 upto entries 'entries'\n\t\t__DebugStream.text(1, 2, 1, \"door\")\n\tend 'entries'\n\tprint(\"written\\n\")\n\treturn true\nend 'told'\n\n// served answers the lines of the input to their end.\nfunction served(mutates input StdinReader) returns ExitCode\n\twhile true 'commands'\n\t\tlet read = try input.readLine() otherwise return 3\n\t\tlet asked = match consumes read 'read'\n\t\t\tline(text) gives text\n\t\t\tended gives \"end\"\n\t\tend 'read'\n\t\tif asked == \"full\" then return full(input)\n\t\tif not told(asked) then return 0\n\tend 'commands'\n\treturn 0\nend 'served'\n\n// full holds a file open in each of its calls until the system refuses one, and answers the rest of the input there.\nfunction full(mutates input StdinReader) returns ExitCode\n\tlet path = try FilePath.from(\"/dev/null\") otherwise panic(\"no path\")\n\tlet file = try File.openRead(path) otherwise 'refused'\n\t\tprint(\"written\\n\")\n\t\treturn served(input)\n\tend 'refused'\n\tlet code = full(input)\n\ttry file.source.close() otherwise return 4\n\treturn code\nend 'full'\n\nfunction main() returns ExitCode\n\tvar input = Console.stdin()\n\treturn served(input)\nend 'main'\n"
 
 let doorProducerName = "door-producer"
 
 let doorProducerAnswer = "written"
 
 let doorProducerEnd = "end"
+
+let doorProducerFull = "full"
 
 // The header's words of the doorbell (docs/internals/debug-stream.md).
 let doorWriteCursorWord = 24 as SegmentOffset
@@ -29,10 +32,18 @@ let doorArrivalSerial = 434 as SegmentSerial
 
 let doorDroppedSerial = 435 as SegmentSerial
 
+let doorFullSerial = 436 as SegmentSerial
+
 // The fill the counting test arms: this many of the producer's entries, and the entries it writes past that.
 let doorFillEntries = 10 as Count
 
 let doorPastEntries = 5 as Count
+
+// DoorFiles is how many files a producer may open: what the system lets any program, or few.
+enum DoorFiles
+	every
+	few
+end 'DoorFiles'
 
 // DoorRun is a producer that runs on a segment of its own, held at its input.
 type DoorRun is noncopyable
@@ -40,7 +51,7 @@ type DoorRun is noncopyable
 	export var child as StreamingSubprocess
 	export var answers as ChildOutputReader
 
-	static function start(made TestDirectory, serial SegmentSerial) returns DoorRun
+	static function start(made TestDirectory, serial SegmentSerial, files DoorFiles = DoorFiles.every) returns DoorRun
 		let published = segmentName(serial)
 		var segment = try debugger.publishTraceSegment(published) otherwise panic("ring door: the segment {published} could not be published")
 		let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
@@ -48,8 +59,9 @@ type DoorRun is noncopyable
 		options.debugStream = true
 		_ = buildStagedProgram(made, shared: shared, name: doorProducerName, source: doorProducerSource, options: options, what: "ring door")
 		let exe = stagedExecutable(made.path, name: doorProducerName, target: hostTarget())
-		let program = try FilePath.from(exe) otherwise panic("ring door: {exe} is not a path")
-		var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(program), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.inherit, environment: debugger.streamEnvironment(published)) otherwise panic("ring door: the producer did not start")
+		let program = try FilePath.from(exe.clone() if files == DoorFiles.every else "/bin/sh") otherwise panic("ring door: {exe} is not a path")
+		let arguments = StringArray.create(0) if files == DoorFiles.every else ["-c", "ulimit -n 64; exec \"$0\"", exe]
+		var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(program), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: debugger.streamEnvironment(published)) otherwise panic("ring door: the producer did not start")
 		let answers = try child.takeStdout() otherwise panic("ring door: the producer's output cannot be taken")
 		return DoorRun{segment: segment, child: child, answers: answers}
 	end 'start'
@@ -183,6 +195,24 @@ end 'an entry committed between the last look and the wait is read, and a ring t
 		if run.rings() != 0 then panic("ring door: the producer counted a ring of a FIFO that nothing reads")
 		requireCount(run.drained(), expected: 1, what: "the entry past a FIFO that nothing reads")
 	end 'requireLeftoverRemoved'
+#endif
+
+#if os(Linux) or os(macOS)
+	test 'a producer that has no file left to open rings the doorbell that was there before its first event'
+		var made = TestDirectory.make("ring-door", of: "full")
+		var run = DoorRun.start(made, serial: doorFullSerial, files: DoorFiles.few)
+		let door = openedDoor(run.segment)
+		let watch = door.watch()
+		run.write(1)
+		requireCount(run.drained(), expected: 1, what: "the entry that no reader waits for")
+		try run.child.writeStdinLine(doorProducerFull) otherwise panic("ring door: the producer cannot be told to open files")
+		requireAnswered(lineOf(run.answers, what: "ring door producer's answer"))
+		if not watch.arm(1) then panic("ring door: an empty ring holds an entry")
+		run.write(1)
+		run.requireRings(1, what: "a producer with no file left to open")
+		run.finish(1, what: "the entry that rang")
+		made.ended()
+	end 'a producer that has no file left to open rings the doorbell that was there before its first event'
 #endif
 
 // armedDoorDropped arms a doorbell, takes one ring of it, and drops it, giving the watch that outlives it.
