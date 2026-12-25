@@ -1662,6 +1662,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 15:09:54 | 503bd965 | A closure that reads the self of an array sees the array that a push puts there | 456122 | 8539 | 7323 | 7222 | 21587364 | 1702.3 | 1788.5 | eric-pc x64-windows | Lint +59.6% since f6d02133 | 4370 | 105194 | 1.8 | 2.5 | 1.2 | 31205 | — | 214244080615 (index 92.527998, 7c4c879b) |
 | 2026-12-25 15:10:51 | 67a2494f | A foreign library that ends the thread of its call ends its worker, whatever other threads it has | 456295 | 8551 | 7478 | 7377 | 21591972 | 1681.6 | 1767.1 | eric-pc x64-windows | Lint +59.6% since f6d02133 | 4440 | 105281 | 1.4 | 2.2 | 0.3 | 31231 | — | 214380783412 (index 92.544171, per 1000 lines) |
 | 2026-12-25 15:20:56 | 4993bcd5 | On Windows a debugger that a signal ends has its program gone before it exits | 456295 | 8595 | 7413 | 7233 | 21593892 | 1683.2 | 1770.2 | eric-pc x64-windows | Lint +59.0% since f6d02133 | 4429 | 105414 | 1.7 | 1.8 | 1.2 | 31114 | — | 214357974192 (index 92.541923, 67a2494f) |
+| 2026-12-25 15:24:04 | 8f2cb013 | A caller of a function whose end an error left unknown is not refused a missing return | 456401 | 8644 | 7420 | 7397 | 21597796 | 1682.6 | 1769.5 | eric-pc x64-windows | Lint +58.5% since f6d02133 | 4411 | 105414 | 2.8 | 0.7 | 1.5 | 31021 | — | 214234952050 (index 92.622541, 4993bcd5) |
 
 ## Accepted rises
 
@@ -2483,6 +2484,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 15:09:54 | 503bd965 | eric-pc x64-windows | 6 | 49422776 | 10726.9 | 14125 | 1123.3 | 1.998 | 2.25 | 1.86 | — | 32844999 | 2.000 |
 | 2026-12-25 15:10:51 | 67a2494f | eric-pc x64-windows | 6 | 49426177 | 10727.2 | 14343 | 1107.0 | 1.998 | 2.35 | 1.89 | — | 32845005 | 2.000 |
 | 2026-12-25 15:20:56 | 4993bcd5 | eric-pc x64-windows | 6 | 49443284 | 10730.0 | 13843 | 1118.7 | 1.998 | 2.28 | 1.86 | — | 32845005 | 2.000 |
+| 2026-12-25 15:24:04 | 8f2cb013 | eric-pc x64-windows | 6 | 49443751 | 10730.4 | 14031 | 1108.9 | 1.998 | 2.07 | 1.82 | — | 32845469 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
