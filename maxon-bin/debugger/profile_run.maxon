@@ -405,7 +405,7 @@
 			if exiting then return Option.none
 			var module = Option.none as Option with String
 			if walked.physical.count() == 0 then module = self.moduleHolding(walked.pc)
-			return Option.some(namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, thread: thread, module: module))
+			return Option.some(namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, outermost: walked.outermost.clone(), thread: thread, module: module))
 		end 'stackOf'
 
 		// walked is the walk of the held thread, which it leaves held.
@@ -419,10 +419,12 @@
 			var memory = HeldMemory.over(process, held: held)
 			memory.copyStack(seed.sp, keptAt: walk.keptReturnAt(memory, base: countOption(base)))
 			let physical = walk.frames(memory, code: code, seed: seed, base: countOption(base))
+			// Read while the thread is held, with the walk: the records of its stacks say where the outermost frame stands.
+			let outermost = walk.outermostPlace(memory, base: countOption(base), thread: thread, physical: physical)
 			var given = memory.process
 			self.processCell.fill(given)
 			holding.fill(memory.held)
-			return HeldWalk.of(seed.pc, physical: physical)
+			return HeldWalk.of(seed.pc, physical: physical, outermost: outermost)
 		end 'walked'
 
 		// parks is whether a walk stands in the runtime's park of a thread, at any depth below the system's wait it calls.
@@ -608,9 +610,11 @@
 	type HeldWalk
 		var pc as Count
 		var physical as PhysicalFrames
+		// outermost is where the outermost frame stands, none for a walk of no frame.
+		var outermost as Option with StackPlace
 
-		static function of(pc Count, consumes physical PhysicalFrames) returns HeldWalk
-			return HeldWalk{pc: pc, physical: physical}
+		static function of(pc Count, consumes physical PhysicalFrames, consumes outermost Option with StackPlace) returns HeldWalk
+			return HeldWalk{pc: pc, physical: physical, outermost: outermost}
 		end 'of'
 	end 'HeldWalk'
 
