@@ -196,7 +196,7 @@ Left out: Go's adaptive first size, until a figure asks for it.
 | doubling up to 256 MiB, time and peak memory | nothing now: M2 is settled without it | not measured |
 | a call at a block's edge | worst case of areas | not yet measured |
 | clock read and 1-byte write, before and after P1 | P1 on the hottest host calls | x64 Windows 11, ns for each: a call of nothing 1.35 to 4.6, a clock read 27.5 to 30.1, a 1-byte write 310 to 317, so about 3 ns for each host call |
-| x28 reserved: spills, text, self compile on arm64 | the arm64 limit word | no program that compiles today is refused; the compiler for arm64 Linux has 31% more spills (19,715 to 25,778) and 0.11% less text; the time is not measured |
+| x28 reserved: spills, text, self compile on arm64 | the arm64 limit word | no program that compiles today is refused; the compiler for arm64 Linux has 31% more spills (19,715 to 25,778) and 0.11% less text; no difference in time on an Apple M3 |
 
 The chain depth is counted for x64 Linux only; the other targets are counted in P4, where the link refuses a chain too deep; P1 and arm64 need theirs before their pieces.
 
@@ -348,6 +348,6 @@ Probed since: taking x28 from arm64's allocator, and the growth of the text; see
 
 **2026-12-25, from the probes of x28 and of the text's size.**
 
-1. **x28 is reserved on arm64.** No program refuses to compile for it (E5001) that compiles today: 37 programs, 775 spec tests and 21 cases of hot loops, for Linux and macOS. One case that pins how many values a loop must lose says ten where it said nine. What it costs in time is measured on an arm64 host before P4 lands.
+1. **x28 is reserved on arm64.** No program refuses to compile for it (E5001) that compiles today: 37 programs, 775 spec tests and 21 cases of hot loops, for Linux and macOS. One case that pins how many values a loop must lose says ten where it said nine. It costs no time that shows: on an Apple M3, a quiet machine and 7 rounds, nbody, fannkuch-redux, spectral-norm, binary-trees, four concurrency programs and the compiler's check of itself are within 1% with and without it.
 2. **The text of the compiler**, with the check in its record form, the areas, and the checks that the 128-byte rule cuts taken out by count: +5.50% on x64 Linux and +6.50% on x64 Windows.
 3. **On Windows the image keeps the offset of the running stack's slot with the start of the TEB's slots (0x1480) added.** The read is then shorter, and the growth 5.87%, computed. Short branches where they reach would save 0.13 points more. The chain limit stays 128.
