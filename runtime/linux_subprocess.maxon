@@ -86,7 +86,12 @@
 	// The place of the wait for the run on the list of the waits for reports of traced threads (traceRunListed).
 	let runTraceWaiterOffset = (runTreeWalkedOffset + wordBytes) as Count
 
-	let runRecordBytes = (runTraceWaiterOffset + traceWaiterBytes) as Count
+	// The list of the fds that the run's child keeps (keepInChild), or noKeptFds.
+	let runKeptFdsOffset = (runTraceWaiterOffset + traceWaiterBytes) as Count
+
+	let runRecordBytes = (runKeptFdsOffset + wordBytes) as Count
+
+	let noKeptFds = 0 as Count
 
 	let pipeFdsBytes = 8
 
@@ -142,6 +147,20 @@
 	function relayFd(run Count, reaperEnd bool) returns Count
 		return pipeFd(fieldAt(run, offset: runRelayOffset), writeEnd: reaperEnd)
 	end 'relayFd'
+
+	// keepInChild names the fds that the child of a run not yet started keeps through every execve of its start, as Go's
+	// Cmd.ExtraFiles hands a child files besides its streams, their close-on-exec flag cleared in the child alone
+	// (forkAndExecInChild1): a list of their count and then each, the caller's, read until the start returns. Go renumbers them
+	// from 3; here each keeps its number, since the reaper's own fds are among those. So each is above the standard streams, which
+	// both steps place over, and closed on exec, so that no other run's child gets it. The child gets them open on exec.
+	function keepInChild(run Count, list Count)
+		for at in 1 upto __Raw.wrappingAdd(wordAt(list, offset: 0), right: 1) 'listed'
+			let fd = wordAt(list, offset: wordsBytes(at))
+			let flags = __Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags)
+			if fd < standardStreams or flags != linuxFdCloseOnExec then panic("a run's child can keep only an open fd above the standard streams that is closed on exec")
+		end 'listed'
+		__Raw.storeWord(run, offset: runKeptFdsOffset, value: list)
+	end 'keepInChild'
 
 	// launchChild makes the child of a run that startChild filled, of the program's path, the vector of the arguments, the
 	// zero-terminated directory unless it is noDirectory and the vector of the environment: an attached run's through its reaper,
@@ -436,7 +455,8 @@
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
 	// places none, and keeps the relay, the program's pidfd and the fds of the child's streams open at their numbers instead, so
-	// that the streams of the reaper itself never hold them. The clone of the reaper or the launcher does nothing else: the starter's
+	// that the streams of the reaper itself never hold them. Either clone of the program keeps the fds of the run's list too
+	// (keepListedFds). The clone of the reaper or the launcher does nothing else: the starter's
 	// own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
 	//
 	// The child shares its parent's memory and runs on its stack below the frame of cloneExec, while the parent's thread waits in the
@@ -474,6 +494,7 @@
 				if fd != noFd then keepOnExec(run, fd: fd)
 			end 'streams'
 		end 'kept'
+		if kind != launchReaped then keepListedFds(run)
 		if kind == launchReaped and wordAt(run, offset: runTracedOffset) != unset then awaitTracer(run)
 		if givenMask(run) then handedSignals(run)
 		var mask = execMask(run, kind: kind)
@@ -539,6 +560,16 @@
 	function keepOnExec(run Count, fd Count)
 		failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
 	end 'keepOnExec'
+
+	// keepListedFds keeps the fds of the run's list (keepInChild) past the execve of a clone of the program's. The reaper's clone has
+	// nothing to do for them: they reach the reaper open on exec, and its child with it.
+	function keepListedFds(run Count)
+		let list = wordAt(run, offset: runKeptFdsOffset)
+		if list == noKeptFds then return
+		for at in 1 upto __Raw.wrappingAdd(wordAt(list, offset: 0), right: 1) 'listed'
+			keepOnExec(run, fd: wordAt(list, offset: wordsBytes(at)))
+		end 'listed'
+	end 'keepListedFds'
 
 	// awaitTracer holds the reaped clone of a traced run before its execve until the run's thread traces it (tracedStart): it sends
 	// the run its pid (HELD) down the reaper's end of the relay, which the reaper, waiting in this clone, does not read, and reads the

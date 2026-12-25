@@ -1,0 +1,191 @@
+// A Linux run that names descriptors (keepInChild) hands them to its child at their numbers, through the reaper's exec and the
+// child's, and no other descriptor that is closed on exec; a detached start hands them over its one exec. A child exits with the set
+// of the probed descriptors it holds, a bit each from the first, and writes a byte down each: the first two are pipes that runs
+// name, the third one that no run names. Once the program closes its write ends, each pipe ends though every run's reaper is
+// still there, so no reaper holds one.
+// with: runtime/members
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> a detached child of a run that names two descriptors:
+//>   the first named pipe: 1 bytes, then its end
+//>   the second named pipe: 1 bytes, then its end
+//>   the pipe no run names: 0 bytes, then its end
+//> the descriptors held by children of runs started at once:
+//>   naming two: 3
+//>   naming none: 0
+//>   naming two: 3
+//>   naming none: 0
+//>   naming two: 3
+//>   naming none: 0
+//> the program's descriptors are still closed on exec: true
+//> with every reaper still there:
+//>   the first named pipe: 3 bytes, then its end
+//>   the second named pipe: 3 bytes, then its end
+//>   the pipe no run names: 0 bytes, then its end
+
+let keptVerb = "kept"
+
+// Numbers that nothing else in the program or its child has, so that what a child holds there came from its run.
+let firstProbed = 100 as Count
+
+// One bit each of an exit code.
+let probed = 8 as Count
+
+let pipes = 3 as Count
+
+let namedPipes = 2 as Count
+
+let attachedRuns = 6 as Count
+
+let drainBytes = 64 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: keptVerb) then return try heldDescriptors() as ExitCode otherwise panic("the probed descriptors pass an exit code")
+	var readEnds = probePipes()
+	let detachedList = namedList()
+	let detached = startedRun(detachedList, flags: spawnFlagDetach)
+	// Opened while the child is this process's own, so that the wait for its end names it.
+	let child = osProcessOpen(wordAt(waitOf(detached), offset: waitPidOffset), start: 0, check: 0)
+	detachLetGo(waitOf(detached))
+	freeUncounted(detached)
+	freeUncounted(detachedList)
+	closeWriteEnds()
+	line("a detached child of a run that names two descriptors:")
+	// Each read waits for the child's exit, which closes its ends.
+	drainedAll(readEnds, waits: true)
+	if osProcessWait(child, ms: memberWithinMs) != processWaitEnded then panic("the detached child did not end")
+	osProcessClose(child)
+	readEnds = probePipes()
+	let named = namedList()
+	let parties = allocUncounted(attachedRuns * wordBytes)
+	for at in 0 upto attachedRuns 'starts'
+		let list = named if at mod 2 == 0 else noKeptFds
+		__Raw.storeWord(parties, offset: at * wordBytes, value: partySpawned(__Raw.codeAddress("ranToExit"), argument: list, cancelled: false))
+	end 'starts'
+	let runs = allocUncounted(attachedRuns * wordBytes)
+	for at in 0 upto attachedRuns 'answers'
+		__Raw.storeWord(runs, offset: at * wordBytes, value: partyAnswered(wordAt(parties, offset: at * wordBytes), step: "a run to its child's exit"))
+	end 'answers'
+	line("the descriptors held by children of runs started at once:")
+	for at in 0 upto attachedRuns 'codes'
+		let held = shellExitCodeOf(wordAt(waitOf(wordAt(runs, offset: at * wordBytes)), offset: waitStatusOffset))
+		let naming = "two" if at mod 2 == 0 else "none"
+		line("  naming {naming}: {held}")
+	end 'codes'
+	var closedOnExec = true
+	for at in 0 upto pipes 'own'
+		if __Raw.syscall2(linuxSysFcntl, arg1: __Raw.wrappingAdd(firstProbed, right: at), arg2: linuxFcntlGetDescriptorFlags) != linuxFdCloseOnExec then closedOnExec = false
+	end 'own'
+	line("the program's descriptors are still closed on exec: {closedOnExec}")
+	closeWriteEnds()
+	line("with every reaper still there:")
+	drainedAll(readEnds, waits: false)
+	for at in 0 upto attachedRuns 'releases'
+		let run = wordAt(runs, offset: at * wordBytes)
+		freeStreams(run)
+		finishRun(run)
+		freeUncounted(run)
+	end 'releases'
+	freeUncounted(runs)
+	freeUncounted(parties)
+	freeUncounted(named)
+	return 0
+end 'main'
+
+// heldDescriptors is the set of the probed descriptors that this process holds, each written a byte.
+function heldDescriptors() returns Count
+	var held = 0 as Count
+	var byte = 0 as Count
+	for at in 0 upto probed 'probed'
+		let fd = __Raw.wrappingAdd(firstProbed, right: at)
+		if fdOpen(fd) 'open'
+			held = held or ((1 as Count) shl at)
+			_ = writeAll(fd, data: __Raw.addressOf(byte), length: 1)
+		end 'open'
+	end 'probed'
+	return held
+end 'heldDescriptors'
+
+// probePipes makes the pipes, their write ends closed on exec at the probed numbers, and gives their read ends, a word each.
+function probePipes() returns Count
+	let readEnds = allocUncounted(pipes * wordBytes)
+	let ends = allocUncounted(pipeFdsBytes)
+	for at in 0 upto pipes 'pipes'
+		if failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec)) then panic("the test cannot make a pipe")
+		let writeEnd = __Raw.syscall3(linuxSysFcntl, arg1: pipeFd(ends, writeEnd: true), arg2: linuxFcntlDupCloseOnExec, arg3: firstProbed)
+		if writeEnd != __Raw.wrappingAdd(firstProbed, right: at) then panic("a probed descriptor is taken")
+		closeFd(pipeFd(ends, writeEnd: true))
+		__Raw.storeWord(readEnds, offset: at * wordBytes, value: pipeFd(ends, writeEnd: false))
+	end 'pipes'
+	freeUncounted(ends)
+	return readEnds
+end 'probePipes'
+
+// namedList is a new list, as keepInChild takes one, of the write ends of the named pipes.
+function namedList() returns Count
+	let list = allocUncounted((namedPipes + 1) * wordBytes)
+	__Raw.storeWord(list, offset: 0, value: namedPipes)
+	for at in 0 upto namedPipes 'named'
+		__Raw.storeWord(list, offset: (at + 1) * wordBytes, value: __Raw.wrappingAdd(firstProbed, right: at))
+	end 'named'
+	return list
+end 'namedList'
+
+function closeWriteEnds()
+	for at in 0 upto pipes 'ends'
+		closeFd(__Raw.wrappingAdd(firstProbed, right: at))
+	end 'ends'
+end 'closeWriteEnds'
+
+// startedRun starts this program as the child that reports what it holds, of a run that names the list unless it is noKeptFds.
+function startedRun(list Count, flags Count) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: keptVerb)
+	let blob = collectionData(argv)
+	let request = newRunRequest(blob, programLength: terminatedLength(blob), blob: blob, argc: 2, inputKind: spawnStdinNone, outputKind: spawnOutputInherit, flags: flags)
+	let run = allocUncounted(runRecordBytes)
+	if list != noKeptFds then keepInChild(run, list: list)
+	if startRequest(request, run: run) != 0 then panic("a run of the test did not start")
+	dropBytes(argv)
+	return run
+end 'startedRun'
+
+// ranToExit is a party's run to its child's exit, which leaves the run held, its reaper there.
+function ranToExit(list Count) returns Count
+	let run = startedRun(list, flags: 0)
+	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
+	return run
+end 'ranToExit'
+
+// drainedAll says what each pipe gives, and closes it: with waits, up to its end, and otherwise what it holds now, past which a pipe
+// that has not ended is one whose write end some process still has.
+function drainedAll(readEnds Count, waits bool)
+	drained("the first named pipe", readEnd: wordAt(readEnds, offset: 0), waits: waits)
+	drained("the second named pipe", readEnd: wordAt(readEnds, offset: wordBytes), waits: waits)
+	drained("the pipe no run names", readEnd: wordAt(readEnds, offset: 2 * wordBytes), waits: waits)
+	freeUncounted(readEnds)
+end 'drainedAll'
+
+function drained(label String, readEnd Count, waits bool)
+	if not waits then setFdStatusFlags(readEnd, flags: fdStatusFlags(readEnd) or linuxOpenNonblock)
+	let buffer = allocUncounted(drainBytes)
+	var bytes = 0 as Count
+	enterBlocking()
+	var got = readRetrying(readEnd, buffer: buffer, length: drainBytes)
+	while not failed(got) and got != 0 'more'
+		bytes = __Raw.wrappingAdd(bytes, right: got)
+		got = readRetrying(readEnd, buffer: buffer, length: drainBytes)
+	end 'more'
+	exitBlocking()
+	let ending = "its end" if got == 0 else "nothing, still held"
+	line("  {label}: {bytes} bytes, then {ending}")
+	freeUncounted(buffer)
+	closeFd(readEnd)
+end 'drained'
+
+function line(text String)
+	write(standardOutputStream, text: "{text}\n")
+end 'line'
