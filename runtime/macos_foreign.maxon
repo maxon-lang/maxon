@@ -139,15 +139,12 @@
 		let theirs = pipeFd(pair, writeEnd: true)
 		__Raw.storeWord(worker, offset: foreignSocket, value: ours)
 		nonblockingCloseOnExec(ours)
-		var quiet = intOption(ours, level: solSocket, option: macosSoNoSigpipe, value: 1)
-		if not failed(quiet) then quiet = intOption(theirs, level: solSocket, option: macosSoNoSigpipe, value: 1)
 		let queue = checkedInt(__Raw.callImport0("kqueue"))
-		if not failed(queue) then __Raw.storeWord(worker, offset: foreignQueue, value: __Raw.wrappingAdd(queue, right: 1))
-		if failed(quiet) or failed(queue) 'unmade'
+		if failed(queue) 'unmade'
 			closeFd(theirs)
-			if failed(quiet) then return foreignStepRefused(worker, call: "setsockopt", result: quiet)
 			return foreignStepRefused(worker, call: "kqueue", result: queue)
 		end 'unmade'
+		__Raw.storeWord(worker, offset: foreignQueue, value: __Raw.wrappingAdd(queue, right: 1))
 		let input = spawnStdinInherit if failed(groupInFront(inputStream as Count)) else spawnStdinNone
 		let blob = allocUncounted(__Raw.wrappingAdd(terminatedLength(image), right: foreignTokensRestBytes))
 		_ = foreignTokensStored(blob, worker: worker, image: image, socket: theirs)
@@ -213,7 +210,8 @@
 	// foreignByteSent sends a byte. The program's end of the socket does not wait (O_NONBLOCK), since a library may keep the worker's thread and
 	// answer by itself, and then nobody reads the program's wakes; the flag of the call would not do, which macOS heeds in a receive
 	// alone. The worker's end waits, as its receives do, but never finds the socket full by its own wakes: it sends one for a request at
-	// the most, and the program takes all that are there before it sleeps again.
+	// the most, and the program takes all that are there before it sleeps again. A program that is gone ends the worker by this send, whether
+	// it raises SIGPIPE there or fails with EPIPE (servedUnlessGone).
 	function foreignByteSent(socket Count, byte Count) returns Count
 		return checked(__Raw.callImport6("sendto", arg1: socket, arg2: byte, arg3: 1, arg4: noFlags, arg5: 0, arg6: 0))
 	end 'foreignByteSent'
