@@ -63,35 +63,53 @@ function codeRow(kind Count, pushes Count, prologue Count, start Count) returns 
 	return kind or (pushes shl codeRowPushesShift) or (prologue shl codeRowPrologueShift) or high
 end 'codeRow'
 
-// CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row. The link
+// checkWalk is what the head and the tail of an entry check are to a stop outside program code: the function has pushed nothing and
+// written nothing over its return yet, whatever its body is.
+function checkWalk() returns CodeWalk
+	return CodeWalk.leaf(0, prologue: 0)
+end 'checkWalk'
+
+// CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row, and the
+// head and the tail of an entry check that the link keeps as rows of their own where their function is no program code. The link
 // puts it after the data of every unit, and only when live code names it, so a program with no green thread has none. Where the code
 // starts is how far below the map it is, since the code comes before the data in every image and the distance is the same wherever the
 // image is loaded.
 type CodeMap
 	var wanted as bool
 	var rows as project.CountList
+	var last as Option with CodeWalk
 
 	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
-		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0)}
+		var map = CodeMap{wanted: wanted, rows: project.CountList.create(0), last: Option.none}
 		if not wanted then return map
-		var runs = Option.none as Option with CodeWalk
 		for u in 0 upto links.count() 'units'
 			for s in 0 upto links.get(u).liveCode.count() 'sections'
 				if not links.get(u).liveCodeAt(s) then continue 'sections'
-				let walk = links.get(u).sectionAt(s).walk.clone()
-				let at = target.sum(links.get(u).codeBase, b: links.get(u).codeAtAt(s))
-				if map.rows.count() == 0 and at != 0 then panic("link: code before the first section")
-				let goesOn = match runs 'run'
-					some(before) gives before.equals(walk) and not walk.isRowOfItsOwn()
-					none gives false
-				end 'run'
-				if not goesOn then map.rows.push(walk.row(at))
-				runs = Option.some(walk)
+				let l = links.get(u)
+				let walk = l.sectionAt(s).walk.clone()
+				if not l.hasCheck(s) or l.cutAt(s) or walk.isProgram() 'whole'
+					map.add(walk, at: l.placedStart(s))
+					continue 'sections'
+				end 'whole'
+				map.add(checkWalk(), at: l.placedStart(s))
+				map.add(walk, at: l.placed(s, offset: l.bodyStart(s)))
+				map.add(checkWalk(), at: l.placed(s, offset: l.bodyEnd(s)))
 			end 'sections'
 		end 'units'
 		map.rows.push(codeRow(codeOutside, pushes: 0, prologue: 0, start: codeBytes))
 		return map
 	end 'of'
+
+	// add adds the row of code of walk that starts at at in the code, where it does not go on with the row before it.
+	function add(mutates self, consumes walk CodeWalk, at Count)
+		if rows.count() == 0 and at != 0 then panic("link: code before the first section")
+		let goesOn = match last 'last'
+			some(before) gives before.equals(walk) and not walk.isRowOfItsOwn()
+			none gives false
+		end 'last'
+		if not goesOn then rows.push(walk.row(at))
+		last = Option.some(walk)
+	end 'add'
 
 	// bytes is the room the map takes in the data: none when no code names it.
 	function bytes() returns Count
