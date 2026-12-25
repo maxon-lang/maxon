@@ -488,9 +488,11 @@ function switchToScheduler(context Count, intent Count)
 end 'switchToScheduler'
 
 // offGreenStack is whether the thread of a context is in a call that its green thread may have left its stack for (rt.hostCall,
-// rt.onWorkerStack): such a call holds the thread's system record from before it leaves the stack until it is back.
+// rt.onWorkerStack), or in the fatal door that a fault of it goes through. Such a call holds the thread's system record from before it
+// leaves the stack until it is back. The door stands on the thread's signal stack on Linux and macOS, with no call that left the green
+// thread's, and never goes back: a switch from there would leave the door on a stack that the thread's next signal writes over.
 function offGreenStack(context Count) returns bool
-	return __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) != 0
+	return __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) != 0 or __Raw.loadWord(context, offset: contextDyingOffset) != 0
 end 'offGreenStack'
 
 // shiftGreenHeap keeps a green thread's heap figures (heapThreadAllocs) across a switch: leaving the heap of context, the
@@ -1213,8 +1215,8 @@ end 'trimStack'
 function enterBlocking()
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
-	// A blocking call that a function on the worker's stack makes, or the fatal door after a fault of the system's code there, keeps the
-	// processor: a call's end that found none would switch away (exitBlocking).
+	// A blocking call that a function on the worker's stack makes, or the fatal door after a fault, keeps the processor: a call's end that
+	// found none would switch away (exitBlocking).
 	if offGreenStack(context) then return
 	// A thread that sleeps on a lock keeps its processor (lock2), which a holder whose call's end found no processor would wait for.
 	// The fatal door takes the exit claim and may enter a blocking call, so the failure ends the process as a broken lock does. A
@@ -1223,12 +1225,17 @@ function enterBlocking()
 		if __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedExitingOffset) == exitClaimant(context) then return
 		lockFatal("a blocking call was entered while the thread holds a lock of the runtime's")
 	end 'locked'
+	leaveProcToMonitor(context)
+end 'enterBlocking'
+
+// leaveProcToMonitor marks the processor of a thread as in a blocking call.
+function leaveProcToMonitor(context Count)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	stepCount(proc, offset: procSyscallsOffset)
 	__Raw.storeRelease(context, offset: contextSyscallOffset, value: addShared(proc, offset: procSyscallTickOffset, change: 1))
 	blockingCallHold(context, hold: testHoldEnterBlocking, held: testEnterBlockingHeld)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
-end 'enterBlocking'
+end 'leaveProcToMonitor'
 
 // blockingCallHold marks held and sleeps until the test clears it, where a test sets hold; one load of the word otherwise.
 function blockingCallHold(context Count, hold Count, held Count)

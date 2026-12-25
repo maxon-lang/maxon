@@ -723,11 +723,21 @@ end 'sanitizeClearRun'
 function capturedStack(root Count) returns Count
 	if __Raw.loadAcquire(root, offset: rootStartedOffset) == unset then return noDepotStack
 	if __Raw.loadWord(__Raw.threadContext(), offset: contextStackRootOffset) == unset then return noDepotStack
+	#if os(Windows) or os(Linux) or os(macOS)
+		return __Raw.onWorkerStack(__Raw.codeAddress("depotCallersStack"), arg1: root)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'capturedStack'
+
+// depotCallersStack is capturedStack on the worker's stack, given the frame record of capturedStack.
+function depotCallersStack(root Count, caller Count) returns Count
 	let room = __Raw.frameBuffer(sanitizerStackRoomBytes)
-	let found = runningFrames(__Raw.framePointer(), into: room, most: sanitizerMostFrames)
+	let found = runningFrames(caller, into: room, most: sanitizerMostFrames)
 	let depth = found if found < sanitizerMostFrames else sanitizerMostFrames
 	return depotStack(root, frames: room, depth: depth)
-end 'capturedStack'
+end 'depotCallersStack'
 
 // depotStack is the depot's entry of depth frames at frames, added where it has none.
 function depotStack(root Count, frames Count, depth Count) returns Count
