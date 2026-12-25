@@ -1,0 +1,117 @@
+// A program's start on Linux clones the process as vfork does, and the child runs on its parent's memory until it executes. It runs on
+// the stack of the thread, which the parent waits on, and none of its frames are on the stack of the green thread that made the start,
+// which another thread reads from the kernel while the child waits before its execve.
+// runs: alone
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the child's stack pointer: on the worker's stack yes, on the green thread's no
+//> the child ended by the errno it was answered: yes
+
+let testRunOffset = 0 as Count
+
+let testStackPointerOffset = 8 as Count
+
+let testRoomBytes = 16 as Count
+
+let testLineBytes = 512 as Count
+
+// The /proc path of a process's system call, with room for the digits of its id.
+let testPathBytes = 64 as Count
+
+// testRefusal is the errno that the child is answered, which it ends with instead of executing.
+let testRefusal = 1 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	let g = greenCurrent()
+	let run = keep(runRecordBytes)
+	let status = fieldAt(run, offset: runStatusPipeOffset)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)) then panic("no pipe")
+	if failed(__Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: linuxSockSeqpacket or linuxSockCloexec, arg3: 0, arg4: fieldAt(run, offset: runRelayOffset))) then panic("no pair of sockets")
+	__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaped)
+	__Raw.storeWord(run, offset: runTracedOffset, value: set)
+	for stream in 0 upto standardStreams 'streams'
+		__Raw.storeWord(childStreamField(run, stream: stream), offset: 0, value: noFd)
+	end 'streams'
+	prepareClone(run, given: everySignal)
+	let room = keep(testRoomBytes)
+	__Raw.storeWord(room, offset: testRunOffset, value: run)
+	let reader = greenSpawn(__Raw.codeAddress("testReader"))
+	greenSetArgument(reader, index: 0, value: room)
+	greenReady(reader)
+	enterBlocking()
+	let pid = cloneExec(run, path: 0, vector: 0, directory: noDirectory, envp: 0, writers: noForkLock, kept: noKeptSignals)
+	let context = __Raw.threadContext()
+	let low = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	let kept = __Raw.loadWord(threadBlockSwitch(context), offset: switchSpOffset)
+	exitBlocking()
+	_ = greenAwait(reader)
+	closeFd(pipeFd(status, writeEnd: true))
+	let refused = execErrno(run)
+	var ended = 0 as Count
+	let waited = waitChild(pid, status: __Raw.addressOf(ended), options: 0)
+	let sp = __Raw.loadWord(room, offset: testStackPointerOffset)
+	let top = switchedStackTop(g)
+	print("the child's stack pointer: on the worker's stack {testYesNo(sp > low and sp < kept)}, on the green thread's {testYesNo(sp >= pooledStackLow(top) and sp <= top)}\n")
+	print("the child ended by the errno it was answered: {testYesNo(waited == pid and refused == testRefusal)}\n")
+	return 0
+end 'main'
+
+// testReader takes the id that the child sends before its execve, reads the child's stack pointer from the kernel, and answers the child.
+function testReader(g Count) returns Count
+	let room = greenArgument(g, index: 0)
+	let relay = relayFd(__Raw.loadWord(room, offset: testRunOffset), reaperEnd: false)
+	let record = __Raw.frameBuffer(relayStatusBytes)
+	enterBlocking()
+	let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+	exitBlocking()
+	if got != relayHeldBytes then panic("the child sent no id")
+	__Raw.storeWord(room, offset: testStackPointerOffset, value: testStackPointerOf(__Raw.loadWord(record, offset: 0)))
+	__Raw.storeWord(record, offset: 0, value: testRefusal)
+	relaySend(relay, record: record, length: relayTracedBytes)
+	return 0
+end 'testReader'
+
+// testStackPointerOf is the word before the last of a line of /proc/<pid>/syscall, once the process waits in a system call: until then the
+// line says that it runs.
+function testStackPointerOf(pid Count) returns Count
+	let path = __Raw.frameBuffer(testPathBytes)
+	var at = storeNextText(path, offset: 0, text: "/proc/")
+	at = storeNextDecimal(path, offset: at, n: pid)
+	at = storeNextText(path, offset: at, text: "/syscall")
+	__Raw.storeByte(path, offset: at, value: 0)
+	let line = __Raw.frameBuffer(testLineBytes)
+	while true 'reads'
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
+		if failed(fd) then panic("the child's system call is not to be read")
+		let length = readRetrying(fd, buffer: line, length: testLineBytes)
+		closeFd(fd)
+		if failed(length) or length == 0 then panic("the child's system call is not read")
+		if __Raw.loadByte(line, offset: 0) != 0x72 then return testWordBeforeLast(line, length: length)
+		_ = osyield()
+	end 'reads'
+	return 0
+end 'testStackPointerOf'
+
+function testWordBeforeLast(line Count, length Count) returns Count
+	var last = 0 as Count
+	var before = 0 as Count
+	var value = 0 as Count
+	for i in 0 upto length 'bytes'
+		let c = __Raw.loadByte(line, offset: i) as Count
+		if c == 0x20 or c == 0x0A 'word'
+			before = last
+			last = value
+			value = 0
+		end 'word' else 'digit'
+			// The x of a word's 0x leaves the 0 before it as nothing.
+			let digit = __Raw.wrappingSub(c, right: hexLetterBase) if c >= 0x61 else __Raw.wrappingSub(c, right: digitZero as Count)
+			value = 0 if c == 0x78 else __Raw.wrappingAdd(shiftedUp(value, bits: hexDigitBits), right: digit)
+		end 'digit'
+	end 'bytes'
+	return before
+end 'testWordBeforeLast'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'

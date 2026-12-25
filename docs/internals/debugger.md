@@ -85,8 +85,9 @@ written inside one.
 one walk (`FrameWalk`) does it for every thread over a memory of the program, so that it needs no engine. A thread stopped in
 the system's code, which has no frame pointer the walk may follow, goes on from the thread's system record (the stack pointer,
 frame pointer and return address its last call into the system wrote, which the thread's base finds through its context), so
-that a backtrace, `pause` and `threads` place it by the program frame that made the call. So does one stopped in `rt.hostCall`, which
-may have left the green thread's stack for the thread's own, once the call's record is made. The record's stack pointer is its
+that a backtrace, `pause` and `threads` place it by the program frame that made the call. So does one stopped in `rt.hostCall` or
+`rt.onWorkerStack`, which may have left the green thread's stack for the thread's own, or in a function that the latter runs, once the call's
+record is made. The record's stack pointer is its
 owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk uses a record
 whose return address is not 0. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
 kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted
