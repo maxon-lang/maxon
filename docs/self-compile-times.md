@@ -1587,6 +1587,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 01:03:06 | d318c166 | While others wait, a task sends for 20 microseconds of its receiver's time and then waits its turn | 440617 | 8356 | 7674 | 7697 | 20826212 | 1717.0 | 1809.0 | eric-pc x64-windows | Cached +22.5% since cf5def37, Lint +71.0% since f6d02133 | 5457 | 101101 | 2.0 | 1.0 | 1.0 | 32282 | — | 209909587887 (index 94.041456, 6d9c8951) |
 | 2026-12-25 01:05:24 | b6d9b622 | The check that a secret is wiped gives a test of the runtime one verdict, with the build cache and without | 440857 | 8463 | 7800 | 7829 | 20841316 | 1717.3 | 1807.0 | eric-pc x64-windows | Cached +23.4% since cf5def37, Lint +70.3% since f6d02133 | 5500 | 101101 | 4.8 | 1.3 | 0.1 | 32154 | — | 210089562137 (index 94.026025, d318c166) |
 | 2026-12-25 01:09:28 | 91a3ff39 | The statements of an inlined copy go with its code, so a chain of functions compiles in its own size again | 441045 | 8446 | 7803 | 7859 | 20847012 | 1720.5 | 1809.9 | eric-pc x64-windows | Cached +23.3% since cf5def37, Lint +72.3% since f6d02133 | 5497 | 101226 | 3.0 | 1.8 | 0.3 | 32552 | — | 210073151703 (index 93.964413, per 1000 lines) |
+| 2026-12-25 01:13:09 | 542510f6 | C's records by value are in the table of conventions, and the x64 stub passes and returns them | 441509 | 8580 | 7758 | 7777 | 20859492 | 1718.0 | 1809.9 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +71.3% since f6d02133 | 5511 | 101226 | 0.6 | 0.4 | 0.9 | 32391 | — | 210272603457 (index 94.000867, 91a3ff39) |
 
 ## Accepted rises
 
@@ -2333,6 +2334,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 01:03:06 | d318c166 | eric-pc x64-windows | 6 | 73263148 | 11255.7 | 14500 | 1168.6 | 1.999 | 2.16 | 1.83 | — | 50980433 | 2.000 |
 | 2026-12-25 01:05:24 | b6d9b622 | eric-pc x64-windows | 6 | 73271770 | 11256.5 | 14500 | 1166.5 | 1.999 | 2.22 | 1.87 | — | 50980762 | 2.000 |
 | 2026-12-25 01:09:28 | 91a3ff39 | eric-pc x64-windows | 6 | 73129087 | 11224.5 | 15390 | 1164.6 | 1.999 | 1.95 | 1.85 | — | 50980835 | 2.000 |
+| 2026-12-25 01:13:09 | 542510f6 | eric-pc x64-windows | 6 | 73129087 | 11224.5 | 14656 | 1171.8 | 1.999 | 2.26 | 1.89 | — | 50980835 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
