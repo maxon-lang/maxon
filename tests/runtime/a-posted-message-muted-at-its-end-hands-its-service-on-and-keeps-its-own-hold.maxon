@@ -1,0 +1,69 @@
+// A message that the end of a watched service posts sends to a receiver that is behind, so its service is muted at its end and its release
+// kept. The release that its unmute runs hands the service to the message queued behind it with a hold of that one's own, since the
+// posted message parks its record on the service and drops its own hold after: the message queued behind it finds the service's life hold
+// and its own.
+// with: runtime/calls
+// with: runtime/heldreceivers
+//> the message behind a muted posted one found two holds
+
+service Watched has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Watched'
+
+service Teller has stopPolicy Drain
+	let receiver as Receiver.handle
+	let found as Count
+
+	static function create(consumes receiver Receiver.handle, found Count) returns Self
+		return Self{receiver: receiver, found: found}
+	end 'create'
+
+	export function watches(watched Watched.handle) returns Count
+		watched.notifyStopped(self.handle.post(Teller.Message.told))
+		return runningService()
+	end 'watches'
+
+	export function told()
+		try self.receiver.takes() otherwise panic("a live service takes the send")
+		try self.handle.holds() otherwise panic("a live service takes the send")
+	end 'told'
+
+	export function holds() has backlogPolicy Keep
+		letGo(self.found, value: __Raw.loadAcquire(runningService(), offset: serviceCountOffset))
+	end 'holds'
+end 'Teller'
+
+let lifeAndRunning = 2 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let goes = newWord()
+	let found = newWord()
+	let held = Held.start(goes)
+	let teller = spawn Teller.create(held.owner.handle, found: found)
+	let watched = spawn Watched.create()
+	let own = try await teller.watches(watched.handle) otherwise panic("a live service answers")
+	watched.stop()
+	watchUntil(__Raw.codeAddress("isKept"), argument: own)
+	letGo(goes)
+	watchUntil(__Raw.codeAddress("isWritten"), argument: found)
+	let holds = __Raw.loadAcquire(found, offset: 0)
+	if holds != lifeAndRunning then panic("the service of a muted posted message has {holds} holds once it goes on")
+	teller.stop()
+	held.ends()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	free(goes)
+	free(found)
+	print("the message behind a muted posted one found two holds\n")
+	return 0
+end 'main'
+
+// isKept is whether a service is muted, its message's release kept, a watch's condition.
+function isKept(svc Count) returns Count
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed else unset
+end 'isKept'
+
+// unsupported-targets: wasm32-wasi

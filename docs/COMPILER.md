@@ -6344,7 +6344,10 @@ nothing.
   their length before anything reads them, and nothing reads a byte at or past a length: a reader a word at a time masks what
   lies past it (`inlineOfRoom`). A copy's box is reachable from nothing a drop reaches until it is written, and a panic runs no
   drop. Fixed-size boxes come zeroed from `alloc` (a record, a union case, a closure, an interface box, an array's box with no
-  room), as does the runtime's uncounted scaffolding (`allocUncounted`), since their builders rely on the zero.
+  room), as does the runtime's uncounted scaffolding (`allocUncounted`), since their builders rely on the zero. The record of a
+  sent message and the argument words of a coroutine past what its green thread holds do not (`allocUncountedUnzeroed`): the send
+  and the start write each word before anything reads it, and a build given `--poison-freed` or `--sanitize` fills such a box as it is
+  given, so that a word left unwritten shows.
 - **The page heap** is `runtime/pages.maxon`, Go's mheap without its spans, the same code on every system over Go's four calls
   of the system's (`sysReserve`, `sysMap`, `sysUsed` and `sysUnused` of mem_linux.go, mem_darwin.go and mem_windows.go:
   `VirtualAlloc` and `VirtualFree` on Windows, `mmap` and `madvise` on Linux, `mmap` on macOS): the one place memory comes

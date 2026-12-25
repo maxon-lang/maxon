@@ -1,0 +1,131 @@
+// The hold that a behaviour has on its service goes with the service to the message queued after it, so while a service runs through its
+// queue its record counts two holds, its own life's and that of the message that runs, whichever kind of message came before and comes
+// after. Its last message, sent or posted, drops what it was handed, on whichever processor released it, and the record is freed once:
+// - a message queues sent and posted messages behind itself, and each reads the count as it runs;
+// - a service is stopped with messages queued as two tasks still send to it, and the next one takes records up at once.
+// with: runtime/handservices
+//> each message found its service's life hold and its own
+//> each service stopped with messages queued was freed after the last
+// model-harness: processors 1 2 3 4, steps 653684
+
+typealias Share = float(0.0 to 1.0)
+
+// The kinds of messages that queue behind the first, in turns: two sent ones, then two posted ones, so that each kind comes after each.
+let turnsOfKinds = 4 as Count
+
+let rounds = 6 as Count
+
+let senders = 2 as Count
+
+let sendsEach = 5 as Count
+
+let lifeAndRunning = 2 as Count
+
+let looksOffset = 0 as Count
+
+let recordOffset = 8 as Count
+
+let notesBytes = 16 as Count
+
+service Queued has stopPolicy Drain
+	var held as String
+
+	static function create(held String) returns Self
+		return Self{held: held.clone()}
+	end 'create'
+
+	export function fills(notes Count) returns bool
+		let svc = runningService()
+		__Raw.storeWord(notes, offset: recordOffset, value: svc)
+		for _ in 0 upto turnsOfKinds 'turns'
+			try self.handle.looks(notes) otherwise panic("a live service takes the send")
+			try self.handle.looks(notes) otherwise panic("a live service takes the send")
+			handPost(svc, code: __Raw.codeAddress("postedLook"), word: notes)
+			handPost(svc, code: __Raw.codeAddress("postedLook"), word: notes)
+		end 'turns'
+		look(svc, notes: notes)
+		return true
+	end 'fills'
+
+	export function looks(notes Count)
+		if self.held.isEmpty() then panic("a service whose messages are queued lost its state")
+		look(runningService(), notes: notes)
+	end 'looks'
+
+	export function names(notes Count, first String, second String, share Share, last Count) returns bool
+		if first != second or share != 0.5 or last != sendsEach then panic("a message was given other captures than were sent")
+		__Raw.storeRelease(notes, offset: recordOffset, value: runningService())
+		return not self.held.isEmpty()
+	end 'names'
+end 'Queued'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let notes = alloc(notesBytes)
+	let first = spawn Queued.create("the state of a service, in a box of its own")
+	if not (try await first.fills(notes) otherwise false) then panic("a live service answers")
+	first.stop()
+	if __Raw.loadWord(notes, offset: looksOffset) != 4 * turnsOfKinds + 1 then panic("a message queued on the service did not look")
+	awaitFreed(notes)
+	print("each message found its service's life hold and its own\n")
+	for _ in 0 upto rounds 'rounds'
+		stopsBusy(notes)
+	end 'rounds'
+	awaitFreed(notes)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	free(notes)
+	print("each service stopped with messages queued was freed after the last\n")
+	return 0
+end 'main'
+
+// stopsBusy stops a service with messages queued, to which two tasks still send.
+function stopsBusy(notes Count)
+	let owner = spawn Queued.create("the state of a service, in a box of its own")
+	if not (try await owner.names(notes, first: "a", second: "a", share: 0.5, last: sendsEach) otherwise false) then panic("a live service answers")
+	let sending = async sendAll(owner.handle, notes: notes)
+	for _ in 0 upto sendsEach 'own'
+		_ = try owner.names(notes, first: "a", second: "a", share: 0.5, last: sendsEach) otherwise panic("a live service takes the send")
+	end 'own'
+	owner.requestStop()
+	owner.stop()
+	await sending
+end 'stopsBusy'
+
+// sendAll sends from each part of a loop until the service is stopped or the part has sent its share.
+function sendAll(consumes to Queued.handle, notes Count)
+	parallel _ in 0 upto senders 'senders'
+		for i in 0 upto sendsEach 'sends'
+			let text = "a message of a string past the bytes that a word holds, {i}"
+			_ = try to.names(notes, first: text.clone(), second: text, share: 0.5, last: sendsEach) otherwise break 'sends'
+		end 'sends'
+	end 'senders'
+end 'sendAll'
+
+// look checks the holds on the service whose message runs, and counts itself.
+function look(svc Count, notes Count)
+	let holds = __Raw.loadAcquire(svc, offset: serviceCountOffset)
+	if holds != lifeAndRunning then panic("a service that runs a message has {holds} holds")
+	__Raw.storeWord(notes, offset: looksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(notes, offset: looksOffset), right: 1))
+end 'look'
+
+// postedLook is a posted message that looks.
+function postedLook(record Count) returns Count
+	if not handTimerStarts(record) then panic("a message posted to a live service was dropped")
+	look(__Raw.loadWord(record, offset: recordWordOffset(0)), notes: handWord(record))
+	handEnds(record)
+	return 0
+end 'postedLook'
+
+// awaitFreed waits for the last drop of the service that named itself last, which comes after its stop is told of.
+function awaitFreed(notes Count)
+	let svc = __Raw.loadAcquire(notes, offset: recordOffset)
+	watchUntil(__Raw.codeAddress("isFreed"), argument: svc)
+	if __Raw.loadAcquire(svc, offset: serviceCountOffset) != 0 then panic("a freed service is held")
+end 'awaitFreed'
+
+// isFreed is whether the last hold on a service was dropped, a watch's condition: the thread that drops it tells as it stops.
+function isFreed(svc Count) returns Count
+	return set if (__Raw.loadAcquire(svc, offset: serviceChildrenOffset) and serviceReleased) != 0 else unset
+end 'isFreed'
+
+// unsupported-targets: wasm32-wasi

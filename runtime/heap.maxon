@@ -295,6 +295,28 @@ function allocUncounted(bytes Count) returns Count
 	return box
 end 'allocUncounted'
 
+// allocUncountedUnzeroed is allocUncounted of a box whose bytes are whatever its slot held, for the compiled code that writes each
+// word of what it asks for before anything reads it: a sent message's record, but for its link, which a run queue writes as it
+// lists the record, and its request slot, which the acquire writes; and the argument words of a coroutine. It poisons the box as a free
+// does, so that a word left unwritten shows in a build given --poison-freed or --sanitize, whichever slot the box is.
+function allocUncountedUnzeroed(bytes Count) returns Count
+	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
+	if heap == noHeap 'first'
+		_ = newHeapRecord()
+		return allocUncountedUnzeroed(bytes)
+	end 'first'
+	let box = classPop(heap, bytes: bytes)
+	if box == noBox 'miss'
+		let missed = classMiss(heap, bytes: bytes, zeroed: false)
+		poisonFreed(missed)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind)
+		return missed
+	end 'miss'
+	poisonFreed(box)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind)
+	return box
+end 'allocUncountedUnzeroed'
+
 // freeUncounted is free of a box that no counter counts.
 function freeUncounted(box Count)
 	if box == noBox then return
@@ -387,7 +409,8 @@ let poisonedWord = poisonByte * lowBits
 // poisonedByte is each byte of poisonedWord.
 let poisonedByte = poisonByte as Byte
 
-// poisonFreed is the poison of a box at its free door (free, freeUncounted), before a stack holds it: nothing, which the lowering
+// poisonFreed is the poison of a box at its free door (free, freeUncounted), before a stack holds it, and of one that
+// allocUncountedUnzeroed gives: nothing, which the lowering
 // of a build given --poison-freed settles as poisonFreedFill (ir.poisonFreedSwaps), so that every other build copies nothing into
 // the doors.
 function poisonFreed(box Count)

@@ -35,7 +35,7 @@ allocator code.
    page of the central record, a heap's record that no thread owns.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
-`allocUncounted`, `free`, and `freeUncounted`.
+`allocUncounted`, `allocUncountedUnzeroed`, `free`, and `freeUncounted`.
 
 ## Small and large boxes
 
@@ -160,7 +160,8 @@ OS page release returns zeroed pages on all three hosts: Windows `VirtualFree(ME
   start zeroed without extra writes; recycled small slots are zeroed by `zeroSlot` (two unconditional word
   stores for `smallestBoxBytes = 16`, then a word loop); kept large runs are zeroed by `zeroRange`.
 - `allocUnzeroed` and `grownBox` return unzeroed memory for callers that initialize every byte before reading
-  (array buffers and strings).
+  (array buffers and strings), and so does `allocUncountedUnzeroed` for the compiled code (the record of a sent message and the
+  argument words of a coroutine).
 - `runtime/pages.maxon` does not zero on free; it tracks `bitmapDirty` and `bitmapReleased` per page and
   zeroes only the dirty slice `[zeroFrom, zeroTo)` on `pageAlloc`.
 - Bulk byte and word fills in the runtime live in `fillBytes` and `fillWords` (`runtime/arrays.maxon`),

@@ -40,7 +40,7 @@ sender reads the record and compares the generation in runtime code with no park
 
 | Word | Holds |
 | --- | --- |
-| `serviceCountOffset` | The holds that keep the record: the service's life hold, one for each behaviour queued on it and one for each posted record made for it |
+| `serviceCountOffset` | The holds that keep the record: the service's life hold, one for the behaviour that runs or is runnable, and one for each posted record that is not queued yet |
 | `serviceTailOffset` | The newest request slot queued on the service, or 0 when the service is idle |
 | `serviceEndingOffset` | The service's `Ends` finish, or 0 |
 | `serviceStateOffset` | The state, which a behaviour is given the address of |
@@ -91,13 +91,15 @@ service's tail.
 - `serviceAcquire` fills in the record's slot and exchanges it into the tail. When the tail was 0 the service was idle: the
   behaviour takes its hold on the service and is pushed on a run queue. Otherwise it stores its slot into the old tail's
   `next` with a store-release.
-- A behaviour's thunk calls the body with the address of the state and the captures, then `behaviourRelease`, then drops the
-  behaviour's hold on the service and frees the record.
+- A behaviour's thunk calls the body with the address of the state and the captures, then `behaviourRelease`, then frees the
+  record. It drops the behaviour's hold on the service where the release did not pass it on (`releaseHolds`).
 - `releaseService` follows `next` with a load-acquire. When no slot is linked it sets the tail back to 0 by a compare-exchange
   from its own slot; when that fails, a sender has exchanged itself in and is about to link, so it spins for the link. The
-  compare-exchange and a concurrent acquire's exchange are locked operations on one word, so exactly one of them wins. The
-  next behaviour's hold is taken here, before the thunk's drop, so the drop that ends a service is the one after the last
-  behaviour that names it.
+  compare-exchange and a concurrent acquire's exchange are locked operations on one word, so exactly one of them wins.
+- The hold on the service goes to the next behaviour with the service (`releasePassed`), so a service that runs through its
+  queue steps no count, and the drop that ends a service is the one after the last behaviour that names it. Another thread may
+  end the service at once, so nothing on the releaser's side touches it after. The thunk of a posted message parks its record on
+  the service, so its release takes a hold for the next behaviour and leaves it its own.
 - Messages one thread sends to one service run in the order it sent them.
 
 ## The gate word

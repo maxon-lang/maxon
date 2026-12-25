@@ -235,11 +235,6 @@ let waitNone = 0 as Count
 
 let waitListed = 1 as Count
 
-// behaviourRelease's answers to a behaviour's thunk: the service is handed on, or kept while the behaviour is muted.
-let releaseHandedOn = 0 as Count
-
-let releaseHeld = 1 as Count
-
 // serviceCreate is a service of one owner with no message queued, holding state: the state the factory gave when it ran on
 // the spawner, or 0 until the behaviour that runs the factory on the service stores it. It gives the service's handle.
 function serviceCreate(state Count, name Count) returns Count
@@ -1075,7 +1070,7 @@ end 'postedQueue'
 
 // postedEnqueue links a posted record on its service, and says whether the service was idle, so that the caller makes it runnable.
 // Its hold is the one it took when it was made: the service was idle, so the behaviour runs at once with it; or a behaviour is
-// ahead, whose release takes a hold for this one as it hands the service on, so this one's is given back first, before the link,
+// ahead, whose release hands this one a hold with the service, so this one's is given back first, before the link,
 // while the behaviour ahead still holds one, so the count never reaches 0 here.
 function postedEnqueue(record Count) returns bool
 	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
@@ -1343,7 +1338,7 @@ end 'clearPostedMark'
 // armedDelivered is what an event does to the record armed in its mode, on the thread that took it, which may hold no
 // processor: the record is queued on its service. The service was idle: the record joins the take's list as a run queue's entry,
 // its hold and its count among the live ones the arm's. A behaviour was ahead: the record is linked behind it, whose release
-// takes a hold for it, so the arm's is given back first, and its mark says that the arm's count is the one too many, which its
+// hands it a hold, so the arm's is given back first, and its mark says that the arm's count is the one too many, which its
 // start gives back on the processor that runs it (servicePostedStart). It lies here, by the posted records' other code, and
 // not in eventqueue.maxon by its caller (eventQueuedInto), which keeps the hot code of the runtime that the link places between
 // them, the heap's and the scheduler's, on the 128-byte boundaries it had: moved 448 bytes, it made a build of maxon-bin/ 1-2% slower
@@ -1732,15 +1727,12 @@ end 'queueEmpty'
 
 // behaviourRelease is what a behaviour's thunk calls after its body. A message of a service listed on one that is behind is
 // muted here unless the service drains on, or the receiver caught up while it ran: its service, hold and record are kept,
-// the thunk's finish runs with the record once it is unmuted, and the answer is releaseHeld. Any other behaviour hands its
+// the thunk's finish runs with the record once it is unmuted, and the answer is releaseMuted. Any other behaviour hands its
 // service on (releaseService).
 function behaviourRelease(record Count, finish Count) returns Count
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen 'off'
-		releaseService(record, svc: noService)
-		return releaseHandedOn
-	end 'off'
+	if g == noGreen then return releaseService(record, svc: noService)
 	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
 	if svc != noService and __Raw.loadAcquire(svc, offset: serviceWaitOffset) == waitListed and isMessageOf(record, svc: svc) 'listed'
 		if drainsOn(svc, record: record) 'drains'
@@ -1752,21 +1744,22 @@ function behaviourRelease(record Count, finish Count) returns Count
 			setGateFlag(svc, flag: serviceBehind)
 			unlock(svc, offset: serviceMutedLockOffset)
 		end 'drains' else if keepsRelease(context, record: record, svc: svc, finish: finish) 'kept'
-			return releaseHeld
+			return releaseMuted
 		end 'kept'
 	end 'listed'
-	releaseService(record, svc: svc)
-	return releaseHandedOn
+	return releaseService(record, svc: svc)
 end 'behaviourRelease'
 
 // keepsRelease mutes a listed service as its message's handler ends, and says whether it did: not when the service it
 // waits on caught up first. The muted behaviour stays counted among the live ones until its finish has run. The muted flag
 // is set before the record is offered, so the unmute that takes the record clears it after, and the record says before then that it
-// goes on (requestGoesOn), since the unmute queues it: its message has run. A closed service is let go once its record is offered, and
+// goes on (requestGoesOn), since the unmute queues it: its message has run. The bit goes beside the owner's others, since the release
+// asks whether the message was posted. A closed service is let go once its record is offered, and
 // not released past: a thread that has taken its entry off the ring and not unmuted it yet still reads its link.
 function keepsRelease(context Count, record Count, svc Count, finish Count) returns bool
 	__Raw.storeWord(record, offset: behaviourRunOffset, value: finish)
-	__Raw.storeWord(requestSlot(record), offset: requestOwnerOffset, value: __Raw.wrappingAdd(record, right: requestGoesOn))
+	let slot = requestSlot(record)
+	__Raw.storeWord(slot, offset: requestOwnerOffset, value: __Raw.loadWord(slot, offset: requestOwnerOffset) or requestGoesOn)
 	stepLive(context, change: 1)
 	muteService(svc)
 	if __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: record) == waitListed 'kept'
@@ -1788,13 +1781,15 @@ end 'muteService'
 
 // behaviourResumed is what the finish of a behaviour's thunk calls once its service is unmuted: its service is handed on, its
 // release counting as its service's own messages' do, so one that empties the queue makes the service catch up, which a
-// task parked on the service while it was muted waits for; and the rest of the list its unmute was handed is unmuted.
-function behaviourResumed(record Count)
+// task parked on the service while it was muted waits for; and the rest of the list its unmute was handed is unmuted, which was
+// read before the release, as the service may be gone after it. The answer is the release's.
+function behaviourResumed(record Count) returns Count
 	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
 	let rest = __Raw.loadWord(svc, offset: serviceLinkOffset)
 	__Raw.storeWord(svc, offset: serviceLinkOffset, value: noSender)
-	releaseService(record, svc: svc)
+	let answer = releaseService(record, svc: svc)
 	if rest != noSender then unmuteFrom(rest, closed: false)
+	return answer
 end 'behaviourResumed'
 
 // markBehind makes the service whose message a turn ran last behind, when the behaviour the turn hands on is its next

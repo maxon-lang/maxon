@@ -2403,7 +2403,7 @@
   behaviour slab is (its scaffolding): a behaviour's record (the record of a message), a posted record, a timer's record, a
   socket's, a watch of a service's end, awaitAny's selector, a service's pending words, a system call's scratch that a switch of
   threads may free elsewhere (Linux's clock timespec) and the records of a thread's start (macOS's pthread attributes). Each is
-  allocated and freed through the heap's uncounted doors (`allocUncounted`, `freeUncounted`), since such a record is freed by
+  allocated and freed through the heap's uncounted doors (`allocUncounted`, `allocUncountedUnzeroed`, `freeUncounted`), since such a record is freed by
   whichever thread lets it go last, and a count of it would land in the process total inside another thread's window by
   chance; only the leak check of `--count-allocations`, which counts live slots, holds it. A buffer that grows counts one
   allocation of its new size and one free of the box it leaves, whether the heap grows its run in place or moves it, so the

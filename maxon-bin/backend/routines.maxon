@@ -2030,7 +2030,7 @@ end 'parameterWords'
 // its service: it calls the body with the address of the service's state and then each capture, words in the general
 // registers, as a behaviour's body takes them whatever their types, and which the body drops as it drops a consumes
 // parameter; has the runtime hand the service to the behaviour queued after it; drops the behaviour's hold on the
-// service, which may end the service on this thread; and frees the record. The scheduler counts the behaviour finished
+// service, which may end the service on this thread, unless the release passed it on; and frees the record. The scheduler counts the behaviour finished
 // when the thunk returns. A behaviour that the runtime mutes keeps its service, its hold and its record: the thunk returns
 // at once, and the runtime runs the thunk's finish (emitBehaviourFinish) with the record once the behaviour is unmuted.
 //
@@ -2061,14 +2061,8 @@ function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	end 'registers'
 	RoutineOp.callSymbol(bodySymbol.clone()).emit(u, a: a)
 	RoutineOp.closeArgs(pushed).emit(u, a: a)
-	let kept = u.asm.newLabel()
-	RoutineOp.load(rArg, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.address(rArgWord, symbol: finishSymbol(symbol)).emit(u, a: a)
-	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtBehaviourRelease)).emit(u, a: a)
-	RoutineOp.branchTest(MCond.notEqual, left: rResult, right: rResult, label: kept).emit(u, a: a)
-	endHoldsAndRecord(u, a: a, p: p, ms: ms, body: body, start: start, posted: posted)
-	RoutineOp.bind(kept).emit(u, a: a)
-	rEpilogue(u, a: a)
+	releaseAndEnd(u, a: a, p: p, ms: ms, body: body, release: ir.Rt.rtBehaviourRelease, posted: posted)
 end 'emitBehaviourThunk'
 
 function beginBehaviourRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, symbol String, instance bool, posted bool)
@@ -2079,26 +2073,42 @@ end 'beginBehaviourRoutine'
 
 // emitBehaviourFinish writes the finish of a behaviour's thunk, which the runtime runs with the record of a behaviour it
 // muted once the behaviour is unmuted: the runtime hands the service the behaviour kept to the behaviour queued after it,
-// and the finish drops the hold and frees the record, as the thunk does for a behaviour that was not muted.
+// and the finish ends the behaviour as the thunk does one that was not muted.
 function emitBehaviourFinish(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, body ir.IrFunction, instance bool, posted bool)
 	var unrecorded = ast.TargetReads.none()
 	let a = p.targetReadBy(unrecorded).arch
 	beginBehaviourRoutine(u, a: a, p: p, symbol: symbol, instance: instance, posted: posted)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtBehaviourResumed)
-	endHoldsAndRecord(u, a: a, p: p, ms: ms, body: body, start: behaviourWordsOffset(), posted: posted)
-	rEpilogue(u, a: a)
+	releaseAndEnd(u, a: a, p: p, ms: ms, body: body, release: ir.Rt.rtBehaviourResumed, posted: posted)
 end 'emitBehaviourFinish'
 
-// endHoldsAndRecord ends a behaviour that has run, in a routine whose argument is its record: dropHoldsAndRecord, or for a
-// posted message's, parkHoldAndRecord.
-function endHoldsAndRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, body ir.IrFunction, start Count, posted bool)
+// releaseAndEnd ends a behaviour that has run, in a routine whose argument is its record, and returns: it calls the behaviour's
+// release, an entry given the record first, and goes by its answer (runtime/mailbox.maxon, releaseService). A hold that was passed on is the next
+// behaviour's, and the service may be gone, so only the record is freed (releasePassed, which the release of a posted message never
+// answers). A behaviour that was muted keeps both (releaseMuted, which only the thunk's own release answers). Otherwise the hold is
+// dropped, which may end the service on this thread, and the record is freed, or a posted message's parked (parkHoldAndRecord).
+function releaseAndEnd(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, body ir.IrFunction, release ir.Rt, posted bool)
+	RoutineOp.load(rArg, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(release)).emit(u, a: a)
+	let start = behaviourWordsOffset()
+	let kept = u.asm.newLabel()
 	if posted 'posted'
+		RoutineOp.branchCompareImm(MCond.equal, left: rResult, imm: imm32Of(releaseMuted), label: kept).emit(u, a: a)
 		parkHoldAndRecord(u, a: a, p: p, ms: ms, body: body, start: start)
-		return
-	end 'posted'
-	dropHoldsAndRecord(u, a: a, p: p, ms: ms, body: body, start: start)
-end 'endHoldsAndRecord'
+	end 'posted' else 'sent'
+		let passed = u.asm.newLabel()
+		RoutineOp.branchCompareImm(MCond.equal, left: rResult, imm: imm32Of(releasePassed), label: passed).emit(u, a: a)
+		RoutineOp.branchCompareImm(MCond.equal, left: rResult, imm: imm32Of(releaseMuted), label: kept).emit(u, a: a)
+		RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
+		RoutineOp.load(rWork, base: rSecond, disp: imm32Of(start)).emit(u, a: a)
+		dropServiceHold(u, a: a, p: p, ms: ms, ty: body.serviceType)
+		RoutineOp.bind(passed).emit(u, a: a)
+		// Through the uncounted door that the record came by (whenLowering).
+		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
+	end 'sent'
+	RoutineOp.bind(kept).emit(u, a: a)
+	rEpilogue(u, a: a)
+end 'releaseAndEnd'
 
 // parkHoldAndRecord ends a posted message's behaviour, in a routine with a word of its own: the service is read out of the
 // record into it, the runtime parks the record on the service (rt.service.postedPark) while the record's hold keeps the
@@ -2143,16 +2153,6 @@ end 'nameStart'
 function finishSymbol(thunk String) returns String
 	return "finish {thunk}"
 end 'finishSymbol'
-
-// dropHoldsAndRecord drops a behaviour's hold on its service, which may end the service on this thread, and frees the
-// record, which is the routine's argument, through the uncounted door its `when` allocated it by (emitWhen).
-function dropHoldsAndRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, body ir.IrFunction, start Count)
-	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
-	RoutineOp.load(rWork, base: rSecond, disp: imm32Of(start)).emit(u, a: a)
-	dropServiceHold(u, a: a, p: p, ms: ms, ty: body.serviceType)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
-end 'dropHoldsAndRecord'
 
 // StartedCode is what the coroutine of an async call runs, the function it starts or a start body, as its thunk calls it: symbol is its
 // link name, and start what names the green thread. floats says of each word it takes, the area of its result among them, whether it
