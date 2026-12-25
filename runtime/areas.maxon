@@ -285,37 +285,56 @@ let moveStacksRoomBytes = 32 as Count
 		end 'blocks'
 	end 'freeGreenBlocks'
 
-	// startArea gives the stack of a green thread that is to run its area, the block in its record.
-	function startArea(context Count, g Count)
+	// makeArea gives a green thread's record its area, the block in the record. Each run of the record starts from these words: endArea has them
+	// so again where a run linked a block, and only the top moves in any other (startArea).
+	function makeArea(scheduler Count, g Count)
 		let record = greenArea(g)
-		let first = __Raw.wrappingAdd(g, right: greenAreaOffset)
-		__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: first)
-		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(first, right: greenAreaBytes))
+		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(g, right: __Raw.wrappingAdd(greenAreaOffset, right: greenAreaBytes)))
 		__Raw.storeWord(record, offset: stackRecordAreaBlockOffset, value: noAreaBlock)
 		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: noAreaBlock)
-		if movesStacks(context) then moveArea(record)
+		startArea(g)
+		if movesStacks(scheduler) then moveArea(record)
+	end 'makeArea'
+
+	// startArea empties the area of a green thread that is to run: the last functions of the run before never returned.
+	function startArea(g Count)
+		__Raw.storeWord(greenArea(g), offset: stackRecordAreaTopOffset, value: __Raw.wrappingAdd(g, right: greenAreaOffset))
 	end 'startArea'
 
 	// movesStacks is whether the areas of the program's stacks are moved.
-	function movesStacks(context Count) returns bool
-		return __Raw.loadWord(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedMoveStacksOffset) != 0
+	function movesStacks(scheduler Count) returns bool
+		return __Raw.loadWord(scheduler, offset: schedMoveStacksOffset) != 0
 	end 'movesStacks'
 
-	// endArea gives back the blocks of a green thread that has finished, those of its last functions among them, which never return.
-	function endArea(g Count)
+	// linkedArea is whether a green thread's area holds a block beside the one in its record, which few ever do.
+	function linkedArea(g Count) returns bool
+		let record = greenArea(g)
+		return (__Raw.loadWord(record, offset: stackRecordAreaBlockOffset) or __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)) != noAreaBlock
+	end 'linkedArea'
+
+	// endArea gives back the blocks that a green thread which has finished linked, those of its last functions among them, which never return.
+	function endArea(scheduler Count, g Count)
 		let record = greenArea(g)
 		let words = __Raw.frameBuffer(callWordsBytes)
 		freeSpare(record, own: false, words: words)
 		freeGreenBlocks(__Raw.loadWord(record, offset: stackRecordAreaBlockOffset), words: words)
+		makeArea(scheduler, g: g)
 	end 'endArea'
 #endif
 
 #if os(Wasi)
 	// A wasm program's objects of a frame lie on the stack in its memory, which never moves, so it has no areas.
-	function startArea(context Count, g Count)
+	function makeArea(scheduler Count, g Count)
+	end 'makeArea'
+
+	function startArea(g Count)
 	end 'startArea'
 
-	function endArea(g Count)
+	function linkedArea(g Count) returns bool
+		return false
+	end 'linkedArea'
+
+	function endArea(scheduler Count, g Count)
 	end 'endArea'
 #endif
 

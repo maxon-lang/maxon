@@ -4850,7 +4850,7 @@ what a later pass such as reference counting or an optimization changes.
   measured as it is: those passes rotate a loop before they merge, and a value merged out of its header would keep rotation
   from turning it. The curves' readers and writers of limbs, `feLoad`, `feStore` and `p256Load`, are leaves so
   (`tests/ir/a-guarded-reader-and-writer-of-limbs-is-a-leaf.maxon`). `--explain-inline` (see `docs/CLI_REFERENCE.md`) prints the last verdict on each function: `leaf (hot H of B, cold C of 12)`,
-  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `linked`, `elevated` or `a shape no copy may have`. A call
+  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `linked`, `elevated`, `lends a buffer of its frame` or `a shape no copy may have`. A call
   is replaced only outside a cold block; a function whose calls were all copies is a leaf from then on (maxon's
   `followPromotedLeaves`), so a module's functions are inlined into callees first (`opt.calleesFirst`), and a predicate over
   a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy is blocks of
@@ -8866,6 +8866,10 @@ block's first object and a block that is kept.
   address. Each is one store by the thread that runs on the stack, so a stop, a signal or a switch finds the area as it is before or
   after it, and a green thread takes it along in its record. A coroutine that never finishes gives nothing back; its blocks go with its
   record (`endArea`).
+- **Who takes none.** A function takes its room at each entry, whichever way it goes on from there. So the inliner leaves a function of the
+  runtime a call of its own where it hands a frame buffer to a call (`opt.lendsBuffer`): a copy of the clock's read, which few ways through a
+  switch go, would have every switch take room for it. A green thread's record has the words of its area from the time it is made
+  (`makeArea`), a start only empties the area, and the end of a run looks once whether the run linked a block.
 - **The edge of a block.** A take that the block has too few bytes left for, and the give of the first object of a linked block, leave for
   code behind the function's last block, which calls `rt.areaMore` or `rt.areaLess`. The block given back is kept, and it is always the one
   that was linked above the block that the top lies in now: those two cross to it and back in a few instructions, so a call at the edge of
