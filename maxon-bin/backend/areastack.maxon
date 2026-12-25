@@ -459,7 +459,8 @@ end 'emitArm64KeptRegisters'
 
 // The areas that a thread has from its start: the first block for the code on its own stack, and one for its handlers, both at the top of
 // that stack, which never moves. The code that starts the thread makes the room before any function runs, and keeps ownAreasGap below them
-// for what it stores at its stack pointer.
+// for what it stores at its stack pointer. A signal may find a thread of Linux at its first instruction, whose context it has from there on
+// and whose handler takes room in the second: so the thread that makes one gives it its areas, before the clone, and has it start below them.
 let ownAreasGap = 64 as Count
 
 function ownAreasBytes() returns Count
@@ -475,9 +476,14 @@ function emitX64OwnAreas(mutates u CodeUnit, system ast.TargetSystem, context ta
 	end 'empties' else 'takes'
 		u.asm.subImm(rsp, imm: imm32Of(ownAreasBytes()))
 	end 'takes'
-	emitX64AreaBlock(u, holder: context, record: contextSwitchOffset, from: ownAreasGap, bytes: systemAreaBytes, scratch: scratch)
-	emitX64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, from: target.sum(ownAreasGap, b: systemAreaBytes), bytes: handlerAreaBytes, scratch: scratch)
+	emitX64OwnAreaBlocks(u, context: context, low: rsp, scratch: scratch)
 end 'emitX64OwnAreas'
+
+// emitX64OwnAreaBlocks has the records of a thread's context start their areas in the room that ends ownAreasBytes above low.
+function emitX64OwnAreaBlocks(mutates u CodeUnit, context target.X64Register, low target.X64Register, scratch target.X64Register)
+	emitX64AreaBlock(u, holder: context, record: contextSwitchOffset, low: low, from: ownAreasGap, bytes: systemAreaBytes, scratch: scratch)
+	emitX64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, low: low, from: target.sum(ownAreasGap, b: systemAreaBytes), bytes: handlerAreaBytes, scratch: scratch)
+end 'emitX64OwnAreaBlocks'
 
 // emitWindowsEmptyAreas takes the stack of a thread's areas and zeroes it from the top down, so that each page is there before the one below
 // it. Where no handler takes an exception, the system looks for its frames up to the top of the stack, through the areas, and takes each word
@@ -497,9 +503,9 @@ function emitWindowsEmptyAreas(mutates u CodeUnit, scratch target.X64Register)
 	u.asm.jcc(MCond.above, label: rest)
 end 'emitWindowsEmptyAreas'
 
-// emitX64AreaBlock has the stack record at record from holder start an area at from above the stack pointer, of a block of bytes.
-function emitX64AreaBlock(mutates u CodeUnit, holder target.X64Register, record Count, from Count, bytes Count, scratch target.X64Register)
-	u.asm.lea(scratch, base: rsp, disp: imm32Of(from))
+// emitX64AreaBlock has the stack record at record from holder start an area at from above low, of a block of bytes.
+function emitX64AreaBlock(mutates u CodeUnit, holder target.X64Register, record Count, low target.X64Register, from Count, bytes Count, scratch target.X64Register)
+	u.asm.lea(scratch, base: low, disp: imm32Of(from))
 	u.asm.store(holder, disp: imm32Of(target.sum(record, b: stackRecordAreaTopOffset)), src: scratch)
 	u.asm.lea(scratch, base: scratch, disp: imm32Of(blockReach(bytes)))
 	u.asm.store(holder, disp: imm32Of(target.sum(record, b: stackRecordAreaEndOffset)), src: scratch)
@@ -512,12 +518,16 @@ end 'blockReach'
 
 function emitArm64OwnAreas(mutates u CodeUnit, context target.Arm64Register, scratch target.Arm64Register)
 	u.asm.arm64ReserveStack(ownAreasBytes())
-	emitArm64AreaBlock(u, holder: context, record: contextSwitchOffset, from: ownAreasGap, bytes: systemAreaBytes, scratch: scratch)
-	emitArm64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, from: target.sum(ownAreasGap, b: systemAreaBytes), bytes: handlerAreaBytes, scratch: scratch)
+	emitArm64OwnAreaBlocks(u, context: context, low: target.Arm64Register.sp, scratch: scratch)
 end 'emitArm64OwnAreas'
 
-function emitArm64AreaBlock(mutates u CodeUnit, holder target.Arm64Register, record Count, from Count, bytes Count, scratch target.Arm64Register)
-	u.asm.arm64AddImm(scratch, src: target.Arm64Register.sp, value: arm64Disp(from))
+function emitArm64OwnAreaBlocks(mutates u CodeUnit, context target.Arm64Register, low target.Arm64Register, scratch target.Arm64Register)
+	emitArm64AreaBlock(u, holder: context, record: contextSwitchOffset, low: low, from: ownAreasGap, bytes: systemAreaBytes, scratch: scratch)
+	emitArm64AreaBlock(u, holder: context, record: contextHandlerRecordOffset, low: low, from: target.sum(ownAreasGap, b: systemAreaBytes), bytes: handlerAreaBytes, scratch: scratch)
+end 'emitArm64OwnAreaBlocks'
+
+function emitArm64AreaBlock(mutates u CodeUnit, holder target.Arm64Register, record Count, low target.Arm64Register, from Count, bytes Count, scratch target.Arm64Register)
+	u.asm.arm64AddImm(scratch, src: low, value: arm64Disp(from))
 	u.asm.arm64Store(holder, disp: arm64Disp(target.sum(record, b: stackRecordAreaTopOffset)), src: scratch)
 	u.asm.arm64AddImm(scratch, src: scratch, value: arm64Disp(blockReach(bytes)))
 	u.asm.arm64Store(holder, disp: arm64Disp(target.sum(record, b: stackRecordAreaEndOffset)), src: scratch)

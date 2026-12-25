@@ -134,3 +134,37 @@ test 'a vectored handler of Windows calls nothing but the door that leaves the s
 		if called.count() != 1 or called.get(0) != ir.rtSymbol(ir.Rt.rtOnWorkerStack) then panic("{handler} calls {called.joined(separator: ", ")}")
 	end 'handlers'
 end 'a vectored handler of Windows calls nothing but the door that leaves the stack it was entered on'
+
+// startedWithAreas is whether the code of rt.threadStart on Linux gives both records of the thread's context the tops of their areas before
+// the system call that makes the thread, by the store of each.
+function startedWithAreas(machine ast.Target) returns bool
+	let x64 = machine.arch == ast.TargetArch.x64
+	var u = CodeUnit.new()
+	var made = Asm.new()
+	if x64 'x64'
+		emitLinuxThreadStart(u)
+		made.syscall()
+	end 'x64' else 'arm64'
+		emitArm64ThreadStart(u)
+		made.arm64Svc()
+	end 'arm64'
+	let clone = try stepsAt(u.asm.code, step: made.code).first() otherwise panic("{machine.name()}: rt.threadStart makes no call of the system")
+	for record in [contextSwitchOffset, contextHandlerRecordOffset] as project.CountList 'records'
+		var given = Asm.new()
+		let top = target.sum(record, b: stackRecordAreaTopOffset)
+		if x64 'store'
+			given.store(rax, disp: imm32Of(top), src: r11)
+		end 'store' else 'str'
+			given.arm64Store(arm64StubArg(3), disp: arm64Disp(top), src: stubSecond)
+		end 'str'
+		if not stepsAt(u.asm.code, step: given.code).containsWhere(function(at Count) gives at < clone) then return false
+	end 'records'
+	return true
+end 'startedWithAreas'
+
+// A signal to the process may find the new thread before its first instruction, and the handler's code takes room in the area of its record.
+test 'a thread that Linux starts has the areas of its own stack and of its handlers before it is made'
+	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		if not startedWithAreas(machine) then panic("{machine.name()}: a new thread runs before it has its areas")
+	end 'targets'
+end 'a thread that Linux starts has the areas of its own stack and of its handlers before it is made'

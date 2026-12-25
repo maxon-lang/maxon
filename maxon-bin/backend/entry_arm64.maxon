@@ -243,14 +243,16 @@ end 'emitArm64MapRest'
 
 // emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
-// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
+// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack, below its areas, and its
 // context as tpidr_el0, and calls the runtime's workerMain with it. arm64's clone takes the thread pointer before the
 // child's tid. When workerMain returns the thread stores threadEndGone, by release, and exits, as x64's does: nothing after the
 // store reads or writes memory.
 function emitArm64ThreadStart(mutates u CodeUnit)
 	let child = u.asm.newLabel()
 	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
-	u.asm.arm64Mov(arm64StubArg(1), src: arm64ArgWord())
+	u.asm.arm64MovImm(stubTemp, value: arm64Disp(ownAreasBytes()))
+	u.asm.arm64Sub(arm64StubArg(1), left: arm64ArgWord(), right: stubTemp)
+	emitArm64OwnAreaBlocks(u, context: arm64StubArg(3), low: arm64StubArg(1), scratch: stubSecond)
 	u.asm.arm64MovImm(arm64StubArg(0), value: arm64LinuxCloneThreadFlags)
 	u.asm.arm64MovImm(arm64StubArg(2), value: noTid)
 	u.asm.arm64MovImm(arm64StubArg(4), value: noTid)
@@ -261,7 +263,6 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	emitArm64DeepestFrame(u)
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
 	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
-	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: arm64ArgWord())
