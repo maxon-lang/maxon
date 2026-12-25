@@ -494,7 +494,9 @@ with `outOfRange` leaves C's object in the worker, where `close` ends it.
 
 The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has. C may end it
 alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux. The call
-then fails with `exited`, and `code` is what the thread ended with, which is 0 after a `pthread_exit`.
+then fails with `exited`, and `code` is what the thread ended with, which is 0 after a `pthread_exit`. On Linux it is also 0 where the
+library has made its process undumpable (`prctl` with `PR_SET_DUMPABLE`), whose codes the system hides. A library that executes another
+program, from any of its threads, puts that program in the worker's place, and `code` is what the program exits with.
 
 The call during which the worker dies fails with `crashed` or `exited`, and every later call with `ended`. A worker that
 dies between two calls is found by the next one, which fails as the call during which it died would. A dead worker is

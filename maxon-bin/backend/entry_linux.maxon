@@ -289,7 +289,8 @@ end 'emitLinuxThreadStart'
 // word and the signal. The new thread has the stack and the thread pointer of its maker, and uses neither: what it was given stays in registers
 // that no system call changes, and it takes no signal. EINTR and EAGAIN, which comes while the other thread is in the middle of its end,
 // ask for the call again. Any other answer than the lock says that the thread had ended already, or that the kernel has no such lock,
-// which is for the taker of the signal to tell. Go has no counterpart: it waits for no thread of another process.
+// which is for the taker of the signal to tell: it finds the signal's number in the word after the first. Go has no counterpart: it waits for no
+// thread of another process.
 function emitLinuxThreadEndWatch(mutates u CodeUnit)
 	let watch = u.asm.newLabel()
 	let word = r9
@@ -308,6 +309,7 @@ function emitLinuxThreadEndWatch(mutates u CodeUnit)
 	u.asm.jcc(MCond.equal, label: watch)
 	u.asm.cmpImm(rax, imm: -linuxEagain)
 	u.asm.jcc(MCond.equal, label: watch)
+	u.asm.store(word, disp: watchEndedOffset, src: signal)
 	stubSyscall(u, number: linuxSysGetpid)
 	u.asm.mov(x64LinuxSyscallArg(0), src: rax)
 	u.asm.mov(x64LinuxSyscallArg(1), src: signal)
@@ -324,6 +326,9 @@ let makersStack = 0
 let watchOperation = linuxFutexLockPi
 
 let noWatchTimeout = 0
+
+// Where the watch says that it has ended: the kernel writes to the word before it.
+let watchEndedOffset = 8
 
 export let noOldStack = 0
 

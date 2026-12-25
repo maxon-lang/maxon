@@ -331,7 +331,7 @@
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
 		jobLeft()
 		childShown(child)
-		foreignServerWatched(run, relay: relay, child: child)
+		let watch = foreignServerWatched(run, relay: relay, child: child)
 		// The fds of the child's streams are given up before START, which ends the run's start, as Go's os/exec closes the child's
 		// ends before its Start returns: a reaper that still held one would keep a reader on an input the child closed, or a writer
 		// on an output past the child's end. So are the fds of the run's list (keepInChild), which came here open on exec and went on
@@ -341,7 +341,7 @@
 		if environmentIsSet(reaperHoldVariable) then holdUntilEnded(child)
 		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
 		if failed(signals) then exitProcess(startRefusedExitCode)
-		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
+		reaperLoop(run, child: child, serverWatch: watch, relay: relay, program: program, signals: signals)
 	end 'serveRun'
 
 	// jobLeft makes the reaper the leader of a session of its own, once its child is born in the program's group and before START, so that
@@ -569,7 +569,7 @@
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
 	// Go has no counterpart: its SysProcAttr.Pdeathsig belongs to the thread that started the child, and reaches the child alone,
 	// never what the child started.
-	function reaperLoop(run Count, child Count, relay Count, program Count, signals Count)
+	function reaperLoop(run Count, child Count, serverWatch Count, relay Count, program Count, signals Count)
 		let polls = allocUncounted(reaperPollCount * linuxPollFdBytes)
 		pollSet(polls, index: reaperPollProgram, fd: program)
 		pollSet(polls, index: reaperPollRelay, fd: relay)
@@ -659,8 +659,7 @@
 				end 'programEnded'
 				if pollAnswered(polls, index: reaperPollSignals) 'signalled'
 					drainSignals(signals, buffer: scratch)
-					// Once is all: from the kill on, newer kernels give the thread's status in its stat as that of the kill.
-					if not relayed and serverStatus == noServerStatus then foreignServerLooked(child, statusAddress: __Raw.addressOf(serverStatus))
+					if not relayed then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus))
 				end 'signalled'
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)

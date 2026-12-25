@@ -177,36 +177,43 @@
 	// reaper's own memory that names the child's thread as its holder, which the kernel lets go as that thread ends, however it ends. The held
 	// thread takes no part in it. A word that the kernel clears at a thread's end and a list of the locks that a thread holds would need its
 	// part, and the C library has the one of each that a thread can have. The watch comes after the child's execve, which lets the lock go too.
-	// It ends in a SIGCHLD to the reaper (foreignServerLooked). A reaper that gets no thread ends the child and refuses the start. Go has no
-	// counterpart: no process of its own serves a library.
-	function foreignServerWatched(run Count, relay Count, child Count)
-		if not servesForeignRun() then return
-		let holder = allocUncounted(wordBytes)
-		__Raw.storeWord(holder, offset: 0, value: child)
-		let thread = __Raw.callCode2(__Raw.threadEndWatchAddress(), arg1: holder, arg2: linuxSigchld)
-		if not failed(thread) then return
+	// It ends in a SIGCHLD to the reaper, with that signal's number in the watch's second word (foreignServerLooked). The watch is given, or
+	// noServerWatch for a run of another kind. A reaper that gets no thread ends the child and refuses the start. Go has no counterpart: no
+	// process of its own serves a library.
+	function foreignServerWatched(run Count, relay Count, child Count) returns Count
+		if not servesForeignRun() then return noServerWatch
+		let watch = allocUncounted(serverWatchBytes)
+		__Raw.storeWord(watch, offset: 0, value: child)
+		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
+		let thread = __Raw.callCode2(__Raw.threadEndWatchAddress(), arg1: watch, arg2: linuxSigchld)
+		if not failed(thread) then return watch
 		_ = signalProcess(child, signal: killSignal)
 		_ = reaped(child, options: noWaitOptions)
 		relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(thread))
+		return noServerWatch
 	end 'foreignServerWatched'
 
-	// foreignServerLooked ends a worker whose first thread has ended, and with it the library's other threads, and stores at an address the wait
-	// status that the thread's own end gives, which is the worker's. A process that is ending as a whole keeps the status it is ending with.
-	// Of the signals that end a thread only seccomp's end it alone, SIGSYS and SIGKILL; any other ends the process, which is left to it, since it may be
-	// writing a core that the kill would cut short. A child that has executed another program is one whose thread goes on.
-	function foreignServerLooked(child Count, statusAddress Count)
-		if not servesForeignRun() then return
+	let noServerWatch = 0 as Count
+
+	let serverWatchEndedOffset = wordBytes
+
+	let serverWatchBytes = serverWatchEndedOffset + wordBytes
+
+	// foreignServerLooked, once the watch has ended, ends a worker whose first thread has ended by itself, and with it the library's other threads,
+	// and stores at an address the wait status that the thread's own end gives, which is the worker's. Any other end is left alone: a signal ends the
+	// process, which may be writing a core that the kill would cut short, and an execve, by whichever thread, makes the process another program's.
+	// A stat that was read settles it, so that the first thread of that program may end as it likes.
+	function foreignServerLooked(watch Count, child Count, statusAddress Count)
+		if watch == noServerWatch or __Raw.loadWord(watch, offset: serverWatchEndedOffset) == unset then return
 		let scratch = allocUncounted(statScratchBytes)
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
 		let read = statRead(child, scratch: scratch)
 		var status = 0 as Count
-		if not failed(read) and processExiting(numbers, read: read) and statExitStatus(scratch, close: wordAt(numbers, offset: statCloseOffset), statusAddress: __Raw.addressOf(status)) 'exiting'
-			let signal = status and waitSignalMask
-			if signal == 0 or signal == linuxSigsys or signal == killSignal 'alone'
-				__Raw.storeWord(statusAddress, offset: 0, value: status)
-				_ = signalProcess(child, signal: killSignal)
-			end 'alone'
-		end 'exiting'
+		if not failed(read) then __Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
+		if threadEndsAlone(numbers, read: read) and statExitStatus(scratch, close: wordAt(numbers, offset: statCloseOffset), statusAddress: __Raw.addressOf(status)) 'alone'
+			__Raw.storeWord(statusAddress, offset: 0, value: status)
+			_ = signalProcess(child, signal: killSignal)
+		end 'alone'
 		freeUncounted(scratch)
 	end 'foreignServerLooked'
 

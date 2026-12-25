@@ -1,0 +1,107 @@
+// A C function that executes another program puts it in the worker's place, and the call fails with that program's exit code, whichever thread
+// of the library did it. An execve in a thread ends the process's first thread too, which serves the program, before it takes its place, and that is
+// no end of the worker. Many threads that are to end first make the time between the two long.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the thread of the call: exited(6), the next call: ended
+//> another thread: exited(6), the next call: ended
+//> another thread beside many: exited(6), the next call: ended
+
+typealias Words = Array with CUint64
+
+// The library's idle threads and the call sleep this long where the program does not end them.
+let sleepSeconds = 25
+
+let manyThreads = 300
+
+// The size of a buffer that holds a ucontext_t of either processor, and that of the stack that the context runs on.
+let contextBytes = 8192
+
+let stackBytes = 65536
+
+// Both of what is stored in the library's memory are five words: the words of a shell's command with their end, and the start of a ucontext_t, its
+// flags, its successor and its stack, which is the lowest address, the flags and the size.
+let storedBytes = 40
+
+foreign type Executes has library "libc.so.6"
+	foreign function getpid() returns CInt
+	foreign function sleep(seconds CUint) returns CUint
+	foreign function calloc(count CSize, bytes CSize) returns CSize
+	foreign function memcpy(target CSize, words Words, bytes CSize) returns CSize
+	foreign function strdup(text String) returns CSize
+	foreign function dlsym(module CSize, name String) returns CSize
+	foreign function pthread_create(mutates thread Words, attributes CSize, start CSize, argument CSize) returns CInt
+	foreign function getcontext(context CSize) returns CInt
+	foreign function makecontext(context CSize, start CSize, count CInt, path CSize, words CSize)
+	foreign function execv(path CSize, words CSize) returns CInt
+
+	// address is a function of the C library as an address.
+	function address(mutates self, name String) returns CSize
+		return try self.dlsym(0, name: name) otherwise panic("no {name}")
+	end 'address'
+
+	function copied(mutates self, text String) returns CSize
+		return try self.strdup(text) otherwise panic("no memory for {text}")
+	end 'copied'
+
+	function cleared(mutates self, bytes CSize) returns CSize
+		return try self.calloc(1, bytes: bytes) otherwise panic("no memory")
+	end 'cleared'
+
+	function stored(mutates self, words Words, at CSize)
+		_ = try self.memcpy(at, words: words, bytes: storedBytes as CSize) otherwise panic("no copy")
+	end 'stored'
+
+	function startsThread(mutates self, start CSize, argument CSize) throws ForeignError
+		var thread = [0] as Words
+		if (try self.pthread_create(thread, attributes: 0, start: start, argument: argument)) != 0 then panic("no thread")
+	end 'startsThread'
+
+	// executes has the thread of the call, or else a new one, execute a shell that exits with 6. A thread starts with one argument and execv takes
+	// two, so the new one starts by going on in a context that calls execv.
+	function executes(mutates self, inAnother bool, beside Count) throws ForeignError
+		let path = self.copied("/bin/sh")
+		let words = self.cleared(storedBytes as CSize)
+		self.stored([path as CUint64, self.copied("-c") as CUint64, self.copied("exit 6") as CUint64, 0, 0], at: words)
+		if not inAnother then _ = try self.execv(path, words: words)
+		let idle = self.address("sleep")
+		for _ in 0 upto beside 'idle'
+			try self.startsThread(idle, argument: sleepSeconds as CSize)
+		end 'idle'
+		let context = self.cleared(contextBytes as CSize)
+		_ = try self.getcontext(context)
+		self.stored([0, 0, self.cleared(stackBytes as CSize) as CUint64, 0, stackBytes as CUint64], at: context)
+		let execute = self.address("execv")
+		try self.makecontext(context, start: execute, count: 2, path: path, words: words)
+		let goesOn = self.address("setcontext")
+		try self.startsThread(goesOn, argument: context)
+		_ = try self.sleep(sleepSeconds as CUint)
+	end 'executes'
+
+	function next(mutates self) returns String
+		_ = try self.getpid() otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "a result"
+	end 'next'
+end 'Executes'
+
+// told is what the program is told of a library that executes a program in a thread, beside a number of others.
+function told(inAnother bool, beside Count) returns String
+	var c = try Executes.open() otherwise panic("a worker did not start")
+	var told = "a result"
+	try c.executes(inAnother, beside: beside) otherwise (e) 'failed'
+		told = callText(e)
+	end 'failed'
+	let next = c.next()
+	c.close()
+	return "{told}, the next call: {next}"
+end 'told'
+
+function main() returns ExitCode
+	print("the thread of the call: {told(false, beside: 0)}\n")
+	print("another thread: {told(true, beside: 0)}\n")
+	print("another thread beside many: {told(true, beside: manyThreads)}\n")
+	return 0
+end 'main'
