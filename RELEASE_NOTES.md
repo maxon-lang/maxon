@@ -781,8 +781,10 @@ release's version as its heading when the release is cut.
   `main waits for the lock of the file two-locks.lock, which this program holds` and exit code 2, where 0.7.0 hung: a second
   `acquire` by the holder of a file's exclusive lock is one. The other coroutines of a waiting green thread also run
   meanwhile, where 0.7.0 ran none of them until the lock was taken, so what they do can come in another order. This holds for files
-  on ext2, ext3, ext4, xfs, btrfs, tmpfs, overlayfs or f2fs on Linux, on a local APFS or HFS+ volume on macOS and on a local NTFS volume
-  on Windows. A wait for a lock that another process holds, or for a file on any other file system, is as in 0.7.0.
+  on ext2, ext3, ext4, xfs, btrfs, tmpfs or f2fs on Linux, on a local APFS or HFS+ volume on macOS and on a local NTFS volume
+  on Windows. A wait for a lock that another process holds, or for a file on any other file system, such as the overlayfs of a container, is as in
+  0.7.0. A volume of the list on which two files have one identity can have a wait reported that is none: two cloned NTFS volumes, a driver that
+  calls its file system NTFS while its file indexes are not unique, and a tmpfs with 32-bit inode numbers once they have wrapped.
   Fix: release the lock before asking for the same file again, or ask with `tryAcquire`, which never waits. Where code relied
   on a coroutine having its lock before the next line ran, `await` that coroutine before that line.
 

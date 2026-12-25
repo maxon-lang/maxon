@@ -300,14 +300,18 @@ exclusive lock, with nothing else to release the first, ends so. A wait for a lo
 call into the system, during which the coroutines of the waiting green thread do not run.
 
 The waits of this program for a lock that it holds are served in the order they came. A release hands the lock to the first, and the shared
-waits that are behind a shared one have it with that one. A wait that is queued does not keep out a lock that the system grants: a shared
+waits that are behind a shared one have it with that one. A green thread that waits beside its coroutines, or a coroutine, may be unable to run
+when its turn comes, while another of them computes or is in a call into the system: the waits behind it then go on past it, and where the lock
+is taken when it can run it waits in its old place again. A wait that is queued does not keep out a lock that the system grants: a shared
 `acquire` takes its lock beside another shared one while an exclusive wait is queued.
 
 The runtime knows whose lock keeps a wait out only where the file system gives each file an identity of its own: ext2, ext3, ext4, xfs, btrfs,
-tmpfs, overlayfs and f2fs on Linux, a local APFS or HFS+ volume on macOS, and a local NTFS volume on Windows. On any other (a network share, FUSE,
-9p, FAT, ReFS) every wait is a call into the system: a deadlock over such a file is not reported, and the program hangs. Two cloned
-NTFS volumes that are mounted at once can give two files one identity: while this program holds the lock of one and another process the
-lock of the other, a wait for the second counts as one for a lock that this program holds, and can be reported as a deadlock.
+tmpfs and f2fs on Linux, a local APFS or HFS+ volume on macOS, and a local NTFS volume on Windows. On any other (overlayfs, on which
+the files of most containers lie, a network share, FUSE, 9p, FAT, ReFS) every wait is a call into the system: a deadlock over such a file is not
+reported, and the program hangs. Two cloned NTFS volumes that are mounted at once, a driver that calls its file system NTFS while its file
+indexes are not unique, and a tmpfs with 32-bit inode numbers once they have wrapped can give two files one identity: while this program
+holds the lock of one and another process the lock of the other, a wait for the second counts as one for a lock that this program holds,
+and can be reported as a deadlock.
 
 Nor is a deadlock reported in one case on those file systems. A wait that is in the system behind another process's lock stays there when
 this program then gets the lock, as a shared `acquire` can beside a waiting exclusive one, a `tryAcquire` can once the other process lets go,

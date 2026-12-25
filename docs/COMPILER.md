@@ -9115,19 +9115,26 @@ held over no system call, allocation, park or wake.
 
 `fileLockAcquire` puts its try in the table and asks the system without waiting. A lock granted makes the record a hold. A wait whose try
 fails asks the file system next (`fileIdentitiesUnique`): only where each file is known to have an identity of its own can the table say
-whose lock the wait is for. That is ext2, ext3, ext4, xfs, btrfs, tmpfs, overlayfs and f2fs on Linux (`fstatfs`), a local APFS or HFS+ volume
+whose lock the wait is for. That is ext2, ext3, ext4, xfs, btrfs, tmpfs and f2fs on Linux (`fstatfs`), a local APFS or HFS+ volume
 on macOS (`fstatfs`) and a local NTFS volume on Windows (`NtQueryVolumeInformationFile`). On any other, and for a file whose identity cannot be
-read or whose inode or index is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs gives the hard links
-of a file of a lower layer one identity and two locks until they are copied up, which the open of a file to be locked does first. On a file
+read or whose inode or index is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs is not of the list:
+over two btrfs subvolumes, or a lower layer without unique inodes, it gives two files one identity, and `fstatfs` shows no layer. Two cloned
+NTFS volumes, a driver that calls its file system NTFS while its file indexes are not unique, and a tmpfs with 32-bit inode numbers once they have
+wrapped break the rule unseen (`docs/STDLIB_REFERENCE.md`, `FileLock`). On a file
 system of the list a refused wait parks, on the record's semaphore with the park reason `fileLock`, behind a hold of the program's that keeps it
 out, a try of the program's in hand that may have the lock, or a wait of its kind in the system. With none of these the lock is another
 process's: the thread waits for it in the system, in the blocking bracket, at most one for a file and kind. A try that fails with an error that is no
 refusal ends no wait, which goes into the system and gives its answer; a `tryAcquire` gives the error.
 
 Release and close let the lock go in the system first and then end the hold in the table. The end of a hold, of a try or of a wait in the
-system picks the first wait in the queue that nothing keeps out, and with a shared one every other shared one, and wakes only those. Until a picked wait has made its try, a
+system picks the first wait in the queue that nothing keeps out, and with a shared one every other shared one, and wakes only those. Until a picked wait has made its try it gates: a
 wait that comes and that it would keep out queues behind it without asking the system, so the holder that lets go cannot take the lock back
-first. A wait that is only queued keeps none out, as `flock` has it: a shared lock is granted beside another while an exclusive wait is queued.
+first. A wait of a green thread that is on a strand gates nobody, since another member of the strand may keep it from running for as long as it is in a call into the system or
+computes: the pick goes on past it to the next, up to one that gates. A strand does not say how many of its members are live, so the root of
+one whose coroutines have all ended counts as on it still. A wait that was picked and refused queues again by its ticket, its place among all
+the waits of the file, before those that came after it. The waits of one strand and kind stand in the queue as one, behind the first of them, and the
+next takes its place once that one's asking has ended, so a release wakes one of them. A release does wake a wait of every strand that waits,
+so where many green threads with coroutines wait for a lock that is held over a park, the wakes grow with the square of the waits. A wait that is only queued keeps none out, as `flock` has it: a shared lock is granted beside another while an exclusive wait is queued.
 
 A wait in the system can come to be behind the program's own lock: a wait there behind another process's lock when the program gets
 the lock by a shared lock beside the exclusive wait, by a `tryAcquire` or by a wait there of the other kind, one that goes there after such a wait has the lock and before the
