@@ -471,6 +471,27 @@ test 'a split struct reads register, constant, string, nested in-place and dead 
 	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(Option.some(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
 end 'a split struct reads register, constant, string, nested in-place and dead fields'
 
+// The frame of the second function keeps the address of its area, which is the words from its frame pointer on.
+test 'a local of the area is read by the address that its function\'s frame keeps, and an address is itself'
+	var w = mainSidecarWriter()
+	addStructOfTwo(w, name: "Pair", size: 16, first: "a", firstType: 0, second: "b", secondType: 0)
+	w.addFunction("held", displayName: "held", origin: mxdbg.MxdbgOrigin.authored, codeStart: 16, codeEnd: 32, prologueOffset: 0, frameSize: 16, paramCount: 0, areaBase: -8)
+	for (name, kind, value, typeId, flags) in [("word", mxdbg.MxdbgLocKind.areaSlot, 8, 0, 0), ("pair", mxdbg.MxdbgLocKind.areaAddress, 16, 1, mxdbg.MxdbgLocalFlagIndirect), ("framed", mxdbg.MxdbgLocKind.frameAddress, 8, 1, mxdbg.MxdbgLocalFlagIndirect), ("field", mxdbg.MxdbgLocKind.areaAddress, 24, 0, mxdbg.MxdbgLocalFlagByRef)] 'locals'
+		w.addLocal(name, locKind: kind, locValue: value as mxdbg.MxdbgRecordFigure, typeId: typeId as mxdbg.MxdbgIndex, scopeStart: 16, scopeEnd: 32, flags: flags as mxdbg.MxdbgIndex, site: mxdbg.MxdbgNoInlineSite)
+	end 'locals'
+	let reader = readSidecar(w)
+	let area = heldFramePointer + 16
+	let memory = WordMemory.of(heldFramePointer - 8, words: [area, 1, 2, 3, 4, 5, 6])
+	let scope = LocalScope.make(1, offset: 16, site: Option.none, place: Option.none)
+	for (path, wanted) in [("word", "4|"), ("pair.a", "5|"), ("pair.b", "6|"), ("framed.a", "2|"), ("framed.b", "3|"), ("field", "6|")] 'paths'
+		let shown = renderPath(memory, reader: reader, scope: scope, reading: Reading.framed(heldFramePointer), path: path)
+		if not shown.isSome() then panic("{path} resolved to none")
+		let tree = shown.unwrap()
+		let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
+		expectAnswer("{node.display}|{node.unavailable}", wanted: wanted)
+	end 'paths'
+end 'a local of the area is read by the address that its function\'s frame keeps, and an address is itself'
+
 // The register holds a box, and the record says how far past it the field is that the parameter was passed.
 test 'a parameter by reference is read as far past the address as its record says'
 	var w = mainSidecarWriter()

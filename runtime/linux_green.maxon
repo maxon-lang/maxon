@@ -35,7 +35,7 @@
 
 	// nanotime is the monotonic clock in nanoseconds, read into the thread's block, so it allocates nothing.
 	function nanotime(context Count) returns Count
-		return clockNanosInto(__Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset))
+		return clockNanosInto(__Raw.wrappingAdd(threadBlock(context), right: threadBlockClockOffset))
 	end 'nanotime'
 
 	// mapReserve maps a stack's reserve of a number of bytes, whose pages the kernel commits as they are touched, and gives its
@@ -70,7 +70,7 @@
 	// signalNanos is the monotonic clock in nanoseconds, read in the preemption signal's handler through the timespec of the
 	// thread's block, whose words the stopped code may be reading a clock through, so they are put back.
 	function signalNanos(context Count) returns Count
-		let time = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
+		let time = __Raw.wrappingAdd(threadBlock(context), right: threadBlockClockOffset)
 		let seconds = __Raw.loadWord(time, offset: 0)
 		let nanos = __Raw.loadWord(time, offset: wordBytes)
 		let now = clockNanosInto(time)
@@ -131,7 +131,7 @@
 	// in the thread's block. The arm makes the timer unreadable until it expires, and epoll looks at an edge-triggered fd's readiness
 	// again as it reports it, so an expiry of an earlier arm that no take reported is never reported after it.
 	function eventTimerArm(context Count, scheduler Count, delay Count)
-		let spec = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockChangesOffset)
+		let spec = __Raw.wrappingAdd(threadBlock(context), right: threadBlockChangesOffset)
 		__Raw.storeWord(spec, offset: 0, value: timerOnce)
 		__Raw.storeWord(spec, offset: wordBytes, value: timerOnce)
 		__Raw.storeWord(spec, offset: linuxItimerspecValueOffset, value: delay / nanosPerSecond)
@@ -149,7 +149,7 @@
 	// register has the event queue report an fd with a key, for events of a mask, through an event in the running thread's
 	// block, and says whether it took the fd.
 	function register(scheduler Count, fd Count, key Count, events Count) returns bool
-		let event = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockClockOffset)
+		let event = __Raw.wrappingAdd(threadBlock(__Raw.threadContext()), right: threadBlockClockOffset)
 		__Raw.storeWord32(event, offset: 0, value: events)
 		__Raw.storeWord(event, offset: linuxEpollEventDataOffset, value: key)
 		return not failed(__Raw.syscall4(linuxSysEpollCtl, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: linuxEpollCtlAdd, arg3: fd, arg4: event))
@@ -194,7 +194,7 @@
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
 		more = got == eventSlots
-		var event = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		var event = __Raw.wrappingAdd(threadBlock(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: linuxEpollEventDataOffset)
 			if key == eventBreakKey 'break'
@@ -216,7 +216,7 @@
 	// level-triggered, so takes at once may each be told it is readable; only the one whose read takes the count has its event, so
 	// that one signal is one event.
 	function drainEventfd(context Count, fd Count) returns bool
-		return not failed(__Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset), arg3: eventfdWordBytes))
+		return not failed(__Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.wrappingAdd(threadBlock(context), right: threadBlockClockOffset), arg3: eventfdWordBytes))
 	end 'drainEventfd'
 
 	// userEventDrained is whether a take's event of a user event's entry is its own (drainEventfd).

@@ -340,6 +340,10 @@ function appendCode(mutates asm Asm, mutates next Asm, mutates code PlaceMoves, 
 		moved.pos = code.moved(moved.pos)
 		asm.importFixups.push(moved)
 	end 'imports'
+	for at in next.unnamedCalls 'unnamed'
+		if not code.leaves(at) then asm.unnamedCalls.push(code.moved(at))
+	end 'unnamed'
+	appendCallRuns(asm, next: next, code: code)
 	for fixup in next.symbolFixups.drain() 'symbols'
 		if code.leaves(fixup.pos) then continue 'symbols'
 		var moved = fixup
@@ -347,6 +351,24 @@ function appendCode(mutates asm Asm, mutates next Asm, mutates code PlaceMoves, 
 		asm.symbolFixups.push(moved)
 	end 'symbols'
 end 'appendCode'
+
+// appendCallRuns adds the runs of next, each of whose fixups lie in one function, by the numbers that the fixups of the code that code
+// keeps get past those of asm.
+function appendCallRuns(mutates asm Asm, next Asm, mutates code PlaceMoves)
+	if next.callRuns.count() == 0 then return
+	var place = asm.symbolFixups.count()
+	var run = 0 as Count
+	for (i, fixup) in next.symbolFixups.enumerated() 'symbols'
+		let leaves = code.leaves(fixup.pos)
+		while run < next.callRuns.count() and next.callRuns.get(run).first == (i as Count) 'here'
+			let here = next.callRuns.get(run).clone()
+			if not leaves then asm.callRuns.push(CallRun.make(place, endAt: target.sum(place, b: after(here.first, at: here.endAt)), chance: here.chance))
+			run = table.successor(run)
+		end 'here'
+		if not leaves then place = table.successor(place)
+	end 'symbols'
+	if run != next.callRuns.count() then panic("backend: a run of calls that names no fixup of its unit")
+end 'appendCallRuns'
 
 function appendSteps(mutates steps RoutineSteps, mutates next RoutineSteps, mutates code PlaceMoves)
 	for step in next.drain() 'steps'

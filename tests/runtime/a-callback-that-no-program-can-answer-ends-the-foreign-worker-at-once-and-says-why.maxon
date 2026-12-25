@@ -1,4 +1,4 @@
-// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one after which C
+// What ends the worker of a foreign library around a callback, and what the call says then. A callback on another thread than the one that serves, one after which C
 // jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
@@ -13,9 +13,12 @@
 // model-gap: files
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
-//> a thread of C's: protocol broken, then ended
+//> another thread than the one that serves: protocol broken, then ended
 //> a jump over a callback, the call in it, 0 bytes above: protocol broken, the call around it: ended, then ended
 //> a jump over a callback, the call in it, 8 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 16 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 208 bytes above: protocol broken, the call around it: ended, then ended
+//> a jump over a callback, the call in it, 20000 bytes above: protocol broken, the call around it: ended, then ended
 //> a return with another depth: protocol broken, then ended
 //> the unwind handler: protocol broken, then ended
 //> a gigabyte of arguments: too large, then ended
@@ -90,6 +93,11 @@
 	// More words than the areas of a section have room for.
 	let largeCount = 134217728 as Count
 
+	// More than an entry from C takes of the stack with its record and its area.
+	let pastEntry = 20000 as Count
+
+	typealias Distances = Array with Count
+
 	let ownEnd = 3 as Count
 
 	let changedErrno = 11 as Count
@@ -104,7 +112,7 @@
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
-		if kind == kindThread then startsThread()
+		if kind == kindThread then callsElsewhere(served)
 		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
 		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
 		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(served, offset: servedFrame), right: word), words: words, count: 0)
@@ -130,7 +138,14 @@
 		return handCalled(address, words: words, count: 2)
 	end 'asked'
 
-	// callsLate is what C calls where no call of the program's runs, or on a thread of its own: it calls the first slot.
+	// callsElsewhere is a callback on another thread than the one that serves, which the worker's record says. On a thread that C made the entry
+	// that a slot has comes first (the case of what leaves a callback has one on Windows).
+	function callsElsewhere(served Count)
+		__Raw.storeWord(served, offset: servedThread, value: __Raw.wrappingAdd(wordAt(served, offset: servedThread), right: 1))
+		_ = callsLate()
+	end 'callsElsewhere'
+
+	// callsLate is what C calls where no call of the program's runs: it calls the first slot.
 	function callsLate() returns Count
 		return handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
 	end 'callsLate'
@@ -148,11 +163,6 @@
 	end 'errorsKept'
 
 	#if os(Windows)
-		function startsThread()
-			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: __Raw.codeAddress("callsLate"), arg4: 0, arg5: 0, arg6: 0)
-			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
-		end 'startsThread'
-
 		// callsAtLoad has the loader call callsLate for the next DLL that is loaded.
 		function callsAtLoad()
 			let name = wideOf("ntdll.dll")
@@ -185,18 +195,6 @@
 	#endif
 
 	#if os(Linux)
-		// startsThread starts a thread as C does, and waits for the end of the worker.
-		function startsThread()
-			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-			let create = foreignFunctionIn(served, library: 0, name: __Raw.stringBytes("thrd_create"))
-			let place = servedPages(servedBytes)
-			// The stub of dlsym gives C two words. The third, what the thread's function gets, is not read.
-			_ = roleCalled(served, kind: workerImportDlsym, address: create, first: place, second: __Raw.codeAddress("callsLate"))
-			while true 'waits'
-				_ = __Raw.syscall0(linuxSysSchedYield)
-			end 'waits'
-		end 'startsThread'
-
 		// No library of the test has code that runs as it is loaded, so the worker says itself that no call of the program's runs.
 		function callsAtLoad()
 			__Raw.storeWord(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedRunning, value: 0)
@@ -332,9 +330,10 @@
 
 	function harness() returns ExitCode
 		tells("answered: ", kind: kindCalls)
-		tells("a thread of C's: ", kind: kindThread)
-		tells("", kind: kindJumps)
-		tells("", kind: kindJumps, word: wordBytes)
+		tells("another thread than the one that serves: ", kind: kindThread)
+		for above in [0, wordBytes, wordBytes * 2, foreignFrameBytes, pastEntry] as Distances 'distances'
+			tells("", kind: kindJumps, word: above)
+		end 'distances'
 		tells("a return with another depth: ", kind: kindDepth)
 		tells("the unwind handler: ", kind: kindUnwinds)
 		tells("a gigabyte of arguments: ", kind: kindLarge)

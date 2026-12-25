@@ -1,0 +1,169 @@
+// What tests/runtime cannot show of the word for the running stack: the dump's handler on a thread that has no context, which no thread of
+// the runtime's is. The handler is called here as the kernel calls it, by a program of the stub's code alone.
+
+let dumped = "test.dumped"
+
+let dumpScheduler = "test.dumpScheduler"
+
+// foundWord is what the word for the running stack holds where the signal comes.
+let foundWord = 0x7100
+
+// foundLimit is what the word of the limit holds there, which no record of the test's does.
+let foundLimit = 0x7200
+
+// newDumpProgram is a program's unit, at its entry, with a scheduler for the main context to name.
+function newDumpProgram() returns CodeUnit
+	var u = newHostProgram()
+	u.defineData(dumpScheduler, size: addCounts(schedDumpCodeOffset, b: wordBytes))
+	return u
+end 'newDumpProgram'
+
+// dumpProgram calls rt.dumpHandler on a thread whose slot holds no context, and exits with 0 where the code that it called ran with a
+// record in use that lies on its own stack and has an area right above it, under the limit of that record, and both words are given back
+// after it.
+function dumpProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	var u = newDumpProgram()
+	let fail = u.asm.newLabel()
+	u.asm.andImm(rsp, imm: -x64StackAlignment)
+	emitMainThreadPointer(u)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.leaSymbol(rax, symbol: dumpScheduler)
+	u.asm.store(rcx, disp: imm32Of(contextSchedulerOffset), src: rax)
+	u.asm.leaSymbol(rcx, symbol: dumped)
+	u.asm.store(rax, disp: imm32Of(schedDumpCodeOffset), src: rcx)
+	u.asm.movImm(rax, imm: foundWord)
+	emitX64StoreStackWord(u, system: system, record: rax, scratch: rcx)
+	u.asm.movImm(rax, imm: foundLimit)
+	emitX64StoreLimitWord(u, system: system, limit: rax, scratch: rcx)
+	u.asm.callSymbol(dumpSymbol())
+	emitX64LoadStackWord(u, system: system, dst: rax)
+	expectHeld(u, held: rax, word: foundWord, fail: fail)
+	u.asm.loadFsAt(rax, disp: stackLimitDisp)
+	expectHeld(u, held: rax, word: foundLimit, fail: fail)
+	expectHeld(u, held: target.X64Register.r12, word: 1, fail: fail)
+	endStubProgram(u, fail: fail)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(dumped, instance: false)
+	let left = u.asm.newLabel()
+	u.asm.loadFsAt(rax, disp: stackLimitDisp)
+	u.asm.jumpIfNotZero(rax, label: left)
+	emitX64LoadStackWord(u, system: system, dst: rax)
+	u.asm.lea(rcx, base: rsp, disp: imm32Of(addCounts(x64HandlerKeptBytes, b: wordBytes)))
+	u.asm.cmp(rax, right: rcx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.lea(rcx, base: rax, disp: imm32Of(stackRecordBytes))
+	u.asm.load(rdx, base: rax, disp: imm32Of(stackRecordAreaTopOffset))
+	u.asm.cmp(rcx, right: rdx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.lea(rcx, base: rcx, disp: imm32Of(blockReach(handlerAreaBytes)))
+	u.asm.load(rdx, base: rax, disp: imm32Of(stackRecordAreaEndOffset))
+	u.asm.cmp(rcx, right: rdx)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.movImm(target.X64Register.r12, imm: 1)
+	u.asm.bind(left)
+	u.asm.ret()
+	emitX64DumpHandler(u)
+	return u
+end 'dumpProgram'
+
+// arm64DumpProgram is dumpProgram on arm64, whose handler leaves x28 as it is: the return from a signal gives it back.
+function arm64DumpProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	let x11 = target.Arm64Register.x11
+	let x12 = target.Arm64Register.x12
+	let x20 = target.Arm64Register.x20
+	var u = newDumpProgram()
+	let fail = u.asm.newLabel()
+	encodeArm64MsrTpidr(u.asm.code, src: arm64ZeroRegister)
+	u.asm.arm64Address(x11, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Address(x12, symbol: dumpScheduler)
+	u.asm.arm64Store(x11, disp: arm64Disp(contextSchedulerOffset), src: x12)
+	u.asm.arm64Address(x11, symbol: dumped)
+	u.asm.arm64Store(x12, disp: arm64Disp(schedDumpCodeOffset), src: x11)
+	u.asm.arm64CallSymbol(dumpSymbol())
+	arm64Expect(u, held: x20, word: 1, fail: fail)
+	arm64EndStubProgram(u, fail: fail)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(dumped, instance: false)
+	let left = u.asm.newLabel()
+	u.asm.arm64Mov(x11, src: target.Arm64Register.sp)
+	u.asm.arm64Cmp(arm64StackWord, right: x11)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64AddImm(x11, src: x11, value: arm64Disp(stackRecordBytes))
+	u.asm.arm64Load(x12, base: arm64StackWord, disp: arm64Disp(stackRecordAreaTopOffset))
+	u.asm.arm64Cmp(x11, right: x12)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64AddImm(x11, src: x11, value: arm64Disp(blockReach(handlerAreaBytes)))
+	u.asm.arm64Load(x12, base: arm64StackWord, disp: arm64Disp(stackRecordAreaEndOffset))
+	u.asm.arm64Cmp(x11, right: x12)
+	u.asm.arm64BranchIf(MCond.notEqual, label: left)
+	u.asm.arm64MovImm(x20, value: 1)
+	u.asm.bind(left)
+	u.asm.arm64Ret()
+	emitArm64DumpHandler(u, system: system)
+	return u
+end 'arm64DumpProgram'
+
+test 'the handler of a dump has a record and an area on its own stack on a thread that has no context, and gives the word that it found back'
+	runStubProgram(dumpProgram, arm64: arm64DumpProgram, name: "maxon_contextless_dump")
+end 'the handler of a dump has a record and an area on its own stack on a thread that has no context, and gives the word that it found back'
+
+// calledIn are the symbols that the code of a section of a unit calls, by a symbol that the section starts at.
+function calledIn(u CodeUnit, symbol String) returns ast.StringList
+	var called = ast.StringList.create(0)
+	for s in 0 upto table.predecessor(u.sections.count()) 'sections'
+		let section = table.itemAt(u.sections, at: s).clone()
+		let start = section.code
+		if not u.codeSymbols.containsWhere(function(d SymbolDef) gives d.symbol == symbol and d.offset == start) then continue 'sections'
+		for j in section.symbolFixups upto table.itemAt(u.sections, at: table.successor(s)).symbolFixups 'fixups'
+			let fixup = u.asm.symbolFixupAt(j)
+			if referenceOf(u, fixup: fixup) == CodeReference.call then called.push(fixup.symbol.clone())
+		end 'fixups'
+	end 'sections'
+	return called
+end 'calledIn'
+
+// Compiled code there might have the green thread's stack moved, with the exception's records on it that the system gave the handler.
+test 'a vectored handler of Windows calls nothing but the door that leaves the stack it was entered on'
+	let u = startUnitOf(ast.Target.windowsX64(), coverage: Option.none, heapProfile: Option.none)
+	for handler in [faultSymbol, lastFaultSymbol] 'handlers'
+		let called = calledIn(u, symbol: handler)
+		if called.count() != 1 or called.get(0) != ir.rtSymbol(ir.Rt.rtOnWorkerStack) then panic("{handler} calls {called.joined(separator: ", ")}")
+	end 'handlers'
+end 'a vectored handler of Windows calls nothing but the door that leaves the stack it was entered on'
+
+// startedWithAreas is whether the code of rt.threadStart on Linux gives both records of the thread's context the tops of their areas before
+// the system call that makes the thread, by the store of each.
+function startedWithAreas(machine ast.Target) returns bool
+	let x64 = machine.arch == ast.TargetArch.x64
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	var made = Asm.new()
+	if x64 'x64'
+		emitLinuxThreadStart(u)
+		made.syscall()
+	end 'x64' else 'arm64'
+		emitArm64ThreadStart(u)
+		made.arm64Svc()
+	end 'arm64'
+	let clone = try stepsAt(u.asm.code, step: made.code).first() otherwise panic("{machine.name()}: rt.threadStart makes no call of the system")
+	for record in [contextSwitchOffset, contextHandlerRecordOffset] as project.CountList 'records'
+		var given = Asm.new()
+		let top = target.sum(record, b: stackRecordAreaTopOffset)
+		if x64 'store'
+			given.store(rax, disp: imm32Of(top), src: r11)
+		end 'store' else 'str'
+			given.arm64Store(arm64StubArg(3), disp: arm64Disp(top), src: stubSecond)
+		end 'str'
+		if not stepsAt(u.asm.code, step: given.code).containsWhere(function(at Count) gives at < clone) then return false
+	end 'records'
+	return true
+end 'startedWithAreas'
+
+// A signal to the process may find the new thread before its first instruction, and the handler's code takes room in the area of its record.
+test 'a thread that Linux starts has the areas of its own stack and of its handlers before it is made'
+	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		if not startedWithAreas(machine) then panic("{machine.name()}: a new thread runs before it has its areas")
+	end 'targets'
+end 'a thread that Linux starts has the areas of its own stack and of its handlers before it is made'

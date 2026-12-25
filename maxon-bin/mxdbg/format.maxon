@@ -210,9 +210,14 @@ export let MxdbgTypeFlagSigned = 1 as MxdbgIndex
 
 // Where a local is, maxon's: a displacement from the frame pointer, a register by its number in the target's register file
 // (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant data at the
-// figure is, MxdbgLocalFlagConstantWords), or the constant address (MxdbgConstantBase) of the data at the figure.
+// figure is, MxdbgLocalFlagConstantWords), or the constant address (MxdbgConstantBase) of the data at the figure. This compiler's are
+// also a displacement into the function's area, whose address the frame keeps (MxdbgFuncAreaBase), and an address itself: the one at a
+// displacement from the frame pointer or into the area, that of an object there which no register has to keep.
 export enum MxdbgLocKind
 	stackSlot
+	areaSlot
+	frameAddress
+	areaAddress
 	register
 	optimizedOut
 	constant
@@ -227,6 +232,9 @@ export function mxdbgLocKindWord(kind MxdbgLocKind) returns MxdbgIndex
 		optimizedOut gives 2
 		constant gives 3
 		constantAddress gives 5
+		areaSlot gives 6
+		frameAddress gives 7
+		areaAddress gives 8
 	end 'kind'
 end 'mxdbgLocKindWord'
 
@@ -246,6 +254,9 @@ export function mxdbgLocKindName(kind MxdbgLocKind) returns String
 		optimizedOut gives "optimized-out"
 		constant gives "constant"
 		constantAddress gives "constant-address"
+		areaSlot gives "area"
+		frameAddress gives "frame-address"
+		areaAddress gives "area-address"
 	end 'kind'
 end 'mxdbgLocKindName'
 
@@ -279,11 +290,28 @@ function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgI
 	if (flags and MxdbgLocalFlagSecondWord) != 0 or (flags and (MxdbgLocalFlagIndirect or MxdbgLocalFlagByRef)) == MxdbgLocalFlagIndirect 'flags'
 		return Option.some("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
 	end 'flags'
-	if (flags and MxdbgLocalFlagByRef) != 0 and kindWord != mxdbgLocKindWord(MxdbgLocKind.register) and kindWord != mxdbgLocKindWord(MxdbgLocKind.stackSlot) 'address'
+	if (flags and MxdbgLocalFlagByRef) != 0 and not mxdbgHoldsWord(kindWord) 'address'
 		return Option.some("local {i} has piece offset {pieceOffset} past an address that no register or slot holds")
 	end 'address'
 	return Option.none
 end 'mxdbgPieceLocalRefusal'
+
+// mxdbgHoldsWord is whether a place of the kind word may hold an address: a register, or a word or a place of the frame or the area.
+function mxdbgHoldsWord(kindWord MxdbgIndex) returns bool
+	return match consumes mxdbgLocKindOf(kindWord) 'kind'
+		some(kind) gives match kind 'place'
+			stackSlot or
+			areaSlot or
+			frameAddress or
+			areaAddress or
+			register gives true
+			optimizedOut or
+			constant or
+			constantAddress gives false
+		end 'place'
+		none gives false
+	end 'kind'
+end 'mxdbgHoldsWord'
 
 // mxdbgHoldsConstantWords is whether a local of the kind word and the flags is the word the constant words at its figure
 // hold.
@@ -310,6 +338,9 @@ function mxdbgHeldBaseKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
 	return match consumes mxdbgLocKindOf(word) 'kind'
 		some(kind) gives match kind 'held'
 			stackSlot or
+			areaSlot or
+			frameAddress or
+			areaAddress or
 			register or
 			optimizedOut gives Option.some(kind)
 			constant or
@@ -325,6 +356,9 @@ function mxdbgHeldElementKindOf(word MxdbgIndex) returns Option with MxdbgLocKin
 	return match consumes mxdbgLocKindOf(word) 'kind'
 		some(kind) gives match kind 'held'
 			stackSlot or
+			areaSlot or
+			frameAddress or
+			areaAddress or
 			register or
 			constant or
 			optimizedOut gives Option.some(kind)

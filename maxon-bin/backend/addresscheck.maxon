@@ -1,0 +1,727 @@
+// The check that no address into a stack that may move leaves the function that made it. A growing stack moves at any call
+// that the thread makes, and only return places.addresses and the chain of frame pointers are put right then, so an address into it
+// must never be where another function, a store or the code after a call finds it. The check walks the allocated code of a
+// compiled function forward, after every pass that could still make, copy or spill an address, with what each form does with
+// one from the instruction tables (the address cell of a form). It takes each register and spill slot to hold no address
+// until an instruction puts one there: the frame pointer or the stack pointer as a value is the only origin, since a load
+// gives none where no store of one is let through, a call gives none where none is passed, and a parameter is none for the
+// same reason in the caller.
+//
+// The prologue and the epilogue are the encoder's own and are not walked, but for the one register that arm64's prologue
+// leaves an address in. Hand-written code is held where it is written (RoutineOp.emit).
+
+// AddressFault is one break of a rule: at instruction at of a block, by the address that instruction madeAt made.
+type AddressFault
+	var rule as AddressRule
+	var block as Count
+	var at as Count
+	var madeAt as Count
+
+	static function make(rule AddressRule, block Count, at Count, madeAt Count) returns AddressFault
+		return AddressFault{rule: rule, block: block, at: at, madeAt: madeAt}
+	end 'make'
+
+	function text() returns String
+		let what = match rule 'rule'
+			stored gives "is stored"
+			passed gives "is passed to a call"
+			returned gives "is returned"
+			heldOverCall gives "is still needed after a call"
+			inVector gives "is given to a vector register"
+			otherHome gives "names the frame for an object that lies in an area"
+		end 'rule'
+		return "block {block}, instruction {at}: the stack address that instruction {madeAt} makes {what}"
+	end 'text'
+end 'AddressFault'
+
+typealias AddressFaults = Array with AddressFault
+
+// AddressCrossing is an address that a place holds after the call at at of a block, as the walk of the block numbered walk finds it.
+type AddressCrossing
+	var block as Count
+	var walk as Count
+	var at as Count
+	var held as StackAddress
+
+	static function make(block Count, walk Count, at Count, held StackAddress) returns AddressCrossing
+		return AddressCrossing{block: block, walk: walk, at: at, held: held.clone()}
+	end 'make'
+end 'AddressCrossing'
+
+typealias AddressCrossings = Array with AddressCrossing
+
+typealias StackAddressLists = Array with StackAddresses
+
+function slotPlace(slot Count) returns Count
+	return addCounts(firstVirtual as Count, b: slot)
+end 'slotPlace'
+
+// checkStackAddresses gives the faults of fn, an allocated function whose calls follow convs, areas being the objects of its
+// frame that lie in an area.
+function checkStackAddresses(fn MirFunction, areas FrameObjects, convs Conventions) returns AddressFaults
+	var walk = AddressWalk.new()
+	walk.check(fn, areas: areas, convs: convs)
+	return exchange(walk.places.faults, value: AddressFaults.create(0))
+end 'checkStackAddresses'
+
+// makesAddress is whether an instruction of fn reads the frame pointer or the stack pointer as a value, or loads the caller's frame
+// pointer. It is the one look that most functions take, so what names neither register is passed over before anything is asked of it.
+function makesAddress(fn MirFunction) returns bool
+	if entersWithAddress(fn) then return true
+	let stack = StackRegisters.of(fn.arch)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		let x = fn.instrAt(k)
+		if not stack.namedBy(x) then continue 'instrs'
+		let makes = match x.kind 'kind'
+			target gives stack.areReadBy(x) or stack.loadsRecord(x)
+			copy or
+			spill gives stack.hold(x.a if x.kind == MKind.spill else x.b, named: fn.arch == ast.TargetArch.x64)
+			frameSetup or
+			reload or
+			restore or
+			areaBase or
+			frameTeardown or
+			counter gives false
+			parallelCopy gives panic("backend: a parallel copy that allocation left")
+		end 'kind'
+		if makes then return true
+	end 'instrs'
+	return false
+end 'makesAddress'
+
+// requireHomes ends the compile where the allocated fn breaks a rule of the stack's addresses, since a stack that moved would then have
+// an address into it left behind. Every compile asks it of every function.
+function requireHomes(mutates walk AddressWalk, fn MirFunction, convs Conventions)
+	if fn.areaObjects.count() == 0 and not makesAddress(fn) then return
+	walk.check(fn, areas: framedAreas(fn), convs: convs)
+	if walk.places.faults.count() > 0 then panic("backend: {fn.symbol}: {walk.places.faults.get(0).text()}")
+end 'requireHomes'
+
+// AddressPlaces are the addresses that the registers and the spill slots hold where the walk stands, and the faults it found.
+type AddressPlaces implements AddressPass
+	var stack as StackRegisters
+	var areas as FrameObjects
+	// addresses are those that the places hold: a register by its number, and from firstVirtual on a spill slot.
+	var addresses as HeldAddresses
+	var block as Count
+	var faults as AddressFaults
+
+	static function new() returns AddressPlaces
+		return AddressPlaces{stack: StackRegisters.of(ast.TargetArch.x64), areas: FrameObjects.create(0), addresses: HeldAddresses.none(), block: 0, faults: AddressFaults.create(0)}
+	end 'new'
+
+	function begin(mutates self, arch ast.TargetArch, given FrameObjects)
+		stack = StackRegisters.of(arch)
+		areas = given.clone()
+		addresses.clear()
+		faults.clear()
+	end 'begin'
+
+	function objectAt(disp FrameOffset) returns Option with ObjectID
+		let i = try areas.findFirstWhere(function(area FrameObject) gives area.disp <= disp and (disp as FullRangeInt) < endOf(area.disp, bytes: area.bytes)) otherwise return Option.none
+		return Option.some(try i as ObjectID otherwise panic("backend: more objects than a number names"))
+	end 'objectAt'
+
+	// together is either of two objects, since both lie in an area.
+	function together(mutates self, a ObjectID, b ObjectID) returns ObjectID
+		return min(a, b)
+	end 'together'
+
+	// held is the address that the register operand r of instruction k holds, named being that the number of the stack
+	// pointer names it there and not the zero register.
+	function held(r MReg, named bool, k Count) returns Option with StackAddress
+		if not isPhysical(r) then panic("backend: a register operand that allocation left")
+		if stack.hold(r, named: true) then return stack.addressIn(r, named: named, k: k)
+		return addresses.at(countOfMReg(r))
+	end 'held'
+
+	function holds(r MReg, named bool) returns bool
+		if stack.hold(r, named: true) then return stack.hold(r, named: named)
+		return maskHas(addresses.registers, number: physicalNumber(r))
+	end 'holds'
+
+	// touches is whether a target instruction names a register that holds an address, or has one among those that its form fixes.
+	function touches(x MInstr) returns bool
+		let held = addresses.registers
+		if held == 0 then return false
+		if isHeldIn(held, r: x.a) or isHeldIn(held, r: x.b) or isHeldIn(held, r: x.c) then return true
+		return isReturn(x.form) or ((fixedUses(x.form) or addressRegisters(x.form) or formWrites(x.form)) and held) != 0
+	end 'touches'
+
+	function heldIn(registers RegMask) returns AddressReads
+		return addresses.inRegisters(registers)
+	end 'heldIn'
+
+	function give(mutates self, r MReg, address Option with StackAddress)
+		self.put(countOfMReg(r), address: address)
+	end 'give'
+
+	function forget(mutates self, registers RegMask)
+		addresses.forget(registers)
+	end 'forget'
+
+	// refuse is a fault, but that a word which code only looks at may name the frame for what lies there.
+	function refuse(mutates self, rule AddressRule, address StackAddress, k Count)
+		if rule == AddressRule.otherHome and not objectOf(self, address: address).isSome() then return
+		self.fault(rule, k: k, madeAt: address.madeAt)
+	end 'refuse'
+
+	function fault(mutates self, rule AddressRule, k Count, madeAt Count)
+		faults.push(AddressFault.make(rule, block: block, at: k, madeAt: madeAt))
+	end 'fault'
+
+	// inArea is whether an object that lies in an area would have one of the bytes from disp on.
+	function inArea(disp FrameOffset, bytes ObjectBytes) returns bool
+		for area in areas 'areas'
+			if (area.disp as FullRangeInt) < endOf(disp, bytes: bytes) and (disp as FullRangeInt) < endOf(area.disp, bytes: area.bytes) then return true
+		end 'areas'
+		return false
+	end 'inArea'
+
+	function inAreaAbove(disp FrameOffset) returns bool
+		for area in areas 'areas'
+			if (disp as FullRangeInt) < endOf(area.disp, bytes: area.bytes) then return true
+		end 'areas'
+		return false
+	end 'inAreaAbove'
+
+	// put makes a place hold an address, or none. The frame pointer and the stack pointer always hold theirs.
+	function put(mutates self, place Count, address Option with StackAddress)
+		if place == countOfMReg(stack.fp) or place == countOfMReg(stack.sp) then return
+		addresses.put(place, address: address)
+	end 'put'
+
+	function exchangeHeld(mutates self, a MReg, other MReg)
+		let left = addresses.at(countOfMReg(a))
+		let right = addresses.at(countOfMReg(other))
+		self.give(a, address: right)
+		self.give(other, address: left)
+	end 'exchangeHeld'
+
+	// reachMemory holds the memory that a target instruction reads or writes to the objects that lie in the frame: from the one
+	// address that its operands give as many bytes as its form reaches, from an address and an index the byte before the index is
+	// added, and from a register that its form fixes, for a repeated instruction, everything up from there.
+	function reachMemory(mutates self, x MInstr, k Count)
+		let operands = addressOperands(x.form)
+		let indexed = maskCount(operands as RegMask) > 1
+		for i in 0 upto operandCount(x) 'operands'
+			if not inMask(operands, i: i) then continue 'operands'
+			let base = self.held(operandAt(x, index: i), named: true, k: k)
+			if not base.isSome() then continue 'operands'
+			let address = base.unwrap()
+			let bytes = 1 as ObjectBytes if indexed else (try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory"))
+			let start = address.disp if x.ref != MRef.none else (try ((address.disp as FullRangeInt) + (x.aux as FullRangeInt)) as FrameOffset otherwise panic("backend: an address past any frame"))
+			if address.object.isSome() or (address.kind == AddressKind.offset and self.inArea(start, bytes: bytes)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
+		end 'operands'
+		let fixed = addressRegisters(x.form)
+		for i in 0 upto addresses.list.count() 'fixed'
+			let address = (try addresses.list.get(i) otherwise panic("backend: an address past the held")).clone()
+			if address.place >= firstVirtual as Count or not maskHas(fixed, number: regNumOfCount(address.place)) then continue 'fixed'
+			if address.object.isSome() or (address.kind == AddressKind.offset and self.inAreaAbove(address.disp)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
+		end 'fixed'
+	end 'reachMemory'
+end 'AddressPlaces'
+
+function isHeldIn(held RegMask, r MReg) returns bool
+	return isPhysical(r) and maskHas(held, number: physicalNumber(r))
+end 'isHeldIn'
+
+// AddressWalk is the walk: the addresses that the places hold where it stands, and those that each block is entered with. Its lists are
+// reused from one function to the next.
+type AddressWalk
+	var places as AddressPlaces
+	// entered has a list for each block of the largest function yet.
+	var entered as StackAddressLists
+	var reached as BoolList
+	// waiting is whether a block is to be walked, or walked again since what it is entered with grew, and waits whether one is.
+	var waiting as BoolList
+	var waits as bool
+	// walks is by block how often it was walked, and again whether some block was more than once.
+	var walks as project.CountList
+	var again as bool
+	// makes is, by block, whether one of its instructions names the frame or a slot that an area's object had, so that the walk looks at
+	// its instructions though it is entered with no address. ways are where the edges of all blocks go, and wayStart is by block where in
+	// them its own start, with one more after the last.
+	var makes as BoolList
+	var ways as project.CountList
+	var wayStart as project.CountList
+	// flows is whether an edge passes on what the places hold.
+	var flows as bool
+	var crossings as AddressCrossings
+	// seen and next are the blocks that a look for the reads of a place has come by, and those it has yet to look at.
+	var seen as BoolList
+	var next as project.CountList
+
+	static function new() returns AddressWalk
+		return AddressWalk{places: AddressPlaces.new(), entered: StackAddressLists.create(0), reached: BoolList.create(0), waiting: BoolList.create(0), waits: false, walks: project.CountList.create(0), again: false, makes: BoolList.create(0), ways: project.CountList.create(0), wayStart: project.CountList.create(0), flows: false, crossings: AddressCrossings.create(0), seen: BoolList.create(0), next: project.CountList.create(0)}
+	end 'new'
+
+	// check finds the faults of fn. A function that makes no address of its stack takes one look at each instruction, and a second where it
+	// has objects in an area.
+	function check(mutates self, fn MirFunction, areas FrameObjects, convs Conventions)
+		places.begin(fn.arch, given: areas)
+		crossings.clear()
+		flows = makesAddress(fn)
+		if not flows and areas.count() == 0 then return
+		self.lookOver(fn)
+		if not flows 'reaches'
+			self.reportReached(fn, convs: convs)
+			return
+		end 'reaches'
+		self.settle(fn, convs: convs)
+		if places.faults.count() > 0 then self.orderFaults(fn)
+		if again then self.dropCrossings()
+		if self.readsCrossing(fn, convs: convs) then self.reportCrossings(fn, convs: convs)
+	end 'check'
+
+	// lookOver finds what each block makes and where its edges go.
+	function lookOver(mutates self, fn MirFunction)
+		ir.resetFlags(makes, n: fn.blocks.count())
+		table.resetCounts(wayStart, n: table.successor(fn.blocks.count()))
+		ways.clear()
+		for b in 0 upto fn.blocks.count() 'blocks'
+			table.setItemAt(wayStart, at: b, value: ways.count())
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				let x = fn.instrAt(k)
+				if x.ref == MRef.edge 'edge'
+					ways.push(fn.edgeAt(refIndex(x)).target as Count)
+				end 'edge' else if places.stack.namedBy(x) or (x.kind != MKind.target and x.kind != MKind.copy and self.isStarted(fn, x: x)) 'made'
+					table.setItemAt(makes, at: b, value: true)
+				end 'made'
+			end 'instrs'
+		end 'blocks'
+		table.setItemAt(wayStart, at: fn.blocks.count(), value: ways.count())
+	end 'lookOver'
+
+	// isStarted is whether x, which no form has, is a prologue that leaves an address in a register, or moves a slot where an area's object
+	// was.
+	function isStarted(fn MirFunction, x MInstr) returns bool
+		return match x.kind 'kind'
+			frameSetup gives entersWithAddress(fn)
+			spill or
+			reload or
+			restore gives places.areas.count() > 0 and self.slotInArea(fn, x: x)
+			target or
+			copy or
+			areaBase or
+			parallelCopy or
+			frameTeardown or
+			counter gives false
+		end 'kind'
+	end 'isStarted'
+
+	// reportReached notes what a function that makes no address reaches of the frame by the frame pointer itself.
+	function reportReached(mutates self, fn MirFunction, convs Conventions)
+		for o in 0 upto fn.order.count() 'blocks'
+			places.block = fn.orderAt(o) as Count
+			if not table.itemAt(makes, at: places.block) then continue 'blocks'
+			for k in fn.blockFirst(places.block) upto fn.blockEnd(places.block) 'instrs'
+				self.step(fn, convs: convs, k: k)
+			end 'instrs'
+		end 'blocks'
+	end 'reportReached'
+
+	// settle walks the blocks until what each is entered with no longer grows. What the last walk of a block notes is what it does with
+	// all that it is ever entered with.
+	function settle(mutates self, fn MirFunction, convs Conventions)
+		while entered.count() < fn.blocks.count() 'room'
+			entered.push(StackAddresses.create(0))
+		end 'room'
+		ir.resetFlags(reached, n: fn.blocks.count())
+		ir.resetFlags(waiting, n: fn.blocks.count())
+		table.resetCounts(walks, n: fn.blocks.count())
+		again = false
+		let first = fn.orderAt(0) as Count
+		places.addresses.clear()
+		self.setEntered(first)
+		self.wake(first)
+		while waits 'rounds'
+			waits = false
+			for o in 0 upto fn.order.count() 'blocks'
+				let b = fn.orderAt(o) as Count
+				if not table.itemAt(waiting, at: b) then continue 'blocks'
+				table.setItemAt(waiting, at: b, value: false)
+				self.walkBlock(fn, convs: convs, b: b)
+			end 'blocks'
+		end 'rounds'
+	end 'settle'
+
+	// setEntered has block b entered with what the places hold.
+	function setEntered(mutates self, b Count)
+		try entered.set(b, value: places.addresses.list.clone()) otherwise panic("backend: a block past the function's")
+	end 'setEntered'
+
+	function wake(mutates self, b Count)
+		table.setItemAt(reached, at: b, value: true)
+		table.setItemAt(waiting, at: b, value: true)
+		waits = true
+	end 'wake'
+
+	function walkBlock(mutates self, fn MirFunction, convs Conventions, b Count)
+		places.block = b
+		if table.itemAt(walks, at: b) > 0 'again'
+			again = true
+			if places.faults.count() > 0 then self.dropFaults(b)
+		end 'again'
+		table.setItemAt(walks, at: b, value: table.successor(table.itemAt(walks, at: b)))
+		places.addresses.fill(try entered.get(b) otherwise panic("backend: a block past the function's"))
+		if places.addresses.list.isEmpty() and not table.itemAt(makes, at: b) 'passed'
+			for w in table.itemAt(wayStart, at: b) upto table.itemAt(wayStart, at: table.successor(b)) 'ways'
+				self.flow(table.itemAt(ways, at: w))
+			end 'ways'
+			return
+		end 'passed'
+		var k = fn.blockFirst(b)
+		let stop = fn.blockEnd(b)
+		while k < stop 'instrs'
+			let last = addCounts(k, b: 2)
+			if last < stop and isExclusiveSwap(fn, k: k) 'swap'
+				places.exchangeHeld(fn.instrAt(k).a, other: fn.instrAt(k).c)
+				k = table.successor(last)
+				continue 'instrs'
+			end 'swap'
+			self.step(fn, convs: convs, k: k)
+			k = table.successor(k)
+		end 'instrs'
+	end 'walkBlock'
+
+	// dropFaults forgets the faults that an earlier walk of block b noted, and dropCrossings all that no block's last walk did.
+	function dropFaults(mutates self, b Count)
+		let noted = exchange(places.faults, value: AddressFaults.create(0))
+		places.faults = noted.filter(function(fault AddressFault) gives fault.block != b)
+	end 'dropFaults'
+
+	function dropCrossings(mutates self)
+		let left = exchange(crossings, value: AddressCrossings.create(0))
+		for crossing in left 'left'
+			if crossing.walk == table.itemAt(walks, at: crossing.block) then crossings.push(crossing.clone())
+		end 'left'
+	end 'dropCrossings'
+
+	// orderFaults has the faults in the order of the layout.
+	function orderFaults(mutates self, fn MirFunction)
+		let found = exchange(places.faults, value: AddressFaults.create(0))
+		for b in fn.order 'blocks'
+			for fault in found 'found'
+				if fault.block == b as Count then places.faults.push(fault.clone())
+			end 'found'
+		end 'blocks'
+	end 'orderFaults'
+
+	// readsCrossing is whether the code reads an address that a call left before it writes the place again, by a look forward for each
+	// place from the calls that left it one.
+	function readsCrossing(mutates self, fn MirFunction, convs Conventions) returns bool
+		for place in self.crossedPlaces() 'places'
+			ir.resetFlags(seen, n: fn.blocks.count())
+			next.clear()
+			for i in 0 upto crossings.count() 'left'
+				let crossing = self.crossingAt(i)
+				if crossing.held.place != place then continue 'left'
+				let first = table.successor(crossing.at)
+				let last = fn.blockEnd(crossing.block)
+				if self.readsOn(fn, convs: convs, place: place, from: first, up: last) then return true
+			end 'left'
+			while next.count() > 0 'ways'
+				let b = next.pop()
+				if self.readsOn(fn, convs: convs, place: place, from: fn.blockFirst(b), up: fn.blockEnd(b)) then return true
+			end 'ways'
+		end 'places'
+		return false
+	end 'readsCrossing'
+
+	function crossingAt(i Count) returns borrowed AddressCrossing
+		return try crossings.get(i) otherwise panic("backend: a crossing past the function's")
+	end 'crossingAt'
+
+	// crossedPlaces are the places that hold an address after some call.
+	function crossedPlaces() returns project.CountList
+		var kept = project.CountList.create(0)
+		for crossing in crossings 'crossings'
+			if not kept.contains(crossing.held.place) then kept.push(crossing.held.place)
+		end 'crossings'
+		return kept
+	end 'crossedPlaces'
+
+	// readsOn is whether the code of a block from an instruction on reads a place before it writes it, and has the blocks that it goes to
+	// with the place as it was looked at next.
+	function readsOn(mutates self, fn MirFunction, convs Conventions, place Count, from Count, up Count) returns bool
+		let registers = regBit(regNumOfCount(place)) if place < firstVirtual as Count else 0 as RegMask
+		for k in from upto up 'instrs'
+			let x = fn.instrAt(k)
+			if x.ref == MRef.edge 'edge'
+				let b = fn.edgeAt(refIndex(x)).target as Count
+				if not table.itemAt(seen, at: b) then next.push(b)
+				table.setItemAt(seen, at: b, value: true)
+			end 'edge'
+			if not touchesAny(x, fn: fn, convs: convs, registers: registers) then continue 'instrs'
+			if readsPlace(x, fn: fn, place: place) then return true
+			if writesPlace(x, fn: fn, convs: convs, place: place) then return false
+		end 'instrs'
+		return false
+	end 'readsOn'
+
+	function step(mutates self, fn MirFunction, convs Conventions, k Count)
+		let x = fn.instrAt(k)
+		match x.kind 'kind'
+			target then self.stepTarget(fn, convs: convs, x: x, k: k)
+			copy then places.give(x.a, address: places.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
+			spill then self.stepSpill(fn, x: x, k: k)
+			reload or
+			restore then self.stepReload(fn, x: x, k: k)
+			areaBase then places.give(x.a, address: Option.none)
+			frameSetup then self.enterFrame(fn, k: k)
+			frameTeardown or
+			counter then return
+			parallelCopy then panic("backend: a parallel copy that allocation left")
+		end 'kind'
+	end 'step'
+
+	// enterFrame is the prologue, which on arm64 leaves the address of the arguments on the stack in a register that no value is
+	// given.
+	function enterFrame(mutates self, fn MirFunction, k Count)
+		if entersWithAddress(fn) then places.give(arm64PhysReg(arm64IncomingBase), address: Option.some(StackAddress.make(AddressKind.offset, disp: imm32Of(arm64IncomingDisp(fn)) as FrameOffset, madeAt: k)))
+	end 'enterFrame'
+
+	function stepSpill(mutates self, fn MirFunction, x MInstr, k Count)
+		self.reachSlot(fn, x: x, k: k)
+		let slot = spillSlotOf(x) as Count
+		if isWordMove(x, arch: fn.arch) 'word'
+			places.put(slotPlace(slot), address: places.held(x.a, named: fn.arch == ast.TargetArch.x64, k: k))
+			return
+		end 'word'
+		let words = slotWordsOf(movesWholeWide(x))
+		let lowest = try slot - vectorSlotBelow(fn.arch, words: words) otherwise panic("backend: a vector's slot below its first")
+		for i in 0 upto words 'covered'
+			places.put(slotPlace(addCounts(lowest, b: i)), address: Option.none)
+		end 'covered'
+	end 'stepSpill'
+
+	function stepReload(mutates self, fn MirFunction, x MInstr, k Count)
+		self.reachSlot(fn, x: x, k: k)
+		if isWordMove(x, arch: fn.arch) then places.give(x.a, address: places.addresses.at(slotPlace(spillSlotOf(x) as Count)))
+	end 'stepReload'
+
+	// reachSlot holds the move of a spill slot to words that no object of an area would lie in.
+	function reachSlot(mutates self, fn MirFunction, x MInstr, k Count)
+		if places.areas.count() > 0 and self.slotInArea(fn, x: x) then places.fault(AddressRule.otherHome, k: k, madeAt: k)
+	end 'reachSlot'
+
+	function slotInArea(fn MirFunction, x MInstr) returns bool
+		let slot = spillSlotOf(x)
+		let disp = match fn.arch 'arch'
+			x64 gives spillSlotOffset(slot)
+			arm64 gives arm64WordDisp(slot as Count)
+			wasm32 gives panic("backend: wasm32 has no spill slots")
+		end 'arch'
+		let words = 1 if isWordMove(x, arch: fn.arch) else slotWordsOf(movesWholeWide(x))
+		let bytes = try (words * spillSlotBytes) as ObjectBytes otherwise panic("backend: a spill slot past memory")
+		return places.inArea(disp as FrameOffset, bytes: bytes)
+	end 'slotInArea'
+
+	function stepTarget(mutates self, fn MirFunction, convs Conventions, x MInstr, k Count)
+		if x.ref == MRef.edge 'edge'
+			if flows then self.flow(fn.edgeAt(refIndex(x)).target as Count)
+			return
+		end 'edge'
+		let named = places.stack.namedBy(x)
+		if places.addresses.list.isEmpty() and not named then return
+		if isCall(x.form) 'call'
+			self.stepCall(fn, convs: convs, x: x, k: k)
+			return
+		end 'call'
+		if not named and not places.touches(x) then return
+		places.reachMemory(x, k: k)
+		stepAddresses(places, fn: fn, x: x, k: k)
+	end 'stepTarget'
+
+	// stepCall refuses an address that the call reads and notes those that it leaves in a register or a slot. No register that it
+	// gives a result in holds one after it: it was given none, or that is the fault.
+	function stepCall(mutates self, fn MirFunction, convs Conventions, x MInstr, k Count)
+		refuseCall(places, x: x, k: k)
+		places.forget(implicitDefs(x, convs: convs))
+		for address in places.addresses.list 'left'
+			crossings.push(AddressCrossing.make(places.block, walk: table.itemAt(walks, at: places.block), at: k, held: address))
+		end 'left'
+	end 'stepCall'
+
+	// flow joins what the places hold to what block b is entered with, a place that only one of the two has being an address on
+	// one way there and none on the other.
+	function flow(mutates self, b Count)
+		if not table.itemAt(reached, at: b) 'first'
+			self.setEntered(b)
+			self.wake(b)
+			return
+		end 'first'
+		if self.isEnteredAlike(b) then return
+		let none = Option.none as Option with StackAddress
+		var before = exchange((try entered.get(b) otherwise panic("backend: a block past the function's")), value: StackAddresses.create(0))
+		var grew = false
+		for i in 0 upto before.count() 'before'
+			let old = before.get(i).clone()
+			let now = self.placedAt(old.place, address: joined(places, a: Option.some(old.clone()), b: places.addresses.at(old.place)))
+			if now.same(old) then continue 'before'
+			grew = true
+			before.set(i, value: now)
+		end 'before'
+		let there = before.count()
+		for i in 0 upto places.addresses.list.count() 'new'
+			let address = (try places.addresses.list.get(i) otherwise panic("backend: an address past the held")).clone()
+			if holdsPlace(before, place: address.place, count: there) then continue 'new'
+			before.push(self.placedAt(address.place, address: joined(places, a: none, b: Option.some(address.clone()))))
+			grew = true
+		end 'new'
+		try entered.set(b, value: before) otherwise panic("backend: a block past the function's")
+		if grew then self.wake(b)
+	end 'flow'
+
+	// isEnteredAlike is whether block b is entered with what the places hold, in their order, to which nothing is to be joined.
+	function isEnteredAlike(b Count) returns bool
+		let before = try entered.get(b) otherwise panic("backend: a block past the function's")
+		if before.count() != places.addresses.list.count() then return false
+		for i in 0 upto before.count() 'each'
+			if not before.get(i).same(try places.addresses.list.get(i) otherwise panic("backend: an address past the held")) then return false
+		end 'each'
+		return true
+	end 'isEnteredAlike'
+
+	// placedAt is an address that is there, as place holds it.
+	function placedAt(place Count, address Option with StackAddress) returns StackAddress
+		var out = address.clone().unwrap()
+		out.place = place
+		return out
+	end 'placedAt'
+
+	// reportCrossings refuses each address that a call left where the code after it reads it, by a backward liveness of the places
+	// that hold one after some call, as many at a time as a mask has bits.
+	function reportCrossings(mutates self, fn MirFunction, convs Conventions)
+		let kept = self.crossedPlaces()
+		var first = 0 as Count
+		while first < kept.count() 'groups'
+			var group = project.CountList.create(0)
+			for i in first upto min(addCounts(first, b: firstVirtual as Count), kept.count()) 'group'
+				group.push(table.itemAt(kept, at: i))
+			end 'group'
+			self.reportLive(fn, convs: convs, kept: group)
+			first = addCounts(first, b: group.count())
+		end 'groups'
+	end 'reportCrossings'
+
+	function reportLive(mutates self, fn MirFunction, convs Conventions, kept project.CountList)
+		var liveIn = RegMaskList.filled(fn.blocks.count(), value: 0)
+		var settled = false
+		while not settled 'rounds'
+			settled = true
+			var o = fn.order.count()
+			while o > 0 'blocks'
+				o = o - 1
+				let b = fn.orderAt(o) as Count
+				let live = self.liveBefore(fn, convs: convs, kept: kept, liveIn: liveIn, after: 0, up: fn.blockEnd(b), down: fn.blockFirst(b))
+				if live == (try liveIn.get(b) otherwise panic("backend: a block past the function's")) then continue 'blocks'
+				try liveIn.set(b, value: live) otherwise panic("backend: a block past the function's")
+				settled = false
+			end 'blocks'
+		end 'rounds'
+		// The crossings of a block are together, in the order of its calls, so one walk up the block answers them all.
+		var found = AddressFaults.create(0)
+		var lookedAt = Option.none as Option with Count
+		var up = 0 as Count
+		var live = 0 as RegMask
+		var c = crossings.count()
+		while c > 0 'crossings'
+			c = c - 1
+			let crossing = (try crossings.get(c) otherwise panic("backend: a crossing past the function's")).clone()
+			if not lookedAt.holds(crossing.block) 'block'
+				lookedAt = Option.some(crossing.block)
+				up = fn.blockEnd(crossing.block)
+				live = 0
+			end 'block'
+			let down = table.successor(crossing.at)
+			live = self.liveBefore(fn, convs: convs, kept: kept, liveIn: liveIn, after: live, up: up, down: down)
+			up = down
+			for i in 0 upto kept.count() 'places'
+				if table.itemAt(kept, at: i) == crossing.held.place and maskHas(live, number: regNumOfCount(i)) then found.push(AddressFault.make(AddressRule.heldOverCall, block: crossing.block, at: crossing.at, madeAt: crossing.held.madeAt))
+			end 'places'
+		end 'crossings'
+		while found.count() > 0 'inOrder'
+			places.faults.push(found.pop())
+		end 'inOrder'
+	end 'reportLive'
+
+	// liveBefore is which of kept, a bit each, the code reads before it writes them from instruction down on, where after is
+	// that from instruction up on, down and up being in one block.
+	function liveBefore(fn MirFunction, convs Conventions, kept project.CountList, liveIn RegMaskList, after RegMask, up Count, down Count) returns RegMask
+		var live = after
+		var registers = 0 as RegMask
+		for place in kept 'registers'
+			if place < firstVirtual as Count then registers = registers or regBit(regNumOfCount(place))
+		end 'registers'
+		var k = up
+		while k > down 'instrs'
+			k = k - 1
+			let x = fn.instrAt(k)
+			if x.ref == MRef.edge then live = live or (try liveIn.get(fn.edgeAt(refIndex(x)).target as Count) otherwise panic("backend: a block past the function's"))
+			if not touchesAny(x, fn: fn, convs: convs, registers: registers) then continue 'instrs'
+			for i in 0 upto kept.count() 'places'
+				let place = table.itemAt(kept, at: i)
+				let bit = regBit(regNumOfCount(i))
+				if writesPlace(x, fn: fn, convs: convs, place: place) then live = live and not bit
+				if readsPlace(x, fn: fn, place: place) then live = live or bit
+			end 'places'
+		end 'instrs'
+		return live
+	end 'liveBefore'
+end 'AddressWalk'
+
+// holdsPlace is whether one of the first count addresses of a list is that of a place.
+function holdsPlace(list StackAddresses, place Count, count Count) returns bool
+	for i in 0 upto count 'held'
+		if (try list.get(i) otherwise panic("backend: an address past the held")).place == place then return true
+	end 'held'
+	return false
+end 'holdsPlace'
+
+// entersWithAddress is whether the prologue of fn leaves an address into the stack in a register.
+function entersWithAddress(fn MirFunction) returns bool
+	return fn.arch == ast.TargetArch.arm64 and fn.incomingStack
+end 'entersWithAddress'
+
+// isWordMove is whether a spill, a reload or a restore moves a general register.
+function isWordMove(x MInstr, arch ast.TargetArch) returns bool
+	return classOfNumber(arch, number: physicalNumber(x.a)) == RegClass.gpr
+end 'isWordMove'
+
+// isExclusiveSwap is whether the instruction k of fn and the two after it in its block are three exclusive ors that exchange two
+// general registers (pushExchange).
+function isExclusiveSwap(fn MirFunction, k Count) returns bool
+	let x = fn.instrAt(k)
+	if not isGeneralExclusive(x) or x.a == x.c then return false
+	let y = fn.instrAt(table.successor(k))
+	let z = fn.instrAt(addCounts(k, b: 2))
+	return isGeneralExclusive(y) and isGeneralExclusive(z) and y.a == x.c and y.c == x.a and z.a == x.a and z.c == x.c
+end 'isExclusiveSwap'
+
+// isGeneralExclusive is whether x sets a general register to its exclusive or with another.
+function isGeneralExclusive(x MInstr) returns bool
+	return x.kind == MKind.target and isExclusiveOr(x.form) and vectorOperands(x.form) == 0 and x.a == x.b
+end 'isGeneralExclusive'
+
+// touchesAny is whether an instruction moves a spill slot, or may read or write a register of a mask.
+function touchesAny(x MInstr, fn MirFunction, convs Conventions, registers RegMask) returns bool
+	if x.kind != MKind.target and x.kind != MKind.copy then return true
+	for i in 0 upto operandCount(x) 'operands'
+		if isPhysical(operandAt(x, index: i)) and maskHas(registers, number: physicalNumber(operandAt(x, index: i))) then return true
+	end 'operands'
+	return ((implicitUses(x, fn: fn) or implicitDefs(x, convs: convs)) and registers) != 0
+end 'touchesAny'
+
+// readsPlace and writesPlace are whether an instruction reads or writes a place: a register, or a spill slot as the word of a
+// general register.
+function readsPlace(x MInstr, fn MirFunction, place Count) returns bool
+	if place < firstVirtual as Count then return readsRegister(x, fn: fn, number: regNumOfCount(place))
+	return (x.kind == MKind.reload or x.kind == MKind.restore) and isWordMove(x, arch: fn.arch) and slotPlace(spillSlotOf(x) as Count) == place
+end 'readsPlace'
+
+function writesPlace(x MInstr, fn MirFunction, convs Conventions, place Count) returns bool
+	if place < firstVirtual as Count then return writesRegister(x, fn: fn, convs: convs, number: regNumOfCount(place))
+	return x.kind == MKind.spill and isWordMove(x, arch: fn.arch) and slotPlace(spillSlotOf(x) as Count) == place
+end 'writesPlace'

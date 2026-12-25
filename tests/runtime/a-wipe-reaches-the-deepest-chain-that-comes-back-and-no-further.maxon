@@ -1,5 +1,6 @@
 // In a function with a path to the fatal door, __Raw.wipeStack with __Raw.calleeStackDepth() zeroes what the deepest
-// chain that comes back took, and nothing under it that only the fatal chain's frames would reach.
+// chain that comes back took of the stack and of its area, and nothing past it that only the fatal chain's frames would reach.
+// with: runtime/frames
 //> left 1
 //> wiped 1
 //> beyond left 1
@@ -12,15 +13,20 @@
 
 let testSecret = 0x5EC2E75EC2E75EC2 as Count
 
-// testPlantFrameBytes puts a word well under what the calls of testBeyond take, and testDiesFrameBytes is past it.
+// testPlantFrameBytes puts a word well past what the calls of testBeyond take, and testDiesFrameBytes is past it.
 let testPlantFrameBytes = 2048 as Count
+
+// testPlantEnd is the last word of the object that testPlant keeps, and its first the other: an object of a frame lies above the ones
+// before it in the area, and below them on the machine model, whose frames hold them.
+let testPlantEnd = 2040 as Count
 
 let testDiesFrameBytes = 4096 as Count
 
 function main() returns ExitCode
 	report("left", ok: testBelow(false, dies: false) == testSecret)
 	report("wiped", ok: testBelow(true, dies: false) == 0)
-	let planted = testPlant(testSecret)
+	var planted as Count
+	testPlant(testSecret, at: planted)
 	report("beyond left", ok: testBeyond(planted, dies: false) == testSecret)
 	return 0
 end 'main'
@@ -28,45 +34,47 @@ end 'main'
 // testBelow is the word the deepest of a chain of calls left below the stack, after a wipe where wiping says so.
 function testBelow(wiping bool, dies bool) returns Count
 	if dies then testDies()
-	let at = testOuter(testSecret)
-	if wiping then __Raw.wipeStack(__Raw.calleeStackDepth(), floor: 0)
+	var at as Count
+	testOuter(testSecret, at: at)
+	if wiping then __Raw.wipeStack(__Raw.calleeStackDepth())
 	return __Raw.loadWord(at, offset: 0)
 end 'testBelow'
 
-// testBeyond is the word at an address once a wipe has run.
+// testBeyond is what the words at the two ends of a planted object have in either once a wipe has run.
 function testBeyond(at Count, dies bool) returns Count
 	if dies then testDies()
-	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: 0)
-	return __Raw.loadWord(at, offset: 0)
+	__Raw.wipeStack(__Raw.calleeStackDepth())
+	return __Raw.loadWord(at, offset: 0) or __Raw.loadWord(at, offset: testPlantEnd)
 end 'testBeyond'
 
 // Each function below stores its own frame record, which keeps it a call with a frame of its own.
-function testOuter(value Count) returns Count
+function testOuter(value Count, sets at Count)
 	let area = __Raw.frameBuffer(64)
-	__Raw.storeWord(area, offset: wordBytes, value: __Raw.framePointer())
-	return testMiddle(value)
+	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
+	testMiddle(value, at: at)
 end 'testOuter'
 
-function testMiddle(value Count) returns Count
+function testMiddle(value Count, sets at Count)
 	let area = __Raw.frameBuffer(64)
-	__Raw.storeWord(area, offset: wordBytes, value: __Raw.framePointer())
-	return testInner(value)
+	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
+	testInner(value, at: at)
 end 'testMiddle'
 
-// testInner keeps a word in its frame and gives where it is.
-function testInner(value Count) returns Count
+// testInner keeps a word in its frame and sets where it is.
+function testInner(value Count, sets at Count)
 	let area = __Raw.frameBuffer(64)
 	__Raw.storeWord(area, offset: 0, value: value)
-	__Raw.storeWord(area, offset: wordBytes, value: __Raw.framePointer())
-	return area
+	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
+	at = area
 end 'testInner'
 
-// testPlant keeps a word at the low end of a large frame and gives where it is.
-function testPlant(value Count) returns Count
+// testPlant keeps a word at each end of a large object and sets where it is.
+function testPlant(value Count, sets at Count)
 	let area = __Raw.frameBuffer(testPlantFrameBytes)
 	__Raw.storeWord(area, offset: 0, value: value)
-	__Raw.storeWord(area, offset: wordBytes, value: __Raw.framePointer())
-	return area
+	__Raw.storeWord(area, offset: testPlantEnd, value: value)
+	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
+	at = area
 end 'testPlant'
 
 function testDies()

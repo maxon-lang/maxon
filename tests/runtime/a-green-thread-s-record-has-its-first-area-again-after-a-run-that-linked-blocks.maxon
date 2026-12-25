@@ -1,0 +1,106 @@
+// The area of a green thread's stack starts in the thread's record, and the record is taken again for later green threads. A start only
+// empties the area, so the end of a run that linked blocks gives them back and has the record's words as they first were. Each of three
+// green threads that run after each other on one record links blocks, ends below frames that lie in them, as the last functions of a
+// green thread end without returning, and leaves the area as the first one found it.
+// unsupported-targets: wasm32-wasi
+//> 3 runs on one record yes, each linked a block yes, each ended with the record's own area yes, frames kept their words yes
+
+let testRuns = 3 as Count
+
+let testLevels = 20 as Count
+
+let testFrameBytes = 640 as Count
+
+function main() returns ExitCode
+	var record = noGreen
+	var same = true
+	var linked = true
+	var own = true
+	var kept = true
+	for _ in 0 upto testRuns 'runs'
+		let g = greenSpawn(__Raw.codeAddress("testRun"))
+		if record != noGreen and g != record then same = false
+		record = g
+		greenReady(g)
+		_ = greenWait(g)
+		if testWord(g, offset: stackRecordAreaBlockOffset) != noAreaBlock or testWord(g, offset: stackRecordAreaSpareOffset) != noAreaBlock then own = false
+		if areaPast(greenArea(g)) != __Raw.wrappingAdd(g, right: __Raw.wrappingAdd(greenAreaOffset, right: greenAreaBytes)) then own = false
+		let found = greenTake(g)
+		if (found and testLinkedBit) == 0 then linked = false
+		if (found and testKeptBit) == 0 then kept = false
+	end 'runs'
+	print("{testRuns} runs on one record {testYesNo(same)}, each linked a block {testYesNo(linked)}, each ended with the record's own area {testYesNo(own)}, frames kept their words {testYesNo(kept)}\n")
+	return 0
+end 'main'
+
+// What a run found, a bit each.
+let testLinkedBit = 1 as Count
+
+let testKeptBit = 2 as Count
+
+function testRun(g Count) returns Count
+	var found = 0 as Count
+	if testFilled(testLevels) then found = found or testKeptBit
+	// The recursion has returned, and its last block is kept. The machine model has no area to link one for.
+	if testWord(g, offset: stackRecordAreaSpareOffset) != noAreaBlock or not testHasArea(g) then found = found or testLinkedBit
+	testFinish(g, found: found, levels: testLevels)
+	panic("a finished green thread ran again")
+end 'testRun'
+
+// testHasArea is whether an object of a frame whose address is passed on lies in the area, as it does in every executable. The machine
+// model keeps it in the frame.
+function testHasArea(g Count) returns bool
+	return testTopUnder(g) != __Raw.wrappingAdd(g, right: greenAreaOffset)
+end 'testHasArea'
+
+// testTopUnder is the top of the area of the running green thread under a function that has such an object.
+function testTopUnder(g Count) returns Count
+	let room = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(room, offset: 0, value: g)
+	return __Raw.callCode1(__Raw.codeAddress("testTopOf"), arg1: room)
+end 'testTopUnder'
+
+function testTopOf(room Count) returns Count
+	return testWord(__Raw.loadWord(room, offset: 0), offset: stackRecordAreaTopOffset)
+end 'testTopOf'
+
+// testFinish finishes the green thread as greenMain does, under frames whose objects lie in linked blocks.
+function testFinish(g Count, found Count, levels Count)
+	let room = __Raw.frameBuffer(testFrameBytes)
+	__Raw.storeWord(room, offset: 0, value: levels)
+	_ = __Raw.callCode1(__Raw.codeAddress("testWrite"), arg1: room)
+	if levels != 0 then testFinish(g, found: found, levels: levels - 1)
+	__Raw.storeWord(g, offset: greenResultOffset, value: found)
+	switchToScheduler(__Raw.threadContext(), intent: intentFinish)
+end 'testFinish'
+
+// testFilled has its frame's words written, calls itself, and is whether every frame below and its own have what was written. The words
+// are written by a call through an address, so that the frame's object lies in the area.
+function testFilled(levels Count) returns bool
+	let room = __Raw.frameBuffer(testFrameBytes)
+	__Raw.storeWord(room, offset: 0, value: levels)
+	_ = __Raw.callCode1(__Raw.codeAddress("testWrite"), arg1: room)
+	let below = levels == 0 or testFilled(levels - 1)
+	for w in 0 upto testFrameBytes / wordBytes 'read'
+		if __Raw.loadWord(room, offset: w * wordBytes) != __Raw.wrappingAdd(w, right: levels) then return false
+	end 'read'
+	return below
+end 'testFilled'
+
+// testWrite writes each word of a frame's object by its first word.
+function testWrite(room Count) returns Count
+	let first = __Raw.loadWord(room, offset: 0)
+	for w in 0 upto testFrameBytes / wordBytes 'write'
+		__Raw.storeWord(room, offset: w * wordBytes, value: __Raw.wrappingAdd(w, right: first))
+	end 'write'
+	return 0
+end 'testWrite'
+
+// testWord is a word of the stack record of a green thread.
+function testWord(g Count, offset Count) returns Count
+	return __Raw.loadWord(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: offset)
+end 'testWord'
+
+function testYesNo(holds bool) returns String
+	return "yes" if holds else "no"
+end 'testYesNo'

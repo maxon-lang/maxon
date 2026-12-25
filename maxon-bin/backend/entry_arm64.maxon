@@ -163,12 +163,13 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	encodeArm64MsrTpidr(u.asm.code, src: stubTemp)
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
 	emitArm64MainStack(u, system: ast.TargetSystem.linux, unmapped: unmapped)
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64FaultActions(u, system: ast.TargetSystem.linux)
 	emitArm64DeepestFrame(u)
 	emitArm64RunMainAndExit(u, count: count)
-	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
+	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64LinuxEntry'
 
@@ -227,9 +228,13 @@ end 'emitArm64LinuxForeignRole'
 function emitArm64ForeignRoleMain(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(foreignRoleMainSymbol)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 	u.asm.arm64Mov(arm64InternalArg(0), src: arm64LinuxHostArg(1))
 	u.asm.arm64Address(arm64InternalArg(1), symbol: foreignSignalSymbol)
-	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.arm64Brk()
 end 'emitArm64ForeignRoleMain'
 
 // emitArm64RunMainAndExit runs main by rt.runMain and ends the program with what it returns through the exit door, as x64's
@@ -240,14 +245,6 @@ function emitArm64RunMainAndExit(mutates u CodeUnit, count bool)
 	u.asm.arm64MovImm(arm64InternalArg(1), value: stubExitReturned)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtStubExit))
 end 'emitArm64RunMainAndExit'
-
-// emitArm64StubPanic writes, at a label, the panic of a step of the entry that failed.
-function emitArm64StubPanic(mutates u CodeUnit, at LabelID, message String)
-	u.asm.bind(at)
-	u.asm.arm64AddressData(arm64ArgWord(), dataOffset: u.data.textOffset(message))
-	u.asm.arm64MovImm(arm64InternalArg(1), value: literalWord(message))
-	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtPanic))
-end 'emitArm64StubPanic'
 
 // emitArm64ContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's
 // panic is not to run, as x64's emitContextlessPanic does: the stub writes the line itself and exits with the panic code.
@@ -292,6 +289,7 @@ function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmappe
 	u.asm.arm64Add(stubSecond, left: stubReserve, right: stubSecond)
 	u.asm.arm64Store(stubTemp, disp: contextStackRootOffset, src: stubSecond)
 	u.asm.arm64Mov(target.Arm64Register.sp, src: stubSecond)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 end 'emitArm64MainStack'
 
 // emitArm64Map maps bytes of zeroed pages of no file, readable and writable, a reserve that the system commits a page at
@@ -327,18 +325,23 @@ end 'emitArm64Clone'
 
 // emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
-// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
+// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack, below its areas, and its
 // context as tpidr_el0, and calls the runtime's workerMain with it. arm64's clone takes the thread pointer before the
 // child's tid. When workerMain returns the thread stores threadEndGone, by release, and exits, as x64's does: nothing after the
 // store reads or writes memory.
 function emitArm64ThreadStart(mutates u CodeUnit)
 	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
-	u.asm.arm64Mov(arm64StubArg(cloneStackArg), src: arm64ArgWord())
+	u.asm.arm64MovImm(stubTemp, value: arm64Disp(ownAreasBytes()))
+	u.asm.arm64Sub(arm64StubArg(cloneStackArg), left: arm64ArgWord(), right: stubTemp)
+	emitArm64OwnAreaBlocks(u, context: arm64StubArg(3), low: arm64StubArg(cloneStackArg), scratch: stubSecond)
 	emitArm64Clone(u, flags: arm64LinuxCloneThreadFlags)
 	emitArm64DeepestFrame(u)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
-	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: arm64ArgWord())
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
 	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: contextEndOffset)
 	u.asm.arm64MovImm(stubSecond, value: threadEndGone)
@@ -574,6 +577,7 @@ function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line ta
 	emitArm64LoadContext(u, system: system, dst: arm64ArgWord())
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultContextSlot, src: arm64ArgWord())
 	u.asm.arm64BranchIfZero(arm64ArgWord(), label: unclaimed)
+	emitArm64UseRecord(u, context: arm64ArgWord(), at: contextHandlerRecordOffset)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.arm64Load(line, base: target.Arm64Register.sp, disp: faultOpeningSlot)
