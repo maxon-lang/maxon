@@ -1,0 +1,101 @@
+// A release gives back a piece at a time, with the page heap's lock let go for the system's call. A thread of the test frees
+// sixteen runs of 512 pages of a page heap of its own, which is marked monitored so that no free makes a pass, ages them by one
+// scavenge and gives them back by a second, which testHoldPieceAway holds with its first piece away, the highest 512 pages.
+// Meanwhile main takes the lock, takes most of the pages still committed, a run that does not extend into the piece, and then a
+// run longer than what is committed below the piece, which comes from pages never used. The scavenge then gives back the freed
+// pages that main did not take.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+//> lock free while a piece is away true
+//> away within a piece true
+//> a run that needs fresh pages came back true
+//> the scavenge gave back the freed pages that main left true
+// unsupported-targets: wasm32-wasi
+
+let testRunPages = 512 as Count
+
+let testRuns = 16 as Count
+
+let testFreedPages = testRuns * testRunPages
+
+// The run main takes of the pages still committed, which leaves fewer than a release for growth gives back.
+let testTakenPages = 7168 as Count
+
+// Longer than the pages left committed below the piece.
+let testFreshPages = 600 as Count
+
+// The record the thread shares with main: the page heap, the gate it starts at, where the freed runs end and what the second
+// scavenge gave back.
+let sharedPagesOffset = 0 as Count
+
+let sharedGoOffset = 8 as Count
+
+let sharedEndOffset = 16 as Count
+
+let sharedGivenOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = schedPin()
+	let pages = newArena(noArena, count: testFreedPages)
+	pagesMonitored(pages)
+	let shared = alloc(sharedBytes)
+	__Raw.storeWord(shared, offset: sharedPagesOffset, value: pages)
+	holdMonitor(scheduler)
+	let thread = startTestThread(scheduler, code: __Raw.codeAddress("scavenger"), argument: shared)
+	testHoldsChange(scheduler, clear: testPieceAwayHeld, add: testHoldPieceAway)
+	__Raw.storeRelease(shared, offset: sharedGoOffset, value: set)
+	testStateChanged(scheduler)
+	holdUntil(scheduler, hold: testHoldPieceAway, bits: testPieceAwayHeld, value: testPieceAwayHeld)
+	// Nothing is allocated from the program's page heap until the hold ends: a release there would be held too.
+	let lockFree = tryLock(pages, offset: pagesLockOffset)
+	var away = false
+	var fresh = false
+	if lockFree 'free'
+		let committed = __Raw.loadWord(pages, offset: pagesAwayOffset)
+		unlock(pages, offset: pagesLockOffset)
+		away = committed > 0 and committed <= releasePiecePages
+		let past = __Raw.loadWord(shared, offset: sharedEndOffset)
+		let piece = __Raw.wrappingSub(past, right: runBytes(releasePiecePages))
+		let taken = pageAlloc(pages, count: testTakenPages, zeroFrom: 0, zeroTo: 0)
+		let below = __Raw.wrappingAdd(taken, right: runBytes(testTakenPages))
+		let extended = pageExtend(pages, run: taken, count: testTakenPages, more: __Raw.wrappingAdd(pageIndex(below, address: piece), right: 1))
+		let made = pageAlloc(pages, count: testFreshPages, zeroFrom: 0, zeroTo: 0)
+		fresh = below <= piece and not extended and made >= past
+	end 'free'
+	testHoldsChange(scheduler, clear: testHoldPieceAway, add: 0)
+	awaitStopped(thread)
+	releaseMonitor(scheduler)
+	let given = __Raw.loadAcquire(shared, offset: sharedGivenOffset)
+	free(shared)
+	print("lock free while a piece is away {lockFree}\n")
+	print("away within a piece {away}\n")
+	print("a run that needs fresh pages came back {fresh}\n")
+	print("the scavenge gave back the freed pages that main left {given == runBytes(testFreedPages - testTakenPages)}\n")
+	return 0
+end 'main'
+
+function scavenger(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let pages = __Raw.loadWord(shared, offset: sharedPagesOffset)
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedGoOffset))
+	let runs = __Raw.frameBuffer(testRuns * wordBytes)
+	for at in 0 upto testRuns 'take'
+		__Raw.storeWord(runs, offset: at * wordBytes, value: pageAlloc(pages, count: testRunPages, zeroFrom: 0, zeroTo: 0))
+	end 'take'
+	__Raw.storeWord(shared, offset: sharedEndOffset, value: __Raw.wrappingAdd(__Raw.loadWord(runs, offset: (testRuns - 1) * wordBytes), right: runBytes(testRunPages)))
+	for at in 0 upto testRuns 'free'
+		pageFree(pages, run: __Raw.loadWord(runs, offset: at * wordBytes), count: testRunPages)
+	end 'free'
+	if scavengeNow(pages) != 0 then panic("a scavenge gave back pages freed since the pass before")
+	__Raw.storeRelease(shared, offset: sharedGivenOffset, value: scavengeNow(pages))
+	endTestThread(context)
+	return 0
+end 'scavenger'
