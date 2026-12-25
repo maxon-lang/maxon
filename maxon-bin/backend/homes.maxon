@@ -28,9 +28,6 @@ typealias AreaObjects = Array with AreaObject
 // half to the object's own place.
 let addressReach = arm64WideImmediate / 2
 
-// AddressLists are, by virtual register, the address that it holds.
-typealias AddressList = Array with Option with StackAddress
-
 // areaAlignment is what the area's base is a multiple of, as the stack pointer is at a call.
 let areaAlignment = 16 as Count
 
@@ -61,12 +58,16 @@ type HomeFacts implements AddressPass
 	var sameAs as project.CountList
 	var leaves as BoolList
 	var physical as HeldAddresses
-	var known as AddressList
-	// followed is whether the walk has come by the definition of a register.
-	var followed as BoolList
+	// known are the addresses that virtual registers hold, and knownAt, by one that holds an address, where in known it lies.
+	var known as StackAddresses
+	var knownAt as project.CountList
+	// holding is by virtual register whether it holds an address, and plain whether the walk has come by its definition and it holds none:
+	// the one look that most instructions need.
+	var holding as BoolList
+	var plain as BoolList
 
 	static function new() returns HomeFacts
-		return HomeFacts{symbol: "", stack: StackRegisters.of(ast.TargetArch.x64), objects: FrameObjects.create(0), sameAs: project.CountList.create(0), leaves: BoolList.create(0), physical: HeldAddresses.none(), known: AddressList.create(0), followed: BoolList.create(0)}
+		return HomeFacts{symbol: "", stack: StackRegisters.of(ast.TargetArch.x64), objects: FrameObjects.create(0), sameAs: project.CountList.create(0), leaves: BoolList.create(0), physical: HeldAddresses.none(), known: StackAddresses.create(0), knownAt: project.CountList.create(0), holding: BoolList.create(0), plain: BoolList.create(0)}
 	end 'new'
 
 	function begin(mutates self, fn MirFunction, consumes given FrameObjects)
@@ -79,8 +80,10 @@ type HomeFacts implements AddressPass
 		end 'objects'
 		ir.resetFlags(leaves, n: given.count())
 		objects = given
-		known = AddressList.filled(fn.vregCount(), value: Option.none)
-		ir.resetFlags(followed, n: fn.vregCount())
+		known.clear()
+		table.resetCounts(knownAt, n: fn.vregCount())
+		ir.resetFlags(holding, n: fn.vregCount())
+		ir.resetFlags(plain, n: fn.vregCount())
 	end 'begin'
 
 	// homeOf is the object that stands for all that have the home of object i.
@@ -137,7 +140,10 @@ type HomeFacts implements AddressPass
 	end 'leave'
 
 	function held(r MReg, named bool, k Count) returns Option with StackAddress
-		if isVirtual(r) then return (try known.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")).clone()
+		if isVirtual(r) 'virtual'
+			if not self.isKnown(r) then return Option.none
+			return Option.some((try known.get(table.itemAt(knownAt, at: vregIndex(r))) otherwise panic("backend: an address past the known")).clone())
+		end 'virtual'
 		if not isPhysical(r) then return Option.none
 		if stack.hold(r, named: true) then return stack.addressIn(r, named: named, k: k)
 		return physical.at(countOfMReg(r))
@@ -161,17 +167,18 @@ type HomeFacts implements AddressPass
 
 	// isKnown is whether the virtual register r holds an address, which few do.
 	function isKnown(r MReg) returns bool
-		return isVirtual(r) and vregIndex(r) < known.count() and (try known.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")).isSome()
+		return isVirtual(r) and vregIndex(r) < holding.count() and table.itemAt(holding, at: vregIndex(r))
 	end 'isKnown'
+
+	// isPlain is whether r is no virtual register, or one whose definition the walk has come by and that holds no address.
+	function isPlain(r MReg) returns bool
+		return not isVirtual(r) or table.itemAt(plain, at: vregIndex(r))
+	end 'isPlain'
 
 	// awaits is whether r is a virtual register whose definition the walk has not come by.
 	function awaits(r MReg) returns bool
-		return isVirtual(r) and not self.isFollowed(r)
+		return isVirtual(r) and not self.isPlain(r) and not self.isKnown(r)
 	end 'awaits'
-
-	function isFollowed(r MReg) returns bool
-		return try followed.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")
-	end 'isFollowed'
 
 	function heldIn(registers RegMask) returns AddressReads
 		return physical.inRegisters(registers)
@@ -179,21 +186,16 @@ type HomeFacts implements AddressPass
 
 	function give(mutates self, r MReg, address Option with StackAddress)
 		if isVirtual(r) 'virtual'
-			try known.set(vregIndex(r), value: address.clone()) otherwise panic("backend: a virtual register past the function's")
-			try followed.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
+			if address.isSome() 'holds'
+				table.setItemAt(knownAt, at: vregIndex(r), value: known.count())
+				known.push(address.clone().unwrap())
+			end 'holds'
+			table.setItemAt(holding, at: vregIndex(r), value: address.isSome())
+			table.setItemAt(plain, at: vregIndex(r), value: not address.isSome())
 			return
 		end 'virtual'
 		if isPhysical(r) and not stack.hold(r, named: true) then physical.put(countOfMReg(r), address: address)
 	end 'give'
-
-	function giveNone(mutates self, r MReg)
-		if not isVirtual(r) 'physical'
-			if physical.list.count() > 0 then self.give(r, address: Option.none)
-			return
-		end 'physical'
-		if self.isKnown(r) then try known.set(vregIndex(r), value: Option.none) otherwise panic("backend: a virtual register past the function's")
-		try followed.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
-	end 'giveNone'
 
 	function forget(mutates self, registers RegMask)
 		physical.forget(registers)
@@ -270,24 +272,32 @@ type FrameHomes implements InstrRewriter
 	// walked is whether the walk has come by a block, and grew whether what one of those is entered with changed since.
 	var walked as BoolList
 	var grew as bool
-	// waited is whether the round read a register whose definition the walk had not come by, and came whether it came by the
-	// first definition of a register in the round.
-	var waited as bool
+	// awaited are the virtual registers that the round read, or passed to a parameter, before the walk had come by their definition, with
+	// those parameters, and came is whether it came by the first definition of a register in the round.
+	var awaited as MRegList
 	var came as bool
-	// stretch numbers the stretches of code between two calls in the order of the layout, and madeIn is, by virtual register, the one
-	// that its definition lies in, or 0 before the pass has come by it.
+	// busy is, by block, whether one of its instructions or edges reads or makes an address: the pass looks at no other block again.
+	var busy as BoolList
+	// stretch numbers the stretches of code between two calls in the order of the layout: blockOf is the block of each, firstStretch and
+	// lastStretch are by block the ones that it starts and ends with, and madeIn, by virtual register, the one that its definition lies in.
 	var stretch as Count
+	var blockOf as project.CountList
+	var firstStretch as project.CountList
+	var lastStretch as project.CountList
 	var madeIn as project.CountList
 	// used is whether a register that holds an address of the frame at a known place is read as it is, near whether it is read so in the
 	// stretch that defines it, and far whether one is read in another.
 	var used as BoolList
 	var near as BoolList
 	var far as bool
-	var defBlock as project.CountList
-	var defAt as project.CountList
-	// lastCall is, by block, its last call, and before the blocks that enter it, once a use asked for them.
-	var lastCall as Array with Option with Count
-	var before as Array with project.CountList
+	// entries are, by block, the edges that enter it, each the place in enteredBy of the block it leaves, once a use asked for them.
+	var entries as table.Csr
+	var enteredBy as project.CountList
+	var entered as project.CountList
+	var entriesFound as bool
+	// seen and waiting are the blocks that a walk back to a definition has come by, and those it has yet to look at.
+	var seen as BoolList
+	var waiting as project.CountList
 	var fixed as Array with FixedAddress
 	var emptied as Array with EmptiedWords
 	var nextFixed as Count
@@ -297,9 +307,11 @@ type FrameHomes implements InstrRewriter
 	// base is the register that the stretch being written has with the area's address, or noMReg.
 	var base as MReg
 	var made as Array with MadeAddress
+	// writes is whether the block being written is busy.
+	var writes as bool
 
 	static function new() returns FrameHomes
-		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, waited: false, came: false, stretch: 0, madeIn: project.CountList.create(0), used: BoolList.create(0), near: BoolList.create(0), far: false, defBlock: project.CountList.create(0), defAt: project.CountList.create(0), lastCall: Array.create(0), before: Array.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0)}
+		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, awaited: MRegList.create(0), came: false, busy: BoolList.create(0), stretch: 0, blockOf: project.CountList.create(0), firstStretch: project.CountList.create(0), lastStretch: project.CountList.create(0), madeIn: project.CountList.create(0), used: BoolList.create(0), near: BoolList.create(0), far: false, entries: table.Csr.new(), enteredBy: project.CountList.create(0), entered: project.CountList.create(0), entriesFound: false, seen: BoolList.create(0), waiting: project.CountList.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0), writes: false}
 	end 'new'
 
 	// namesFrame is whether fn makes an address of its frame other than to reach memory from it: where it does not, every object
@@ -307,7 +319,8 @@ type FrameHomes implements InstrRewriter
 	function namesFrame(fn MirFunction) returns bool
 		let stack = StackRegisters.of(fn.arch)
 		for k in 0 upto fn.instrs.count() 'instrs'
-			if fn.kindAt(k) == MKind.target and stack.areReadBy(fn.instrAt(k)) then return true
+			let x = fn.instrAt(k)
+			if stack.namedBy(x) and x.kind == MKind.target and stack.areReadBy(x) then return true
 		end 'instrs'
 		return false
 	end 'namesFrame'
@@ -316,80 +329,117 @@ type FrameHomes implements InstrRewriter
 	function choose(mutates self, fn MirFunction, consumes objects FrameObjects)
 		facts.begin(fn, given: objects)
 		ir.resetFlags(walked, n: fn.blocks.count())
+		ir.resetFlags(busy, n: fn.blocks.count())
+		self.numberStretches(fn)
 		grew = true
 		while grew 'rounds'
 			grew = false
-			waited = false
+			awaited.clear()
 			came = false
 			for o in 0 upto fn.order.count() 'blocks'
 				self.follow(fn, b: fn.orderAt(o) as Count)
 			end 'blocks'
-			if waited and came then grew = true
+			if came and not grew then grew = self.missedOne()
 		end 'rounds'
-		lastCall.clear()
+		entriesFound = false
 		self.lookAtUses(fn)
 	end 'choose'
 
+	// missedOne is whether an instruction or an edge that read a register before the walk came by its definition may say more now. One that
+	// turned out to hold no address was read as such.
+	function missedOne() returns bool
+		for r in awaited 'awaited'
+			if not facts.isPlain(r) then return true
+		end 'awaited'
+		return false
+	end 'missedOne'
+
 	function follow(mutates self, fn MirFunction, b Count)
-		try walked.set(b, value: true) otherwise panic("backend: a block past the function's")
+		table.setItemAt(walked, at: b, value: true)
 		facts.physical.list.clear()
 		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
-			self.step(fn, k: k)
+			if self.passes(fn.instrAt(k)) then continue 'instrs'
+			if self.step(fn, k: k) then table.setItemAt(busy, at: b, value: true)
 		end 'instrs'
 	end 'follow'
 
-	function step(mutates self, fn MirFunction, k Count)
+	// passes is whether x neither reads nor makes an address, whose definition it notes, by the least that says so.
+	function passes(mutates self, x MInstr) returns bool
+		if x.ref == MRef.edge or facts.physical.list.count() > 0 or facts.stack.namedBy(x) or not facts.isPlain(x.b) or not facts.isPlain(x.c) then return false
+		if facts.isPlain(x.a) then return true
+		if facts.isKnown(x.a) or not defines(x) then return false
+		table.setItemAt(facts.plain, at: vregIndex(x.a), value: true)
+		came = true
+		return true
+	end 'passes'
+
+	// step follows the addresses through instruction k, and gives whether it reads or makes one.
+	function step(mutates self, fn MirFunction, k Count) returns bool
 		let x = fn.instrAt(k)
-		// A definition that the layout has later says nothing yet, whether an edge passes its register or an instruction reads it.
-		if facts.awaits(x.b) or facts.awaits(x.c) or (not defines(x) and facts.awaits(x.a)) then waited = true
-		if defines(x) and facts.awaits(x.a) then came = true
+		if x.ref == MRef.edge then return self.flow(fn, e: refIndex(x))
+		// A definition that the layout has later says nothing yet.
+		self.await(x.b)
+		self.await(x.c)
+		if not defines(x) 'reads'
+			self.await(x.a)
+		end 'reads' else if facts.awaits(x.a) 'first'
+			came = true
+		end 'first'
+		if not facts.mentions(x) 'plain'
+			if defines(x) then facts.give(x.a, address: Option.none)
+			return false
+		end 'plain'
+		let wasPlain = defines(x) and isVirtual(x.a) and facts.isPlain(x.a)
 		match x.kind 'kind'
 			target then self.stepTarget(fn, x: x, k: k)
 			copy then facts.give(x.a, address: facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
 			frameSetup or
 			frameTeardown or
-			counter then return
+			counter then return true
 			parallelCopy or
 			spill or
 			reload or
 			restore or
 			areaBase then panic("backend: the homes come before allocation")
 		end 'kind'
+		// What read the register before has not seen that it holds an address.
+		if wasPlain and facts.isKnown(x.a) then grew = true
+		return true
 	end 'step'
 
+	function await(mutates self, r MReg)
+		if facts.awaits(r) then awaited.push(r)
+	end 'await'
+
 	function stepTarget(mutates self, fn MirFunction, x MInstr, k Count)
-		if x.ref == MRef.edge 'edge'
-			self.flow(fn, e: refIndex(x))
-			return
-		end 'edge'
 		if isCall(x.form) 'call'
-			if facts.mentions(x) then refuseCall(facts, x: x, k: k)
+			refuseCall(facts, x: x, k: k)
 			facts.physical.list.clear()
 			return
 		end 'call'
-		if facts.mentions(x) 'address'
-			stepAddresses(facts, fn: fn, x: x, k: k)
-		end 'address' else if defines(x) 'plain'
-			facts.giveNone(x.a)
-		end 'plain'
+		stepAddresses(facts, fn: fn, x: x, k: k)
 	end 'stepTarget'
 
-	// flow joins the addresses that an edge passes to those that the parameters of its target hold. An argument whose definition
-	// the walk has not come by says nothing yet, and has another round follow.
-	function flow(mutates self, fn MirFunction, e Count)
+	// flow joins the addresses that an edge passes to those that the parameters of its target hold, and gives whether it passes one. An
+	// argument whose definition the walk has not come by says nothing yet.
+	function flow(mutates self, fn MirFunction, e Count) returns bool
 		let target = fn.edgeAt(e).target as Count
+		var passed = false
 		for i in 0 upto fn.edgeAt(e).argCount 'args'
 			let arg = fn.argOf(fn.edgeAt(e), i: i)
+			let param = fn.paramOf(fn.blockAt(target), i: i)
 			if facts.awaits(arg) 'unknown'
-				waited = true
+				awaited.push(arg)
+				awaited.push(param)
 				continue 'args'
 			end 'unknown'
-			let param = fn.paramOf(fn.blockAt(target), i: i)
+			if facts.isPlain(arg) and facts.isPlain(param) and isVirtual(arg) then continue 'args'
 			let given = facts.held(arg, named: false, k: 0)
-			if not facts.isFollowed(param) 'first'
+			if given.isSome() then passed = true
+			if facts.awaits(param) 'first'
 				facts.give(param, address: given)
 				came = true
-				if self.wasWalked(target) then grew = true
+				if given.isSome() and self.wasWalked(target) then grew = true
 				continue 'args'
 			end 'first'
 			let old = facts.held(param, named: false, k: 0)
@@ -398,41 +448,17 @@ type FrameHomes implements InstrRewriter
 			facts.give(param, address: now)
 			if self.wasWalked(target) then grew = true
 		end 'args'
+		return passed
 	end 'flow'
 
 	function wasWalked(b Count) returns bool
 		return try walked.get(b) otherwise panic("backend: a block past the function's")
 	end 'wasWalked'
 
-	// findCalls finds the last call of each block and the definition of each register.
-	function findCalls(mutates self, fn MirFunction)
-		let none = Option.none as Option with Count
-		lastCall = Array.filled(fn.blocks.count(), value: none)
-		before.clear()
-		table.resetCounts(defBlock, n: fn.vregCount())
-		table.resetCounts(defAt, n: fn.vregCount())
-		for o in 0 upto fn.order.count() 'blocks'
-			let b = fn.orderAt(o) as Count
-			for i in 0 upto fn.blockAt(b).paramCount 'params'
-				self.define(fn.paramOf(fn.blockAt(b), i: i), b: b, k: fn.blockFirst(b))
-			end 'params'
-			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
-				if isCallInstr(fn.instrAt(k)) then try lastCall.set(b, value: Option.some(k)) otherwise panic("backend: a block past the function's")
-				if defines(fn.instrAt(k)) and isVirtual(fn.instrAt(k).a) then self.define(fn.instrAt(k).a, b: b, k: k)
-			end 'instrs'
-		end 'blocks'
-	end 'findCalls'
-
-	function define(mutates self, r MReg, b Count, k Count)
-		table.setItemAt(defBlock, at: vregIndex(r), value: b)
-		table.setItemAt(defAt, at: vregIndex(r), value: k)
-	end 'define'
-
 	// lookAtUses has each object lie in the area whose address some register holds over a call and that cannot be made again there,
 	// since how far into the object it is, or which of two it is, was only known on the way. It notes what the rewriting needs to
 	// know ahead: the registers read near their definition, and the addresses that physical registers are set to.
 	function lookAtUses(mutates self, fn MirFunction)
-		self.beginStretches(fn)
 		ir.resetFlags(used, n: fn.vregCount())
 		ir.resetFlags(near, n: fn.vregCount())
 		far = false
@@ -440,8 +466,9 @@ type FrameHomes implements InstrRewriter
 		emptied.clear()
 		for o in 0 upto fn.order.count() 'blocks'
 			let b = fn.orderAt(o) as Count
+			if not self.isBusy(b) then continue 'blocks'
 			facts.physical.list.clear()
-			self.enterStretch(fn, b: b)
+			stretch = table.itemAt(firstStretch, at: b)
 			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
 				self.lookAt(fn, b: b, k: k)
 			end 'instrs'
@@ -454,7 +481,7 @@ type FrameHomes implements InstrRewriter
 			self.leaveInstr(x)
 			return
 		end 'plain'
-		if x.ref != MRef.edge then self.step(fn, k: k)
+		if x.ref != MRef.edge then _ = self.step(fn, k: k)
 		let madeAnew = self.definesObject(x)
 		var first = 0 as Count
 		if defines(x) then first = 1
@@ -509,71 +536,88 @@ type FrameHomes implements InstrRewriter
 		end 'exact'
 		let object = objectOf(facts, address: address.unwrap())
 		if not object.isSome() then return
-		if facts.inArea(object.clone().unwrap() as Count) or not self.crossesCall(fn, r: r, b: b, k: k) then return
+		if facts.inArea(object.clone().unwrap() as Count) or not self.crossesCall(fn, r: r, b: b) then return
 		facts.leave(facts.homeOf(object.unwrap() as Count))
 	end 'lookAtUse'
 
-	// crossesCall is whether a call lies on some way from the definition of r to its use by instruction k of block b.
-	function crossesCall(mutates self, fn MirFunction, r MReg, b Count, k Count) returns bool
+	// crossesCall is whether a call lies on some way from the definition of r to its use in the stretch of block b where the pass stands.
+	function crossesCall(mutates self, fn MirFunction, r MReg, b Count) returns bool
 		if self.isMadeHere(r) then return false
-		if lastCall.count() == 0 then self.findCalls(fn)
-		let home = table.itemAt(defBlock, at: vregIndex(r))
-		let at = table.itemAt(defAt, at: vregIndex(r))
-		// The definition comes first in the block of both, and another stretch than the use.
-		if home == b and at < k then return true
-		for c in fn.blockFirst(b) upto k 'calls'
-			if isCallInstr(fn.instrAt(c)) then return true
-		end 'calls'
-		if before.count() == 0 then self.findEntries(fn)
-		var seen = BoolList.filled(fn.blocks.count(), value: false)
-		var waiting = project.CountList.create(0)
-		self.waitForEntries(waiting, b: b)
+		if stretch != table.itemAt(firstStretch, at: b) then return true
+		let from = table.itemAt(madeIn, at: vregIndex(r))
+		let home = table.itemAt(blockOf, at: from)
+		if not entriesFound then self.findEntries(fn)
+		ir.resetFlags(seen, n: fn.blocks.count())
+		waiting.clear()
+		self.waitForEntries(b)
 		while waiting.count() > 0 'ways'
 			let p = waiting.pop()
-			if (try seen.get(p) otherwise panic("backend: a block past the function's")) then continue 'ways'
-			try seen.set(p, value: true) otherwise panic("backend: a block past the function's")
-			let last = (try lastCall.get(p) otherwise panic("backend: a block past the function's")).clone()
-			if last.isSome() and (p != home or last.clone().unwrap() >= at) then return true
-			if p != home then self.waitForEntries(waiting, b: p)
+			if table.itemAt(seen, at: p) then continue 'ways'
+			table.setItemAt(seen, at: p, value: true)
+			if table.itemAt(lastStretch, at: p) > (from if p == home else table.itemAt(firstStretch, at: p)) then return true
+			if p != home then self.waitForEntries(p)
 		end 'ways'
 		return false
 	end 'crossesCall'
 
-	function waitForEntries(mutates waiting project.CountList, b Count)
-		for i in 0 upto (try before.get(b) otherwise panic("backend: a block past the function's")).count() 'entries'
-			waiting.push(table.itemAt((try before.get(b) otherwise panic("backend: a block past the function's")), at: i))
+	function waitForEntries(mutates self, b Count)
+		for e in entries.rowStart(b) upto entries.rowStart(table.successor(b)) 'entries'
+			waiting.push(table.itemAt(enteredBy, at: entries.entryAt(e)))
 		end 'entries'
 	end 'waitForEntries'
 
 	function findEntries(mutates self, fn MirFunction)
-		before = Array.filled(fn.blocks.count(), value: project.CountList.create(0))
+		entered.clear()
+		enteredBy.clear()
 		for o in 0 upto fn.order.count() 'blocks'
 			let b = fn.orderAt(o) as Count
 			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
-				if fn.refAt(k) == MRef.edge then (try before.get(fn.edgeAt(fn.edgeOf(k)).target as Count) otherwise panic("backend: a block past the function's")).push(b)
+				if fn.refAt(k) != MRef.edge then continue 'instrs'
+				entered.push(fn.edgeAt(fn.edgeOf(k)).target as Count)
+				enteredBy.push(b)
 			end 'instrs'
 		end 'blocks'
+		entries.buildIndexes(entered, nodes: fn.blocks.count())
+		entriesFound = true
 	end 'findEntries'
 
-	function beginStretches(mutates self, fn MirFunction)
-		stretch = 0
+	// numberStretches numbers the stretches, and finds the one that each register is defined in.
+	function numberStretches(mutates self, fn MirFunction)
+		blockOf.clear()
+		table.resetCounts(firstStretch, n: fn.blocks.count())
+		table.resetCounts(lastStretch, n: fn.blocks.count())
 		table.resetCounts(madeIn, n: fn.vregCount())
-	end 'beginStretches'
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			table.setItemAt(firstStretch, at: b, value: blockOf.count())
+			self.beginStretchOf(b)
+			for i in 0 upto fn.blockAt(b).paramCount 'params'
+				table.setItemAt(madeIn, at: vregIndex(fn.paramOf(fn.blockAt(b), i: i)), value: stretch)
+			end 'params'
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				let x = fn.instrAt(k)
+				if isVirtual(x.a) and defines(x) then table.setItemAt(madeIn, at: vregIndex(x.a), value: stretch)
+				if isCallInstr(x) then self.beginStretchOf(b)
+			end 'instrs'
+			table.setItemAt(lastStretch, at: b, value: stretch)
+		end 'blocks'
+	end 'numberStretches'
 
-	function enterStretch(mutates self, fn MirFunction, b Count)
-		stretch = table.successor(stretch)
-		for i in 0 upto fn.blockAt(b).paramCount 'params'
-			table.setItemAt(madeIn, at: vregIndex(fn.paramOf(fn.blockAt(b), i: i)), value: stretch)
-		end 'params'
-	end 'enterStretch'
+	function beginStretchOf(mutates self, b Count)
+		stretch = blockOf.count()
+		blockOf.push(b)
+	end 'beginStretchOf'
 
-	// leaveInstr notes the definition of x, and the end of the stretch at a call.
+	// leaveInstr ends the stretch at a call.
 	function leaveInstr(mutates self, x MInstr)
-		if defines(x) and isVirtual(x.a) then table.setItemAt(madeIn, at: vregIndex(x.a), value: stretch)
 		if isCallInstr(x) then stretch = table.successor(stretch)
 	end 'leaveInstr'
 
-	// isMadeHere is whether r is defined earlier in the stretch where the pass stands.
+	function isBusy(b Count) returns bool
+		return table.itemAt(busy, at: b)
+	end 'isBusy'
+
+	// isMadeHere is whether r is defined in the stretch where the pass stands, which is then before.
 	function isMadeHere(r MReg) returns bool
 		return table.itemAt(madeIn, at: vregIndex(r)) == stretch
 	end 'isMadeHere'
@@ -602,9 +646,21 @@ type FrameHomes implements InstrRewriter
 	end 'place'
 
 	function enter(mutates self, fn MirFunction, b Count)
-		self.enterStretch(fn, b: b)
+		stretch = table.itemAt(firstStretch, at: b)
+		writes = self.isBusy(b)
 		self.beginStretch()
 	end 'enter'
+
+	// keeps leaves each instruction that no address of the frame is near.
+	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
+		if not writes then return true
+		if x.ref == MRef.edge or facts.namesAny(x) or self.isFixedAt(k) or (nextEmptied < emptied.count() and k >= emptied.get(nextEmptied).at) then return false
+		if isCallInstr(x) 'call'
+			self.leaveInstr(x)
+			self.beginStretch()
+		end 'call'
+		return true
+	end 'keeps'
 
 	function beginStretch(mutates self)
 		base = noMReg
@@ -619,18 +675,10 @@ type FrameHomes implements InstrRewriter
 			self.address(fn, dst: x.a, place: place)
 			return
 		end 'fixed'
-		if x.ref != MRef.edge and not facts.namesAny(x) 'plain'
-			let calls = isCallInstr(x)
-			self.leaveInstr(x)
-			fn.emit(x)
-			if calls then self.beginStretch()
-			return
-		end 'plain'
 		if self.definesObject(x) 'made'
 			let place = facts.placeIn(x.a).unwrap()
 			if not self.isWanted(x.a, inArea: facts.inArea(place.object)) then return
 			self.address(fn, dst: x.a, place: place)
-			self.leaveInstr(x)
 			return
 		end 'made'
 		var y = x.clone()
@@ -805,7 +853,6 @@ function settleHomes(mutates homes FrameHomes, mutates fn MirFunction, mutates m
 	homes.choose(fn, objects: objects)
 	homes.place(fn)
 	if fn.areaBytes == 0 and not homes.far then return
-	homes.beginStretches(fn)
 	homes.nextFixed = 0
 	homes.nextEmptied = 0
 	rewriteInstrs(fn, moves: moves, by: homes)

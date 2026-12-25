@@ -8373,8 +8373,8 @@ tables, and asks for liveness only for the places that hold one after a call. A 
 none on another counts as one, and its difference with an address counts as one too; the difference of two words that are
 addresses on every way is none. So that no finding needs a second look at another function, it trusts no callee: nothing comes back
 from a call that was given nothing. The one address that lies in the frame with no store of the function's own is the caller's frame
-pointer in the frame record, so a load of that word gives an address too. Every compile holds every allocated function to it, with no exception (`requireHomes`): a function
-that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime reads its
+pointer in the frame record, so a load of that word gives an address too. A compile with `--verify-ir` holds every allocated function to it, with no exception (`requireHomes`), as
+the tests of the back end, every corpus and the gate's builds of the compiler for other targets do: a function that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime reads its
 frame pointer (`__Raw.framePointer`), and one that hands a frame on gets it from the door to the worker's stack
 (`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
 `RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
