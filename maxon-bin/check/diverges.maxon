@@ -187,7 +187,7 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 		grew = false
 		for candidate in c.divergeCandidates 'each'
 			if ms.unknownEnds.contains(candidate.fn) or ast.terminatesBody(marked, ref: candidate.body) then continue 'each'
-			markUnknownCalls(c, p: p, ms: ms, t: marked, first: candidate.first, last: candidate.last, untyped: reachesError(c, p: p, ms: ms, f: candidate.fn))
+			markUnknownCalls(c, p: p, ms: ms, t: marked, first: candidate.first, last: candidate.last, untyped: reachesError(c, p: p, ms: ms, f: candidate.fn), owner: candidate.owner)
 			if ast.terminatesBody(marked, ref: candidate.body) 'unknown'
 				ms.unknownEnds.push(candidate.fn)
 				grew = true
@@ -195,7 +195,7 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'each'
 	end 'rounds'
 	let past = try marked.records.count() as ast.NodeID otherwise panic("check: a tree with more records than a node names")
-	markUnknownCalls(c, p: p, ms: ms, t: marked, first: 0 as ast.NodeID, last: past, untyped: false)
+	markUnknownCalls(c, p: p, ms: ms, t: marked, first: 0 as ast.NodeID, last: past, untyped: false, owner: ast.noType)
 	for refusal in c.runOffs 'refusals'
 		let runsOff = match refusal.path 'path'
 			offBody(ref) gives not ast.terminatesBody(marked, ref: ref)
@@ -209,8 +209,9 @@ function holdUnknownEnds(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'holdUnknownEnds'
 
 // markUnknownCalls marks in t each call statement from the node first up to last whose function's end is unknown, and, where
-// untyped says, each that the check did not type, as one that never comes back.
-function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates t ast.Tree, first ast.NodeID, last ast.NodeID, untyped bool)
+// untyped says, each that the check did not type and whose callee may never come back (untypedMayNotReturn), as one that
+// never comes back. owner is the type whose method holds the statements, or none, which only the untyped ask.
+function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates t ast.Tree, first ast.NodeID, last ast.NodeID, untyped bool, owner ast.TypeID)
 	for id in (first as Count) upto (last as Count) 'nodes'
 		let s = id as ast.NodeID
 		if t.kindOf(s) != ast.NodeKind.exprStmt then continue 'nodes'
@@ -221,12 +222,44 @@ function markUnknownCalls(c Checker, p ast.Project, ms ast.ModuleState, mutates 
 		end 'try'
 		if t.kindOf(call) != ast.NodeKind.callExpr then continue 'nodes'
 		let info = try c.typing.calls.get(call as Count) otherwise 'untypedCall'
-			if untyped then ast.setExprStmtDiverges(t, id: s)
+			if untyped and untypedMayNotReturn(c, p: p, ms: ms, callee: ast.callExprCallee(t, id: call), owner: owner) then ast.setExprStmtDiverges(t, id: s)
 			continue 'nodes'
 		end 'untypedCall'
 		if info.kind.runsItsFunction() and endsUnknown(c, p: p, ms: ms, f: info.fn) then ast.setExprStmtDiverges(t, id: s)
 	end 'nodes'
 end 'markUnknownCalls'
+
+// untypedMayNotReturn is whether a call of callee that the check did not type may never come back: one of a function that
+// does not, that an error refused or whose end is unknown, and one that names nothing, a method of a value among them,
+// since the value's type is unknown. A call of a function value, of print or of printError comes back.
+function untypedMayNotReturn(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns bool
+	let kind = ms.tree().kindOf(callee)
+	if kind != ast.NodeKind.nameExpr and kind != ast.NodeKind.memberExpr then return false
+	var fid = namedCallee(c, p: p, ms: ms, callee: callee, owner: owner)
+	if fid == ast.noFunc and kind == ast.NodeKind.nameExpr and owner != ast.noType then fid = methodNamed(p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee))
+	if fid == ast.noFunc 'unnamed'
+		match consumes ast.nodeDecl(p, ms: ms, node: callee as Count) 'bound'
+			some(ref) then fid = declaredFunction(p, ms: ms, ref: ref)
+			none then return kind == ast.NodeKind.memberExpr or namesNothing(p, ms: ms, name: callee)
+		end 'bound'
+		if fid == ast.noFunc then return false
+	end 'unnamed'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	return entry.facts.diverges or entry.refused or endsUnknown(c, p: p, ms: ms, f: fid)
+end 'untypedMayNotReturn'
+
+// namesNothing is whether the bare name, which the resolve bound to no declaration, is no local's and no field's either,
+// nor one of the functions that nothing declares.
+function namesNothing(p ast.Project, ms ast.ModuleState, name ast.NodeID) returns bool
+	let written = ast.nameExprName(ms.tree(), id: name)
+	if written == printWord or written == printErrorWord then return false
+	if ast.nameRefused(p, ms: ms, node: name) then return true
+	let at = ms.tree().startOf(name) as ast.TextOffset
+	for unbound in ast.resolutionOf(p, ms: ms).unbound 'names'
+		if unbound.offset == at then return true
+	end 'names'
+	return false
+end 'namesNothing'
 
 // endsUnknown is whether the module of f keeps it among those whose end an error leaves unknown.
 function endsUnknown(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
