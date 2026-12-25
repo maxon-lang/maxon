@@ -6144,9 +6144,11 @@ record that C takes by address has the place of that address instead, and a resu
 has Win64, System V on x64, AAPCS64 and Apple's arm64, for scalars and for records of any size, and says whether the caller widens a whole number of
 less than 32 bits to them. One walk over the pieces makes the plan of a stub for every processor and convention (`StubPlan`): the copies of
 records into the frame, the arguments on the stack, those in registers, the call, and what it gave, as steps (`StubStep`) whose places are the
-table's. A processor's emitter writes each step (`maxon-bin/backend/foreignstubs_x64.maxon`, for Win64 and System V). One function of it calls C
-(`stubCallC`), by a plain call on Linux too and never through `rt.hostCall`, which reads the thread's context: in the worker that word is libc's.
-A stub is called by the internal convention, so on System V, where C keeps no vector register, it saves those that its caller may hold values in.
+table's. A processor's emitter writes each step (`maxon-bin/backend/foreignstubs_x64.maxon`, for Win64 and System V, and
+`maxon-bin/backend/foreignstubs_arm64.maxon`, for Linux's AAPCS64, which refuses macOS, whose convention packs the arguments on the stack and passes
+the variadic ones there). One step of it calls C, by a plain call on Linux too and never through `rt.hostCall`, which reads the thread's
+context: in the worker that word is libc's. A stub is called by the internal convention, so on System V, where C keeps no vector register, it saves
+those that its caller may hold values in; on AAPCS64 C keeps every register that the internal convention does.
 
 A stub takes one word, the address of the record of the call, whose argument words follow its header (`foreignCallArgumentsOffset`). The
 argument word of a record is the address of its bytes. Where the result is a record, one word more, after the last argument's, is the
