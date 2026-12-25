@@ -29,7 +29,7 @@
 
 	let filterInstructions = 7 as Count
 
-	// What a filter reads, struct seccomp_data: the call's number and the low halves of its first two arguments.
+	// What a filter reads, struct seccomp_data: the call's number and the low halves of its arguments, a word each from the first on.
 	let seccompNumberOffset = 0 as Count
 
 	let seccompFirstArgumentOffset = 16 as Count
@@ -43,13 +43,23 @@
 	// callRefused has every later call of a number fail with an errno on this OS thread.
 	export function callRefused(number Count, errno Count)
 		// Every argument is at least 0.
-		filteredByArgument(number, argument: seccompFirstArgumentOffset, test: filterJumpAtLeast, constant: 0, held: seccompErrno or errno, unheld: seccompAllow)
+		callRefusedFrom(number, argument: 0, value: 0, errno: errno)
 	end 'callRefused'
 
 	// callRefusedOf is callRefused of the calls whose first argument is one value.
 	export function callRefusedOf(number Count, firstArgument Count, errno Count)
-		filteredByArgument(number, argument: seccompFirstArgumentOffset, test: filterJumpEqual, constant: firstArgument, held: seccompErrno or errno, unheld: seccompAllow)
+		callRefusedWhere(number, argument: 0, value: firstArgument, errno: errno)
 	end 'callRefusedOf'
+
+	// callRefusedWhere is callRefused of the calls whose argument at an index, 0 for the first, is one value.
+	export function callRefusedWhere(number Count, argument Count, value Count, errno Count)
+		filteredByArgument(number, argument: headedBytes(seccompFirstArgumentOffset, count: argument, each: wordBytes), test: filterJumpEqual, constant: value, held: seccompErrno or errno, unheld: seccompAllow)
+	end 'callRefusedWhere'
+
+	// callRefusedFrom is callRefused of the calls whose argument at an index, 0 for the first, is a value or above it.
+	export function callRefusedFrom(number Count, argument Count, value Count, errno Count)
+		filteredByArgument(number, argument: headedBytes(seccompFirstArgumentOffset, count: argument, each: wordBytes), test: filterJumpAtLeast, constant: value, held: seccompErrno or errno, unheld: seccompAllow)
+	end 'callRefusedFrom'
 
 	// callRefusedBelow is callRefused of the calls whose second argument is below a value.
 	export function callRefusedBelow(number Count, secondArgument Count, errno Count)
@@ -102,6 +112,14 @@
 		__Raw.storeWord(limit, offset: 0, value: before)
 		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)) then panic("the limit of descriptors was not set back")
 	end 'descriptorsGiven'
+
+	// descriptorsBounded has the system give this process, and those it starts, no more descriptors than a number, for good.
+	export function descriptorsBounded(most Count)
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		__Raw.storeWord(limit, offset: 0, value: most)
+		__Raw.storeWord(limit, offset: fileLimitHardOffset, value: most)
+		if failed(writeFileLimit(limit)) then panic("the limit of descriptors was not set")
+	end 'descriptorsBounded'
 
 	// What this program says on its standard error while a pipe is in its place: the descriptor it had, and the pipe's read end.
 	let sayingKeptOffset = 0 as Count

@@ -1,0 +1,62 @@
+// The section that a program shares with its foreign library's worker on Linux is made as a file that nobody can execute, sealed so, where
+// the kernel knows of such a file, as Linux 6.3 is the first to. A kernel that does not answers EINVAL, and the worker starts with a
+// section made without; one whose vm.memfd_noexec is 2 answers EACCES to a file made without, and the worker starts too. Both answers
+// are a filter of this program's one thread, so this program is run again for each; an older kernel has no such setting.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> this kernel: sealed as it can be: true, a call: true
+//> an older kernel: sealed: false, a call: true
+//> a kernel that asks for it: sealed as it can be: true, a call: true
+
+let olderMode = "older"
+
+let askingMode = "asking"
+
+let runBoundMs = 20000 as Count
+
+// F_SEAL_EXEC (linux/fcntl.h): the file's mode never lets it be executed.
+let sealExec = 0x20 as Count
+
+function main() returns ExitCode
+	let mode = ownArgument(1)
+	let pin = schedPinToken()
+	let without = linuxMfdCloexec or linuxMfdAllowSealing
+	let known = kernelKnows(without or linuxMfdNoexecSeal)
+	if streq(mode, right: olderMode) then callRefusedWhere(linuxSysMemfdCreate, argument: 1, value: without or linuxMfdNoexecSeal, errno: linuxEinval)
+	if streq(mode, right: askingMode) and known then callRefusedWhere(linuxSysMemfdCreate, argument: 1, value: without, errno: linuxEacces)
+	let worker = clibrary()
+	let sealed = (__Raw.syscall2(linuxSysFcntl, arg1: wordAt(worker, offset: foreignSection), arg2: linuxFcntlGetSeals) and sealExec) != 0
+	if stringLength(mode) == 0 then print("this kernel: ")
+	if streq(mode, right: olderMode) 'older'
+		print("sealed: {sealed}")
+	end 'older' else 'sealed'
+		print("sealed as it can be: {sealed == known}")
+	end 'sealed'
+	print(", a call: {(resultOf(worker, name: "getpid", words: 0) and lowHalfMask) == workerPid(worker)}")
+	foreignClose(worker)
+	schedUnpinToken(pin)
+	if stringLength(mode) != 0 then return 0
+	print("\nan older kernel: {runAs(olderMode)}\n")
+	print("a kernel that asks for it: {runAs(askingMode)}\n")
+	return 0
+end 'main'
+
+function kernelKnows(flags Count) returns bool
+	let name = cStringOf("maxon-asked")
+	let file = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: flags)
+	freeUncounted(name)
+	if failed(file) then return false
+	closeFd(file)
+	return true
+end 'kernelKnows'
+
+function runAs(mode String) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: mode)
+	return runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: runBoundMs)
+end 'runAs'

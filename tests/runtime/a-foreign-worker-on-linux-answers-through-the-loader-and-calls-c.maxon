@@ -1,0 +1,74 @@
+// A foreign library's worker on Linux (runtime/linux_foreign.maxon) is the program's image started by the loader of the system's C library:
+// it answers its start, finds libraries and functions, and calls them. A word call leaves errno, a text comes back, null or not, a
+// result is a whole word, and a function of the worker is one of another process, in the program's process group. What is not
+// there is told with the loader's text and no error code, and the worker goes on after it.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: arm64-linux, x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the open: started
+//> libm and its cos: found
+//> a library that is not there: not found, 0, the text names it: true
+//> a function that is not there: not found, 0, the text names it: true
+//> close(-1): errno 9
+//> strlen of five letters: 5
+//> strchr of a letter that is there: llo
+//> strchr of a letter that is not there: null
+//> the worker is another process than this one, and not of a group of its own: true
+//> a library after a function that is not there: strlen of no letter: 0
+
+let functionIndex = 0 as Count
+
+let strlenIndex = 1 as Count
+
+let strchrIndex = 2 as Count
+
+let pidIndex = 3 as Count
+
+let groupIndex = 4 as Count
+
+function main() returns ExitCode
+	let worker = foreignOpen()
+	let begun = foreignBegin(worker, arguments: 0, places: 0)
+	print("the open: {"started" if begun == foreignOk else endingName(worker, status: begun)}\n")
+	done(worker, status: foreignLoad(worker, library: "libm.so.6"), step: "the load of libm.so.6")
+	known(worker, index: functionIndex, name: "cos", words: 0)
+	print("libm and its cos: found\n")
+	print("a library that is not there: {missing(worker, status: foreignLoad(worker, library: "libnothere.so"), name: "libnothere.so")}\n")
+	print("a function that is not there: {missing(worker, status: lookUpNamed(worker, index: functionIndex, name: "no_such_function", stub: stubOf(0)), name: "no_such_function")}\n")
+	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load of libc.so.6")
+	known(worker, index: functionIndex, name: "close", words: 1)
+	done(worker, status: callOfWords(worker, index: functionIndex, words: 1, first: noFd), step: "close")
+	print("close(-1): errno {foreignErrno(worker)}\n")
+	known(worker, index: strlenIndex, name: "strlen", words: 1)
+	print("strlen of five letters: {wordOfText(worker, index: strlenIndex, word: 0, text: "maxon")}\n")
+	known(worker, index: strchrIndex, name: "strchr", words: 2)
+	print("strchr of a letter that is there: {textFrom(worker, letter: 0x6C)}\n")
+	print("strchr of a letter that is not there: {textFrom(worker, letter: 0x7A)}\n")
+	known(worker, index: pidIndex, name: "getpid", words: 0)
+	done(worker, status: callOfWords(worker, index: pidIndex, words: 0), step: "getpid")
+	let pid = foreignResult(worker)
+	known(worker, index: groupIndex, name: "getpgrp", words: 0)
+	done(worker, status: callOfWords(worker, index: groupIndex, words: 0), step: "getpgrp")
+	print("the worker is another process than this one, and not of a group of its own: {pid == workerPid(worker) and pid != osProcessId() and foreignResult(worker) != pid}\n")
+	print("a library after a function that is not there: strlen of no letter: {wordOfText(worker, index: strlenIndex, word: 0, text: "")}\n")
+	foreignClose(worker)
+	return 0
+end 'main'
+
+function missing(worker Count, status Count, name String) returns String
+	if status != foreignNotFound then return endingName(worker, status: status)
+	let detail = foreignDetail(worker)
+	return "not found, {detail}, the text names it: {says(foreignResultText(worker), part: name)}"
+end 'missing'
+
+// textFrom is what strchr gives of a text from a letter on.
+function textFrom(worker Count, letter Count) returns String
+	done(worker, status: foreignBegin(worker, arguments: 2, places: 1), step: "the begin of strchr")
+	done(worker, status: foreignText(worker, at: argumentAt(0), text: "hello"), step: "the text of strchr")
+	foreignWord(worker, at: argumentAt(1), value: letter)
+	let status = foreignCall(worker, index: strchrIndex, givesText: 1)
+	if status == foreignNullText then return "null"
+	done(worker, status: status, step: "strchr")
+	return foreignResultText(worker)
+end 'textFrom'

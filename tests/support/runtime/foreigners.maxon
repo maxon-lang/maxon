@@ -1,11 +1,247 @@
-// What a test of a foreign library's worker (runtime/foreign.maxon) calls C functions with: stubs written by hand, each of a number of
-// words, as the compiler writes one for each signature of a foreign function, and the steps of a call.
+// What a test of a foreign library's worker (runtime/foreign.maxon) calls C functions with: a stub of a number of words, as the compiler
+// writes one for each signature of a foreign function, and the steps of a call. On Windows the stubs are written by hand; in the
+// worker on Linux C is called through a stub of the image's alone, so a test there calls its functions through those that the image
+// has for the worker itself, and names runtime/members too.
 
-// Windows alone has the worker: what follows is compiled for it alone, as the runtime's own file is.
-#if os(Windows)
+#if os(Windows) or os(Linux)
 	// RandomBits are what a test draws from a fixed seed (drawn).
 	export typealias RandomBits = bits(64)
 
+	// done fails the test unless a step gave foreignOk.
+	export function done(worker Count, status Count, step String)
+		if status != foreignOk then panic("{step} gave the status {status} and the detail {foreignDetail(worker)}")
+	end 'done'
+
+	// workerOf is a worker with a library loaded.
+	export function workerOf(library String) returns Count
+		let worker = foreignOpen()
+		done(worker, status: foreignLoad(worker, library: library), step: "the load of {library}")
+		return worker
+	end 'workerOf'
+
+	// lookUpNamed looks up the function of a name as the function of an index, and gives the status.
+	export function lookUpNamed(worker Count, index Count, name String, stub Count) returns Count
+		return foreignLookUp(worker, index: index, name: __Raw.stringBytes(name), length: __Raw.stringLength(name), stub: stub)
+	end 'lookUpNamed'
+
+	// known looks up the function of a name and of a number of words as the function of an index.
+	export function known(worker Count, index Count, name String, words Count)
+		done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stubOf(words)), step: "the look up of {name}")
+	end 'known'
+
+	// argumentAt is where the area of a request has an argument word.
+	export function argumentAt(index Count) returns Count
+		return entriesBytes(index, each: wordBytes)
+	end 'argumentAt'
+
+	// callOfWords calls the function of an index with a number of words, the first two given and the others 0, and gives the status.
+	export function callOfWords(worker Count, index Count, words Count, first Count = 0, second Count = 0) returns Count
+		let begun = foreignBegin(worker, arguments: words, places: 0)
+		if begun != foreignOk then return begun
+		for i in 0 upto words 'words'
+			foreignWord(worker, at: argumentAt(i), value: first if i == 0 else second if i == 1 else 0)
+		end 'words'
+		return foreignCall(worker, index: index, givesText: 0)
+	end 'callOfWords'
+
+	// callOfTexts calls the function of an index for a text, with one text or two lent, and gives the status.
+	export function callOfTexts(worker Count, index Count, first String, second String) returns Count
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 2), step: "the begin of a call of two texts")
+		done(worker, status: foreignText(worker, at: argumentAt(0), text: first), step: "the first text")
+		done(worker, status: foreignText(worker, at: argumentAt(1), text: second), step: "the second text")
+		return foreignCall(worker, index: index, givesText: 1)
+	end 'callOfTexts'
+
+	// wordOfText calls the function of an index with a word and a text, or with a text alone where the word is 0, and gives the result word.
+	export function wordOfText(worker Count, index Count, word Count, text String) returns Count
+		return wordAfter(worker, index: index, leads: word != 0, word: word, text: text)
+	end 'wordOfText'
+
+	// wordAfter calls the function of an index with a text, after a word where one leads, and gives the result word.
+	export function wordAfter(worker Count, index Count, leads bool, word Count, text String) returns Count
+		let words = 2 if leads else 1
+		done(worker, status: foreignBegin(worker, arguments: words, places: 1), step: "the begin of a call of a text")
+		if leads then foreignWord(worker, at: argumentAt(0), value: word)
+		done(worker, status: foreignText(worker, at: argumentAt(words - 1), text: text), step: "the text of a call")
+		done(worker, status: foreignCall(worker, index: index, givesText: 0), step: "the call with {text}")
+		return foreignResult(worker)
+	end 'wordAfter'
+
+	// endingName says how a worker ended by the status of a request.
+	export function endingName(worker Count, status Count) returns String
+		if status == foreignCrashed then return "crashed {foreignDetail(worker)}"
+		if status == foreignExited then return "exited {foreignDetail(worker)}"
+		if status == foreignEnded then return "ended"
+		if status == foreignNotStarted then return "not started"
+		return "the status {status}"
+	end 'endingName'
+
+	// says is whether a text holds another.
+	export function says(text String, part String) returns bool
+		return stringFind(text, needle: part, from: 0) != 0
+	end 'says'
+
+	// sectionMade is a record of a worker that has its section, of which the first step is committed, and is never started, and sectionReleased
+	// gives it back.
+	export function sectionMade() returns Count
+		let worker = foreignRecord()
+		if foreignSectionMade(worker) != 0 then panic("the test's section was not made")
+		return worker
+	end 'sectionMade'
+
+	export function sectionReleased(worker Count)
+		foreignGivenBack(worker)
+		freeUncounted(worker)
+	end 'sectionReleased'
+
+	// replyRead is foreignReplyRead of the section of such a record.
+	export function replyRead(worker Count, areaEnd Count, number Count, kind Count, answer Count) returns Count
+		return foreignReplyRead(wordAt(worker, offset: foreignSection), view: wordAt(worker, offset: foreignView), committed: fieldAt(worker, offset: foreignCommitted), areaEnd: areaEnd, number: number, kind: kind, answer: answer)
+	end 'replyRead'
+
+	// drawn is the number after state in a sequence that a seed other than 0 begins (xorshift64).
+	export function drawn(state RandomBits) returns RandomBits
+		var next = state
+		next = next xor (next shl 13)
+		next = next xor (next shr 7)
+		return next xor (next shl 17)
+	end 'drawn'
+#endif
+
+#if os(Linux)
+	// stubOf is a stub of a function of a number of words, whole numbers of any width or addresses, whose result is a word: that of dlerror,
+	// which takes none, or that of dlsym, which takes two addresses. A function of one word leaves the second alone.
+	export function stubOf(words Count) returns Count
+		if words > 2 then panic("the worker's own stubs take no {words} words")
+		return roleStubOf(workerImportDlerror if words == 0 else workerImportDlsym)
+	end 'stubOf'
+
+	// roleStubOf is the stub that the image has for the worker's own calls of the function of a workerImport row.
+	function roleStubOf(kind Count) returns Count
+		let stubs = __Raw.foreignRoleStubsAddress()
+		return __Raw.wrappingSub(stubs, right: __Raw.loadWord(stubs, offset: entriesBytes(kind, each: wordBytes)))
+	end 'roleStubOf'
+
+	// workerPid is the id of a worker's process, and workerReaper that of its run's reaper.
+	export function workerPid(worker Count) returns Count
+		return wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitPidOffset)
+	end 'workerPid'
+
+	export function workerReaper(worker Count) returns Count
+		return wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitReaperOffset)
+	end 'workerReaper'
+
+	// clibrary is a worker with the C library loaded, whose name musl takes for its own too.
+	export function clibrary() returns Count
+		return workerOf("libc.so.6")
+	end 'clibrary'
+
+	// calledOf looks up the C function of a name as the function of an index that calledOf alone uses, calls it with a number of words, and
+	// gives the status.
+	export function calledOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
+		known(worker, index: calledIndex, name: name, words: words)
+		return callOfWords(worker, index: calledIndex, words: words, first: first, second: second)
+	end 'calledOf'
+
+	// resultOf is what calledOf leaves as the result, of a call that is done.
+	export function resultOf(worker Count, name String, words Count, first Count = 0, second Count = 0) returns Count
+		done(worker, status: calledOf(worker, name: name, words: words, first: first, second: second), step: name)
+		return foreignResult(worker)
+	end 'resultOf'
+
+	// pauseKilled is the status of a call of C's pause, which never returns, whose worker another green thread kills.
+	export function pauseKilled(worker Count) returns Count
+		known(worker, index: calledIndex, name: "pause", words: 0)
+		let killer = greenSpawn(__Raw.codeAddress("killsProcess"))
+		greenSetArgument(killer, index: 0, value: workerPid(worker))
+		greenReady(killer)
+		let status = callOfWords(worker, index: calledIndex, words: 0)
+		_ = greenAwait(killer)
+		return status
+	end 'pauseKilled'
+
+	function killsProcess(g Count) returns Count
+		return signalProcess(greenArgument(g, index: 0), signal: killSignal)
+	end 'killsProcess'
+
+	// shellOf runs a command by C's system and gives its wait status.
+	export function shellOf(worker Count, command String) returns Count
+		known(worker, index: calledIndex, name: "system", words: 1)
+		return wordOfText(worker, index: calledIndex, word: 0, text: command) and lowHalfMask
+	end 'shellOf'
+
+	// leftByLibrary is the id of a process that the library of a worker starts and leaves running, for much longer than a test runs.
+	export function leftByLibrary(worker Count) returns Count
+		var refused = 0 as Count
+		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-left-{osProcessId()}"
+		if shellOf(worker, command: "sleep 600 & echo $! > {path}") != 0 then panic("the shell of the test failed")
+		let said = fileText(path)
+		osDelete(path, errorAddress: __Raw.addressOf(refused))
+		return decimalOf(stringOfBytes(__Raw.stringBytes(said), length: __Raw.wrappingSub(__Raw.stringLength(said), right: 1)))
+	end 'leftByLibrary'
+
+	let calledIndex = 200 as Count
+
+	// What a process holds of its workers, for a test to compare with what it held before.
+	export type Held
+		export var descriptors as Count
+		export var sections as Count
+		export var children as Count
+
+		export static function now() returns Held
+			let fds = listed("/proc/self/fd")
+			let descriptors = collectionLength(fds)
+			dropListing(fds)
+			var children = 0 as Count
+			let tasks = listed("/proc/self/task")
+			for at in 0 upto collectionLength(tasks) 'threads'
+				children = __Raw.wrappingAdd(children, right: heldIn("{textAt(tasks, index: at)}/children", part: " "))
+			end 'threads'
+			dropListing(tasks)
+			return Held{descriptors: descriptors, sections: heldIn("/proc/self/maps", part: foreignRoleName), children: children}
+		end 'now'
+
+		// since says how much more there is than before.
+		export function since(before Held) returns String
+			return "{__Raw.wrappingSub(descriptors, right: before.descriptors)} descriptors, {__Raw.wrappingSub(sections, right: before.sections)} sections, {__Raw.wrappingSub(children, right: before.children)} children"
+		end 'since'
+	end 'Held'
+
+	function listed(directory String) returns Count
+		var refused = 0 as Count
+		let entries = osList(directory, suffix: "", errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{directory} was not listed: {refused}")
+		return entries
+	end 'listed'
+
+	function textAt(entries Count, index Count) returns String
+		let entry = __Raw.wrappingAdd(collectionData(entries), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
+		return stringOfBytes(__Raw.stringBytesAt(entry, offset: 0), length: __Raw.stringLengthAt(entry, offset: 0))
+	end 'textAt'
+
+	// heldIn is how often the file at a path of /proc has a text.
+	export function heldIn(path String, part String) returns Count
+		let text = fileText(path)
+		var count = 0 as Count
+		var at = stringFind(text, needle: part, from: 0)
+		while at != 0 'each'
+			count = __Raw.wrappingAdd(count, right: 1)
+			at = stringFind(text, needle: part, from: at)
+		end 'each'
+		return count
+	end 'heldIn'
+
+	// fileText is the content of the file at a path.
+	export function fileText(path String) returns String
+		var length = 0 as Count
+		let room = try cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(length)) otherwise panic("{path} was not read")
+		let text = stringOfBytes(room, length: length)
+		freeUncounted(room)
+		return text
+	end 'fileText'
+#endif
+
+#if os(Windows)
 	// JOBOBJECT_BASIC_LIMIT_INFORMATION's ActiveProcessLimit, in the record that jobLimitsSet writes, and the flag that says it is given.
 	let jobActiveProcess = 8 as Count
 
@@ -73,76 +309,12 @@
 		return lent and __Raw.wrappingSub(0, right: viewGranularity)
 	end 'sectionOf'
 
-	// done fails the test unless a step gave foreignOk.
-	export function done(worker Count, status Count, step String)
-		if status != foreignOk then panic("{step} gave the status {status} and the detail {foreignDetail(worker)}")
-	end 'done'
-
-	// workerOf is a worker with a library loaded.
-	export function workerOf(library String) returns Count
-		let worker = foreignOpen()
-		done(worker, status: foreignLoad(worker, library: library), step: "the load of {library}")
-		return worker
-	end 'workerOf'
-
-	// lookUpNamed looks up the function of a name as the function of an index, and gives the status.
-	export function lookUpNamed(worker Count, index Count, name String, stub Count) returns Count
-		return foreignLookUp(worker, index: index, name: __Raw.stringBytes(name), length: __Raw.stringLength(name), stub: stub)
-	end 'lookUpNamed'
-
-	// known looks up the function of a name and of a number of words as the function of an index.
-	export function known(worker Count, index Count, name String, words Count)
-		done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stubOf(words)), step: "the look up of {name}")
-	end 'known'
-
-	// argumentAt is where the area of a request has an argument word.
-	export function argumentAt(index Count) returns Count
-		return entriesBytes(index, each: wordBytes)
-	end 'argumentAt'
-
-	// callOfWords calls the function of an index with a number of words, the first two given and the others 0, and gives the status.
-	export function callOfWords(worker Count, index Count, words Count, first Count = 0, second Count = 0) returns Count
-		let begun = foreignBegin(worker, arguments: words, places: 0)
-		if begun != foreignOk then return begun
-		for i in 0 upto words 'words'
-			foreignWord(worker, at: argumentAt(i), value: first if i == 0 else second if i == 1 else 0)
-		end 'words'
-		return foreignCall(worker, index: index, givesText: 0)
-	end 'callOfWords'
-
-	// callOfTexts calls the function of an index for a text, with one text or two lent, and gives the status.
-	export function callOfTexts(worker Count, index Count, first String, second String) returns Count
-		done(worker, status: foreignBegin(worker, arguments: 2, places: 2), step: "the begin of a call of two texts")
-		done(worker, status: foreignText(worker, at: argumentAt(0), text: first), step: "the first text")
-		done(worker, status: foreignText(worker, at: argumentAt(1), text: second), step: "the second text")
-		return foreignCall(worker, index: index, givesText: 1)
-	end 'callOfTexts'
-
 	// addressInC is the address that a function of ucrtbase.dll has in a worker that loaded kernel32.dll.
 	export function addressInC(worker Count, name String) returns Count
 		known(worker, index: moduleIndex, name: "GetModuleHandleA", words: 1)
 		known(worker, index: addressIndex, name: "GetProcAddress", words: 2)
 		return wordOfText(worker, index: addressIndex, word: wordOfText(worker, index: moduleIndex, word: 0, text: "ucrtbase.dll"), text: name)
 	end 'addressInC'
-
-	// wordOfText calls the function of an index with a word and a text, or with a text alone where the word is 0, and gives the result word.
-	function wordOfText(worker Count, index Count, word Count, text String) returns Count
-		let words = 1 if word == 0 else 2
-		done(worker, status: foreignBegin(worker, arguments: words, places: 1), step: "the begin of a call of a text")
-		if word != 0 then foreignWord(worker, at: argumentAt(0), value: word)
-		done(worker, status: foreignText(worker, at: argumentAt(words - 1), text: text), step: "the text of a call")
-		done(worker, status: foreignCall(worker, index: index, givesText: 0), step: "the call with {text}")
-		return foreignResult(worker)
-	end 'wordOfText'
-
-	// endingName says how a worker ended by the status of a request.
-	export function endingName(worker Count, status Count) returns String
-		if status == foreignCrashed then return "crashed {foreignDetail(worker)}"
-		if status == foreignExited then return "exited {foreignDetail(worker)}"
-		if status == foreignEnded then return "ended"
-		if status == foreignNotStarted then return "not started"
-		return "the status {status}"
-	end 'endingName'
 
 	// processKept is a handle of a worker's process that stays when the worker's record is given back.
 	export function processKept(worker Count) returns Count
@@ -155,27 +327,6 @@
 	export function endedAlready(process Count) returns bool
 		return dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: 0)) == waitObjectSignalled
 	end 'endedAlready'
-
-	// drawn is the number after state in a sequence that a seed other than 0 begins (xorshift64).
-	export function drawn(state RandomBits) returns RandomBits
-		var next = state
-		next = next xor (next shl 13)
-		next = next xor (next shr 7)
-		return next xor (next shl 17)
-	end 'drawn'
-
-	// sectionReserved is a new section of the test's own, all reserved as a worker's is, of which the first step is committed.
-	export function sectionReserved(committed Count) returns Count
-		let view = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: foreignSectionBytes, arg3: memReserve, arg4: pageReadWrite)
-		if view == 0 then panic("the test's section was not reserved")
-		__Raw.storeWord(committed, offset: 0, value: 0)
-		if not foreignRoom(view, committed: committed, until: foreignCommitStep) then panic("the test's section was not committed")
-		return view
-	end 'sectionReserved'
-
-	export function sectionReleased(view Count)
-		if dword(__Raw.callImport3("VirtualFree", arg1: view, arg2: 0, arg3: memRelease)) == 0 then panic("the test's section was not released")
-	end 'sectionReleased'
 
 	// joinJobOfOne puts this process in a job that holds one process, so that the system refuses it every start of another.
 	export function joinJobOfOne()
