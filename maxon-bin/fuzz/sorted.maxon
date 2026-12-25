@@ -21,12 +21,14 @@ let firstRunShares = [25 as Count, 50, 75]
 // hashModulus keeps what a comparator makes of an id small, so that a hash of two of them is a Tag.
 let hashModulus = 101 as Count
 
-// SortCall is the sort a case calls.
+// SortCall is the sort a case calls. 'noted' is an insertion sort of the program's own, a 'mutates self' method, whose comparator
+// pushes into a log that it captures and that starts empty. No sort of the library takes such a closure (E3210).
 enum SortCall
 	stable = "sort"
 	stableBy = "sortBy"
 	unstable = "sortUnstable"
 	unstableBy = "sortUnstableBy"
+	noted = "insertionBy"
 
 	// traits are whether the sort keeps equal elements in the order they arrived, and whether it is given a comparator.
 	function traits() returns (bool, bool)
@@ -35,6 +37,7 @@ enum SortCall
 			stableBy gives (true, true)
 			unstable gives (false, false)
 			unstableBy gives (false, true)
+			noted gives (true, true)
 		end 'call'
 	end 'traits'
 end 'SortCall'
@@ -90,12 +93,14 @@ enum SortLength
 	partitioned = "enough to partition"
 end 'SortLength'
 
-// The lengths, orders and arrangements a case draws from, each listed as often as it is to be drawn. A stable sort merges an
+// The lengths, orders, calls and arrangements a case draws from, each listed as often as it is to be drawn. A stable sort merges an
 // array longer than what it inserts, but none that arrives as one run, which a comparator that answers one thing for every
 // pair makes of any array.
 let sortLengthDraws = [SortLength.few, SortLength.inserted, SortLength.merged, SortLength.merged, SortLength.merged, SortLength.partitioned, SortLength.partitioned, SortLength.partitioned]
 
 let sortOrderDraws = [SortOrder.byKey, SortOrder.byKey, SortOrder.byKey, SortOrder.reversed, SortOrder.reversed, SortOrder.byTwoKeys, SortOrder.byTwoKeys, SortOrder.byTwoKeys, SortOrder.hashed, SortOrder.hashed, SortOrder.tied, SortOrder.alwaysLess, SortOrder.alwaysGreater]
+
+let sortCallDraws = [SortCall.stable, SortCall.stableBy, SortCall.unstable, SortCall.unstableBy, SortCall.noted, SortCall.noted]
 
 let sortArrangementDraws = [SortArrangement.shuffled, SortArrangement.shuffled, SortArrangement.twoRuns, SortArrangement.backwards]
 
@@ -129,7 +134,7 @@ type SortShape
 	var ids as project.CountList
 
 	static function draw(mutates rng Rand) returns SortShape
-		let call = chosen(rng, from: SortCall.allCases)
+		let call = chosen(rng, from: sortCallDraws)
 		let order = chosen(rng, from: sortOrderDraws)
 		let field = chosen(rng, from: SortField.allCases)
 		let keying = chosen(rng, from: SortKeying.allCases)
@@ -138,7 +143,7 @@ type SortShape
 		let count = drawnLength(rng, length: length)
 		let keys = rng.atLeast(1 as Count, extra: sortedKeys)
 		let (_, takesComparator) = call.traits()
-		let captured = takesComparator and rng.chance(halfTheTime)
+		let captured = takesComparator and call != SortCall.noted and rng.chance(halfTheTime)
 		var s = SortShape{call: call, order: order, field: field, keying: keying, arrangement: arrangement, length: length, keys: keys, captured: captured, ids: table.placesUpTo(count)}
 		s.arrange(rng)
 		return s
@@ -303,11 +308,38 @@ function sortedTypes(s SortShape, helper String) returns Blocks
 		let count = s.ids.count()
 		helpers.push(method(signature(salted, receiver: "", parameters: "a {row}, b {row}, salt String", result: "Ordering"), name: salted, body: ["mustBeWorth(textWorth(salt, n: {count}), n: {count})", "{kwReturn} {order}(a, b: b)"]))
 	end 'captured'
+	if s.call == SortCall.noted then helpers.append(notingDeclarations(helper, order: order))
 	return helpers
 end 'sortedTypes'
 
+// notingDeclarations are the program's own sort, the function its comparator calls, which reads back what it pushed, and the
+// function that gives the one to the other: the log is its parameter, so that the case still reads the log after the sort.
+function notingDeclarations(helper String, order String) returns Blocks
+	let row = "{helper}Row"
+	let noting = "{helper}Noting"
+	let insert = "{helper}Insert"
+	let noted = "{helper}Noted"
+	let sorting = "{helper}Sorting"
+	let alias = "{kwExport} {kwTypealias} {noting} = {kwFunction}(Element, Element) {kwReturns} Ordering {kwMutates} {kwCaptures}"
+	let elementAt = "{kwOtherwise} panic({quoted("an index inside the array")})"
+	let sink = ["{kwLet} below = at - 1", "{kwLet} left = {kwTry} get(below) {elementAt}", "{kwLet} right = {kwTry} get(at) {elementAt}", "{kwIf} order(left, right) != Ordering.greaterThan {kwThen} {kwBreak} 'sink'", "{kwSelf}.swap(below, j: at)", "at = below"]
+	var step = ["{kwVar} at = next"]
+	step.append(labelled("{kwWhile} at > 0", label: "sink", body: sink))
+	step.push("next = {kwTry} next + 1 {kwOtherwise} panic({quoted("an index of the array has a successor")})")
+	var sort = ["{kwVar} next = 1 {kwAs} ElementIndex"]
+	sort.append(labelled("{kwWhile} next < count()", label: "insert", body: step))
+	let sorter = method(signature(insert, receiver: receiverWord(HookConv.mutates), parameters: "{kwMutates} order {noting}", result: ""), name: insert, body: sort)
+	let extended = typeDeclaration("{kwExtension} Array {kwWhere} Element {kwImplements} Copyable", name: "Array", fields: [alias], methods: [sorter])
+	let note = ["log.push(a.id)", "mustBeWorth(log.get(log.count() - 1), n: a.id)", "{kwReturn} {order}(a, b: b)"]
+	let notes = method(signature(noted, receiver: "", parameters: "{kwMutates} log Tags, a {row}, b {row}", result: "Ordering"), name: noted, body: note)
+	let call = "rows.{insert}({kwFunction}(a {row}, b {row}) {kwGives} {noted}(log, a: a, b: b))"
+	let sorts = method(signature(sorting, receiver: "", parameters: "{kwMutates} rows {helper}Rows, {kwMutates} log Tags", result: ""), name: sorting, body: [call])
+	return [extended, notes, sorts]
+end 'notingDeclarations'
+
 // sortStatement calls the case's sort.
 function sortStatement(s SortShape, helper String) returns String
+	if s.call == SortCall.noted then return "{helper}Sorting(rows, log: log)"
 	let (_, takesComparator) = s.call.traits()
 	if not takesComparator then return "rows.{s.call.rawValue}()"
 	if not s.captured then return "rows.{s.call.rawValue}({helper}Order)"
@@ -315,6 +347,7 @@ function sortStatement(s SortShape, helper String) returns String
 end 'sortStatement'
 
 function comparatorText(s SortShape) returns String
+	if s.call == SortCall.noted then return "a closure that notes each pair"
 	let (_, takesComparator) = s.call.traits()
 	if not takesComparator then return "its compare"
 	return "a closure with a capture" if s.captured else "a function named"
@@ -354,7 +387,10 @@ function sortedCase(d CaseDraw, helper String) returns CaseText
 	var body = ["{kwVar} rows = {helper}Rows.create(0)"]
 	body.append(labelled("{kwFor} id {kwIn} [{numbers.joined(separator: ", ")}] {kwAs} Tags", label: "arrive", body: ["rows.push({row}.make(id))"]))
 	if s.captured then body.push("{kwLet} salt = {made("nested", from: "{s.ids.count()}")}")
+	if s.call == SortCall.noted then body.push("{kwVar} log = Tags.create(0)")
 	body.push(sortStatement(s, helper: helper))
+	// How often the program's own sort calls its comparator follows from the arrivals alone, so the count may be printed.
+	if s.call == SortCall.noted then body.push(printed("log.count()"))
 	body.push("{kwVar} ids = 0 {kwAs} Tag")
 	body.push("{kwVar} squares = 0 {kwAs} Tag")
 	let shown = s.shown()

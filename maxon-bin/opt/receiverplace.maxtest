@@ -1,0 +1,423 @@
+// The receiver's place read once (receiverplace.maxon), on hand-built IR: each thing that reads the address of the place
+// but a load of it and a call of a method that keeps it leaves the method as it is.
+
+// Method is a function being built, of a declaration of its own, that reads the box its receiver's place holds as
+// lowering does: each read takes the address again and loads it. Its entry holds one such read.
+type Method
+	export var bp as ir.BpFn
+	export var entry as ir.BlockID
+	export var address as ir.Reg
+	export var first as ir.Reg
+
+	// bare is a method whose entry reads nothing yet.
+	static function bare(mutates p ast.Project) returns Self
+		var bp = ir.BpFn.new(p)
+		let entry = bp.block()
+		return Self{bp: bp, entry: entry, address: ir.noReg, first: ir.noReg}
+	end 'bare'
+
+	static function open(mutates p ast.Project) returns Self
+		var method = Self.bare(p)
+		let first = method.read(method.entry, filled: false)
+		method.first = first
+		method.address = ir.loadAtAddr(method.bp.b.f.instrAt(1))
+		return method
+	end 'open'
+
+	// read loads the address of the receiver's place in block, and the box there.
+	export function read(mutates self, block ir.BlockID, filled bool) returns ir.Reg
+		let place = bp.loadedParam(block, param: 0)
+		return self.load(block, place: place, kind: ir.IrKind.kindManaged, filled: filled)
+	end 'read'
+
+	export function register(mutates self, kind ir.IrKind) returns ir.Reg
+		return bp.b.f.newReg(kind)
+	end 'register'
+
+	// load is what the address in place holds, in a register of kind.
+	export function load(mutates self, block ir.BlockID, place ir.Reg, kind ir.IrKind, filled bool) returns ir.Reg
+		let box = self.register(kind)
+		bp.b.emit(block, i: ir.newLoadAt(box, addr: place, filled: filled))
+		return box
+	end 'load'
+
+	export function lengthOf(mutates self, block ir.BlockID, box ir.Reg) returns ir.Reg
+		let count = self.register(ir.IrKind.kindScalar)
+		bp.b.emit(block, i: ir.newLength(count, src: box, of: ir.Collection.collectionArray))
+		return count
+	end 'lengthOf'
+
+	export function call(mutates self, block ir.BlockID, callee ast.FuncID, args ir.RegList)
+		let made = bp.b.call(ir.noReg, target: callee, args: args, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		bp.b.emit(block, i: made)
+	end 'call'
+
+	// returned ends block in a return and is the function.
+	export function returned(mutates self, block ir.BlockID) returns ir.IrFunction
+		bp.returnsConstant(block, value: 0)
+		return bp.b.clone().finish()
+	end 'returned'
+end 'Method'
+
+// plainMethod is a method that reads its box twice and nothing else.
+function plainMethod(mutates p ast.Project) returns ir.IrFunction
+	var m = Method.open(p)
+	_ = m.read(m.entry, filled: false)
+	return m.returned(m.entry)
+end 'plainMethod'
+
+// growingMethod is a method that gives its place the array alone, as a push does.
+function growingMethod(mutates p ast.Project) returns ir.IrFunction
+	var m = Method.open(p)
+	useAddress(m, use: AddressUse.ownsThere, keeper: ast.noFunc)
+	return m.returned(m.entry)
+end 'growingMethod'
+
+// callingMethod is a method that passes the address of its place to callee and reads the place again.
+function callingMethod(mutates m Method, callee ast.FuncID) returns ir.IrFunction
+	m.call(m.entry, callee: callee, args: ir.regs1(m.address))
+	_ = m.read(m.entry, filled: false)
+	return m.returned(m.entry)
+end 'callingMethod'
+
+// Module is the functions of a module that the pass judges one after another, callees first, each held out of the list
+// while it is judged, as inlineModule holds it.
+type Module
+	export var fns as ir.IrFunctionList
+	var own as Leaves
+	var pass as ReceiverPlaces
+
+	static function of(consumes fns ir.IrFunctionList) returns Self
+		var own = Leaves.of(ast.funcSlotOf((try fns.get(0) otherwise panic("a module of no function")).decl))
+		for i in 0 upto fns.count() 'places'
+			own.add(fns.get(i).decl, place: i)
+		end 'places'
+		var pass = ReceiverPlaces.new()
+		pass.begin(fns.count())
+		return Self{fns: fns, own: own, pass: pass}
+	end 'of'
+
+	// judge gives the pass the function at place at, which gated says it may judge, and whether the pass changed it.
+	export function judge(mutates self, at Count, gated bool) returns bool
+		var f = exchange(try fns.get(at) otherwise panic("a module's function"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
+		let changed = pass.readOnce(f, at: at, gated: gated, own: own, fns: fns)
+		try fns.set(at, value: f) otherwise panic("a module's function")
+		return changed
+	end 'judge'
+end 'Module'
+
+// changes is whether the pass reads once the place of f, judged after callees in their order.
+function changes(mutates callees ir.IrFunctionList, consumes f ir.IrFunction) returns bool
+	var fns = ir.IrFunctionList.create(0)
+	for callee in callees.drain() 'callees'
+		fns.push(callee)
+	end 'callees'
+	let at = fns.count()
+	fns.push(f)
+	var module = Module.of(fns)
+	for i in 0 upto at 'before'
+		_ = module.judge(i, gated: true)
+	end 'before'
+	return module.judge(at, gated: true)
+end 'changes'
+
+function loadsIn(f ir.IrFunction) returns Count
+	var loads = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opLoadAt then loads = table.successor(loads)
+	end 'instrs'
+	return loads
+end 'loadsIn'
+
+// soleLoad is the register and the Filled of the one load of f, which its entry holds.
+function soleLoad(label String, f ir.IrFunction) returns (ir.Reg, bool)
+	if loadsIn(f) != 1 then panic("{label}: {loadsIn(f)} loads, not 1")
+	for k in f.blockAt(0).first upto f.blockAt(0).endAt 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opLoadAt then return (f.instrAt(k).dst, ir.loadAtFilled(f.instrAt(k)))
+	end 'instrs'
+	panic("{label}: the load is not in the entry")
+end 'soleLoad'
+
+// expectLengthsOf holds every length that f reads to the array in box, and that there are count of them.
+function expectLengthsOf(label String, f ir.IrFunction, box ir.Reg, count Count)
+	var lengths = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op != ir.Opcode.opLength then continue 'instrs'
+		if ir.lengthSrc(f.instrAt(k)) != box then panic("{label}: a length reads %{ir.lengthSrc(f.instrAt(k))}, not %{box}")
+		lengths = table.successor(lengths)
+	end 'instrs'
+	if lengths != count then panic("{label}: {lengths} lengths, not {count}")
+end 'expectLengthsOf'
+
+// declaredVariable is a new variable of f's debug list, the parameter at param (ir.noBinding: none), by reference where
+// byRef says so.
+function declaredVariable(mutates f ir.IrFunction, name String, param Count, byRef bool) returns Count
+	let variable = f.debug.count()
+	f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: param, slot: ir.noBinding, byRef: byRef, body: ir.ownBody))
+	return variable
+end 'declaredVariable'
+
+// expectVariable holds the variable at variable of f to being by reference where byRef says so, and every definition of
+// it, of which there are definitions, to naming r.
+function expectVariable(label String, f ir.IrFunction, variable Count, byRef bool, definitions Count, r ir.Reg)
+	if f.debugAt(variable).byRef != byRef then panic("{label}: by reference is {f.debugAt(variable).byRef}")
+	var found = 0 as Count
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind != ir.DebugKind.debugValue or e.binding != variable then continue 'entries'
+		if e.reg != r then panic("{label}: a definition names %{e.reg}, not %{r}")
+		found = table.successor(found)
+	end 'entries'
+	if found != definitions then panic("{label}: {found} definitions, not {definitions}")
+end 'expectVariable'
+
+test 'a method that only reads its place loads it once, at its entry, and the debugger is given that load for self'
+	var p = ir.irProject()
+	var m = Method.open(p)
+	let second = m.bp.block()
+	_ = m.lengthOf(m.entry, box: m.first)
+	m.bp.jumpTo(m.entry, target: second, args: ir.RegList.create(0))
+	let other = m.bp.loadedParam(second, param: 1)
+	let again = m.read(second, filled: false)
+	let callee = m.bp.b.callValueInstr(ir.noReg, target: other, args: ir.RegList.create(0), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	m.bp.b.emit(second, i: callee)
+	_ = m.lengthOf(second, box: again)
+	var built = m.returned(second)
+	let addressAgain = ir.loadAtAddr(built.instrAt(5))
+	built.keepsSpans = true
+	ir.spanEach(built, span: ir.noSpan)
+	let receiver = declaredVariable(built, name: "self", param: 0, byRef: true)
+	// A copy's variable of the address, one of another address, and a value the method loaded.
+	let copied = declaredVariable(built, name: "copied", param: ir.noBinding, byRef: true)
+	ir.holdIn(built, binding: copied, r: addressAgain, block: 1, offset: 2)
+	let elsewhere = declaredVariable(built, name: "elsewhere", param: ir.noBinding, byRef: true)
+	ir.holdIn(built, binding: elsewhere, r: other, block: 1, offset: 2)
+	let held = declaredVariable(built, name: "held", param: ir.noBinding, byRef: false)
+	ir.holdIn(built, binding: held, r: again, block: 1, offset: 3)
+	let declared = built.debug.count()
+	var fns = ir.IrFunctionList.create(0)
+	fns.push(built)
+	var module = Module.of(fns)
+	if not module.judge(0, gated: true) then panic("a method that only reads is not changed")
+	let f = module.fns.get(0)
+	let (box, filled) = soleLoad("only reads", f: f)
+	if filled then panic("only reads: the load is filled")
+	expectLengthsOf("only reads", f: f, box: box, count: 2)
+	expectVariable("the method's own self", f: f, variable: receiver, byRef: true, definitions: 0, r: ir.noReg)
+	// The variables pushed past those declared, and the one definition, are the second self.
+	if f.debug.count() != declared + 2 then panic("only reads: {f.debug.count()} entries, not {declared + 2}")
+	expectVariable("self by value", f: f, variable: declared, byRef: false, definitions: 1, r: box)
+	if f.debugAt(declared).param != ir.noBinding or f.debugAt(declared).name != "self" then panic("only reads: the second self is a parameter")
+	if f.debugAt(declared + 1).block != 0 or f.debugAt(declared + 1).offset != 2 then panic("only reads: self by value is not defined past the load")
+	expectVariable("a copy's self", f: f, variable: copied, byRef: false, definitions: 1, r: box)
+	expectVariable("another address", f: f, variable: elsewhere, byRef: true, definitions: 1, r: other)
+	expectVariable("a value", f: f, variable: held, byRef: false, definitions: 1, r: box)
+	ir.expectVerified("only reads", p: p, f: f, optimized: false)
+end 'a method that only reads its place loads it once, at its entry, and the debugger is given that load for self'
+
+test 'a method that only passes its place on reads nothing and keeps self by reference'
+	var p = ir.irProject()
+	let keeper = plainMethod(p)
+	let kept = keeper.decl
+	var m = Method.bare(p)
+	let address = m.bp.loadedParam(m.entry, param: 0)
+	m.call(m.entry, callee: kept, args: ir.regs1(address))
+	var built = m.returned(m.entry)
+	built.keepsSpans = true
+	ir.spanEach(built, span: ir.noSpan)
+	let receiver = declaredVariable(built, name: "self", param: 0, byRef: true)
+	var fns = ir.IrFunctionList.create(0)
+	fns.push(keeper)
+	fns.push(built)
+	var module = Module.of(fns)
+	_ = module.judge(0, gated: true)
+	if module.judge(1, gated: true) then panic("a method with no load is changed")
+	let f = module.fns.get(1)
+	if f.debug.count() != 1 then panic("a method with no load: {f.debug.count()} entries, not 1")
+	expectVariable("self", f: f, variable: receiver, byRef: true, definitions: 0, r: ir.noReg)
+end 'a method that only passes its place on reads nothing and keeps self by reference'
+
+test 'the load at the entry is filled only where every load was'
+	for otherFilled in [true, false] 'cases'
+		var p = ir.irProject()
+		var m = Method.bare(p)
+		_ = m.read(m.entry, filled: true)
+		_ = m.read(m.entry, filled: otherFilled)
+		var fns = ir.IrFunctionList.create(0)
+		fns.push(m.returned(m.entry))
+		var module = Module.of(fns)
+		if not module.judge(0, gated: true) then panic("filled {otherFilled}: not changed")
+		let (_, filled) = soleLoad("filled", f: module.fns.get(0))
+		if filled != otherFilled then panic("filled {otherFilled}: the load is filled {filled}")
+	end 'cases'
+end 'the load at the entry is filled only where every load was'
+
+test 'the address passed first to a method that keeps its place keeps it'
+	var p = ir.irProject()
+	let keeper = plainMethod(p)
+	let kept = keeper.decl
+	var m = Method.open(p)
+	var callees = ir.IrFunctionList.create(0)
+	callees.push(keeper)
+	if not changes(callees, f: callingMethod(m, callee: kept)) then panic("a call of a method that keeps its place is a growth")
+end 'the address passed first to a method that keeps its place keeps it'
+
+// AddressUse is what a method does with the address of its receiver's place besides loading it.
+enum AddressUse
+	ownsThere
+	storesThere
+	storesToSlot
+	passesToValue
+	callsThrough
+	passesToWitness
+	passesToGrowingEntry
+	passesToReadingEntry
+	captures
+	addsOffset
+	passesSecond
+	passesTwice
+end 'AddressUse'
+
+// useAddress writes use in m's entry; keeper is a method that keeps its place.
+function useAddress(mutates m Method, use AddressUse, keeper ast.FuncID)
+	let entry = m.entry
+	let address = m.address
+	let other = m.bp.konst(entry, value: 0)
+	match use 'use'
+		ownsThere then ownThere(m)
+		storesThere then m.bp.b.emit(entry, i: ir.newStoreAt(address, src: other))
+		storesToSlot then storeToSlot(m)
+		passesToValue then callValue(m, target: other, args: ir.regs1(address))
+		callsThrough then callValue(m, target: address, args: ir.RegList.create(0))
+		passesToWitness then callWitness(m, recv: address)
+		passesToGrowingEntry then callEntry(m, symbol: ir.Rt.rtArrayInsert, args: [address, other, other] as ir.RegList)
+		passesToReadingEntry then callEntry(m, symbol: ir.Rt.rtArrayLen, args: ir.regs1(address))
+		captures then capture(m, captured: address)
+		addsOffset then addOffset(m)
+		passesSecond then m.call(entry, callee: keeper, args: ir.regs2(other, b: address))
+		passesTwice then m.call(entry, callee: keeper, args: ir.regs2(address, b: address))
+	end 'use'
+end 'useAddress'
+
+function ownThere(mutates m Method)
+	let owned = m.register(ir.IrKind.kindManaged)
+	m.bp.b.emit(m.entry, i: ir.newOwnAt(owned, base: m.address, offset: 0, src: m.first, packed: false, key: 0))
+end 'ownThere'
+
+function storeToSlot(mutates m Method)
+	let slot = m.bp.b.f.newSlot(ir.IrKind.kindScalar)
+	m.bp.b.emit(m.entry, i: ir.newStoreSlot(slot, src: m.address, borrow: false))
+end 'storeToSlot'
+
+function addOffset(mutates m Method)
+	let past = m.register(ir.IrKind.kindScalar)
+	m.bp.b.emit(m.entry, i: ir.newFieldAddr(past, obj: m.address, offset: 0))
+end 'addOffset'
+
+function callValue(mutates m Method, target ir.Reg, args ir.RegList)
+	let made = m.bp.b.callValueInstr(ir.noReg, target: target, args: args, sig: ir.FloatSignature.words(), owns: table.noArgs)
+	m.bp.b.emit(m.entry, i: made)
+end 'callValue'
+
+function callWitness(mutates m Method, recv ir.Reg)
+	let made = m.bp.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: recv, args: ir.RegList.create(0), err: ir.noReg, sig: ir.FloatSignature.words(), owns: table.noArgs, lends: false)
+	m.bp.b.emit(m.entry, i: made)
+end 'callWitness'
+
+function callEntry(mutates m Method, symbol ir.Rt, args ir.RegList)
+	let made = m.bp.b.callRuntime(ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+	m.bp.b.emit(m.entry, i: made)
+end 'callEntry'
+
+function capture(mutates m Method, captured ir.Reg)
+	let body = m.bp.b.body(ir.IrFunction.new(ast.noFunc, name: "body", paramCount: 0))
+	let closure = m.register(ir.IrKind.kindManaged)
+	let made = m.bp.b.closureInstr(closure, body: body, captures: ir.regs1(captured))
+	m.bp.b.emit(m.entry, i: made)
+end 'capture'
+
+test 'every other use of the address leaves the method as it is'
+	for use in AddressUse.allCases 'uses'
+		var p = ir.irProject()
+		let keeper = plainMethod(p)
+		let kept = keeper.decl
+		var m = Method.open(p)
+		useAddress(m, use: use, keeper: kept)
+		_ = m.read(m.entry, filled: false)
+		var callees = ir.IrFunctionList.create(0)
+		callees.push(keeper)
+		if changes(callees, f: m.returned(m.entry)) then panic("{use.name}: the place is read once")
+	end 'uses'
+end 'every other use of the address leaves the method as it is'
+
+test 'a block argument or a return of the address leaves the method as it is'
+	var p = ir.irProject()
+	var passing = Method.open(p)
+	let next = passing.bp.block()
+	_ = passing.bp.param(next)
+	passing.bp.jumpTo(passing.entry, target: next, args: ir.regs1(passing.address))
+	_ = passing.read(next, filled: false)
+	var none = ir.IrFunctionList.create(0)
+	if changes(none, f: passing.returned(next)) then panic("an argument of a block: the place is read once")
+	var returning = Method.open(p)
+	_ = returning.read(returning.entry, filled: false)
+	returning.bp.b.terminate(returning.entry, t: ir.newRet(returning.address))
+	var alone = ir.IrFunctionList.create(0)
+	if changes(alone, f: returning.bp.b.finish()) then panic("a return: the place is read once")
+end 'a block argument or a return of the address leaves the method as it is'
+
+// Callee is what a method calls with the address of its place that may not keep it.
+enum Callee
+	unknown
+	anotherModules
+	linkReplaced
+	growing
+	notGated
+	judgedLater
+	itself
+end 'Callee'
+
+test 'a call of a function not judged to keep its place is a growth'
+	for kind in Callee.allCases 'callees'
+		var p = ir.irProject()
+		var callee = growingMethod(p) if kind == Callee.growing else plainMethod(p)
+		callee.linkReplaced = kind == Callee.linkReplaced
+		var m = Method.open(p)
+		var target = callee.decl
+		if kind == Callee.unknown then target = plainMethod(p).decl
+		if kind == Callee.itself then target = m.bp.decl
+		if kind == Callee.anotherModules 'foreign'
+			// The first function of its module, as the callee is of this one.
+			_ = ast.addModule(p, m: ast.Module.new(1 as diag.ModuleID, path: "other", files: ast.FileSpanList.create(0)))
+			let entry = ir.interpEntry(p, name: "far", convs: ir.ConvList.create(0))
+			target = ast.makeFunc(p, module: 1 as diag.ModuleID, f: entry)
+		end 'foreign'
+		var fns = ir.IrFunctionList.create(0)
+		fns.push(callee)
+		fns.push(callingMethod(m, callee: target))
+		var module = Module.of(fns)
+		if kind != Callee.judgedLater then _ = module.judge(0, gated: kind != Callee.notGated)
+		if module.judge(1, gated: true) then panic("{kind.name}: the place is read once")
+		if loadsIn(module.fns.get(1)) != 2 then panic("{kind.name}: the loads changed")
+	end 'callees'
+end 'a call of a function not judged to keep its place is a growth'
+
+test 'loads of two kinds are left as they are'
+	var p = ir.irProject()
+	var m = Method.open(p)
+	let place = m.bp.loadedParam(m.entry, param: 0)
+	_ = m.load(m.entry, place: place, kind: ir.IrKind.kindScalar, filled: false)
+	var none = ir.IrFunctionList.create(0)
+	if changes(none, f: m.returned(m.entry)) then panic("two kinds: the place is read once")
+end 'loads of two kinds are left as they are'
+
+test 'an entry that an edge enters again is left as it is'
+	var p = ir.irProject()
+	var m = Method.open(p)
+	let out = m.bp.block()
+	let count = m.lengthOf(m.entry, box: m.first)
+	let ten = m.bp.konst(m.entry, value: 10)
+	m.bp.branchOn(m.entry, op: ir.CmpOp.cmpLt, left: count, right: ten, ifTrue: m.entry, ifFalse: out)
+	var none = ir.IrFunctionList.create(0)
+	if changes(none, f: m.returned(out)) then panic("an entry entered again: the place is read once")
+end 'an entry that an edge enters again is left as it is'

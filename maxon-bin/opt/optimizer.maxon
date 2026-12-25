@@ -10,8 +10,9 @@
 // After it, on the module (inline.maxon): the expansion of the primitives (expand.maxon), whose operations hold no call
 // that values were in memory across; the fold again with the rules of pressure.rules, on each function that holds an
 // instruction they rewrite (a division by a constant, whose multiply holds x beside the high word); leaf inlining, which
-// folds again each function that got a copy; the boxes a function makes only to read and drop made slots (boxes.maxon),
-// and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
+// folds again each function that got a copy; after the copies into a function, the one read of the place of a receiver
+// that its method cannot grow (receiverplace.maxon); the boxes a function makes only to read and drop made slots
+// (boxes.maxon), and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
 // then on each function the if-conversion of conditional updates
 // (select.maxon), the split of its element accesses into the read of the array's buffer and the access at the index
 // (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader on the
@@ -41,6 +42,8 @@ export enum OptPhase
 	frameAreas
 	boxes
 	arrays
+	// receiverPlace is the place of a receiver read once (receiverplace.maxon).
+	receiverPlace
 	// switches is the chains of tests of one register and the switches lowered (switches.maxon).
 	switches
 	// conversion is the if-conversion of conditional updates (select.maxon).
@@ -83,6 +86,8 @@ export type Optimizer
 	var areas as FrameAreas
 	// addrs makes loads and stores of the slots that only the copies of helpers that mutate them take the address of (slotaddrs.maxon).
 	var addrs as SlotAddrs
+	// receivers reads the place of a receiver once where its method cannot grow it (receiverplace.maxon).
+	var receivers as ReceiverPlaces
 	// boxes makes slots of the boxes that a function makes only to read and drop (boxes.maxon).
 	var boxes as BoxSlots
 	// splitDebug records per-field debug pieces for aggregates split by boxes and areas (splitdebug.maxon).
@@ -125,7 +130,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.

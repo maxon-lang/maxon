@@ -1,0 +1,75 @@
+// A 'mutates self' method of an array takes the address of the caller's place, since a growth of the empty array puts
+// another box there. A method that cannot grow reads the place once, at its start, so a call in its loop costs no read of
+// it. Each other load counted here is of an element: 'swap' reads two, and 'partition' holds three copies of 'swap'.
+// 'grownAround' grows through a recursive method, and 'grownByCopy' through one that is copied into it: each reads the
+// place each time the program does.
+// expect-ir: (Array with Count).grownByCopy has 3 loadat
+// expect-ir: (Array with Count).measured has 1 loadat
+// expect-ir: (Array with Count).partition has 7 loadat
+// expect-ir: (Array with Count).swap has 3 loadat
+// expect-ir: (Array with Count).grownAround has 2 loadat
+// expect-ir: (Array with Count).grow has 1 loadat
+typealias Counts = Array with Count
+
+typealias Visit = function(Count)
+
+extension Array where Element implements Copyable
+	function measured(mutates self, n Count, visit Visit) returns bool
+		var seen = false
+		for i in 0 upto n 'trip'
+			if self.count() > i then seen = true
+			visit(i)
+			if self.count() > i then seen = true
+		end 'trip'
+		return seen
+	end 'measured'
+
+	function add(mutates self, x Element)
+		self.push(x.clone())
+	end 'add'
+
+	// The push is in the method once 'add' is copied into it, so it is judged on the copy's growth.
+	function grownByCopy(mutates self, x Element, n Count, visit Visit) returns bool
+		var seen = false
+		for i in 0 upto n 'trip'
+			if self.count() > i then seen = true
+			visit(i)
+			self.add(x)
+			if self.count() > i then seen = true
+		end 'trip'
+		return seen
+	end 'grownByCopy'
+
+	function grow(mutates self, x Element, n Count)
+		if n == 0 then return
+		self.push(x.clone())
+		self.grow(x, n: n - 1)
+	end 'grow'
+
+	function grownAround(mutates self, x Element, n Count, visit Visit) returns bool
+		var seen = false
+		for i in 0 upto n 'trip'
+			if self.count() > i then seen = true
+			visit(i)
+			self.grow(x, n: i)
+			if self.count() > i then seen = true
+		end 'trip'
+		return seen
+	end 'grownAround'
+end 'Array'
+
+function show(i Count)
+	print("{i}\n")
+end 'show'
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	xs.push(1)
+	let n = xs.count()
+	let measured = xs.measured(n, visit: show)
+	let grown = xs.grownAround(2, n: n, visit: show)
+	print("{xs.grownByCopy(3, n: n, visit: show)}\n")
+	xs.sortUnstable()
+	print("{measured} {grown} {xs.count()}\n")
+	return 0
+end 'main'

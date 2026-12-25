@@ -1,0 +1,165 @@
+// The receiver's place read once. A 'mutates self' method of an array that may grow takes the address of the place its
+// caller names (ir.takesSelfByAddress), and lowering reads the place again at each use. A place is written only through
+// its address, and no other name of this one reaches the method (E3186). So a method that gives the address to nothing
+// but a load of the place, and a method that keeps it too, keeps one box there from its start to its end, and reads the
+// place once, at its start. Every other use of the address may write the place, so no list names the operations that do.
+//
+// It runs on each function after its copies, callees first (inline.maxon), so a function is judged by what its own
+// callees were judged, a caller copies a method that already reads once, and the load of a copy joins the caller's. A call
+// into a recursion meets a function that is not judged yet, which keeps nothing.
+
+// The receiver is a method's first parameter, and the address a call passes a method is its first argument.
+let receiverParam = 0 as Count
+
+let receiverArgument = 0 as Count
+
+// The read at the entry is the address and the load.
+let entryReadLength = 2 as Count
+
+// takesGrowableReceiver is whether f is a method the pass may judge: a declared one, a program's or the library's, whose
+// receiver is an array that may grow, taken by the address of its place. A loop's chunk, a start body, a behaviour and a
+// closure are none.
+function takesGrowableReceiver(f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns bool
+	if f.startBody.isStart or f.serviceType != ast.noType or f.captureTypes.count() > 0 then return false
+	return match f.ownDecl() 'decl'
+		some(decl) gives ir.takesSelfByAddressOf(tt, reads: types, b: b, ft: ft, funcReads: funcReads, f: decl) and ast.mayGrow(tt, reads: types, b: b, t: ast.funcEntry(ft, funcReads: funcReads, f: decl).ownerTy)
+		none gives false
+	end 'decl'
+end 'takesGrowableReceiver'
+
+type ReceiverPlaces
+	// By a function's place in the module's list: whether it keeps the box in its receiver's place.
+	var kept as Array with bool
+	// By register of the function judged: whether it is the receiver's place.
+	var addresses as Array with bool
+	// The instructions that load the place.
+	var loads as Array with Count
+	var reads as ir.RegList
+	var names as ir.RegList
+	var edges as ir.SuccessorVisitor
+	var rw as Rewriting
+
+	static function new() returns ReceiverPlaces
+		return ReceiverPlaces{kept: Array.create(0), addresses: Array.create(0), loads: Array.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), edges: ir.SuccessorVisitor.new(), rw: Rewriting.new()}
+	end 'new'
+
+	// begin readies the pass for a module of count functions, none of them judged.
+	function begin(mutates self, count Count)
+		ir.resetFlags(kept, n: count)
+	end 'begin'
+
+	// readOnce judges f, the function at place at in the module's list, where gated says it may be (takesGrowableReceiver),
+	// records the answer for its callers, and reads the place once where it keeps it. own are the places of the module's
+	// functions, fns, by handle. It gives whether it changed f.
+	function readOnce(mutates self, mutates f ir.IrFunction, at Count, gated bool, own Leaves, fns ir.IrFunctionList) returns bool
+		if not gated or f.blocks.count() == 0 or not self.keeps(f, own: own, fns: fns) then return false
+		table.setItemAt(kept, at: at, value: true)
+		return self.readAtEntry(f)
+	end 'readOnce'
+
+	// keeps is whether f reads the address of its receiver's place only to load the place or to pass it to a method that
+	// keeps it.
+	function keeps(mutates self, f ir.IrFunction, own Leaves, fns ir.IrFunctionList) returns bool
+		ir.resetFlags(addresses, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'params'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == receiverParam then table.setItemAt(addresses, at: ir.regIndex(x.dst), value: true)
+		end 'params'
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			reads.clear()
+			ir.instrReads(f, x: x, out: reads)
+			for i in 0 upto reads.count() 'reads'
+				if not self.isAddress(table.itemAt(reads, at: i)) then continue 'reads'
+				let allowed = x.op == ir.Opcode.opLoadAt or (i == receiverArgument and self.callsKeeper(f, x: x, own: own, fns: fns))
+				if not allowed then return false
+			end 'reads'
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			reads.clear()
+			ir.termReads(f, t: f.blockAt(b).term, out: reads)
+			for i in 0 upto reads.count() 'reads'
+				if self.isAddress(table.itemAt(reads, at: i)) then return false
+			end 'reads'
+		end 'terms'
+		return true
+	end 'keeps'
+
+	// callsKeeper is whether x calls a function of the module that was judged to keep its receiver's place. One a link may
+	// replace runs code that no pass saw.
+	function callsKeeper(f ir.IrFunction, x ir.Instr, own Leaves, fns ir.IrFunctionList) returns bool
+		if x.op != ir.Opcode.opCall then return false
+		let callee = ir.callCallee(f, x: x)
+		if not own.holds(callee) then return false
+		let at = own.placeOf(callee)
+		return table.itemAt(kept, at: at) and not (try fns.get(at) otherwise panic("opt: a callee past the module's functions")).linkReplaced
+	end 'callsKeeper'
+
+	function isAddress(r ir.Reg) returns bool
+		return table.itemAt(addresses, at: ir.regIndex(r))
+	end 'isAddress'
+
+	// loadsPlace is whether x is a load of the receiver's place.
+	function loadsPlace(x ir.Instr) returns bool
+		return x.op == ir.Opcode.opLoadAt and self.isAddress(ir.loadAtAddr(x))
+	end 'loadsPlace'
+
+	// readAtEntry puts one load of the receiver's place at the start of f's entry in place of every load of it, and gives
+	// whether it did. An entry that an edge enters again would load more than once, and loads of two kinds have no one
+	// register.
+	function readAtEntry(mutates self, mutates f ir.IrFunction) returns bool
+		loads.clear()
+		for k in 0 upto f.instrs.count() 'instrs'
+			if self.loadsPlace(f.instrAt(k)) then loads.push(k)
+		end 'instrs'
+		if loads.count() == 0 or self.entryEntered(f) then return false
+		let first = table.itemAt(loads, at: 0)
+		let kind = f.kindAt(f.instrAt(first).dst)
+		let addressKind = f.kindAt(ir.loadAtAddr(f.instrAt(first)))
+		var filled = true
+		for i in 0 upto loads.count() 'loads'
+			let x = f.instrAt(table.itemAt(loads, at: i))
+			if f.kindAt(x.dst) != kind then return false
+			filled = filled and ir.loadAtFilled(x)
+		end 'loads'
+		let place = f.newReg(addressKind)
+		let held = f.newReg(kind)
+		// The box's register is live over the whole function, where the program held it a use at a time.
+		f.lengthen(held)
+		names.clear()
+		for r in 0 upto f.regs.count() 'same'
+			names.push(ir.regOf(r))
+		end 'same'
+		var old = rw.begin(f)
+		f.instrs.push(ir.newLoadParam(place, param: receiverParam))
+		f.instrs.push(ir.newLoadAt(held, addr: place, filled: filled))
+		for x in old.drain() 'instrs'
+			rw.reach(f, x: x)
+			if self.loadsPlace(x) 'load'
+				try names.set(ir.regIndex(x.dst), value: held) otherwise panic("opt: a register past the function's")
+			end 'load' else 'other'
+				f.instrs.push(x)
+			end 'other'
+			rw.next(f)
+		end 'instrs'
+		rw.finish(f, old: old)
+		ir.renameEverywhere(f, names: names)
+		ir.nameReceiverByValue(f, receiver: receiverParam, places: addresses, held: held, offset: entryReadLength)
+		return true
+	end 'readAtEntry'
+
+	// entryEntered is whether an edge of f, a terminator's or a check's, goes to its entry.
+	function entryEntered(mutates self, f ir.IrFunction) returns bool
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let fail = ir.failTarget(f.instrAt(k))
+				if fail != ir.noBlock and ir.blockIndex(fail) == 0 then return true
+			end 'instrs'
+			ir.visitBlock(edges, f: f, b: b)
+			for i in 0 upto edges.out.count() 'edges'
+				if ir.blockIndex(edges.outAt(i)) == 0 then return true
+			end 'edges'
+		end 'blocks'
+		return false
+	end 'entryEntered'
+end 'ReceiverPlaces'

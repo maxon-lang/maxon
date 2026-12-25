@@ -1847,6 +1847,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	let order = calleesFirst(fns, slot: own.slot)
 	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	findCallers(o, ownFns: fns, slot: own.slot)
+	o.receivers.begin(fns.count())
 	o.lap(OptPhase.inlining)
 	for n in 0 upto order.count() 'functions'
 		let i = order.get(n)
@@ -1860,6 +1861,15 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		end 'preemptibleOnly'
 		let holdsCopies = changed
 		o.lap(OptPhase.inlining)
+		// The place is judged and read once only now, after the last copy into f, since a copy may bring a write of it. No
+		// pass after this one brings f a write through an address, or a call that writes one, that it does not hold here.
+		if f.refusals.count() == 0 and o.receivers.readOnce(f, at: i, gated: takesGrowableReceiver(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads), own: o.plan.indexOf, fns: fns) 'receiver'
+			o.checked(f, phase: OptPhase.receiverPlace)
+			// The fold removes the reads of the address that only the loads that went read.
+			threadAndFold(o, f: f, raises: true)
+			changed = true
+		end 'receiver'
+		o.lap(OptPhase.receiverPlace)
 		if f.refusals.count() == 0 and o.boxes.promote(f, joins: o.joins, split: o.splitDebug, ssa: o.ssa, tt: tt, reads: types, b: b) 'boxes'
 			o.checked(f, phase: OptPhase.boxes)
 			construct(o, f: f)

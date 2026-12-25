@@ -1464,6 +1464,49 @@ function soleSlots(f IrFunction, slots Array with Count) returns Array with Coun
 	return home
 end 'soleSlots'
 
+// nameReceiverByValue says, of each variable that holds the address of a receiver's place by reference, that it is the box
+// in held, by value: the address dies where the place is read. places is, by register of f, whether it is that address. A
+// copy's variable is defined by the address, and holds held wherever it did. The function's own, its parameter receiver,
+// stays as it is, which its caller's argument holds from the function's entry, and gets a second variable of its name, which
+// holds held from instruction offset of the entry on.
+export function nameReceiverByValue(mutates f IrFunction, receiver Count, places Array with bool, held Reg, offset Count)
+	let listed = f.debug.count()
+	var addressed = Array.create(0) as Array with bool
+	var apart = Array.create(0) as Array with bool
+	var copies = Array.create(0) as Array with bool
+	resetFlags(addressed, n: listed)
+	resetFlags(apart, n: listed)
+	resetFlags(copies, n: listed)
+	for i in 0 upto listed 'definitions'
+		let entry = f.debugAt(i)
+		if not entry.definesValue() then continue 'definitions'
+		if entry.reg != noReg and regIndex(entry.reg) < places.count() and table.itemAt(places, at: regIndex(entry.reg)) 'address'
+			table.setItemAt(addressed, at: entry.binding, value: true)
+		end 'address' else 'other'
+			table.setItemAt(apart, at: entry.binding, value: true)
+		end 'other'
+	end 'definitions'
+	for i in 0 upto listed 'variables'
+		if f.debugAt(i).kind != DebugKind.debugLocal or not f.debugAt(i).byRef or f.debugAt(i).binding != noBinding then continue 'variables'
+		let own = f.debugAt(i).param == receiver and f.debugAt(i).body == ownBody
+		if not own and (not table.itemAt(addressed, at: i) or table.itemAt(apart, at: i)) then continue 'variables'
+		var valued = f.debugAt(i).clone()
+		valued.byRef = false
+		if own 'parameter'
+			valued.param = noBinding
+			let second = f.debug.count()
+			f.debug.push(valued)
+			holdIn(f, binding: second, r: held, block: 0, offset: offset)
+			continue 'variables'
+		end 'parameter'
+		try f.debug.set(i, value: valued) otherwise panic("ir: a variable past the debug list")
+		table.setItemAt(copies, at: i, value: true)
+	end 'variables'
+	for i in 0 upto listed 'renamed'
+		if f.debugAt(i).definesValue() and table.itemAt(copies, at: f.debugAt(i).binding) then renameDefinition(f, i: i, to: held)
+	end 'renamed'
+end 'nameReceiverByValue'
+
 // bindPlaces makes each parameter by reference that a call passed a slot's address a name of the slot (nameSlots), and
 // gives each that one passed a field's address a second name by the box (nameHolders).
 export function bindPlaces(mutates f IrFunction)

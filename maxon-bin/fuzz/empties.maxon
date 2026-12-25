@@ -48,6 +48,12 @@ let emptiesSkippedMatchChance = 25 as Count
 
 let emptiesReadMatchChance = 50 as Count
 
+// emptiesBoundReadChance is how often a method that reads its array is called through a bound that names it.
+let emptiesBoundReadChance = 50 as Count
+
+// emptiesDeep is how many times the method that grows by recursing calls itself before it grows.
+let emptiesDeep = 2 as Count
+
 // EmptiesElement is what an array of the program holds, by the letter that ends the names of its declarations.
 enum EmptiesElement
 	word = "W"
@@ -132,7 +138,7 @@ enum EmptiesDialect
 	table
 end 'EmptiesDialect'
 
-// EmptiesGrowth is a way an array gets longer or gets room.
+// EmptiesGrowth is a way an array gets longer or gets room, or a method that reads 'self' before and after what it calls.
 enum EmptiesGrowth
 	push = "push"
 	insert = "insert"
@@ -151,6 +157,9 @@ enum EmptiesGrowth
 	bound = "bound-push"
 	grown = "grown-argument"
 	boundGrown = "bound-grown-argument"
+	scanned = "scan"
+	aroundTwice = "read-push-twice-read"
+	aroundDeep = "read-push-deep-read"
 end 'EmptiesGrowth'
 
 typealias EmptiesGrowthList = Array with EmptiesGrowth
@@ -393,7 +402,9 @@ type EmptiesWriter
 	function growerDeclarations(mutates self, element EmptiesElement)
 		if self.once("growers") 'shared'
 			declarations.append(["{kwInterface} ZGrows {kwUses} Item", "{tabs(1)}{kwFunction} zPush({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zInsert({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zAppend({kwMutates} {kwSelf}, {kwConsumes} other Array {kwWith} Item)", "{tabs(1)}{kwFunction} zAppendSlice({kwMutates} {kwSelf}, source Array {kwWith} Item)"])
-			declarations.append(["{tabs(1)}{kwFunction} zGrow({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zRefill({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zReserve({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zTwice({kwMutates} {kwSelf}, x Item)", "{tabs(1)}{kwFunction} zMany({kwMutates} {kwSelf}, x Item, times Count)", "{tabs(1)}{kwFunction} zCleared({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zCopy() {kwReturns} Array {kwWith} Item", "{kwEnd} 'ZGrows'", ""])
+			declarations.append(["{tabs(1)}{kwFunction} zGrow({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zRefill({kwMutates} {kwSelf}, {kwConsumes} x Item)", "{tabs(1)}{kwFunction} zReserve({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zTwice({kwMutates} {kwSelf}, x Item)", "{tabs(1)}{kwFunction} zMany({kwMutates} {kwSelf}, x Item, times Count)", "{tabs(1)}{kwFunction} zCleared({kwMutates} {kwSelf})", "{tabs(1)}{kwFunction} zCopy() {kwReturns} Array {kwWith} Item"])
+			declarations.append(["{tabs(1)}{kwFunction} zScan({kwMutates} {kwSelf}, probe ZProbe) {kwReturns} Count", "{tabs(1)}{kwFunction} zAroundTwice({kwMutates} {kwSelf}, x Item) {kwReturns} String", "{tabs(1)}{kwFunction} zAroundDeep({kwMutates} {kwSelf}, x Item) {kwReturns} String", "{kwEnd} 'ZGrows'", ""])
+			declarations.append(["{kwTypealias} ZProbe = {kwFunction}(Count) {kwReturns} bool", "", "{kwFunction} zOdd(i Count) {kwReturns} bool", "{tabs(1)}{kwReturn} (i {kwAnd} 1) == 1", "{kwEnd} 'zOdd'", ""])
 			declarations.push("{kwExtension} Array {kwImplements} ZGrows {kwWith} Element {kwWhere} Element {kwImplements} Copyable")
 			declarations.append(extensionMethod("zPush({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["{kwSelf}.push(x)"], name: "zPush"))
 			declarations.append(extensionMethod("zInsert({kwMutates} {kwSelf}, {kwConsumes} x Element)", body: ["{kwSelf}.insert(1, value: x)"], name: "zInsert"))
@@ -406,6 +417,7 @@ type EmptiesWriter
 			declarations.append(extensionMethod("zMany({kwMutates} {kwSelf}, x Element, times Count)", body: ["{kwFor} _ {kwIn} 0 {kwUpto} times 'each'", "{tabs(1)}push(x.clone())", "{kwEnd} 'each'"], name: "zMany"))
 			declarations.append(extensionMethod("zCleared({kwMutates} {kwSelf})", body: ["{kwSelf}.clear()"], name: "zCleared"))
 			declarations.append(extensionMethod("zCopy() {kwReturns} Array {kwWith} Element", body: ["{kwReturn} {kwSelf}.clone()"], name: "zCopy"))
+			declarations.append(readingMethods())
 			declarations.append(["{kwEnd} 'Array'", ""])
 			self.takerDeclarations()
 		end 'shared'
@@ -414,6 +426,9 @@ type EmptiesWriter
 		let item = element.elementName()
 		declarations.append(["{kwTypealias} ZGrows{k} = ZGrows {kwWith} {item}", "", "{kwFunction} zBound{k}({kwMutates} g T, x {item}) {kwUses} T {kwWhere} T {kwImplements} ZGrows {kwWith} {item}", "{tabs(1)}g.zMany(x, times: 1)", "{kwEnd} 'zBound{k}'", ""])
 		declarations.append(["{kwFunction} zBoundGrown{k}({kwMutates} g T, x {item}) {kwUses} T {kwWhere} T {kwImplements} ZTakes {kwWith} {item}", "{tabs(1)}g.zPushGrown(x)", "{tabs(1)}g.zInsertGrown(x)", "{kwEnd} 'zBoundGrown{k}'", ""])
+		for (method, parameter, label, result) in [("zScan", "probe ZProbe", "probe", "Count"), ("zAroundTwice", "x {item}", "x", "String"), ("zAroundDeep", "x {item}", "x", "String")] 'readers'
+			declarations.append(["{kwFunction} {method}Bound{k}({kwMutates} g T, {parameter}) {kwUses} T {kwReturns} {result} {kwWhere} T {kwImplements} ZGrows {kwWith} {item}", "{tabs(1)}{kwReturn} g.{method}({label})", "{kwEnd} '{method}Bound{k}'", ""])
+		end 'readers'
 		declarations.append(["{kwType} ZGrower{k}", "{tabs(1)}{kwVar} g {kwAs} ZGrows{k}", "", "{tabs(1)}{kwStatic} {kwFunction} make({kwConsumes} g ZGrows{k}) {kwReturns} ZGrower{k}", "{tabs(2)}{kwReturn} ZGrower{k}{openBrace}g: g{closeBrace}", "{tabs(1)}{kwEnd} 'make'", "{kwEnd} 'ZGrower{k}'", ""])
 	end 'growerDeclarations'
 
@@ -496,7 +511,7 @@ type EmptiesWriter
 		if dialect == EmptiesDialect.table then return [EmptiesGrowth.push, EmptiesGrowth.reserved]
 		var all = [EmptiesGrowth.push, EmptiesGrowth.insert, EmptiesGrowth.appended, EmptiesGrowth.appendedSlice, EmptiesGrowth.grownFilled, EmptiesGrowth.refilled, EmptiesGrowth.reserved]
 		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required 'viaMethods'
-			all.append([EmptiesGrowth.pushedTwice, EmptiesGrowth.pushedMany])
+			all.append([EmptiesGrowth.pushedTwice, EmptiesGrowth.pushedMany, EmptiesGrowth.scanned, EmptiesGrowth.aroundTwice, EmptiesGrowth.aroundDeep])
 			if dialect == EmptiesDialect.required then all.push(EmptiesGrowth.bound)
 			// An interface value has no table entry for a built-in.
 			if dialect == EmptiesDialect.method then all.append([EmptiesGrowth.grown, EmptiesGrowth.boundGrown])
@@ -539,7 +554,10 @@ type EmptiesWriter
 			pushedMany or
 			bound or
 			grown or
-			boundGrown panic("fuzz: a growth of a method named as a built-in")
+			boundGrown or
+			scanned or
+			aroundTwice or
+			aroundDeep panic("fuzz: a growth of a method named as a built-in")
 		end 'named'
 	end 'growth'
 
@@ -560,6 +578,9 @@ type EmptiesWriter
 			bound gives "zBound{k}({x}, x: {value})"
 			grown gives "{x}.{chosen(rng, from: ["zPushGrown", "zPushBare", "zInsertGrown", "zSetGrown", "zTruncateGrown"])}({value})"
 			boundGrown gives "zBoundGrown{k}({x}, x: {value})"
+			scanned gives self.reading("zScan", element: element, x: x, label: "probe", argument: "zOdd")
+			aroundTwice gives self.reading("zAroundTwice", element: element, x: x, label: "x", argument: value)
+			aroundDeep gives self.reading("zAroundDeep", element: element, x: x, label: "x", argument: value)
 			resized or
 			put or
 			appendedText or
@@ -567,6 +588,12 @@ type EmptiesWriter
 			appendedOrdered panic("fuzz: no method of ZGrows grows so")
 		end 'called'
 	end 'methodGrowth'
+
+	// reading prints what a method that reads 'self' gives, called on the array or through a bound that names it.
+	function reading(mutates self, method String, element EmptiesElement, x String, label String, argument String) returns String
+		let call = "{method}Bound{element.rawValue}({x}, {label}: {argument})" if rng.chance(emptiesBoundReadChance) else "{x}.{method}({argument})"
+		return printed(call)
+	end 'reading'
 
 	// sliceAppend appends a run of a full array, which the call copies from the array with none made for the slice.
 	function sliceAppend(mutates self, element EmptiesElement, x String) returns String
@@ -1356,6 +1383,21 @@ function extensionMethod(signature String, body StringList, name String) returns
 	out.append(["{tabs(1)}{kwEnd} '{name}'", ""])
 	return out
 end 'extensionMethod'
+
+// readingMethods are methods of the extension that read 'self' on both sides of what they call: a loop around a call of a
+// function parameter, which grows nothing, and a growth through another method, which is one that is copied into its caller or
+// one that recurses.
+function readingMethods() returns StringList
+	let scan = ["{kwVar} at = 0 {kwAs} Count", "{kwVar} seen = 0 {kwAs} Count", "{kwWhile} at < count() 'scan'", "{tabs(1)}{kwIf} probe(at) {kwThen} seen = {kwTry} seen + count() {kwOtherwise} panic({quoted("seen")})", "{tabs(1)}at = at + 1", "{kwEnd} 'scan'", "{kwReturn} seen"]
+	var out = extensionMethod("zScan({kwMutates} {kwSelf}, probe ZProbe) {kwReturns} Count", body: scan, name: "zScan")
+	let deeper = ["{kwIf} depth > 0 'deeper'", "{tabs(1)}{kwSelf}.zDeep(x, depth: depth - 1)", "{kwEnd} 'deeper' {kwElse} 'bottom'", "{tabs(1)}push(x.clone())", "{kwEnd} 'bottom'"]
+	out.append(extensionMethod("zDeep({kwMutates} {kwSelf}, x Element, depth Count)", body: deeper, name: "zDeep"))
+	for (name, growing) in [("zAroundTwice", "{kwSelf}.zTwice(x)"), ("zAroundDeep", "{kwSelf}.zDeep(x, depth: {emptiesDeep})")] 'around'
+		let body = ["{kwLet} before = count()", growing.clone(), "{kwReturn} \"{braced("before")} {braced("count()")}\""]
+		out.append(extensionMethod("{name}({kwMutates} {kwSelf}, x Element) {kwReturns} String", body: body, name: name))
+	end 'around'
+	return out
+end 'readingMethods'
 
 // shownElement is how a print writes an element x.
 function shownElement(element EmptiesElement) returns String

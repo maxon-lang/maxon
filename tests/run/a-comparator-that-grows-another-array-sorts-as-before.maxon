@@ -1,0 +1,104 @@
+// A comparator that grows an array which starts empty changes nothing of what the sort reads of the array it sorts. A sort of
+// the program's own takes a comparator that writes what it captured, and grows the caller's local or a field beside the sorted
+// one. The library's sorts take no function value that writes a capture, so their comparator grows an array of its own.
+//> local 9: 4 11 21 31 48 58 68 85 95 | 24: 11 48 85 48 11 85 48 85 95 85 58 48 21 95 85 58 95 85 68 58 48 31 21 11
+//> field 9: 4 11 21 31 48 58 68 85 95 | 24: 11 48 85 48 11 85 48 85 95 85 58 48 21 95 85 58 95 85 68 58 48 31 21 11
+//> stable 80: 0 2 3 4 5 6 7 9 10 11 12 13 14 16 17 19 20 21 22 23 24 26 27 29 30 31 32 33 34 36 37 39 40 41 43 44 46 47 48 49 50 51 53 54 56 57 58 59 60 61 63 64 66 67 68 69 70 71 73 74 76 77 78 80 81 83 84 85 86 87 88 90 91 93 94 95 96 97 98 100
+//> unstable 80: 0 2 3 4 5 6 7 9 10 11 12 13 14 16 17 19 20 21 22 23 24 26 27 29 30 31 32 33 34 36 37 39 40 41 43 44 46 47 48 49 50 51 53 54 56 57 58 59 60 61 63 64 66 67 68 69 70 71 73 74 76 77 78 80 81 83 84 85 86 87 88 90 91 93 94 95 96 97 98 100
+typealias Counts = Array with Count
+
+typealias Length = int(0 to 100)
+
+typealias CountOrder = function(Count, Count) returns Ordering mutates captures
+
+type Holder
+	export var items as Counts
+	export var log as Counts
+
+	static function make(consumes items Counts) returns Self
+		return Self{items: items, log: Counts.create(0)}
+	end 'make'
+end 'Holder'
+
+extension Array where Element implements Copyable
+	export typealias ElementOrder = function(Element, Element) returns Ordering mutates captures
+
+	// An insertion sort, which reads 'self' on both sides of each call of the comparator.
+	function orderedBy(mutates self, mutates order ElementOrder)
+		var next = 1 as ElementIndex
+		while next < count() 'insert'
+			var at = next
+			while at > 0 'sink'
+				let below = at - 1
+				let left = try get(below) otherwise panic("an index inside the array")
+				let right = try get(at) otherwise panic("an index inside the array")
+				if order(left, right) != Ordering.greaterThan then break 'sink'
+				self.swap(below, j: at)
+				at = below
+			end 'sink'
+			next = try next + 1 otherwise panic("an index of the array has a successor")
+		end 'insert'
+	end 'orderedBy'
+
+	function orderedPush(mutates self, x Element)
+		self.push(x.clone())
+	end 'orderedPush'
+end 'Array'
+
+// The answer reads what 'log' holds after the push, so a lost growth changes the order.
+function noted(mutates log Counts, a Count, b Count) returns Ordering
+	log.push(a)
+	let last = log.get(log.count() - 1)
+	return last.compare(b)
+end 'noted'
+
+function grownAlone(a Count, b Count) returns Ordering
+	var seen = Counts.create(0)
+	seen.orderedPush(a)
+	seen.orderedPush(b)
+	let first = try seen.get(0) otherwise panic("two were pushed")
+	let second = try seen.get(1) otherwise panic("two were pushed")
+	return first.compare(second)
+end 'grownAlone'
+
+function shown(xs Counts) returns String
+	var out = "{xs.count()}:"
+	for x in xs 'each'
+		out = "{out} {x}"
+	end 'each'
+	return out
+end 'shown'
+
+function scattered(count Length) returns Counts
+	var out = Counts.create(0)
+	for i in 0 upto count 'each'
+		out.push((i * 37 + 11) mod 101)
+	end 'each'
+	return out
+end 'scattered'
+
+function sortsLocal(mutates items Counts, mutates log Counts)
+	items.orderedBy(function(a, b) gives noted(log, a: a, b: b))
+end 'sortsLocal'
+
+function sortsField(mutates h Holder)
+	var order = (function(a Count, b Count) gives noted(h.log, a: a, b: b)) as CountOrder
+	h.items.orderedBy(order)
+end 'sortsField'
+
+function main() returns ExitCode
+	var items = scattered(9)
+	var log = Counts.create(0)
+	sortsLocal(items, log: log)
+	print("local {shown(items)} | {shown(log)}\n")
+	var h = Holder.make(scattered(9))
+	sortsField(h)
+	print("field {shown(h.items)} | {shown(h.log)}\n")
+	var stable = scattered(80)
+	stable.sortBy(function(a, b) gives grownAlone(a, b: b))
+	print("stable {shown(stable)}\n")
+	var unstable = scattered(80)
+	unstable.sortUnstableBy(function(a, b) gives grownAlone(a, b: b))
+	print("unstable {shown(unstable)}\n")
+	return 0
+end 'main'

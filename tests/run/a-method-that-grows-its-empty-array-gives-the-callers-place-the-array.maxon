@@ -1,6 +1,8 @@
 // A 'mutates self' method of an extension of Array that grows an empty array changes the place its caller names: a local, a field, an
 // element that a loop lends, a payload, and what a type parameter or an interface value holds, called directly, through a bound and
-// through the interface's table. Each second empty array stays empty.
+// through the interface's table. Each second empty array stays empty. The 'between' lines are of methods that read their count,
+// grow through another method (inlined, recursive, of the interface's own, or called in a closure) and read it again. The
+// 'deeper' lines are of methods that call each other, that grow two calls down, and that shorten the array through a call.
 //> Counts pushed: 1 7, 2 7 7, 4, 1 7, 1, 2 7 7, 0, 3 0 0, 1, 1 7 | 0
 //> Counts reserved: 1 7, 2 7 7, 4, 1 7, 1, 2 7 7, 0, 3 0 0, 1, 1 7 | 0
 //> Counts appended: 1 7, 2 7 7, 4, 1 7, 1, 2 7 7, 0, 3 0 0, 1, 1 7 | 0
@@ -17,6 +19,10 @@
 //> Texts renewed: 2 seven seven, 2 seven seven, 2, 2 seven seven, 2, 2 seven seven, 0, 2 3 0, 2, 2 seven seven | 0
 //> Texts looped: 10 seven seven seven seven seven seven seven seven seven seven, 20 seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven, 40, 10 seven seven seven seven seven seven seven seven seven seven, 10, 20 seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven seven, 0, 30 3 0, 10, 10 seven seven seven seven seven seven seven seven seven seven | 0
 //> Texts memory: 4 seven seven seven seven, 8 seven seven seven seven seven seven seven seven, 16, 4 seven seven seven seven, 4, 8 seven seven seven seven seven seven seven seven, 0, 12 3 0, 4, 4 seven seven seven seven | 0
+//> Counts between: 0 true 1: 1 7, 0 true 1: 1 7, 0 true 1: 1 7, 0 true 1: 1 7, 0 true 1: 1 7, 0 true 1: 1 7 | 0
+//> Texts between: 0 true 1: 1 seven, 0 true 1: 1 seven, 0 true 1: 1 seven, 0 true 1: 1 seven, 0 true 1: 1 seven, 0 true 1: 1 seven | 0
+//> Counts deeper: 0 1: 1 7, 0 1: 1 7, 0 true 0 0 1 1 1: 1 7, 3 true 3 2 2: 2 7 7 | 0
+//> Texts deeper: 0 1: 1 seven, 0 1: 1 seven, 0 true 0 0 1 1 1: 1 seven, 3 true 3 2 2: 2 seven seven | 0
 typealias Counts = Array with Count
 
 typealias Texts = Array with String
@@ -112,6 +118,123 @@ function handedOn(mutates xs Array with T, x T) uses T where T implements Copyab
 	xs.push(x.clone())
 	xs.pushed(x)
 end 'handedOn'
+
+// A method of the interface that grows through a requirement. Its checks make it too long to be copied into its caller, so
+// that what calls it holds a call.
+extension Grows
+	function relayed(mutates self, x Item)
+		let before = size()
+		let sizes = "from {before}"
+		while size() == before 'first'
+			self.pushed(x)
+			if size() < before then panic("a push shortens nothing {sizes}")
+		end 'first'
+		if sizes.byteLength() == 0 then panic("a text of a count has bytes")
+	end 'relayed'
+end 'Grows'
+
+typealias Act = function() mutates captures
+
+function acted(mutates act Act)
+	act()
+end 'acted'
+
+// Each of these reads its count, calls 'test', grows itself through another method and reads its count again.
+extension Array where Element implements Copyable
+	export typealias ElementTest = function(Element) returns bool
+
+	function inlinedBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		self.pushed(x)
+		return "{before} {held} {count()}"
+	end 'inlinedBetween'
+
+	function recursedBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		self.descended(x, depth: 2)
+		return "{before} {held} {count()}"
+	end 'recursedBetween'
+
+	function descended(mutates self, x Element, depth Count)
+		if depth > 0 'deeper'
+			self.descended(x, depth: depth - 1)
+		end 'deeper' else 'bottom'
+			push(x.clone())
+		end 'bottom'
+	end 'descended'
+
+	function relayedBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		self.relayed(x)
+		return "{before} {held} {count()}"
+	end 'relayedBetween'
+
+	function capturedBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		acted(function() gives self.pushed(x))
+		return "{before} {held} {count()}"
+	end 'capturedBetween'
+
+	// pong and ping call each other, so one of them is judged before the other, which only pong grows.
+	function pong(mutates self, x Element, n Count) returns String
+		let before = count()
+		if n > 0 then _ = self.ping(x, n: n - 1)
+		if n == 0 then self.push(x.clone())
+		return "{before} {count()}"
+	end 'pong'
+
+	function ping(mutates self, x Element, n Count) returns String
+		let before = count()
+		if n > 0 then _ = self.pong(x, n: n - 1)
+		return "{before} {count()}"
+	end 'ping'
+
+	// The growth is two calls down, and each method between is too long, with its calls, to be copied into its caller.
+	function deeperBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		let inner = self.halfway(x, test: test)
+		return "{before} {held} {inner} {count()}"
+	end 'deeperBetween'
+
+	function halfway(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		if not test(x) then panic("the test holds before")
+		let inner = self.deepest(x, test: test)
+		if not test(x) then panic("the test holds after")
+		return "{before} {inner} {count()}"
+	end 'halfway'
+
+	function deepest(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		if not test(x) then panic("the test holds before")
+		self.push(x.clone())
+		if not test(x) then panic("the test holds after")
+		return "{before} {count()}"
+	end 'deepest'
+end 'Array'
+
+// Neither of these grows the array, so each reads its place once, and the count after the call is of the shortened array.
+extension Array where Element implements Copyable and Droppable
+	function shortenedBetween(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		let held = test(x)
+		let inner = self.shortened(x, test: test)
+		return "{before} {held} {inner} {count()}"
+	end 'shortenedBetween'
+
+	function shortened(mutates self, x Element, test ElementTest) returns String
+		let before = count()
+		if not test(x) then panic("the test holds before")
+		if count() > 0 then self.truncate(count() - 1)
+		if not test(x) then panic("the test holds after")
+		return "{before} {count()}"
+	end 'shortened'
+end 'Array'
 
 type Tally uses T implements Grows with T
 	var n as Count
@@ -1239,6 +1362,84 @@ function memoryTexts() returns String
 	return "{showTexts(local)}, {showTexts(bound)}, {value.size()}, {showTexts(bag.items)}, {bag.grower.size()}, {showTexts(rows.get(0))}, {rows.get(1).count()}, {growers.get(0).size()} {growers.get(1).size()} {growers.get(2).size()}, {inHeld}, {inArray} | {still.count()}"
 end 'memoryTexts'
 
+function betweenCounts() returns String
+	let still = Counts.create(0)
+	let x = 7
+	var inlined = Counts.create(0)
+	let first = inlined.inlinedBetween(x, test: function(y) gives y > 0)
+	var recursed = Counts.create(0)
+	let second = recursed.recursedBetween(x, test: function(y) gives y > 0)
+	var relayed = Counts.create(0)
+	let third = relayed.relayedBetween(x, test: function(y) gives y > 0)
+	var captured = Counts.create(0)
+	let fourth = captured.capturedBetween(x, test: function(y) gives y > 0)
+	var bag = BagCounts.new()
+	let fifth = bag.items.recursedBetween(x, test: function(y) gives y > 0)
+	var rows = RowsCounts.create(0)
+	rows.push(Counts.create(0))
+	var lent = ""
+	for mutates row in rows 'rows'
+		lent = row.relayedBetween(x, test: function(y) gives y > 0)
+	end 'rows'
+	return "{first}: {showCounts(inlined)}, {second}: {showCounts(recursed)}, {third}: {showCounts(relayed)}, {fourth}: {showCounts(captured)}, {fifth}: {showCounts(bag.items)}, {lent}: {showCounts(rows.get(0))} | {still.count()}"
+end 'betweenCounts'
+
+function betweenTexts() returns String
+	let still = Texts.create(0)
+	let x = "seven"
+	var inlined = Texts.create(0)
+	let first = inlined.inlinedBetween(x, test: function(y) gives y.byteLength() > 0)
+	var recursed = Texts.create(0)
+	let second = recursed.recursedBetween(x, test: function(y) gives y.byteLength() > 0)
+	var relayed = Texts.create(0)
+	let third = relayed.relayedBetween(x, test: function(y) gives y.byteLength() > 0)
+	var captured = Texts.create(0)
+	let fourth = captured.capturedBetween(x, test: function(y) gives y.byteLength() > 0)
+	var bag = BagTexts.new()
+	let fifth = bag.items.recursedBetween(x, test: function(y) gives y.byteLength() > 0)
+	var rows = RowsTexts.create(0)
+	rows.push(Texts.create(0))
+	var lent = ""
+	for mutates row in rows 'rows'
+		lent = row.relayedBetween(x, test: function(y) gives y.byteLength() > 0)
+	end 'rows'
+	return "{first}: {showTexts(inlined)}, {second}: {showTexts(recursed)}, {third}: {showTexts(relayed)}, {fourth}: {showTexts(captured)}, {fifth}: {showTexts(bag.items)}, {lent}: {showTexts(rows.get(0))} | {still.count()}"
+end 'betweenTexts'
+
+function deeperCounts() returns String
+	let still = Counts.create(0)
+	let x = 7
+	var other = Counts.create(0)
+	let ponged = other.pong(x, n: 0)
+	var pinged = Counts.create(0)
+	let ping = pinged.ping(x, n: 1)
+	var deep = Counts.create(0)
+	let deeper = deep.deeperBetween(x, test: function(y) gives y > 0)
+	var short = Counts.create(0)
+	for _ in 0 upto 3 'fill'
+		short.push(x)
+	end 'fill'
+	let shorter = short.shortenedBetween(x, test: function(y) gives y > 0)
+	return "{ponged}: {showCounts(other)}, {ping}: {showCounts(pinged)}, {deeper}: {showCounts(deep)}, {shorter}: {showCounts(short)} | {still.count()}"
+end 'deeperCounts'
+
+function deeperTexts() returns String
+	let still = Texts.create(0)
+	let x = "seven"
+	var other = Texts.create(0)
+	let ponged = other.pong(x, n: 0)
+	var pinged = Texts.create(0)
+	let ping = pinged.ping(x, n: 1)
+	var deep = Texts.create(0)
+	let deeper = deep.deeperBetween(x, test: function(y) gives y.byteLength() > 0)
+	var short = Texts.create(0)
+	for _ in 0 upto 3 'fill'
+		short.push(x.clone())
+	end 'fill'
+	let shorter = short.shortenedBetween(x, test: function(y) gives y.byteLength() > 0)
+	return "{ponged}: {showTexts(other)}, {ping}: {showTexts(pinged)}, {deeper}: {showTexts(deep)}, {shorter}: {showTexts(short)} | {still.count()}"
+end 'deeperTexts'
+
 function main() returns ExitCode
 	print("Counts pushed: {pushedCounts()}\n")
 	print("Counts reserved: {reservedCounts()}\n")
@@ -1256,5 +1457,9 @@ function main() returns ExitCode
 	print("Texts renewed: {renewedTexts()}\n")
 	print("Texts looped: {loopedTexts()}\n")
 	print("Texts memory: {memoryTexts()}\n")
+	print("Counts between: {betweenCounts()}\n")
+	print("Texts between: {betweenTexts()}\n")
+	print("Counts deeper: {deeperCounts()}\n")
+	print("Texts deeper: {deeperTexts()}\n")
 	return 0
 end 'main'

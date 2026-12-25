@@ -1,0 +1,143 @@
+// A 'mutates self' method of an array that cannot grow it reads the place self names once, at its start, so its first use of
+// self may follow a branch or a return. The place of another array, a parameter's, a field's or an element's of an outer
+// array, is not that one: a copy of a method there reads it, and reads it again once the array there, or the outer one, has
+// grown. Some arrays start as the one every empty array is.
+//> early 0 0 0 2
+//> beside 203 3 404
+//> field 200 201 1
+//> among 2006 5
+//> rows 3 5
+//> drifted 2 5
+typealias Counts = Array with Count
+
+typealias Rows = Array with Counts
+
+typealias Visit = function(Sum)
+
+typealias Sum = int(0 to 1000000)
+
+type Shelf
+	export var items as Counts
+
+	static function new() returns Shelf
+		return Shelf{items: Counts.create(0)}
+	end 'new'
+
+	// The destructor calls methods on a field of the value it ends.
+	function close(destructs self) returns Sum
+		return added(self.items.sizeUnless(false), more: self.items.sizeUnless(true))
+	end 'close'
+end 'Shelf'
+
+// packed shows both counts in one number.
+function packed(mine Sum, theirs Sum) returns Sum
+	return (mine mod 1000) * 100 + theirs mod 100
+end 'packed'
+
+function added(total Sum, more Sum) returns Sum
+	return (total + more) mod 1000000
+end 'added'
+
+extension Array where Element implements Copyable
+	function sizeUnless(mutates self, skip bool) returns Sum
+		if skip then return 0
+		return self.count() mod 1000
+	end 'sizeUnless'
+
+	function beside(mutates self, mutates other Array with Element, visit Visit) returns Sum
+		let before = packed(self.sizeUnless(false), theirs: other.sizeUnless(false))
+		visit(before)
+		return packed(self.sizeUnless(false), theirs: other.sizeUnless(false))
+	end 'beside'
+
+	// Each trip reads every row where it then is, and the push after it moves the rows of the outer array.
+	function among(mutates self, mutates rows Array with Counts, visit Visit) returns Sum
+		var total = 0 as Sum
+		for trip in 0 upto 4 'trips'
+			for mutates row in rows 'rows'
+				total = added(total, more: packed(self.sizeUnless(false), theirs: row.sizeUnless(false)))
+			end 'rows'
+			visit(total)
+			var next = Counts.create(0)
+			next.push(trip)
+			rows.push(next)
+		end 'trips'
+		return total
+	end 'among'
+
+	function drifted(mutates self, mutates rows Array with Counts, visit Visit) returns Sum
+		var seen = 0 as Sum
+		for mutates row in rows 'rows'
+			seen = added(seen, more: row.sizeUnless(false))
+			visit(seen)
+			seen = added(seen, more: self.sizeUnless(false))
+		end 'rows'
+		return seen
+	end 'drifted'
+end 'Array'
+
+function quiet(n Sum)
+	if n > 999999 then print("{n}\n")
+end 'quiet'
+
+function main() returns ExitCode
+	var still = Counts.create(0)
+	var spare = Shelf.new()
+	spare.items.push(8)
+	spare.items.push(8)
+	print("early {still.sizeUnless(true)} {still.sizeUnless(false)} {still.count()} {spare.close()}\n")
+	var mine = Counts.create(0)
+	mine.push(1)
+	mine.push(2)
+	var others = Counts.create(0)
+	others.push(3)
+	others.push(4)
+	others.push(5)
+	let first = mine.beside(others, visit: quiet)
+	var none = Counts.create(0)
+	let second = none.beside(others, visit: quiet)
+	others.push(6)
+	mine.push(7)
+	mine.push(8)
+	let third = mine.beside(others, visit: quiet)
+	print("beside {first} {second} {third}\n")
+	var shelf = Shelf.new()
+	var held = Counts.create(0)
+	held.push(9)
+	held.push(9)
+	let before = held.beside(shelf.items, visit: quiet)
+	shelf.items.push(1)
+	let after = held.beside(shelf.items, visit: quiet)
+	print("field {before} {after} {shelf.close()}\n")
+	var rows = Rows.create(0)
+	rows.push(Counts.create(0))
+	var two = Counts.create(0)
+	two.push(1)
+	two.push(2)
+	let total = two.among(rows, visit: quiet)
+	print("among {total} {rows.count()}\n")
+	for mutates row in rows 'grow'
+		row.push(10)
+		break 'grow'
+	end 'grow'
+	var last = 0 as Sum
+	for mutates row in rows 'last'
+		last = two.beside(row, visit: quiet)
+		break 'last'
+	end 'last'
+	print("rows {last mod 100 + 2} {rows.count()}\n")
+	var three = Counts.create(0)
+	three.push(5)
+	var few = Rows.create(0)
+	few.push(Counts.create(0))
+	var one = Counts.create(0)
+	one.push(4)
+	few.push(one.clone())
+	let early = three.drifted(few, visit: quiet)
+	for mutates row in few 'fill'
+		row.push(1)
+		row.push(2)
+	end 'fill'
+	print("drifted {three.count() + 1} {early + three.drifted(few, visit: quiet) - 5}\n")
+	return 0
+end 'main'

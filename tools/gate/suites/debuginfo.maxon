@@ -54,9 +54,10 @@ union Expect
 	// endsBefore is that, among the locals of export::owner, the local name has records and every one of them ends where or
 	// before the first record of the local later starts.
 	endsBefore(owner String, name String, later String)
-	// heldAt is that, among the locals of export::owner, a record of the local name holds where the first record of the local
-	// later starts.
+	// heldAt is that, among the locals of export::owner, a record of the local name with a place holds where the first record
+	// of the local later starts, and heldByValueAt that one which is not by reference does.
 	heldAt(owner String, name String, later String)
+	heldByValueAt(owner String, name String, later String)
 	// placedIn is that, among the locals of export::owner, the local name has a record with a place; absentFrom that the
 	// local name has no record there at all.
 	placedIn(owner String, name String)
@@ -81,7 +82,8 @@ union Expect
 			pausedIn gives anyLine(all, expect: self)
 			block(header, following) gives blockHeld(all, header: header, following: following)
 			endsBefore(owner, name, later) gives endsBeforeIn(all, owner: owner, name: name, later: later)
-			heldAt(owner, name, later) gives heldAtIn(all, owner: owner, name: name, later: later)
+			heldAt(owner, name, later) gives heldAtIn(all, owner: owner, name: name, later: later, byValue: false)
+			heldByValueAt(owner, name, later) gives heldAtIn(all, owner: owner, name: name, later: later, byValue: true)
 			placedIn(owner, name) gives localLines(all, owner: owner, name: name, placed: true).count() > 0
 			absentFrom(owner, name) gives localLines(all, owner: owner, name: name, placed: false).count() == 0
 			oneValueEach gives noRecordsOverlap(all)
@@ -100,6 +102,7 @@ union Expect
 			block or
 			endsBefore or
 			heldAt or
+			heldByValueAt or
 			placedIn or
 			absentFrom or
 			oneValueEach gives false
@@ -126,6 +129,7 @@ union Expect
 			pausedIn(owner, file) gives "a pause whose first frame in {file} is export::{owner}'s, or {pausedOutside}"
 			endsBefore(owner, name, later) gives "the records of {name} in export::{owner}, each ending before {later}'s first starts"
 			heldAt(owner, name, later) gives "a record of {name} in export::{owner} that holds where {later}'s first starts"
+			heldByValueAt(owner, name, later) gives "a record of {name} in export::{owner}, not by reference, that holds where {later}'s first starts"
 			placedIn(owner, name) gives "a record of {name} in export::{owner} with a place"
 			absentFrom(owner, name) gives "no record of {name} in export::{owner}"
 			oneValueEach gives "no local of a function with two records of one word, in one inlined body, that overlap"
@@ -291,19 +295,24 @@ function localLines(all StringArray, owner String, name String, placed bool) ret
 		end 'enter'
 		if not inside then continue 'lines'
 		if not line.startsWith("        ") then break 'lines'
-		if line.startsWith(start) and not (placed and line.contains(")  optimized-out  :")) then lines.push(line.clone())
+		if line.startsWith(start) and not (placed and line.contains(")  optimized-out")) then lines.push(line.clone())
 	end 'lines'
 	return lines
 end 'localLines'
 
-// rangesIn is the ranges of the local lines `        <name>  [0x<start>, 0x<stop>)  ...` of export::owner.
-function rangesIn(all StringArray, owner String, name String) returns LocalRanges
+// rangesOf is the ranges of lines, local lines `        <name>  [0x<start>, 0x<stop>)  ...`.
+function rangesOf(lines StringArray, name String) returns LocalRanges
 	var ranges = LocalRanges.create(0)
-	for line in localLines(all, owner: owner, name: name, placed: false) 'lines'
+	for line in lines 'lines'
 		let range = localRange(line, name: name)
 		if range.isSome() then ranges.push(range.unwrap())
 	end 'lines'
 	return ranges
+end 'rangesOf'
+
+// rangesIn is the ranges of every record of the local name of export::owner, optimized-out ones among them.
+function rangesIn(all StringArray, owner String, name String) returns LocalRanges
+	return rangesOf(localLines(all, owner: owner, name: name, placed: false), name: name)
 end 'rangesIn'
 
 // firstStart is where the first of ranges starts.
@@ -327,15 +336,20 @@ function endsBeforeIn(all StringArray, owner String, name String, later String) 
 	return true
 end 'endsBeforeIn'
 
-function heldAtIn(all StringArray, owner String, name String, later String) returns bool
+function heldAtIn(all StringArray, owner String, name String, later String, byValue bool) returns bool
 	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
 	if not laterStart.isSome() then return false
-	return holdsAt(all, owner: owner, name: name, at: laterStart.unwrap())
+	return holdsAt(all, owner: owner, name: name, at: laterStart.unwrap(), byValue: byValue)
 end 'heldAtIn'
 
-// holdsAt is whether a record of the local name of export::owner holds at the code at.
-function holdsAt(all StringArray, owner String, name String, at Count) returns bool
-	for r in rangesIn(all, owner: owner, name: name) 'held'
+// holdsAt is whether a record of the local name of export::owner that has a place holds at the code at, one by reference
+// counting only where byValue says not to leave it out.
+function holdsAt(all StringArray, owner String, name String, at Count, byValue bool) returns bool
+	var placed = StringArray.create(0)
+	for line in localLines(all, owner: owner, name: name, placed: true) 'lines'
+		if not (byValue and line.contains("(by reference)")) then placed.push(line.clone())
+	end 'lines'
+	for r in rangesOf(placed, name: name) 'held'
 		if r.start <= at and at < r.stop then return true
 	end 'held'
 	return false
@@ -659,7 +673,7 @@ function localsStops(suite Suite, exe String, lines LocalsLines, t String) throw
 	let entry = lineEntryIn(rows, line: lines.across, range: across)
 	if not entry.isSome() then throw sys.fail("debug info: control enters no line {lines.across} of across in {what}")
 	let enters = entry.unwrap()
-	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters) then throw sys.fail("debug info: no record of a in across holds at {hexText(enters)}, where control enters line {lines.across} and the session prints a, in {what}")
+	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters, byValue: false) then throw sys.fail("debug info: no record of a in across holds at {hexText(enters)}, where control enters line {lines.across} and the session prints a, in {what}")
 end 'localsStops'
 
 // sessionSteps drive the batch session of the locals program: a breakpoint on a bare line and one on a function, the
@@ -731,8 +745,33 @@ function holdingsExpected() returns Expects
 	all.push(wholeLine(["        n  ", "(by reference)  : Count"]))
 	all.push(wholeLine(["        text  ", "(by reference)  : String"]))
 	all.push(wholeLine(["        p  ", "(by reference)  : Point"]))
+	// A method that cannot grow its array reads the place self names once, and self is then what it read.
+	all.push(Expect.heldByValueAt("{arrayMethods}.tallied", name: "self", later: "total"))
+	all.push(Expect.heldByValueAt("{arrayMethods}.spread", name: "self", later: "b"))
+	all.push(Expect.oneValueEach)
 	return all
 end 'holdingsExpected'
+
+// arrayMethods is the name the debugger gives the methods that the holdings program adds to an array of Counts.
+let arrayMethods = "extension (stdlib::Array with Count=int(0 to 18446744073709551615))"
+
+// selfStops are the stops in those methods: the line each is at, by what it starts with, and the method, in the order the
+// program reaches them. tallied is stopped on its first line, in a copy of peeked, in its loop and on its last line; then
+// comes a copy of peeked in tallying, and spread's last line.
+let selfStops = [("var total = note(rounds)", "tallied"), ("return try n + add", "peeked"), ("total = try total + note(i)", "tallied"), ("return try total + self.count()", "tallied"), ("return try n + add", "peeked"), ("return g + self.count()", "spread")]
+
+// selfSetAt are the stops of selfStops whose breakpoint is not set already: peeked's one sets both its copies.
+let selfSetAt = [("return try n + add", "peeked"), ("var total = note(rounds)", "tallied"), ("total = try total + note(i)", "tallied"), ("return try total + self.count()", "tallied"), ("return g + self.count()", "spread")]
+
+// pushSelfStops pushes each of selfStops and then the reads of self there, which is the array of 80 and 81 at all of them.
+function pushSelfStops(mutates all SessionSteps, source String)
+	for (marker, method) in selfStops 'stops'
+		all.push(stopAt("continue", reason: "breakpoint", owner: "{arrayMethods}.{method}", line: lineOf(source, marker: marker), file: "holdings.maxon"))
+		all.push(SessionStep.make("print self", event: Expect.lineStarts("\{\"event\":\"value\",\"value\":\{\"name\":\"self\",\"type\":\"Array with Count\",\"kind\":\"Array\",\"display\":\"[2]\",")))
+		all.push(countOf("self.[0]", display: "80"))
+		all.push(countOf("self.[1]", display: "81"))
+	end 'stops'
+end 'pushSelfStops'
 
 // SessionStep is a command of a batch session and the event it must answer.
 type SessionStep
@@ -834,6 +873,9 @@ function holdingsSteps(source String) returns SessionSteps
 	for marker in renamedStops 'renamed'
 		all.push(breakAt(lineOf(source, marker: marker), owner: "Named.renamed", file: "holdings.maxon"))
 	end 'renamed'
+	for (marker, method) in selfSetAt 'methods'
+		all.push(breakAt(lineOf(source, marker: marker), owner: "{arrayMethods}.{method}", file: "holdings.maxon"))
+	end 'methods'
 	all.push(breakAt(lineOf(source, marker: "print(\"\{hit\}"), owner: "main", file: "holdings.maxon"))
 	all.push(stopIn("run", owner: "main"))
 	// A variable: a record held in place, a word, a String, a box and a union's box.
@@ -894,6 +936,7 @@ function holdingsSteps(source String) returns SessionSteps
 		let name = quoted("before", length: 6) if i < stopsBeforeStore else quoted("after", length: 5)
 		pushStopReads(all, stop: stopIn("continue", owner: "Named.renamed"), counts: Reads.create(0), texts: [("old", quoted("before", length: 6)), ("self.name", name)])
 	end 'renamed'
+	pushSelfStops(all, source: source)
 	pushStopReads(all, stop: stopIn("continue", owner: "main"), counts: [("d.y", "22"), ("moved.x", "70"), ("count", "9")], texts: [("text", quoted("changed", length: 7))])
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
