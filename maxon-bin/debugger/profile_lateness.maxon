@@ -1,0 +1,85 @@
+// How late a CPU profile's ticks woke. A late wake that ends a sleep of the program's too puts the ticks that fell due in the
+// sleep at the start of the run after it, which is then charged for up to that much longer than it ran.
+
+let latenessStepNanos = 10000 as Count
+
+// latenessSteps is the room of the counts, 100 ms of lateness; a later tick is counted past it.
+let latenessSteps = 10000 as Count
+
+let latenessStepsPerMilli = nanosPerMilli / latenessStepNanos
+
+let latenessDecimals = 2 as Count
+
+// medianShare and ninthDecileShare are the ticks at least as late as each quantile, one in so many.
+let medianShare = 2 as Count
+
+let ninthDecileShare = 10 as Count
+
+// TickLateness counts the ticks by their lateness, in steps of latenessStepNanos.
+type TickLateness
+	var counts as project.CountList
+	var past as Count
+	var ticks as Count
+
+	static function new() returns TickLateness
+		var counts = project.CountList.create(0)
+		for _ in 0 upto latenessSteps 'steps'
+			counts.push(0)
+		end 'steps'
+		return TickLateness{counts: counts, past: 0, ticks: 0}
+	end 'new'
+
+	function add(mutates self, lateness DurationNanos)
+		ticks = table.successor(ticks)
+		let step = (lateness as Count) / latenessStepNanos
+		if step >= latenessSteps 'past'
+			past = table.successor(past)
+			return
+		end 'past'
+		table.countUp(counts, at: step)
+	end 'add'
+
+	function quantiles() returns LatenessQuantiles
+		return LatenessQuantiles.of(self.reachedBy(medianShare), ninthDecile: self.reachedBy(ninthDecileShare))
+	end 'quantiles'
+
+	// reachedBy is the greatest step that one tick in `share` was at least as late as: the end of the room where the ticks past it
+	// are that many.
+	function reachedBy(share Count) returns Count
+		if ticks == 0 then panic("profile: the lateness of no tick")
+		let enough = table.successor(try table.predecessor(ticks) / share otherwise panic("profile: a quantile of one tick in none"))
+		var later = past
+		var step = latenessSteps
+		while later < enough 'untilEnough'
+			step = table.predecessor(step)
+			later = plus(later, by: table.itemAt(counts, at: step))
+		end 'untilEnough'
+		return try step * latenessStepNanos otherwise panic("profile: a step past the lateness counted")
+	end 'reachedBy'
+end 'TickLateness'
+
+// LatenessQuantiles is the lateness that half of a run's ticks reached, and the one that a tenth of them did.
+type LatenessQuantiles
+	var medianNanos as Count
+	var ninthDecileNanos as Count
+
+	static function of(medianNanos Count, ninthDecile Count) returns LatenessQuantiles
+		return LatenessQuantiles{medianNanos: medianNanos, ninthDecileNanos: ninthDecile}
+	end 'of'
+
+	function line() returns String
+		let most = latenessText(ninthDecileNanos)
+		return "ticks: woke {latenessText(medianNanos)} ms late in the middle, one in ten {most} ms or more: on a machine with processors to spare, a function that runs after a sleep may be charged as if it ran up to about {most} ms longer each time\n"
+	end 'line'
+
+	// json is their field, followed by a comma.
+	function json() returns String
+		return "\"tickLatenessNanos\":\{\"median\":{medianNanos},\"ninthDecile\":{ninthDecileNanos}\},"
+	end 'json'
+end 'LatenessQuantiles'
+
+// latenessText is a lateness in milliseconds, to the step.
+function latenessText(nanos Count) returns String
+	let steps = nanos / latenessStepNanos
+	return "{steps / latenessStepsPerMilli}.{paddedDigits(steps mod latenessStepsPerMilli, width: latenessDecimals)}"
+end 'latenessText'

@@ -1,0 +1,31 @@
+// quantilesOf are the median and the ninth decile, in steps, of ticks that woke so many steps late.
+function quantilesOf(steps project.CountList) returns String
+	var lateness = TickLateness.new()
+	for step in steps 'ticks'
+		lateness.add((try step * latenessStepNanos otherwise panic("a scripted lateness past a word")) as DurationNanos)
+	end 'ticks'
+	let found = lateness.quantiles()
+	return "{found.medianNanos / latenessStepNanos} {found.ninthDecileNanos / latenessStepNanos}"
+end 'quantilesOf'
+
+test 'half of the ticks woke as late as the median or later, and a tenth of them as the ninth decile'
+	table.assertEqStr(quantilesOf([7]), expected: "7 7", label: "one tick")
+	table.assertEqStr(quantilesOf([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), expected: "6 10", label: "ten ticks")
+	table.assertEqStr(quantilesOf([1, 1, 1, 1, 1, 1, 1, 1, 1, 9, 9]), expected: "1 9", label: "eleven ticks, two of them late")
+	table.assertEqStr(quantilesOf([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 9]), expected: "1 1", label: "eleven ticks, one of them late")
+	var lateness = TickLateness.new()
+	lateness.add((latenessStepNanos * 4 - 1) as DurationNanos)
+	table.assertEqStr("{lateness.quantiles().medianNanos}", expected: "{latenessStepNanos * 3}", label: "a tick just short of a step")
+end 'half of the ticks woke as late as the median or later, and a tenth of them as the ninth decile'
+
+test 'a tick later than the counts reach is counted as late as they reach'
+	table.assertEqStr(quantilesOf([latenessSteps * 5, 2, 2]), expected: "2 {latenessSteps}", label: "one tick of three past the counts")
+	table.assertEqStr(quantilesOf([latenessSteps]), expected: "{latenessSteps} {latenessSteps}", label: "every tick past the counts")
+end 'a tick later than the counts reach is counted as late as they reach'
+
+test 'the ticks line gives the median and the ninth decile of the lateness to a hundredth of a millisecond'
+	expectText("the line of prompt ticks", got: promptTicks().line(), want: "ticks: woke 0.06 ms late in the middle, one in ten 0.09 ms or more: on a machine with processors to spare, a function that runs after a sleep may be charged as if it ran up to about 0.09 ms longer each time\n")
+	let late = LatenessQuantiles.of(1100000, ninthDecile: 12340000)
+	expectText("the line of late ticks", got: late.line(), want: "ticks: woke 1.10 ms late in the middle, one in ten 12.34 ms or more: on a machine with processors to spare, a function that runs after a sleep may be charged as if it ran up to about 12.34 ms longer each time\n")
+	expectText("the fields of late ticks", got: late.json(), want: "\"tickLatenessNanos\":\{\"median\":1100000,\"ninthDecile\":12340000\},")
+end 'the ticks line gives the median and the ninth decile of the lateness to a hundredth of a millisecond'

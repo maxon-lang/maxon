@@ -147,6 +147,9 @@ let exactHeapRate = 1 as Count
 
 let percentLegend = "share"
 
+// busiestRuntimeCode is the runtime's code that a CPU profile finds in a program that computes in its own.
+let busiestRuntimeCode = "scheduler and its monitor"
+
 let cpuStacksNote = "one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame"
 
 let heapStacksNote = "one row per sampled allocation stack, named by its outermost frame"
@@ -279,12 +282,46 @@ export enum HeapView
 	exit
 end 'HeapView'
 
+// ProcessorWaits is what a CPU profile says of its looks at a thread that was ready to run and waited for a processor, of which it
+// takes no capture: how many there were, none where the system does not tell such a thread from one that runs; and whether the
+// profile may use one processor only, which it then takes from the program at every look.
+type ProcessorWaits
+	var waited as Option with Count
+	var oneProcessor as bool
+
+	static function of(consumes waited Option with Count, oneProcessor bool) returns ProcessorWaits
+		return ProcessorWaits{waited: waited, oneProcessor: oneProcessor}
+	end 'of'
+
+	// line is the report's line on them, of a run that took the captures.
+	function line(captures Count) returns String
+		return match waited 'waited'
+			some(count) gives "waiting: {count} of {sum(count, plus: captures)} looks at a thread that was ready to run found it waiting for a processor, and took no capture. {self.advice()}\n"
+			none gives ""
+		end 'waited'
+	end 'line'
+
+	function advice() returns String
+		if oneProcessor then return "The profile may use one processor only, and takes it from the program whenever it looks: allow it a second one"
+		return "Where most do, the machine has more work than processors and the shares are rough: profile with less running beside it"
+	end 'advice'
+
+	// json is their fields, each followed by a comma.
+	function json() returns String
+		let count = match waited 'waited'
+			some(count) gives "{count}"
+			none gives "null"
+		end 'waited'
+		return "\"waitingThreads\":{count},\"oneProcessor\":{oneProcessor},"
+	end 'json'
+end 'ProcessorWaits'
+
 // ProfileRunKind is what a run's header says about how its figures were taken. It is the one place a report of CPU time differs
 // from one of heap: every table, the percentages and the three renderings are the same code over the columns.
 union ProfileRunKind
 	// cpu is a run sampled at requestedRateHz: the ticks the loop woke, the time from its first wake to its last, and the CPU the
-	// system billed the program, where it gave a figure.
-	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count)
+	// system billed the program, where it gave a figure; how late the ticks woke; and the looks that found a thread waiting for a processor.
+	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count, late LatenessQuantiles, waits ProcessorWaits)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -596,10 +633,19 @@ export type ProfileReport
 	function sparseLine() returns String
 		return match self.evidence() 'evidence'
 			enough gives ""
-			fewCaptures gives "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\n"
-			heavyCapture gives "TOO FEW SAMPLES: one capture carries {heaviest} of the {self.weight()} samples, more than a twentieth, so where that one reading fell decides the shares below. Profile a longer run\n"
+			fewCaptures gives "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} captures, so the shares below are arithmetic on a handful of readings rather than a measurement{self.sparseAdvice("Profile a longer run, or raise the rate")}\n"
+			heavyCapture gives "TOO FEW SAMPLES: one capture carries {heaviest} of the {self.weight()} samples, more than a twentieth, so where that one reading fell decides the shares below{self.sparseAdvice("Profile a longer run")}\n"
 		end 'evidence'
 	end 'sparseLine'
+
+	// sparseAdvice is the advice as the line's last sentence, and nothing for a run whose captures fail for want of a second
+	// processor, which no longer run and no higher rate brings.
+	function sparseAdvice(advice String) returns String
+		return match run.kind 'kind'
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}"
+			heap gives panic("profile: a heap report has no advice on its captures")
+		end 'kind'
+	end 'sparseAdvice'
 
 	// text is the report for a reader.
 	export function text() returns String
@@ -614,7 +660,7 @@ export type ProfileReport
 	// measuredLines is what the header says about the figures: how they were taken and what they add up to.
 	function measuredLines() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}"
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -660,7 +706,7 @@ export type ProfileReport
 	function runtimeLine() returns String
 		let share = "{inRuntime} {self.weightName()} ({percentText(inRuntime, total: self.weight())})"
 		return match run.kind 'kind'
-			cpu gives "runtime: {share} in the runtime's own code, whose rows the tables list\n"
+			cpu gives "runtime: {share} in the runtime's own code, chiefly its {busiestRuntimeCode}, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\n"
 			heap gives "runtime: {share} allocated by the runtime's own code, whose rows the tables list\n"
 		end 'kind'
 	end 'runtimeLine'
@@ -771,7 +817,7 @@ export type ProfileReport
 		for column in 0 upto columns.count() 'totals'
 			out = "{out}\"{table.itemAt(columns, at: column).name}\":{table.itemAt(totals, at: column)},"
 		end 'totals'
-		out = "{out}\"captures\":{captures},{self.heaviestJson()}\"{self.weightName()}Unsymbolized\":{unsymbolized},\"{self.weightName()}InRuntime\":{inRuntime},"
+		out = "{out}\"captures\":{captures},{self.heaviestJson()}\"{self.weightName()}Unsymbolized\":{unsymbolized},\"{self.weightName()}InRuntime\":{inRuntime},{self.runtimeCodeJson()}"
 		out = "{out}\"stacksUnreadable\":{stacksUnreadable},\"stacksTruncated\":{stacksTruncated},"
 		if self.sparse() then out = "{out}\"sparse\":true,"
 		var items = StringArray.create(0)
@@ -807,6 +853,13 @@ export type ProfileReport
 		end 'ending'
 	end 'endingJson'
 
+	function runtimeCodeJson() returns String
+		return match run.kind 'kind'
+			cpu gives "\"runtimeCode\":\"chiefly the runtime's {busiestRuntimeCode}\","
+			heap gives ""
+		end 'kind'
+	end 'runtimeCodeJson'
+
 	function heaviestJson() returns String
 		return match run.kind 'kind'
 			cpu gives "\"heaviestCapture\":{heaviest},"
@@ -817,7 +870,7 @@ export type ProfileReport
 	// kindJson is the header fields only this kind of run has, each followed by a comma.
 	function kindJson() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},"
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},{late.json()}{waits.json()}"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -1036,9 +1089,7 @@ function secondsText(nanos Count) returns String
 	let millis = roundedQuotient(nanos, denominator: nanosPerMilli)
 	let fraction = millis mod millisInSecond
 	if fraction == 0 then return "{millis / millisInSecond}"
-	var digits = "{fraction}"
-	let missing = try secondsDecimals - digits.byteLength() otherwise panic("profile: milliseconds of more than three digits")
-	digits = "{"0".repeated(missing)}{digits}"
+	var digits = paddedDigits(fraction, width: secondsDecimals)
 	while digits.endsWith("0") 'trailing'
 		digits = digits.sliceBytes(0, endPos: table.predecessor(digits.byteLength())).clone()
 	end 'trailing'

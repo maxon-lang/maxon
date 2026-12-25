@@ -264,6 +264,23 @@
 			end 'of'
 		end 'SchedulerStat'
 
+		// ProcessorLeave is what came of the calling thread's leave of a processor: it was on another, it is off it now, or it may
+		// run on no other.
+		enum ProcessorLeave
+			elsewhere
+			left
+			only
+		end 'ProcessorLeave'
+
+		// leaveProcessor takes the calling thread off the processor where it is on it, its affinity as before once it is off.
+		function leaveProcessor(processor debuggee.RegisterWord) returns ProcessorLeave
+			let outcome = __Builtins.profileLeaveProcessor(processor)
+			if outcome == processorElsewhere then return ProcessorLeave.elsewhere
+			if outcome == processorLeft then return ProcessorLeave.left
+			if outcome == processorOnly then return ProcessorLeave.only
+			panic("a thread that was to leave processor {processor} came to {outcome}")
+		end 'leaveProcessor'
+
 		enum SeizeOutcome
 			held
 			gone
@@ -502,12 +519,14 @@
 		// pending are the threads of the held table that were seized and interrupted on Linux and whose stop is still to come: a
 		// detach needs the stop, and the stop comes whether or not anyone still asks for the thread (letStoppedGo).
 		var pending as PendingThreads
+		// confined is whether the calling thread was found on the processor of a thread that was ready to run, and may run on no other.
+		var confined as bool
 		export var trace as debuggee.ProcessTrace
 
 		// opened is the process every `open` builds: a piece the host has no use of is the empty one, no handle on Linux, no cycle
 		// rate off Windows, no trace off Linux.
 		static function opened(consumes process debuggee.__ManagedHandle, pid debuggee.RegisterWord, consumes scratch debuggee.ScratchPages, consumes window debuggee.ScratchPages, consumes heldTable debuggee.__ManagedHeldThreads, cyclesPerNano FullRangeFloat, consumes trace debuggee.ProcessTrace) returns SampledProcess
-			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), pending: PendingThreads.create(0), trace: trace}
+			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), pending: PendingThreads.create(0), confined: false, trace: trace}
 		end 'opened'
 
 		/// True where a frame-pointer walk may continue through code outside the sampled program (macOS,
@@ -742,7 +761,9 @@
 		end 'dropThread'
 
 		/// The CPU nanoseconds `thread` has run, read without stopping it: settled, or where the host reports it running, the
-		/// least it has run. On Windows running is on a processor; Linux counts a thread that waits for one as running too.
+		/// least it has run. On Windows running is on a processor; Linux counts a thread that waits for one as running too. Where that
+		/// processor is the one the caller's own thread is on, `cycles` first moves the caller's thread to another one that it may run
+		/// on, so that the thread it looks at can run, and leaves its affinity as it was (`hasOneProcessor`).
 		public function cycles(mutates self, thread SampledThread) returns SampleReading throws SamplerError
 			try self.requireHeld(thread)
 			self.letStoppedGo()
@@ -759,7 +780,12 @@
 			#endif
 			#if os(Linux)
 				// The state is read before the clock: a thread that was not running then has run no more than the clock says.
-				let running = self.threadState(thread.rawHandle()).isIn(debuggee.TraceProcessState.running)
+				var state = self.threadState(thread.rawHandle())
+				// The leave comes before the clock and the count of dispatches too: the thread it lets run is put on a processor again, and
+				// a count read before that would pass for a dispatch that a later hold made. It can last long enough for the thread to go
+				// to sleep, so the state is read again.
+				if self.leftProcessorOf(state) then state = self.threadState(thread.rawHandle())
+				let running = state.isIn(debuggee.TraceProcessState.running)
 				let cycles = match self.schedulerStat(thread) 'reading'
 					some(stat) gives self.settleStat(thread.id, stat: stat)
 					none gives self.lastCycles(thread.id)
@@ -767,6 +793,32 @@
 				return self.readingOf(thread, cycles: cycles, running: running)
 			#endif
 		end 'cycles'
+
+		#if os(Linux)
+			// leftProcessorOf takes the calling thread off the processor of a thread that is ready to run, and says whether it was on it
+			// and left. A caller that keeps to that processor displaces the thread at look after look and finds it waiting each time: the
+			// leave is for the looks that follow as much as for this one, by whose hold the thread may not be back on its processor.
+			function leftProcessorOf(mutates self, state debuggee.TraceThreadState) returns bool
+				if not state.isIn(debuggee.TraceProcessState.running) then return false
+				let processor = match state.processor() 'known'
+					some(number) gives number
+					none gives panic("a thread whose state /proc tells has a processor")
+				end 'known'
+				match leaveProcessor(processor) 'leave'
+					elsewhere then return false
+					left then return true
+					only then break
+				end 'leave'
+				self.confined = true
+				return false
+			end 'leftProcessorOf'
+		#endif
+
+		/// Whether a `cycles` reading found the calling thread on the processor of a thread that was ready to run, and free to run on no
+		/// other: the caller then takes that processor from the thread at every look. Linux alone tells; false on Windows and macOS.
+		public function hasOneProcessor() returns bool
+			return self.confined
+		end 'hasOneProcessor'
 
 		/// The times `thread` had been put on a processor at the latest `cycles` reading of it. A thread whose CPU time rose between
 		/// two readings with no rise of this count was on a processor at the first of them, where one that was asleep, or waiting for
@@ -1464,9 +1516,10 @@
 		let stepNanos as SampleIntervalNanos
 		export var deadline as InstantNanos
 		export var closed as bool
+		var wokeLate as clock.DurationNanos
 
 		public static function create(interval SampleIntervalNanos) returns SampleTimer
-			return Self{stepNanos: interval, deadline: Clock.nowNanos(), closed: false}
+			return Self{stepNanos: interval, deadline: Clock.nowNanos(), closed: false, wokeLate: 0}
 		end 'create'
 
 		/// Missed deadlines collapse into one: a `wait()` called an interval or more late returns at once, a single time, and takes
@@ -1475,7 +1528,7 @@
 		public function wait(mutates self)
 			if self.closed then panic("SampleTimer.wait: the timer was closed")
 			self.takeNextDeadline()
-			__Builtins.sleepUntil(self.deadline)
+			self.sleepTo(self.deadline)
 		end 'wait'
 
 		/// `wait()`, woken `offset` after the deadline it takes. A caller that draws each offset at random below the interval
@@ -1485,8 +1538,20 @@
 			if self.closed then panic("SampleTimer.waitAt: the timer was closed")
 			if offset as InstantNanos >= self.stepNanos as InstantNanos then panic("SampleTimer.waitAt: an offset of an interval or more")
 			self.takeNextDeadline()
-			__Builtins.sleepUntil(try self.deadline + (offset as InstantNanos) otherwise panic("out of range"))
+			self.sleepTo(try self.deadline + (offset as InstantNanos) otherwise panic("out of range"))
 		end 'waitAt'
+
+		/// How long after the instant it slept to the last `wait()` or `waitAt()` returned, and 0 before the first. A program's
+		/// own sleep that ends in the same late wake runs before the sampler looks, so what it does then is sampled for up to
+		/// this much longer than it ran.
+		public function lateness() returns clock.DurationNanos
+			return self.wokeLate
+		end 'lateness'
+
+		function sleepTo(mutates self, instant InstantNanos)
+			__Builtins.sleepUntil(instant)
+			self.wokeLate = Clock.elapsedNanos(instant)
+		end 'sleepTo'
 
 		function takeNextDeadline(mutates self)
 			let step = self.stepNanos as InstantNanos

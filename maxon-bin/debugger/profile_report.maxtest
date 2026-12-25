@@ -19,11 +19,26 @@ end 'charged'
 
 let runBilledNanos = 125000000 as Count
 
+// promptTicks are the ticks of a machine that wakes a sleeper soon.
+function promptTicks() returns LatenessQuantiles
+	return LatenessQuantiles.of(60000, ninthDecile: 90000)
+end 'promptTicks'
+
+// uncountedWaits is what a run says of its looks on a system that does not tell a thread that waits for a processor.
+function uncountedWaits() returns ProcessorWaits
+	return ProcessorWaits.of(Option.none, oneProcessor: false)
+end 'uncountedWaits'
+
 function cpuRun(completed bool, durationNanos Count, minPercent ProfileShare) returns ProfileRun
 	let ending = ProfileEnding.exited(Option.some(0 as Count)) if completed else ProfileEnding.stillRunning
 	let billed = Option.some(runBilledNanos) if completed else Option.none as Option with Count
-	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed), minPercent: minPercent)
+	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed, late: promptTicks(), waits: uncountedWaits()), minPercent: minPercent)
 end 'cpuRun'
+
+// waitingRun is a completed run whose looks found a thread waiting for a processor so often.
+function waitingRun(waited Count, oneProcessor bool) returns ProfileRun
+	return ProfileRun.make("app.exe", ending: ProfileEnding.exited(Option.some(0 as Count)), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos), late: promptTicks(), waits: ProcessorWaits.of(Option.some(waited), oneProcessor: oneProcessor)), minPercent: 0.0)
+end 'waitingRun'
 
 function runOf(completed bool, minPercent ProfileShare) returns ProfileRun
 	return cpuRun(completed, durationNanos: 100000000, minPercent: minPercent)
@@ -56,7 +71,7 @@ function expectNeither(what String, report ProfileReport, inText String, inJson 
 	if report.json().contains(inJson) then panic("profile report: {what}: its json holds {inJson}")
 end 'expectNeither'
 
-let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures, the heaviest of 6, at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 4 samples (17.4%)\nruntime: 2 samples (8.7%) in the runtime's own code, whose rows the tables list\nstacks: 1 truncated, 1 unreadable\n"
+let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures, the heaviest of 6, at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nticks: woke 0.06 ms late in the middle, one in ten 0.09 ms or more: on a machine with processors to spare, a function that runs after a sleep may be charged as if it ran up to about 0.09 ms longer each time\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 4 samples (17.4%)\nruntime: 2 samples (8.7%) in the runtime's own code, chiefly its scheduler and its monitor, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\nstacks: 1 truncated, 1 unreadable\n"
 
 test 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
 	let report = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
@@ -86,7 +101,7 @@ test 'the json document holds the whole report and ignores the floor'
 	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[unnamed .text]\",\"selfSamples\":2,\"totalSamples\":2\},\{\"name\":\"[outside .text]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[unreadable stack]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
 	let tree = "[\{\"path\":\"[outside .text]\",\"function\":\"[outside .text]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unnamed .text]\",\"function\":\"[unnamed .text]\",\"samples\":2,\"selfSamples\":2\},\{\"path\":\"[unreadable stack]\",\"function\":\"[unreadable stack]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
 	let stacks = "[\{\"root\":\"main\",\"samples\":14\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"[unnamed .text]\",\"samples\":2\},\{\"root\":\"[outside .text]\",\"samples\":1\},\{\"root\":\"[unreadable stack]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
-	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"samples\":23,\"captures\":9,\"heaviestCapture\":6,\"samplesUnsymbolized\":4,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
+	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"tickLatenessNanos\":\{\"median\":60000,\"ninthDecile\":90000\},\"waitingThreads\":null,\"oneProcessor\":false,\"samples\":23,\"captures\":9,\"heaviestCapture\":6,\"samplesUnsymbolized\":4,\"samplesInRuntime\":2,\"runtimeCode\":\"chiefly the runtime's scheduler and its monitor\",\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
 	expectText("the json document", got: report.json(), want: want)
 end 'the json document holds the whole report and ignores the floor'
 
@@ -113,6 +128,36 @@ test 'a hundred captures are a measurement only with none over a twentieth of th
 	if not json.contains("\"captures\":100,\"heaviestCapture\":6,") or not json.contains("\"sparse\":true,") then panic("profile report: a heavy capture is not in the json:\n{json}")
 end 'a hundred captures are a measurement only with none over a twentieth of the samples, and the report says what they lack'
 
+let waitingAdvice = "Where most do, the machine has more work than processors and the shares are rough: profile with less running beside it"
+
+let oneProcessorAdvice = "The profile may use one processor only, and takes it from the program whenever it looks: allow it a second one"
+
+// expectWaiting holds the text of a run of nine captures to its line on the looks that found a thread waiting, and its json to the
+// fields.
+function expectWaiting(waited Count, oneProcessor bool, line String)
+	let report = sampleSet().finish(waitingRun(waited, oneProcessor: oneProcessor))
+	expectIn("the line on {waited} looks at a waiting thread", text: report.text(), part: "longer each time\nwaiting: {line}\n")
+	expectIn("the fields on {waited} looks at a waiting thread", text: report.json(), part: ",\"waitingThreads\":{waited},\"oneProcessor\":{oneProcessor},")
+end 'expectWaiting'
+
+test 'the report says how many looks found a thread waiting for a processor, and what mends it'
+	expectWaiting(0, oneProcessor: false, line: "0 of 9 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
+	expectWaiting(2, oneProcessor: false, line: "2 of 11 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
+	expectWaiting(991, oneProcessor: false, line: "991 of 1000 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
+	expectWaiting(991, oneProcessor: true, line: "991 of 1000 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {oneProcessorAdvice}")
+	let uncounted = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if uncounted.text().contains("waiting:") then panic("profile report: a run on a system that does not tell a waiting thread has a line on them:\n{uncounted.text()}")
+end 'the report says how many looks found a thread waiting for a processor, and what mends it'
+
+test 'a run that is short of captures for want of a second processor is not told to run longer'
+	let few = sampleSet().finish(waitingRun(991, oneProcessor: true)).text()
+	expectIn("the few captures of a profile with one processor", text: few, part: "\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement\nunsymbolized: ")
+	let heavy = spread(91).finish(waitingRun(991, oneProcessor: true)).text()
+	expectIn("the heavy capture of a profile with one processor", text: heavy, part: "so where that one reading fell decides the shares below\nunsymbolized: ")
+	let crowded = sampleSet().finish(waitingRun(991, oneProcessor: false)).text()
+	expectIn("the few captures of a profile on a crowded machine", text: crowded, part: "rather than a measurement. Profile a longer run, or raise the rate\n")
+end 'a run that is short of captures for want of a second processor is not told to run longer'
+
 test 'a run rests on its goal of captures only with that many and none over a twentieth'
 	let goal = Option.some(commandline.fewestProfileCaptures as ProfileCaptureGoal)
 	if spread(90).restsOn(goal.clone()) then panic("profile report: 99 captures rest on a goal of 100")
@@ -123,7 +168,7 @@ test 'a run rests on its goal of captures only with that many and none over a tw
 end 'a run rests on its goal of captures only with that many and none over a twentieth'
 
 test 'a run ended at its captures says so in place of an exit code, and is not partial'
-	let run = ProfileRun.make("app.exe", ending: ProfileEnding.atCaptures(200), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos)), minPercent: 0.0)
+	let run = ProfileRun.make("app.exe", ending: ProfileEnding.atCaptures(200), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos), late: promptTicks(), waits: uncountedWaits()), minPercent: 0.0)
 	let report = sampleSet().finish(run)
 	if not report.text().startsWith("profile: app.exe\nended at 200 captures: the profile ended the program, as --captures= asks, so this profile describes the part that ran\nsamples: 23 from 9 captures, ") then panic("profile report: a run ended at its captures does not say so:\n{report.text()}")
 	expectNeither("a run ended at its captures has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")

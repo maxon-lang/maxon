@@ -1,0 +1,27 @@
+#if os(Linux)
+	// ownProcessor is the processor the calling thread is on as it reads its own record.
+	function ownProcessor() returns debuggee.RegisterWord
+		let path = try filepath.FilePath.from("/proc/thread-self/stat") otherwise panic("the path of a thread's own record is no path")
+		let parts = (try File.readText(path) otherwise panic("a thread cannot read its own record")).split(")")
+		let state = debuggee.TraceThreadState.present((try parts.get(parts.count() - 1) otherwise panic("a split has a last part")).trim().clone())
+		return match state.processor() 'known'
+			some(number) gives number
+			none gives panic("a thread's own record names no processor")
+		end 'known'
+	end 'ownProcessor'
+
+	test 'a thread leaves its processor with its affinity as it was, and stays where it may run on no other'
+		if not Scheduler.pinToMachine() then panic("no machine to pin the test's green thread to")
+		let allowed = Scheduler.machineCpuCount()
+		var outcome = ProcessorLeave.elsewhere
+		// The system may move the thread between the read of its processor and the leave.
+		while outcome == ProcessorLeave.elsewhere 'untilAskedThere'
+			outcome = leaveProcessor(ownProcessor())
+		end 'untilAskedThere'
+		let after = Scheduler.machineCpuCount()
+		Scheduler.unpinFromMachine()
+		let expected = ProcessorLeave.only if allowed == 1 else ProcessorLeave.left
+		if outcome != expected then panic("the leave of a thread that may run on {allowed} processors came to {outcome.name}, not {expected.name}")
+		if after != allowed then panic("a thread that might run on {allowed} processors may run on {after} after the leave")
+	end 'a thread leaves its processor with its affinity as it was, and stays where it may run on no other'
+#endif

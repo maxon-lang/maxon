@@ -11,7 +11,7 @@
 // a profile which charged the stack of the tick after a period ran out takes from the bursts.
 //
 // The two functions are not held apart: a host that ends the program's sleep and the profile's in one late wake puts more
-// ticks into the burst after it.
+// ticks into the burst after it. The lateness of the ticks is among the figures the case writes.
 
 let GappedFixtureName = "gapped"
 
@@ -128,12 +128,15 @@ type GappedCharges
 	var monitor as FullRangeFloat
 	var scheduler as FullRangeFloat
 	var uncaptured as FullRangeFloat
+	var medianLatenessMs as FullRangeFloat
+	var ninthDecileLatenessMs as FullRangeFloat
 	// elsewhere is the stacks in none of those places, each with its samples.
 	var elsewhere as StringArray
 
 	static function read(report String, runtimeOwned NameSet) returns GappedCharges
 		let doc = try Json.parse(report) otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel} {GappedFormatFlag}` wrote no JSON document: {report}")
-		var charges = GappedCharges{billedMs: numberIn(doc, node: doc.root, key: "billedCpuSeconds") * MsPerSecond, captures: numberIn(doc, node: doc.root, key: "captures"), samples: numberIn(doc, node: doc.root, key: "samples"), first: 0.0, second: 0.0, pauses: 0.0, monitor: 0.0, scheduler: 0.0, uncaptured: 0.0, elsewhere: StringArray.create(0)}
+		let lateness = try doc.getChild(doc.root, key: "tickLatenessNanos") otherwise panic("profile tests: the gate could not run — the report has no lateness of its ticks: {report}")
+		var charges = GappedCharges{billedMs: numberIn(doc, node: doc.root, key: "billedCpuSeconds") * MsPerSecond, captures: numberIn(doc, node: doc.root, key: "captures"), samples: numberIn(doc, node: doc.root, key: "samples"), first: 0.0, second: 0.0, pauses: 0.0, monitor: 0.0, scheduler: 0.0, uncaptured: 0.0, medianLatenessMs: numberIn(doc, node: lateness, key: "median") / NanosPerMs, ninthDecileLatenessMs: numberIn(doc, node: lateness, key: "ninthDecile") / NanosPerMs, elsewhere: StringArray.create(0)}
 		let tree = try doc.getChild(doc.root, key: "tree") otherwise panic("profile tests: the gate could not run — the report has no tree: {report}")
 		let nodes = try doc.arrayLength(tree) otherwise panic("profile tests: the gate could not run — the report's tree is no list: {report}")
 		for at in 0 upto nodes 'nodes'
@@ -169,7 +172,7 @@ type GappedCharges
 	end 'inBursts'
 
 	function describe() returns String
-		return "The profile charged {samples} samples from {captures} captures: {first} to `{FirstBurstName}`, {second} to `{SecondBurstName}`, {pauses} to the calls that sleep and print, {monitor} to the runtime's monitor, {scheduler} to its scheduler, {uncaptured} to `{NoCaptureRowName}`"
+		return "The profile charged {samples} samples from {captures} captures: {first} to `{FirstBurstName}`, {second} to `{SecondBurstName}`, {pauses} to the calls that sleep and print, {monitor} to the runtime's monitor, {scheduler} to its scheduler, {uncaptured} to `{NoCaptureRowName}`. Its ticks woke {medianLatenessMs} ms late in the middle, and one in ten {ninthDecileLatenessMs} ms or more"
 	end 'describe'
 end 'GappedCharges'
 

@@ -153,12 +153,13 @@
 		var firstTick = 0 as Count
 		var lastTick = 0 as Count
 		var ticks = 0 as Count
+		var lateness = TickLateness.new()
 		var exit = Option.none as Option with Count
 		// endedAt is the goal at which the system took the profile's kill. The ticks go on past it to the program's end, which the
 		// system does not report while a thread of it is left pending for the sampler to let go.
 		var endedAt = Option.none as Option with ProfileCaptureGoal
 		while not exit.isSome() 'ticks'
-			awaitTick(timer, period: request.period())
+			lateness.add(awaitTick(timer, period: request.period()))
 			lastTick = Clock.nowNanos() as Count
 			if ticks == 0 then firstTick = lastTick
 			ticks = table.successor(ticks)
@@ -186,7 +187,7 @@
 		#if os(Linux)
 			if not exited then _ = program.child.signalled(Signal.kill)
 		#endif
-		let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), billedNanos: billed)
+		let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), billedNanos: billed, late: lateness.quantiles(), waits: sampler.waitsOf(charges.waited))
 		let run = ProfileRun.make(executable, ending: endingOf(exit, endedAt: endedAt), kind: kind, minPercent: request.minPercent)
 		// The report comes before the close, which waits for a thread that stands in an uninterruptible wait, and a stalled disk makes
 		// one outlast even the kill. The finish comes after the close: the program's end is not reported while a thread of it is the
@@ -198,13 +199,15 @@
 	end 'attachedProfile'
 
 	// awaitTick waits for the next tick, taken at a uniformly random point of its cell of the timer's grid, so that no period of
-	// the program's own can keep step with the ticks.
-	function awaitTick(mutates timer SampleTimer, period ProfilePeriodNanos)
+	// the program's own can keep step with the ticks, and gives how late it woke. The seed's timer does not tell that.
+	function awaitTick(mutates timer SampleTimer, period ProfilePeriodNanos) returns DurationNanos
 		#if bootstrap(true)
 			timer.wait()
+			return 0
 		#else
 			let offset = try Random.below(period as RandomBound) otherwise panic("profile: the system gave no random bytes for a tick's offset")
 			timer.waitAt(offset as SampleOffsetNanos)
+			return timer.lateness()
 		#endif
 	end 'awaitTick'
 
@@ -373,7 +376,7 @@
 			if not exitHold and dispatchedSince(reading, thread: held.thread, before: dispatched) 'waited'
 				resumed(reading, held: held)
 				self.processCell.fill(reading)
-				return ThreadHold.offProcessor(clock.least())
+				return ThreadHold.waited(clock.least())
 			end 'waited'
 			self.processCell.fill(reading)
 			holding.fill(held)
@@ -476,6 +479,16 @@
 			panic("profile: thread {id} is not among the threads the sampler listed")
 		end 'threadOf'
 
+		// waitsOf is what the report says of the looks that found a thread waiting for a processor, which the count of dispatches that
+		// Linux alone keeps tells.
+		function waitsOf(waited Count) returns ProcessorWaits
+			#if os(Linux)
+				return ProcessorWaits.of(Option.some(waited), oneProcessor: hasOneProcessor(processCell.held()))
+			#else
+				return ProcessorWaits.of(Option.none, oneProcessor: false)
+			#endif
+		end 'waitsOf'
+
 		// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
 		// process ran.
 		function billed(mutates self) returns Option with Count
@@ -520,6 +533,17 @@
 			end 'counted'
 		#endif
 	end 'dispatchesOf'
+
+	#if os(Linux)
+		// hasOneProcessor is SampledProcess.hasOneProcessor, which the seed's library does not have.
+		function hasOneProcessor(process SampledProcess) returns bool
+			#if bootstrap(true)
+				return false
+			#else
+				return process.hasOneProcessor()
+			#endif
+		end 'hasOneProcessor'
+	#endif
 
 	function dispatchedSince(mutates process SampledProcess, thread SampledThread, before Option with ThreadDispatches) returns bool
 		return match before 'before'

@@ -37,8 +37,8 @@ end 'a thread that runs less than a period owes a sample where its phase puts th
 
 // The threads of the scripted process, by id: one that spins in its own code, one the system gives no registers of, one that
 // ends before its first hold, one listed only from the second listing, one that never runs, one whose exit begins while it
-// stands held for the second time, and two that wait where no hold reaches them for their first waitingHolds holds: one is held
-// after, and one is gone.
+// stands held for the second time, two that wait where no hold reaches them for their first waitingHolds holds: one is held
+// after, and one is gone; and one that is ready to run and that no hold finds on a processor.
 let spinningThread = 1 as Count
 
 let unreadableThread = 2 as Count
@@ -54,6 +54,8 @@ let exitingThread = 6 as Count
 let wakingThread = 7 as Count
 
 let endingWaitThread = 8 as Count
+
+let displacedThread = 9 as Count
 
 let waitingHolds = 2 as Count
 
@@ -86,7 +88,7 @@ type ScriptedSampler implements ThreadSampler
 	static function of(consumes listings ScriptedReadings, consumes running project.CountList) returns ScriptedSampler
 		var zeros = project.CountList.create(0)
 		var unwritten = ScriptedReadings.create(0)
-		while zeros.count() <= endingWaitThread 'threads'
+		while zeros.count() <= displacedThread 'threads'
 			zeros.push(0)
 			unwritten.push(project.CountList.create(0))
 		end 'threads'
@@ -121,6 +123,7 @@ type ScriptedSampler implements ThreadSampler
 		if thread == unreadableThread then return ThreadHold.unreadable(cpu)
 		if (thread == wakingThread or thread == endingWaitThread) and table.itemAt(holds, at: thread) <= waitingHolds then return ThreadHold.offProcessor(cpu)
 		if thread == endingWaitThread then return ThreadHold.gone
+		if thread == displacedThread then return ThreadHold.waited(cpu)
 		standing = Option.some(thread)
 		return ThreadHold.held(cpu)
 	end 'hold'
@@ -254,6 +257,92 @@ test 'CPU time is charged to the stack a thread ran it in, not to the one it sle
 	table.assertEqStr("{selfSamplesOf(report, name: "f")} {selfSamplesOf(report, name: "wait")}", expected: "4 0", label: "the samples of f, which ran, and of the wait")
 end 'CPU time is charged to the stack a thread ran it in, not to the one it sleeps in at the next tick'
 
+// The program of bursts computes in `first` for a period, sleeps for two, computes in `second` for four and sleeps for three, over
+// and over.
+let burstPeriod = 1000000 as Count
+
+let firstBurst = burstPeriod
+
+let secondBurstFrom = burstPeriod * 3
+
+let secondBurst = burstPeriod * 4
+
+let burstCycle = burstPeriod * 10
+
+// The ticks come a period and a tenth apart, so that as many as a cycle has tenths of a period find it at each of them once.
+let burstTickGap = 1100000 as Count
+
+let burstTicks = 100 as Count
+
+// A tick looks in the middle of its tenth of a period, and a hold comes a little after the look.
+let burstLookOffset = 50000 as Count
+
+let burstHoldDelay = 10000 as Count
+
+// BurstSampler is a process of the one thread, spinningThread, that runs the program of bursts, as a test's clock `now` has it.
+type BurstSampler implements ThreadSampler
+	var now as Count
+
+	static function at(now Count) returns BurstSampler
+		return BurstSampler{now: now}
+	end 'at'
+
+	function listed(mutates self) returns project.CountList
+		return [spinningThread]
+	end 'listed'
+
+	function readingOf(mutates self, thread Count) returns ThreadReading
+		if burstAt(now) == "" then return ThreadReading.notRunning(burstCpu(now))
+		return ThreadReading.running(burstCpu(now))
+	end 'readingOf'
+
+	function hold(mutates self, thread Count) returns ThreadHold
+		return ThreadHold.held(burstCpu(plus(now, by: burstHoldDelay)))
+	end 'hold'
+
+	function stackOf(mutates self, thread Count) returns Option with HeldStack
+		return Option.some(HeldStack.make(framesOf("main {burstAt(now)}", runtimeFrom: 2), identity: thread, truncated: false))
+	end 'stackOf'
+
+	function resume(mutates self, thread Count)
+		panic("thread {thread} was let go unwalked, and it ran since the reading before its hold")
+	end 'resume'
+end 'BurstSampler'
+
+// burstAt is the function that the program of bursts computes in at an instant, and nothing while it sleeps.
+function burstAt(now Count) returns String
+	let at = now mod burstCycle
+	if at < firstBurst then return "first"
+	if at >= secondBurstFrom and at < secondBurstFrom + secondBurst then return "second"
+	return ""
+end 'burstAt'
+
+// burstCpu is the CPU time of the program of bursts at an instant.
+function burstCpu(now Count) returns ThreadCpuNanos
+	let at = now mod burstCycle
+	let ofFirst = at if at < firstBurst else firstBurst
+	let sinceSecond = 0 as Count if at < secondBurstFrom else minus(at, by: secondBurstFrom)
+	let ofSecond = sinceSecond if sinceSecond < secondBurst else secondBurst
+	let whole = (now / burstCycle) * (firstBurst + secondBurst)
+	return try plus(whole, by: plus(ofFirst, by: ofSecond)) as ThreadCpuNanos otherwise panic("the CPU time of the bursts passes a word")
+end 'burstCpu'
+
+test 'a thread that sleeps between its bursts is charged in each function in proportion to its CPU time'
+	var sampler = BurstSampler.at(0)
+	var charges = ThreadCharges.new(burstPeriod as ProfilePeriodNanos)
+	charges.refresh(sampler)
+	phasedAtFirstReading(charges, reading: 0)
+	var at = burstLookOffset
+	for _ in 0 upto burstTicks 'ticks'
+		sampler.now = at
+		charges.tick(sampler)
+		at = plus(at, by: burstTickGap)
+	end 'ticks'
+	let report = finished(charges)
+	table.assertEqStr("{report.captures} {report.weight()}", expected: "50 55", label: "the captures, one for each tick in a burst, and the samples, one for each period of CPU time")
+	table.assertEqStr("{selfSamplesOf(report, name: "first")} {selfSamplesOf(report, name: "second")}", expected: "11 44", label: "the samples of the burst of one period and of the one of four")
+end 'a thread that sleeps between its bursts is charged in each function in proportion to its CPU time'
+
 test 'a tick holds every thread that may be on a CPU, owing or not, and never one the host reports not running'
 	var listings = ScriptedReadings.create(0)
 	listings.push([spinningThread, unreadableThread, endingThread, sleepingThread])
@@ -351,6 +440,16 @@ test 'a thread that waits where no hold reaches it is captured at the tick that 
 	let over = waitingThreadsTicked(table.successor(waitingHolds), sampled: "{wakingThread}")
 	table.assertEqStr("{selfSamplesOf(over, name: "spin")} {selfSamplesOf(over, name: noCaptureName)} {over.captures}", expected: "4 3 1", label: "the woken thread's samples, the gone thread's and the captures once both waits are over")
 end 'a thread that waits where no hold reaches it is captured at the tick that holds it, and never charged to an unreadable stack'
+
+test 'a look that finds a thread waiting for a processor is counted and captures nothing, and one that finds it in a wait is not counted'
+	var sampler = runningProcess([displacedThread, wakingThread])
+	let ran = [1000 as Count, 1300]
+	sampler.script(displacedThread, asRun: ran.clone(), asHeld: project.CountList.create(0))
+	sampler.script(wakingThread, asRun: ran, asHeld: project.CountList.create(0))
+	var charges = chargesOver(sampler, ticks: waitingHolds)
+	table.assertEqStr("{charges.waited}", expected: "{waitingHolds}", label: "the looks that found a thread waiting for a processor")
+	table.assertEqStr("{finished(charges).captures}", expected: "0", label: "the captures")
+end 'a look that finds a thread waiting for a processor is counted and captures nothing, and one that finds it in a wait is not counted'
 
 test 'a run rests on its goal by the captures of the threads still sampled'
 	var held = project.CountList.create(0)

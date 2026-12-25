@@ -1,0 +1,43 @@
+// A profile that may run on the program's one processor alone displaces the program whenever it wakes to look at it, so it takes few
+// captures or none however long it runs: the report says that, and what mends it, in place of the advice to run longer.
+#if os(Linux)
+	// The program inherits the profile's one processor.
+	let OneProcessorVariable = "MAXON_AFFINITY"
+
+	let OnlyProcessor = "0"
+
+	let ConfinedTimeoutMs = 2000
+
+	let ConfinedPartialPrefix = "PARTIAL: "
+
+	let WaitingLinePrefix = "waiting: "
+
+	let NoneWaitedPrefix = "waiting: 0 of "
+
+	let OneProcessorAdvice = "The profile may use one processor only, and takes it from the program whenever it looks: allow it a second one"
+
+	let OneProcessorField = "\"oneProcessor\":true"
+
+	function confinedRun(staged FilePath, options StringArray) returns MxCollectedOutput throws TestFailure
+		var given = ["{TimeoutFlagPrefix}{ConfinedTimeoutMs}"]
+		for option in options 'eachOption'
+			given.push(option.clone())
+		end 'eachOption'
+		let run = runProfiler(staged, options: given, environment: Environment.inheritUpdating([OneProcessorVariable: OnlyProcessor]))
+		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "`{ProfileRunLabel}` {run.status.description()} at the timeout of a program that never ends. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		return run
+	end 'confinedRun'
+
+	test 'a profile with one processor says that it takes it from the program'
+		let staged = builtFixture("profile-a-profile-with-one-processor", fixture: CpuBandFixtureName)
+		let text = try confinedRun(staged, options: StringArray.create(0))
+		let lines = harness.outputLines(text.stdout)
+		try Expect.isTrue(reportHasLineStartingWith(lines, prefix: ConfinedPartialPrefix), message: "a run cut off at its timeout is not reported as partial. It printed:{harness.LineFeed}{text.stdout}")
+		try Expect.isFalse(reportHasLineStartingWith(lines, prefix: NoneWaitedPrefix), message: "the report counts no look that found the program waiting for the processor that the profile was on. It printed:{harness.LineFeed}{text.stdout}")
+		let waiting = lines.filter(function(line String) gives line.startsWith(WaitingLinePrefix) and line.endsWith(OneProcessorAdvice))
+		try Expect.equal(waiting.count(), expected: 1, message: "the report does not say that the profile may use one processor only. It printed:{harness.LineFeed}{text.stdout}")
+		let json = try confinedRun(staged, options: ["--json"])
+		try Expect.isTrue(json.stdout.contains(OneProcessorField), message: "the document does not hold {OneProcessorField}. It printed:{harness.LineFeed}{json.stdout}")
+		harness.discardStagedDir(staged)
+	end 'a profile with one processor says that it takes it from the program'
+#endif

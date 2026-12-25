@@ -54,13 +54,14 @@ union ThreadReading
 	end 'least'
 end 'ThreadReading'
 
-// ThreadHold is what holding a thread came to: the thread had ended; it was on no processor when the hold came, and is not held,
-// whether it waits where the system can stop it only once the wait is over or, on Linux, was put on one by the hold itself; the
-// system gave no registers of it, and it runs on with the least it has run; or it stands held, its clock read while it stands
-// still.
+// ThreadHold is what holding a thread came to: the thread had ended; it waits where the system can stop it only once the wait is
+// over, and is not held; it was ready to run and waited for a processor, which on Linux the hold itself put it on, and is not
+// held; the system gave no registers of it, and it runs on with the least it has run; or it stands held, its clock read while it
+// stands still.
 union ThreadHold
 	gone
 	offProcessor(atLeast ThreadCpuNanos)
+	waited(atLeast ThreadCpuNanos)
 	unreadable(atLeast ThreadCpuNanos)
 	held(cpu ThreadCpuNanos)
 end 'ThreadHold'
@@ -204,6 +205,14 @@ function carriedBy(samples OwedSamples, captures Count) returns CaptureEvidence
 	return CaptureEvidence.make(owed, captures: counted, heaviest: raised / counted)
 end 'carriedBy'
 
+// ThreadLook is what a tick's look at a thread came to, apart from its capture: the thread is still there; it is, and waited for a
+// processor; or it has ended.
+enum ThreadLook
+	remains
+	waited
+	ended
+end 'ThreadLook'
+
 // ProfiledThread is a thread the profile samples.
 type ProfiledThread
 	var id as Count
@@ -216,11 +225,11 @@ type ProfiledThread
 		return ProfiledThread{id: id, ledger: openedLedger(baseline, period: period), reached: baseline, captures: ThreadCaptures.new()}
 	end 'opened'
 
-	// ticked looks at the thread for one tick, and gives whether it is still there. It is held only where the host reports it
+	// ticked looks at the thread for one tick. It is held only where the host reports it
 	// running, so the profile wakes no thread that sleeps, and captured where its clock read while held is past the one read
 	// just before. Windows runs a waiting thread to suspend it, which moves its clock too: there the state alone keeps a sleeper
 	// out.
-	function ticked(mutates self, mutates sampler S) uses S returns bool where S implements ThreadSampler
+	function ticked(mutates self, mutates sampler S) uses S returns ThreadLook where S implements ThreadSampler
 		let reading = sampler.readingOf(id)
 		let holds = match reading 'reading'
 			running gives true
@@ -228,38 +237,44 @@ type ProfiledThread
 		end 'reading'
 		let before = reading.least()
 		self.reach(before)
-		if not holds then return true
+		if not holds then return ThreadLook.remains
 		match consumes sampler.hold(id) 'hold'
-			gone then return false
+			gone then return ThreadLook.ended
 			offProcessor(atLeast) then self.reach(atLeast)
+			waited(atLeast) then return self.foundWaiting(atLeast)
 			unreadable(atLeast) then self.unwalked(atLeast, before: before)
 			held(cpu) then return self.walkedIfRunning(sampler, cpu: cpu, before: before)
 		end 'hold'
-		return true
+		return ThreadLook.remains
 	end 'ticked'
 
 	function reach(mutates self, cpu ThreadCpuNanos)
 		if cpu > reached then reached = cpu
 	end 'reach'
 
+	function foundWaiting(mutates self, cpu ThreadCpuNanos) returns ThreadLook
+		self.reach(cpu)
+		return ThreadLook.waited
+	end 'foundWaiting'
+
 	function unwalked(mutates self, cpu ThreadCpuNanos, before ThreadCpuNanos)
 		self.reach(cpu)
 		if cpu > before then self.captures.caught(CaughtStack.unreadable(id))
 	end 'unwalked'
 
-	// walkedIfRunning walks a held thread that ran since the reading before its hold, and lets any other go unwalked. It gives
-	// false for one whose exit began while it stood held.
-	function walkedIfRunning(mutates self, mutates sampler S, cpu ThreadCpuNanos, before ThreadCpuNanos) uses S returns bool where S implements ThreadSampler
+	// walkedIfRunning walks a held thread that ran since the reading before its hold, and lets any other go unwalked. One whose
+	// exit began while it stood held has ended.
+	function walkedIfRunning(mutates self, mutates sampler S, cpu ThreadCpuNanos, before ThreadCpuNanos) uses S returns ThreadLook where S implements ThreadSampler
 		self.reach(cpu)
 		if cpu <= before 'stood'
 			sampler.resume(id)
-			return true
+			return ThreadLook.remains
 		end 'stood'
 		match consumes sampler.stackOf(id) 'walked'
 			some(stack) then self.captures.caught(CaughtStack.walked(stack))
-			none then return false
+			none then return ThreadLook.ended
 		end 'walked'
-		return true
+		return ThreadLook.remains
 	end 'walkedIfRunning'
 
 	function evidence(period ProfilePeriodNanos) returns CaptureEvidence
@@ -289,9 +304,11 @@ type ThreadCharges
 	var period as ProfilePeriodNanos
 	var threads as ProfiledThreads
 	var accumulator as ProfileAccumulator
+	// waited is the looks that found a thread waiting for a processor.
+	var waited as Count
 
 	static function new(period ProfilePeriodNanos) returns ThreadCharges
-		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.cpu()}
+		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.cpu(), waited: 0}
 	end 'new'
 
 	// refresh keeps every thread the sampler still lists, opens one at its first reading for a thread it lists for the first
@@ -312,7 +329,11 @@ type ThreadCharges
 	function tick(mutates self, mutates sampler S) uses S where S implements ThreadSampler
 		var ended = project.CountList.create(0)
 		for mutates thread in threads 'threads'
-			if not thread.ticked(sampler) then ended.push(thread.id)
+			match thread.ticked(sampler) 'look'
+				remains then continue
+				waited then waited = table.successor(waited)
+				ended then ended.push(thread.id)
+			end 'look'
 		end 'threads'
 		for id in ended 'ended'
 			match consumes self.taken(id) 'dropped'

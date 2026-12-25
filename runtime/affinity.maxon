@@ -46,6 +46,46 @@ end 'affinityAtStart'
 		let mask = __Raw.frameBuffer(affinityMaskBytes)
 		fillBytes(mask, count: affinityMaskBytes, value: 0)
 		__Raw.storeByte(mask, offset: byte, value: (lowBit shl (processor and bitOfByteMask)) as Byte)
-		return not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask))
+		return maskTaken(mask, bytes: affinityMaskBytes)
 	end 'pinProcess'
+
+	// maskTaken sets the calling thread's affinity mask, and says whether the kernel took it. A thread on a processor outside
+	// the new mask has been moved off it by the time the call returns.
+	function maskTaken(mask Count, bytes Count) returns bool
+		return not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: bytes, arg3: mask))
+	end 'maskTaken'
+
+	function runningProcessor() returns Count
+		var processor = 0 as Count
+		if failed(__Raw.syscall3(linuxSysGetcpu, arg1: __Raw.addressOf(processor), arg2: 0, arg3: 0)) then panic("the kernel does not say which processor a thread runs on")
+		return processor
+	end 'runningProcessor'
+
+	let everyMaskBit = 0xFF as Count
 #endif
+
+// profileLeaveProcessor takes the calling thread off the processor a0 where it runs there and may run elsewhere, and says what
+// came of it (processorElsewhere, processorLeft, processorOnly). Its affinity mask is narrowed and put back within the call:
+// the wider mask moves the thread nowhere, and no thread or process it starts later inherits the narrow one. Go's profiler has
+// no such step, since each of its threads samples itself.
+function profileLeaveProcessor(a0 Count) returns Count
+	#if os(Linux)
+		if runningProcessor() != a0 then return processorElsewhere
+		let mask = __Raw.frameBuffer(affinityMaskBytes)
+		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask)
+		if failed(filled) then panic("the kernel does not say which processors a thread may run on")
+		let at = a0 shr bitsPerByteShift
+		let whole = __Raw.loadByte(mask, offset: at)
+		__Raw.storeByte(mask, offset: at, value: (whole as Count and (everyMaskBit xor (lowBit shl (a0 and bitOfByteMask)))) as Byte)
+		// The kernel refuses an empty mask, and one the thread's cpuset has nothing of.
+		if not maskTaken(mask, bytes: filled) then return processorOnly
+		__Raw.storeByte(mask, offset: at, value: whole)
+		if maskTaken(mask, bytes: filled) then return processorLeft
+		// The cpuset has changed since the mask was read and holds none of it: the kernel cuts a mask of every processor to it.
+		fillBytes(mask, count: affinityMaskBytes, value: everyMaskBit as Byte)
+		if not maskTaken(mask, bytes: affinityMaskBytes) then panic("the kernel refused a thread every processor")
+		return processorLeft
+	#else
+		panic("a thread was asked to leave a processor on a system whose sampler has no use for it")
+	#endif
+end 'profileLeaveProcessor'

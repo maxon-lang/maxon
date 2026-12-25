@@ -979,6 +979,8 @@ let TraceProcFieldSeparator = " "
 // The kernel's flags word is the seventh field of a stat record after the command, the state letter being the first (proc(5)).
 let TraceProcFlagsField = 6
 
+let TraceProcProcessorField = 36
+
 // PF_EXITING of the kernel's include/linux/sched.h, which do_exit sets before it tears the thread down.
 let TraceProcFlagExiting = 0x4
 
@@ -1038,6 +1040,14 @@ public union TraceThreadState
 		end 'state'
 	end 'isLeaving'
 
+	/// The processor the thread is on, or, where it waits for one, the processor it waits for; none where /proc tells nothing of it.
+	export function processor() returns core.Option with RegisterWord
+		return match self 'state'
+			absent gives core.Option.none
+			present(code) gives processorIn(code)
+		end 'state'
+	end 'processor'
+
 	public function isIn(state TraceProcessState) returns bool
 		let letter = match state 'letter'
 			running gives TraceProcStateRunning
@@ -1062,6 +1072,13 @@ function isExitingIn(code String) returns bool
 	let flags = try int.fromString(field) otherwise panic("a /proc stat record's flags word is a number")
 	return (flags and TraceProcFlagExiting) != 0
 end 'isExitingIn'
+
+function processorIn(code String) returns core.Option with RegisterWord
+	if code.isEmpty() then return core.Option.none
+	let fields = code.split(TraceProcFieldSeparator)
+	let field = try fields.get(TraceProcProcessorField) otherwise panic("a /proc stat record carries the thread's processor")
+	return core.Option.some(try int.fromString(field) as RegisterWord otherwise panic("a /proc stat record's processor is a number"))
+end 'processorIn'
 
 public enum TraceProcessState
 	running
