@@ -1580,6 +1580,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 00:14:00 | 7ecb12c0 | The modules lane of the fuzzer edits what a module lays out from the code of others | 439256 | 8503 | 8490 | 8595 | 20759780 | 1710.4 | 1809.4 | eric-pc x64-windows | C2 +12.4% since 3148dadd, Cached +34.1% since cf5def37, Lint +71.4% since f6d02133 | 5957 | 100667 | 5.9 | 0.5 | 0.1 | 32241 | — | 208740696960 (index 93.645045, f8c05824) |
 | 2026-12-25 00:21:37 | 2c93f02b | The runtime case on a call of the code at an address pins the target that refuses it, wasm32-wasi | 439256 | 8384 | 8607 | 8580 | 20759780 | 1699.2 | 1791.0 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +34.7% since cf5def37, Lint +72.8% since f6d02133 | 5983 | 100667 | 0.6 | 1.9 | 1.3 | 32501 | — | 208657987143 (index 93.651117, 7ecb12c0) |
 | 2026-12-25 00:32:02 | 0cce0ecb | The optimizer's passes and the link's debug info run in shares over idle processors | 439812 | 8707 | 8381 | 8005 | 20782116 | 1716.3 | 1802.7 | eric-pc x64-windows | C2 +4.6% since 3148dadd, Cached +23.1% since cf5def37, Lint +75.4% since f6d02133 | 5474 | 100667 | 1.3 | 1.5 | 0.7 | 33033 | — | 209423770363 (index 93.978581, 2c93f02b) |
+| 2026-12-25 00:37:40 | 7c920679 | A range without negative values may implement one that has them | 439810 | 8405 | 7784 | 7730 | 20782052 | 1712.6 | 1804.8 | eric-pc x64-windows | Cached +23.5% since cf5def37, Lint +69.7% since f6d02133 | 5489 | 100667 | 0.2 | 0.6 | 0.2 | 31959 | — | 209622881598 (index 93.952380, 0cce0ecb) |
 
 ## Accepted rises
 
@@ -2319,6 +2320,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 00:14:00 | 7ecb12c0 | eric-pc x64-windows | 6 | 73264500 | 11242.5 | 14546 | 1166.6 | 1.999 | 2.09 | 1.83 | — | 50980426 | 2.000 |
 | 2026-12-25 00:21:37 | 2c93f02b | eric-pc x64-windows | 6 | 73264500 | 11242.5 | 14625 | 1170.5 | 1.999 | 2.26 | 1.89 | — | 50980426 | 2.000 |
 | 2026-12-25 00:32:02 | 0cce0ecb | eric-pc x64-windows | 6 | 73192622 | 11249.8 | 14781 | 1168.5 | 1.999 | 2.15 | 1.87 | — | 50980426 | 2.000 |
+| 2026-12-25 00:37:40 | 7c920679 | eric-pc x64-windows | 6 | 73192622 | 11249.8 | 14593 | 1171.2 | 1.999 | 2.10 | 1.86 | — | 50980426 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
