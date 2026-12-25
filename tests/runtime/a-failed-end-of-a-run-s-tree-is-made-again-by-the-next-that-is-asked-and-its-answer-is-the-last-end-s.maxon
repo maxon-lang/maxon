@@ -1,0 +1,118 @@
+// An end of a run's tree that left it running is made again by the next end that is asked: `endTree` after a refused one ends the child
+// and answers that the tree ended, a wait's deadline after one ends the child too, and an end after the run's own refused end leaves the
+// run ended by it, which a wait then says. One after an end that was complete answers the same. A test of the runtime has
+// every kill refused (testRefuseKill), armed before each child starts, since on Windows it is the access to end a member that is
+// refused, as the member is opened. On Linux and macOS each child leaves its group before the end, so that no kill of the group of the
+// run's anchor reaches it. Each child is held by this test and never let go before its second end, so only that end ends it.
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// with: runtime/leaving
+// with: runtime/members
+// deadline-ms: 60000
+//> endTree: the system refused the signal that would end the process tree: os error 5, the child has ended: false
+//> endTree again: the process tree ended, the child has ended: true
+//> endTree once more: the process tree ended
+//> the wait: the kill's end
+//> endTree before a wait: the system refused the signal that would end the process tree: os error 5, the child has ended: false
+//> the wait's deadline: the run timed out, the child has ended: true
+//> the run's end, refused: the child has ended: false
+//> endTree after it: the process tree ended, the child has ended: true
+//> the wait after both: the run timed out, the child has ended: true
+
+let waitMs = 100 as WaitDeadlineMs
+
+// The wait for a child that an end has ended is over at once.
+let waitsEndMs = 10000 as WaitDeadlineMs
+
+// How a child that the kill of an end ended ended.
+#if os(Windows)
+	let killed = "exited with 1"
+#else
+	let killed = "ended by signal 9 (SIGKILL)"
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	endedByTheNext(rendezvous)
+	endedByADeadline(rendezvous)
+	endedAfterTheRunsEnd(rendezvous)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+function endedByTheNext(rendezvous Count)
+	refuseKill()
+	var child = leavingChild(rendezvous)
+	let member = heldMember(rendezvous, line: leftLine, step: "endTree")
+	let process = opened(child)
+	print("endTree: {child.endTree().displayReason()}, the child has ended: {hasEnded(process)}\n")
+	takeKills()
+	print("endTree again: {child.endTree().displayReason()}, the child has ended: {hasEnded(process)}\n")
+	print("endTree once more: {child.endTree().displayReason()}\n")
+	print("the wait: {waitSaid(child, deadline: WaitDeadline.within(waitsEndMs))}\n")
+	process.close()
+	over(child, member: member)
+end 'endedByTheNext'
+
+function endedByADeadline(rendezvous Count)
+	refuseKill()
+	var child = leavingChild(rendezvous)
+	let member = heldMember(rendezvous, line: leftLine, step: "a wait's deadline")
+	let process = opened(child)
+	print("endTree before a wait: {child.endTree().displayReason()}, the child has ended: {hasEnded(process)}\n")
+	takeKills()
+	print("the wait's deadline: {waitSaid(child, deadline: WaitDeadline.within(waitMs))}, the child has ended: {hasEnded(process)}\n")
+	process.close()
+	over(child, member: member)
+end 'endedByADeadline'
+
+function endedAfterTheRunsEnd(rendezvous Count)
+	refuseKill()
+	var child = leavingChild(rendezvous)
+	let member = heldMember(rendezvous, line: leftLine, step: "the run's end")
+	let process = opened(child)
+	let runEnd = spawn RunEnd.create()
+	try child.setRunEnd(Option.some(runEnd.handle)) otherwise panic("the run was not bound to its RunEnd")
+	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	print("the run's end, refused: the child has ended: {hasEnded(process)}\n")
+	takeKills()
+	print("endTree after it: {child.endTree().displayReason()}, the child has ended: {hasEnded(process)}\n")
+	print("the wait after both: {waitSaid(child, deadline: WaitDeadline.within(waitsEndMs))}, the child has ended: {hasEnded(process)}\n")
+	process.close()
+	over(child, member: member)
+	runEnd.stop()
+end 'endedAfterTheRunsEnd'
+
+function opened(child StreamingSubprocess) returns ProcessHandle
+	return try child.openProcess() otherwise panic("the child did not open")
+end 'opened'
+
+function hasEnded(process ProcessHandle) returns bool
+	return try process.hasEnded() otherwise panic("the child could not be asked for its end")
+end 'hasEnded'
+
+// over lets a child go that no end has ended, so that a failure of this test leaves none, and releases it.
+function over(mutates child StreamingSubprocess, member Count)
+	memberLetGo(member)
+	child.release()
+end 'over'
+
+function waitSaid(child StreamingSubprocess, deadline WaitDeadline) returns String
+	let status = try child.wait(deadline) otherwise (e) 'thrown'
+		return match e 'error'
+			timeout gives "the run timed out"
+			treeNotEnded or
+			executableNotFound or
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld gives e.displayReason()
+		end 'error'
+	end 'thrown'
+	return "the kill's end" if status.description() == killed else status.description()
+end 'waitSaid'

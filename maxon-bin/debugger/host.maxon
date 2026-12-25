@@ -46,11 +46,39 @@ function unnamedFaultWords(code Count, host HostKind) returns String
 	end 'host'
 end 'unnamedFaultWords'
 
+// LaunchRefusal is why a launch was refused, and why a program it had started by then could not be ended, none where it had
+// started none or ended it.
+type LaunchRefusal
+	var reason as String
+	var unended as Option with String
+
+	static function unstarted(consumes reason String) returns LaunchRefusal
+		return LaunchRefusal{reason: reason, unended: Option.none}
+	end 'unstarted'
+
+	static function abandoned(consumes reason String, consumes unended Option with String) returns LaunchRefusal
+		return LaunchRefusal{reason: reason, unended: unended}
+	end 'abandoned'
+
+	// words are the refusal as it is said.
+	function words() returns String
+		if not unended.isSome() then return reason.clone()
+		return "{reason}; {unended.clone().unwrap()}"
+	end 'words'
+end 'LaunchRefusal'
+
 // HostLaunch is a host that started the program, or why it did not.
 union HostLaunch uses H
 	launched(host H)
-	refused(reason String)
+	refused(why LaunchRefusal)
 end 'HostLaunch'
+
+// abandonedLaunch ends the program of a host whose launch cannot go on, and refuses the launch with why.
+function abandonedLaunch(consumes host H, consumes reason String) uses H returns HostLaunch with H where H implements DebugHost
+	var h = host
+	h.abandon()
+	return HostLaunch.refused(LaunchRefusal.abandoned(reason, unended: h.unended()))
+end 'abandonedLaunch'
 
 // DebugHost bounds the engine's host, which is generic over it rather than a union of the hosts or a value of this interface:
 // a match binds a union's payload read-only and most of these operations change the host, and an interface value can hold
@@ -77,6 +105,9 @@ interface DebugHost extends ProgramMemory, Droppable
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 	function terminate(mutates self)
 	function abandon(mutates self)
+	// abandon may be asked again: it ends once more what an earlier one left. unended is why the last end of the program left it or a
+	// process of its tree running, none where it left nothing.
+	function unended() returns Option with String
 	function threadList() returns project.CountList
 	// A thread that has not run its start has no base yet.
 	function threadBase(thread Count) returns Option with Count
@@ -258,7 +289,7 @@ end 'targetRefusal'
 function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, aids SessionAids, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
 	if aids.stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
 	match consumes targetRefusal(program.executable, builtFor: reader.target()) 'target'
-		some(reason) then return refusedSession(front, reason: reason)
+		some(reason) then return refusedSession(front, refusal: LaunchRefusal.unstarted(reason))
 		none then break
 	end 'target'
 	return match kind 'kind'
@@ -266,11 +297,11 @@ function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, co
 		#if not os(Wasi)
 			machTask gives match consumes StackGuards.read(reader) 'guards'
 				some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: aids.stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
-				none gives refusedSession(front, reason: guardsLacking(program.executable))
+				none gives refusedSession(front, refusal: LaunchRefusal.unstarted(guardsLacking(program.executable)))
 			end 'guards'
 			processTrace gives match consumes StackGuards.read(reader) 'guards'
 				some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
-				none gives refusedSession(front, reason: guardsLacking(program.executable))
+				none gives refusedSession(front, refusal: LaunchRefusal.unstarted(guardsLacking(program.executable)))
 			end 'guards'
 		#else
 			machTask gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")

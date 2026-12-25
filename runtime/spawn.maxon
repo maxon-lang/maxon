@@ -1160,7 +1160,8 @@
 	// tree still runs after the bound that the end is given (treeNotEnded), and -1 for a word that names no live
 	// child, for an attached child whose wait has given its result, or for a kill that the system refused (its error recorded). It may
 	// come while a wait is parked on the child, which sees the child's exit that the end makes. It and a deadline make one end of the
-	// tree (endClaim): one that finds the tree ended answers what that end left. A child whose tree is ended and that is waited for after
+	// tree (endClaim): one that finds the tree ended says so, and one that finds that the last end left part of it running makes the end
+	// again (endAttempted) and answers what that one came to. A child whose tree is ended and that is waited for after
 	// answers what became of it as any other. A child with a dump grace is asked for its dump first (askedForDump).
 	function subprocessEndTree(handle Count) returns Count
 		return endTreeOfHandle(handle, endsRun: false)
@@ -1168,7 +1169,7 @@
 
 	// subprocessEndRunTree is subprocessEndTree made as the end of the child's run: a later collect answers a timeout, or the tree's
 	// survival where part of it still ran after the end, as a deadline's does, and a later wait answers the run's end (waitRunEndedOffset).
-	// One that finds the end made already, by the caller's own end or a deadline, leaves the run's answer to that end.
+	// One that finds the tree ended already, by the caller's own end or a deadline, leaves the run's answer to that end.
 	function subprocessEndRunTree(handle Count) returns Count
 		return endTreeOfHandle(handle, endsRun: true)
 	end 'subprocessEndRunTree'
@@ -1203,40 +1204,40 @@
 		return answer
 	end 'endTreeOfHandle'
 
-	// endTreeOf ends the tree of a child's wait where no end has been made, and gives subprocessEndTree's answer for it: 0, -3 or -4 for
-	// a tree still running after the bound, or -1 for a kill that the system refused, which leaves the end to be made, and for a run whose wait
-	// has given its result.
+	// endTreeOf ends the tree of a child's wait where no end has been made or the last left part of it running (endAttempted), and gives
+	// subprocessEndTree's answer for it: 0, -3 or -4 for a tree still running after the bound, or -1 for a kill that the system refused,
+	// which leaves the end as it was, and for a run whose wait has given its result.
 	function endTreeOf(wait Count, endsRun bool) returns Count
 		let state = endClaim(wait)
 		if state == endClosed 'closed'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 			return noHandle
 		end 'closed'
-		let makesRunEnd = endsRun and state == endNotMade
+		let makesRunEnd = endsRun and state != endMade
+		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 		// The run's end is said before the kill, so a wait that the kill wakes reads it.
 		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
-		if state == endNotMade 'unmade'
-			askedForDump(wait)
-			routeEnded(wait)
-			let refused = endTree(wait, names: false)
+		if state != endMade 'owed'
+			let refused = endAttempted(wait, state: state)
 			if refused != 0 'refused'
 				// Taken back before the end is given back: a run that no end was made of ends as it would have.
-				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: unset)
-				endGiven(wait, state: endNotMade)
+				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEnded)
+				endGiven(wait, state: state)
 				setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 				return noHandle
 			end 'refused'
 			forestallExitEnd(wait)
-		end 'unmade'
+		end 'owed'
 		var answer = 0 as Count
-		if not endComplete(wait) 'survived'
+		let judged = endJudged(wait)
+		if judged != endMade 'survived'
 			answer = treeNotEnded(endRefusalOf(wait))
 			if makesRunEnd 'noted'
 				__Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 				outlivedNoted(wait)
 			end 'noted'
 		end 'survived'
-		endGiven(wait, state: endMade)
+		endGiven(wait, state: judged)
 		// The caller's end is the run's although a process outside its tree may hold its pipes (closeRunEnds).
 		closeRunEnds(wait)
 		return answer

@@ -140,17 +140,15 @@
 			var attached as AttachedChild
 			match consumes attachedChild(program, output: output, ring: ring, scratches: scratches) 'start'
 				started(taken) then attached = taken
-				refused(reason) then return MacosLaunch.refused(reason)
+				refused(why) then return MacosLaunch.refused(why)
 			end 'start'
 			try attached.task.claimExceptions() otherwise (e) 'claim'
-				attached.abandon(scratches)
-				return MacosLaunch.refused(taskRefusal(e))
+				return MacosLaunch.refused(attached.refusedLaunch(taskRefusal(e), scratches: scratches))
 			end 'claim'
 			var host = MacosHost{task: attached.task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
 			host.learnThreads()
 			if not host.readEntry() 'unread'
-				host.abandon()
-				return MacosLaunch.refused("the program's image cannot be read at its entry")
+				return abandonedLaunch(host, reason: "the program's image cannot be read at its entry")
 			end 'unread'
 			return MacosLaunch.launched(host)
 		end 'launch'
@@ -199,6 +197,10 @@
 		function ended() returns bool
 			return child.ended
 		end 'ended'
+
+		function unended() returns Option with String
+			return child.unended.clone()
+		end 'unended'
 
 		function takeOutput(mutates self) returns StringArray
 			return child.takeOutput()
@@ -581,7 +583,7 @@
 			self.endDebuggee(false)
 		end 'terminate'
 
-		// abandon ends what is left of a program whose exit never arrived, releases the child exactly once, and deletes the copy.
+		// abandon ends what is left of a program whose exit never arrived, lets the child go, and deletes the copy.
 		function abandon(mutates self)
 			self.endDebuggee(true)
 			deleteHeldCopy(self.copy, scratches: scratches)
@@ -800,17 +802,18 @@
 			return AttachedChild{copy: copy, child: child, task: task}
 		end 'make'
 
-		// abandon ends the program that never ran, gives its task back and deletes its copy.
-		function abandon(mutates self, scratches scratch.Registry.handle)
+		// refusedLaunch is ProgramChild.refusedLaunch of a program that never ran, whose task it gives back and whose copy it deletes.
+		function refusedLaunch(mutates self, consumes reason String, scratches scratch.Registry.handle) returns LaunchRefusal
 			task.close()
-			child.abandon()
+			let why = child.refusedLaunch(reason)
 			deleteCopy(copy, scratches: scratches)
-		end 'abandon'
+			return why
+		end 'refusedLaunch'
 	end 'AttachedChild'
 
 	union AttachedStart
 		started(attached AttachedChild)
-		refused(reason String)
+		refused(why LaunchRefusal)
 	end 'AttachedStart'
 
 	// attachedChild makes an attachable copy of the launch's executable and starts it as the debugger's traced child, in its
@@ -818,28 +821,27 @@
 	// debug session and a profile share, which differ in what they take of the task next. The copy is the caller's to delete once
 	// the program has ended; where the start is refused none is left.
 	function attachedChild(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, scratches scratch.Registry.handle) returns AttachedStart
-		let original = try FilePath.from(program.executable) otherwise return AttachedStart.refused(notAPath(program.executable))
+		let original = try FilePath.from(program.executable) otherwise return AttachedStart.refused(LaunchRefusal.unstarted(notAPath(program.executable)))
 		var path as FilePath
 		match consumes attachableCopyOf(original, scratches: scratches) 'copy'
 			made(p) then path = p
-			refused(reason) then return AttachedStart.refused(reason)
+			refused(reason) then return AttachedStart.refused(LaunchRefusal.unstarted(reason))
 		end 'copy'
 		var child as ProgramChild
 		match consumes ProgramChild.start(path, program: program, output: output, ring: ring, traced: true) 'start'
 			started(c) then child = c
-			refused(reason) then return refusedWithout(path, scratches: scratches, reason: reason)
+			refused(why) then return refusedWithout(path, scratches: scratches, why: why)
 		end 'start'
 		let id = child.processId() as DebuggeeProcessId
 		var task = try MachTask.attach(id) otherwise (e) 'attach'
-			child.abandon()
-			return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
+			return refusedWithout(path, scratches: scratches, why: child.refusedLaunch(taskRefusal(e)))
 		end 'attach'
 		return AttachedStart.started(AttachedChild.make(path, child: child, task: task))
 	end 'attachedChild'
 
 	// refusedWithout is a start refused once its attachable copy was made, which it deletes.
-	function refusedWithout(copy FilePath, scratches scratch.Registry.handle, consumes reason String) returns AttachedStart
+	function refusedWithout(copy FilePath, scratches scratch.Registry.handle, consumes why LaunchRefusal) returns AttachedStart
 		deleteCopy(copy, scratches: scratches)
-		return AttachedStart.refused(reason)
+		return AttachedStart.refused(why)
 	end 'refusedWithout'
 #endif

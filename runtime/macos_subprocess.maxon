@@ -291,6 +291,7 @@
 	function finishRun(run Count)
 		let wait = waitOf(run)
 		terminalReturned(wait)
+		remainedLetGo(wait)
 		if isReaped(wait) 'reaped'
 			eventProcessFree(entryOfWord(wait, offset: waitProcessKeyOffset))
 		end 'reaped' else 'running'
@@ -322,8 +323,9 @@
 	// member newest first by its identity, the child last, then the anchor with its group, which reaches a process the listings missed,
 	// waits for them, and lists the group again, which the anchor's zombie holds, until it holds no live member (endWalked, as the end
 	// of the descendants does), at most treeEndMostMs. It says whether the end was complete. The child is reaped after the end, by the
-	// run's wait or treeEnded. One that names keeps what it ended in the wait (noteLeft). The terminal comes back once the tree has ended:
-	// no anchor of a run below is left then that could move it.
+	// run's wait or treeEnded. What the end before it left running is of the tree too (waitRemainedOffset): the anchor of a run that a
+	// member started is found through that member alone. One that names keeps what it ended in the wait (noteLeft). The terminal comes
+	// back once the tree has ended: no anchor of a run below is left then that could move it.
 	function runTreeEnded(wait Count, names bool) returns bool
 		let run = runOfWait(wait)
 		let group = runGroup(run)
@@ -331,7 +333,7 @@
 		let anchor = anchorOpened(run)
 		let walk = endWalk(group, deadline: deadline)
 		var list = foundNew(group, record: anchor)
-		if not isReaped(wait) then list = childListed(list, walk: walk, pid: wordAt(wait, offset: waitPidOffset))
+		list = foundResumed(childListed(list, walk: walk, wait: wait), kept: wordAt(wait, offset: waitRemainedOffset), walk: walk, greenThread: greenWalk())
 		var verdict = leftEnded
 		var unended = 0 as Count
 		var refused = 0 as Count
@@ -339,7 +341,7 @@
 		walkRelease(walk)
 		__Raw.storeWord(wait, offset: waitRefusedOffset, value: refused)
 		if names then noteLeft(wait, found: list, verdict: verdict, unended: unended)
-		foundRelease(list)
+		__Raw.storeWord(wait, offset: waitRemainedOffset, value: foundKept(list, complete: verdict == leftEnded))
 		if anchor != noMember then memberRelease(anchor)
 		terminalReturned(wait)
 		return verdict == leftEnded
@@ -364,10 +366,15 @@
 	end 'anchorOpened'
 
 	// childListed adds a run's child that no wait has reaped to the list of an end of its tree (memberAdopted), opened by its id, which
-	// is its own while it is unreaped, and stopped before the first round lists the group, so that it starts no process the end misses.
-	function childListed(list Count, walk Count, pid Count) returns Count
+	// is its own while it is unreaped, and stopped before the first round lists the group, so that it starts no process the end misses. It
+	// is opened under the look at the child, which reaps it, so that no other process has the id by then: Go's pidSignal and pidWait
+	// (os/exec_unix.go) keep a signal by id and the reap apart by sigMu likewise.
+	function childListed(list Count, walk Count, wait Count) returns Count
+		let pid = wordAt(wait, offset: waitPidOffset)
 		var opened = 0 as Count
-		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+		mutexLock(wait, offset: waitLookLockOffset)
+		let child = noMember if isReaped(wait) else memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+		mutexUnlock(wait, offset: waitLookLockOffset)
 		if child == noMember then return list
 		_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
 		return memberAdopted(list, member: child, walk: walk, linked: true, passed: false, name: 0, nameLength: 0, greenThread: greenWalk())
@@ -386,9 +393,10 @@
 	end 'anchoredGroupRuns'
 
 	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
-	// complete, whatever its verdict (endVerdict), leaves the end not seen (waitSweptOffset).
+	// complete, whatever its verdict (endVerdict), leaves the end not seen (waitSweptOffset) until one that is follows it.
 	function endTree(wait Count, names bool) returns Count
-		if not runTreeEnded(wait, names: names) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
+		let complete = runTreeEnded(wait, names: names)
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if complete else set)
 		return 0
 	end 'endTree'
 
@@ -412,6 +420,7 @@
 		let wait = waitOf(run)
 		let ended = runTreeEnded(wait, names: false)
 		if not isReaped(wait) then _ = childWaited(wait, child: pid, options: noWaitOptions)
+		remainedLetGo(wait)
 		return ended
 	end 'endAndReap'
 
@@ -435,7 +444,7 @@
 
 	// treeEnded waits, as long as an end of a tree's bound (treeEndDeadline), until the child has ended and the group of the run's
 	// anchor has no member that has not ended but the anchor (anchoredGroupRuns), reaps the child then, and says whether it came to
-	// with every end seen (waitSweptOffset). The group of a child that a wait reaped before is held by its anchor, which the end
+	// with the last end seen (waitSweptOffset). The group of a child that a wait reaped before is held by its anchor, which the end
 	// reached and waited for by identity, so its end's word answers.
 	function treeEnded(wait Count) returns bool
 		if not lookedUntil(__Raw.codeAddress("treeEndLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk()) then return false

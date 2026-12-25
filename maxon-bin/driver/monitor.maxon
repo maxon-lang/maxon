@@ -80,15 +80,13 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 		var fault = followedToExit(child, segment: segment, names: names, filter: filter)
 	#else
 		var fault = try followedToExit(child, door: door, segment: segment, names: names, filter: filter) otherwise (e) 'unfollowed'
-			monitorGaveUp(child)
 			printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
-			return monitorFailedExitCode
+			return monitorGaveUp(child)
 		end 'unfollowed'
 	#endif
 	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'failed'
-		monitorGaveUp(child)
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
-		return monitorFailedExitCode
+		return monitorGaveUp(child)
 	end 'failed'
 	child.release()
 	if not fault.isSome() then fault = endTrace(segment, names: names, filter: filter)
@@ -98,10 +96,13 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	end 'fault'
 end 'monitorCommand'
 
-// monitorGaveUp ends the program of a monitor that cannot follow it, which would run on with nobody to end it.
-function monitorGaveUp(mutates child StreamingSubprocess)
-	_ = child.endTree()
+// monitorGaveUp ends the program of a monitor that cannot follow it, which would run on with nobody to end it, and gives the
+// monitor's exit code, having said why where the program could not be ended.
+function monitorGaveUp(mutates child StreamingSubprocess) returns ExitCode
+	let program = try child.processId() otherwise panic("monitor: a child just spawned has no process id")
+	let unended = toolchild.leftRunning(child.endTree(), process: program)
 	child.release()
+	return toolchild.saidEndedCode("{commandline.programName} {commandline.monitorCommandName}", unended: unended, code: monitorFailedExitCode)
 end 'monitorGaveUp'
 
 // drainedRunning prints what the ring holds of a program that still runs, and gives the count of its lines.

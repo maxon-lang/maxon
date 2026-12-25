@@ -77,12 +77,14 @@
 	// runProfile runs the request's program under the profile, the sidecar's reader and the code it vouched for describing it, writes
 	// the report on standard output in the request's format and the program's output on standard error, and gives the exit code: 0
 	// for a program that ended by itself or that the profile ended at its capture goal, 1 for one it ended at its timeout and for
-	// a refusal.
+	// a refusal, and above either commandline.treeNotEndedExitCode for a program that could not be ended. Windows reads a thread's
+	// cycle counter at the rate of the machine it pinned, and Linux holds every thread from one OS thread, so the run keeps to one
+	// machine from the launch to the end.
 	export function runProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes code ByteArray, scratches scratch.Registry.handle) returns ExitCode
-		return match consumes profiled(request, reader: reader, text: code, scratches: scratches) 'outcome'
-			reported(code) gives code
-			refused(reason) gives refusedProfile(reason)
-		end 'outcome'
+		if not Scheduler.pinToMachine() then return refusedProfile(LaunchRefusal.unstarted("no machine to sample the program from"))
+		let exit = launchedProfile(request, reader: reader, text: code, scratches: scratches)
+		Scheduler.unpinFromMachine()
+		return exit
 	end 'runProfile'
 
 	// writtenReport writes the report on standard output in the format and gives the exit code of a report: 0 for a run that ended
@@ -101,31 +103,32 @@
 		end 'ending'
 	end 'writtenReport'
 
-	function refusedProfile(reason String) returns ExitCode
-		printError("profile: {reason}\n")
-		return profileIncomplete
+	function refusedProfile(why LaunchRefusal) returns ExitCode
+		printError("profile: {why.words()}\n")
+		return toolchild.endedCode(why.unended, code: profileIncomplete)
 	end 'refusedProfile'
 
-	// profiled is the run of the request's program: Windows reads a thread's cycle counter at the rate of the machine it pinned, and
-	// Linux holds every thread from one OS thread, so the run keeps to one machine from the launch to the end.
-	function profiled(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ProfileOutcome
-		if not Scheduler.pinToMachine() then return ProfileOutcome.refused("no machine to sample the program from")
-		let outcome = launchedProfile(request, reader: reader, text: text, scratches: scratches)
-		Scheduler.unpinFromMachine()
-		return outcome
-	end 'profiled'
-
-	function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ProfileOutcome
+	function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ExitCode
 		var program as ProfiledProgram
 		match consumes ProfiledProgram.launch(request.program, builtFor: reader.target(), scratches: scratches, loaderHold: request.loaderHold) 'launch'
 			launched(started) then program = started
-			refused(reason) then return ProfileOutcome.refused(reason)
+			refused(why) then return refusedProfile(why)
 		end 'launch'
 		let outcome = attachedProfile(request, program: program, reader: reader, text: text)
+		return closedProfile(program, outcome: outcome)
+	end 'launchedProfile'
+
+	// closedProfile takes what is left of the profiled program, which attachedProfile has left ended, and gives the profile's exit
+	// code: the outcome's, unless the program could not be ended, which it says.
+	function closedProfile(mutates program ProfiledProgram, consumes outcome ProfileOutcome) returns ExitCode
 		forwardOutput(program.child.takeOutput())
 		deleteHeldCopy(program.copy, scratches: program.scratches)
-		return outcome
-	end 'launchedProfile'
+		let unended = program.child.unended.clone()
+		return match consumes outcome 'outcome'
+			reported(code) gives toolchild.saidEndedCode(commandline.profileCommandName, unended: unended, code: code)
+			refused(reason) gives refusedProfile(LaunchRefusal.abandoned(reason, unended: unended))
+		end 'outcome'
+	end 'closedProfile'
 
 	// attachedProfile samples the launched program until it ends, on its own or killed once the captures rest on the request's
 	// goal, or the request's timeout, counted from its launch, passes, writes the report, and leaves the program ended either way.

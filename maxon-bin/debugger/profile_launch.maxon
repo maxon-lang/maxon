@@ -10,7 +10,7 @@ let loaderHeldLinePrefix = "profile: hold: suspended before its loader, process 
 // ProfileLaunch is the program a profile samples, running, or why it was not started.
 union ProfileLaunch
 	launched(program ProfiledProgram)
-	refused(reason String)
+	refused(why LaunchRefusal)
 end 'ProfileLaunch'
 
 // ProfiledProgram is a running program the profile samples: its child, whose pipe the profile takes the output from, and on
@@ -21,13 +21,17 @@ type ProfiledProgram
 	var copy as Option with FilePath
 	var scratches as scratch.Registry.handle
 
+	static function over(consumes child ProgramChild, consumes copy Option with FilePath, scratches scratch.Registry.handle) returns ProfiledProgram
+		return ProfiledProgram{child: child, copy: copy, scratches: scratches.clone()}
+	end 'over'
+
 	// launch starts the launch's program, built for the target given, and gives its output as the debugger's events: a
 	// program built for another target is refused before anything starts. macOS creates it suspended, as the debugger does,
 	// takes its task and resumes it, claiming no exception: the profile only reads. Windows and Linux start it untraced,
 	// which is how a program that nothing debugs runs, and so have no first instruction for MAXON_PROFILE_LOADER_HOLD to hold it at.
 	static function launch(program ProgramLaunch, builtFor String, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
 		match consumes targetRefusal(program.executable, builtFor: builtFor) 'target'
-			some(reason) then return ProfileLaunch.refused(reason)
+			some(reason) then return ProfileLaunch.refused(LaunchRefusal.unstarted(reason))
 			none then break
 		end 'target'
 		return match ast.Target.host().system 'system'
@@ -50,27 +54,26 @@ type ProfiledProgram
 			var attached as AttachedChild
 			match consumes attachedChild(program, output: ProgramOutput.events, ring: Option.none, scratches: scratches) 'start'
 				started(taken) then attached = taken
-				refused(reason) then return ProfileLaunch.refused(reason)
+				refused(why) then return ProfileLaunch.refused(why)
 			end 'start'
 			if loaderHold 'held'
 				printError("{loaderHeldLinePrefix}{attached.child.processId()}\n")
 			end 'held' else if not attached.task.resume() 'resumed'
-				attached.abandon(scratches)
-				return ProfileLaunch.refused("the program cannot be started: the system would not resume it")
+				return ProfileLaunch.refused(attached.refusedLaunch("the program cannot be started: the system would not resume it", scratches: scratches))
 			end 'resumed'
 			attached.task.close()
-			return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
+			return ProfileLaunch.launched(ProfiledProgram.over(attached.child, copy: Option.some(attached.copy), scratches: scratches))
 		end 'launchAttached'
 	#endif
 
 	static function launchUntraced(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
-		if loaderHold then return ProfileLaunch.refused("{loaderHoldVariable} leaves the program suspended before its loader, which this host, {ast.Target.host().name()}, cannot: its profile starts the program running; unset it")
+		if loaderHold then return ProfileLaunch.refused(LaunchRefusal.unstarted("{loaderHoldVariable} leaves the program suspended before its loader, which this host, {ast.Target.host().name()}, cannot: its profile starts the program running; unset it"))
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
 			started(c) then child = c
-			refused(reason) then return ProfileLaunch.refused(reason)
+			refused(why) then return ProfileLaunch.refused(why)
 		end 'start'
-		return ProfileLaunch.launched(ProfiledProgram{child: child, copy: Option.none, scratches: scratches.clone()})
+		return ProfileLaunch.launched(ProfiledProgram.over(child, copy: Option.none, scratches: scratches))
 	end 'launchUntraced'
 end 'ProfiledProgram'
 

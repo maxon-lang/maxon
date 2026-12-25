@@ -1,0 +1,49 @@
+// Kills that the system refuses, and a run whose child only a kill of its own reaches: on Linux and macOS the child leaves its group, so
+// that no kill of the group of the run's anchor ends it. The main of a test that has such a child begins with
+// `if servedAsMember() then return 0`.
+// with: runtime/members
+
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	let perlPath = "/usr/bin/perl"
+
+	// perl's setpgrp(0, 0) is setpgid(0, 0), and its exec keeps the id.
+	let leaveGroup = "setpgrp(0, 0); exec @ARGV"
+
+	// What the child says once it has left its group.
+	export let leftLine = "left"
+
+	// refuseKill arms the refusal of kills, with the bound of an end shortened: the two holds lie in two words.
+	export function refuseKill()
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseKill)
+	end 'refuseKill'
+
+	// takeKills takes the refusal away, and every other hold with it.
+	export function takeKills()
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	end 'takeKills'
+
+	// leavingChild starts this program as a streaming child that says leftLine at a rendezvous once it has left its group, where the host
+	// has groups, and is held there (heldMember).
+	export function leavingChild(rendezvous Count) returns StreamingSubprocess
+		let child = try StreamingSubprocess.spawn(Executable.path(leavingProgram()), arguments: leavingArguments(rendezvous)) otherwise panic("the child did not start")
+		return child
+	end 'leavingChild'
+
+	export function leavingArguments(rendezvous Count) returns StringArray
+		#if os(Windows)
+			return [awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
+		#else
+			return ["-e".clone(), leaveGroup.clone(), ownPath(), awaitVerb.clone(), portOfRendezvous(rendezvous), leftLine.clone()]
+		#endif
+	end 'leavingArguments'
+
+	export function leavingProgram() returns FilePath
+		#if os(Windows)
+			return try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+		#else
+			return try FilePath.from(perlPath) otherwise panic("perl's path is none")
+		#endif
+	end 'leavingProgram'
+#endif

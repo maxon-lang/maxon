@@ -1,6 +1,27 @@
 #if not os(Wasi)
 	let refusedProgram = "program"
 
+	// expectCodes holds the end of a profile of a program that the profile has ended, over a report and over a refusal, to its codes.
+	function expectCodes(mutates profiled ProfiledProgram, reported ExitCode, refused ExitCode, what String) throws TestFailure
+		try Expect.equal(closedProfile(profiled, outcome: ProfileOutcome.reported(profileCompleted)), expected: reported, message: "a report over {what}")
+		try Expect.equal(closedProfile(profiled, outcome: ProfileOutcome.refused("not sampled")), expected: refused, message: "a refusal over {what}")
+	end 'expectCodes'
+
+	test 'a profile whose program ended exits with its own code'
+		if not untracedLaunch().isSome() then return
+		let process = LaunchRegistry.start()
+		var profiled = startedUntraced(process)
+		_ = endedWithin(profiled.child, label: "profile run test")
+		try expectCodes(profiled, reported: profileCompleted, refused: profileIncomplete, what: "a program that ended")
+		process.ended()
+	end 'a profile whose program ended exits with its own code'
+
+	test 'a refused profile s code is above its own where the refusal names a program left running'
+		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: Option.some("it runs on")))
+		try Expect.equal(abandoned, expected: commandline.treeNotEndedExitCode, message: "a launch refused over a program left running")
+		try Expect.equal(refusedProfile(LaunchRefusal.unstarted("not started")), expected: profileIncomplete, message: "a launch refused with no program started")
+	end 'a refused profile s code is above its own where the refusal names a program left running'
+
 	test 'a refusal to attach is the text of the debuggee library, in the profile and the debugger alike'
 		let profiled = samplerRefusal(refusedProgram, error: SamplerError.notAttachable)
 		if profiled != "{refusedProgram}: {notAttachable()}" then panic("the profile words a refusal to attach as `{profiled}`, not as the library's `{notAttachable()}`")

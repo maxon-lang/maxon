@@ -324,6 +324,28 @@
 		try Expect.isTrue(checks.engine.host.awaitOwnEnd(waitsBoundMs).isSome(), message: "the program takes the signal after the detach")
 	end 'detachedAtASignal'
 
+	// detachedKeepingAThread has a thread run on behind the host's back, which then stands at no stop for the detach to take it
+	// from, and ends the session, which leaves no thread of the program alive or at a stop.
+	function detachedKeepingAThread(mutates checks HostChecks with PtraceHost) throws TestFailure
+		try comesAndPauses(checks)
+		let threads = checks.engine.host.threadList()
+		let kept = anotherOf(checks.engine.host)
+		try Expect.isTrue(checks.engine.host.trace.resume(kept as DebuggeeThreadId, signal: signalWord(0), stepping: false), message: "the thread runs on")
+		try Expect.equal(replyLine(checks.engine.detach()), expected: replyLine(DebugReply.failed(detachFailedMessage)), message: "the detach fails")
+		checks.engine.terminate()
+		var probe = ProcessTrace.create()
+		for thread in threads 'threads'
+			let state = probe.threadState(checks.engine.host.processId as DebuggeeProcessId, thread: thread as DebuggeeThreadId)
+			let standing = match consumes state 'state'
+				absent gives "gone"
+				present(code) gives code
+			end 'state'
+			try Expect.isTrue(standing == "gone" or standing.startsWith("Z") or standing.startsWith("X"), message: "thread {thread} of the program is gone, and its stat reads {standing}")
+		end 'threads'
+		probe.close()
+		try Expect.isTrue(checks.engine.host.ended() and not checks.engine.host.unended().isSome(), message: "the session's end takes the program's end")
+	end 'detachedKeepingAThread'
+
 	enum PauseCheck
 		acrossExecve
 		twice
@@ -336,6 +358,7 @@
 		spareDetached
 		written
 		letGo
+		keptThread
 	end 'PauseCheck'
 
 	function checkedPause(mutates checks HostChecks with PtraceHost, mutates hold ProgramHold, check PauseCheck) throws TestFailure
@@ -351,6 +374,7 @@
 			spareDetached then try detachedWithASpareBreakIn(checks, hold: hold)
 			written then try writtenAtASignal(checks)
 			letGo then try detachedAtASignal(checks)
+			keptThread then try detachedKeepingAThread(checks)
 		end 'check'
 	end 'checkedPause'
 
@@ -413,4 +437,8 @@
 	test 'a signal that a detach collects is the program s to take'
 		try checkPause(PauseCheck.letGo)
 	end 'a signal that a detach collects is the program s to take'
+
+	test 'a session whose detach could not let a thread go has the program gone at its end'
+		try checkPause(PauseCheck.keptThread)
+	end 'a session whose detach could not let a thread go has the program gone at its end'
 #endif

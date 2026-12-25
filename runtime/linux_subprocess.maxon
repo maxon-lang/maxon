@@ -723,8 +723,10 @@
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
 	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
 	// reaper is the walk's root, never stopped or killed: its run's answer is its STATUS. Where the reaper was ended from outside
-	// (statusLost), the end reaches what it can from the child down, the child the root it kills. One that names keeps what it ended in
-	// the wait (noteLeft). It gives 0: no signal goes by an id.
+	// (statusLost), the end reaches what it can from the child down, the child the root it kills, and what the end before it left running
+	// (waitRemainedOffset), which is below no process of the run's once the child has ended. No reaper says then that the tree has ended,
+	// so the end's verdict does (waitSweptOffset). One that names keeps what it ended in the wait (noteLeft). It gives 0: no signal goes
+	// by an id.
 	function endTree(wait Count, names bool) returns Count
 		let deadline = treeEndDeadline()
 		var opened = 0 as Count
@@ -735,11 +737,12 @@
 		let lost = reaper == noMember or hostEnded(reaper)
 		if lost and reaper != noMember then memberRelease(reaper)
 		let root = wordAt(wait, offset: waitChildOffset) if lost else reaper
-		let found = endBelow(root, leavers: false, killRoot: lost, leads: false, greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused))
+		let found = endBelow(root, kept: wordAt(wait, offset: waitRemainedOffset), leavers: false, killRoot: lost, leads: false, greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused))
 		__Raw.storeWord(wait, offset: waitRefusedOffset, value: refused)
 		if names then noteLeft(wait, found: found, verdict: verdict, unended: unended)
 		if not lost and verdict == leftEnded then __Raw.storeRelease(runOfWait(wait), offset: runTreeWalkedOffset, value: set)
-		foundRelease(found)
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: set if lost and verdict != leftEnded else unset)
+		__Raw.storeWord(wait, offset: waitRemainedOffset, value: foundKept(found, complete: verdict == leftEnded))
 		if not lost then memberRelease(reaper)
 		return 0
 	end 'endTree'
@@ -836,10 +839,10 @@
 		return not isReaped(wait) and traceRunKept(wait)
 	end 'exitOwedToLooks'
 
-	// treeEnded is whether the tree came to its end within treeEndBoundMs (treeAwaited): a Linux end records no survivor of its own
-	// for it to read, as Windows's does.
+	// treeEnded is whether the tree came to its end within treeEndBoundMs (treeAwaited), and, where no reaper was there to say so, the
+	// last end of it was complete (waitSweptOffset).
 	function treeEnded(wait Count) returns bool
-		return treeAwaited(wait)
+		return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == unset
 	end 'treeEnded'
 
 	// letRunGo lets a run go, and gives back the child's identity and the run's entries. Whether the run read the child's STATUS is the
@@ -856,6 +859,7 @@
 		let child = wordAt(wait, offset: waitChildOffset)
 		if child != noMember then memberRelease(child)
 		__Raw.storeWord(wait, offset: waitChildOffset, value: noMember)
+		remainedLetGo(wait)
 		let run = runOfWait(wait)
 		let reaper = wordAt(wait, offset: waitReaperOffset)
 		if entry != noEntry and isReaped(wait) and reaperChildless(run) 'childless'
