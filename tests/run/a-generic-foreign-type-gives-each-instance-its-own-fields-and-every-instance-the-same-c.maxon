@@ -1,0 +1,116 @@
+// Each instance of a generic foreign type has the fields that its arguments give it, which take as much of its box as they
+// need, and calls the C functions that every instance has. A Maxon method, a method of an extension, a generic function and a
+// service that holds one read and write them.
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> numbers: 2 2 1
+//> screens: 7 4 extent 2
+//> pairs: 3 6 3
+//> lastError: 0
+//> service: 6 kept
+//> generic: 9 9
+typealias Tally = int(0 to 1000)
+
+typealias Titles = Array with String
+
+type Extent
+	export var width as Tally
+	export var name as String
+
+	static function create() returns Self
+		return Self{width: 2, name: "extent"}
+	end 'create'
+end 'Extent'
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Crt uses App has library library
+	export var first as App
+	export var app as App
+	export var calls as Tally
+	foreign function abs(n CInt) returns CInt
+
+	function absolute(mutates self, n CInt) returns CInt throws ForeignError
+		self.calls = try self.calls + 1 otherwise self.calls
+		return try self.abs(n)
+	end 'absolute'
+end 'Crt'
+
+extension Crt
+	function counted() returns Tally
+		return self.calls
+	end 'counted'
+end 'Crt'
+
+typealias ExtentCrt = Crt with Extent
+
+typealias Widen = function(mutates ExtentCrt, Tally)
+
+function widen(mutates c ExtentCrt, by Tally)
+	c.app.width = try c.app.width + by otherwise c.app.width
+end 'widen'
+
+function run(mutates c ExtentCrt, step Widen)
+	step(c, 5)
+end 'run'
+
+function opened(consumes first U, consumes app U) uses U returns CInt where U implements Droppable
+	var crt = try Crt.open(first, app: app, calls: 0) otherwise panic("open")
+	let n = try crt.absolute(-9) otherwise panic("call")
+	crt.close()
+	return n
+end 'opened'
+
+service Keeper implements Ends has stopPolicy Drain
+	var crt as Crt with Titles
+
+	export static function create() returns Self throws ForeignOpenError
+		var titles = Titles.create(0)
+		titles.push("kept")
+		return Self{crt: try Crt.open(Titles.create(0), app: titles, calls: 0)}
+	end 'create'
+
+	function finish(consumes self)
+		self.crt.close()
+	end 'finish'
+
+	export function absolute(mutates self, n CInt) returns CInt
+		return try self.crt.absolute(n) otherwise panic("call")
+	end 'absolute'
+
+	export function title() returns String
+		let kept = try self.crt.app.get(0) otherwise panic("get")
+		return kept.clone()
+	end 'title'
+end 'Keeper'
+
+function main() returns ExitCode
+	var numbers = try Crt.open(1 as Tally, app: 2, calls: 0) otherwise panic("open")
+	var screens = try ExtentCrt.open(Extent.create(), app: Extent.create(), calls: 0) otherwise panic("open")
+	var pairs = try Crt.open((1, 2, 3), app: (4, 5, 6), calls: 0) otherwise panic("open")
+	let a = try numbers.absolute(-1) otherwise panic("call")
+	let b = try numbers.absolute(-2) otherwise panic("call")
+	print("numbers: {b} {numbers.app} {a}\n")
+	run(screens, step: widen)
+	let c = try screens.absolute(-4) otherwise panic("call")
+	print("screens: {screens.app.width} {c} {screens.first.name} {screens.first.width}\n")
+	let d = try pairs.absolute(-3) otherwise panic("call")
+	print("pairs: {d} {pairs.app.2} {pairs.first.2}\n")
+	print("lastError: {screens.lastError().errno}\n")
+	let keeper = try spawn Keeper.create() otherwise panic("spawn")
+	let asked = try await keeper.absolute(-6) otherwise panic("ask")
+	let title = try await keeper.title() otherwise panic("title")
+	print("service: {asked} {title}\n")
+	keeper.stop()
+	let named = opened("a name", app: "another")
+	let numbered = opened(7 as Tally, app: 8 as Tally)
+	print("generic: {named} {numbered}\n")
+	numbers.close()
+	screens.close()
+	pairs.close()
+	return 0
+end 'main'

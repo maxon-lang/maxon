@@ -404,8 +404,8 @@ function declaredFieldType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeI
 	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
 end 'declaredFieldType'
 
-// recordWordsBefore is how many words the fields of the record owner before index take, past the last field those of them
-// all.
+// recordWordsBefore is how many words of a box of the record owner stand before the field at index: its foreignWords and
+// the fields before it, past the last field all of them.
 function recordWordsBefore(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
 	let key = owner as Count
 	if not tt.recordWords.has(key) 'walk'
@@ -416,7 +416,7 @@ function recordWordsBefore(mutates tt ast.TypeSlot, reads ast.TypeTable, owner a
 end 'recordWordsBefore'
 
 function recordWordsEach(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns ast.LayoutWords
-	var words = 0 as Count
+	var words = foreignWords(tt, reads: reads, owner: owner)
 	var before = ast.LayoutWords.create(0)
 	before.push(words)
 	for i in 0 upto fieldsOf(tt, reads: reads, owner: owner) 'each'
@@ -520,11 +520,9 @@ export function recordNativeDrop(tt ast.TypeSlot, reads ast.TypeTable, t ast.Typ
 	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: t)).name.clone()
 end 'recordNativeDrop'
 
-// recordBoxBytes is the size of the box of the record owner, an instance's with its arguments applied. That of a foreign type
-// or a foreign pointer holds words past its fields (foreignWordsOffset).
+// recordBoxBytes is the size of the box of the record owner, an instance's with its arguments applied.
 export function recordBoxBytes(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
-	let fields = recordWordsBefore(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner))
-	return boxBytes(try fields + foreignWords(tt, reads: reads, owner: owner) otherwise panic("a record's box past memory"), tagged: false)
+	return boxBytes(recordWordsBefore(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner)), tagged: false)
 end 'recordBoxBytes'
 
 // foreignWords is how many words a box of the record owner holds that no field of it is: of a foreign type the word of its
@@ -537,10 +535,9 @@ function foreignWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) re
 	end 'kind'
 end 'foreignWords'
 
-// foreignWordsOffset is where a box of the record owner holds its foreignWords.
-function foreignWordsOffset(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
-	return recordFieldOffset(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner))
-end 'foreignWordsOffset'
+// foreignWordsOffset is where a box of a foreign type or a foreign pointer holds its foreignWords: before its fields, so
+// that the code every instance of a foreign type shares finds them whatever the fields of the instance take.
+let foreignWordsOffset = 0 as Count
 
 // caseBoxBytes is the size of the box of the case caseIndex of the union owner.
 export function caseBoxBytes(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns Count

@@ -265,7 +265,7 @@ end 'main'
 ### Foreign Types
 
 ```text
-foreign_type_decl = [ visibility ] 'foreign' 'type' Name 'has' 'library' expr NEWLINE
+foreign_type_decl = [ visibility ] 'foreign' 'type' Name [ uses_clause ] 'has' 'library' expr NEWLINE
                     [ INDENT { foreign_member NEWLINE }+ DEDENT ]
                     'end' [ end_label ]
 foreign_member    = type_member | foreign_function

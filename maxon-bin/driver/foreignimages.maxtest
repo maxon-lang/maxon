@@ -6,6 +6,10 @@
 // the scheduler.
 let plainImageSource = "foreign pointer Database\n\ntypealias Addresses = Array with ForeignPointer\n\nservice Worker has stopPolicy Drain\n\tvar pings as ExitCode\n\n\tstatic function create() returns Self\n\t\treturn Self\{pings: 0\}\n\tend 'create'\n\n\texport function ping()\n\t\tprint(\"ping\\n\")\n\tend 'ping'\nend 'Worker'\n\nfunction main() returns ExitCode\n\tlet worker = spawn Worker.create()\n\ttry worker.ping() otherwise ignore\n\tworker.stop()\n\tprint(\"\{Addresses.create(0).count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// sharingImageSource opens two instances of a generic foreign type, whose fields take different room, and calls each C
+// function and the lastError of both.
+let sharingImageSource = "typealias Extent = (CInt, CInt, CInt)\n\nforeign type Crt uses App has library \"ucrtbase.dll\"\n\tvar app as App\n\tforeign function abs(n CInt) returns CInt\n\tforeign function atoi(text String) returns CInt\n\n\tfunction absolute(mutates self, n CInt) returns CInt throws ForeignError\n\t\treturn try self.abs(n)\n\tend 'absolute'\nend 'Crt'\n\nfunction main() returns ExitCode\n\tvar small = try Crt.open(1 as CInt) otherwise panic(\"open\")\n\tvar large = try Crt.open((1, 2, 3)) otherwise panic(\"open\")\n\tlet a = try small.absolute(-1) otherwise 0\n\tlet b = try large.absolute(-2) otherwise 0\n\tlet c = try large.atoi(\"3\") otherwise 0\n\tprint(\"\{a\} \{b\} \{c\} \{small.lastError().errno\} \{large.lastError().errno\}\\n\")\n\tsmall.close()\n\tlarge.close()\n\treturn 0\nend 'main'\n"
+
 let callingImageSource = "typealias Real = float(f64.min to f64.max) implements CDouble\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function cos(x Real) returns Real\nend 'Maths'\n\nfunction main() returns ExitCode\n\tvar maths = try Maths.open() otherwise return 1\n\tlet one = try maths.cos(0.0) otherwise 0.0\n\tprint(\"\{one\}\\n\")\n\tmaths.close()\n\treturn 0\nend 'main'\n"
 
 // Symbols of the runtime that only a program with a foreign type links: the worker's entry and what starts it, and on Windows its
@@ -33,6 +37,20 @@ type LinkedImage
 		return Self{bytes: bytes, map: map}
 	end 'make'
 end 'LinkedImage'
+
+typealias LinkedImages = Array with LinkedImage
+
+// linkedImagesOf links each of the sources for a target, under the name that stands at its place.
+function linkedImagesOf(names StringArray, sources StringArray, platform ast.Target = ast.Target.windowsX64()) returns LinkedImages
+	var made = TestDirectory.make("images", of: "foreign")
+	let shared = sharedFor(made, platform: platform)
+	var linked = LinkedImages.create(0)
+	for (i, name) in names.enumerated() 'sources'
+		linked.push(linkedImage(made, shared: shared, platform: platform, name: name, source: try sources.get(i) otherwise panic("foreign images: {name} has no source")))
+	end 'sources'
+	made.ended()
+	return linked
+end 'linkedImagesOf'
 
 function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String) returns LinkedImage
 	let exe = stagedExecutable(made.path, name: name, target: platform)
@@ -78,13 +96,9 @@ end 'requireWorkerParts'
 // requireWorkerOnlyWhereForeign links a program with a foreign type and one without for platform, and holds the image of the first to
 // having each symbol and name and that of the second to having none.
 function requireWorkerOnlyWhereForeign(platform ast.Target, symbols StringArray, names StringArray, of String)
-	var made = TestDirectory.make("images", of: "foreign")
-	let shared = sharedFor(made, platform: platform)
-	let calling = linkedImage(made, shared: shared, platform: platform, name: "calling", source: callingImageSource)
-	let plain = linkedImage(made, shared: shared, platform: platform, name: "plain", source: plainImageSource)
-	made.ended()
-	requireWorkerParts(calling, symbols: symbols, names: names, present: true, of: "{of} with a foreign type")
-	requireWorkerParts(plain, symbols: symbols, names: names, present: false, of: "{of} without one")
+	let linked = linkedImagesOf(["calling", "plain"], sources: [callingImageSource, plainImageSource], platform: platform)
+	requireWorkerParts(try linked.get(0) otherwise panic("foreign images: no calling image"), symbols: symbols, names: names, present: true, of: "{of} with a foreign type")
+	requireWorkerParts(try linked.get(1) otherwise panic("foreign images: no plain image"), symbols: symbols, names: names, present: false, of: "{of} without one")
 end 'requireWorkerOnlyWhereForeign'
 
 test 'a program without a foreign type links nothing of the foreign runtime and imports none of its functions of Windows'
@@ -207,3 +221,16 @@ test 'a macOS program that opens no foreign library links nothing of the worker,
 	requireWorkerParts(opening, symbols: macosWorkerSymbols, names: StringArray.create(0), present: true, of: "a macOS image that opens a library")
 	requireWorkerParts(plain, symbols: macosWorkerSymbols, names: StringArray.create(0), present: false, of: "a macOS image that opens none")
 end 'a macOS program that opens no foreign library links nothing of the worker, and one that opens one links its role'
+
+test 'two instances of a generic foreign type share one copy of each C function and one stub for each signature'
+	let images = linkedImagesOf(["sharing"], sources: [sharingImageSource])
+	let linked = try images.get(0) otherwise panic("foreign images: no sharing image")
+	// A row of the table of the C functions that the program can call is made for each copy of a C function the link keeps.
+	for named in [").abs", ").atoi", "foreign stub (i32) i32", "foreign stub (ptr) i32"] 'named'
+		var copies = 0 as Count
+		for line in linked.map.lines() 'symbols'
+			if line.endsWith(named) then copies = copies + 1
+		end 'symbols'
+		if copies != 1 then panic("foreign images: the map of two instances holds {copies} symbols that end '{named}'")
+	end 'named'
+end 'two instances of a generic foreign type share one copy of each C function and one stub for each signature'
