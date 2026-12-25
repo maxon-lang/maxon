@@ -1,0 +1,46 @@
+// A library on Windows that closes handles which are not its own, the events of its worker among them, and then makes events, which get the
+// numbers that are free: the system refuses the close, and the call and the one after it are done. A wake that went to an event of the
+// library's would leave the program waiting for a call that has returned.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// deadline-ms: 20000
+//> the event of a reply: closed false, and the worker goes on: true
+//> the event of a request: closed false, and the worker goes on: true
+//> the section: closed false, and the worker goes on: true
+
+let closeIndex = 0 as Count
+
+let nextIndex = 1 as Count
+
+// More than the numbers that one close makes free.
+let eventsMade = 16
+
+function main() returns ExitCode
+	print("the event of a reply: {closed(foreignReplyEvent)}\n")
+	print("the event of a request: {closed(foreignRequestEvent)}\n")
+	print("the section: {closed(foreignSection)}\n")
+	return 0
+end 'main'
+
+// closed has the library close the shared handle at an offset of the program's record, whose number the worker's handle has too.
+function closed(offset Count) returns String
+	let worker = workerOf("kernel32.dll")
+	done(worker, status: lookUpNamed(worker, index: closeIndex, name: "CloseHandle", stub: __Raw.codeAddress("closesAndMakes")), step: "the look up of CloseHandle")
+	done(worker, status: callOfWords(worker, index: closeIndex, words: 1, first: wordAt(worker, offset: offset)), step: "the close")
+	let gone = foreignResult(worker) != 0
+	known(worker, index: nextIndex, name: "GetCurrentProcessId", words: 0)
+	done(worker, status: callOfWords(worker, index: nextIndex, words: 0), step: "the next call")
+	let goesOn = foreignResult(worker) != 0
+	foreignClose(worker)
+	return "closed {gone}, and the worker goes on: {goesOn}"
+end 'closed'
+
+// closesAndMakes is a C function that closes a handle and then makes events, in the worker.
+function closesAndMakes(record Count) returns Count
+	let gone = dword(__Raw.callHost1(calledFunction(record), arg1: stubArgument(record, index: 0)))
+	for _ in 0 upto eventsMade 'events'
+		_ = __Raw.callImport4("CreateEventW", arg1: noSecurity, arg2: autoReset, arg3: startsUnset, arg4: noEventName)
+	end 'events'
+	return answered(record, result: gone)
+end 'closesAndMakes'
