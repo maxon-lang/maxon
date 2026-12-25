@@ -19,13 +19,17 @@ type NoCrashReportSession implements DapSession
 		return Self{executable: executable.clone(), source: source.clone(), anchored: anchored, stopReason: "", disconnected: false}
 	end 'create'
 
-	function drive(mutates self, mutates client DapClient) throws DapClientError
+	function stopAtBreakpoint(mutates self, mutates client DapClient) throws DapClientError
 		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
 		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
 		_ = try client.awaitEvent(InitializedEvent)
 		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
 		_ = try client.request(ConfigurationDoneCommand)
 		self.stopReason = dapBodyString(try client.awaitEvent(StoppedEvent), key: StopReasonKey)
+	end 'stopAtBreakpoint'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		try self.stopAtBreakpoint(client)
 		self.disconnected = dapSuccess(try client.request(DisconnectCommand))
 	end 'drive'
 end 'NoCrashReportSession'
@@ -57,6 +61,11 @@ end 'NoCrashReportSession'
 		end 'entries'
 		return found
 	end 'macosCrashReportsFor'
+
+	function expectNoCrashReport(stem String, ending String) throws TestFailure
+		let reports = macosCrashReportsFor(stem)
+		try Expect.equal(reports.count(), expected: 0, message: "{ending} left crash report(s) in `~/Library/Logs/DiagnosticReports`: {harness.joined(reports, separator: harness.Space)}")
+	end 'expectNoCrashReport'
 #endif
 
 function buildNoCrashReportExecutable(source FilePath, staged FilePath, stem String) returns FilePath
@@ -81,8 +90,25 @@ test 'ending a debug session stopped at a breakpoint leaves no macOS crash repor
 	try Expect.isTrue(batch.succeeded(), message: "batch `quit` at a breakpoint must exit 0; stderr: {batch.stderr}")
 	try Expect.isTrue(batch.stdout.contains(NoCrashReportStoppedMarker), message: "batch `quit` must reach the breakpoint stop before quitting; stdout: {batch.stdout}")
 	#if os(macOS)
-		let reports = macosCrashReportsFor(stem)
-		try Expect.equal(reports.count(), expected: 0, message: "ending a session stopped at a breakpoint left crash report(s) in `~/Library/Logs/DiagnosticReports`: {harness.joined(reports, separator: harness.Space)}")
+		try expectNoCrashReport(stem, ending: "ending a session stopped at a breakpoint")
+	#endif
+	// A signal's end is apart from the session's own, which the two ends above take, so it is held to no report after they are.
+	#if not os(Windows)
+		var started = harness.watchedToStart([Signal.terminate])
+		var client = DapClient.start()
+		_ = started.cancel()
+		var signalled = NoCrashReportSession.create(executable, source: source, anchored: anchored)
+		try signalled.stopAtBreakpoint(client) otherwise (e) 'unstopped'
+			_ = client.release()
+			panic("the DAP session to be sent SIGTERM did not reach the breakpoint: {e.message()}{client.adapterErrorsReport()}")
+		end 'unstopped'
+		client.sent(Signal.terminate)
+		let status = client.endOf(Signal.terminate)
+		try Expect.equal(signalled.stopReason, expected: BreakpointReason, message: "the DAP session must be at rest at the breakpoint as SIGTERM comes; it said `{signalled.stopReason}`")
+		try harness.expectEndedBySignal(status, signal: Signal.terminate, errors: client.adapterErrorsReport(), what: "the debug adapter at rest at a breakpoint")
+	#endif
+	#if os(macOS)
+		try expectNoCrashReport(stem, ending: "SIGTERM to a session at rest at a breakpoint")
 	#endif
 	harness.discardStagedDir(staged)
 end 'ending a debug session stopped at a breakpoint leaves no macOS crash report'
