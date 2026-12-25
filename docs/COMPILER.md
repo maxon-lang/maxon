@@ -8643,7 +8643,10 @@ Code on the worker's stack may not park, and takes no stop: `switchToScheduler` 
 for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). On Linux the runtime makes
 its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
 clock of the vDSO (`clockGettime`), a `callhost`, and the clone that starts a process (`cloneChild`), since the child runs on its
-parent's stack until it executes.
+parent's stack until it executes. On every system but wasm32-wasi, the slow paths of the allocator that take the page heap's
+lock or the central record's (`lockHeap`, `runtime/pages.maxon`) go through `rt.onWorkerStack` too: no code takes them on a green
+thread's stack, as Go takes `mheap.lock` on the system stack alone, and no lock is taken under them
+(docs/internals/memory-allocator.md, "The locks of the slow paths").
 The door reads the thread's context, so only a thread of the runtime's may use it. The process that runs a program's C code is on
 Windows one of the runtime's own, whose main thread has a context. In one that C's own start-up began, as a Linux worker would be,
 the thread pointer is libc's, and its first word is no context: code that runs there may use neither door.

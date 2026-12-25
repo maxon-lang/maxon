@@ -1879,10 +1879,15 @@ let mutexTailWakePeriod = 16 as Count
 // as held (Go's m.locks), which a blocking call's entry requires to be none.
 function lock(record Count, offset Count)
 	locksHeldStep(1)
+	acquireLock(record, offset: offset)
+end 'lock'
+
+// acquireLock is lock with no count of it, for the exit claim, which a thread that fails takes under any lock it holds.
+function acquireLock(record Count, offset Count)
 	let v = __Raw.loadAcquire(record, offset: offset)
 	if (v and mutexLocked) == 0 and __Raw.compareExchange(record, offset: offset, expected: v, desired: v or mutexLocked) == v then return
 	lock2(record, offset: offset)
-end 'lock'
+end 'acquireLock'
 
 // unlock is Go's unlock, the door of unlock2: one compare-exchange from a word with no sleeper and no spinner.
 function unlock(record Count, offset Count)
@@ -1898,12 +1903,21 @@ function tryLock(record Count, offset Count) returns bool
 	return true
 end 'tryLock'
 
+// What a hold of the page heap's lock or of the central record's adds to the count of a thread's locks beside the one (lockHeap),
+// more than the thread's other locks ever come to.
+let heapLockHeld = 0x100000000 as Count
+
+let lockedUnderHeapLock = "runtime lock: a lock taken while the heap's lock is held"
+
 // locksHeldStep changes the count of the runtime's locks that the running thread holds (contextLocksOffset). A thread with no
-// context, which the system started, counts none.
+// context, which the system started, counts none. A thread that holds the page heap's lock or the central record's takes no
+// lock (pages.maxon).
 function locksHeldStep(change Count)
 	let context = __Raw.threadContext()
 	if context == 0 then return
-	__Raw.storeWord(context, offset: contextLocksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextLocksOffset), right: change))
+	let held = __Raw.loadWord(context, offset: contextLocksOffset)
+	if change == 1 and held >= heapLockHeld then lockFatal(lockedUnderHeapLock)
+	__Raw.storeWord(context, offset: contextLocksOffset, value: __Raw.wrappingAdd(held, right: change))
 end 'locksHeldStep'
 
 // bitsSet is whether a word that another thread writes, read with an acquire, holds any of the bits.
