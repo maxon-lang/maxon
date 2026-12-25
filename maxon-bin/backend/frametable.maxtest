@@ -104,6 +104,19 @@ type FrameRow
 				self.othersBelow.insert(op - 0x80, value: below)
 				continue 'instructions'
 			end 'saves'
+			// DW_CFA_offset_extended and restore_extended name the register in a byte of its own.
+			if op == 0x05 'savesAfter'
+				let number = target.readLittle(eh, at: at, width: 1)
+				let below = target.product(target.readLittle(eh, at: target.sum(at, b: 1), width: 1), b: wordBytes)
+				at = target.sum(at, b: 2)
+				self.othersBelow.insert(number, value: below)
+				continue 'instructions'
+			end 'savesAfter'
+			if op == 0x06 'restoresAfter'
+				_ = self.othersBelow.remove(target.readLittle(eh, at: at, width: 1))
+				at = target.sum(at, b: 1)
+				continue 'instructions'
+			end 'restoresAfter'
 			if op >= 0x40 or op == 0x02 or op == 0x03 'advances'
 				if op >= 0x40 'packed'
 					here = target.sum(here, b: op - 0x40)
@@ -172,18 +185,37 @@ function rowAt(eh ByteArray, arch ast.TargetArch, place Count) returns FrameRow
 	end 'entries'
 end 'rowAt'
 
-// Machine is what the test follows of the entry's instructions: the stack pointer and the frame pointer, where C's frame pointer and its return
-// address were stored, and whether the register of the return address still holds C's (arm64).
+// The registers that C keeps over a call on arm64, by the numbers that a table of frames gives them: x19 to x28, and d8 to d15.
+let arm64KeptNumbers = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 72, 73, 74, 75, 76, 77, 78, 79]
+
+// What lies where, by the number that a table of frames gives the register.
+typealias ByRegister = table.IntMap with Count
+
+// Machine is what the test follows of the entry's instructions: the stack pointer and the frame pointer, where C's frame pointer, its return
+// address and the other registers that it keeps were stored, whether the register of the return address still holds C's (arm64), and whether the
+// instruction before was a call. The frames of the runtime under a call push those registers and say of the frame register alone, so the frame
+// at the call has to say where C's values of them are.
 type Machine
 	var sp as Count
 	var pointer as Count
 	var pointerAt as Option with Count
 	var returnAt as Option with Count
 	var returnHeld as bool
+	var keptAt as ByRegister
+	var called as bool
 
 	static function atEntry() returns Machine
-		return Machine{sp: entrySp, pointer: callersPointer, pointerAt: Option.none, returnAt: Option.none, returnHeld: true}
+		return Machine{sp: entrySp, pointer: callersPointer, pointerAt: Option.none, returnAt: Option.none, returnHeld: true, keptAt: ByRegister.new(), called: false}
 	end 'atEntry'
+
+	// stored takes in a store of a pair of registers at the frame pointer (stp), whose numbers a table of frames counts from first on.
+	function stored(mutates self, word Count, first Count)
+		let units = (word shr 15) and 0x7F
+		let bytes = target.product(units if units < 64 else 128 - units, b: wordBytes)
+		let at = target.sum(self.pointer, b: bytes) if units < 64 else try self.pointer - bytes otherwise panic("a word below memory")
+		self.keptAt.insert(target.sum(first, b: word and 0x1F), value: at)
+		self.keptAt.insert(target.sum(first, b: (word shr 10) and 0x1F), value: target.sum(at, b: wordBytes))
+	end 'stored'
 end 'Machine'
 
 // expectFrame reads the frame of the table at a place, and holds that it gives the caller's stack pointer, frame pointer and return address from what
@@ -200,7 +232,23 @@ function expectFrame(eh ByteArray, arch ast.TargetArch, place Count, machine Mac
 	if start != callersSp then panic("the frame at {place} of {arch} starts at {start}, not at the caller's {callersSp}")
 	expectRegister(row.pointerBelow, stored: machine.pointerAt, held: machine.pointer == callersPointer, start: start, what: "the frame pointer", place: place)
 	expectRegister(row.returnBelow, stored: machine.returnAt, held: machine.returnHeld, start: start, what: "the return address", place: place)
+	if arch == ast.TargetArch.arm64 then expectKept(row, machine: machine, start: start, place: place)
 end 'expectFrame'
+
+// expectKept holds that each register that C keeps is told where it was stored, while that is not below the stack pointer, and is told at all
+// after a call.
+function expectKept(row FrameRow, machine Machine, start Count, place Count)
+	for number in arm64KeptNumbers 'registers'
+		if not row.othersBelow.has(number) 'unsaid'
+			if machine.called then panic("the frame at {place}, after a call, does not say where register {number} is")
+			continue 'registers'
+		end 'unsaid'
+		let told = try start - row.othersBelow.expect(number, what: "a rule") otherwise panic("a place below memory")
+		let at = try machine.keptAt.get(number) otherwise panic("the frame at {place} says that register {number} is stored, and it is not")
+		expectAtPlace(at, told: told, what: "register {number}", place: place)
+		if at < machine.sp then panic("the frame at {place} tells register {number} from below the stack pointer")
+	end 'registers'
+end 'expectKept'
 
 // expectRegister holds that what C had in a register of a number is where the row says: stored so far below the frame's start, or still there.
 function expectRegister(below Option with Count, stored Option with Count, held bool, start Count, what String, place Count)
@@ -297,7 +345,14 @@ test 'the frame of arm64 finds the caller of the slots from each instruction of 
 		while not left 'instructions'
 			expectFrame(found.eh, arch: ast.TargetArch.arm64, place: place, machine: machine, callersSp: entrySp)
 			let word = target.readLittle(found.code, at: place, width: 4)
-			if word == 0xA9BF7BFD 'push'
+			machine.called = word shr 26 == 0x25
+			if (word and 0xFFC003E0) == 0xA90003A0 'keeps'
+				// stp of two general registers at x29
+				machine.stored(word, first: 0)
+			end 'keeps' else if (word and 0xFFC003E0) == 0x6D0003A0 'keepsFloats'
+				// stp of two d registers at x29
+				machine.stored(word, first: 64)
+			end 'keepsFloats' else if word == 0xA9BF7BFD 'push'
 				// stp x29, x30, [sp, #-16]!
 				machine.sp = entrySp - 16
 				machine.pointerAt = Option.some(entrySp - 16)

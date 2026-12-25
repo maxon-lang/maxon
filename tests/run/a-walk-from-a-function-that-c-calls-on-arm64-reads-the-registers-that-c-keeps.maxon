@@ -1,0 +1,127 @@
+// A walk of the stack from a function that C calls reads, at the frame of the C that called, the registers that C keeps over a call as C left them,
+// though the frames of the runtime that lie between, in the worker, hold values of their own in them.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: foreigners
+// with: recorded_library
+// with: library_search
+// with: dylibs
+// with: arm64_callees
+// unsupported-targets: x64-windows, x64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> the walk found C's frame: true, and read: 5
+//> registers that read otherwise than C left them:
+
+#if os(macOS)
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 18 as CInt
+
+	let unwinder = "/usr/lib/libSystem.B.dylib"
+
+	// The name by which the unwinder gives a register of floating point, which its _Unwind_GetGR does not.
+	let floatReader = "unw_get_fpreg"
+
+	foreign type Walked has library [recordedLibraryName, unwinder]
+		foreign function mx_holds_registers(f Called, mutates seen Registers) returns CInt64
+		// It walks the stack and keeps what the registers hold at the frame of the function above.
+		foreign function mx_reads_registers() returns CInt
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+	end 'Walked'
+#else
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 6 as CInt
+
+	let unwinder = "libgcc_s.so.1"
+
+	let floatReader = "_Unwind_GetGR"
+
+	foreign type Walked has library [recordedLibraryName, unwinder, "libc.so.6", "libdl.so.2"]
+		foreign function mx_holds_registers(f Called, mutates seen Registers) returns CInt64
+		// It walks the stack and keeps what the registers hold at the frame of the function above.
+		foreign function mx_reads_registers() returns CInt
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+	end 'Walked'
+#endif
+
+// What C has in x19 to x28 and in d8 to d15 as it calls.
+let keptWords = [0x1919, 0x2020, 0x2121, 0x2222, 0x2323, 0x2424, 0x2525, 0x2626, 0x2727, 0x2828]
+
+let keptFloats = [0x0808, 0x0909, 0x1010, 0x1111, 0x1212, 0x1313, 0x1414, 0x1515]
+
+let wordRegisters = ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"]
+
+let floatRegisters = ["d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"]
+
+typealias Words = FixedArray with 10 CUint64
+
+typealias FloatBits = FixedArray with 8 CUint64
+
+typealias Frames = FixedArray with 21 CUint32
+
+// handlerFrames is what an image says of the frames that the walk passes in the library, which says nothing of its code: a CIE by which the frame
+// starts at x29 + 16, with the frame record below, an FDE of the function that walks, whose address C writes into words 8 and 9, an FDE of the
+// function that calls, whose address C writes into words 14 and 15 and whose frame starts at x29 + 160, and the end. macOS's unwinder reports a
+// frame only where something is said of it.
+function walkedFrames() returns Frames
+	return Frames from [20, 0, 0x78010001, 0x101D0C1E, 0x019E029D, 0, 20, 28, 0, 0, 48, 0, 28, 52, 0, 0, 204, 0, 0x9D01A00E, 0x00139E14, 0]
+end 'walkedFrames'
+
+// Registers is what mx_holds_registers is told, the functions of the unwinder, and what a walk reads.
+type Registers
+	let walks as ForeignPointer
+	let ip as ForeignPointer
+	let register as ForeignPointer
+	let floatRegister as ForeignPointer
+	let knows as ForeignPointer
+	let words as Words
+	let floats as FloatBits
+	let frames as Frames
+	let found as CInt64
+
+	static function by(consumes walks ForeignPointer, consumes ip ForeignPointer, consumes register ForeignPointer, consumes floatRegister ForeignPointer, consumes knows ForeignPointer) returns Self
+		return Self{walks: walks, ip: ip, register: register, floatRegister: floatRegister, knows: knows, words: Words.create(), floats: FloatBits.create(), frames: walkedFrames(), found: 0}
+	end 'by'
+end 'Registers'
+
+typealias Called = function(mutates Walked, CInt64) returns CInt64
+
+// calledByC walks from a later call of the worker. The frames between C and that walk are the runtime's, in the worker, which hold values of their own
+// in the registers that C keeps.
+function calledByC(mutates c Walked, n CInt64) returns CInt64
+	_ = try c.mx_reads_registers() otherwise panic("the walk failed")
+	return n
+end 'calledByC'
+
+function walked(mutates c Walked, mutates seen Registers) returns CInt64 throws ForeignError
+	return try c.mx_holds_registers(calledByC, seen: seen)
+end 'walked'
+
+function said(mutates c Walked)
+	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded) otherwise panic("no unwinder")
+	var seen = Registers.by(try c.dlsym(loaded, name: "_Unwind_Backtrace") otherwise panic("no walks"), ip: try c.dlsym(loaded, name: "_Unwind_GetIP") otherwise panic("no ip"), register: try c.dlsym(loaded, name: "_Unwind_GetGR") otherwise panic("no register"), floatRegister: try c.dlsym(loaded, name: floatReader) otherwise panic("no float register"), knows: try c.dlsym(loaded, name: "__register_frame") otherwise panic("no frames"))
+	let number = try walked(c, seen: seen) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+		return
+	end 'failed'
+	print("the walk found C's frame: {seen.found == 1}, and read: {number}\n")
+	print("registers that read otherwise than C left them:")
+	for (index, kept) in keptWords.enumerated() 'words'
+		if (try seen.words.get(index) otherwise panic("no word")) != kept then print(" {try wordRegisters.get(index) otherwise panic("no name")}")
+	end 'words'
+	for (index, kept) in keptFloats.enumerated() 'floats'
+		if (try seen.floats.get(index) otherwise panic("no float")) != kept then print(" {try floatRegisters.get(index) otherwise panic("no name")}")
+	end 'floats'
+	print("\n")
+end 'said'
+
+function main() returns ExitCode
+	let placed = recordedLibraryPlaced()
+	var c = try Walked.open() otherwise panic("a worker did not start")
+	said(c)
+	c.close()
+	recordedLibraryRemoved(placed)
+	return 0
+end 'main'

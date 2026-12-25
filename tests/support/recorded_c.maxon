@@ -9,11 +9,11 @@
 //     -fno-asynchronous-unwind-tables -ffunction-sections -c, and for arm64 --target=aarch64-linux-gnu -mcmodel=tiny with the same rest.
 // mx_gives_floats1, mx_gives_doubles1 and what addsSpills, addsRecordsGiven, addsSmallRecords and addsKeptAndLeft add are, and
 // mx_runs_on_a_small_stack and mx_on_a_small_stack, for Linux too, Apple clang 21.0.0's, as is the arm64 of mx_writes_an_instruction,
-// mx_walks_at_a_trap and mx_calls_with_traps.
+// mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds.
 // For macOS, run Apple clang 21.0.0 on the same file with `#define __errno_location __error` and `#define longjmp _longjmp`, which is
 // _setjmp's, before it and `__attribute__((weak))` on mx_writes_on, mx_runs_on_a_small_stack, mx_jumps_back, mx_walked,
-// mx_writes_an_instruction, mx_walks_at_a_trap and mx_calls_with_traps, whose addresses are then taken through words as other libraries'
-// are:
+// mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds, whose addresses are then taken
+// through words as other libraries' are:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
 // A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name,
@@ -211,6 +211,7 @@ export function recordedC() returns RecordedC
 	addsRecordsGiven(image)
 	addsSmallRecords(image)
 	addsKeptAndLeft(image)
+	addsKnownRegisters(image)
 	return image
 end 'recordedC'
 
@@ -1581,3 +1582,68 @@ function addsKeptAndLeft(mutates image RecordedC)
 	// }
 	image.addsApart("mx_jumps_out_as_it_takes_a_result", x64: ["4156534881ec080200004889fb488b0500000000<mx_kept>4989e64c8930488b3500000000<mx_jumps_back>bf0b000000ff1500000000<signal>4c89f7ff", "1500000000<_setjmp>b9f710000085c0751431c089c741be01000000be01000000ffd34c89f14889c84881c4080200005b415ec3"], arm64: ["fd7bbda9fc0b00f9fd030091f44f02a9ff0308d108000058<mx_kept>f4030091f30300aa60018052140100f901000058<mx_jumps_back>08000058<signal>", "00013fd608000058<_setjmp>e00314aa00013fd680000034e81e8252e003082a0800001429008052e8031faaf203092ae90313aae00312aa20013fd6e00312aa", "ff030891f44f42a9fc0b40f9fd7bc3a8c0035fd6"], apple: ["fc6fbda9f44f01a9fd7b02a9fd830091ff0308d108000090<mx_kept>f403009101000090<mx_jumps_back>080140f9<mx_kept>f30300aa60018052140100f9", "210040f9<mx_jumps_back>00000094<signal>e00314aa00000094<_setjmp>80000034e81e8252e003082a0800001429008052e8031faaf403092ae90313aa", "e00314aa20013fd6e00314aaff030891fd7b42a9f44f41a9fc6fc3a8c0035fd6"])
 end 'addsKeptAndLeft'
+
+// A walk from a function that C calls reads the registers that C keeps, at C's frame.
+function addsKnownRegisters(mutates image RecordedC)
+	// typedef struct { int (*walks)(int (*)(void *, void *), void *); uint64_t (*ip)(void *); uint64_t (*reg)(void *, int); int (*fpreg)(void *, int, double *); void (*knows)(void *); uint64_t x[10]; uint64_t d[8]; uint32_t frames[21]; int64_t found; } Registers;
+	// int64_t mx_calls_with_known_registers(int64_t (*f)(int64_t)), of an assembler's text for arm64, and on x64 a return of -4:
+	// 	stp x29, x30, [sp, #-160]!; mov x29, sp; stp x19, x20, [sp, #16]; stp x21, x22, [sp, #32]; stp x23, x24, [sp, #48]; stp x25, x26, [sp, #64]
+	// 	stp x27, x28, [sp, #80]; stp d8, d9, [sp, #96]; stp d10, d11, [sp, #112]; stp d12, d13, [sp, #128]; stp d14, d15, [sp, #144]; mov x9, x0
+	// 	mov x19, #0x1919; mov x20, #0x2020; mov x21, #0x2121; mov x22, #0x2222; mov x23, #0x2323; mov x24, #0x2424
+	// 	mov x25, #0x2525; mov x26, #0x2626; mov x27, #0x2727; mov x28, #0x2828; mov x10, #0x0808; fmov d8, x10
+	// 	mov x10, #0x0909; fmov d9, x10; mov x10, #0x1010; fmov d10, x10; mov x10, #0x1111; fmov d11, x10
+	// 	mov x10, #0x1212; fmov d12, x10; mov x10, #0x1313; fmov d13, x10; mov x10, #0x1414; fmov d14, x10
+	// 	mov x10, #0x1515; fmov d15, x10; mov x0, #5; blr x9; ldp d14, d15, [sp, #144]; ldp d12, d13, [sp, #128]
+	// 	ldp d10, d11, [sp, #112]; ldp d8, d9, [sp, #96]; ldp x27, x28, [sp, #80]; ldp x25, x26, [sp, #64]; ldp x23, x24, [sp, #48]; ldp x21, x22, [sp, #32]
+	// 	ldp x19, x20, [sp, #16]; ldp x29, x30, [sp], #160; ret
+	image.addsApart("mx_calls_with_known_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bb6a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096de90300aa332383d2140484d2352484d2564484d2", "776484d2988484d2b9a484d2dac484d2fbe484d21c0585d20a0181d24801679e2a2181d24901679e0a0282d24a01679e2a2282d24b01679e4a4282d24c01679e", "6a6282d24d01679e8a8282d24e01679eaaa282d24f01679ea00080d220013fd6ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9", "f35341a9fd7bcaa8c0035fd6"], apple: ["fd7bb6a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096de90300aa332383d2140484d2352484d2564484d2", "776484d2988484d2b9a484d2dac484d2fbe484d21c0585d20a0181d24801679e2a2181d24901679e0a0282d24a01679e2a2282d24b01679e4a4282d24c01679e", "6a6282d24d01679e8a8282d24e01679eaaa282d24f01679ea00080d220013fd6ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9", "f35341a9fd7bcaa8c0035fd6"])
+	// int mx_sees_a_frame(void *context, void *given) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	Registers *seen = given;
+	// 	if (seen->ip(context) - (uint64_t)mx_calls_with_known_registers >= 204) return 0;
+	// 	for (int i = 0; i < 10; i++) seen->x[i] = seen->reg(context, 19 + i);
+	// 	for (int i = 0; i < 8; i++)
+	// #ifdef __APPLE__
+	// 		seen->fpreg(context, 72 + i, (double *)&seen->d[i]);
+	// #else
+	// 		seen->d[i] = seen->reg(context, 72 + i);
+	// #endif
+	// 	seen->found = 1;
+	// 	return 0;
+	// #endif
+	// }
+	image.addsApart("mx_sees_a_frame", x64: ["b8fcffffffc3"], arm64: ["fd7bbca9280440f9f70b00f9fd030091f65702a9f44f03a9f30301aaf40300aa00013fd608000058<mx_calls_with_known_registers>080008cb1f2d03f1e8020054b5008052680a40f9a13a0011", "e00314aa00013fd6607a35f8b5060091bf3e00f121ffff54f5031faa76e2019117098052680a40f9a102172ae00314aa00013fd6c07a35f8b5060091bf2200f1", "21ffff5428008052688a00f9f44f43a9e0031f2af65742a9f70b40f9fd7bc4a8c0035fd6"], apple: ["f85fbca9280440f9f65701a9f44f02a9f30301aaf40300aafd7b03a9fdc3009100013fd608000090<mx_calls_with_known_registers>080140f9<mx_calls_with_known_registers>080008cb1f2d03f108030054b5008052680a40f9", "a13a0011e00314aa00013fd6607a35f8b5060091bf3e00f121ffff54f6031faa75e2019117098052680e40f9c102172ae00314aae20315aa00013fd6d6060091", "b5220091df2200f101ffff5428008052688a00f9fd7b43a9e0031f2af44f42a9f65741a9f85fc4a8c0035fd6"])
+	// int mx_reads_registers(void) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	Registers *seen = mx_kept;
+	// 	seen->walks(mx_sees_a_frame, seen);
+	// 	__asm__ volatile("" : : : "memory");
+	// 	return 0;
+	// #endif
+	// }
+	image.addsApart("mx_reads_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bbfa908000058<mx_kept>fd030091010140f9280040f900000058<mx_sees_a_frame>00013fd6e0031f2afd7bc1a8c0035fd6"], apple: ["fd7bbfa908000090<mx_kept>00000090<mx_sees_a_frame>fd030091080140f9<mx_kept>010140f9280040f9000040f9<mx_sees_a_frame>00013fd6e0031f2afd7bc1a8c0035fd6"])
+	// int64_t mx_holds_registers(int64_t (*f)(int64_t), Registers *seen) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	uint64_t walker = (uint64_t)mx_reads_registers, holder = (uint64_t)mx_calls_with_known_registers;
+	// 	seen->frames[8] = (uint32_t)walker;
+	// 	seen->frames[9] = (uint32_t)(walker >> 32);
+	// 	seen->frames[14] = (uint32_t)holder;
+	// 	seen->frames[15] = (uint32_t)(holder >> 32);
+	// 	mx_kept = seen;
+	// #ifdef __APPLE__
+	// 	seen->knows(seen->frames + 6);
+	// 	seen->knows(seen->frames + 12);
+	// #else
+	// 	seen->knows(seen->frames);
+	// #endif
+	// 	return mx_calls_with_known_registers(f);
+	// #endif
+	// }
+	image.addsApart("mx_holds_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bbea9f30b00f9f30300aafd03009108000058<mx_reads_registers>00000058<mx_calls_with_known_registers>09fd60d328d800b908fc60d320f000b920e002910a000058<mx_kept>29dc00b9291040f928f400b9410100f9", "20013fd6e00313aa01000058<mx_calls_with_known_registers>f30b40f9fd7bc2a820001fd6"], apple: ["f44fbea9fd7b01a908000090<mx_reads_registers>09000090<mx_calls_with_known_registers>080140f9<mx_reads_registers>290140f9<mx_calls_with_known_registers>f40300aa20400391fd430091f30301aa0afd60d328d800b928fd60d329f000b909000090<mx_kept>290140f9<mx_kept>", "2adc00b92a1040f928f400b9210100f940013fd6681240f960a2039100013fd6fd7b41a9e00314aaf44fc2a800000014<mx_calls_with_known_registers>"])
+end 'addsKnownRegisters'

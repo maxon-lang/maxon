@@ -138,25 +138,13 @@ function emitWindowsForeignSlots(mutates u CodeUnit)
 	padWithTraps(u, arch: x64Arch, start: start, until: foreignSlotCodeBytes)
 end 'emitWindowsForeignSlots'
 
-// keptByBoth is the registers of a class that a convention of C has a callee keep and that the internal convention keeps too, by their numbers in the
-// register file. The entry changes none of them, so its end loads none; it stores them because an unwinder that comes from the program's frames, which
-// are told by their frame pointers alone, finds C's values nowhere else.
-function keptByBoth(host RegMask, class RegClass) returns project.CountList
-	let kept = host and x64InternalCalleeSaved() and classMask(x64Arch, class: class)
-	var numbers = project.CountList.create(0)
-	for r in 0 upto target.x64RegisterFileSize 'registers'
-		if maskHas(kept, number: regNumOfCount(r)) then numbers.push(r)
-	end 'registers'
-	return numbers
-end 'keptByBoth'
-
 // emitSlotEntry writes the entry, which a stub calls: it is a callee of Win64 to C, and calls the runtime by the internal convention, which keeps
 // rbx, r12 to r15 and all of xmm6 to xmm15 as Win64 does. The two words of float modes are C's again at the end, whatever a function
 // that the program called in between made of them. It gives its unwind data.
 function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 	let start = u.asm.pos()
-	let vectors = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.xmm)
-	let words = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.gpr)
+	let vectors = keptByBoth(x64Arch, system: ast.TargetSystem.windows, class: RegClass.xmm)
+	let words = keptByBoth(x64Arch, system: ast.TargetSystem.windows, class: RegClass.gpr)
 	let vectorsAt = foreignFrameBytes as Count
 	let wordsAt = addCounts(vectorsAt, b: target.product(vectors.count(), b: xmmSlotBytes))
 	// The flags end at a multiple of 16, as the return address of C's call and its rbp, rsi and rdi lie between.
@@ -300,7 +288,7 @@ function emitSysVSlotEntry(mutates u CodeUnit) returns SlotFrameSteps
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPushed, past: x64RecordPushedPast))
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPointed, past: x64RecordPointedPast))
 	u.asm.clearDirection()
-	let kept = keptByBoth(x64LinuxHostCalleeSaved(), class: RegClass.gpr)
+	let kept = keptByBoth(x64Arch, system: ast.TargetSystem.linux, class: RegClass.gpr)
 	let used = addCounts(sysVSlotStateBytes, b: addCounts(foreignFrameBytes, b: target.product(kept.count(), b: wordBytes)))
 	// The frame record lies a word past a multiple of 16.
 	let below = try target.alignUp(addCounts(used, b: wordBytes), alignment: xmmSlotBytes) - wordBytes otherwise panic("backend: an entry without a frame")
