@@ -3195,10 +3195,37 @@
 		end 'childOutputCopy'
 
 		// What a run keeps from runLaunchOffset on Linux and macOS: the fds that the child puts in place of its standard streams
-		// (placeChildStreams), a word each in the order of the streams' numbers, and from runSystemOffset what the system's launch keeps.
+		// (placeChildStreams), a word each in the order of the streams' numbers, the list of the fds that it keeps besides them
+		// (keepInChild), or noKeptFds, and from runSystemOffset what the system's launch keeps.
 		let runChildStreamsOffset = runLaunchOffset
 
-		let runSystemOffset = (runChildStreamsOffset + standardStreams * wordBytes) as Count
+		let runKeptFdsOffset = (runChildStreamsOffset + standardStreams * wordBytes) as Count
+
+		let runSystemOffset = (runKeptFdsOffset + wordBytes) as Count
+
+		let noKeptFds = 0 as Count
+
+		// keepInChild names the fds that the child of a run not yet started keeps through every execve of its start, as Go's
+		// Cmd.ExtraFiles hands a child files besides its streams, their close-on-exec flag cleared in the child alone
+		// (forkAndExecInChild1): a list of their count and then each, the caller's, read until the start returns. Go renumbers them
+		// from 3; here each keeps its number, since the fds of Linux's reaper are among those. So each is above the standard streams,
+		// which every step places over, and closed on exec, so that no other run's child gets it. The child gets them open on exec.
+		function keepInChild(run Count, list Count)
+			for at in 1 upto __Raw.wrappingAdd(wordAt(list, offset: 0), right: 1) 'listed'
+				let fd = wordAt(list, offset: wordsBytes(at))
+				if fd < standardStreams or fdExecFlags(fd) != fdCloseOnExec then panic("a run's child can keep only an open fd above the standard streams that is closed on exec")
+			end 'listed'
+			__Raw.storeWord(run, offset: runKeptFdsOffset, value: list)
+		end 'keepInChild'
+
+		// aboveStreams is an fd, or a copy of it at 3 or above that is closed on exec where it is a standard stream's number (one this
+		// process had closed), the fd then closed; or -errno.
+		function aboveStreams(fd Count) returns Count
+			if failed(fd) or fd >= standardStreams then return fd
+			let copy = fdCopiedFrom(fd, lowest: standardStreams)
+			closeFd(fd)
+			return copy
+		end 'aboveStreams'
 
 		// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: openReadOnly is O_RDONLY, which is 0, with
 		// O_CLOEXEC. A stream of the child's that is none or discarded is the launch's copy of it, which stays open on exec.

@@ -86,15 +86,10 @@
 	// The place of the wait for the run on the list of the waits for reports of traced threads (traceRunListed).
 	let runTraceWaiterOffset = (runTreeWalkedOffset + wordBytes) as Count
 
-	// The list of the fds that the run's child keeps (keepInChild), or noKeptFds.
-	let runKeptFdsOffset = (runTraceWaiterOffset + traceWaiterBytes) as Count
-
 	// The signals that the run's child starts with blocked besides the program's own (blockInChild), or none.
-	let runBlockedOffset = (runKeptFdsOffset + wordBytes) as Count
+	let runBlockedOffset = (runTraceWaiterOffset + traceWaiterBytes) as Count
 
 	let runRecordBytes = (runBlockedOffset + wordBytes) as Count
-
-	let noKeptFds = 0 as Count
 
 	let pipeFdsBytes = 8
 
@@ -150,20 +145,6 @@
 	function relayFd(run Count, reaperEnd bool) returns Count
 		return pipeFd(fieldAt(run, offset: runRelayOffset), writeEnd: reaperEnd)
 	end 'relayFd'
-
-	// keepInChild names the fds that the child of a run not yet started keeps through every execve of its start, as Go's
-	// Cmd.ExtraFiles hands a child files besides its streams, their close-on-exec flag cleared in the child alone
-	// (forkAndExecInChild1): a list of their count and then each, the caller's, read until the start returns. Go renumbers them
-	// from 3; here each keeps its number, since the reaper's own fds are among those. So each is above the standard streams, which
-	// both steps place over, and closed on exec, so that no other run's child gets it. The child gets them open on exec.
-	function keepInChild(run Count, list Count)
-		for at in 1 upto __Raw.wrappingAdd(wordAt(list, offset: 0), right: 1) 'listed'
-			let fd = wordAt(list, offset: wordsBytes(at))
-			let flags = __Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags)
-			if fd < standardStreams or flags != linuxFdCloseOnExec then panic("a run's child can keep only an open fd above the standard streams that is closed on exec")
-		end 'listed'
-		__Raw.storeWord(run, offset: runKeptFdsOffset, value: list)
-	end 'keepInChild'
 
 	// blockInChild has the child of an attached run not yet started execute with a set of the standard signals blocked besides those that
 	// are in the program, for a child that takes them itself and lets them through once it can: one that comes before waits for it.
@@ -288,15 +269,6 @@
 		if fd == noFd then return stream
 		return fd
 	end 'reaperStream'
-
-	// aboveStreams is an fd, or a copy of it at 3 or above that is closed on exec where it is a standard stream's number (one this
-	// process had closed), the fd then closed; or -errno.
-	function aboveStreams(fd Count) returns Count
-		if failed(fd) or fd >= standardStreams then return fd
-		let copy = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: standardStreams)
-		closeFd(fd)
-		return copy
-	end 'aboveStreams'
 
 	// reaperVector is a new block of what the clone executes the reaper with: the address of /proc/self/exe's path in its first word,
 	// the vector of the reaper's arguments (linux_reaper.maxon) after it, and the texts they name after that. The child's program

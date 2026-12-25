@@ -319,8 +319,8 @@
 		var mask = 0 as Count
 		if not decimalRead(startWord(1 + reaperMaskIndex), valueAddress: __Raw.addressOf(mask)) then refuse(reaperRefusedMessage)
 		__Raw.storeWord32(fieldAt(run, offset: runRelayOffset), offset: pipeWriteEndOffset, value: relay)
-		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
-		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		_ = closeOnExec(relay)
+		_ = closeOnExec(program)
 		let untaken = takeStreams(run, given: reaperStreamsIndex)
 		if untaken != 0 then relayStartAndExit(run, relay: relay, pid: 0, errno: untaken)
 		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, given: mask or not standardSignals)
@@ -365,7 +365,7 @@
 
 	// fdOpen is whether an fd is open in this process.
 	function fdOpen(fd Count) returns bool
-		return fd != noFd and not failed(__Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags))
+		return fd != noFd and not failed(fdExecFlags(fd))
 	end 'fdOpen'
 
 	// startedRecord is the run record of a reaper or a launcher, which has the name that ps and /proc show (an image exec'd from
@@ -470,8 +470,8 @@
 	// keptAbove is an open fd, closed on exec, at 3 or above: the fd itself where it is above the standard streams, or else a copy of
 	// it, which the null device then replaces; or -errno.
 	function keptAbove(fd Count) returns Count
-		if fd < standardStreams then return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: standardStreams)
-		let flagged = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		if fd < standardStreams then return fdCopiedFrom(fd, lowest: standardStreams)
+		let flagged = closeOnExec(fd)
 		if failed(flagged) then return flagged
 		return fd
 	end 'keptAbove'

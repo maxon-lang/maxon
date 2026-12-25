@@ -106,7 +106,7 @@
 	function reopenStandardFds()
 		let path = cStringOf(nullDeviceName)
 		for fd in 0 upto 3 'fds'
-			let flags = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFd, arg3: 0))
+			let flags = fdExecFlags(fd)
 			if not failed(flags) then continue 'fds'
 			if errnoOf(flags) != macosEbadf then panic("cannot check a standard fd")
 			if checkedInt(__Raw.callImport3("open", arg1: path, arg2: macosOpenReadWrite, arg3: 0)) != fd 'unopened'
@@ -322,14 +322,10 @@
 		return 0
 	end 'storeCreatedTime'
 
-	// fdStatusFlags is an fd's status flags (F_GETFL) or -errno, which setFdStatusFlags sets (F_SETFL).
-	function fdStatusFlags(fd Count) returns Count
-		return checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetFlags, arg3: 0))
-	end 'fdStatusFlags'
-
-	function setFdStatusFlags(fd Count, flags Count)
-		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFlags, arg3: flags)
-	end 'setFdStatusFlags'
+	// fdControl is fcntl: what the command gives, or -errno.
+	function fdControl(fd Count, command Count, argument Count) returns Count
+		return checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: command, arg3: argument))
+	end 'fdControl'
 
 	// unblockSignals lets the signals of a set through to the running thread, and is whether the system took the mask.
 	function unblockSignals(set Count) returns bool
@@ -490,7 +486,7 @@
 	// Go's darwin fsync flushes the device cache for file data where supported. A rename needs the parent's directory entry synced.
 	function sysSync(fd Count, directory bool) returns Count
 		if not directory 'file'
-			let result = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlFullFsync, arg3: 0))
+			let result = fdControl(fd, command: macosFcntlFullFsync, argument: 0)
 			if not failed(result) or errnoOf(result) != macosEnotsup then return result
 		end 'file'
 		return checkedInt(__Raw.callImport1("fsync", arg1: fd))
@@ -762,7 +758,7 @@
 		end 'refused'
 		let buffer = allocUncounted(macosPathBytes)
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlGetPath, arg3: buffer))
+		let result = fdControl(fd, command: macosFcntlGetPath, argument: buffer)
 		closeFd(fd)
 		exitBlocking()
 		if failed(result) 'unnamed'
