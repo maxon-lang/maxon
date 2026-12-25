@@ -175,8 +175,7 @@ profiled form (`ir.heapProfileSwaps`), so no other build carries a branch of the
   profile's clock, and a bucket's first change after it saves its figures in use as its figures at the peak,
   so the peak costs O(1) a change.
 - **The file.** The exit door writes the `.mxheap` file (`heapProfileWriteFile`) from a room kept at the start,
-  with no allocation and no lock, since it runs on a fault's signal stack and where a stopped green thread has
-  `asyncPreemptStackBytes` of stack left.
+  with no allocation and no lock, since it runs on a fault's signal stack.
 
 ## Counters and leak checking
 

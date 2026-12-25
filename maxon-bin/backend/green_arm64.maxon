@@ -226,11 +226,10 @@ function emitArm64GreenStart(mutates u CodeUnit)
 	u.asm.arm64Brk()
 end 'emitArm64GreenStart'
 
-// The frame of rt.asyncPreempt: a word for each general register by its number, the flags, two words for each vector
-// register, which the stopped code may hold a 128-bit vector in, and at its top the word below the stack pointer the green thread was stopped at, which the stop
-// writes the address it was stopped at into before this runs (runtime's resumeAt) and rt.asyncPreempt branches through. The word below that is the
-// stopped code's x29, so that the two make a frame record, which x29 points at while the code it calls runs, and a walk of
-// the frames goes on through it to the stopped code.
+// The frame of rt.asyncPreempt: a word for each general register by its number, the flags, and at its top the word below the stack pointer
+// the green thread was stopped at, which the stop writes the address it was stopped at into before this runs (runtime's resumeAt) and
+// rt.asyncPreempt branches through. The word below that is the stopped code's x29, so that the two make a frame record, which x29 points
+// at while the green thread is switched away, and a walk of the frames goes on through it to the stopped code.
 let preemptGeneralSlots = 31
 
 let preemptLinkSlot = 30
@@ -239,26 +238,30 @@ let preemptRecordRegister = 29
 
 let preemptFlagsDisp = 248
 
-let preemptVectorsDisp = 256
+let preemptRecordDisp = 256
 
 let preemptVectorCount = 32
 
 let preemptVectorBytes = 16
 
-let preemptRecordDisp = 768
-
 // emitArm64AsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops resumes in, with the stack pointer
 // it was stopped at: the stopped code is in the middle of whatever it was doing and may be using any register, so this
 // saves the flags and every register but the stack pointer, x15, which no code but this keeps a value in, and x18, which
-// no code writes, calls the code that contextPreemptCodeOffset of the thread's context names with the context, which parks
-// the green thread and comes back when it runs again, perhaps on another thread, and branches to where it was stopped with
-// every register as it was. Nothing keeps a value below the stack pointer, so the frame overwrites nothing.
+// no code writes, switches to the thread's scheduler as x64's does, and branches to where it was stopped with every register as it
+// was. Nothing keeps a value below the stack pointer, so the frame overwrites nothing.
+//
+// The vector registers, which the stopped code may hold 128-bit vectors in, take twice the room of all the rest, so they are saved in
+// the thread's block (threadBlockVectorsOffset), as Go's asyncPreempt saves them in its P's (xRegPerP.scratch), and never on the
+// stopped stack. The thread's and not the processor's, which the monitor may have taken: a changed return may lead into a bracketed call,
+// which only the scheduler finds out. The scheduler moves them to a room of the green thread's as it takes the stop, and to the block of the thread that
+// the green thread goes on on (runtime's keepStopped and resumeStopped), where this loads them. No other code of the thread touches the
+// block's room between, since a stop lands in the program's code alone. It is zeroed once it is loaded, as nothing else would: what is
+// left below a stack pointer rt.stackWipe zeroes, and a register may hold a secret.
 function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let resume = arm64ResumeRegister
 	let resumeDisp = arm64Disp(target.asyncPreemptArm64FrameBytes - wordBytes)
-	let vectorsEnd = arm64Disp(preemptVectorsDisp + preemptVectorCount * preemptVectorBytes)
 	let generalsEnd = arm64Disp(preemptGeneralSlots * wordBytes)
-	if vectorsEnd > preemptRecordDisp or preemptRecordDisp + wordBytes != resumeDisp or generalsEnd > preemptFlagsDisp 'layout'
+	if preemptFlagsDisp + wordBytes != preemptRecordDisp or preemptRecordDisp + wordBytes != resumeDisp or generalsEnd > preemptFlagsDisp or preemptVectorCount * preemptVectorBytes != preemptVectorsBytes 'layout'
 		panic("backend: rt.asyncPreempt's frame does not hold every register")
 	end 'layout'
 	if preemptRecordDisp - preemptLinkSlot * wordBytes != target.asyncPreemptArm64LinkBelowRecordBytes then panic("backend: rt.asyncPreempt keeps x30 {preemptRecordDisp - preemptLinkSlot * wordBytes} bytes below its frame record, and asyncPreemptArm64LinkBelowRecordBytes says {target.asyncPreemptArm64LinkBelowRecordBytes}")
@@ -273,22 +276,24 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	end 'saveGprs'
 	encodeArm64MrsNzcv(u.asm.code, dest: resume)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: preemptFlagsDisp, src: resume)
-	for n in 0 upto preemptVectorCount 'saveVectors'
-		u.asm.arm64StoreVectorWhole(target.Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes), n: n)
-	end 'saveVectors'
 	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(preemptRecordDisp), src: target.Arm64Register.x29)
 	u.asm.arm64AddImm(target.Arm64Register.x29, src: target.Arm64Register.sp, value: arm64Disp(preemptRecordDisp))
 	// A walk of a program finds the stopped code inside this prologue by the two rows its sidecar carries, so the code must
 	// keep to them.
 	let prologue = describeWrittenFrame(u, start: start, size: target.asyncPreemptArm64FrameBytes)
 	if prologue != target.asyncPreemptArm64PrologueBytes then panic("backend: rt.asyncPreempt's prologue is {prologue} bytes, and asyncPreemptArm64PrologueBytes says {target.asyncPreemptArm64PrologueBytes}")
-	emitArm64LoadContext(u, system: system, dst: resume)
-	u.asm.arm64Mov(arm64ArgWord(), src: resume)
-	u.asm.arm64Load(resume, base: resume, disp: arm64Disp(contextPreemptCodeOffset))
-	u.asm.arm64CallRegister(resume)
+	emitArm64VectorsRoom(u, system: system)
+	for n in 0 upto preemptVectorCount 'saveVectors'
+		u.asm.arm64StoreVectorWhole(arm64AskedVectors, disp: arm64Disp(n * preemptVectorBytes), n: n)
+	end 'saveVectors'
+	emitArm64SwitchAsked(u)
+	emitArm64VectorsRoom(u, system: system)
 	for n in 0 upto preemptVectorCount 'loadVectors'
-		u.asm.arm64LoadVectorWhole(n, base: target.Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes))
+		u.asm.arm64LoadVectorWhole(n, base: arm64AskedVectors, disp: arm64Disp(n * preemptVectorBytes))
 	end 'loadVectors'
+	for i in 0 upto preemptVectorsBytes / wordBytes 'zeroVectors'
+		u.asm.arm64Store(arm64AskedVectors, disp: arm64Disp(i * wordBytes), src: arm64ZeroRegister)
+	end 'zeroVectors'
 	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: preemptFlagsDisp)
 	encodeArm64MsrNzcv(u.asm.code, src: resume)
 	for r in 0 upto preemptGeneralSlots 'loadGprs'
@@ -306,6 +311,35 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	if epilogue != target.asyncPreemptArm64EpilogueBytes then panic("backend: rt.asyncPreempt's epilogue is {epilogue} bytes, and asyncPreemptArm64EpilogueBytes says {target.asyncPreemptArm64EpilogueBytes}")
 	u.setSectionStack(target.asyncPreemptArm64FrameBytes)
 end 'emitArm64AsyncPreempt'
+
+// The registers in which rt.asyncPreempt, once it has saved the general ones, saves the vector ones and makes the switch: the thread's
+// context, the room of the vector registers in the thread's block, and the words it moves.
+let arm64AskedContext = target.Arm64Register.x9
+
+let arm64AskedVectors = target.Arm64Register.x10
+
+let arm64AskedWord = target.Arm64Register.x11
+
+// emitArm64VectorsRoom reads the running thread's context into arm64AskedContext and has arm64AskedVectors address the room of the
+// vector registers in its block.
+function emitArm64VectorsRoom(mutates u CodeUnit, system ast.TargetSystem)
+	emitArm64LoadContext(u, system: system, dst: arm64AskedContext)
+	u.asm.arm64Load(arm64AskedVectors, base: arm64AskedContext, disp: arm64Disp(contextSchedSwitchOffset))
+	u.asm.arm64AddImm(arm64AskedVectors, src: arm64AskedVectors, value: arm64Disp(threadBlockVectorsOffset))
+end 'emitArm64VectorsRoom'
+
+// emitArm64SwitchAsked is emitSwitchAsked on arm64, with the thread's context in arm64AskedContext.
+function emitArm64SwitchAsked(mutates u CodeUnit)
+	u.asm.arm64Load(arm64AskedWord, base: arm64AskedContext, disp: arm64Disp(contextGreenOffset))
+	u.asm.arm64AddImm(arm64AskedWord, src: arm64AskedWord, value: arm64Disp(greenSwitchOffset))
+	u.asm.arm64Store(arm64AskedContext, disp: arm64Disp(contextSwitchFromOffset), src: arm64AskedWord)
+	u.asm.arm64Load(arm64AskedWord, base: arm64AskedContext, disp: arm64Disp(contextSchedSwitchOffset))
+	u.asm.arm64Store(arm64AskedContext, disp: arm64Disp(contextSwitchToOffset), src: arm64AskedWord)
+	u.asm.arm64MovImm(arm64AskedWord, value: intentAsked)
+	u.asm.arm64Store(arm64AskedContext, disp: arm64Disp(contextIntentOffset), src: arm64AskedWord)
+	u.asm.arm64AddImm(arm64ArgWord(), src: arm64AskedContext, value: arm64Disp(contextSwitchFromOffset))
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtStackSwitch))
+end 'emitArm64SwitchAsked'
 
 // emitArm64ReturnPreempt is emitReturnPreempt on arm64, where the code that returned did so through x30, which held this code's address.
 // It works in the encoder's scratch registers alone, which hold nothing where a call returns, and gives x30 the address the return had,
