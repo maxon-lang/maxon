@@ -8580,6 +8580,7 @@ are a `Count`:
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
+| `__Raw.runningStackRecord()` | `rt.runningStackRecord`: the address of the record of the stack in use (see "The record of the running stack"), which a test holds to the stack that it runs on |
 
 An operand that the machine takes as an immediate, or the frame as a size, is a constant inside the bounds its row of
 `maxon-bin/ast/builtins_raw.tsv` states with the `constant` fact: the lane of `vectorWord`, the amount of a shift or of
@@ -8625,7 +8626,7 @@ from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize
 **The worker's stack.** An import's call and a `callhost` go through `rt.hostCall`, and a function that the runtime gives to
 `__Raw.onWorkerStack` runs through `rt.onWorkerStack` (`maxon-bin/backend/workerstack.maxon`; Go's `asmcgocall` and
 `systemstack`). Both are one door: where the caller is on the running green thread's stack, the code is called on the stack that
-the thread had when it switched to the green thread (the switch record of its block), so a library's code never runs on a green
+the thread had when it switched to the green thread (`contextSwitchOffset`'s record), so a library's code never runs on a green
 thread's stack, whatever depth it needs. On any other stack the door calls where it stands: the thread's own stack, that of a call
 that left a green thread's already (a callback of the system, or a function on the worker's stack that calls the system), a
 signal's, a thread with no context, and every call of a program without the scheduler. The door decides by its frame's address
@@ -8638,7 +8639,8 @@ needs no signature. It keeps for its caller what the internal convention keeps a
 On Windows the TEB's bounds of the running stack go with the stack pointer both ways, as in `rt.stackSwitch`: the kernel grows
 whichever stack runs by them, a DLL's function probes its frame from the limit, and the dispatch of an exception refuses a frame
 outside them. The door's frame on the worker's stack is a frame record over the return of the switch that left that stack, so the
-chain of `rbp` leads up that stack to the thread's start.
+chain of `rbp` leads up that stack to the thread's start. The word for the running stack goes with the stack pointer both ways too
+("The record of the running stack", below).
 Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does on g0, an ask waits
 for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). On Linux the runtime makes
 its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
@@ -8691,10 +8693,11 @@ the stub and the String routines (see "The ASCII bit"), which then passes the ex
 that exits with the leak report and 99 when
 a box is live, and gives the code back otherwise. Behaviour, exit codes and messages are maxon's runtime's.
 
-**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot. Before
-`main` the stub takes it with `TlsAlloc`, first of all, panics when it is not one of the TEB's 64 inline slots (as
-maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps its offset in the TEB's slot array in
-`g.tlsOffset`, and stores the main thread's context, the global `g.mainContext`, in that slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that `TlsAlloc` is the one call into the system the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
+**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot, and the
+word for the running stack in a second ("The record of the running stack", below). Before
+`main` the stub takes both with `TlsAlloc`, first of all, panics when either is not one of the TEB's 64 inline slots (as
+maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps the first's offset in the TEB's slot array in
+`g.tlsOffset` and the second's from the TEB's start in `g.tlsStackOffset`, and stores the main thread's context, the global `g.mainContext`, in its slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that the calls of `TlsAlloc` are the only ones into the system that the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
 the scheduler needs it too, since the heap is the thread's. Then it calls `rt.runMain` (see "Main with or without the
 scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
 context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
@@ -8707,7 +8710,7 @@ record, a pooled stack and a thread's block.
 makes `fs` point at `g.tlsSlot`, which holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
 thread to a stack of the same 256 MB reserve that a worker has (`mmap` with `MAP_NORESERVE`, its lowest page the guard), since
 the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, stores the
-context in the stack's top word and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
+context in a word at the stack's top, below the one of the word for the running stack, and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
 (`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
 word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
 `workerMain` with the word it finds at its stack pointer. When that returns it stores `threadEndGone` in the context
@@ -8720,8 +8723,8 @@ processors by its affinity mask (`sched_getaffinity`), as maxon's does. The proc
 
 **Green threads.** The compiler holds what green threads need of it, and the runtime schedules them (`runtime/README.md`,
 "The scheduler and Go's"). A thread's context is Go's M, the OS thread: beside its scheduler, the link of every such
-thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
-switch record of its scheduler, Go's g0, the room its clock and its take of events go through, its sema, the link of the
+thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, the switch record of its own stack, on
+which its scheduler runs (Go's g0; `contextSwitchOffset`), the stack record of its handlers (`contextHandlerRecordOffset`), its block (the room its clock and its take of events go through, its sema, the link of the
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code that the
 preemption signal calls, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
@@ -8729,17 +8732,17 @@ preemption signal calls, the processor it is handed, the idle list's link, and t
 system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorkerStack` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
-next one made takes the context. `contextBytes` is 32 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+next one made takes the context. `contextBytes` is 74 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the two doors of "The worker's stack"), each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
   the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, on Windows
   also the TEB's bounds of the running stack (StackBase, StackLimit and DeallocationStack, which the kernel grows a stack
-  and raises its overflow by), loads the second's, and returns on its stack with the first record: to the switch that
+  and raises its overflow by), loads the second's, puts its stack record in use, and returns on its stack with the first record: to the switch that
   left it, or to `rt.greenStart` on a stack that has not run. A switch is a call to the code that makes it, so it keeps
   what a call keeps and no more, as maxon's `__gt_context_switch` does; the switch record's layout (`switch*Offset`) is
-  held to the convention's kept registers when the stub is written.
+  held to the convention's kept registers when the stub is written. x28 is none of them on arm64: the switch sets it.
 - `rt.greenStart` calls the code in r12 with the word in rbx, which the runtime seeds a new stack's record with.
 - `rt.asyncPreempt` is where the monitor makes a green thread it stops resume (Go's `asyncPreempt`): it saves the flags and
   every register, switches to the thread's scheduler by `rt.stackSwitch` with `intentAsked`, and, once it is switched back to, goes on at
@@ -8774,6 +8777,31 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
   would leave it. The link holds what it takes of the stack to `asyncPreemptStackBytes` too.
+
+**The record of the running stack.** Each stack that compiled code runs on has a *stack record* (the `stackRecord` rows of
+`maxon-bin/backend/abi.tsv`): the limit that the stack pointer of a function may not pass, the bounds of the area that the objects of a
+function whose address leaves it are to lie in, and the stack's top with the class of its size. One word of each thread, the word for the
+running stack, holds the address of the record of the stack in use, so that code finds what bounds it with no look at its thread's
+context (`maxon-bin/backend/stackrecord.maxon`). Nothing reads the word or a record yet, and every field is 0.
+
+- **The records.** A switch record starts with the stack record of its stack, so the two have one address: a green thread's is in its
+  own record, and the one of a thread's own stack in the thread's context, from the thread's start on, with a scheduler or without
+  one. A context has a second stack record, which is in use while a handler that the system called on the thread runs the
+  runtime's code: a signal's on the thread's signal stack, and on Windows a vectored handler's on the stack that failed. It is a record of
+  its own there too, since the handler's CONTEXT lies on that stack, which nothing may move meanwhile. `g.contextlessRecord` serves the
+  dump's handler on a thread that has no context.
+- **The word** is on x64 Linux the one past the context at `fs`, read and written by one instruction; on x64 Windows a second
+  thread-local slot of the TEB, by its offset in `g.tlsStackOffset`; and on arm64 the register x28, which the allocator gives no value,
+  the convention between functions does not name and no switch record holds.
+- **Who writes it** is the code that takes the stack pointer to another stack, and no other: `rt.stackSwitch`, the two doors of "The
+  worker's stack", the entry, `rt.threadStart`, and the handlers of signals and of faults. It names the stack that the stack pointer is
+  on wherever compiled code can run. A switch, and a door on its way out, write it right after they load the stack pointer; a door on its
+  way back writes it right before; the one instruction between the two is the stub's, where the monitor stops no green thread. A handler
+  on x64 Linux keeps the word that it found on its stack and gives it back as it returns, whatever the signal stopped, another handler
+  among it, and so does a door in its frame. On arm64 the kernel gives x28 back with the other registers.
+- **C on arm64** keeps x28 across a call as it keeps any register that AAPCS64 has a callee keep, but may have a value of its own in it
+  while it runs. So what the system enters sets x28 first, and macOS's `rt.threadStart` gives pthread's back. `rt.asyncPreempt` neither
+  saves nor loads it: the switch that has the stopped green thread go on, on whatever thread, sets it.
 
 **A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
 return address of its call of `rt.stackSwitch`: 400 bytes on x64 and 288 on arm64, under the 800 that Go keeps below a goroutine's stack

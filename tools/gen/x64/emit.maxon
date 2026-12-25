@@ -53,6 +53,7 @@ function operandText(o Operand) returns String
 		none gives panic("x64: an indexed operand with no scale")
 	end 'scale'
 	if o.kind == Kind.rip then return "[rip + disp]"
+	if o.kind == Kind.absolute then return "[disp]"
 	return o.name.clone()
 end 'operandText'
 
@@ -167,7 +168,7 @@ type FieldRegisters
 			end 'mem' else if o.kind == Kind.memIndex 'memIndex'
 				out.rm = "base"
 				out.index = "index"
-			end 'memIndex' else if o.kind != Kind.rip 'reg'
+			end 'memIndex' else if o.kind == Kind.reg 'reg'
 				out.rm = o.name.clone()
 			end 'reg'
 		end 'rm'
@@ -245,6 +246,7 @@ function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	if rm.kind == Kind.mem then return "{b}\twriteMem(code, regBits: {regBits}, base: base, disp: disp)\n"
 	if rm.kind == Kind.memIndex then return "{b}\twriteMemIndex(code, regBits: {regBits}, base: base, index: index, scaleBits: {try scaleBits(rm.scale, line: f.core.line)}, disp: disp)\n"
 	if rm.kind == Kind.rip then return "{b}\twriteModRmRip(code, regBits: {regBits})\n\twriteImm32(code, value: disp)\n"
+	if rm.kind == Kind.absolute then return "{b}\twriteModRmAbsolute(code, regBits: {regBits})\n\twriteImm32(code, value: disp)\n"
 	panic("x64: form {f.core.name} has an r/m operand of no register or memory kind")
 end 'emitModRm'
 
@@ -377,6 +379,7 @@ function machineArg(f Form, o Operand) returns String
 	if o.kind == Kind.reg and o.access.holds(insn.Access.read) then return f.core.useLetter(o.name)
 	if o.kind == Kind.reg then return "a"
 	if o.kind == Kind.rip or o.kind == Kind.rel32 then return "0"
+	if o.kind == Kind.absolute then return "aux"
 	if o.kind == Kind.cond then return "cond"
 	if o.kind == Kind.imm64 then return "imm"
 	return "try imm as {Immediate.of(o.kind).ty} otherwise panic(\"backend: the immediate of {f.core.name} does not fit it\")"

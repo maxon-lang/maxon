@@ -1,0 +1,95 @@
+// What tests/runtime cannot show of the word for the running stack: the dump's handler on a thread that has no context, which no thread of
+// the runtime's is. The handler is called here as the kernel calls it, by a program of the stub's code alone.
+
+let dumped = "test.dumped"
+
+let dumpScheduler = "test.dumpScheduler"
+
+// foundWord is what the word for the running stack holds where the signal comes.
+let foundWord = 0x7100
+
+// newDumpProgram is a program's unit, at its entry, whose main context names a scheduler. The running thread's word past its thread pointer
+// is the second of g.tlsSlot.
+function newDumpProgram() returns CodeUnit
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	for rt in [ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtContextlessRecord] as ir.RtList 'globals'
+		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
+	end 'globals'
+	u.defineData(dumpScheduler, size: addCounts(schedDumpCodeOffset, b: wordBytes))
+	return u
+end 'newDumpProgram'
+
+// dumpProgram calls rt.dumpHandler on a thread whose slot holds no context, and exits with 0 where the code that it called ran with
+// g.contextlessRecord in use and the word is given back after it.
+function dumpProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	var u = newDumpProgram()
+	let fail = u.asm.newLabel()
+	u.asm.andImm(rsp, imm: -x64StackAlignment)
+	u.asm.movImm(rdi, imm: linuxArchSetFs)
+	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	stubSyscall(u, number: linuxSysArchPrctl)
+	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.leaSymbol(rax, symbol: dumpScheduler)
+	u.asm.store(rcx, disp: imm32Of(contextSchedulerOffset), src: rax)
+	u.asm.leaSymbol(rcx, symbol: dumped)
+	u.asm.store(rax, disp: imm32Of(schedDumpCodeOffset), src: rcx)
+	u.asm.movImm(rax, imm: foundWord)
+	emitX64SetStackWord(u, system: system, record: rax, scratch: rcx)
+	u.asm.callSymbol(dumpSymbol())
+	emitX64LoadStackWord(u, system: system, dst: rax)
+	expectHeld(u, held: rax, word: foundWord, fail: fail)
+	expectHeld(u, held: target.X64Register.rbx, word: 1, fail: fail)
+	u.asm.movImm(x64SystemArg(system, index: 0), imm: 0)
+	emitExit(u, system: system)
+	u.asm.bind(fail)
+	u.asm.movImm(x64SystemArg(system, index: 0), imm: 1)
+	emitExit(u, system: system)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(dumped, instance: false)
+	let left = u.asm.newLabel()
+	expectRecord(u, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord), at: 0, fail: left)
+	u.asm.movImm(target.X64Register.rbx, imm: 1)
+	u.asm.bind(left)
+	u.asm.ret()
+	emitX64DumpHandler(u)
+	return u
+end 'dumpProgram'
+
+// arm64DumpProgram is dumpProgram on arm64, whose handler leaves x28 as it is: the return from a signal gives it back.
+function arm64DumpProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	let x11 = target.Arm64Register.x11
+	let x12 = target.Arm64Register.x12
+	let x19 = target.Arm64Register.x19
+	var u = newDumpProgram()
+	let fail = u.asm.newLabel()
+	encodeArm64MsrTpidr(u.asm.code, src: arm64ZeroRegister)
+	u.asm.arm64Address(x11, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Address(x12, symbol: dumpScheduler)
+	u.asm.arm64Store(x11, disp: arm64Disp(contextSchedulerOffset), src: x12)
+	u.asm.arm64Address(x11, symbol: dumped)
+	u.asm.arm64Store(x12, disp: arm64Disp(schedDumpCodeOffset), src: x11)
+	u.asm.arm64CallSymbol(dumpSymbol())
+	arm64Expect(u, held: x19, word: 1, fail: fail)
+	u.asm.arm64MovImm(arm64StubArg(0), value: 0)
+	emitArm64Exit(u, system: system)
+	u.asm.bind(fail)
+	u.asm.arm64MovImm(arm64StubArg(0), value: 1)
+	emitArm64Exit(u, system: system)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(dumped, instance: false)
+	let left = u.asm.newLabel()
+	arm64ExpectRecord(u, symbol: ir.rtSymbol(ir.Rt.rtContextlessRecord), at: 0, fail: left)
+	u.asm.arm64MovImm(x19, value: 1)
+	u.asm.bind(left)
+	u.asm.arm64Ret()
+	emitArm64DumpHandler(u, system: system)
+	return u
+end 'arm64DumpProgram'
+
+test 'the handler of a dump runs with g.contextlessRecord in use on a thread that has no context, and gives the word that it found back'
+	runStubProgram(dumpProgram, arm64: arm64DumpProgram, name: "maxon_contextless_dump")
+end 'the handler of a dump runs with g.contextlessRecord in use on a thread that has no context, and gives the word that it found back'
