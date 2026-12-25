@@ -1653,6 +1653,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 12:44:07 | 3cdaf583 | A parallel loop that changes its elements holds the array against every read and every older borrow | 455708 | 8681 | 7266 | 7314 | 21541988 | 1696.7 | 1787.3 | eric-pc x64-windows | Lint +61.8% since f6d02133 | 4417 | 104979 | 3.4 | 0.9 | 1.5 | 31604 | — | 213927771349 (index 92.560770, 176f8e37) |
 | 2026-12-25 13:06:13 | fba7a477 | The case of a worker's section on macOS takes no other region for it | 455713 | 8501 | 7352 | 7169 | 21542308 | 1700.9 | 1787.3 | eric-pc x64-windows | Lint +59.3% since f6d02133 | 4394 | 105022 | 0.4 | 2.2 | 1.4 | 31132 | — | 213708748980 (index 92.534586, 3cdaf583) |
 | 2026-12-25 13:35:40 | 0c86df8d | What macOS says of a file's signature is compiled for macOS alone in the tests | 455713 | 8467 | 7446 | 7179 | 21542308 | 1683.9 | 1766.2 | eric-pc x64-windows | Lint +59.2% since f6d02133 | 4368 | 105022 | 2.0 | 0.9 | 1.2 | 31096 | — | 213831743657 (index 92.671073, fba7a477) |
+| 2026-12-25 13:43:29 | 742453be | gate land --earlier lints the support files that the landing changes | 455713 | 8608 | 7273 | 7191 | 21542308 | 1678.7 | 1765.6 | eric-pc x64-windows | Lint +58.9% since f6d02133 | 4412 | 105022 | 2.8 | 0.2 | 1.3 | 31039 | — | 213793717897 (index 92.562339, 0c86df8d) |
 
 ## Accepted rises
 
@@ -2465,6 +2466,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 12:44:07 | 3cdaf583 | eric-pc x64-windows | 6 | 49390782 | 10725.7 | 15484 | 1109.7 | 1.998 | 2.50 | 1.94 | — | 32818563 | 2.000 |
 | 2026-12-25 13:06:13 | fba7a477 | eric-pc x64-windows | 6 | 49391669 | 10725.8 | 13953 | 1114.0 | 1.998 | 2.23 | 1.85 | — | 32818563 | 2.000 |
 | 2026-12-25 13:35:40 | 0c86df8d | eric-pc x64-windows | 6 | 49391669 | 10725.8 | 13984 | 1110.4 | 1.998 | 1.86 | 1.78 | — | 32818563 | 2.000 |
+| 2026-12-25 13:43:29 | 742453be | eric-pc x64-windows | 6 | 49391669 | 10725.8 | 13875 | 1120.2 | 1.998 | 2.18 | 1.80 | — | 32818563 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
