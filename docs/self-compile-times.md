@@ -1704,6 +1704,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 20:55:07 | a440767e | CI runs the corpus of x64 Windows and x64 Linux in two halves, and a run that lost a lane is not green | 459327 | 8866 | 7747 | 7348 | 21813092 | 1692.2 | 1779.7 | eric-pc x64-windows | Lint +64.3% since f6d02133 | 4495 | 106406 | 1.5 | 3.5 | 0.4 | 32384 | — | 216826181683 (index 93.561435, 214d3d05) |
 | 2026-12-25 21:06:33 | f04a5602 | bench: spawn-reply sets a Go program that does the work of spawn-many's Maxon program against it | 459327 | 8737 | 7632 | 7384 | 21813092 | 1693.6 | 1781.3 | eric-pc x64-windows | Lint +65.6% since f6d02133 | 4569 | 106406 | 1.4 | 2.3 | 1.2 | 32637 | — | 216748529277 (index 93.508211, a440767e) |
 | 2026-12-25 21:18:47 | 710e9f4e | The program that is detached while it starts threads holds them in the open of a FIFO | 459327 | 8823 | 7588 | 7366 | 21813092 | 1696.3 | 1783.1 | eric-pc x64-windows | Lint +64.3% since f6d02133 | 4530 | 106406 | 4.3 | 0.4 | 1.5 | 32396 | — | 216461559602 (index 93.582974, f04a5602) |
+| 2026-12-25 22:03:26 | a0bfb39d | CI compiles for the targets that a host does not run in two jobs on x64 Linux and x64 Windows | 459327 | 8617 | 7453 | 7300 | 21813092 | 1691.8 | 1780.4 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4466 | 106406 | 4.0 | 0.5 | 1.3 | 31542 | — | 216609462409 (index 93.686092, 710e9f4e) |
 
 ## Accepted rises
 
@@ -2567,6 +2568,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 20:55:07 | a440767e | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14562 | 1112.9 | 1.998 | 2.05 | 1.83 | — | 32888713 | 2.000 |
 | 2026-12-25 21:06:33 | f04a5602 | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 16578 | 1109.9 | 1.998 | 1.94 | 1.83 | — | 32888713 | 2.000 |
 | 2026-12-25 21:18:47 | 710e9f4e | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14468 | 1115.3 | 1.998 | 2.22 | 1.85 | — | 32888713 | 2.000 |
+| 2026-12-25 22:03:26 | a0bfb39d | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14062 | 1119.4 | 1.998 | 1.92 | 1.79 | — | 32888713 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
