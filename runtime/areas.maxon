@@ -226,14 +226,14 @@ let moveStacksRoomBytes = 32 as Count
 	end 'freeAreaBlocks'
 
 	// startArea gives the stack of a green thread that is to run its area, the block in its record.
-	function startArea(g Count, moves bool)
+	function startArea(context Count, g Count)
 		let record = greenArea(g)
 		let first = __Raw.wrappingAdd(g, right: greenAreaOffset)
 		__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: first)
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(first, right: greenAreaBytes))
 		__Raw.storeWord(record, offset: stackRecordAreaBlockOffset, value: noAreaBlock)
 		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: noAreaBlock)
-		if moves then moveArea(record)
+		if movesStacks(context) then moveArea(record)
 	end 'startArea'
 
 	// movesStacks is whether the areas of the program's stacks are moved.
@@ -250,20 +250,32 @@ let moveStacksRoomBytes = 32 as Count
 	end 'endArea'
 #endif
 
+#if os(Wasi)
+	// A wasm program's objects of a frame lie on the stack in its memory, which never moves, so it has no areas.
+	function startArea(context Count, g Count)
+	end 'startArea'
+
+	function endArea(g Count)
+	end 'endArea'
+#endif
+
 // moveStacksAtStart is the count that MAXON_MOVE_STACKS names, or 0 where it is not set, and refuses any other value. It has the area of
 // the main thread's own stack moved from here on. It reads the variable into its frame, since it runs before the heap profile starts.
 function moveStacksAtStart() returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let room = __Raw.frameBuffer(moveStacksRoomBytes)
-		let length = osEnvironmentBytes(moveStacksVariable, room: room, capacity: moveStacksRoomBytes)
+		#if os(Windows)
+			let length = osEnvironmentBytes(moveStacksVariable, room: room, capacity: moveStacksRoomBytes)
+		#else
+			// The lock would have every program hold the calls of a wait, the clock's among them.
+			let length = heldValueBytes(moveStacksVariable, room: room, capacity: moveStacksRoomBytes)
+		#endif
 		if length == 0 then return 0
 		var count as Count
 		let digits = decimalNumber(room, from: 0, until: length, value: count)
-		if digits and length < moveStacksRoomBytes and count != 0 'moves'
-			moveArea(threadSwitch(__Raw.threadContext()))
-			return count
-		end 'moves'
-		refuseVariable(moveStacksRefusalPrefix, value: room, length: length, tail: moveStacksRefusalTail)
+		if not digits or length == moveStacksRoomBytes or count == 0 then refuseVariable(moveStacksRefusalPrefix, value: room, length: length, tail: moveStacksRefusalTail)
+		moveArea(threadSwitch(__Raw.threadContext()))
+		return count
 	#endif
 	#if os(Wasi)
 		return 0
