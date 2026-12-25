@@ -10,6 +10,10 @@
 // child left. It leads a session of its own, so that no key of a terminal and no signal to the program's group ends or stops it before it
 // has ended the tree.
 //
+// Of a run whose child is a foreign library's worker the reaper watches the end of the child's first thread too, by a thread of its own
+// (foreignServerWatched, linux_foreign.maxon): nobody would answer the program after it, and the kernel tells of no end of a process whose
+// other threads go on.
+//
 // WSL's launcher is a program whose code reaches the library's Wsl.serveLaunch, started under WSL by Wsl.maxonRun with the marker's
 // second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of
 // what wsl.exe runs and the subreaper of its orphans, takes the launched process's exit in a reap round that another child's end
@@ -327,6 +331,7 @@
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
 		jobLeft()
 		childShown(child)
+		foreignServerWatched(run, relay: relay, child: child)
 		// The fds of the child's streams are given up before START, which ends the run's start, as Go's os/exec closes the child's
 		// ends before its Start returns: a reaper that still held one would keep a reader on an input the child closed, or a writer
 		// on an output past the child's end. So are the fds of the run's list (keepInChild), which came here open on exec and went on
@@ -576,6 +581,8 @@
 		var childlessAsked = false
 		var pinned = child
 		var relayed = false
+		// The wait status of a foreign library's worker that the reaper ended because the thread that serves had ended, by that thread's end.
+		var serverStatus = noServerStatus
 		let atOnce = allocUncounted(linuxTimespecBytes)
 		__Raw.storeWord(atOnce, offset: 0, value: 0)
 		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
@@ -590,7 +597,7 @@
 		let unreaped = allocUncounted(unreapedBytes)
 		var endedBefore = 0 as Count
 		while true 'serve'
-			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
+			if not relayed and childStatusRelayed(scratch, relay: relay, child: child, serverStatus: serverStatus) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
 				childShown(childReapedShown)
 				_ = reaped(pinned, options: noWaitOptions)
@@ -650,7 +657,10 @@
 					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
 					exitProcess(0)
 				end 'programEnded'
-				if pollAnswered(polls, index: reaperPollSignals) then drainSignals(signals, buffer: scratch)
+				if pollAnswered(polls, index: reaperPollSignals) 'signalled'
+					drainSignals(signals, buffer: scratch)
+					if not relayed then foreignServerLooked(child, statusAddress: __Raw.addressOf(serverStatus))
+				end 'signalled'
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
@@ -723,13 +733,16 @@
 		panic("maxon-reaper: the program sent the relay a record that is no request")
 	end 'relayAsked'
 
+	let noServerStatus = 0xFFFFFFFFFFFFFFFF as Count
+
 	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
-	// unreaped, and says whether it did.
-	function childStatusRelayed(record Count, relay Count, child Count) returns bool
+	// unreaped, and says whether it did. A kill of the reaper's own reads as the end of the thread that it was sent for (serverStatus).
+	function childStatusRelayed(record Count, relay Count, child Count, serverStatus Count) returns bool
 		let info = allocUncounted(linuxSiginfoBytes)
 		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
-			__Raw.storeWord(record, offset: 0, value: waitStatusOfSiginfo(info))
+			let status = waitStatusOfSiginfo(info)
+			__Raw.storeWord(record, offset: 0, value: serverStatus if status == killSignal and serverStatus != noServerStatus else status)
 			relaySend(relay, record: record, length: relayStatusBytes)
 		end 'ended'
 		freeUncounted(info)

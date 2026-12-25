@@ -1,0 +1,202 @@
+// A C function that ends the thread it was called on, and no more, ends the worker: the call fails with the code that the thread ended with, and
+// the process has ended by then, with the library's other thread. Nothing of the call would come back otherwise. Each way to end a thread
+// has a worker of its own, and all of them run at once.
+// with: foreigners
+// unsupported-targets: arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> the code that the thread gave itself: exited(7), the worker has ended: true, the next call: ended
+//> the way of the system's library: exited(0), the worker has ended: true, the next call: ended
+//> an end that no code of the library sees: as it should, the worker has ended: true, the next call: ended
+//> the other thread was not waited for: true
+
+// How long the library's other thread sleeps, which ends the process where the program does not, so that a fault of the test is no hang, and the
+// time that is well below it.
+let sleepSeconds = 25
+
+let boundNanos = 20000000000
+
+#if os(Windows)
+	foreign type Threads has library "kernel32.dll"
+		foreign function GetCurrentProcessId() returns CUint32
+		foreign function GetModuleHandleW(name WideText) returns ForeignPointer
+		foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+		foreign function CreateThread(security ForeignPointer, stack CSize, start ForeignPointer, argument CSize, flags CUint32, id ForeignPointer) returns ForeignPointer
+		foreign function ExitThread(code CUint32)
+		foreign function ConvertThreadToFiber(parameter ForeignPointer) returns ForeignPointer
+		foreign function CreateFiber(stack CSize, start ForeignPointer, parameter ForeignPointer) returns ForeignPointer
+		foreign function SwitchToFiber(fiber ForeignPointer)
+		foreign function GetCurrentThread() returns ForeignPointer
+		foreign function TerminateThread(thread ForeignPointer, code CUint32) returns CInt
+
+		static function opened() returns Self
+			var c = try Threads.open() otherwise panic("a worker did not start")
+			let sleep = c.code("Sleep")
+			_ = try c.CreateThread(ForeignPointer.none, stack: 0, start: sleep, argument: sleepSeconds * 1000, flags: 0, id: ForeignPointer.none) otherwise panic("no thread")
+			return c
+		end 'opened'
+
+		function code(mutates self, name String) returns ForeignPointer
+			let kernel = try self.GetModuleHandleW(WideText.from("kernel32.dll")) otherwise panic("kernel32.dll is not loaded")
+			return try self.GetProcAddress(kernel, name: name) otherwise panic("kernel32.dll has no {name}")
+		end 'code'
+
+		function id(mutates self) returns String
+			return "{try self.GetCurrentProcessId() otherwise 0}"
+		end 'id'
+
+		function endsWithCode(mutates self) throws ForeignError
+			try self.ExitThread(7)
+		end 'endsWithCode'
+
+		// The fiber comes to its end, and Windows ends the thread that it runs on.
+		function endsAsUsual(mutates self) throws ForeignError
+			_ = try self.ConvertThreadToFiber(ForeignPointer.none)
+			let fiber = try self.CreateFiber(0, start: self.code("GetCurrentThreadId"), parameter: ForeignPointer.none)
+			try self.SwitchToFiber(fiber)
+		end 'endsAsUsual'
+
+		function endsUnseen(mutates self) throws ForeignError
+			let thread = try self.GetCurrentThread()
+			_ = try self.TerminateThread(thread, code: 9)
+		end 'endsUnseen'
+
+		function next(mutates self) returns String
+			_ = try self.GetCurrentProcessId() otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+			return "a result"
+		end 'next'
+	end 'Threads'
+
+	let unseenEnd = "exited(9)"
+#else
+	typealias ThreadIds = Array with CUint64
+
+	foreign type Threads has library "libc.so.6"
+		foreign function getpid() returns CInt
+		foreign function dlsym(module ForeignPointer, name String) returns ForeignPointer
+		foreign function pthread_create(mutates thread ThreadIds, attributes ForeignPointer, start ForeignPointer, argument CSize) returns CInt
+		foreign function pthread_exit(value ForeignPointer)
+		foreign function syscall(number CLong, first CLong) returns CLong
+		foreign function prctl(option CInt, value CUlong) returns CInt
+		foreign function raise(signal CInt) returns CInt
+
+		static function opened() returns Self
+			var c = try Threads.open() otherwise panic("a worker did not start")
+			let sleep = try c.dlsym(ForeignPointer.none, name: "sleep") otherwise panic("libc has no sleep")
+			var thread = [0] as ThreadIds
+			if (try c.pthread_create(thread, attributes: ForeignPointer.none, start: sleep, argument: sleepSeconds) otherwise -1) != 0 then panic("no thread")
+			return c
+		end 'opened'
+
+		function id(mutates self) returns String
+			return "{try self.getpid() otherwise 0}"
+		end 'id'
+
+		function endsWithCode(mutates self) throws ForeignError
+			_ = try self.syscall(exitCall, first: 7)
+		end 'endsWithCode'
+
+		function endsAsUsual(mutates self) throws ForeignError
+			try self.pthread_exit(ForeignPointer.none)
+		end 'endsAsUsual'
+
+		// The strict mode of seccomp leaves a thread read, write and its exit: the kernel kills it, and it alone, at any other call. A sandbox that
+		// has a filter of its own refuses the mode, and there the same signal ends the whole process.
+		function endsUnseen(mutates self) throws ForeignError
+			if (try self.prctl(setSeccomp, value: strictMode)) != 0 then _ = try self.raise(9)
+			_ = try self.getpid()
+			_ = try self.syscall(yieldCall, first: 0)
+		end 'endsUnseen'
+
+		function next(mutates self) returns String
+			_ = try self.getpid() otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+			return "a result"
+		end 'next'
+	end 'Threads'
+
+	let setSeccomp = 22 as CInt
+
+	let strictMode = 1 as CUlong
+
+	// The numbers of the system calls exit, which ends the calling thread alone, and sched_yield.
+	#if arch(arm64)
+		let exitCall = 93 as CLong
+
+		let yieldCall = 124 as CLong
+	#else
+		let exitCall = 60 as CLong
+
+		let yieldCall = 24 as CLong
+	#endif
+
+	let unseenEnd = "crashed(9)"
+#endif
+
+enum Way
+	withCode
+	asUsual
+	unseen
+
+	function words() returns String
+		return match self 'way'
+			withCode gives "the code that the thread gave itself"
+			asUsual gives "the way of the system's library"
+			unseen gives "an end that no code of the library sees"
+		end 'way'
+	end 'words'
+end 'Way'
+
+type WayEnd
+	export let way as Way
+	export var told as String
+
+	static function of(way Way) returns Self
+		return Self{way: way, told: ""}
+	end 'of'
+end 'WayEnd'
+
+typealias WayEnds = Array with WayEnd
+
+extension Threads
+	function ends(mutates self, way Way) throws ForeignError
+		match way 'way'
+			withCode then try self.endsWithCode()
+			asUsual then try self.endsAsUsual()
+			unseen then try self.endsUnseen()
+		end 'way'
+	end 'ends'
+end 'Threads'
+
+// ended is what the program is told of a thread that ended in a way, and whether the worker has ended with it.
+function ended(way Way) returns String
+	var c = Threads.opened()
+	let id = c.id()
+	let pid = try Pid.fromString(id) otherwise panic("the worker's id is none: {id}")
+	var worker = try Process.open(pid) otherwise panic("the worker does not run")
+	var told = "a result"
+	try c.ends(way) otherwise (e) 'failed'
+		told = callText(e)
+	end 'failed'
+	if way == Way.unseen then told = asExpected(told, expected: unseenEnd, word: "as it should")
+	let gone = try worker.hasEnded() otherwise false
+	worker.close()
+	let next = c.next()
+	c.close()
+	return "{told}, the worker has ended: {gone}, the next call: {next}"
+end 'ended'
+
+function main() returns ExitCode
+	let start = Clock.nowNanos()
+	var ends = [WayEnd.of(Way.withCode), WayEnd.of(Way.asUsual), WayEnd.of(Way.unseen)] as WayEnds
+	parallel one in ends has workers 3 'ways'
+		one.told = ended(one.way)
+	end 'ways'
+	for each in ends 'told'
+		print("{each.way.words()}: {each.told}\n")
+	end 'told'
+	print("the other thread was not waited for: {Clock.elapsedNanos(start) < boundNanos}\n")
+	return 0
+end 'main'

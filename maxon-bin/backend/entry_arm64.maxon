@@ -313,6 +313,18 @@ function emitArm64MapRest(mutates u CodeUnit, system ast.TargetSystem, reserve b
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubMap)
 end 'emitArm64MapRest'
 
+// emitArm64Clone is x64's emitLinuxClone.
+function emitArm64Clone(mutates u CodeUnit, flags FullRangeInt)
+	let child = u.asm.newLabel()
+	u.asm.arm64MovImm(arm64StubArg(cloneFlagsArg), value: flags)
+	u.asm.arm64MovImm(arm64StubArg(2), value: noTid)
+	u.asm.arm64MovImm(arm64StubArg(4), value: noTid)
+	arm64StubSyscall(u, number: arm64LinuxSysClone)
+	u.asm.arm64BranchIfZero(arm64LinuxSyscallResult, label: child)
+	u.asm.arm64Ret()
+	u.asm.bind(child)
+end 'emitArm64Clone'
+
 // emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
 // gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
@@ -320,16 +332,9 @@ end 'emitArm64MapRest'
 // child's tid. When workerMain returns the thread stores threadEndGone, by release, and exits, as x64's does: nothing after the
 // store reads or writes memory.
 function emitArm64ThreadStart(mutates u CodeUnit)
-	let child = u.asm.newLabel()
 	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
-	u.asm.arm64Mov(arm64StubArg(1), src: arm64ArgWord())
-	u.asm.arm64MovImm(arm64StubArg(0), value: arm64LinuxCloneThreadFlags)
-	u.asm.arm64MovImm(arm64StubArg(2), value: noTid)
-	u.asm.arm64MovImm(arm64StubArg(4), value: noTid)
-	arm64StubSyscall(u, number: arm64LinuxSysClone)
-	u.asm.arm64BranchIfZero(arm64LinuxSyscallResult, label: child)
-	u.asm.arm64Ret()
-	u.asm.bind(child)
+	u.asm.arm64Mov(arm64StubArg(cloneStackArg), src: arm64ArgWord())
+	emitArm64Clone(u, flags: arm64LinuxCloneThreadFlags)
 	emitArm64DeepestFrame(u)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
@@ -342,6 +347,32 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	arm64StubSyscall(u, number: arm64LinuxSysExit)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64ThreadStart'
+
+// emitArm64ThreadEndWatch is x64's emitLinuxThreadEndWatch.
+function emitArm64ThreadEndWatch(mutates u CodeUnit)
+	let watch = u.asm.newLabel()
+	let word = target.Arm64Register.x9
+	let signal = target.Arm64Register.x10
+	u.asm.arm64Mov(word, src: arm64ArgWord())
+	u.asm.arm64Mov(signal, src: arm64InternalArg(1))
+	u.asm.arm64MovImm(arm64StubArg(cloneStackArg), value: makersStack)
+	emitArm64Clone(u, flags: linuxCloneWatchFlags)
+	u.asm.bind(watch)
+	u.asm.arm64Mov(arm64StubArg(0), src: word)
+	u.asm.arm64MovImm(arm64StubArg(1), value: watchOperation)
+	u.asm.arm64MovImm(arm64StubArg(2), value: 0)
+	u.asm.arm64MovImm(arm64StubArg(3), value: noWatchTimeout)
+	arm64StubSyscall(u, number: arm64LinuxSysFutex)
+	u.asm.arm64CmpImm(arm64LinuxSyscallResult, value: 0 - linuxEintr)
+	u.asm.arm64BranchIf(MCond.equal, label: watch)
+	u.asm.arm64CmpImm(arm64LinuxSyscallResult, value: 0 - linuxEagain)
+	u.asm.arm64BranchIf(MCond.equal, label: watch)
+	arm64StubSyscall(u, number: arm64LinuxSysGetpid)
+	u.asm.arm64Mov(arm64StubArg(1), src: signal)
+	arm64StubSyscall(u, number: arm64LinuxSysKill)
+	u.asm.arm64MovImm(arm64StubArg(0), value: workerExitCode)
+	arm64StubSyscall(u, number: arm64LinuxSysExit)
+end 'emitArm64ThreadEndWatch'
 
 // emitArm64DeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread, as x64's emitDeepestFrame does.
 function emitArm64DeepestFrame(mutates u CodeUnit)

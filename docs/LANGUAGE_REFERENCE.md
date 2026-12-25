@@ -9867,7 +9867,7 @@ Every foreign function can fail with `ForeignError`, so a call without `try` is 
 | `ForeignError` | When |
 |----------------|------|
 | `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux any signal did |
-| `exited(code)` | the library ended the worker during the call, by `exit` or by ending the process itself |
+| `exited(code)` | the library ended the worker during the call, by `exit`, by ending the process itself or by ending the thread of the call |
 | `ended` | the worker had already died, so no call was made |
 | `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
@@ -9887,6 +9887,10 @@ The program also checks every reply of the worker, and ends a worker that writes
 
 A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
 with `outOfRange` leaves C's object in the worker, where `close` ends it.
+
+The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has. C may end it
+alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux. The call
+then fails with `exited`, and `code` is what the thread ended with, which is 0 after a `pthread_exit`.
 
 The call during which the worker dies fails with `crashed` or `exited`, and every later call with `ended`. A worker that
 dies between two calls is found by the next one, which fails as the call during which it died would. A dead worker is

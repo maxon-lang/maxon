@@ -6329,6 +6329,20 @@ worker has loaded by then for C's `exit` and `errno`; a path to another file of 
 worker while it is loaded, or while a function is looked up, makes the `open` fail with `workerNotStarted`, which says how the worker
 ended.
 
+A library may end the thread that serves alone, while threads of its own go on, and then neither a wait for the process nor one for the
+section ever ends. So that thread's end is the worker's, and the program is told of it by what it waits for anyway:
+
+- **Windows.** The program waits for a wake, for the end of the process and for that of the thread, whose handle the start of the process gave.
+  The process then gets a second to end by itself, since the thread that ends a process ends a little before it, and is ended with the
+  thread's code (`foreignServerLost`).
+- **Linux.** The run's reaper has a thread that waits for the serving one (`rt.threadEndWatch`), by `FUTEX_LOCK_PI` on a word of its own memory
+  that holds that thread's id. The kernel gives the lock over as its holder ends, however it ends, and the holder takes no part in it: a
+  library, its own locks and a filter of its system calls change nothing. The reaper then reads from the thread's `stat` what it ended with,
+  ends the worker and relays that as the worker's status (`foreignServerLooked`), so the program's wait is the one for the run. A program
+  that opens no library has none of this.
+- **macOS.** Nothing tells the program: the system reports the end of a process alone, and a call during which the library ends the thread waits for
+  as long as the library's other threads live.
+
 On Windows the worker is in a job whose one handle the program holds. A process that a library starts is in it too and ends when the handle is
 closed: at `close` at the latest, or at the program's end. `close` waits until the worker has ended, one that it ends by force too.
 
@@ -8758,6 +8772,7 @@ are a `Count`:
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
 | `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
+| `__Raw.threadEndWatchAddress()` | on Linux, the address of `rt.threadEndWatch`, the stub's routine that makes a thread which waits for the end of one thread of any process and then sends its own process a signal; on any other system E3104 |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
 | `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
@@ -9256,7 +9271,8 @@ is not given one. The let-go of what a sampler's or a debugger's held table hold
 live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it may leave a process to the event queue, which only
 the scheduler has. The write of the process's hash state before `main` (`rt.hashAtStart`) does nothing until live code reads the
 state (`g.hashState`, the witness that is data), so a program that never hashes draws no entropy and reads neither hash
-variable. On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
+variable. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
+until live code opens a library (`rt.foreign.open`). On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
 clock (`rt.clockNanosFrom`); the names of the calls that a program ends with read one too, by the system call until then.
 
 **Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,

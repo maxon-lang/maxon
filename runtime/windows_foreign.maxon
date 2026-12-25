@@ -15,6 +15,9 @@
 
 	let foreignJob = 32 as Count
 
+	// The thread that serves, which is the worker's first.
+	let foreignServingThread = 40 as Count
+
 	// SEC_RESERVE: the pages of a section are committed by the first process that asks for them, for every view.
 	let sectionReserve = 0x4000000 as Count
 
@@ -95,8 +98,7 @@
 			if refused == 0 then refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: createSuspended, job: noJob)
 			if refused == 0 then refused = foreignJoined(worker, thread: wordAt(process, offset: processThreadOffset))
 		end 'outside'
-		let thread = wordAt(process, offset: processThreadOffset)
-		if thread != 0 then closeHandle(thread)
+		__Raw.storeWord(worker, offset: foreignServingThread, value: wordAt(process, offset: processThreadOffset))
 		freeUncounted(process)
 		freeUncounted(startup)
 		freeStartTexts(application, command: command)
@@ -122,12 +124,27 @@
 	// foreignEndedByForce ends a worker's process and waits until it has ended, as Go's Process.Kill and Wait do (os/exec_windows.go): until
 	// then the files and the libraries that it held are in use. The wait has a bound, since a driver can hold up the end of a process.
 	function foreignEndedByForce(worker Count)
+		foreignEndedWith(worker, code: killedExitCode)
+	end 'foreignEndedByForce'
+
+	function foreignEndedWith(worker Count, code Count)
 		let process = wordAt(worker, offset: foreignProcess)
 		enterBlocking()
-		killChild(process)
+		_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: code)
 		_ = __Raw.callImport2("WaitForSingleObject", arg1: process, arg2: foreignForcedMillis)
 		exitBlocking()
-	end 'foreignEndedByForce'
+	end 'foreignEndedWith'
+
+	// foreignServerLost ends a worker whose serving thread has ended while others of the library's go on: C called ExitThread, or came to the end of a
+	// fiber. Nobody would answer. A process that is ending by itself has the time for it, and one that does not gets the code of the thread.
+	function foreignServerLost(worker Count)
+		if foreignEndAwaited(worker, millis: foreignLostMillis) then return
+		var code = 0 as Count
+		if dword(__Raw.callImport2("GetExitCodeThread", arg1: wordAt(worker, offset: foreignServingThread), arg2: __Raw.addressOf(code))) == 0 then panic("the thread of a foreign library's worker ended with no exit code")
+		foreignEndedWith(worker, code: code)
+	end 'foreignServerLost'
+
+	let foreignLostMillis = 1000 as Count
 
 	// foreignCommandLine is the worker's command line: the program's path, the marker and the numbers of the shared handles.
 	function foreignCommandLine(worker Count, image Count) returns Count
@@ -178,22 +195,25 @@
 		_ = __Raw.callImport1("SetEvent", arg1: wordAt(worker, offset: foreignRequestEvent))
 	end 'foreignWoken'
 
-	// foreignWakeAwaited waits for a wake of the worker's or its end, the wake first where both have come.
+	// foreignWakeAwaited waits for a wake of the worker's or its end, or that of the thread that serves, the wake first where more than one have come.
 	function foreignWakeAwaited(worker Count) returns ForeignWait
 		let handles = __Raw.frameBuffer(foreignWaitBytes)
 		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
 		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
+		__Raw.storeWord(handles, offset: 2 * wordBytes, value: wordAt(worker, offset: foreignServingThread))
 		enterBlocking()
 		let ended = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: foreignWaitHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
 		exitBlocking()
 		if ended == waitObjectSignalled then return ForeignWait.replied
 		if ended == waitObjectSignalled + 1 then return ForeignWait.ended
-		return ForeignWait.failed
+		if ended != waitObjectSignalled + 2 then return ForeignWait.failed
+		foreignServerLost(worker)
+		return ForeignWait.ended
 	end 'foreignWakeAwaited'
 
-	let foreignWaitHandles = 2 as Count
+	let foreignWaitHandles = 3 as Count
 
-	let foreignWaitBytes = 16 as Count
+	let foreignWaitBytes = 24 as Count
 
 	// foreignEndAwaited waits for the end of the worker for a time, and says whether it has ended.
 	function foreignEndAwaited(worker Count, millis Count) returns bool
@@ -224,6 +244,7 @@
 		shmRelease(wordAt(worker, offset: foreignSection), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
 		shmCloseHandle(wordAt(worker, offset: foreignRequestEvent))
 		shmCloseHandle(wordAt(worker, offset: foreignReplyEvent))
+		shmCloseHandle(wordAt(worker, offset: foreignServingThread))
 		shmCloseHandle(wordAt(worker, offset: foreignProcess))
 		shmCloseHandle(wordAt(worker, offset: foreignJob))
 	end 'foreignGivenBack'
