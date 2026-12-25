@@ -81,6 +81,8 @@ function makesAddress(fn MirFunction) returns bool
 			restore or
 			areaBase or
 			frameTeardown or
+			areaTake or
+			areaGive or
 			counter gives false
 			parallelCopy gives panic("backend: a parallel copy that allocation left")
 		end 'kind'
@@ -93,6 +95,7 @@ end 'makesAddress'
 // an address into it left behind. Every compile asks it of every function.
 function requireHomes(mutates walk AddressWalk, fn MirFunction, convs Conventions)
 	if fn.areaObjects.count() == 0 and not makesAddress(fn) then return
+	if fn.takesInBody then walk.area.require(fn)
 	walk.check(fn, areas: framedAreas(fn), convs: convs)
 	if walk.places.faults.count() > 0 then panic("backend: {fn.symbol}: {walk.places.faults.get(0).text()}")
 end 'requireHomes'
@@ -230,6 +233,8 @@ end 'isHeldIn'
 // reused from one function to the next.
 type AddressWalk
 	var places as AddressPlaces
+	// area is the check of a function that takes its area in its body.
+	var area as AreaWalk
 	// entered has a list for each block of the largest function yet.
 	var entered as StackAddressLists
 	var reached as BoolList
@@ -253,7 +258,7 @@ type AddressWalk
 	var next as project.CountList
 
 	static function new() returns AddressWalk
-		return AddressWalk{places: AddressPlaces.new(), entered: StackAddressLists.create(0), reached: BoolList.create(0), waiting: BoolList.create(0), waits: false, walks: project.CountList.create(0), again: false, makes: BoolList.create(0), ways: project.CountList.create(0), wayStart: project.CountList.create(0), flows: false, crossings: AddressCrossings.create(0), seen: BoolList.create(0), next: project.CountList.create(0)}
+		return AddressWalk{places: AddressPlaces.new(), area: AreaWalk.new(), entered: StackAddressLists.create(0), reached: BoolList.create(0), waiting: BoolList.create(0), waits: false, walks: project.CountList.create(0), again: false, makes: BoolList.create(0), ways: project.CountList.create(0), wayStart: project.CountList.create(0), flows: false, crossings: AddressCrossings.create(0), seen: BoolList.create(0), next: project.CountList.create(0)}
 	end 'new'
 
 	// check finds the faults of fn. A function that makes no address of its stack takes one look at each instruction, and a second where it
@@ -306,6 +311,8 @@ type AddressWalk
 			areaBase or
 			parallelCopy or
 			frameTeardown or
+			areaTake or
+			areaGive or
 			counter gives false
 		end 'kind'
 	end 'isStarted'
@@ -469,6 +476,8 @@ type AddressWalk
 			reload or
 			restore then self.stepReload(fn, x: x, k: k)
 			areaBase then places.give(x.a, address: Option.none)
+			areaTake or
+			areaGive then places.forget(implicitDefs(x, convs: convs))
 			frameSetup then self.enterFrame(fn, k: k)
 			frameTeardown or
 			counter then return

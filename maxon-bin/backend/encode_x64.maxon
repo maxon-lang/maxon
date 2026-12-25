@@ -106,6 +106,8 @@ function encodeMachineInstr(mutates u CodeUnit, fn MirFunction, mutates lay Bloc
 		parallelCopy then panic("backend: a parallel copy that allocation left")
 		frameSetup then encodePrologue(u, fn: fn, lay: lay)
 		frameTeardown then encodeEpilogue(u, fn: fn, lay: lay)
+		areaTake then emitX64TakeArea(u, fn: fn, lay: lay)
+		areaGive then emitX64GiveArea(u, fn: fn, lay: lay)
 		counter then u.asm.countSymbol(fn.symbolAt(refIndex(x)), addend: fn.symbolAddendAt(refIndex(x)))
 	end 'kind'
 end 'encodeMachineInstr'
@@ -265,11 +267,11 @@ end 'x64ReserveStack'
 // encodePrologue is the frame and then the take of the function's area, and encodeEpilogue the give and then the end of the frame.
 function encodePrologue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
 	encodeFrameSetup(u, fn: fn, framed: lay.framed)
-	emitX64TakeArea(u, fn: fn, lay: lay)
+	if framesArea(fn) then emitX64TakeArea(u, fn: fn, lay: lay)
 end 'encodePrologue'
 
 function encodeEpilogue(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
-	emitX64GiveArea(u, fn: fn, lay: lay)
+	if framesArea(fn) then emitX64GiveArea(u, fn: fn, lay: lay)
 	encodeFrameTeardown(u, fn: fn, framed: lay.framed)
 end 'encodeEpilogue'
 
@@ -362,7 +364,9 @@ function usesFrame(x MInstr, arch ast.TargetArch, fp MReg, other MReg) returns b
 		spill or
 		reload or
 		restore or
-		areaBase gives true
+		areaBase or
+		areaTake or
+		areaGive gives true
 		parallelCopy gives panic("backend: a parallel copy that allocation left")
 		frameSetup or
 		frameTeardown or

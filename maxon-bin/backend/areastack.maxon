@@ -51,6 +51,24 @@ let arm64GiveRoom = target.Arm64Register.x10
 
 let arm64GiveBlock = target.Arm64Register.x11
 
+// areaTakeWrites are the registers that a take of an area changes, and areaGiveWrites those that a give does, rt.areaMore and rt.areaLess
+// among their code.
+function areaTakeWrites(arch ast.TargetArch) returns RegMask
+	return match arch 'arch'
+		x64 gives maskOfMReg(x64PhysReg(takeRecord)) or maskOfMReg(x64PhysReg(takeRoom)) or maskOfMReg(x64PhysReg(takeTop))
+		arm64 gives maskOfMReg(arm64PhysReg(arm64TakeRoom)) or maskOfMReg(arm64PhysReg(arm64TakeTop)) or maskOfMReg(arm64PhysReg(arm64TakeEnd))
+		wasm32 gives panic("backend: wasm32 has no area")
+	end 'arch'
+end 'areaTakeWrites'
+
+function areaGiveWrites(arch ast.TargetArch) returns RegMask
+	return match arch 'arch'
+		x64 gives maskOfMReg(x64PhysReg(giveRoom)) or maskOfMReg(x64PhysReg(giveRecord)) or maskOfMReg(x64PhysReg(target.X64Register.rax))
+		arm64 gives maskOfMReg(arm64PhysReg(arm64GiveRoom)) or maskOfMReg(arm64PhysReg(arm64GiveBlock))
+		wasm32 gives panic("backend: wasm32 has no area")
+	end 'arch'
+end 'areaGiveWrites'
+
 // takesNoArea is whether a function may take no area: the part of the slow path that runs before it has any of the area to use.
 function takesNoArea(symbol String) returns bool
 	return symbol == ir.rtSymbol(ir.Rt.rtAreaGrown) or symbol == ir.rtSymbol(ir.Rt.rtAreaShrunk)
@@ -79,9 +97,8 @@ function areaImm(fn MirFunction) returns Imm32
 	return try fn.areaBytes as Imm32 otherwise panic("backend: an area past 2 GiB")
 end 'areaImm'
 
-// emitX64TakeArea ends the prologue of a function that has an area.
+// emitX64TakeArea writes the take of a function that has an area.
 function emitX64TakeArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
-	if fn.areaBytes == 0 then return
 	let edge = newAreaEdge(u, lay: lay, takes: true)
 	emitX64LoadStackWord(u, system: lay.system, dst: takeRecord)
 	u.asm.load(takeRoom, base: takeRecord, disp: imm32Of(stackRecordAreaTopOffset))
@@ -111,9 +128,8 @@ function emitX64CalleesArea(mutates u CodeUnit, fn MirFunction, dst target.X64Re
 	u.asm.addImm(dst, imm: areaImm(fn))
 end 'emitX64CalleesArea'
 
-// emitX64GiveArea starts an epilogue of a function that has an area.
+// emitX64GiveArea writes a give of a function that has an area.
 function emitX64GiveArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
-	if fn.areaBytes == 0 then return
 	let edge = newAreaEdge(u, lay: lay, takes: false)
 	u.asm.load(giveRoom, base: rbp, disp: spillSlotOffset(areaBaseSlot(fn)))
 	emitX64LoadStackWord(u, system: lay.system, dst: giveRecord)
@@ -140,7 +156,6 @@ function arm64LeaveIf(mutates u CodeUnit, fn MirFunction, cond MCond, label Labe
 end 'arm64LeaveIf'
 
 function emitArm64TakeArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
-	if fn.areaBytes == 0 then return
 	let edge = newAreaEdge(u, lay: lay, takes: true)
 	// The end is the word after the top (abi.tsv), so one load gives both.
 	if stackRecordAreaEndOffset != addCounts(stackRecordAreaTopOffset, b: wordBytes) then panic("backend: the end of an area's block is not the word after its top")
@@ -170,7 +185,6 @@ function emitArm64CalleesArea(mutates u CodeUnit, fn MirFunction, dst target.Arm
 end 'emitArm64CalleesArea'
 
 function emitArm64GiveArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
-	if fn.areaBytes == 0 then return
 	let edge = newAreaEdge(u, lay: lay, takes: false)
 	arm64FrameAccess(u, load: true, r: arm64PhysReg(arm64GiveRoom), disp: arm64AreaBaseDisp(fn))
 	u.asm.arm64Load(arm64GiveBlock, base: arm64StackWord, disp: arm64Disp(stackRecordAreaBlockOffset))

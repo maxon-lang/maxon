@@ -1,0 +1,105 @@
+// A function that needs its area on a rare way alone takes it there, and gives it back however that way ends: at its end, by an early
+// return, by an error of its own and by one of a function that it called. What it keeps there holds over its calls, and its usual way
+// takes and gives none. So the area's top is where it was after each way, on a green thread and on a thread's own stack.
+// unsupported-targets: wasm32-wasi
+//> green thread: usual 1, whole 2, early 3, own error 4, callee's error 5: 0 rooms left
+//> own stack: usual 1, whole 2, early 3, own error 4, callee's error 5: 0 rooms left
+
+let testRoomBytes = 64 as Count
+
+let testWord = 0x5A5A5A5A5A5A5A as Count
+
+// testRounds is how often each way is gone, so that rooms left behind would link more blocks.
+let testRounds = 2000 as Count
+
+let testUsual = 1 as Count
+
+let testWhole = 2 as Count
+
+let testEarly = 3 as Count
+
+let testFails = 4 as Count
+
+let testCalleeFails = 5 as Count
+
+let testLost = 99 as Count
+
+let testOwnAddress = 0 as Count
+
+enum TestError implements Error
+	own
+	callee
+end 'TestError'
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testReport("green thread")
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testOnOwnStack"), arg1: 0)
+	return 0
+end 'main'
+
+function testOnOwnStack(_ Count) returns Count
+	testReport("own stack")
+	return 0
+end 'testOnOwnStack'
+
+function testReport(stack String)
+	var left = 0 as Count
+	let usual = testRound(testUsual, left: left)
+	let whole = testRound(testWhole, left: left)
+	let early = testRound(testEarly, left: left)
+	let fails = testRound(testFails, left: left)
+	let callee = testRound(testCalleeFails, left: left)
+	print("{stack}: usual {usual}, whole {whole}, early {early}, own error {fails}, callee's error {callee}: {left} rooms left\n")
+end 'testReport'
+
+// testRound goes a way many times and gives what the last time says, and adds to left each time after which the area's top is another.
+function testRound(way Count, mutates left Count) returns Count
+	var last = 0 as Count
+	for _ in 0 upto testRounds 'rounds'
+		let before = testTop()
+		last = testOutcome(way)
+		if testTop() != before then left = __Raw.wrappingAdd(left, right: 1)
+	end 'rounds'
+	return last
+end 'testRound'
+
+function testOutcome(way Count) returns Count
+	return try testStep(way) otherwise (e) 'failed'
+		return testFails if e == TestError.own else testCalleeFails
+	end 'failed'
+end 'testOutcome'
+
+// testTop is where the area's top is: the address of a room that is given back at once, which a call wrote in the room.
+function testTop() returns Count
+	let room = __Raw.frameBuffer(testRoomBytes)
+	testWrite(room, word: testOwnAddress)
+	return __Raw.loadWord(room, offset: 0)
+end 'testTop'
+
+// testWrite writes a word in a room, or the room's address. It calls itself, so that it is a call wherever it is named.
+function testWrite(room Count, word Count)
+	if word == testOwnAddress 'address'
+		testWrite(room, word: room)
+		return
+	end 'address'
+	__Raw.storeWord(room, offset: 0, value: word)
+end 'testWrite'
+
+function testStep(way Count) returns Count throws TestError
+	if way == testUsual then return testUsual
+	let room = __Raw.frameBuffer(testRoomBytes)
+	testWrite(room, word: testWord)
+	if way == testEarly then return testEarly
+	if way == testFails then throw TestError.own
+	try testDeeper(way)
+	return testWhole if __Raw.loadWord(room, offset: 0) == testWord else testLost
+end 'testStep'
+
+// testDeeper takes a room of its own, and fails on one way.
+function testDeeper(way Count) throws TestError
+	let room = __Raw.frameBuffer(testRoomBytes)
+	testWrite(room, word: way)
+	if __Raw.loadWord(room, offset: 0) == testCalleeFails then throw TestError.callee
+end 'testDeeper'

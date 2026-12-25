@@ -1,0 +1,78 @@
+// A function that needs its area on a rare way alone takes it there, so a stop finds it with the area taken or without. The debugger reads a
+// local of the area after the take and says before it that the local is not live, and the calls below the function are walked, by the
+// debugger and by the program's own trace. All of it holds too where every take is a block of its own, which its give fills
+// (MAXON_MOVE_STACKS).
+
+let LateAreaCaseDirName = "cli-debug-a-thread-stopped-where-a-rare-way-has-taken-its-area"
+
+let LateAreaEnvironments = ["", "MAXON_MOVE_STACKS=1"]
+
+// step hands the address of text on where n is over 7 alone, down calls of written, the last of which panics where fails says so.
+let LateAreaProgram = "typealias Step = int(0 to 1000)\n\nfunction main() returns ExitCode\n\tlet usual = async step(3, fails: false)\n\tprint(\"\{await usual\}\\n\")\n\tlet rare = async step(9, fails: false)\n\tprint(\"\{await rare\}\\n\")\n\tlet last = async step(9, fails: true)\n\tprint(\"\{await last\}\\n\")\n\treturn 0\nend 'main'\n\nfunction step(n Step, fails bool) returns Step\n\tif n < 8 then return n\n\tvar text = \"n\"\n\twritten(text, n: n, fails: fails)\n\tif text == \"\" then return 0\n\twritten(text, n: n, fails: fails)\n\treturn try text.byteLength() as Step otherwise 0\nend 'step'\n\nfunction written(mutates text String, n Step, fails bool)\n\tif n > 7 'more'\n\t\twritten(text, n: n - 1, fails: fails)\n\t\treturn\n\tend 'more'\n\tif fails then panic(\"at the bottom\")\n\ttext = \"\{text\} \{n\}\"\nend 'written'\n"
+
+let LateAreaValueStart = "\{\"event\":\"value\""
+
+let LateAreaBacktraceStart = "\{\"event\":\"backtrace\""
+
+let LateAreaCalls = ["export::written", "export::written", "export::written", "export::step"]
+
+function lateAreaLine(text String) returns String
+	return "{harness.StagedProgramFileName}:{sourceLineStarting(LateAreaProgram, text: text)}"
+end 'lateAreaLine'
+
+// lateAreaBuilt is the program, each of whose functions keeps its entry check, so that a stack moves at each call.
+function lateAreaBuilt() returns FilePath
+	return harness.debuggeeIn(LateAreaCaseDirName, source: LateAreaProgram, extraArguments: ["--keep-entry-checks"])
+end 'lateAreaBuilt'
+
+// lateAreaSession is what a session of commands over the program says, in an environment of LateAreaEnvironments.
+function lateAreaSession(executable FilePath, commands String, environment String) returns String throws TestFailure
+	var arguments = [harness.DebugCommandName, "--batch", "--commands={commands}"]
+	if environment != "" then arguments.push("--env={environment}")
+	arguments.push(executable.path.clone())
+	let ran = harness.spawnCompiler(arguments, staged: harness.testScratchDir().join(LateAreaCaseDirName))
+	try Expect.isTrue(ran.succeeded(), message: "the session under `{environment}` {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	return ran.stdout.clone()
+end 'lateAreaSession'
+
+test 'a local that a rare way has in its area is read after the take and is not live before it'
+	if not (try harness.sessionsRun()) then return
+	let executable = lateAreaBuilt()
+	for environment in LateAreaEnvironments 'environments'
+		let said = try lateAreaSession(executable, commands: "break {lateAreaLine("if n < 8")} if n == 9;run;print text;break {lateAreaLine("if text ==")};continue;print text", environment: environment)
+		let values = eventLines(said, start: LateAreaValueStart)
+		try Expect.equal(values.count(), expected: 2, message: "the session under `{environment}` read no two values: {said}")
+		try Expect.contains(try values.get(0) otherwise panic("counted"), needle: "\"unavailable\":\"not-live-here\"", message: "the local before the take, under `{environment}`")
+		try Expect.contains(try values.get(1) otherwise panic("counted"), needle: "\"display\":\"\\\"n 7\\\" (len=3)\"", message: "the local after the take, under `{environment}`")
+	end 'environments'
+	harness.discardStagedDir(harness.testScratchDir().join(LateAreaCaseDirName))
+end 'a local that a rare way has in its area is read after the take and is not live before it'
+
+test 'the calls below a rare way that has taken its area are listed by the debugger and by the trace of the program'
+	if not (try harness.sessionsRun()) then return
+	let executable = lateAreaBuilt()
+	let dir = harness.testScratchDir().join(LateAreaCaseDirName)
+	for environment in LateAreaEnvironments 'environments'
+		let said = try lateAreaSession(executable, commands: "break {lateAreaLine("panic(")};run;backtrace", environment: environment)
+		let backtraces = eventLines(said, start: LateAreaBacktraceStart)
+		try Expect.equal(backtraces.count(), expected: 1, message: "the session under `{environment}` answered no backtrace: {said}")
+		let walked = backtraceFunctions(try backtraces.get(0) otherwise panic("counted"))
+		for (position, callee) in LateAreaCalls.enumerated() 'calls'
+			try Expect.equal(try walked.get(position) otherwise "no call", expected: callee, message: "call {position} under `{environment}`: {said}")
+		end 'calls'
+		var moved = Environment.inherit
+		if environment != "" then moved = Environment.inheritUpdating(["MAXON_MOVE_STACKS": "1"])
+		let ran = harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: dir, what: "the program under `{environment}`", environment: moved)
+		try Expect.isTrue(ran.stderr.contains("at the bottom"), message: "the program did not panic under `{environment}`: {ran.stdout}{ran.stderr}")
+		let named = ran.stderr.split("\n")
+		var steps = 0 as Count
+		var writes = 0 as Count
+		for line in named 'lines'
+			if line.startsWith("  in export::written at ") then writes = try writes + 1 otherwise panic("more calls than a trace lists")
+			if line.startsWith("  in export::step at ") then steps = try steps + 1 otherwise panic("more calls than a trace lists")
+		end 'lines'
+		try Expect.equal(writes, expected: 3, message: "the calls of written in the trace under `{environment}`: {ran.stderr}")
+		try Expect.equal(steps, expected: 1, message: "the calls of step in the trace under `{environment}`: {ran.stderr}")
+	end 'environments'
+	harness.discardStagedDir(dir)
+end 'the calls below a rare way that has taken its area are listed by the debugger and by the trace of the program'

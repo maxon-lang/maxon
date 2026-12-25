@@ -9237,14 +9237,24 @@ move, so an address of such an object, which another thread, a closure or a box 
 wherever the stack itself goes. The stack record holds the area's top, the end of the block that the top is in, the address of that
 block's first object and a block that is kept.
 
-- **The take** ends the prologue: the top goes up by the function's bytes, a multiple of 16, and its old value, the address of the
-  function's room, goes to the last fixed slot of the frame. **The give** starts every epilogue, a throw's too: the top goes back to that
+- **The take** ends the prologue, but on a rare way of the function's (below): the top goes up by the function's bytes, a multiple of 16, and its old value, the address of the
+  function's room, goes to the last fixed slot of the frame. **The give** starts every epilogue that follows a take, a throw's too: the top goes back to that
   address. Each is one store by the thread that runs on the stack, so a stop, a signal or a switch finds the area as it is before or
   after it, and a green thread takes it along in its record. A coroutine that never finishes gives nothing back; its blocks go with its
   record (`endArea`).
-- **Who takes none.** A function takes its room at each entry, whichever way it goes on from there. So the inliner leaves a function of the
+- **A take on a rare way** (`maxon-bin/backend/areatake.maxon`). Many a function needs its room on one way alone, as where it writes the text of
+  an error. It takes the room there and not in its prologue: at the start of the last block that every read of the room's address comes
+  after (`MKind.areaTake`). Its other ways take nothing, the returns after the take give the room back (`MKind.areaGive`), and a way that ends the program
+  gives nothing. The block never runs more often than the prologue does, so no estimate of the ways is asked. The prologue takes the room all the same where such a block
+  lies in a loop with no other above it, where a return follows both with the room and without it, where every return follows it, and in
+  a function that asks for its whole depth. No room is given back before a return, since a call may have kept or given back an address into it.
+  The bounds of the link count the function's room for all that it calls, and so stay bounds. `requireHomes` ends the compile where the
+  allocated code reads the room's address on a way that may not have taken it, takes it twice, or returns with it. The frame's word of the
+  address holds nothing before the take, so the records of the locals that lie in the area cover only the code between the take and the
+  gives (`AreaStretches`).
+- **Who takes none.** The inliner leaves a function of the
   runtime a call of its own where it hands a frame buffer to a call (`opt.lendsBuffer`): a copy of the clock's read, which few ways through a
-  switch go, would have every switch take room for it. A green thread's record has the words of its area from the time it is made
+  switch go, would have every switch take room for it, since all of them end in one return. A green thread's record has the words of its area from the time it is made
   (`makeArea`), a start only empties the area, and the end of a run looks once whether the run linked a block.
 - **The edge of a block.** A take that the block has too few bytes left for, and the give of the first object of a linked block, leave for
   code behind the function's last block, which calls `rt.areaMore` or `rt.areaLess`. The block given back is kept, and it is always the one

@@ -309,9 +309,13 @@ type FrameHomes implements InstrRewriter
 	var made as Array with MadeAddress
 	// writes is whether the block being written is busy.
 	var writes as bool
+	// writing is that block, and readers are the blocks that read the area's address, in the order of the layout.
+	var writing as Count
+	var readers as project.CountList
+	var takes as TakePlaces
 
 	static function new() returns FrameHomes
-		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, awaited: MRegList.create(0), came: false, busy: BoolList.create(0), stretch: 0, blockOf: project.CountList.create(0), firstStretch: project.CountList.create(0), lastStretch: project.CountList.create(0), madeIn: project.CountList.create(0), used: BoolList.create(0), near: BoolList.create(0), far: false, entries: table.Csr.new(), enteredBy: project.CountList.create(0), entered: project.CountList.create(0), entriesFound: false, seen: BoolList.create(0), waiting: project.CountList.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0), writes: false}
+		return FrameHomes{facts: HomeFacts.new(), walked: BoolList.create(0), grew: false, awaited: MRegList.create(0), came: false, busy: BoolList.create(0), stretch: 0, blockOf: project.CountList.create(0), firstStretch: project.CountList.create(0), lastStretch: project.CountList.create(0), madeIn: project.CountList.create(0), used: BoolList.create(0), near: BoolList.create(0), far: false, entries: table.Csr.new(), enteredBy: project.CountList.create(0), entered: project.CountList.create(0), entriesFound: false, seen: BoolList.create(0), waiting: project.CountList.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0), writes: false, writing: 0, readers: project.CountList.create(0), takes: TakePlaces.new()}
 	end 'new'
 
 	// namesFrame is whether fn makes an address of its frame other than to reach memory from it: where it does not, every object
@@ -400,6 +404,8 @@ type FrameHomes implements InstrRewriter
 			spill or
 			reload or
 			restore or
+			areaTake or
+			areaGive or
 			areaBase then panic("backend: the homes come before allocation")
 		end 'kind'
 		// What read the register before has not seen that it holds an address.
@@ -648,6 +654,7 @@ type FrameHomes implements InstrRewriter
 	function enter(mutates self, fn MirFunction, b Count)
 		stretch = table.itemAt(firstStretch, at: b)
 		writes = self.isBusy(b)
+		writing = b
 		self.beginStretch()
 	end 'enter'
 
@@ -809,10 +816,15 @@ type FrameHomes implements InstrRewriter
 	function areaBase(mutates self, mutates fn MirFunction) returns MReg
 		if base == noMReg 'new'
 			base = fn.newAreaBase()
-			fn.emit(newAreaBaseRead(base))
+			self.readBase(fn, dst: base)
 		end 'new'
 		return base
 	end 'areaBase'
+
+	function readBase(mutates self, mutates fn MirFunction, dst MReg)
+		if readers.isEmpty() or table.itemAt(readers, at: table.predecessor(readers.count())) != writing then readers.push(writing)
+		fn.emit(newAreaBaseRead(dst))
+	end 'readBase'
 
 	// address sets dst to the address of a place, in the home that its object has.
 	function address(mutates self, mutates fn MirFunction, dst MReg, place ObjectPlace)
@@ -823,7 +835,7 @@ type FrameHomes implements InstrRewriter
 		end 'frame'
 		let offset = self.areaOffset(place)
 		if offset == 0 'base'
-			fn.emit(newAreaBaseRead(dst))
+			self.readBase(fn, dst: dst)
 			if isVirtual(dst) then fn.noteAreaBase(dst)
 			return
 		end 'base'
@@ -855,8 +867,12 @@ function settleHomes(mutates homes FrameHomes, mutates fn MirFunction, mutates m
 	if fn.areaBytes == 0 and not homes.far then return
 	homes.nextFixed = 0
 	homes.nextEmptied = 0
+	homes.readers.clear()
 	rewriteInstrs(fn, moves: moves, by: homes)
 	homes.holdFrame(fn)
+	if fn.areaBytes == 0 or fn.asksForCallees or not homes.takes.choose(fn, readers: homes.readers) then return
+	fn.takesInBody = true
+	rewriteInstrs(fn, moves: moves, by: homes.takes)
 end 'settleHomes'
 
 function areaDisp(offset FullRangeInt) returns Imm32

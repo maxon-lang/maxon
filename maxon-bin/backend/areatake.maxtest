@@ -1,0 +1,236 @@
+// Where a function takes its area, on functions of a few blocks as selection writes them, for both architectures, and what the check of
+// the allocated code refuses.
+
+// BlockEnd is how a block of a case ends.
+union BlockEnd
+	returns
+	// fails ends the program there.
+	fails
+	goes(target Count)
+	splits(target Count, other Count)
+	// tests compares and goes on to target, which splits by the flags that it is entered with.
+	tests(target Count)
+	branches(target Count, other Count)
+end 'BlockEnd'
+
+// CaseBlock is a block of a case: whether it hands the address of the frame's object on, and how it ends.
+type CaseBlock
+	var handsOn as bool
+	var ends as BlockEnd
+
+	static function using(consumes ends BlockEnd) returns CaseBlock
+		return CaseBlock{handsOn: true, ends: ends}
+	end 'using'
+
+	static function plain(consumes ends BlockEnd) returns CaseBlock
+		return CaseBlock{handsOn: false, ends: ends}
+	end 'plain'
+end 'CaseBlock'
+
+typealias CaseBlocks = Array with CaseBlock
+
+function caseBlockID(n Count) returns MBlockID
+	return try n as MBlockID otherwise panic("a block past what a branch names")
+end 'caseBlockID'
+
+// writeEnd ends the block being written.
+function writeEnd(mutates c HomeCode, ends BlockEnd)
+	let none = MRegList.create(0)
+	match ends 'ends'
+		returns then mirReturn(c.code.fn, value: c.word)
+		fails then c.code.fn.emit(newMachine(mirForm(c.code.fn.arch, x64: X64Form.ud2, arm64: Arm64Form.brk), a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+		goes(target) then mirJump(c.code.fn, target: caseBlockID(target), args: none)
+		splits(target, other) then writeSplit(c, target: target, other: other)
+		tests(target) then writeTest(c, target: target)
+		branches(target, other) then writeBranches(c, target: target, other: other)
+	end 'ends'
+end 'writeEnd'
+
+function writeTest(mutates c HomeCode, target Count)
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	mirJump(c.code.fn, target: caseBlockID(target), args: MRegList.create(0))
+end 'writeTest'
+
+function writeBranches(mutates c HomeCode, target Count, other Count)
+	mirBranch(c.code.fn, cond: MCond.equal, target: caseBlockID(target), args: MRegList.create(0))
+	mirJump(c.code.fn, target: caseBlockID(other), args: MRegList.create(0))
+end 'writeBranches'
+
+function writeSplit(mutates c HomeCode, target Count, other Count)
+	mirCmpImm(c.code.fn, value: c.word, imm: 0)
+	writeBranches(c, target: target, other: other)
+end 'writeSplit'
+
+// caseCode is the function of blocks, whose first the prologue's block, which is numbered after them as selection does, goes on to.
+function caseCode(arch ast.TargetArch, blocks CaseBlocks) returns HomeCode
+	var c = HomeCode.make(arch, count: 1)
+	// The code of each instruction is noted for a function that keeps spans alone.
+	c.code.fn.keepsSpans = true
+	while c.code.fn.spans.count() < c.code.fn.instrs.count() 'spans'
+		c.code.fn.spans.push(ir.noSpan)
+	end 'spans'
+	for _ in 0 upto blocks.count() 'blocks'
+		_ = c.code.fn.addBlock()
+	end 'blocks'
+	mirJump(c.code.fn, target: caseBlockID(1), args: MRegList.create(0))
+	for i in 0 upto blocks.count() 'each'
+		let block = blocks.get(i).clone()
+		c.code.fn.writeBlock(caseBlockID(table.successor(i)))
+		if block.handsOn 'handsOn'
+			let at = c.addressOf(0)
+			c.pass(at)
+		end 'handsOn'
+		writeEnd(c, ends: block.ends)
+	end 'each'
+	c.settle()
+	return c
+end 'caseCode'
+
+// blocksWith lists the blocks of a function that hold an instruction of kind.
+function blocksWith(fn MirFunction, kind MKind) returns String
+	var out = ""
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.orderAt(o) as Count
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			if fn.kindAt(k) == kind then out = "{out} {b}"
+		end 'instrs'
+	end 'blocks'
+	return out
+end 'blocksWith'
+
+// expectTake holds a case to take its area in the block taking and to give it back in the blocks of giving, which are none where its
+// prologue takes, and its allocated code to the check.
+function expectTake(what String, blocks CaseBlocks, taking String, giving String)
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		var c = caseCode(arch, blocks: blocks)
+		let took = blocksWith(c.code.fn, kind: MKind.areaTake)
+		let gave = blocksWith(c.code.fn, kind: MKind.areaGive)
+		if c.code.fn.areaBytes == 0 or c.code.fn.takesInBody != (took != "") then panic("{ast.archName(arch)}, {what}: the function does not say where it takes its area")
+		if took != taking or gave != giving then panic("{ast.archName(arch)}, {what}: takes in{took} and gives in{gave}, expected{taking} and{giving}")
+		_ = colourUnder("areatake", fn: c.code.fn, convs: Conventions.make(ast.Target.make(arch, system: ast.TargetSystem.linux)), arch: arch, spilled: false)
+		if not c.code.fn.takesInBody then continue 'targets'
+		var walk = AreaWalk.new()
+		walk.require(c.code.fn)
+		expectStretches("{ast.archName(arch)}, {what}", fn: c.code.fn, walk: walk)
+	end 'targets'
+end 'expectTake'
+
+// expectStretches holds the stretches of fn's code where its area is taken to what the check says before each instruction: none has the
+// code of a take or of a give.
+function expectStretches(what String, fn MirFunction, walk AreaWalk)
+	var u = CodeUnit.new()
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	writeLaid(u, fn: fn, lay: lay)
+	var stretches = AreaStretches.new()
+	stretches.find(fn, held: walk, lay: lay)
+	if stretches.everywhere then panic("{what}: the area is taken in all the code")
+	var inside = 0 as Count
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.orderAt(pos) as Count
+		var held = walk.enteredAt(b)
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			let wanted = held == AreaHeld.taken and fn.kindAt(k) != MKind.areaGive
+			held = areaAfter(fn, k: k, held: held)
+			let at = lay.codeAtAt(k)
+			// An instruction that the layout writes nothing for has the place of the one after it.
+			if at == notPlaced or at == placedFrom(fn, lay: lay, b: b, k: table.successor(k)) then continue 'instrs'
+			let found = stretchesHold(stretches, at: at)
+			if found != wanted then panic("{what}: instruction {k} of block {b} lies in the stretches: {found}")
+			if found then inside = table.successor(inside)
+		end 'instrs'
+	end 'blocks'
+	if inside == 0 then panic("{what}: no instruction lies in a stretch")
+end 'expectStretches'
+
+function stretchesHold(stretches AreaStretches, at Count) returns bool
+	for i in 0 upto stretches.starts.count() 'stretches'
+		if table.itemAt(stretches.starts, at: i) <= at and at < table.itemAt(stretches.stops, at: i) then return true
+	end 'stretches'
+	return false
+end 'stretchesHold'
+
+// besideReturn is the blocks of a function whose first goes to way, whose blocks are numbered from 2, or to a return at once.
+function besideReturn(way CaseBlocks) returns CaseBlocks
+	var blocks = CaseBlocks.create(0)
+	blocks.push(CaseBlock.plain(BlockEnd.splits(2, other: addCounts(way.count(), b: 2))))
+	for block in way 'way'
+		blocks.push(block.clone())
+	end 'way'
+	blocks.push(CaseBlock.plain(BlockEnd.returns))
+	return blocks
+end 'besideReturn'
+
+test 'a function that needs its area on one way alone takes it there and gives it back at the returns of that way'
+	let ending = CaseBlock.using(BlockEnd.returns)
+	expectTake("one way", blocks: besideReturn([ending.clone()]), taking: " 2", giving: " 2")
+	expectTake("an early return on it", blocks: besideReturn([CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns), ending.clone()]), taking: " 2", giving: " 3 4")
+	expectTake("two uses under one block", blocks: besideReturn([CaseBlock.plain(BlockEnd.splits(3, other: 4)), ending.clone(), ending]), taking: " 2", giving: " 3 4")
+	expectTake("a way that fails", blocks: besideReturn([CaseBlock.using(BlockEnd.fails)]), taking: " 2", giving: "")
+end 'a function that needs its area on one way alone takes it there and gives it back at the returns of that way'
+
+test 'the prologue takes the area where a return follows both with it and without, and where each return follows it'
+	expectTake("one return for both", blocks: besideReturn([CaseBlock.using(BlockEnd.goes(3))]), taking: "", giving: "")
+	let ending = CaseBlock.using(BlockEnd.returns)
+	let start = CaseBlock.plain(BlockEnd.splits(2, other: 3))
+	expectTake("the usual way", blocks: [start.clone(), ending.clone(), CaseBlock.plain(BlockEnd.fails)], taking: "", giving: "")
+	expectTake("two ways that need it", blocks: [start, ending.clone(), ending], taking: "", giving: "")
+end 'the prologue takes the area where a return follows both with it and without, and where each return follows it'
+
+test 'no loop takes the area again, and no take comes between a comparison and what reads its flags'
+	expectTake("a loop", blocks: besideReturn([CaseBlock.plain(BlockEnd.goes(3)), CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns)]), taking: " 2", giving: " 4")
+	let ending = CaseBlock.using(BlockEnd.returns)
+	expectTake("flags that nothing reads", blocks: besideReturn([CaseBlock.plain(BlockEnd.tests(3)), ending.clone()]), taking: " 3", giving: " 3")
+	expectTake("flags that are read", blocks: besideReturn([CaseBlock.plain(BlockEnd.tests(3)), CaseBlock.plain(BlockEnd.branches(4, other: 5)), ending.clone(), ending]), taking: " 2", giving: " 4 5")
+end 'no loop takes the area again, and no take comes between a comparison and what reads its flags'
+
+// These options have the test below check, in a second process of this executable, a function that is refused, which ends that process.
+let readsBeforeOption = "reads-an-area-before-its-take"
+
+let readsOnOneWayOption = "reads-an-area-taken-on-one-way"
+
+let returnsWithOption = "returns-with-an-area-taken"
+
+let takesTwiceOption = "takes-an-area-twice"
+
+// checkMoves checks a function of two ways that meet: the block moves come in, first, and those of the way and of the join after it.
+function checkMoves(entry MKindList, way MKindList, join MKindList)
+	var fn = newTestMir("moves", arch: ast.TargetArch.x64)
+	fn.takesInBody = true
+	let one = fn.addBlock()
+	let both = fn.addBlock()
+	emitMoves(fn, moves: entry)
+	mirCmpImm(fn, value: mirPhys(target.X64Register.rcx), imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: both, args: MRegList.create(0))
+	mirJump(fn, target: one, args: MRegList.create(0))
+	fn.writeBlock(one)
+	emitMoves(fn, moves: way)
+	mirJump(fn, target: both, args: MRegList.create(0))
+	fn.writeBlock(both)
+	emitMoves(fn, moves: join)
+	fn.emit(newFrameTeardown())
+	fn.endBlock()
+	var walk = AreaWalk.new()
+	walk.require(fn)
+end 'checkMoves'
+
+typealias MKindList = Array with MKind
+
+function emitMoves(mutates fn MirFunction, moves MKindList)
+	for kind in moves 'moves'
+		fn.emit(newAreaBaseRead(mirPhys(target.X64Register.rdx)) if kind == MKind.areaBase else newAreaMove(kind))
+	end 'moves'
+end 'emitMoves'
+
+test 'a read of the address of an area that may not be taken, a second take and a return with the area taken end the compile'
+	let none = MKindList.create(0)
+	if startedWith(readsBeforeOption) then checkMoves([MKind.areaBase], way: none, join: none)
+	if startedWith(readsOnOneWayOption) then checkMoves(none, way: [MKind.areaTake], join: [MKind.areaBase])
+	if startedWith(returnsWithOption) then checkMoves([MKind.areaTake], way: none, join: none)
+	if startedWith(takesTwiceOption) then checkMoves([MKind.areaTake], way: [MKind.areaTake], join: [MKind.areaGive])
+	if startedWith(secondRunOption) then return
+	checkMoves([MKind.areaTake], way: [MKind.areaBase], join: [MKind.areaBase, MKind.areaGive])
+	expectPanicOfSecondRun(readsBeforeOption, expected: "reads the area's address, which is without there and not taken")
+	expectPanicOfSecondRun(readsOnOneWayOption, expected: "reads the area's address, which is either there and not taken")
+	expectPanicOfSecondRun(returnsWithOption, expected: "ends the frame, which is taken there and not without")
+	expectPanicOfSecondRun(takesTwiceOption, expected: "takes the area, which is taken there and not without")
+end 'a read of the address of an area that may not be taken, a second take and a return with the area taken end the compile'
