@@ -1,0 +1,338 @@
+// C calls functions of the program with numbers of each kind: more of them than registers of either kind, whole ones and floats mixed, narrow ones with
+// rubbish in the bytes past them, and gets the results. After every call C has the registers that System V has a callee keep, its stack
+// pointer, a clear direction flag, and how it rounds and treats denormals, also where the function called a library that left other modes behind,
+// and errno is C's. The code that calls is an assembler's (mx_callers), which fills a register with what its record says.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> mixed: [-5 1.5 65535 2.5 -2 -0.5 true 0.5 -2147483648 3.0 7 0.25 1.5 0.5 2.5 255 -0.5 0.5 -3] all kept, 0x4004000000000000
+//> many: [1 2 3 4 5 6 7 8 9 10 11 12] all kept, 0x4e
+//> small: [255 0.10000000149011612 false] all kept, 0xfb
+//> single: [3.0] all kept, 0x3dcccccd
+//> nothing: [] all kept
+//> after a call that left other modes: [] all kept
+//> errno: 77
+//> left behind: 0
+
+typealias Words = Array with CUint64
+
+typealias Mixed = function(mutates OfMixed, CInt8, CFloat, CUint16, CDouble, CInt64, CFloat, bool, CDouble, CInt32, CDouble, CInt64, CFloat, CFloat, CDouble, CDouble, CUint8, CFloat, CDouble, CInt16) returns CDouble
+
+typealias Many = function(mutates OfMany, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64, CInt32, CInt64) returns CInt64
+
+typealias Small = function(mutates OfSmall, CUint8, CFloat, bool) returns CInt8
+
+typealias Single = function(mutates OfSingle, CFloat) returns CFloat
+
+typealias Nothing = function(mutates OfNothing)
+
+typealias WithErrno = function(mutates OfErrno, CInt)
+
+// FE_UPWARD.
+let upward = 0x800 as CInt
+
+foreign type OfMixed has library [libraryOfCName, "libc.so.6"]
+	foreign function calloc(count CSize, bytes CSize) returns CUint64
+	foreign function memcpy(target CUint64, source Words, bytes CSize) returns CUint64
+	foreign function mx_callers(f Mixed, mutates record Words)
+end 'OfMixed'
+
+foreign type OfMany has library [libraryOfCName, "libc.so.6"]
+	foreign function calloc(count CSize, bytes CSize) returns CUint64
+	foreign function memcpy(target CUint64, source Words, bytes CSize) returns CUint64
+	foreign function mx_callers(f Many, mutates record Words)
+end 'OfMany'
+
+foreign type OfSmall has library libraryOfCName
+	foreign function mx_callers(f Small, mutates record Words)
+end 'OfSmall'
+
+foreign type OfSingle has library libraryOfCName
+	foreign function mx_callers(f Single, mutates record Words)
+end 'OfSingle'
+
+foreign type OfNothing has library [libraryOfCName, "libm.so.6"]
+	foreign function mx_callers(f Nothing, mutates record Words)
+	foreign function fesetround(mode CInt) returns CInt
+end 'OfNothing'
+
+foreign type OfErrno has library [libraryOfCName, "libc.so.6"]
+	foreign function mx_keeps_errno(f WithErrno, number CInt) returns CInt
+	foreign function access(path String, mode CInt) returns CInt
+end 'OfErrno'
+
+// The words of the record of mx_callers.
+let recordWords = 88 as Count
+
+let recordStackCount = 8 as Count
+
+let recordWord = 10 as Count
+
+let recordFloat = 11 as Count
+
+let recordStackPointer = 12 as Count
+
+let recordFlags = 14 as Count
+
+let recordModes = 16 as Count
+
+let recordKept = 18 as Count
+
+let recordKeptWords = 5 as Count
+
+// Where the record has each kept register after the call, past where it has it before.
+let recordKeptPast = 7 as Count
+
+let recordRegisters = 72 as Count
+
+let recordFloats = 78 as Count
+
+let registerWords = 6 as Count
+
+let floatWords = 8 as Count
+
+let flagsOfTest = 0x202 as CUint64
+
+let directionFlag = 0x400 as CUint64
+
+// The float modes round toward zero, with denormals as zero, all exceptions masked, and the x87's precision of a double.
+let modesOfTest = 0x00000E7F0000FFC0 as CUint64
+
+// What the bytes that no argument has are filled with.
+let rubbish = 0xA5A5A5A5A5A5A5A5 as CUint64
+
+// maskOf is the bits that a C type of a number of bytes has in its word.
+function maskOf(bytes Count) returns CUint64
+	if bytes == 1 then return 0xFF
+	if bytes == 2 then return 0xFFFF
+	if bytes == 4 then return 0xFFFFFFFF
+	if bytes == 8 then return 0xFFFFFFFFFFFFFFFF
+	panic("no number of C has {bytes} bytes")
+end 'maskOf'
+
+// Call is the record of one call, whose arguments are added in their order.
+type Call
+	export var record as Words
+	export var stack as Words
+	var wholes as Count
+	var floats as Count
+
+	static function made() returns Self
+		var record = Words.create(recordWords)
+		for index in 0 upto recordWords 'words'
+			record.push(rubbish if index >= recordRegisters else 0)
+		end 'words'
+		for index in 0 upto recordKeptWords 'kept'
+			placed(record, index: recordKept + index, value: 0x1111000000000000 + (index as CUint64))
+		end 'kept'
+		placed(record, index: recordFlags, value: flagsOfTest)
+		placed(record, index: recordModes, value: modesOfTest)
+		return Self{record: record, stack: Words.create(0), wholes: 0, floats: 0}
+	end 'made'
+
+	// whole adds a number that lies in the registers of whole numbers, and float one of the float registers: past them both lie on the stack.
+	function whole(mutates self, value CUint64, bytes Count)
+		if wholes >= registerWords 'late'
+			stack.push(low(value, bytes: bytes))
+			return
+		end 'late'
+		placed(record, index: recordRegisters + wholes, value: low(value, bytes: bytes))
+		wholes = wholes + 1
+	end 'whole'
+
+	function float(mutates self, value CUint64, bytes Count)
+		if floats >= floatWords 'late'
+			stack.push(low(value, bytes: bytes))
+			return
+		end 'late'
+		placed(record, index: recordFloats + floats, value: low(value, bytes: bytes))
+		floats = floats + 1
+	end 'float'
+
+	function stackBytes() returns CSize
+		return try stack.count() * 8 otherwise panic("more words than the test has")
+	end 'stackBytes'
+
+	// stackAt says where the words of the stack lie in C's memory.
+	function stackAt(mutates self, address CUint64)
+		placed(record, index: recordStackCount, value: stack.count() as CUint64)
+		placed(record, index: recordStackCount + 1, value: address)
+	end 'stackAt'
+
+	// result is what C got in the register of an index, a number of a number of bytes.
+	function result(index Count, bytes Count) returns String
+		return "{kept()}, 0x{found(record, index: index) and maskOf(bytes):x}"
+	end 'result'
+
+	// kept says what C has after the call of what it had before it.
+	function kept() returns String
+		if found(record, index: recordStackPointer) != found(record, index: recordStackPointer + 1) then return "another stack pointer"
+		if (found(record, index: recordFlags + 1) and directionFlag) != 0 then return "another direction"
+		if found(record, index: recordModes + 1) != modesOfTest then return "the float modes {found(record, index: recordModes + 1)}"
+		for index in 0 upto recordKeptWords 'registers'
+			if found(record, index: recordKept + index) != found(record, index: recordKept + recordKeptPast + index) then return "another register {index}"
+		end 'registers'
+		return "all kept"
+	end 'kept'
+end 'Call'
+
+// low is the word of a number whose C type has a number of bytes, with rubbish past them.
+function low(value CUint64, bytes Count) returns CUint64
+	return rubbish xor ((rubbish xor value) and maskOf(bytes))
+end 'low'
+
+function placed(mutates words Words, index Count, value CUint64)
+	try words.set(index, value: value) otherwise panic("the record has no word {index}")
+end 'placed'
+
+function found(words Words, index Count) returns CUint64
+	return try words.get(index) otherwise panic("the record has no word {index}")
+end 'found'
+
+function takesMixed(mutates _ OfMixed, a CInt8, b CFloat, d CUint16, e CDouble, f CInt64, g CFloat, h bool, i CDouble, j CInt32, k CDouble, l CInt64, m CFloat, n CFloat, o CDouble, p CDouble, q CUint8, r CFloat, s CDouble, t CInt16) returns CDouble
+	print("[{a} {b} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p} {q} {r} {s} {t}] ")
+	return e
+end 'takesMixed'
+
+function mixed()
+	var c = try OfMixed.open() otherwise panic("open")
+	var call = Call.made()
+	call.whole(0xFB, bytes: 1)
+	call.float(0x3FC00000, bytes: 4)
+	call.whole(0xFFFF, bytes: 2)
+	call.float(0x4004000000000000, bytes: 8)
+	call.whole(0xFFFFFFFFFFFFFFFE, bytes: 8)
+	call.float(0xBF000000, bytes: 4)
+	call.whole(1, bytes: 1)
+	call.float(0x3FE0000000000000, bytes: 8)
+	call.whole(0x80000000, bytes: 4)
+	call.float(0x4008000000000000, bytes: 8)
+	call.whole(7, bytes: 8)
+	call.float(0x3E800000, bytes: 4)
+	call.float(0x3FC00000, bytes: 4)
+	call.float(0x3FE0000000000000, bytes: 8)
+	call.float(0x4004000000000000, bytes: 8)
+	call.whole(0xFF, bytes: 1)
+	call.float(0xBF000000, bytes: 4)
+	call.float(0x3FE0000000000000, bytes: 8)
+	call.whole(0xFFFD, bytes: 2)
+	let room = try c.calloc(call.stack.count() as CSize, bytes: 8) otherwise panic("calloc")
+	_ = try c.memcpy(room, source: call.stack, bytes: call.stackBytes()) otherwise panic("memcpy")
+	call.stackAt(room)
+	print("mixed: ")
+	try c.mx_callers(takesMixed, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.result(recordFloat, bytes: 8)}\n")
+	c.close()
+end 'mixed'
+
+function takesMany(mutates _ OfMany, a CInt32, b CInt64, d CInt32, e CInt64, f CInt32, g CInt64, h CInt32, i CInt64, j CInt32, k CInt64, m CInt32, n CInt64) returns CInt64
+	print("[{a} {b} {d} {e} {f} {g} {h} {i} {j} {k} {m} {n}] ")
+	return 78
+end 'takesMany'
+
+function many()
+	var c = try OfMany.open() otherwise panic("open")
+	var call = Call.made()
+	for number in 1 upto 13 'arguments'
+		call.whole(number as CUint64, bytes: 4 if number mod 2 == 1 else 8)
+	end 'arguments'
+	let room = try c.calloc(call.stack.count() as CSize, bytes: 8) otherwise panic("calloc")
+	_ = try c.memcpy(room, source: call.stack, bytes: call.stackBytes()) otherwise panic("memcpy")
+	call.stackAt(room)
+	print("many: ")
+	try c.mx_callers(takesMany, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.result(recordWord, bytes: 8)}\n")
+	c.close()
+end 'many'
+
+function takesSmall(mutates _ OfSmall, a CUint8, b CFloat, d bool) returns CInt8
+	print("[{a} {b} {d}] ")
+	return -5
+end 'takesSmall'
+
+function small()
+	var c = try OfSmall.open() otherwise panic("open")
+	var call = Call.made()
+	call.whole(0xFF, bytes: 1)
+	call.float(0x3DCCCCCD, bytes: 4)
+	call.whole(0, bytes: 1)
+	print("small: ")
+	try c.mx_callers(takesSmall, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.result(recordWord, bytes: 1)}\n")
+	c.close()
+end 'small'
+
+function takesSingle(mutates _ OfSingle, a CFloat) returns CFloat
+	print("[{a}] ")
+	return 0.1
+end 'takesSingle'
+
+function single()
+	var c = try OfSingle.open() otherwise panic("open")
+	var call = Call.made()
+	call.float(0x40400000, bytes: 4)
+	print("single: ")
+	try c.mx_callers(takesSingle, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.result(recordFloat, bytes: 4)}\n")
+	c.close()
+end 'single'
+
+function takesNothing(mutates _ OfNothing)
+	print("[] ")
+end 'takesNothing'
+
+// roundsUp has the library leave another way to round behind.
+function roundsUp(mutates c OfNothing)
+	takesNothing(c)
+	if (try c.fesetround(upward) otherwise 1) != 0 then panic("the C library does not round up")
+end 'roundsUp'
+
+function nothing()
+	var c = try OfNothing.open() otherwise panic("open")
+	var call = Call.made()
+	print("nothing: ")
+	try c.mx_callers(takesNothing, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.kept()}\nafter a call that left other modes: ")
+	try c.mx_callers(roundsUp, record: call.record) otherwise (e) 'failed'
+		print("{callText(e)} ")
+	end 'failed'
+	print("{call.kept()}\n")
+	c.close()
+end 'nothing'
+
+// missesAFile has the C library leave another errno.
+function missesAFile(mutates c OfErrno, _ CInt)
+	if (try c.access("no such file", mode: 0) otherwise 0) == 0 then panic("there is such a file")
+end 'missesAFile'
+
+function errno()
+	var c = try OfErrno.open() otherwise panic("open")
+	print("errno: {try c.mx_keeps_errno(missesAFile, number: 77) otherwise 0}\n")
+	c.close()
+end 'errno'
+
+function main() returns ExitCode
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	mixed()
+	many()
+	small()
+	single()
+	nothing()
+	errno()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

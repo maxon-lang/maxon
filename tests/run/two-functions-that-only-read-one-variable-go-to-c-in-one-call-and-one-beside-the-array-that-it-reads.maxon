@@ -1,0 +1,97 @@
+// A function that may change what it captured, and that only reads a variable of the caller, borrows it to read: so two such functions go to
+// C in one call, and one goes beside the array that it reads, which C is lent. The variable is free again after each call.
+// with: dlls
+// with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: callinglibraries
+// with: library_search
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> two that read one variable: 5, after it grew: 7
+//> beside the array that it reads, which C is lent: 5 found true, 6 found false
+//> left behind: 0
+
+let calling = "mx-two.dll"
+
+typealias Limits = Array with CInt
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+foreign type Two has library [calling, cLibrary]
+	// It calls the first function with the address of the second and the number.
+	foreign function which_copy(mutates asks Asking, mutates compares Comparing, n CInt) returns CInt
+	foreign function bsearch(key Cell, cells Cells, count CSize, width CSize, compare ForeignPointer) returns ForeignPointer
+end 'Two'
+
+typealias Asking = function(mutates Two, ForeignPointer, CInt) returns CInt mutates captures
+
+typealias Comparing = function(mutates Two, Cell, Cell) returns CInt mutates captures
+
+foreign type Searcher has library cLibrary
+	foreign function bsearch(key Cell, limits Limits, count CSize, width CSize, mutates compare Ordering) returns ForeignPointer
+end 'Searcher'
+
+typealias Ordering = function(mutates Searcher, Cell, Cell) returns CInt mutates captures
+
+function last(limits Limits) returns CInt
+	return try limits.last() otherwise panic("no limit")
+end 'last'
+
+// ordered is the order of two numbers, of which the first is one of the limits.
+function ordered(limits Limits, a Cell, b Cell) returns CInt
+	if not limits.contains(a.value) then return -1
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'ordered'
+
+// asked is the last limit where C finds it by the function at an address.
+function asked(limits Limits, mutates c Two, compare ForeignPointer) returns CInt
+	let limit = last(limits)
+	let found = try c.bsearch(Cell.of(limit), cells: [Cell.of(limit)], count: 1, width: 4, compare: compare) otherwise panic("a search failed")
+	return 0 if found == ForeignPointer.none else limit
+end 'asked'
+
+function byTwo()
+	var c = try Two.open() otherwise panic("open")
+	var limits = [3, 5] as Limits
+	let first = try c.which_copy(function(lib, compare, _) gives asked(limits, c: lib, compare: compare), compares: function(_, a, b) gives ordered(limits, a: a, b: b), n: 0) otherwise panic("a call failed")
+	limits.push(7)
+	let second = try c.which_copy(function(lib, compare, _) gives asked(limits, c: lib, compare: compare), compares: function(_, a, b) gives ordered(limits, a: a, b: b), n: 0) otherwise panic("a call failed")
+	limits.push(9)
+	print("two that read one variable: {first}, after it grew: {second}\n")
+	c.close()
+end 'byTwo'
+
+// searched is whether C finds a number among limits that end with it, which the function that it calls reads too.
+function searched(mutates c Searcher, n CInt) returns bool
+	var limits = [3] as Limits
+	limits.push(5)
+	let found = try c.bsearch(Cell.of(n), limits: limits, count: 2, width: 4, compare: function(_, a, b) gives ordered(limits, a: a, b: b)) otherwise panic("a search failed")
+	limits.push(n)
+	return found != ForeignPointer.none
+end 'searched'
+
+function beside()
+	var c = try Searcher.open() otherwise panic("open")
+	print("beside the array that it reads, which C is lent: 5 found {searched(c, n: 5)}, 6 found {searched(c, n: 6)}\n")
+	c.close()
+end 'beside'
+
+function main() returns ExitCode
+	let top = libraryPlaced(calling, image: libraryCalling(CallingC.passes))
+	byTwo()
+	beside()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

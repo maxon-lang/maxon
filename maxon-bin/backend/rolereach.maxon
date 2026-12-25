@@ -44,33 +44,29 @@ type RoleReach
 		return RoleReach{name: name, roots: roots, calls: calls, stops: stops}
 	end 'make'
 
-	// ofCallbacks is the role of the worker's code that C calls the program by, on Windows: the slots with their entry and its handler, and routines, by
-	// which the arguments and the result of the image's callback types cross. What they call of the runtime's to talk to the program, or to end the
-	// worker, runs with the worker's own context.
-	static function ofCallbacks(consumes routines ast.StringList) returns RoleReach
-		var roots = routines
-		roots.push(ir.rtSymbol(ir.Rt.rtForeignSlots).clone())
+	// ofCallbacks is the role of the worker's code that C calls the program by, in a worker that has a context of its own, as on Windows: the slots with
+	// their entry and its handler, and routines, by which the arguments and the result of the image's callback types cross. What they call of the
+	// runtime's to talk to the program, or to end the worker, runs with that context.
+	static function ofCallbacks(routines ast.StringList) returns RoleReach
 		let stops = ast.StringList from [ir.rtSymbol(ir.Rt.rtForeignEntered).clone(), ir.rtSymbol(ir.Rt.rtForeignJumped).clone(), ir.rtSymbol(ir.Rt.rtForeignEntryRoom).clone(), ir.rtSymbol(ir.Rt.rtForeignErrorsHeld).clone(), ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack).clone(), foreignRefusal]
-		return RoleReach.make("the foreign worker's callback entry", roots: roots, calls: RoleCalls.create(0), stops: stops)
+		return RoleReach.make(callbackRoleName, roots: callbackRoots(routines), calls: RoleCalls.create(0), stops: stops)
 	end 'ofCallbacks'
+
+	// ofCallbacksInC is the same role in a worker whose thread is C's own, as on Linux: it has no context anywhere, so the role stops nowhere. The
+	// runtime calls the routines by the addresses that the program told the worker, and a stub for a request that is made during the callback.
+	static function ofCallbacksInC(routines ast.StringList, signatures ast.ForeignSignatures) returns RoleReach
+		var calls = foreignStubCalls(foreignStubSymbolsOf(signatures))
+		calls.push(RoleCall.make(foreignCallbackCaller, targets: RoleCallTargets.code(routines.clone())))
+		return RoleReach.make(callbackRoleName, roots: callbackRoots(routines), calls: calls)
+	end 'ofCallbacksInC'
 
 	// ofForeignWorker is the role of the worker of a foreign library: entry is its code before libc's start, which calls that through its
 	// import's word, main the code that libc's start calls, callers the runtime's functions that call a stub by its address, and signatures
 	// those of every stub of the image.
 	static function ofForeignWorker(entry String, main String, callers ast.StringList, signatures ast.ForeignSignatures) returns RoleReach
-		var stubs = ast.StringList.create(0)
-		for signature in signatures 'stubs'
-			let stub = foreignStubSymbol(signature)
-			if not stubs.contains(stub) then stubs.push(stub)
-		end 'stubs'
-		var calls = RoleCalls.create(0)
+		let stubs = foreignStubSymbolsOf(signatures)
+		var calls = foreignStubCalls(stubs, callers: callers)
 		calls.push(RoleCall.make(entry.clone(), targets: RoleCallTargets.outside("libc's start, which calls the role's main")))
-		for caller in callers 'callers'
-			calls.push(RoleCall.make(caller.clone(), targets: RoleCallTargets.code(stubs.clone())))
-		end 'callers'
-		for stub in stubs 'outside'
-			calls.push(RoleCall.make(stub.clone(), targets: RoleCallTargets.outside("a function of C")))
-		end 'outside'
 		var roots = ast.StringList.create(0)
 		roots.push(entry.clone())
 		roots.push(main.clone())
@@ -78,6 +74,36 @@ type RoleReach
 		return RoleReach.make("the foreign worker's role", roots: roots, calls: calls)
 	end 'ofForeignWorker'
 end 'RoleReach'
+
+let callbackRoleName = "the foreign worker's callback entry"
+
+// callbackRoots are where the code of a callback in the worker starts: at the slots, and at the routines of the image's callback types.
+function callbackRoots(routines ast.StringList) returns ast.StringList
+	var roots = routines.clone()
+	roots.push(ir.rtSymbol(ir.Rt.rtForeignSlots).clone())
+	return roots
+end 'callbackRoots'
+
+function foreignStubSymbolsOf(signatures ast.ForeignSignatures) returns ast.StringList
+	var stubs = ast.StringList.create(0)
+	for signature in signatures 'stubs'
+		let stub = foreignStubSymbol(signature)
+		if not stubs.contains(stub) then stubs.push(stub)
+	end 'stubs'
+	return stubs
+end 'foreignStubSymbolsOf'
+
+// foreignStubCalls are the calls through a register by which the worker calls C: of a stub, by callers, and of a function of C, by each stub.
+function foreignStubCalls(stubs ast.StringList, callers ast.StringList = foreignStubCallers) returns RoleCalls
+	var calls = RoleCalls.create(0)
+	for caller in callers 'callers'
+		calls.push(RoleCall.make(caller.clone(), targets: RoleCallTargets.code(stubs.clone())))
+	end 'callers'
+	for stub in stubs 'outside'
+		calls.push(RoleCall.make(stub.clone(), targets: RoleCallTargets.outside("a function of C")))
+	end 'outside'
+	return calls
+end 'foreignStubCalls'
 
 // RoleStep is a section that the walk has reached, and the symbols on the way to it from a root.
 type RoleStep
@@ -181,6 +207,9 @@ end 'requireRoleReach'
 // The functions of the runtime that call a stub by its address, by their link names.
 let foreignStubCallers = ["runtime::stubCalledPlain"]
 
+// The function of the runtime that calls the routines of a callback type in the worker, by its link name.
+let foreignCallbackCaller = "runtime::foreignEntered"
+
 // The function of the runtime that ends the worker of a foreign library, having said why, by its link name.
 let foreignRefusal = "runtime::servedRefused"
 
@@ -194,16 +223,21 @@ function requireForeignRoleReach(links LinkUnitList, units LinkUnits, symbols Sy
 		wasi then return
 	end 'system'
 	if not liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleSymbol).isSome() then return
-	// A stub whose table no live code names has no address that a call could take.
-	var signatures = ast.ForeignSignatures.create(0)
-	if liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignStubTableSymbol).isSome() then signatures.append(foreignSignaturesOf(units))
-	if liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleTableSymbol).isSome() then signatures.append(foreignRoleSignatures(system))
+	let signatures = calledSignatures(links, units: units, symbols: symbols, defined: defined, system: system)
 	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofForeignWorker(foreignRoleSymbol, main: foreignRoleMainSymbol, callers: foreignStubCallers, signatures: signatures))
 end 'requireForeignRoleReach'
 
+// calledSignatures are those of the stubs that the worker can call: one whose table no live code names has no address that a call could take.
+function calledSignatures(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem) returns ast.ForeignSignatures
+	var signatures = ast.ForeignSignatures.create(0)
+	if liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignStubTableSymbol).isSome() then signatures.append(foreignSignaturesOf(units))
+	if liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleTableSymbol).isSome() then signatures.append(foreignRoleSignatures(system))
+	return signatures
+end 'calledSignatures'
+
 // requireCallbackReach is requireRoleReach of what the worker runs between C and the runtime where C calls the program, in an image that has it: C may
 // be anywhere as it calls, so that code takes no heap, whose lock the thread below it may hold, and reads no context, which it could come back to moved.
-function requireCallbackReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
+function requireCallbackReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem)
 	if not liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots)).isSome() then return
 	var routines = ast.StringList.create(0)
 	for i in 0 upto units.count() 'units'
@@ -211,7 +245,13 @@ function requireCallbackReach(links LinkUnitList, units LinkUnits, symbols Symbo
 			if ir.isWorkerCallbackSymbol(def.symbol) and not routines.contains(def.symbol) and liveCodeTarget(links, symbols: symbols, defined: defined, symbol: def.symbol).isSome() then routines.push(def.symbol.clone())
 		end 'symbols'
 	end 'units'
-	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofCallbacks(routines))
+	let role = match system 'system'
+		linux gives RoleReach.ofCallbacksInC(routines, signatures: calledSignatures(links, units: units, symbols: symbols, defined: defined, system: system))
+		windows or
+		macos gives RoleReach.ofCallbacks(routines)
+		wasi gives panic("link: C calls no function of a program for {system.name}")
+	end 'system'
+	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: role)
 end 'requireCallbackReach'
 
 // checkNotedReach gives what the code of an allocated function does that the function does not say of itself (MirFunction.readsContext and

@@ -1,17 +1,27 @@
 // A C function takes a function by its name, by a parameter's default, out of an array, through a wrapper and as a closure that reads what
-// is around it. A record that owns a kept one releases it. The C runtime, given a kept one for its exit, calls it there; one that was
-// released before the exit ends the worker and the call, and the close has nothing left to end.
-// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// is around it. A record that owns a kept one releases it. The C library, given a kept one for its exit, or for a signal where no exit of its
+// comes back, calls it there; one that was released before ends the worker and the call, and the close has nothing left to end.
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
 // native-only: foreignLibrary
 //> by name: 1 2 3 4
 //> out of an array: 4 3 2 1
 //> by default: 1 2 3 4
 //> through a wrapper: 4 3 2 1
 //> a closure: 3 4 1 2
-//> the exit called 41
-//> an exit with a released function: callbackEnded
+//> it is called later and says 41
+//> a released function called later: callbackEnded
 //> the next call: ended
 //> closed
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	let library = "libc.so.6"
+
+	// SIGUSR1.
+	let userSignal = 10 as CInt
+#endif
+
 typealias CIntArray = Array with CInt
 
 type Cell
@@ -22,11 +32,33 @@ typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
 
 typealias Entry = function(mutates Libc)
 
-foreign type Libc has library "ucrtbase.dll"
+foreign type Libc has library library
 	export var total as CInt
 	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
-	foreign function _crt_atexit(entry ForeignPointer) returns CInt
-	foreign function _cexit()
+	#if os(Windows)
+		foreign function _crt_atexit(entry ForeignPointer) returns CInt
+		foreign function _cexit()
+	#else
+		foreign function signal(number CInt, entry ForeignPointer) returns ForeignPointer
+		foreign function raise(number CInt) returns CInt
+	#endif
+
+	// calledLater gives C the function that comesLater has it call.
+	function calledLater(mutates self, entry ForeignPointer) throws ForeignError
+		#if os(Windows)
+			_ = try self._crt_atexit(entry)
+		#else
+			_ = try self.signal(userSignal, entry: entry)
+		#endif
+	end 'calledLater'
+
+	function comesLater(mutates self) throws ForeignError
+		#if os(Windows)
+			try self._cexit()
+		#else
+			_ = try self.raise(userSignal)
+		#endif
+	end 'comesLater'
 
 	function sorted(mutates self, mutates values CIntArray, compare Compare) throws ForeignError
 		try self.qsort(values, count: 4, width: 4, compare: compare)
@@ -91,16 +123,16 @@ function run(mutates c Libc) throws ForeignError
 	try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives apart(a.value, b: b.value, least: least))
 	listed("a closure:", values: values)
 	let keeper = try Keeper.of(c)
-	_ = try c._crt_atexit(keeper.hold.pointer()) otherwise 0
+	try c.calledLater(keeper.hold.pointer()) otherwise ignore
 	c.total = 0
-	try c._cexit() otherwise ignore
-	print("the exit called {c.total}\n")
-	_ = try c._crt_atexit(keeper.hold.pointer()) otherwise 0
+	try c.comesLater() otherwise ignore
+	print("it is called later and says {c.total}\n")
+	try c.calledLater(keeper.hold.pointer()) otherwise ignore
 	try keeper.done(c)
-	try c._cexit() otherwise (e) 'ended'
-		print("an exit with a released function: {e}\n")
+	try c.comesLater() otherwise (e) 'ended'
+		print("a released function called later: {e}\n")
 	end 'ended'
-	try c._cexit() otherwise (e) 'over'
+	try c.comesLater() otherwise (e) 'over'
 		print("the next call: {e}\n")
 	end 'over'
 end 'run'

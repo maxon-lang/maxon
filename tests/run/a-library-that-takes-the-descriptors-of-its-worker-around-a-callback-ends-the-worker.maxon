@@ -1,0 +1,105 @@
+// A library that closes every descriptor there is, or puts another in the place of each, before it calls a function of the program or while one runs,
+// takes from its worker the memory that the two share and what wakes the program. The worker finds that at the callback, says so and ends: the call
+// fails, no byte goes to what the library put there, and the program waits for none that never comes.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: foreigners
+// with: core_limit
+// with: library_search
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+// expect-stderr: maxon: a foreign library's worker has lost the file of the memory that it shares with its program
+//> closed before the call of C: exited(127), the function ran 0 times
+//> replaced before the call of C: exited(127), the function ran 0 times
+//> closed while the function runs: exited(127) within, 0 times, then ended
+//> replaced while the function runs: exited(127) within, 0 times, then ended
+//> left behind: 0
+
+typealias Numbered = function(mutates Takes, CInt64) returns CInt64
+
+typealias Within = function(mutates Takes, CInt)
+
+typealias Step = function(mutates Takes) returns String
+
+typealias Tally = int(0 to 1000)
+
+foreign type Takes has library libraryOfCName
+	export var runs as Tally
+	export var within as String
+	foreign function mx_closes(f Numbered, number CInt64) returns CInt64
+	foreign function mx_replaces(f Numbered, number CInt64) returns CInt64
+	foreign function mx_keeps_errno(f Within, number CInt) returns CInt
+end 'Takes'
+
+function counts(mutates c Takes, n CInt64) returns CInt64
+	c.runs = try c.runs + 1 otherwise c.runs
+	return n
+end 'counts'
+
+function opened() returns Takes
+	return try Takes.open(0, within: "nothing") otherwise panic("open")
+end 'opened'
+
+function closedBefore()
+	var c = opened()
+	let gave = try c.mx_closes(counts, number: 1) otherwise (e) 'failed'
+		print("closed before the call of C: {callText(e)}, the function ran {c.runs} times\n")
+		c.close()
+		return
+	end 'failed'
+	print("closed before the call of C: {gave}\n")
+	c.close()
+end 'closedBefore'
+
+function replacedBefore()
+	var c = opened()
+	let gave = try c.mx_replaces(counts, number: 1) otherwise (e) 'failed'
+		print("replaced before the call of C: {callText(e)}, the function ran {c.runs} times\n")
+		c.close()
+		return
+	end 'failed'
+	print("replaced before the call of C: {gave}\n")
+	c.close()
+end 'replacedBefore'
+
+function closes(mutates c Takes) returns String
+	_ = try c.mx_closes(counts, number: 1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "nothing"
+end 'closes'
+
+function replaces(mutates c Takes) returns String
+	_ = try c.mx_replaces(counts, number: 1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "nothing"
+end 'replaces'
+
+function takes(mutates c Takes, step Step)
+	let how = step(c)
+	c.within = "{how} within, {c.runs} times"
+end 'takes'
+
+function whileItRuns(name String, step Step)
+	var c = opened()
+	let gave = try c.mx_keeps_errno(function(lib, _) gives takes(lib, step: step), number: 1) otherwise (e) 'failed'
+		print("{name} while the function runs: {c.within}, then {callText(e)}\n")
+		c.close()
+		return
+	end 'failed'
+	print("{name} while the function runs: {c.within}, then {gave}\n")
+	c.close()
+end 'whileItRuns'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
+	closedBefore()
+	replacedBefore()
+	whileItRuns("closed", step: closes)
+	whileItRuns("replaced", step: replaces)
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

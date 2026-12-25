@@ -391,13 +391,18 @@ function givenOffset(mutates l Lowerer, call ForeignCall, place ForeignPlace) re
 	return wrappingBin(l, op: BinOp.binSub, a: address, b: call.given, unsigned: true)
 end 'givenOffset'
 
+// ofGivenText is what a function of the runtime says of the text that C gave a callback, whose word is at place, with the bytes of its units.
+function ofGivenText(mutates l Lowerer, symbol Rt, kind IrKind, call ForeignCall, place ForeignPlace, wide bool) returns Reg
+	let at = givenOffset(l, call: call, place: place)
+	let unit = countReg(l, value: call.from.textUnitBytes(wide))
+	return runtime(l, symbol: symbol, kind: kind, args: argsOf3(call.given, b: at, c: unit))
+end 'ofGivenText'
+
 // requireText has the callback fail where the word at place, of a text that C gave it, is null and that is not nullable, or names a text that does not
 // lie in the copy whole.
 function requireText(mutates l Lowerer, mutates call ForeignCall, place ForeignPlace, wide bool, nullable bool)
 	requireWritten(l, call: call, place: place, nullable: nullable)
-	let at = givenOffset(l, call: call, place: place)
-	let isWide = konst(l, value: 1 as Word) if wide else konst(l, value: 0 as Word)
-	let fits = runtime(l, symbol: Rt.rtForeignGivenTextFits, kind: IrKind.kindScalar, args: argsOf3(call.given, b: at, c: isWide))
+	let fits = ofGivenText(l, symbol: Rt.rtForeignGivenTextFits, kind: IrKind.kindScalar, call: call, place: place, wide: wide)
 	call.require(fits, failure: ForeignFailure.malformed, l: l)
 end 'requireText'
 
@@ -411,9 +416,11 @@ function textValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'textValue'
 
 function newText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, wide bool) returns Reg
-	let at = givenOffset(l, call: call, place: place)
-	if not wide then return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.given, b: at))
-	let units = runtime(l, symbol: Rt.rtForeignGivenUnits, kind: IrKind.kindManaged, args: argsOf2(call.given, b: at))
+	if not wide 'narrow'
+		let at = givenOffset(l, call: call, place: place)
+		return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.given, b: at))
+	end 'narrow'
+	let units = ofGivenText(l, symbol: Rt.rtForeignGivenUnits, kind: IrKind.kindManaged, call: call, place: place, wide: true)
 	let text = unfilledRecord(l, p: p, ms: ms, t: t)
 	placePart(l, p: p, ms: ms, record: text, t: t, index: wideTextUnitsField, v: units)
 	return text

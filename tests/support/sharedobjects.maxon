@@ -238,13 +238,13 @@ type SharedObject
 		exitCode = code
 	end 'starts'
 
-	// symbolsOf is the table of symbols: the numbers, the functions, their other names and the names of other libraries that the code
+	// symbolsOf is the table of symbols: the data, the functions, their other names and the names of other libraries that the code
 	// reaches.
 	function symbolsOf() returns SoSymbols
 		var symbols = SoSymbols.create(0)
-		for name in libraryNumberNames 'numbers'
-			symbols.push(SoSymbol.of(name, kind: SoSymbolKind.inData, at: libraryNumberAt(name), bytes: libraryNumberBytes))
-		end 'numbers'
+		for datum in libraryData() 'data'
+			symbols.push(SoSymbol.of(datum.name, kind: SoSymbolKind.inData, at: datum.at, bytes: datum.bytes))
+		end 'data'
 		for placed in body.functions 'functions'
 			symbols.push(SoSymbol.of(placed.name, kind: SoSymbolKind.inCode, at: placed.at, bytes: placed.bytes))
 		end 'functions'
@@ -252,7 +252,7 @@ type SharedObject
 			symbols.push(alias.clone())
 		end 'aliases'
 		for name in body.reached 'reached'
-			if not body.has(name) and not libraryNumberNames.contains(name) then symbols.push(SoSymbol.of(name, kind: SoSymbolKind.elsewhere, at: 0, bytes: 0))
+			if not body.has(name) and not libraryDatum(name).isSome() then symbols.push(SoSymbol.of(name, kind: SoSymbolKind.elsewhere, at: 0, bytes: 0))
 		end 'reached'
 		return symbols
 	end 'symbolsOf'
@@ -287,7 +287,7 @@ type SharedObject
 		let wordsAt = codePast(dataAt, by: elfPageBytes)
 		let starterAt = codeStep(wordsAt, count: words, each: libraryWordBytes)
 		let numbersAt = codeStep(starterAt, count: codePlace(starters.count()), each: libraryWordBytes)
-		let dynamicAt = codeAligned(codePast(numbersAt, by: codeStep(0, count: codePlace(libraryNumberNames.count()), each: libraryNumberBytes)), to: libraryFunctionAlignment)
+		let dynamicAt = codeAligned(codePast(numbersAt, by: libraryDataBytes), to: libraryFunctionAlignment)
 		body.resolve(codeAt, wordsAt: wordsAt, processor: processor)
 		soTag(dynamic, tag: elfTagHash, value: hashAt)
 		soTag(dynamic, tag: elfTagStrings, value: stringsAt)
@@ -328,9 +328,9 @@ type SharedObject
 			// would else put before it.
 			if body.has(name) 'own'
 				relocates(file, word: word, to: codePast(codeAt, by: body.named(name).at))
-			end 'own' else if libraryNumberNames.contains(name) 'number'
-				relocates(file, word: word, to: codePast(numbersAt, by: libraryNumberAt(name)))
-			end 'number' else 'elsewhere'
+			end 'own' else if libraryDatum(name).isSome() 'datum'
+				relocates(file, word: word, to: codePast(numbersAt, by: libraryDatum(name).unwrap().at))
+			end 'datum' else 'elsewhere'
 				binds(file, word: word, symbol: placeOf(name, symbols: symbols))
 			end 'elsewhere'
 		end 'relocations'

@@ -1,13 +1,39 @@
-// A library of Windows that calls the program on its fibers. A fiber, and each call of which_copy, does a list of steps, which are calls of C: the
-// lists say which fiber runs when, so a case holds the order that it is about.
+// A library that calls the program on its fibers. A fiber, and each call of which_copy, does a list of steps, which are calls of C: the lists say which
+// fiber runs when, so a case holds the order that it is about. On Linux a fiber is a stack that recorded_c.maxon's SwitchToFiber goes to, since musl
+// has no swapcontext.
+// with: callinglibraries
 // with: foreigners
 // with: dlls
 // with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
 
-// The file of the library (stepsCode) and that of a jump (jumpingBackCode of callbackcode.maxon).
+// The file of the library (CallingC.steps) and that of a jump (CallingC.jumps).
 export let stepsLibrary = "mx-steps.dll"
 
 export let jumpsLibrary = "mx-jumps.dll"
+
+#if os(Windows)
+	// The library that has SwitchToFiber, DeleteFiber and ConvertThreadToFiber.
+	export let fiberLibrary = "kernel32.dll"
+
+	let threadLibrary = cLibrary
+
+	// INFINITE.
+	let forever = 0xFFFFFFFF as CInt64
+
+	let libraries = [stepsLibrary, jumpsLibrary, fiberLibrary, cLibrary]
+#else
+	export let fiberLibrary = stepsLibrary
+
+	let threadLibrary = stepsLibrary
+
+	let libraries = [stepsLibrary, jumpsLibrary, cLibrary, "libdl.so.2"]
+
+	// RTLD_NOW and RTLD_NOLOAD.
+	let alreadyLoaded = 6 as CInt
+#endif
 
 // Step is a call of a function of C, or of a function that the program keeps, with three arguments. One whose code is null ends a list.
 export type Step
@@ -28,39 +54,63 @@ let stepBytes = 32 as CSize
 // Room for a list of 15 steps and its end.
 let listBytes = 512 as CSize
 
-// stepsCode is the code of a function of its own DLL that does each step of a list and gives what the last one gave. A fiber starts at it too.
-export function stepsCode() returns ByteArray
-	// push rbx; push rsi; sub rsp, 0x28; mov rbx, rcx; xor esi, esi; each: mov rax, [rbx]; test rax, rax; jz done
-	var code = [0x53, 0x56, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCB, 0x31, 0xF6, 0x48, 0x8B, 0x03, 0x48, 0x85, 0xC0, 0x74, 0x16] as ByteArray
-	// mov rcx, [rbx + 8]; mov edx, [rbx + 0x10]; mov r8, [rbx + 0x18]; call rax; mov rsi, rax; add rbx, 0x20; jmp each
-	code.append([0x48, 0x8B, 0x4B, 0x08, 0x8B, 0x53, 0x10, 0x4C, 0x8B, 0x43, 0x18, 0xFF, 0xD0, 0x48, 0x89, 0xC6, 0x48, 0x83, 0xC3, 0x20, 0xEB, 0xE2])
-	// done: mov rax, rsi; add rsp, 0x28; pop rsi; pop rbx; ret
-	code.append([0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x28, 0x5E, 0x5B, 0xC3])
-	return code
-end 'stepsCode'
-
-export foreign type Fibers has library [stepsLibrary, jumpsLibrary, "kernel32.dll", "ucrtbase.dll"]
+export foreign type Fibers has library libraries
 	// What the functions of the program did, in order, and how the first of the calls ended that failed in them.
 	export var said as String
 	export var inside as String
 	export foreign function which_copy(steps ForeignPointer) returns CInt64
 	export foreign function ConvertThreadToFiber(parameter ForeignPointer) returns ForeignPointer
 	foreign function CreateFiber(stack CSize, start ForeignPointer, parameter ForeignPointer) returns ForeignPointer
-	foreign function GetModuleHandleW(name WideText) returns ForeignPointer
-	foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
-	foreign function CreateEventW(security ForeignPointer, manual CInt, set CInt, name ForeignPointer) returns ForeignPointer
+	#if os(Windows)
+		foreign function GetModuleHandleW(name WideText) returns ForeignPointer
+		foreign function GetProcAddress(module ForeignPointer, name String) returns ForeignPointer
+		foreign function CreateEventW(security ForeignPointer, manual CInt, set CInt, name ForeignPointer) returns ForeignPointer
+		foreign function _access(path String, mode CInt) returns CInt
+	#else
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+		foreign function access(path String, mode CInt) returns CInt
+	#endif
 	foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
 	foreign function memcpy(target ForeignPointer, source Steps, bytes CSize) returns ForeignPointer
-	export foreign function _access(path String, mode CInt) returns CInt
+
+	// asksFor calls the function of C that tells whether a file is there.
+	export function asksFor(mutates self, path String) returns CInt throws ForeignError
+		#if os(Windows)
+			return try self._access(path, mode: 0)
+		#else
+			return try self.access(path, mode: 0)
+		#endif
+	end 'asksFor'
 
 	export static function opened() returns Fibers
 		return try Fibers.open("", inside: "nothing") otherwise panic("open")
 	end 'opened'
 
 	export function code(mutates self, library String, name String) returns ForeignPointer
-		let loaded = try self.GetModuleHandleW(WideText.from(library)) otherwise panic("{library} is not loaded")
-		return try self.GetProcAddress(loaded, name: name) otherwise panic("{library} has no {name}")
+		#if os(Windows)
+			let loaded = try self.GetModuleHandleW(WideText.from(library)) otherwise panic("{library} is not loaded")
+			return try self.GetProcAddress(loaded, name: name) otherwise panic("{library} has no {name}")
+		#else
+			let loaded = try self.dlopen(library, mode: alreadyLoaded) otherwise panic("{library} is not loaded")
+			return try self.dlsym(loaded, name: name) otherwise panic("{library} has no {name}")
+		#endif
 	end 'code'
+
+	// waitsForGood is a step that never comes back.
+	export function waitsForGood(mutates self) returns Step
+		#if os(Windows)
+			let event = try self.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("event")
+			return Step.of(self.code("kernel32.dll", name: "WaitForSingleObject"), first: event, number: forever)
+		#else
+			return Step.of(self.code(cLibrary, name: "sem_wait"), first: self.list())
+		#endif
+	end 'waitsForGood'
+
+	// started is a step that has a thread of C's own do a list.
+	export function started(mutates self, steps ForeignPointer) returns Step
+		return Step.of(self.code(threadLibrary, name: "_beginthread"), first: self.code(stepsLibrary, name: "which_copy"), last: steps)
+	end 'started'
 
 	// list is the memory of a list that does nothing yet, and lists says what one does.
 	export function list(mutates self) returns ForeignPointer
@@ -119,8 +169,8 @@ export type Parts
 
 	export static function of(mutates c Fibers) returns Self
 		let main = try c.ConvertThreadToFiber(ForeignPointer.none) otherwise panic("no fiber of the thread")
-		let switching = c.code("kernel32.dll", name: "SwitchToFiber")
-		let deleting = c.code("kernel32.dll", name: "DeleteFiber")
+		let switching = c.code(fiberLibrary, name: "SwitchToFiber")
+		let deleting = c.code(fiberLibrary, name: "DeleteFiber")
 		let saying = try c.keep(says as OnStep) otherwise panic("keep")
 		let staying = try c.keep(stays as OnStep) otherwise panic("keep")
 		return Self{main: main, switching: switching, deleting: deleting, saying: saying, staying: staying}
