@@ -5654,8 +5654,8 @@ argument with none, so that its drop frees its buffer and drops nothing (`ir.arr
 An append whose argument is the copy of a view made for it alone, `out.append(source.slice(a, endIndex: b).toArray())`, or
 the same under a try whose fallback leaves (`ast.TryFailure.transparent`), is the view's making, a failure of its bounds going where
 the try sends it before anything is appended, and then one span copied straight from the view's array
-(`ir.appendViewOf`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
-is fused the same way (`ir.appendSliceOf`).
+(`ir.appendFused`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
+is fused the same way. The array appended to is read once that run is found, where it is `self` (`ir.holdReceiver`).
 A record of any kind but a tuple keeps the words of a field held in place among its own, one after another in
 declaration order (`ir.inlineFieldWords`; `recordFieldOffset` counts them), so records nest at any depth up to
 `deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment
@@ -5922,7 +5922,9 @@ may be the shared one.
   the place of a union held as its payload, or the tagged word, with the case's key, so that the word is never taken apart. A
   `mutates self` method of an array reads `self` from its caller's place (`ir.takesSelfByAddress`), and the body of an async call
   of a built-in that changes an array, its receiver or an argument, is given the array's place and reads the array from it
-  (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place.
+  (`ir.givesPlaceOfArray`), since a built-in takes the array itself where a compiled function takes the place. A built-in
+  that changes `self` reads it from its place after the call's arguments, since one of them may grow it
+  (`ir.holdReceiver`).
 - *Checks.* The verifier refuses, in code as lowering leaves it (`ir.grownFaults`), an entry that may grow an array no own
   gave, a read of what an own read past it, a later turn of its loop included, and an `ownslot` of a slot that borrows. The
   driver holds the runtime's own code to the `grows` column ("What an entry grows").

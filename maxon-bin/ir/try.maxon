@@ -708,26 +708,29 @@ end 'FusedAppend'
 
 // appendThrough lowers an append whose argument is the try t of source: a failure of source's making goes where the try
 // sends it, before anything is appended.
-function appendThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, source FusedAppend, box ArrayBox, arr Reg)
+function appendThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, source FusedAppend, box ArrayBox, target BuiltinReceiver)
 	let failure = ast.tryFailure(p.moduleAt(l.mi).tree, e: t)
 	if not failure.handles() 'propagates'
 		let added = enterPropagating(l)
-		appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
+		appendFused(l, p: p, ms: ms, source: source, box: box, target: target)
 		if added then leaveTry(l)
 		return
 	end 'propagates'
 	let exit = l.b.newBlock()
 	let h = enterTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t))
-	appendFused(l, p: p, ms: ms, source: source, box: box, arr: arr)
+	appendFused(l, p: p, ms: ms, source: source, box: box, target: target)
 	leaveTry(l)
 	lowerTryExit(l, p: p, ms: ms, t: t, failure: failure, h: h, exit: exit)
 end 'appendThrough'
 
-function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FusedAppend, box ArrayBox, arr Reg)
-	match source 'source'
-		viewCopy(copied) then appendViewOf(l, p: p, ms: ms, copied: copied, box: box, arr: arr)
-		slice(call) then appendSliceOf(l, p: p, ms: ms, slice: call, box: box, arr: arr)
+// appendFused appends to target the run of source, finding the run before it reads the target, which the finding may grow.
+function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FusedAppend, box ArrayBox, target BuiltinReceiver)
+	let run = match source 'source'
+		viewCopy(copied) gives viewRun(l, p: p, ms: ms, copied: copied)
+		slice(call) gives sliceRun(l, p: p, ms: ms, slice: call, box: box)
 	end 'source'
+	let arr = receiverValue(l, p: p, ms: ms, held: target)
+	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: run.source, start: run.start, span: run.count)
 end 'appendFused'
 
 // lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the try: its handler block, its

@@ -857,44 +857,70 @@ type EmptiesWriter
 		self.finishScene(scene, call: "")
 	end 'watchedScene'
 
-	// watchedStart is an array that a watched scene starts from, empty more often than not.
+	// watchedStart is an array that a watched scene starts from: empty more often than not, or of one element, or full.
 	function watchedStart(mutates self, element EmptiesElement) returns String
-		return self.maker(element, kept: Option.none) if rng.chance(75) else "zFull{element.rawValue}(s)"
+		return match rng.pick(8) 'start'
+			0 gives "[{self.value(element)}] {kwAs} {element.arrayName()}"
+			1 gives "zFull{element.rawValue}(s)"
+			default gives self.maker(element, kept: Option.none)
+		end 'start'
 	end 'watchedStart'
 
 	// watchingMethods are the methods of a watched scene: of an array, one whose closures, a nested one among them, read
-	// self after each step, and of a Table, one that reads self around a push.
+	// self after each step, with those that grow self and give a step its arguments, and of a Table, one that reads self
+	// around its pushes, the first of an element that a method gives once it has pushed it.
 	function watchingMethods(mutates self, n Count, element EmptiesElement)
 		if self.once("ask") then declarations.append(["{kwTypealias} ZSize = {kwFunction}() {kwReturns} Count", "", "{kwFunction} zAsk(f ZSize) {kwReturns} Count", "{tabs(1)}{kwReturn} f()", "{kwEnd} 'zAsk'", ""])
 		let count = "{kwFunction}() {kwReturns} Count {kwGives} {kwSelf}.count()"
 		var body = ["{kwLet} size = {count}", "{kwLet} deep = {kwFunction}() {kwReturns} Count {kwGives} zAsk({count})", "{kwVar} out = \"{braced("size()")}\""]
 		for _ in 0 upto rng.atLeast(2, extra: 3) 'steps'
-			body.append(self.flowed(self.drawFlow(), lines: self.watchedStep()))
+			body.append(self.flowed(self.drawFlow(), lines: self.watchedStep(n)))
 			body.push("out = \"{braced("out")} {braced("size()")} {braced("deep()")} {braced("zAsk(size)")}\"")
 		end 'steps'
 		body.push("{kwReturn} out")
 		declarations.push("{kwExtension} Array {kwWhere} Element {kwImplements} Copyable")
 		declarations.append(extensionMethod("zWatch{n}({kwMutates} {kwSelf}, x Element, s Count) {kwReturns} String", body: body, name: "zWatch{n}"))
+		declarations.append(extensionMethod("zGrown{n}({kwMutates} {kwSelf}, x Element) {kwReturns} Element", body: ["{kwSelf}.push(x.clone())", "{kwReturn} x.clone()"], name: "zGrown{n}"))
+		declarations.append(extensionMethod("zAt{n}({kwMutates} {kwSelf}, x Element) {kwReturns} ElementIndex", body: ["{kwSelf}.push(x.clone())", "{kwReturn} 0"], name: "zAt{n}"))
 		declarations.append(["{kwEnd} 'Array'", ""])
 		declarations.push("{kwExtension} Table")
-		declarations.append(extensionMethod("zWatchTable{n}({kwMutates} {kwSelf}, {kwConsumes} v Element) {kwReturns} String {kwWhere} K {kwImplements} Droppable", body: ["{kwLet} size = {count}", "{kwLet} before = size()", "_ = {kwSelf}.push(v)", "{kwReturn} \"{braced("before")} {braced("size()")}\""], name: "zWatchTable{n}"))
+		let bounds = "{kwWhere} K {kwImplements} Droppable, Element {kwImplements} Copyable"
+		declarations.append(extensionMethod("zWatchTable{n}({kwMutates} {kwSelf}, {kwConsumes} v Element) {kwReturns} String {bounds}", body: ["{kwLet} size = {count}", "{kwLet} before = size()", "_ = {kwSelf}.push({kwSelf}.zGrownRow{n}(v.clone()))", "_ = {kwSelf}.push(v)", "{kwReturn} \"{braced("before")} {braced("size()")}\""], name: "zWatchTable{n}"))
+		declarations.append(extensionMethod("zGrownRow{n}({kwMutates} {kwSelf}, v Element) {kwReturns} Element {bounds}", body: ["_ = {kwSelf}.push(v.clone())", "{kwReturn} v.clone()"], name: "zGrownRow{n}"))
 		declarations.append(["{kwEnd} 'Table'", ""])
 	end 'watchingMethods'
 
-	// watchedStep is what a watching method does to self between two reads: a growth, one by a closure that changes what it
-	// captures among them, or a clear.
-	function watchedStep(mutates self) returns StringList
+	// watchedStep is what a method of the watched scene numbered of does to self between two reads: a growth or another
+	// change, by a closure that changes what it captures among them, or by a built-in one of whose arguments grows self.
+	function watchedStep(mutates self, of Count) returns StringList
 		let n = self.next()
-		return match rng.pick(7) 'step'
+		let grown = "{kwSelf}.zGrown{of}(x)"
+		let at = "{kwSelf}.zAt{of}(x)"
+		return match rng.pick(17) 'step'
 			0 gives ["{kwSelf}.push(x.clone())"]
 			1 gives ["{kwSelf}.insert(0, value: x.clone())"]
 			2 gives ["{kwSelf}.growFilled({rng.pick(4)}, value: x.clone())"]
 			3 gives ["refill({rng.pick(3)}, value: x.clone())"]
 			4 gives ["{kwSelf}.reserve(6)"]
-			5 gives ["{kwIf} s > 0 'c{n}'", "{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {kwSelf}.push(x.clone())) {kwAs} ZGrow", "{tabs(1)}g{n}()", "{kwEnd} 'c{n}'"]
+			5 gives self.watchedClosure(n, statement: "{kwSelf}.push(x.clone())")
+			6 gives self.watchedClosure(n, statement: "{kwSelf}.push({grown})")
+			7 gives ["{kwSelf}.push({grown})"]
+			8 gives ["push(zGrown{of}(x))"]
+			9 gives ["{kwTry} {kwSelf}.set({at}, value: x.clone()) {kwOtherwise} {kwIgnore}"]
+			10 gives ["{kwTry} {kwSelf}.remove({at}) {kwOtherwise} {kwIgnore}"]
+			11 gives ["{kwSelf}.truncate({at})"]
+			12 gives ["{kwSelf}.growFilled({at}, value: x.clone())"]
+			13 gives ["{kwSelf}.append([{grown}, x.clone()])"]
+			14 gives ["{kwSelf}.insert({at}, value: {grown})"]
+			15 gives ["{kwLet} other{n} = {kwSelf}.clone()", "{kwSelf}.append((try other{n}.slice(0, endIndex: {at}) {kwOtherwise} panic({quoted("slice")})).toArray())"]
 			default gives ["{kwSelf}.clear()"]
 		end 'step'
 	end 'watchedStep'
+
+	// watchedClosure runs statement in a closure that changes what it captures, whose borrow ends with the block.
+	function watchedClosure(n Count, statement String) returns StringList
+		return ["{kwIf} s > 0 'c{n}'", "{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {statement}) {kwAs} ZGrow", "{tabs(1)}g{n}()", "{kwEnd} 'c{n}'"]
+	end 'watchedClosure'
 
 	// watchedParameter writes zParam, whose closure over its 'mutates' parameter prints it, grows it and prints it again,
 	// twice over.
