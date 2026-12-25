@@ -1,0 +1,94 @@
+// What a heap profile and the sanitizer say of the calls of green threads whose stacks move at each entry check (MAXON_MOVE_STACKS): the
+// same as of ones whose stacks stay where they are. One build runs both ways, so that the calls are the same addresses of the code.
+
+// movingSwitches keep every entry check of a build, so that the stack moves at each call of it.
+function movingSwitches() returns ast.RuntimeSwitches
+	var switches = ast.RuntimeSwitches.none()
+	switches.keepsEntryChecks = true
+	return switches
+end 'movingSwitches'
+
+// movingEnvironment has a program's stacks move at each check, where moves says.
+function movingEnvironment(moves bool) returns StringArray
+	var environment = StringArray.create(0)
+	if moves then environment.push("{ir.moveStacksVariable}{assignedValueSeparator}1")
+	return environment
+end 'movingEnvironment'
+
+// deepCells grows an array many calls below main, on each of two green threads that run beside each other.
+let deepCells = "typealias Depth = int(0 to 1000)\n\nfunction below(n Depth, mutates cells Cells)\n\tif n == 0 'bottom'\n\t\tgrowCells(20, cells: cells)\n\t\treturn\n\tend 'bottom'\n\tbelow(n - 1, cells: cells)\nend 'below'\n\nfunction filled() returns Count\n\tvar cells = Cells.create(0)\n\tfor n in 0 upto 30 'depths'\n\t\tbelow(n, cells: cells)\n\t\tsleep(0)\n\tend 'depths'\n\treturn cells.count()\nend 'filled'\n\nfunction main() returns ExitCode\n\tlet one = async filled()\n\tlet two = async filled()\n\tprint(\"\{await one\} \{await two\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let deepCellsPrinted = "600 600\n"
+
+// cellStacks are the stacks in the profile that a run of the build wrote which the arrays of cells grew on, each once as the size of the box
+// and the calls from growCells out, in the order of their text. What the allocator called for the box is left out: that depends on what
+// the thread's heap has at hand.
+function cellStacks(built HeapProfiled, moves bool) returns StringArray
+	var environment = movingEnvironment(moves)
+	environment.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{everyBoxRate}")
+	let out = ranProgram(built.exe, environment: environment, arguments: StringArray.create(0), what: "moved stacks: the profiled program")
+	if target.shellExitCodeOf(out.status) != 0 or out.stdout != deepCellsPrinted then panic("moved stacks: the profiled program ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	var stacks = StringArray.create(0)
+	for bucket in heapProfileOf(built.exe, reader: built.reader).buckets 'buckets'
+		if not framesName(built.reader, bucket: bucket, name: allocatingFunction) then continue 'buckets'
+		var text = "{bucket.size} bytes:"
+		var grows = false
+		for frame in bucket.frames 'frames'
+			if not grows then grows = namesCall(built.reader, frame: frame, name: allocatingFunction)
+			if grows then text = "{text} {frame:x}"
+		end 'frames'
+		if not stacks.contains(text) then stacks.push(text)
+	end 'buckets'
+	stacks.sort()
+	return stacks
+end 'cellStacks'
+
+function namesCall(reader mxdbg.MxdbgReader, frame Count, name String) returns bool
+	let alone = mxdbg.MxheapBucket.make(0, truncated: false, frames: [frame] as mxdbg.MxheapFrames)
+	return framesName(reader, bucket: alone, name: name)
+end 'namesCall'
+
+test 'a heap profile of green threads whose stacks move has the callers that it has where they stay'
+	var made = TestDirectory.make("moved-stacks", of: "profile")
+	var switches = movingSwitches()
+	switches.profilesHeap = true
+	let reader = sidecarBuildIn(made, source: "{cellsSource}{deepCells}", of: heapProfiledName, target: hostTarget(), coverage: false, switches: switches)
+	let built = HeapProfiled.make(stagedExecutable(made.path, name: heapProfiledName, target: hostTarget()), reader: reader)
+	let stay = cellStacks(built, moves: false)
+	let move = cellStacks(built, moves: true)
+	made.ended()
+	if stay.count() < 8 then panic("moved stacks: the profile has {stay.count()} stacks that grew an array: {stay.joined(separator: "\n")}")
+	table.assertEqStr(move.joined(separator: "\n"), expected: stay.joined(separator: "\n"), label: "the stacks that grew an array")
+end 'a heap profile of green threads whose stacks move has the callers that it has where they stay'
+
+// deepDoubleFree allocates a box under a few calls, frees it under others and frees it again under more, on a green thread.
+let deepDoubleFree = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet box = made(5)\n\tlet other = made(3)\n\tgiven(4, box: box)\n\tsleepMs(0)\n\tgiven(0, box: other)\n\tgiven(7, box: box)\n\treturn 0\nend 'main'\n\nfunction made(n Count) returns Count\n\tif n == 0 then return alloc(40)\n\tlet box = made(n - 1)\n\treturn box\nend 'made'\n\nfunction given(n Count, box Count)\n\tif n == 0 'bottom'\n\t\tfree(box)\n\t\treturn\n\tend 'bottom'\n\tgiven(n - 1, box: box)\n\tif n == 1000 then sleepMs(0)\nend 'given'\n"
+
+// callsReported are the lines of a report that list calls, of which those of a green thread have its place in the memory cut off.
+function callsReported(report String) returns StringArray
+	var calls = StringArray.create(0)
+	for line in report.split("\n") 'lines'
+		if line.startsWith("freed at: ") or line.startsWith("allocated at: ") then calls.push(line.clone())
+		let running = findText(line, needle: " running, ")
+		if running.isSome() then calls.push(line.sliceBytes(running.unwrap(), endPos: line.byteLength()).clone())
+	end 'lines'
+	return calls
+end 'callsReported'
+
+function doubleFreeCalls(made TestDirectory, moves bool) returns StringArray
+	let out = ranProgram(stagedExecutable(made.path, name: "deep-double-free", target: hostTarget()), environment: movingEnvironment(moves), arguments: StringArray.create(0), what: "moved stacks: the sanitized program")
+	expectReport(out, name: "a deep double free", start: "sanitizer: double free at rt.free", sections: bothSections())
+	return callsReported(out.stderr)
+end 'doubleFreeCalls'
+
+test 'a report of the sanitizer lists the callers that it lists where the stacks stay'
+	var made = TestDirectory.make("moved-stacks", of: "sanitize")
+	var switches = movingSwitches()
+	switches.sanitizes = true
+	_ = switchedProbe(made, name: "deep-double-free", source: deepDoubleFree, switches: switches, what: "moved stacks")
+	let stay = doubleFreeCalls(made, moves: false)
+	let move = doubleFreeCalls(made, moves: true)
+	made.ended()
+	if stay.count() != 3 then panic("moved stacks: the report lists calls in {stay.count()} places: {stay.joined(separator: "\n")}")
+	table.assertEqStr(move.joined(separator: "\n"), expected: stay.joined(separator: "\n"), label: "the calls of the report")
+end 'a report of the sanitizer lists the callers that it lists where the stacks stay'

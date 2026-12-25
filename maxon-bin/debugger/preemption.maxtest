@@ -4,9 +4,11 @@
 	// The unused sleep path brings in the scheduler that installs the handler.
 	let deliverySource = "function spin(depth Count) returns Count\n\tif depth > 0 then return spin(depth - 1)\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tif CommandLine.args().count() > 1 then sleep(1)\n\tprint(\"\{spin(0)\}\\n\")\n\treturn 0\nend 'main'\n"
 
-	function deliveryTarget(reader mxdbg.MxdbgReader, name String) returns Count
+	// deliveryTarget is where a function of the program is entered.
+	function deliveryTarget(code C, name String) uses C returns Count where C implements CodeSource
+		let reader = code.sidecar()
 		for f in 0 upto reader.functionCount() 'functions'
-			if reader.nameOf(reader.funcs, i: f) == name or reader.displayNameOf(f) == name then return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+			if reader.nameOf(reader.funcs, i: f) == name or reader.displayNameOf(f) == name then return plus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, by: entryOffset(programTarget(reader).arch, code: code.codeOf(f).unwrap()))
 		end 'functions'
 		panic("no function named {name}")
 	end 'deliveryTarget'
@@ -80,9 +82,9 @@
 	function traceDelivery(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
 		let text = FrameWalk.textRvaOf(reader)
 		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
-		let spin = deliveryTarget(reader, name: "export::spin")
-		let handler = deliveryTarget(reader, name: ir.rtSymbol(ir.Rt.rtPreemptHandler))
 		var engine = launchedEngine(program, reader: reader)
+		let spin = deliveryTarget(engine, name: "export::spin")
+		let handler = deliveryTarget(engine, name: ir.rtSymbol(ir.Rt.rtPreemptHandler))
 		let result = pauseInHandler(engine, entry: entry, spin: spin, handler: handler)
 		engine.terminate()
 		return result
@@ -124,13 +126,13 @@
 	function traceSuspension(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
 		let text = FrameWalk.textRvaOf(reader)
 		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
-		let spin = deliveryTarget(reader, name: "export::spin")
-		let finding = deliveryTarget(reader, name: "runtime::stopFinding")
 		var engine as DebugEngine with WindowsHost
 		match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: Option.none, reader: reader) 'launch'
 			refused(reason) then return Option.some(reason)
 			launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: text, budgetMs: deliveryBudgetMs)
 		end 'launch'
+		let spin = deliveryTarget(engine, name: "export::spin")
+		let finding = deliveryTarget(engine, name: "runtime::stopFinding")
 		let result = checkSuspension(engine, entry: entry, spin: spin, finding: finding)
 		engine.terminate()
 		return result

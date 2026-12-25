@@ -1,0 +1,153 @@
+// The word for the running stack: one word of each thread that holds the address of the record of the stack in use (abi.tsv, the
+// stackRecord rows). On x64 Linux it is the word past the context at fs, on x64 Windows a thread-local slot of its own, whose offset
+// from the TEB g.tlsStackOffset holds with the TEB's slots' own added, and on arm64 x28, which the allocator gives no value
+// (targets.tsv).
+//
+// On x64 the limit of the stack in use, the record's first word, is in a word of the thread too, so that the entry check of a function
+// (stackcheck.maxon) compares the stack pointer with it at once: past the word on Linux, and on Windows in a third slot, by its offset in
+// g.tlsLimitOffset. TlsAlloc gives the lowest free slot, which need not be the next one, so no slot is found from another's place. A
+// check on arm64 reads the record, whose address is in a register.
+//
+// Compiled code never writes it, so it is written where the stack pointer goes to another stack, by the functions below alone: by
+// rt.stackSwitch, by the doors to the worker's stack both ways, and by the code that the system enters a thread by, which is the
+// entry, a thread's start and a signal's or a vectored handler. The rule that the writes keep is that the word names the stack that
+// the stack pointer is on wherever compiled code can run. So a switch and a door on its way out write it right after they have
+// loaded the stack pointer, and a door on its way back right before, and what comes between the two is code of the stub's,
+// which the monitor stops no green thread in; a handler that comes there gives back the word that it found.
+//
+// The limit goes with the word: every write of the word is followed by one of the limit that its record holds, by emitX64SetStackWord
+// alone. Between the two the limit is another stack's, and nobody reads it: the code there is the stub's, which has no check and takes no
+// stop. A signal's handler keeps both words as it finds them, puts its own record's in, and gives both back as they were, so that the
+// second write still comes. A thread suspended there is read by its registers and its records, never by the limit's word. So what the
+// limit of a record is changed to while its stack is not in use, as when a stack grows, which is done on the worker's stack, is
+// in the word once the stack is in use again. The limit of the stack in use is changed by rt.setStackLimit alone, which writes the record
+// first and then the word.
+//
+// The code of the system's libraries keeps x28 as any other register that AAPCS64 has a callee keep, but may hold a value of its own in it, so
+// code that is entered from there sets it first: a signal's handler has whatever the stopped code had in it.
+
+// stackWordDisp is where the word lies past the thread pointer of an x64 Linux thread, whose first word is the thread's context.
+export let stackWordDisp = 8 as Imm32
+
+// stackLimitDisp is where the word of the limit lies past the thread pointer of an x64 Linux thread (threadWordsBytes).
+export let stackLimitDisp = 16 as Imm32
+
+// arm64StackWord holds the word on arm64.
+let arm64StackWord = target.Arm64Register.x28
+
+// requireStackRecordLayout holds a switch record to start with the stack record of its stack, whose first word is the limit: the word for
+// the running stack is the address of all three.
+function requireStackRecordLayout()
+	if stackRecordLimitOffset != 0 or switchSpOffset != stackRecordBytes then panic("backend: a switch record does not start with the record of its stack, or that not with its limit")
+	if stackUnderLimitBytes != uncheckedChainBytes + handWrittenChainBytes then panic("backend: the room under a stack's limit is not what the link lets code take of it")
+end 'requireStackRecordLayout'
+
+// emitX64LoadStackWord reads the word into a register.
+function emitX64LoadStackWord(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
+	match x64ThreadContext(system) 'context'
+		fsWord then u.asm.loadFsAt(dst, disp: stackWordDisp)
+		tlsSlot then emitLoadStackSlot(u, dst: dst)
+	end 'context'
+end 'emitX64LoadStackWord'
+
+function emitLoadStackSlot(mutates u CodeUnit, dst target.X64Register)
+	u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtTlsStackOffset))
+	u.asm.loadGs(dst, base: dst, disp: 0)
+end 'emitLoadStackSlot'
+
+// emitX64SetStackWord makes the record at the address in a register the one in use, with its limit. It changes no flag, limit, which may be
+// the record's register, and scratch on Windows alone.
+function emitX64SetStackWord(mutates u CodeUnit, system ast.TargetSystem, record target.X64Register, limit target.X64Register, scratch target.X64Register)
+	emitX64StoreStackWord(u, system: system, record: record, scratch: scratch)
+	u.asm.load(limit, base: record, disp: imm32Of(stackRecordLimitOffset))
+	emitX64StoreLimitWord(u, system: system, limit: limit, scratch: scratch)
+end 'emitX64SetStackWord'
+
+// emitX64StoreStackWord and emitX64StoreLimitWord write one word each, for emitX64SetStackWord and for a handler that gives back what it
+// found.
+function emitX64StoreStackWord(mutates u CodeUnit, system ast.TargetSystem, record target.X64Register, scratch target.X64Register)
+	match x64ThreadContext(system) 'context'
+		fsWord then u.asm.storeFsAt(stackWordDisp, src: record)
+		tlsSlot then emitStoreSlot(u, offset: ir.Rt.rtTlsStackOffset, src: record, scratch: scratch)
+	end 'context'
+end 'emitX64StoreStackWord'
+
+function emitX64StoreLimitWord(mutates u CodeUnit, system ast.TargetSystem, limit target.X64Register, scratch target.X64Register)
+	match x64ThreadContext(system) 'context'
+		fsWord then u.asm.storeFsAt(stackLimitDisp, src: limit)
+		tlsSlot then emitStoreSlot(u, offset: ir.Rt.rtTlsLimitOffset, src: limit, scratch: scratch)
+	end 'context'
+end 'emitX64StoreLimitWord'
+
+function emitStoreSlot(mutates u CodeUnit, offset ir.Rt, src target.X64Register, scratch target.X64Register)
+	u.asm.loadSymbol(scratch, symbol: ir.rtSymbol(offset))
+	u.asm.storeGs(scratch, disp: 0, src: src)
+end 'emitStoreSlot'
+
+// emitX64CompareLimit compares an address with the limit of the stack in use. It changes scratch on Windows alone.
+function emitX64CompareLimit(mutates u CodeUnit, system ast.TargetSystem, left target.X64Register, scratch target.X64Register)
+	match x64ThreadContext(system) 'context'
+		fsWord then encodeCmpRegFsDisp(u.asm.code, left: left, disp: stackLimitDisp)
+		tlsSlot then emitCompareLimitSlot(u, left: left, scratch: scratch)
+	end 'context'
+end 'emitX64CompareLimit'
+
+function emitCompareLimitSlot(mutates u CodeUnit, left target.X64Register, scratch target.X64Register)
+	u.asm.loadSymbol(scratch, symbol: ir.rtSymbol(ir.Rt.rtTlsLimitOffset))
+	encodeCmpRegGsBaseDisp(u.asm.code, left: left, base: scratch, disp: 0)
+end 'emitCompareLimitSlot'
+
+// emitX64UseRecord makes the record at `at` of the thread's context the one in use, through two registers.
+function emitX64UseRecord(mutates u CodeUnit, system ast.TargetSystem, context target.X64Register, at Count, record target.X64Register, scratch target.X64Register)
+	u.asm.lea(record, base: context, disp: imm32Of(at))
+	emitX64SetStackWord(u, system: system, record: record, limit: record, scratch: scratch)
+end 'emitX64UseRecord'
+
+// emitArm64UseRecord is emitX64UseRecord on arm64.
+function emitArm64UseRecord(mutates u CodeUnit, context target.Arm64Register, at Count)
+	u.asm.arm64AddImm(arm64StackWord, src: context, value: arm64Disp(at))
+end 'emitArm64UseRecord'
+
+// emitRunningStackRecord writes rt.runningStackRecord, which gives the word: a test alone names it.
+function emitRunningStackRecord(mutates u CodeUnit, system ast.TargetSystem)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtRunningStackRecord))
+	emitX64LoadStackWord(u, system: system, dst: resultWord())
+	u.asm.ret()
+	u.setSectionStack(wordBytes)
+end 'emitRunningStackRecord'
+
+// emitArm64RunningStackRecord is emitRunningStackRecord on arm64.
+function emitArm64RunningStackRecord(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtRunningStackRecord))
+	u.asm.arm64Mov(arm64ResultWord(), src: arm64StackWord)
+	u.asm.arm64Ret()
+	u.setSectionStack(0)
+end 'emitArm64RunningStackRecord'
+
+// emitSetStackLimit writes rt.setStackLimit, the one function that changes the limit of the stack in use.
+function emitSetStackLimit(mutates u CodeUnit, system ast.TargetSystem)
+	let record = target.X64Register.r11
+	let before = target.X64Register.r10
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSetStackLimit))
+	emitX64LoadStackWord(u, system: system, dst: record)
+	u.asm.load(before, base: record, disp: imm32Of(stackRecordLimitOffset))
+	u.asm.store(record, disp: imm32Of(stackRecordLimitOffset), src: argWord())
+	emitX64StoreLimitWord(u, system: system, limit: argWord(), scratch: record)
+	u.asm.mov(resultWord(), src: before)
+	u.asm.ret()
+	u.setSectionStack(wordBytes)
+end 'emitSetStackLimit'
+
+// emitArm64SetStackLimit is emitSetStackLimit on arm64, whose checks read the record.
+function emitArm64SetStackLimit(mutates u CodeUnit)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSetStackLimit))
+	u.asm.arm64Load(arm64Scratch, base: arm64StackWord, disp: arm64Disp(stackRecordLimitOffset))
+	u.asm.arm64Store(arm64StackWord, disp: arm64Disp(stackRecordLimitOffset), src: arm64ArgWord())
+	u.asm.arm64Mov(arm64ResultWord(), src: arm64Scratch)
+	u.asm.arm64Ret()
+	u.setSectionStack(0)
+end 'emitArm64SetStackLimit'

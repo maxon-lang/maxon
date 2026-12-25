@@ -154,19 +154,17 @@ function holdTierCode(p ast.Project, held HeldCode, facts RuntimeFacts, lowered 
 end 'holdTierCode'
 
 // checkRuntimeWipes holds the code of the runtime's tier to what the entries' table says of the keys an entry handles (ir.rtKeyMaterial). The function of an entry's name is the entry's, in the runtime and in a test of
-// it that declares one. A wipes entry's function ends every way back to its caller with the stack wipe of its own depth and
-// floor, and keeps nothing in its own frame, which the wipe does not reach: it holds no vector, and its own code computes in
+// it that declares one. A wipes entry's function ends every way back to its caller with the stack wipe of its own depth,
+// and keeps nothing in its own frame, which the wipe does not reach: it holds no vector, and its own code computes in
 // registers, calls functions and wipes. An entry's function that reaches one of the processor's cipher or hash instructions,
 // or the crypto routines' refusal of a wrong size, has a row of one of the two kinds.
 function checkRuntimeWipes(p ast.Project, held HeldCode, facts RuntimeFacts, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	let ms = ast.ModuleState.ofProject()
-	let floor = ast.functionNamed(p, ms: ms, module: ast.runtimeSourceModule(p), name: stackFloorName)
-	if floor == ast.noFunc then panic("driver: the runtime declares no function '{stackFloorName}', which the check of its wipes reads")
 	for entry in held.held 'entries'
 		let at = declOffset(p, module: entry.module, ord: entry.ord)
 		let module = p.moduleAt(entry.module).id
 		match ir.rtKeyMaterial(entry.want.entry) 'says'
-			wipes then holdWipe(entry, f: tierFunction(held.code, lowered: lowered, node: entry.node), floor: floor, module: module, at: at, errs: errs)
+			wipes then holdWipe(entry, f: tierFunction(held.code, lowered: lowered, node: entry.node), module: module, at: at, errs: errs)
 			unsaid then holdRow(entry, way: facts.way(nodeLinkName(p, ms: ms, held: held, lowered: lowered, node: entry.node)), module: module, at: at, errs: errs)
 			unwiped then continue 'entries'
 		end 'says'
@@ -176,10 +174,7 @@ end 'checkRuntimeWipes'
 // entriesTable and wipeCall are how a refusal of checkRuntimeWipes names the table and the call that wipes.
 let entriesTable = "maxon-bin/ir/runtime_entries.tsv"
 
-let wipeCall = "`__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`"
-
-// stackFloorName is the runtime's function whose result is the floor of a wipe.
-let stackFloorName = "stackFloor"
+let wipeCall = "`__Raw.wipeStack(__Raw.calleeStackDepth())`"
 
 // sizeRefusalName is the runtime's constant that its crypto routines end the program with where one is handed a span or a
 // schedule of the wrong size.
@@ -195,9 +190,9 @@ function sizeRefusalText(p ast.Project, ms ast.ModuleState) returns String
 end 'sizeRefusalText'
 
 // holdWipe holds f, the code of a wipes entry's function, to ending every way back with the wipe and to holding no vector.
-function holdWipe(entry HeldEntry, f ir.IrFunction, floor ast.FuncID, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
+function holdWipe(entry HeldEntry, f ir.IrFunction, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
 	let handles = "'{entry.want.name}' handles key material ({ir.rtText(entry.want.entry)} has a wipes row in {entriesTable})"
-	if leavesUnwiped(f, floor: floor) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles}, and a way back to its caller does not end with the stack wipe of its own depth and floor: end every `return`, and the end of the body, with {wipeCall}, with no call, load, store or branch after it", module: module, offset: at)
+	if leavesUnwiped(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles}, and a way back to its caller does not end with the stack wipe of its own depth: end every `return`, and the end of the body, with {wipeCall}, with no call, load, store or branch after it", module: module, offset: at)
 	if worksInFrame(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles}, and its own code does more than compute in registers, call functions and wipe: what a load, a store, a slot, a frame area, a frame buffer or a call of a runtime entry holds can lie in its frame, where its stack wipe does not reach. Do it in a function it calls", module: module, offset: at)
 	if holdsVector(f) then diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "{handles} and holds a vector, which lies in its own frame where its stack wipe does not reach: move every vector operation into a function it calls", module: module, offset: at)
 end 'holdWipe'
@@ -223,24 +218,21 @@ end 'tierCodeAt'
 
 // leavesUnwiped is whether f has a way back to its caller that does not end with the wipe of its own depth: a block that
 // returns or throws where the last instruction that reaches past its registers (ir.opReach) is not rt.stackWipe, given a
-// calleestackdepth of f as its count of bytes and what a call that f makes of floor, the runtime's stackFloor, gave as its
-// floor.
-function leavesUnwiped(f ir.IrFunction, floor ast.FuncID) returns bool
+// calleestackdepth of f as its count of bytes.
+function leavesUnwiped(f ir.IrFunction) returns bool
 	var depths = ir.RegList.create(0)
-	var floors = ir.RegList.create(0)
 	for k in 0 upto f.instrs.count() 'given'
 		let x = f.instrAt(k)
 		if x.op == ir.Opcode.opCalleeStackDepth then depths.push(x.dst)
-		if x.op == ir.Opcode.opCall and ir.callCallee(f, x: x) == floor then floors.push(x.dst)
 	end 'given'
 	for b in 0 upto f.blocks.count() 'blocks'
 		let kind = f.blockAt(b).term.kind
-		if (kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow) and not endsWiped(f, b: b, depths: depths, floors: floors) then return true
+		if (kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow) and not endsWiped(f, b: b, depths: depths) then return true
 	end 'blocks'
 	return false
 end 'leavesUnwiped'
 
-function endsWiped(f ir.IrFunction, b Count, depths ir.RegList, floors ir.RegList) returns bool
+function endsWiped(f ir.IrFunction, b Count, depths ir.RegList) returns bool
 	var k = f.blockAt(b).endAt
 	while k > f.blockAt(b).first 'back'
 		k = k - 1
@@ -248,7 +240,7 @@ function endsWiped(f ir.IrFunction, b Count, depths ir.RegList, floors ir.RegLis
 		match ir.opReach(x.op) 'reach'
 			registers or
 			cipher then continue 'back'
-			runtime then return isWipeOf(f, x: x, depths: depths, floors: floors)
+			runtime then return isWipeOf(f, x: x, depths: depths)
 			call or
 			memory then return false
 		end 'reach'
@@ -274,11 +266,10 @@ function worksInFrame(f ir.IrFunction) returns bool
 	return false
 end 'worksInFrame'
 
-// isWipeOf is whether x, a call of a runtime entry of f, is the wipe of one of depths down to one of floors.
-function isWipeOf(f ir.IrFunction, x ir.Instr, depths ir.RegList, floors ir.RegList) returns bool
+// isWipeOf is whether x, a call of a runtime entry of f, is the wipe of one of depths.
+function isWipeOf(f ir.IrFunction, x ir.Instr, depths ir.RegList) returns bool
 	if ir.callRuntimeSymbol(x) != ir.Rt.rtStackWipe then return false
-	let args = ir.callRuntimeArgsStart(x)
-	return depths.contains(f.argAt(args)) and floors.contains(f.argAt(try args + 1 otherwise panic("driver: a wipe without a floor")))
+	return depths.contains(f.argAt(ir.callRuntimeArgsStart(x)))
 end 'isWipeOf'
 
 // holdsVector is whether a register of f itself, a block's parameter or an instruction's result, is a vector.

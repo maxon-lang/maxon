@@ -1,0 +1,15 @@
+let StoredFrameCaseDirName = "cli-build-refuses-a-function-that-stores-an-address-of-its-frame"
+
+let StoredFrameProgram = "tests/runtime/a-function-stores-its-frame-pointer.maxon"
+
+// StoredFrameSource leaves the address of keep's frame in a buffer of main's, as a fault of the compiler would: the frame pointer is
+// the one address of the frame that nothing moves to the area. Its recursion keeps keep a function of its own.
+let StoredFrameSource = "function main() returns ExitCode\n\tkeep(__Raw.frameBuffer(8))\n\treturn 0\nend 'main'\n\nfunction keep(word Count)\n\tif __Raw.loadWord(word, offset: 0) == 1 then keep(word)\n\t__Raw.storeWord(word, offset: 0, value: __Raw.framePointer())\nend 'keep'\n"
+
+test 'a plain build refuses a function that stores an address of its frame'
+	let home = CorpusHomeCase.staged(StoredFrameCaseDirName, files: [harness.TreeFile.make(StoredFrameProgram, content: StoredFrameSource)])
+	let built = home.run([harness.BuildCommandName, StoredFrameProgram, "--output={harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem).path}"])
+	home.discard()
+	if built.succeeded() then panic("a build with no flag let a function store an address of its frame: {built.stdout}{built.stderr}")
+	if not built.stderr.contains("the stack address that instruction ") or not built.stderr.contains(" makes is stored") then panic("the build says something else than the broken rule: {built.stdout}{built.stderr}")
+end 'a plain build refuses a function that stores an address of its frame'

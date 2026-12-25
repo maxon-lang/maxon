@@ -267,7 +267,8 @@ end 'InlineKind'
 
 // InlineVerdict is why classify made a function a leaf, a body or neither, which --explain-inline prints: a leaf, with its
 // sizes and their budgets; over a budget, a leaf's or a body's; calling code of the program on its hot path, a function or
-// through an operation that calls; or a function no copy may be made of, whatever its size.
+// through an operation that calls; a function that lends a buffer of its frame; or one no copy may be
+// made of, whatever its size.
 export union InlineVerdict
 	leaf(hot Count, budget Count, cold Count, coldBudget Count)
 	overHot(hot Count, budget Count)
@@ -276,6 +277,7 @@ export union InlineVerdict
 	callsThrough(op ir.Opcode)
 	linked
 	elevated
+	lendsBuffer
 	refusedShape
 end 'InlineVerdict'
 
@@ -367,7 +369,7 @@ end 'NamedModules'
 function classifyAt(mutates o Optimizer, f ir.IrFunction, place Count, mutates own Leaves, mutates ownPreemptible Leaves, preemptible Preemptible, mutates verdicts InlineVerdicts)
 	if ast.funcSlotOf(f.decl) != own.slot then return
 	var kind as InlineKind
-	let verdict = judge(o, f: f, kind: kind)
+	let verdict = judge(o, f: f, inRuntime: not preemptible.holds(place), kind: kind)
 	own.classify(f, place: place, kind: kind)
 	if not preemptible.all() and preemptible.holds(place) then ownPreemptible.classify(f, place: place, kind: kind)
 	verdicts.record(place, verdict: verdict)
@@ -380,9 +382,11 @@ end 'classifyAt'
 // (mergeCommon), on a copy of f, so that the bodies are copied and measured as they are. A function with a loop is measured
 // as it is, since those passes rotate its loops before they merge, and a value merged out of a loop's header and read
 // outside it would keep rotation from turning that loop (rotate.maxon).
-function judge(mutates o Optimizer, f ir.IrFunction, sets kind InlineKind) returns InlineVerdict
+//
+// inRuntime is whether f is one of the runtime's own source, which is not copied either where it lends a frame buffer.
+function judge(mutates o Optimizer, f ir.IrFunction, inRuntime bool, sets kind InlineKind) returns InlineVerdict
 	// A function a link may replace, or whose reach decides a link's choice, stays one call, so that the link finds it and
-	// its choice of the form holds at every call (ir.isLinkReplaced).
+	// its choice of the form holds at every call (ir.linkReplacedSymbols).
 	if f.linkReplaced 'linked'
 		kind = InlineKind.neither
 		return InlineVerdict.linked
@@ -394,6 +398,10 @@ function judge(mutates o Optimizer, f ir.IrFunction, sets kind InlineKind) retur
 		kind = InlineKind.neither
 		return InlineVerdict.elevated
 	end 'elevated'
+	if inRuntime and lendsBuffer(f) 'lends'
+		kind = InlineKind.neither
+		return InlineVerdict.lendsBuffer
+	end 'lends'
 	var hot as Count
 	var cold as Count
 	var calls as bool
@@ -545,7 +553,7 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 		var ops = 1 as Count
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			let x = f.instrAt(k)
-			if meansOwnFrame(x.op) then return false
+			if meansOwnFrame(x) then return false
 			if not inCold and callsOut(x) then calls = true
 			ops = sum(ops, b: instrOps(x, inCold: inCold))
 		end 'instrs'
@@ -559,10 +567,31 @@ function measure(f ir.IrFunction, sets hot Count, sets cold Count, sets calls bo
 	return true
 end 'measure'
 
-// meansOwnFrame is whether an operation's meaning is the frame of the function it is in: the depth of the stack its calls
-// take, or its frame record, which a copy would make its caller's.
-function meansOwnFrame(op ir.Opcode) returns bool
-	return op == ir.Opcode.opCalleeStackDepth or op == ir.Opcode.opFramePointer
+// lendsBuffer is whether a call that f makes is handed the address of a frame buffer of f's. The buffer lies in the area of the stack
+// then, and a function takes its room there at its entry: a copy would have every call of the caller take it for a path that few go,
+// as the clock's read is on the way of a switch.
+function lendsBuffer(f ir.IrFunction) returns bool
+	var areas = Marks.create(0)
+	if not ir.markDefs(areas, f: f, op: ir.Opcode.opFrameArea) then return false
+	var reads = ir.RegList.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if (ir.opEffects(x.op) and ir.effectCalls) == 0 then continue 'instrs'
+		reads.clear()
+		ir.instrReads(f, x: x, out: reads)
+		for r in reads 'reads'
+			if r != ir.noReg and table.itemAt(areas, at: ir.regIndex(r)) then return true
+		end 'reads'
+	end 'instrs'
+	return false
+end 'lendsBuffer'
+
+// meansOwnFrame is whether an instruction's meaning is the frame of the function it is in: the depth of the stack its calls
+// take, or its frame record, read by the function itself or handed by rt.onWorkerStack to the function that it runs, which a
+// copy would make its caller's.
+function meansOwnFrame(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opCallRuntime then return ir.callRuntimeSymbol(x) == ir.Rt.rtOnWorkerStack
+	return x.op == ir.Opcode.opCalleeStackDepth or x.op == ir.Opcode.opFramePointer
 end 'meansOwnFrame'
 
 // instrOps is what an instruction adds to the size of its block, cold where inCold says so: nothing for a parameter's read,

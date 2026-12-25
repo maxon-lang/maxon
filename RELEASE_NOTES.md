@@ -350,6 +350,9 @@ release's version as its heading when the release is cut.
   is `E5001`. It compiled, with a store and a load on each pass for a value held across the call, which the call keeps a
   register for. A loop on x64 that carries ten floats across a call of seven float arguments is one.
   Fix: hold values that the loop carries in an array that the loop indexes, as the message says.
+- On arm64 a hot loop has 24 general-purpose registers where it had 25: x28 names the stack that a green thread runs on. A loop that
+  holds 25 values in registers at once, such as one that turns 23 variables round, is `E5001`. It compiled.
+  Fix: hold one of the values in an array that the loop indexes, as the message says.
 
 #### Generics and bounds
 

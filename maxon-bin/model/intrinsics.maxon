@@ -1,5 +1,5 @@
 // The code the backend writes in x64 outside the routines' vocabulary, each written once here as the model runs it: the
-// Linux entry stub, rt.stackWipe, rt.vectorRegistersStore, the switch of stacks, the start of a green thread's stack and the
+// Linux entry stub, rt.stackWipe, rt.vectorRegistersStore, rt.runningStackRecord, the switch of stacks, the start of a green thread's stack and the
 // start of a thread. A call such code makes returns to an address past its start by the step it goes on from, which the code
 // of the image never holds an instruction at. Such code keeps nothing in the machine across a call it makes: what it needs
 // after the call is in the model's memory and registers, as the native code keeps it.
@@ -47,12 +47,87 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		vectorRegistersStore(m)
 		return
 	end 'store'
+	if symbol == ir.rtSymbol(ir.Rt.rtRunningStackRecord) 'record'
+		let record = stackWord(m)
+		m.thread.regs.setWord(resultNumber(false), value: record)
+		m.returnFrom()
+		return
+	end 'record'
+	if symbol == ir.rtSymbol(ir.Rt.rtSetStackLimit) 'limit'
+		setStackLimit(m)
+		return
+	end 'limit'
 	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) 'switch'
 		stackSwitch(m)
 		return
 	end 'switch'
 	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
 end 'runIntrinsic'
+
+// stackWord is the running thread's word for the running stack, and limitWord the one of its limit. setStackWord writes both, the second
+// from the record, and giveWordsBack as a handler found them (backend's stackrecord.maxon).
+function stackWord(mutates m Machine) returns Count
+	return m.loadWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count))
+end 'stackWord'
+
+function limitWord(mutates m Machine) returns Count
+	return m.loadWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackLimitDisp as Count))
+end 'limitWord'
+
+function setStackWord(mutates m Machine, record Count)
+	let limit = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	giveWordsBack(m, record: record, limit: limit)
+end 'setStackWord'
+
+function giveWordsBack(mutates m Machine, record Count, limit Count)
+	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackWordDisp as Count), value: record)
+	m.storeWord(ir.wrapAdd(m.thread.threadPointer, b: backend.stackLimitDisp as Count), value: limit)
+end 'giveWordsBack'
+
+// setStackLimit is rt.setStackLimit: it gives the limit before.
+function setStackLimit(mutates m Machine)
+	let record = stackWord(m)
+	let before = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
+	let limit = m.thread.regs.word(argNumber(0))
+	m.storeWord(ir.wrapAdd(record, b: stackRecordLimitOffset), value: limit)
+	giveWordsBack(m, record: record, limit: limit)
+	m.thread.regs.setWord(resultNumber(false), value: before)
+	m.returnFrom()
+end 'setStackLimit'
+
+// passesCheck is the entry check of a function that asks its stack for bytes, and for the depth in the word at askedDepth where that is
+// not 0 (backend's stackcheck.maxon), and says whether the function goes on. Where the stack is too short and as large as one may be, the
+// thread goes to what ends the program for rt.moreStack, on its own stack. Where the green thread would go over to another stack, the run
+// ends in a gap.
+function passesCheck(mutates m Machine, bytes Count, askedDepth Count) returns bool
+	let limit = limitWord(m)
+	var under = (bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0) as Count
+	if askedDepth > 0 'whole'
+		let calls = m.loadWord(askedDepth) and ir.wrapSub(1 shl backend.stackDepthBits, b: 1)
+		under = ir.wrapAdd(bytes, b: calls)
+	end 'whole'
+	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
+	if wanted > limit then return true
+	let record = stackWord(m)
+	let span = m.loadWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
+	let class = span mod stackClassUnit
+	let held = try stackClassUnit shl class otherwise panic("model: a stack of a class past memory")
+	let lowest = ir.wrapAdd(ir.wrapSub(span, b: ir.wrapAdd(class, b: held)), b: stackUnderLimitBytes)
+	if span != 0 and (held < stackReserveBytes or wanted > lowest) 'grows'
+		m.gap(GapKind.growth, what: "a green thread that goes over to another stack")
+		return false
+	end 'grows'
+	let ends = m.resolve(ir.rtSymbol(ir.Rt.rtStackGrown))
+	m.thread.regs.setWord(argNumber(0), value: ends)
+	m.thread.regs.setWord(argNumber(1), value: wanted)
+	callSymbol(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), finish: m.thread.pc)
+	return false
+end 'passesCheck'
+
+// ownStack makes the record of the running thread's own stack the one in use.
+function ownStack(mutates m Machine, context Count)
+	setStackWord(m, record: ir.wrapAdd(context, b: contextSwitchOffset))
+end 'ownStack'
 
 // switchPointOf is the switch point that a step of intrinsic code is: the start of a switch of stacks, of a thread's start and
 // of the return from a signal's handler, and a thread's exit, before which another thread may take its stack.
@@ -93,6 +168,8 @@ function threadStart(mutates m Machine, step Count, start Count)
 	end 'start'
 	if step == threadChildStep 'child'
 		m.thread.regs.setFp(deepestFrame)
+		let own = m.threadContext()
+		ownStack(m, context: own)
 		signalStack(m)
 		if m.halted() then return
 		let context = m.loadWord(m.thread.regs.sp())
@@ -117,7 +194,8 @@ let doorFunctionReturned = 1 as Count
 
 // onWorkerStack is rt.onWorkerStack: it keeps the caller's registers in its frame, writes the thread's system record where that is
 // free, goes on the stack that the thread's switch to the running green thread kept where it was called on the green thread's, and calls
-// the function there with the word; once that returns it is back on the stack it was called on, and clears the record it wrote.
+// the function there with the word and the caller's frame pointer; once that returns it is back on the stack it was called on, and
+// clears the record it wrote.
 function onWorkerStack(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
 		doorOut(m, start: start)
@@ -137,6 +215,8 @@ function doorOut(mutates m Machine, start Count)
 	for r in backend.doorSaves() 'saves'
 		m.push(m.thread.regs.of(r))
 	end 'saves'
+	let found = stackWord(m)
+	m.push(found)
 	let context = m.threadContext()
 	let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
 	let writes = context != 0 and m.loadWord(ir.wrapAdd(record, b: systemRecordSpOffset)) == 0
@@ -153,6 +233,8 @@ function doorOut(mutates m Machine, start Count)
 	if m.halted() then return
 	let code = m.thread.regs.word(argNumber(0))
 	m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
+	let callerFp = m.loadWord(frame)
+	m.thread.regs.setWord(argNumber(1), value: callerFp)
 	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: m.thread.regs.sp() mod doorAlignment))
 	m.push(ir.wrapAdd(start, b: doorFunctionReturned))
 	m.thread.pc = code
@@ -169,11 +251,12 @@ function doorLeaves(mutates m Machine, context Count, frame Count)
 	let base = m.loadWord(ir.wrapAdd(switched, b: switchStackBaseOffset))
 	let low = m.loadWord(ir.wrapAdd(switched, b: switchStackLowOffset))
 	if m.halted() or frame >= base or frame < low then return
-	let worker = m.loadWord(ir.wrapAdd(context, b: contextSchedSwitchOffset))
+	let worker = ir.wrapAdd(context, b: contextSwitchOffset)
 	let kept = m.loadWord(ir.wrapAdd(worker, b: switchSpOffset))
 	let workerFp = m.loadWord(ir.wrapAdd(worker, b: switchRbpOffset))
 	if m.halted() then return
 	m.thread.regs.setSp(kept)
+	setStackWord(m, record: worker)
 	m.push(workerFp)
 	m.thread.regs.setFp(m.thread.regs.sp())
 end 'doorLeaves'
@@ -181,7 +264,9 @@ end 'doorLeaves'
 function doorBack(mutates m Machine)
 	let frame = m.thread.regs.of(backend.doorFrame)
 	let context = m.thread.regs.of(backend.doorContext)
+	let found = m.loadWord(ir.wrapSub(frame, b: backend.x64DoorWordBelow()))
 	m.thread.regs.setFp(frame)
+	setStackWord(m, record: found)
 	m.thread.regs.setSp(frame)
 	if context != 0 'cleared'
 		let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
@@ -252,6 +337,7 @@ function stackSwitch(mutates m Machine)
 	end 'found'
 	if m.halted() then return
 	m.thread.regs.setSp(toSp)
+	setStackWord(m, record: to)
 	for (nth, n) in backend.switchedVectors().enumerated() 'loadVectors'
 		for lane in 0 upto xmmLanes 'lanes'
 			let value = m.loadWord(switchVectorLaneAddress(to, nth: nth as Count, lane: lane))
@@ -319,6 +405,7 @@ function stubSetUp(mutates m Machine, start Count)
 	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
 	m.storeWord(slot, value: context)
 	if not stubSucceeds(m, number: linuxSysArchPrctl, args: [linuxArchSetFs, slot] as Words, refusal: "arch_prctl(ARCH_SET_FS)") then return
+	ownStack(m, context: context)
 	match consumes guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: "the main thread's stack") 'stack'
 		some(guard) then mainStack(m, context: context, guard: guard)
 		none then return
@@ -423,14 +510,18 @@ function faultActions(mutates m Machine)
 	m.thread.regs.setSp(ir.wrapAdd(record, b: linuxSigactionBytes))
 end 'faultActions'
 
-// stackWipe is rt.stackWipe: given a count of bytes and a floor, it zeroes the vector registers a call may change, then the words
+// stackWipe is rt.stackWipe: given the depths of its caller's calls and a floor, with bytes for both, since the model's frames hold the
+// objects of the areas too, it zeroes the vector registers a call may change, then the words
 // below its return address down to the higher of the floor and its caller's stack pointer less the bytes, the first word, then a block of
 // wipeBlockBytes at a time and then a word at a time; then the whole signal stack, for as
 // long as the thread's context says that a signal came, whose word it clears first; and returns with the general registers a
 // call may change zeroed.
 function stackWipe(mutates m Machine)
-	let bytes = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
-	let floor = m.thread.regs.word(backend.internalArg(x64, index: 1) as Count)
+	let depths = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
+	let bytes = ir.wrapAdd(depths and (ir.wrapSub(1 shl backend.stackDepthBits, b: 1)), b: depths shr backend.stackDepthBits)
+	// The model's programs are Linux's, whose guard is a page.
+	let record = stackWord(m)
+	let floor = ir.wrapAdd(m.loadWord(ir.wrapAdd(record, b: switchStackLowOffset)), b: linuxPageBytes)
 	zeroChangedVectors(m)
 	var top = m.thread.regs.sp()
 	var low = ir.wrapSub(ir.wrapAdd(top, b: ir.wordBytes), b: bytes)

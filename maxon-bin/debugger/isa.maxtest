@@ -303,3 +303,26 @@ test 'an arm64 routine whose frame lies below its record returns through the rec
 	let routine = Arm64Function.of([stpFrame16, movFpSp, subSp48, arm64Nop, movSpFp, ldpFrame16, arm64Ret], prologue: 12, frameSize: 64, recordAbove: 48)
 	expectStands(routine, stands: [Stand.make(20, fallen: 16, framed: true, linked: false, what: "at a routine's ldp")])
 end 'an arm64 routine whose frame lies below its record returns through the record at the load of it, past the give back of the frame'
+
+// expectCheckReturns has a thread stand at each instruction of a function that starts with an entry check, code, at the offsets of the check
+// and right past it: its caller's stack pointer is its own, and the return is at it on x64 and in the link register on arm64.
+function expectCheckReturns(arch ast.TargetArch, code String, instructions project.CountList, fallen Count, prologue Count)
+	let memory = WordMemory.of(callerSp - wordBytes, words: [linkAddress])
+	for at in instructions 'instructions'
+		let frame = PhysicalFrame.make(plus(0x3000, by: at), sp: minus(callerSp, by: fallen), fp: callerFp, link: Option.some(linkAddress), top: true)
+		expectReturn(topReturn(arch, memory: memory, frame: frame, code: hexCode(code), at: at, prologue: prologue, frameSize: 32), address: linkAddress, sp: callerSp, fp: callerFp, what: "{arch.name} at {at}")
+	end 'instructions'
+end 'expectCheckReturns'
+
+function hexCode(text String) returns ByteArray
+	return try Hex.decode(text) otherwise panic("a case's code is no hexadecimal")
+end 'hexCode'
+
+test 'a frame at any instruction of its function\'s entry check returns to the caller, as at the body\'s first'
+	// call rt.moreStack; jmp body; cmp rsp, fs:[16]; jbe back; push rbp; mov rbp, rsp; ret
+	let x64 = "e811111111eb0b64483b24251000000076ee554889e5c3"
+	expectCheckReturns(ast.TargetArch.x64, code: x64, instructions: [0, 5, 7, 16, 18], fallen: wordBytes, prologue: 22)
+	// mov x9, x30; bl rt.moreStack; b body; ldr x16, [x28]; cmp sp, x16; b.ls back; stp x29, x30, [sp, #-32]!; mov x29, sp; ret
+	let arm64 = "e9031eaa1100009404000014900340f9ff6330eb69ffff54fd7bbea9fd030091c0035fd6"
+	expectCheckReturns(arm64Arch, code: arm64, instructions: [0, 4, 8, 12, 16, 20, 24], fallen: 0, prologue: 32)
+end 'a frame at any instruction of its function\'s entry check returns to the caller, as at the body\'s first'

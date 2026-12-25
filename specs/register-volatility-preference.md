@@ -67,24 +67,25 @@ either mask and pin nothing.
 ## Tests
 
 <!-- test: unconstrained-ints-leave-the-callee-saved-half-free -->
-Twelve integers that never cross a call, defined first, then ten that do.
+Twelve integers that never cross a call, defined first, then nine that do.
 
-On arm64 the pool is 25 GPRs — `x0`..`x14` caller-saved (`x15` is the
-asynchronous-preemption trampoline's return register and belongs to no pool),
-`x19`..`x28` callee-saved. The twelve `a` values are coloured first and take volatile
-registers; the ten `b` values are live across `sink(s)`, so they are forbidden all fifteen
-volatile ones and the ten callee-saved registers are their only home. Ten values, ten
-registers: the point fits exactly, and Hall's condition says so.
+On arm64 the pool is 24 GPRs — `x0`..`x14` caller-saved (`x15` is the
+asynchronous-preemption trampoline's return register and belongs to no pool, nor does `x28`,
+which holds the address of the running stack's record), `x19`..`x27` callee-saved. The twelve
+`a` values are coloured first and take volatile registers; the nine `b` values are live across
+`sink(s)`, so they are forbidden all fifteen volatile ones and the nine callee-saved registers
+are their only home. Nine values, nine registers: the point fits exactly, and Hall's condition
+says so.
 
 With x64's mask standing in, only nine of arm64's volatile registers looked volatile
 (`x0`,`x1`,`x2`,`x6`..`x11`); the next three preferred were `x19`,`x20`,`x21`, so the `a`
-values ate three of the ten registers the `b` values had nowhere else to go for, while
+values ate three of the registers the `b` values had nowhere else to go for, while
 seven genuinely volatile registers (`x3`,`x4`,`x5`,`x12`..`x15`) were offered to nobody at
 all. The colorer ran out. Its panic printed `HELD` as exactly the whole pool minus those
 seven — the shape of the wrong mask, read straight off the diagnostic.
 
 `n = sink(3) = 4`, so `a0`..`a11` are `5`..`16` and `s = 126`; `c = sink(126) = 127`; the
-ten `b` values are `a0*3 = 15` through `a9*21 = 294`, summing to `1305`. Total `1432`.
+nine `b` values are `a0*3 = 15` through `a8*19 = 247`, summing to `1011`. Total `1138`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -115,11 +116,10 @@ function main() returns ExitCode
 	let b6 = try a6 * 15 otherwise panic("out of range")
 	let b7 = try a7 * 17 otherwise panic("out of range")
 	let b8 = try a8 * 19 otherwise panic("out of range")
-	let b9 = try a9 * 21 otherwise panic("out of range")
 	let s = try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 otherwise panic("out of range")
 	let c = sink(s)
-	let total = try b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + c otherwise panic("out of range")
-	return 0 if total == 1432 else 99
+	let total = try b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + c otherwise panic("out of range")
+	return 0 if total == 1138 else 99
 end 'main'
 ```
 ```exitcode
