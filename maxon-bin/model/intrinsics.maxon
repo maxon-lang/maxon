@@ -95,12 +95,17 @@ function setStackLimit(mutates m Machine)
 	m.returnFrom()
 end 'setStackLimit'
 
-// passesCheck is the entry check of a function that asks its stack for bytes (backend's stackcheck.maxon), and says whether the function
-// goes on. Where the stack is too short and as large as one may be, the thread goes to what ends the program for rt.moreStack, on its own
-// stack. Where the green thread would go over to another stack, the run ends in a gap.
-function passesCheck(mutates m Machine, bytes Count) returns bool
+// passesCheck is the entry check of a function that asks its stack for bytes, and for the depth in the word at askedDepth where that is
+// not 0 (backend's stackcheck.maxon), and says whether the function goes on. Where the stack is too short and as large as one may be, the
+// thread goes to what ends the program for rt.moreStack, on its own stack. Where the green thread would go over to another stack, the run
+// ends in a gap.
+function passesCheck(mutates m Machine, bytes Count, askedDepth Count) returns bool
 	let limit = limitWord(m)
-	let under = bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0
+	var under = (bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0) as Count
+	if askedDepth > 0 'whole'
+		let calls = m.loadWord(askedDepth) and ir.wrapSub(1 shl backend.stackDepthBits, b: 1)
+		under = ir.wrapAdd(bytes, b: calls)
+	end 'whole'
 	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
 	if wanted > limit then return true
 	let record = stackWord(m)
@@ -514,7 +519,9 @@ end 'faultActions'
 function stackWipe(mutates m Machine)
 	let depths = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
 	let bytes = ir.wrapAdd(depths and (ir.wrapSub(1 shl backend.stackDepthBits, b: 1)), b: depths shr backend.stackDepthBits)
-	let floor = m.thread.regs.word(backend.internalArg(x64, index: 1) as Count)
+	// The model's programs are Linux's, whose guard is a page.
+	let record = stackWord(m)
+	let floor = ir.wrapAdd(m.loadWord(ir.wrapAdd(record, b: switchStackLowOffset)), b: linuxPageBytes)
 	zeroChangedVectors(m)
 	var top = m.thread.regs.sp()
 	var low = ir.wrapSub(ir.wrapAdd(top, b: ir.wordBytes), b: bytes)

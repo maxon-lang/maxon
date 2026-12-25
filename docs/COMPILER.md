@@ -8597,8 +8597,9 @@ are a `Count`:
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
 | `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
-| `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
-| `__Raw.wipeStack(depths, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less the low half of `depths`, then as many bytes above the area's top as its high half says, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
+| `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it. A function that reads it asks for its whole depth at its entry (see "Entry checks") |
+| `__Raw.askWholeStack()` | nothing but that: the function it is written in asks for its whole depth at its entry, as one that reads `calleeStackDepth` does, so that nothing it calls grows the stack or links a block of its area. It reads the word and drops the value |
+| `__Raw.wipeStack(depths)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to that pointer less the low half of `depths`, but no further than the stack's low end, which it reads from the record of the stack in use (`switchStackLowOffset`, past the guard), then as many bytes above the area's top as its high half says, so that `wipeStack(calleeStackDepth())` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it (see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
 | `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). Only the runtime's tests read it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
@@ -8894,7 +8895,7 @@ block's first object and a block that is kept.
   count as called by every call through a register. Where the chain
   has a bound, which a recursion has not, and it fits the smallest first block, the link leaves out the slow path and all that only it
   calls (`SchedulerChoice.areasFit`). A program that only prints is one.
-- **A function that wipes** (`__Raw.calleeStackDepth`) asks at its take for the most that its calls take of the area beside its own
+- **A function that asks for its whole depth** (one that wipes, or says `__Raw.askWholeStack`) asks at its take for the most that its calls take of the area beside its own
   room, so none of them links a block and the wipe reaches all that they left ("The entries that wipe").
 - **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the runtime (`moveArea`): each room is then a block of its own, and a
   give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill. It moves the stacks of green threads
@@ -8961,13 +8962,32 @@ it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page fir
 from `rt.moreStack` is to the body and not to the check, which a stack that is moved at every check would never pass. It runs in the room under
 the limit, keeps every register that may hold an argument, and makes a second frame record with the function's own return, so that a walk of
 the callers misses none. A function that calls nothing and takes at most 128 bytes has no
-check, nor has WebAssembly. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
+check, unless it asks for its whole depth (below). WebAssembly has none. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
 the head of its section (`CodeSection.headBytes`): the link aligns the body, not the head, and the loops and tables of a body are
 placed from its start.
 
+A function that reads the depth of its calls (`__Raw.calleeStackDepth`, which every wipe does) or says `__Raw.askWholeStack` needs
+room for its whole depth from its entry, so that nothing it calls moves the stack: a move would leave what a call held behind
+on the old one. Its check asks the stack for its own bytes and all that its calls take, which it loads from the function's word of
+the depth, and allows nothing under the limit:
+
+```text
+grow:  call rt.moreStackBig
+       jmp body
+f:     mov r11d, [rip+depth]
+       add r11, 40           ; the frame's own bytes
+       mov r10, rsp
+       sub r10, r11
+       jb grow
+       cmp r10, fs:[16]
+       jbe grow
+body:
+```
+
 A unit holds every check, and the link chooses after its last mark which to keep (`maxon-bin/backend/entrychecks.maxon`): it leaves
 any other out of the image, so the body, the unit and the build cache are the same either way. A program without the scheduler has
-no stack that grows, and keeps none. In any other the room under a check counts in two ways. A stop of a green thread lands only in the
+no stack that grows, and keeps none. In any other the link keeps every check that asks for a whole depth, however often its
+function runs, and the room under a check counts in two ways. A stop of a green thread lands only in the
 program's own code, and needs its room there: so a chain of functions without a check takes at most 128 bytes down to the last that a
 stop may land in, a check among them. All that is taken under the last check, by the functions of the runtime, which no stop lands in, and by
 hand-written code too, is at most 800 (`handWrittenChainBytes`); a callee that keeps its check counts as the return address and what
@@ -8977,7 +8997,8 @@ function does not fit, the check goes to the one that runs least often of it and
 a lock has none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how
 often each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on a side
 that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back runs once at most. `requireStackRoom` then
-proves the result by a walk of its own, from the callers to the callees: a check asks for no less than its function takes, the program's
+proves the result by a walk of its own, from the callers to the callees: a function that needs room for its whole depth has a
+check that asks for it, a check asks for no less than its function takes, the program's
 code without a check takes at most 128 bytes under the last check, and any other code that may run on a stack that grows 800, which each hand-written section says of
 itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf`). It ends the compiler with the chain of
 calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
@@ -9526,7 +9547,7 @@ memory for the life of the process; the certificate and trust root entries hold 
 
 `rt.stackWipe` clears only what lies below the stack pointer of the function it is written in and above its room in the stack's area, never
 that function's own frame or room, so the function of a wipes entry is a wrapper. It checks sizes and spans, computes addresses, calls the functions that do the
-work and then wipes, on every way back to its caller: `__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`. A way
+work and then wipes, on every way back to its caller: `__Raw.wipeStack(__Raw.calleeStackDepth())`. A way
 that ends the process owes no wipe. The wrapper's own code only computes in registers, calls functions and wipes: it loads and
 stores no memory, so that even an array's length and data pointer come from a call, and it has no slot, frame area or frame
 buffer and no vector. The depths count the calls that the code names, so the link refuses them where a function under the wrapper that
@@ -9542,9 +9563,8 @@ pass, to the table (`checkRuntimeWipes` in `maxon-bin/driver/runtime.maxon`), in
 that bears an entry's name is the entry's. It refuses with `E3999`:
 
 - a wipes entry's function with a block that returns or throws in which the last operation to call or to touch memory is not
-  `rt.stackWipe`, given that function's own `calleestackdepth` as its count of bytes and, as its floor, what that function's own
-  call of the runtime's `stackFloor` gave: an early return that skips the wipe, a call, a load or a store after it, or a depth
-  or floor that is a constant or another function's;
+  `rt.stackWipe`, given that function's own `calleestackdepth` as its count of bytes: an early return that skips the wipe, a
+  call, a load or a store after it, or a depth that is a constant or another function's;
 - a wipes entry's function whose own code does more than compute in registers, call functions by name and wipe (`ir.opReach`,
   which places every operation of the IR): a load or a store, a slot, a frame area or a frame buffer, or a call of another
   runtime entry;

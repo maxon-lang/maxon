@@ -96,9 +96,10 @@ let arm64WipeContext = target.Arm64Register.x12
 // arm64WipeArea is how much of the area it still has to zero.
 let arm64WipeArea = target.Arm64Register.x13
 
-// emitArm64StackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord) and a floor, it zeroes the vector
+// emitArm64StackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the vector
 // and general registers the internal convention lets a call change, then the words below the stack pointer from the top down to the
-// higher of the floor and the stack pointer less the stack's depth, and then as much of the area above its top as the area's depth.
+// stack pointer less the stack's depth, but not past the low end of the stack (emitStackWipe), and then as much of the area above its
+// top as the area's depth.
 // It takes no stack of its own, so what it zeroes is all below its caller's. It then zeroes the thread's signal stack where a signal
 // came, as x64's does and in its order, once the general registers are zero, the encoder's scratch registers among them, and returns
 // with the general registers it used itself zeroed too.
@@ -112,7 +113,7 @@ function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	for n in changedGenerals(ast.TargetArch.arm64) 'generals'
 		let r = target.arm64RegisterOf(n)
 		// The wipe's own registers are written over before the note is read.
-		if r == arm64ArgWord() or r == arm64InternalArg(1) or r == arm64WipeLow or r == arm64WipeCursor or r == arm64WipeStep or r == arm64WipeContext or r == arm64WipeArea then continue 'generals'
+		if r == arm64ArgWord() or r == arm64WipeLow or r == arm64WipeCursor or r == arm64WipeStep or r == arm64WipeContext or r == arm64WipeArea then continue 'generals'
 		u.asm.arm64MovImm(r, value: 0)
 	end 'generals'
 	u.asm.arm64MovImm(arm64Scratch, value: 0)
@@ -127,10 +128,13 @@ function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	encodeArm64UbfmRegReg(u.asm.code, dest: arm64ArgWord(), src: arm64ArgWord(), immr: 0, imms: stackDepthBits - 1)
 	u.asm.arm64Mov(arm64WipeCursor, src: target.Arm64Register.sp)
 	u.asm.arm64Sub(arm64WipeLow, left: arm64WipeCursor, right: arm64ArgWord())
-	u.asm.arm64Cmp(arm64WipeLow, right: arm64InternalArg(1))
+	u.asm.arm64Load(arm64WipeCursor, base: arm64StackWord, disp: arm64Disp(switchStackLowOffset))
+	u.asm.arm64AddImm(arm64WipeCursor, src: arm64WipeCursor, value: arm64Disp(stackGuardOf(system)))
+	u.asm.arm64Cmp(arm64WipeLow, right: arm64WipeCursor)
 	u.asm.arm64BranchIf(MCond.aboveEqual, label: floorReady)
-	u.asm.arm64Mov(arm64WipeLow, src: arm64InternalArg(1))
+	u.asm.arm64Mov(arm64WipeLow, src: arm64WipeCursor)
 	u.asm.bind(floorReady)
+	u.asm.arm64Mov(arm64WipeCursor, src: target.Arm64Register.sp)
 	u.asm.bind(blocks)
 	u.asm.arm64AddImm(arm64WipeCursor, src: arm64WipeCursor, value: -(wipeBlockBytes as FullRangeInt))
 	u.asm.arm64Cmp(arm64WipeCursor, right: arm64WipeLow)

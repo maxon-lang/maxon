@@ -133,6 +133,13 @@ type CheckedCode
 		u.setSectionStack(stack)
 	end 'checkedFor'
 
+	// asking is checked for a function that needs room for its whole depth from its entry, with a check that asks for it.
+	function asking(mutates self, symbol String, stack Count, calls StringArray)
+		self.checked(symbol, stack: stack, calls: calls)
+		u.setSectionAsks()
+		u.setSectionCheckAsks()
+	end 'asking'
+
 	// slowPath writes what a check goes to, hand-written code that counts in checkSlow.
 	function slowPath(mutates self, stack Count)
 		u.beginSection(SectionKind.intrinsic)
@@ -357,6 +364,40 @@ test 'a program with no scheduler keeps no check, however deep its calls go, and
 	end 'archs'
 end 'a program with no scheduler keeps no check, however deep its calls go, and one asked to keep its checks keeps them all'
 
+test 'a check that asks for a whole depth is never cut in a program with the scheduler, however little is taken under it'
+	for arch in checkArchs 'archs'
+		var alone = CheckedCode.new(arch)
+		alone.asking(checkRoot, stack: 8, calls: noCalls)
+		alone.slowPath(wordBytes)
+		expectKept(alone, kept: checkRoot, label: "a function that asks and calls nothing")
+		var called = CheckedCode.new(arch)
+		called.checked(checkRoot, stack: 8, calls: ["a"])
+		called.asking("a", stack: 8, calls: ["b"])
+		called.checked("b", stack: 8, calls: noCalls)
+		called.slowPath(wordBytes)
+		expectKept(called, kept: "a", label: "a function that asks, under one that does not")
+		var unscheduled = CheckedCode.new(arch)
+		unscheduled.asking(checkRoot, stack: 8, calls: noCalls)
+		unscheduled.slowPath(wordBytes)
+		var linked = DepthLink.of(unscheduled.u)
+		cutEntryChecks(linked.links, units: linked.units, defined: linked.defined, arch: arch, grows: false)
+		table.assertEqStr(keptChecks(linked), expected: "", label: "a program with no scheduler on {arch.name}")
+	end 'archs'
+end 'a check that asks for a whole depth is never cut in a program with the scheduler, however little is taken under it'
+
+// The check of a chain too deep for one goes to the function that runs least, here the last one.
+test 'the check for a whole depth is not handed to another function on a chain too deep for one check'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 8, calls: ["a"])
+		code.asking("a", stack: 40, calls: ["b"])
+		code.checked("b", stack: 72, calls: ["c"])
+		code.checked("c", stack: 104, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "a c", label: "a function that asks, at the top of a deep chain")
+	end 'archs'
+end 'the check for a whole depth is not handed to another function on a chain too deep for one check'
+
 test 'hand-written code under a function without a check may take 800 bytes with it, and no more'
 	for depth in [768, 776] as project.CountList 'depths'
 		var code = CheckedCode.new(ast.TargetArch.x64)
@@ -427,6 +468,8 @@ enum RoomFault
 	foreignStub
 	asksTooLittle
 	noStopRoom
+	unasked
+	askedCut
 end 'RoomFault'
 
 function hasCutFault(fault RoomFault) returns bool
@@ -434,7 +477,9 @@ function hasCutFault(fault RoomFault) returns bool
 		deepChain or
 		recursion or
 		deepSlowPath or
-		unnamed gives true
+		unnamed or
+		askedCut gives true
+		unasked or
 		deepHand or
 		silent or
 		callsBack or
@@ -460,7 +505,9 @@ function proveFault(fault RoomFault)
 		callsBack or
 		foreignStub or
 		asksTooLittle or
-		noStopRoom then break 'root'
+		noStopRoom or
+		unasked or
+		askedCut then break 'root'
 	end 'root'
 	match fault 'callee'
 		deepChain then code.checked("a", stack: 64, calls: ["b"])
@@ -474,7 +521,10 @@ function proveFault(fault RoomFault)
 		deepSlowPath then code.checked("a", stack: 40, calls: ["b"])
 		asksTooLittle then code.checkedFor("a", stack: 144, calls: noCalls, asks: 128)
 		noStopRoom then code.uncheckedRoutine("a", callee: "b")
+		unasked then code.checked("a", stack: 8, calls: noCalls)
+		askedCut then code.asking("a", stack: 8, calls: noCalls)
 	end 'callee'
+	if fault == RoomFault.unasked then code.u.setSectionAsks()
 	match fault 'under'
 		deepChain then code.checked("b", stack: 72, calls: noCalls)
 		recursion then code.checked("b", stack: 8, calls: ["a"])
@@ -487,6 +537,8 @@ function proveFault(fault RoomFault)
 		foreignStub then code.plain(foreignStubTableSymbol, kind: SectionKind.intrinsic, stack: 808, calls: noCalls)
 		asksTooLittle then break 'under'
 		noStopRoom then code.checked("b", stack: 136, calls: noCalls)
+		unasked or
+		askedCut then code.checked("b", stack: 8, calls: noCalls)
 	end 'under'
 	if fault == RoomFault.deepHand then code.plain("under", kind: SectionKind.intrinsic, stack: 408, calls: noCalls)
 	if fault == RoomFault.silent then (try code.u.sections.get(2) otherwise panic("no hand-written code")).stackKnown = false
@@ -527,6 +579,14 @@ end 'a recursion of cut checks is refused'
 test 'a cut check of a function that calls code that no symbol names is refused'
 	expectRoomRefused(RoomFault.unnamed, expected: "link: a has no check of the stack, and calls code that no symbol names")
 end 'a cut check of a function that calls code that no symbol names is refused'
+
+test 'a function that needs room for its whole depth and has a check that does not ask for it is refused'
+	expectRoomRefused(RoomFault.unasked, expected: "link: a needs room for the whole depth of its calls from its entry, and has no check of the stack that asks for it")
+end 'a function that needs room for its whole depth and has a check that does not ask for it is refused'
+
+test 'a function that needs room for its whole depth and has its check cut is refused'
+	expectRoomRefused(RoomFault.askedCut, expected: "link: a needs room for the whole depth of its calls from its entry, and has no check of the stack that asks for it")
+end 'a function that needs room for its whole depth and has its check cut is refused'
 
 test 'a check that asks its stack for less than its function takes is refused'
 	expectRoomRefused(RoomFault.asksTooLittle, expected: "link: the entry check of a asks its stack for 128 bytes, and its code takes 136")

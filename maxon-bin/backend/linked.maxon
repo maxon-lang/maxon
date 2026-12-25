@@ -152,18 +152,23 @@ export type LinkedSection
 	export var entry as Count
 	export var body as Count
 	export var checkedBytes as Count
+	// askedDepth is where the image holds the word of the depth that the section's check asks for beside checkedBytes, 0 for a check
+	// that asks for its frame alone.
+	export var askedDepth as Count
 	export var finish as Count
 	export var source as SectionSource
 	export var walk as CodeWalk
 
 	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
-		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, finish: finish, source: source, walk: walk}
+		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, finish: finish, source: source, walk: walk}
 	end 'make'
 
-	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between.
-	static function checked(consumes section LinkedSection, entry Count, body Count, bytes Count) returns LinkedSection
+	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between, and for the depth
+	// in the word at askedDepth where that is not 0.
+	static function checked(consumes section LinkedSection, entry Count, body Count, bytes Count, askedDepth Count) returns LinkedSection
 		var made = section
 		made.checkedBytes = bytes
+		made.askedDepth = askedDepth
 		made.entry = entry
 		made.body = body
 		return made
@@ -294,10 +299,10 @@ function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, d
 		// A unit's definitions are numbered from its first id, its code's and then its data's.
 		let afterCode = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).codeSymbols, first: l.firstID)
 		_ = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).dataSymbols, first: afterCode)
+		parts.depthWords.push(liveDepthWords(l, data: units.at(u).data, image: image))
 		addLiveSections(parts, l: l, u: units.at(u), unit: u, image: image)
 		parts.texts.push(liveTexts(l, offsets: units.at(u).data.literals, image: image))
 		parts.addCounted(liveTexts(l, offsets: units.at(u).data.strings, image: image))
-		parts.depthWords.push(liveDepthWords(l, data: units.at(u).data, image: image))
 		parts.addNames(units.at(u))
 	end 'units'
 	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts] as ir.RtList 'tables'
@@ -377,9 +382,13 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 		let entry = target.sum(codeStart, b: l.placed(s, offset: l.entryAt(s)))
 		let body = target.sum(codeStart, b: l.placed(s, offset: l.bodyStart(s)))
 		let bytes = 0 as Count if l.cutAt(s) else section.checkedBytes
+		var askedDepth = 0 as Count
+		if section.checkAsks and not l.cutAt(s) 'whole'
+			askedDepth = addressIn(parts.depthWords, unit: unit, key: named).unwrap()
+		end 'whole'
 		match section.kind 'kind'
-			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes))
-			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes))
+			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth))
+			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth))
 			intrinsic then addIntrinsicParts(parts, l: l, u: u, s: s, symbol: symbol, codeStart: codeStart)
 		end 'kind'
 	end 'sections'
