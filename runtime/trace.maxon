@@ -224,7 +224,7 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 	first = stoppedPlace(g, registers: registers)
 	let onto = switchedOnto(registers)
 	fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
-	let sp = stoppedRegister(registers, register: SignalRegister.sp)
+	let sp = stoppedStackPointer(registers)
 	#if os(Windows)
 		if sp < own then return own
 	#endif
@@ -247,17 +247,50 @@ end 'switchedOnto'
 
 // stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
 // program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
-// changed. At its first instruction rt.asyncPreempt goes on at the address the monitor stopped the thread at, in its resume slot, and has
-// made no record yet; SIGQUIT finds a thread there that it had to wait for the preemption signal's handler on (initPreemption).
+// changed. Where rt.asyncPreempt has no record that leads to the code that was stopped (preemptedFrom), it goes on at the address in its
+// resume slot; SIGQUIT finds a thread at its first instruction that it had to wait for the preemption signal's handler on (initPreemption).
 function stoppedPlace(g Count, registers Count) returns Count
 	let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 	if g == noGreen then return stopped
 	if inStub(stopped, start: traceFactsReturnStartOffset, past: traceFactsReturnEndOffset) then return __Raw.loadWord(g, offset: greenReturnToOffset)
-	#if os(Linux) or os(macOS)
-		if isStubStart(stopped, start: traceFactsPreemptStartOffset) then return __Raw.loadWord(resumeSlot(stoppedRegister(registers, register: SignalRegister.sp)), offset: 0)
-	#endif
-	return stopped
+	let from = preemptedFrom(registers)
+	return stopped if from == notPreempted else __Raw.loadWord(resumeSlot(from), offset: 0)
 end 'stoppedPlace'
+
+// notPreempted is preemptedFrom's answer where the registers are those of the code they were read in.
+let notPreempted = 0 as Count
+
+// preemptedFrom is the stack pointer that the program's code was stopped with, where registers say that the thread stands in
+// rt.asyncPreempt with the frame pointer of that code: before the stub has made its frame record, which would lead to that code, and
+// after it has given the record up. No fault is taken there, so Windows, whose only stops are faults, never asks.
+function preemptedFrom(registers Count) returns Count
+	#if os(Linux) or os(macOS)
+		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+		if not inStub(stopped, start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset) then return notPreempted
+		let facts = __Raw.traceFactsAddress()
+		let below = __Raw.wrappingSub(facts, right: stopped)
+		let at = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: below)
+		let left = __Raw.wrappingSub(below, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
+		let sp = stoppedRegister(registers, register: SignalRegister.sp)
+		if at == 0 then return sp
+		#if arch(arm64)
+			// The release of the frame, and then the branch.
+			if left <= asyncPreemptArm64EpilogueBytes / 2 then return sp
+			if at < asyncPreemptArm64PrologueBytes or left <= asyncPreemptArm64EpilogueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptArm64FrameBytes)
+		#else
+			// The ret, one byte, returns through the resume slot.
+			if left <= 1 then return __Raw.wrappingAdd(sp, right: wordBytes)
+			if at < asyncPreemptX64PrologueBytes then return __Raw.wrappingAdd(sp, right: asyncPreemptX64FrameBytes)
+		#endif
+	#endif
+	return notPreempted
+end 'preemptedFrom'
+
+// stoppedStackPointer is the stack pointer of the code at stoppedPlace.
+function stoppedStackPointer(registers Count) returns Count
+	let from = preemptedFrom(registers)
+	return stoppedRegister(registers, register: SignalRegister.sp) if from == notPreempted else from
+end 'stoppedStackPointer'
 
 // fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
 // so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
@@ -405,7 +438,7 @@ function traceLikely(line Count, at Count, g Count, first Count, registers Count
 		let link = returnHeld(g, slot: signalLinkAddress(registers) if switchedOnto(registers) == noSwitch else stoppedRegister(registers, register: SignalRegister.sp))
 		if inCode(placeOfCall(link, callee: noCallee)) then returned = link
 	#else
-		var word = stoppedRegister(registers, register: SignalRegister.sp)
+		var word = stoppedStackPointer(registers)
 		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
 		if reach < past then past = reach
 		while word >= low and word < past 'words'

@@ -90,6 +90,15 @@ let contextGreenOffset = 48 as Count
 // contextSchedSwitchOffset is where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
 let contextSchedSwitchOffset = 56 as Count
 
+// contextSwitchFromOffset is where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
+let contextSwitchFromOffset = 64 as Count
+
+// contextSwitchToOffset is where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
+let contextSwitchToOffset = 72 as Count
+
+// contextIntentOffset is where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, finish it or, for intentAsked, to judge the ask that stopped it.
+let contextIntentOffset = 80 as Count
+
 // contextSyscallOffset is where a thread's context holds, while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops, the syscalltick of the processor as the call began (Go's m.syscalltick), from 1, and 0 otherwise.
 let contextSyscallOffset = 88 as Count
 
@@ -99,11 +108,14 @@ let asyncPreemptX64FrameBytes = 384 as Count
 // returnPreemptX64FrameBytes is how far x64's rt.returnPreempt's first instruction lowers the stack pointer it is returned to with, over the word it writes the changed return's own address in and two registers it saves below it: a walk of a stop past the first instruction and before the last adds it to the stack pointer to find the caller's.
 let returnPreemptX64FrameBytes = 24 as Count
 
-// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, and rt.asyncPreempted's deepest calls under it, or what rt.returnPreempt takes before it, need more.
-let asyncPreemptStackBytes = 2048 as Count
+// asyncPreemptStackBytes is the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard, nor has one stop at a return that leaves it nearer. The link fails a program in which rt.asyncPreempt's frame, which lies on the stopped code's stack, with the return of its call of rt.stackSwitch, or what rt.returnPreempt takes before it, needs more. It is under the 800 bytes that Go keeps below a goroutine's stack guard for calls that make no check.
+let asyncPreemptStackBytes = 512 as Count
 
-// contextPreemptCodeOffset is where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
-let contextPreemptCodeOffset = 128 as Count
+// intentAsked is what contextIntentOffset holds once rt.asyncPreempt has switched to the scheduler with every register of the stopped code saved: the scheduler judges the ask (rt.asyncPreempted), and queues the green thread or switches back to it.
+let intentAsked = 7 as Count
+
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 128 as Count
 
 // contextSignalCodeOffset is where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 let contextSignalCodeOffset = 136 as Count
@@ -135,14 +147,11 @@ let contextSignalStackOffset = 232 as Count
 // contextDyingOffset is where a thread's context holds how many faults the fatal door of the fault handler has counted on the thread, Go's m.dying: the first goes through the door, and a later one is inside it and ends the process at once.
 let contextDyingOffset = 240 as Count
 
-// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
-let contextEndOffset = 256 as Count
-
 // threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
 let threadEndGone = 2 as Count
 
 // contextBytes is the size of a thread's context.
-let contextBytes = 264 as Count
+let contextBytes = 256 as Count
 
 // systemRecordSpOffset is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 let systemRecordSpOffset = 0 as Count
@@ -294,7 +303,7 @@ let greenReturnSlotOffset = 792 as Count
 // greenReturnToOffset is where a green thread holds the address that the changed return had, which rt.returnPreempt goes on at. It stays as it is once the change has been taken, until the next one, so a green thread stopped anywhere in rt.returnPreempt goes on at it.
 let greenReturnToOffset = 800 as Count
 
-// greenBytes is the size of a green thread's record, a multiple of 16 bytes.
+// greenBytes is the size of a green thread's record: an even number of words, as greenSwitchOffset is, so that no xmm register of its switch record, stored and loaded at each switch, crosses a line of the cache.
 let greenBytes = 832 as Count
 
 // noReturnSlot is what greenReturnSlotOffset holds while no return of the green thread is changed, as carve makes the record.
@@ -1270,6 +1279,7 @@ function schedWordName(word Count) returns Option with String
 		30 gives Option.some("schedCarveNextOffset")
 		31 gives Option.some("schedCarveEndOffset")
 		32 gives Option.some("schedCarveBytesOffset")
+		36 gives Option.some("schedFreeVectorsOffset")
 		33 gives Option.some("schedFreeStackCountOffset")
 		34 gives Option.some("schedPinnedOffset")
 		35 gives Option.some("schedPreemptAsksOffset")
@@ -1522,7 +1532,7 @@ function contextWordName(word Count) returns Option with String
 		13 gives Option.some("contextDrainsOffset")
 		14 gives Option.some("contextSignalPendingOffset")
 		15 gives Option.some("contextThreadOffset")
-		16 gives Option.some("contextPreemptCodeOffset")
+		16 gives Option.some("contextEndOffset")
 		17 gives Option.some("contextSignalCodeOffset")
 		18 gives Option.some("contextNextProcOffset")
 		19 gives Option.some("contextStoppedOffset")
@@ -1536,7 +1546,6 @@ function contextWordName(word Count) returns Option with String
 		29 gives Option.some("contextSignalStackOffset or contextSavedFlagsOffset")
 		30 gives Option.some("contextDyingOffset")
 		31 gives Option.some("contextScavengingOffset")
-		32 gives Option.some("contextEndOffset")
 		default gives Option.none
 	end 'word'
 end 'contextWordName'
