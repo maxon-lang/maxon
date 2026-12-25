@@ -15,22 +15,34 @@
 
 	let unrunCalls = "rt.stackSwitch rt.greenStart"
 
+	// How the key of a place on the first thread's own stack and on main's starts.
+	let threadStackKey = "thread "
+
+	let mainGreenStackKey = "green thread 1,"
+
 	// How far the calls of the switch move the stack pointer on one stack: far less than two stacks lie apart.
 	let switchDepthBytes = 256 as Count
 
-	// StackWalk is a walk's functions, the innermost first, and the stack pointer of its outermost frame, which tells the stack.
+	// StackWalk is a walk's functions, the innermost first, and where its outermost frame stands, which tells the stack.
 	type StackWalk
 		var names as String
-		var identity as Count
+		var identity as StackPlace
 
-		static function of(reader mxdbg.MxdbgReader, frames PhysicalFrames, textBase Count) returns StackWalk
-			return StackWalk{names: walkedNames(reader, frames: frames, textBase: textBase), identity: table.itemAt(frames, at: table.predecessor(frames.count())).sp}
+		static function of(reader mxdbg.MxdbgReader, frames PhysicalFrames, textBase Count, consumes identity StackPlace) returns StackWalk
+			return StackWalk{names: walkedNames(reader, frames: frames, textBase: textBase), identity: identity}
 		end 'of'
 
 		function text() returns String
-			return "'{names}' of the stack {hexWord(identity)}"
+			return "'{names}' of {identity.key()}"
 		end 'text'
 	end 'StackWalk'
+
+	// engineWalk is the debugger's own walk of its stopped thread.
+	function engineWalk(engine DebugEngine with PtraceHost) returns StackWalk
+		let frames = engine.stoppedFrames()
+		let outermost = table.itemAt(frames, at: table.predecessor(frames.count())).sp
+		return StackWalk.of(engine.reader, frames: frames, textBase: engine.frameWalk.textBase, identity: engine.placeOn(engine.thread, sp: outermost))
+	end 'engineWalk'
 
 	// SwitchPlace is an instruction that a program was stopped at on its way through a switch, and what the debugger's own walk, which
 	// has the thread's base from its host, finds there.
@@ -86,7 +98,7 @@
 		if name != switchCaller and name != ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.none
 		let sp = registers.stackPointer()
 		let switched = sp > left or minus(left, by: sp) > switchDepthBytes
-		return Option.some(SwitchPlace.make(registers.pc, switched: switched, walk: StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)))
+		return Option.some(SwitchPlace.make(registers.pc, switched: switched, walk: engineWalk(engine)))
 	end 'switchPlace'
 
 	// leaveStopped lets the program go with every thread stopped where it stands: a SIGSTOP that waits for a thread is taken before the
@@ -120,7 +132,7 @@
 		sampler.resume(thread)
 		sampler.close()
 		if walked.pc != pc then panic("the sampler found the thread at {hexWord(walked.pc)}, not where the debugger left it, {hexWord(pc)}")
-		return StackWalk.of(reader, frames: walked.physical, textBase: textBase)
+		return StackWalk.of(reader, frames: walked.physical, textBase: textBase, identity: walked.outermost.clone().unwrap())
 	end 'sampledWalk'
 
 	function singleProcessor(built BuiltProgram) returns ProgramLaunch
@@ -141,7 +153,7 @@
 			let thread = engine.thread
 			leaveStopped(engine)
 			let sampled = sampledWalk(built, pid: engine.host.processId, thread: thread, textBase: engine.frameWalk.textBase, pc: place.pc)
-			if sampled.names != place.walk.names or sampled.identity != place.walk.identity then wrong.push("switch {nth}, {steps} instructions in, at {hexWord(place.pc)}: {sampled.text()}, not {place.walk.text()}")
+			if sampled.names != place.walk.names or not sampled.identity.same(place.walk.identity) then wrong.push("switch {nth}, {steps} instructions in, at {hexWord(place.pc)}: {sampled.text()}, not {place.walk.text()}")
 		end 'stood'
 		engine.terminate()
 		return stood
@@ -161,8 +173,11 @@
 			let stood = sampledSwitch(built, caller: caller, nth: nth, steps: steps, wrong: wrong)
 			if not stood.isSome() then break
 			let place = stood.unwrap()
-			let onOne = endsAStack(place.walk.names, calls: reached) if place.switched else endsAStack(place.walk.names, calls: left)
-			if not onOne then panic("switch {nth}, {steps} instructions in: the debugger's walk is {place.walk.text()}")
+			let calls = reached.clone() if place.switched else left.clone()
+			if not endsAStack(place.walk.names, calls: calls) then panic("switch {nth}, {steps} instructions in: the debugger's walk is {place.walk.text()}")
+			// The program's own records name the stack: main's is its one green thread's.
+			let owner = threadStackKey if calls == threadCalls else mainGreenStackKey
+			if not place.walk.identity.key().startsWith(owner) then panic("switch {nth}, {steps} instructions in: {place.walk.text()} is not of a {owner}stack")
 			onNew = place.switched
 			steps = table.successor(steps)
 		end 'instructions'
@@ -260,7 +275,7 @@
 	function walkStub(mutates engine DebugEngine with PtraceHost, stop StubStop, mutates wrong StringArray) returns Count
 		let thread = engine.thread
 		let textBase = engine.frameWalk.textBase
-		let first = StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)
+		let first = engineWalk(engine)
 		if not first.names.startsWith("{stop.name} ") then panic("{stop.name} is entered with the walk {first.text()}")
 		let entered = engine.host.registers(thread).unwrap().stackPointer()
 		var seen = CodePlaces.new()
@@ -275,8 +290,8 @@
 			end 'called'
 			if not seen.has(registers.pc) 'new'
 				seen.insert(registers.pc, value: true)
-				let found = StackWalk.of(engine.reader, frames: engine.stoppedFrames(), textBase: textBase)
-				if found.names != first.names or found.identity != first.identity then wrong.push("{hexWord(registers.pc)} in {stop.name}: {found.text()}, not {first.text()}")
+				let found = engineWalk(engine)
+				if found.names != first.names or not found.identity.same(first.identity) then wrong.push("{hexWord(registers.pc)} in {stop.name}: {found.text()}, not {first.text()}")
 			end 'new'
 			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
 		end 'steps'
@@ -412,16 +427,17 @@
 		let walk = FrameWalk.of(code.reader, imageBase: 0, textRva: 0)
 		var at = 0 as Count
 		var switched = false
-		var identity = 0 as Count
+		var identity = Option.none as Option with StackPlace
 		while true 'instructions'
 			let sp = table.itemAt(thread.registers, at: arm64StackPointer)
 			let arrives = sp == goesOnAt and not switched
 			if arrives then switched = true
 			let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: plus(switchStart, by: at), sp: sp, fp: table.itemAt(thread.registers, at: target.framePointerNumber(ast.TargetArch.arm64)), link: table.itemAt(thread.registers, at: arm64LinkNumber)))
-			let frames = walk.frames(WordMemory.of(walkMemoryBase, words: thread.words.clone()), code: code, seed: seed, base: Option.some(walkContext))
-			let found = StackWalk.of(code.reader, frames: frames, textBase: 0)
-			if at == 0 or arrives then identity = found.identity
-			let right = (found.names == reached if switched else found.names == left) and found.identity == identity
+			let memory = WordMemory.of(walkMemoryBase, words: thread.words.clone())
+			let frames = walk.frames(memory, code: code, seed: seed, base: Option.some(walkContext))
+			let found = StackWalk.of(code.reader, frames: frames, textBase: 0, identity: walk.outermostPlace(memory, base: Option.some(walkContext), thread: 1, physical: frames).unwrap())
+			if at == 0 or arrives then identity = Option.some(found.identity.clone())
+			let right = (found.names == reached if switched else found.names == left) and found.identity.same(identity.clone().unwrap())
 			if not right then panic("{at} bytes into arm64's rt.stackSwitch, {"past" if switched else "before"} the load of the stack pointer: the walk is {found.text()}")
 			if not thread.step(arm64InstructionAt(switchCode, at: at)) then break
 			at = plus(at, by: arm64InstructionBytes)
