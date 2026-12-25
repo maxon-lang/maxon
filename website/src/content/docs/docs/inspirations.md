@@ -18,6 +18,10 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 - **[Vale](https://vale.dev/vision/vision).** A value that must be ended by calling one of several methods, such as a commit or
   a rollback, comes from Vale, which calls it
   [Higher RAII](https://verdagon.dev/blog/higher-raii-uses-linear-types) ([Destructors](/docs/language/ownership-and-borrowing/#destructors)).
+  Safe calls of C ([Foreign Libraries](/docs/language/foreign-libraries/)) take their idea from
+  [Fearless FFI](https://verdagon.dev/blog/fearless-ffi) by Evan Ovadia (2022): unsafe C code is kept away from the memory of
+  the safe program, and data is copied across and not shared. A separate process is one of the ways that the article proposes,
+  and Maxon runs each library in a process of its own.
 - **[Verona](https://github.com/microsoft/verona).** A service handles its messages as the behaviours of Verona's concurrency
   model, described in
   [When Concurrency Matters: Behaviour-Oriented Concurrency](https://www.microsoft.com/en-us/research/publication/when-concurrency-matters-behaviour-oriented-concurrency)

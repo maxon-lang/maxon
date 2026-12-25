@@ -1594,6 +1594,12 @@ The sending process's processor time is read before and after the send (`GetProc
 - The copy takes about 1.5 times the processor time of `TransmitFile`, 0.14 ms more for each MB, and is sooner by about a quarter.
 - A send whose peer reads nothing holds no slice while it waits: what the send did not take is read again. With 400 such sends
   parked on a client Windows the process held 10 MB of private memory, and 113 MB where each send kept its 256 KB slice.
+- **Tried and not kept: a send of no bytes that asks for room before the read.** Windows takes a send that does not wait whole or
+  refuses it whole, so to a peer slower than the file nearly every slice is read twice (1.98 to 2.00 times the file). Asking first reads
+  each byte once, and 1 GB to a peer that rests 50 µs after each 64 KB then took 1420 million processor cycles in place of 1597, in the same time
+  (1228 ms and 1174 ms). To a loopback peer that rests 300 µs after each 256 KB it was slower on a client Windows: 268 to 419 ms in
+  place of 50 to 63 for 32 MB, and 2968 ms in place of 1541 for 1 GB. CI's runner showed no such rise (49 ms and 44 ms).
+- **A slice stays 256 KB.** One of 64 KB doubles the elapsed and the processor time of 1 GB on the loopback.
 
 ## Bugs this uncovered
 

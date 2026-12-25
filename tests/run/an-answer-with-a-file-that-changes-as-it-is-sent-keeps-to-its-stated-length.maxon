@@ -10,8 +10,9 @@
 //> a file that shrinks: the stated length came whole: false, then: the end
 //> a file of size 0: the stated length came whole: true, then: 200 next
 
-// More than the sockets between the two ends hold, so the server is still sending the file when its client has the head.
-let FileBytes = 25165824
+// More than the sockets between the two ends hold, so the server is still sending the file when its client has the head. The file is
+// written once and goes from one change to the next, since a system whose disk is behind holds each write of it for seconds.
+let FileBytes = 8388608
 
 let PlainText = HttpFieldValue from "text/plain"
 
@@ -104,18 +105,15 @@ function named(change Change) returns String
 	end 'change'
 end 'named'
 
-// pathFor is the file a change is made to: on Linux the file of size 0 is one of the system's that has bytes all the same.
-function pathFor(change Change) returns String
-	let name = "maxon_respond_file_plain_{Process.id()}.bin"
-	if change != Change.empty 'filled'
-		try File.writeBinary(pathOf(name), content: ByteArray.filled(FileBytes, value: 7 as Byte)) otherwise panic("the file is written")
-		return name
-	end 'filled'
+// pathFor is the file a change is made to: on Linux the file of size 0 is one of the system's that has bytes all the same, and
+// everywhere else the one that is written.
+function pathFor(change Change, written String) returns String
+	if change != Change.empty then return written.clone()
 	#if os(Linux)
 		return "/proc/version"
 	#else
-		try File.writeBinary(pathOf(name), content: ByteArray.create(0)) otherwise panic("the file is written")
-		return name
+		try File.writeBinary(pathOf(written), content: ByteArray.create(0)) otherwise panic("the file is emptied")
+		return written.clone()
 	#endif
 end 'pathFor'
 
@@ -129,15 +127,17 @@ function talk(port NetworkPort, change Change, path String) returns String
 end 'talk'
 
 function main() returns ExitCode
+	let written = "maxon_respond_file_plain_{Process.id()}.bin"
+	try File.writeBinary(pathOf(written), content: ByteArray.filled(FileBytes, value: 7 as Byte)) otherwise panic("the file is written")
 	for change in Change.allCases 'each'
-		let path = pathFor(change)
+		let path = pathFor(change, written: written)
 		let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
 		let port = server.port()
 		let serving = server.serve(freeze(Files.create(path)))
 		print("{named(change)}: {talk(port, change: change, path: path)}\n")
 		serving.stop(1000)
-		if not path.startsWith("/") then try File.delete(pathOf(path)) otherwise panic("the file is deleted")
 	end 'each'
+	try File.delete(pathOf(written)) otherwise panic("the file is deleted")
 	return 0
 end 'main'
 
