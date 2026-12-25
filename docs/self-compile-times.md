@@ -1574,6 +1574,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 23:50:26 | dbd622bd | A test that does not pass run alone takes the result of that run, saying its file's process showed a fault | 433824 | 8526 | 8304 | 8709 | 19841124 | 1675.9 | 1775.8 | eric-pc x64-windows | C2 +15.3% since 3148dadd, Cached +37.2% since cf5def37, Lint +15.6% since f6d02133 | 6018 | 99576 | 2.8 | 1.3 | 1.1 | 21476 | — | 206605793231 (index 93.791903, 9f522409) |
 | 2026-12-24 23:58:35 | 2ae2c68a | A small function that pushes is copied into its caller again | 433824 | 8291 | 8342 | 8421 | 20600612 | 1679.7 | 1770.9 | eric-pc x64-windows | C2 +11.5% since 3148dadd, Cached +34.6% since cf5def37, Lint +13.6% since f6d02133 | 5906 | 99576 | 0.6 | 1.0 | 0.8 | 21113 | — | 206771206952 (index 93.840123, dbd622bd) |
 | 2026-12-24 23:58:38 | ead8f754 | A clock is read without a system call on Linux and by one call on Windows, and a deadline the library set ends with its call | 435748 | 8348 | 8566 | 8439 | 20622436 | 1693.9 | 1793.5 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +33.9% since cf5def37, Lint +73.2% since f6d02133 | 5900 | 99933 | 0.2 | 0.8 | 1.3 | 32324 | — | 207036379741 (index 93.560372, per 1000 lines) |
+| 2026-12-25 00:04:39 | 74e3c2f1 | A program calls a C library that runs in a worker process, on x64-windows | 438320 | 8515 | 8583 | 8565 | 20706404 | 1692.8 | 1784.9 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +34.5% since cf5def37, Lint +70.8% since f6d02133 | 5961 | 100667 | 1.0 | 1.6 | 0.8 | 32080 | — | 208470416592 (index 93.807484, ead8f754) |
 
 ## Accepted rises
 
@@ -2307,6 +2308,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 23:50:26 | dbd622bd | eric-pc x64-windows | 6 | 72496094 | 11214.3 | 14656 | 1162.4 | 1.999 | 2.07 | 1.83 | — | 50475107 | 2.000 |
 | 2026-12-24 23:58:35 | 2ae2c68a | eric-pc x64-windows | 6 | 72498074 | 11215.1 | 15343 | 1176.0 | 1.999 | 2.39 | 1.92 | — | 50474869 | 2.000 |
 | 2026-12-24 23:58:38 | ead8f754 | eric-pc x64-windows | 6 | 72789452 | 11225.1 | 14250 | 1164.1 | 1.999 | 2.12 | 1.84 | — | 50726480 | 2.000 |
+| 2026-12-25 00:04:39 | 74e3c2f1 | eric-pc x64-windows | 6 | 73264563 | 11242.5 | 14437 | 1168.1 | 1.999 | 2.12 | 1.85 | — | 50980426 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
