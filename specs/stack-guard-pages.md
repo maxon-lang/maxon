@@ -5,13 +5,14 @@ keywords: [stack, guard-page, stack-overflow, green-threads, system-stack, stack
 category: runtime
 ---
 
-# Stack overflow: guard pages under stacks and the arm64 stack probe
+# Stack overflow: growing stacks, guard pages under a thread's own, and the arm64 stack probe
 
 ## Documentation
 
-**A RECURSION THAT OUTRUNS ITS STACK STOPS WITH `panic: stack overflow` AND EXIT 2.** A green thread's stack is a fixed
-reserve with a guard page below it, and a recursion on it stops at the stack's limit, which lies above the guard. The main thread's stack and every OS
-thread's stack end in a guard region the OS or the runtime maps, and a fault there is reported as the same panic.
+**A RECURSION THAT OUTRUNS ITS STACK STOPS WITH `panic: stack overflow` AND EXIT 2.** A green thread's stack starts
+small and grows up to 256 MiB, and the check at the entry of the function that would pass that stops the recursion. The
+main thread's stack and every OS thread's stack end in a guard region the OS or the runtime maps, and a fault there is
+reported as the same panic.
 The panic's line is followed by a trace of the calls, each thread's as offsets in the code, which the program names where its `.mxdbg` sidecar is beside it. In the block of a recursion that runs out of the main thread's stack, `N` stands for the number of calls left out, which follows from the size of a frame on the target.
 
 **A FRAME LARGER THAN ONE PAGE TOUCHES EVERY PAGE IT OPENS.** A guard region only stops a frame that lands in
@@ -2757,7 +2758,7 @@ Stack trace:
 
 <!-- test: a-guarded-recursion-on-a-green-threads-stack-panics-with-stack-overflow -->
 <!-- runs: alone -->
-A recursion on a green thread's stack ends with `panic: stack overflow` and exit 2: the green thread's stack is a fixed reserve with a guard page below it, and the recursion stops at the stack's limit, which lies above the guard. The first frame sleeps once, because a function spawned with `async` must yield (E3073). The recursion commits the whole reserve before it stops, so the case runs with no other case beside it.
+A recursion on a green thread's stack ends with `panic: stack overflow` and exit 2: the stack grows up to 256 MiB, and the entry check of the function that would pass that stops the recursion. The first frame sleeps once, because a function spawned with `async` must yield (E3073). The recursion grows the stack to its most before it stops, holding two copies of it at the last growth, so the case runs with no other case beside it.
 ```maxon
 typealias Depth = int(0 to i64.max)
 

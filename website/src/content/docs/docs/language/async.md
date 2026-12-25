@@ -1448,8 +1448,9 @@ another OS thread between that call and the report.
 
 ## The Scheduler
 
-- **Green threads.** Every green thread has a fixed stack with a guard page; a stack never moves. A recursion past it
-  stops the program with `panic: stack overflow`.
+- **Green threads.** Every green thread has a stack of its own, which starts small, grows as its calls need and is given
+  back when the green thread ends ([Stacks](/docs/language/memory-model/#stacks)). A recursion that passes the most stops the program with
+  `panic: stack overflow`.
 - **Services.** An idle service holds its state and a few words, and no green thread or stack: each message takes a
   green thread from its processor's pool only while it runs.
 - **Parallelism.** By default the scheduler runs one processor for each processor available to the process (its

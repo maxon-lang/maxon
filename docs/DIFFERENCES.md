@@ -44,9 +44,10 @@
 - **A fault beside the stack pointer is a stack overflow only at the end of a known stack.** maxon's POSIX fault handler
   calls any `SIGSEGV` or `SIGBUS` within `StackFaultReachBytes` of the faulting stack pointer an overflow, so pages that a
   program gave back just above the top of the main thread's stack faulted as `panic: stack overflow` (CI, x64-linux). Here the
-  stack pointer must also be within that reach of the guard of the thread's own stack or of the running green thread's
-  (`backend.stackFaultReach`), which it is only when that stack is spent. Windows is as maxon: the system raises
-  `STATUS_STACK_OVERFLOW` by the stack's bounds.
+  stack pointer must also be within that reach of the guard of the thread's own stack (`target.stackFaultReach`), which
+  it is only when that stack is spent. A green thread's stack has no guard: the check of the function that would outrun
+  it ends the program. Windows is as maxon: the system raises `STATUS_STACK_OVERFLOW` by the bounds of a thread's own
+  stack.
 - **Every signal and exception a fault can raise ends through the fatal door, from one signal table** (`signal` rows of
   `maxon-bin/backend/abi.tsv`: each signal's number on Linux and macOS and Go's `sigtable` flags). As Go's `initsig` does, the
   entry makes the fault handler the action of every signal that throws or panics, from the start. A panic signal (`SIGSEGV`,
@@ -589,7 +590,7 @@
   (`__Builtins.parallelBoundary` in the library) marks a function that only computes as one that `async` may start, and
   `Scheduler.currentStackBytes()` (`__Builtins.gtStackBytes`) reads the size of a green thread's growing stack. This compiler
   has neither: `async` may start any function, and CPU work is spread over the processors by a
-  parallel loop or a service; and a green thread's stack is fixed and never moves, so it has no size to read.
+  parallel loop or a service; and nothing reads the size of a green thread's stack.
 - **An async call lends its coroutine what it passes, instead of sharing it** (see "Coroutines: async and await" in SUBSET.md): a place
   at a `let` parameter, an element, a promise or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
   it, move it or pass it `mutates` meanwhile (`E3943`, this compiler's), where the old compiler lets the caller write a `var` its
@@ -999,19 +1000,27 @@
   standard error. A frozen value, a service's record and a
   function value are the values with a count of owners, always stepped by one locked add, whatever the program. Messages run
   as green threads on Go's scheduler, as maxon's do (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`; see "The
-  scheduler"), with `MAXON_MAX_PROCS`. Stacks never move, since a borrow is an
-  address in a frame: a green thread's stack is a fixed reserve with a guard page, where maxon's grow by moving up to 1
-  GiB. Preemption is asynchronous only, with no check in the compiled code, where maxon's prologues test a guard word:
+  scheduler"), with `MAXON_MAX_PROCS`. Preemption is asynchronous only, where maxon's prologues test a guard word that
+  stops a green thread too (a function's check at its entry is for its stack alone):
   a green thread asked to stop while it runs the runtime's code stops as that call returns, its return into the program changed
   to the entry stub's `rt.returnPreempt` (COMPILER.md, "A stop at a return"). The monitor asks again a thread that did not take
   its ask. The calls that enter the system and that a program may make again and again without parking (a socket's or a pipe's
   read or write that never waits, an accept, a look at whether a process has ended) are bracketed calls. A clock's read is not
   bracketed, and ends in a check of the ask.
   maxon's build-time check of the functions that carry no such guard, `E5004` (one that reaches itself, or a chain of
-  them wider than the guard margin below the last guarded frame), does not exist here: no function has a guard to lack,
-  and a recursion that outruns its reserve ends at the guard page.
+  them wider than the guard margin below the last guarded frame), does not exist here: the link leaves a function's check
+  out only where it proves that what runs without one fits under the limit of the stack, and keeps one in every recursion.
   The interpreter schedules behaviours too, and fails a program that leaks a value. A native program that is not built with `--count-allocations` cannot
   tell that it leaked, and a program that panics or traps does not free what it holds.
+- **A green thread's stack against Go's.** The same: one contiguous block, 2 KiB at first and 8 KiB on Windows, with no
+  guard page; a check at a function's entry, left out where the calls below it fit in the room under the limit; a copy to
+  a stack of twice the size, or more times that, when a function finds too little room, made on the thread's own stack;
+  a shrink while less than a quarter is used; a library's code on the thread's own stack. Not the same: there are no
+  stack maps. An object whose address leaves its function lies in a second stack beside the first, a chain of blocks that
+  never move (COMPILER.md, "The area of a stack"), where Go keeps it in the frame where its escape analysis can, and finds
+  each pointer to it by maps as it copies; so a copy changes only the chain of frame records and the runtime's own words.
+  A stack shrinks as its green thread parks, where Go shrinks it at a collection, and the most it grows to is 256 MiB,
+  with as much for the second stack, where Go's default is 1,000,000,000 bytes. maxon's old compiler grows to 1 GiB.
 - Errors (see "Errors of the program" in SUBSET.md): a `try` block's handler names
   one error, not the combined error of several (refused with `E3991`), with one exception, as maxon's: the handler of a
   `try` expression over one awaited send of a message whose reply throws an enum, `try await h.divide(10, by: 0) otherwise (e)`,
