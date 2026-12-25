@@ -1,0 +1,379 @@
+// The addresses into a function's own frame that its machine code makes: what each instruction does with one, by the address
+// cells of its form. Two passes follow them through a function, each with its own places: the homes before allocation, from one
+// virtual register to the next (homes.maxon), and the check of the allocated code (addresscheck.maxon). The frame pointer or the
+// stack pointer as a value is the only origin.
+
+// AddressRule is what an address into the stack may not be, which a fault names.
+enum AddressRule
+	// stored is written to memory that is not a spill slot, an argument on the stack among it.
+	stored
+	// passed is in a register that a call reads, of any convention, or is the code that it calls.
+	passed
+	// returned is in a register that a return gives the caller.
+	returned
+	// heldOverCall is in a register or a spill slot that is read after a call.
+	heldOverCall
+	// inVector is in a vector register, where the walk does not follow it.
+	inVector
+	// otherHome is used in the frame for an object that lies in an area.
+	otherHome
+end 'AddressRule'
+
+// FrameOffset is a distance from the frame pointer, past any that an address of a frame has.
+typealias FrameOffset = int(-1099511627776 to 1099511627776)
+
+// ObjectBytes is the size of an object of a frame, or of what an instruction reaches.
+typealias ObjectBytes = int(0 to 2147483647)
+
+// FrameObject is an object of a function's frame, which selection gives a place there and which the homes may move to the area
+// (homes.maxon): where it starts from the frame pointer, and its bytes.
+type FrameObject
+	var disp as FrameOffset
+	var bytes as ObjectBytes
+
+	static function make(disp Imm32, bytes ObjectBytes) returns FrameObject
+		return FrameObject{disp: disp as FrameOffset, bytes: bytes}
+	end 'make'
+end 'FrameObject'
+
+typealias FrameObjects = Array with FrameObject
+
+// endOf is the offset after bytes bytes from disp on.
+function endOf(disp FrameOffset, bytes ObjectBytes) returns FullRangeInt
+	return (disp as FullRangeInt) + (bytes as FullRangeInt)
+end 'endOf'
+
+// AddressKind is what is known of a word that comes of the address of the stack, from the most to the least.
+enum AddressKind
+	// offset is the frame pointer plus disp.
+	offset
+	// somewhere is an address into the stack, whichever way the code came: the difference of two is no address.
+	somewhere
+	// mixed may be an address, or be made of one so that one may be had from it again.
+	mixed
+end 'AddressKind'
+
+// ObjectID numbers the objects of a frame that a pass follows.
+typealias ObjectID = int(0 to 4294967295)
+
+// StackAddress is an address into the stack that a register or a spill slot holds, which instruction madeAt made.
+type StackAddress
+	// place is what holds it, in the numbers of the pass that follows it.
+	var place as Count
+	var kind as AddressKind
+	var disp as FrameOffset
+	// object is the object of the frame that it names, once its offset is not known.
+	var object as Option with ObjectID
+	var madeAt as Count
+
+	static function make(kind AddressKind, disp FrameOffset, madeAt Count) returns StackAddress
+		return StackAddress{place: 0, kind: kind, disp: disp, object: Option.none, madeAt: madeAt}
+	end 'make'
+
+	function same(other StackAddress) returns bool
+		return place == other.place and kind == other.kind and disp == other.disp and sameObject(object, b: other.object) and madeAt == other.madeAt
+	end 'same'
+end 'StackAddress'
+
+// sameObject is whether two addresses name the same object, or none each.
+function sameObject(a Option with ObjectID, b Option with ObjectID) returns bool
+	return match a 'a'
+		some(object) gives b.holds(object)
+		none gives not b.isSome()
+	end 'a'
+end 'sameObject'
+
+typealias StackAddresses = Array with StackAddress
+
+typealias AddressReads = Array with Option with StackAddress
+
+// AddressPass is a pass that follows the addresses of the frame through a function's instructions.
+interface AddressPass
+	// objectAt is the object of the frame that has the byte at disp, of those the pass follows.
+	function objectAt(disp FrameOffset) returns Option with ObjectID
+	// together is what an address that may name either of two objects names.
+	function together(mutates self, a ObjectID, b ObjectID) returns ObjectID
+	// held is the address that the register operand r of instruction k holds, named being that the number of the stack pointer
+	// names it there and not the zero register.
+	function held(r MReg, named bool, k Count) returns Option with StackAddress
+	// heldIn are the addresses in the physical registers of a mask.
+	function heldIn(registers RegMask) returns AddressReads
+	// give makes a register hold an address, or none.
+	function give(mutates self, r MReg, address Option with StackAddress)
+	// forget makes the physical registers of a mask hold none.
+	function forget(mutates self, registers RegMask)
+	// refuse is that instruction k does with an address what the rule names.
+	function refuse(mutates self, rule AddressRule, address StackAddress, k Count)
+end 'AddressPass'
+
+// stepAddresses follows the addresses through the target instruction x, which is k, no branch and no call.
+function stepAddresses(mutates pass P, fn MirFunction, x MInstr, k Count) uses P where P implements AddressPass
+	if isReturn(x.form) 'return'
+		refuseIn(pass, rule: AddressRule.returned, registers: returnUses(x, fn: fn), k: k)
+		return
+	end 'return'
+	let effect = addressEffectOf(x.form)
+	if effect == AddressEffect.exchanges 'exchange'
+		let left = pass.held(x.a, named: false, k: k)
+		let right = pass.held(x.c, named: false, k: k)
+		pass.give(x.a, address: right)
+		pass.give(x.c, address: left)
+		return
+	end 'exchange'
+	let reads = valuesRead(pass, x: x, k: k)
+	let made = madeOf(pass, x: x, effect: effect, reads: reads)
+	refuseUses(pass, x: x, reads: reads, made: made.isSome(), k: k)
+	pass.forget(formWrites(x.form))
+	if made.isSome() 'fixed'
+		for number in 0 upto firstVirtual as Count 'results'
+			if maskHas(fixedDefs(x.form), number: regNumOfCount(number)) then pass.give(physOfNumber(regNumOfCount(number)), address: made)
+		end 'results'
+	end 'fixed'
+	if defines(x) then pass.give(x.a, address: made)
+end 'stepAddresses'
+
+// refuseCall refuses each address that the call x, instruction k, reads.
+function refuseCall(mutates pass P, x MInstr, k Count) uses P where P implements AddressPass
+	refuseIn(pass, rule: AddressRule.passed, registers: callUses(x), k: k)
+	for read in valuesRead(pass, x: x, k: k) 'code'
+		if read.isSome() then pass.refuse(AddressRule.passed, address: read.clone().unwrap(), k: k)
+	end 'code'
+end 'refuseCall'
+
+function refuseIn(mutates pass P, rule AddressRule, registers RegMask, k Count) uses P where P implements AddressPass
+	for address in pass.heldIn(registers) 'held'
+		if address.isSome() then pass.refuse(rule, address: address.clone().unwrap(), k: k)
+	end 'held'
+end 'refuseIn'
+
+// valuesRead is what each register holds that a target instruction reads and takes no address of memory from, in the order of its
+// operands and then of the registers it fixes; a vector register holds none.
+function valuesRead(pass P, x MInstr, k Count) uses P returns AddressReads where P implements AddressPass
+	var reads = AddressReads.create(0)
+	if isZeroIdiom(x) then return reads
+	var first = 0 as Count
+	if defines(x) then first = 1
+	for i in first upto operandCount(x) 'operands'
+		if inMask(addressOperands(x.form), i: i) then continue 'operands'
+		if inMask(vectorOperands(x.form), i: i) then continue 'operands'
+		reads.push(pass.held(operandAt(x, index: i), named: inMask(stackOperands(x.form), i: i), k: k))
+	end 'operands'
+	reads.append(pass.heldIn(fixedUses(x.form) and not addressRegisters(x.form)))
+	return reads
+end 'valuesRead'
+
+// refuseUses refuses an address that a target instruction writes to memory, gives to a vector register, or only looks at: made is
+// whether its result holds one.
+function refuseUses(mutates pass P, x MInstr, reads AddressReads, made bool, k Count) uses P where P implements AddressPass
+	let intoVector = defines(x) and inMask(vectorOperands(x.form), i: 0)
+	for read in reads 'reads'
+		if not read.isSome() then continue 'reads'
+		let address = read.clone().unwrap()
+		if writesMemory(x.form) 'stored'
+			pass.refuse(AddressRule.stored, address: address, k: k)
+		end 'stored' else if intoVector 'vector'
+			pass.refuse(AddressRule.inVector, address: address, k: k)
+		end 'vector' else if not made 'looked'
+			pass.refuse(AddressRule.otherHome, address: address, k: k)
+		end 'looked'
+	end 'reads'
+end 'refuseUses'
+
+// madeOf is the address that the result of a target instruction holds, by the effect of its form on those it reads. A result is
+// taken for no address only where none is read, or where one address is taken from another on every way there: with a word that
+// may be an address the difference may be one.
+function madeOf(mutates pass P, x MInstr, effect AddressEffect, reads AddressReads) uses P returns Option with StackAddress where P implements AddressPass
+	if effect == AddressEffect.none or reads.count() == 0 then return Option.none
+	let left = reads.get(0)
+	let right = (try reads.get(1) otherwise Option.none).clone()
+	if not reads.containsWhere(function(read Option with StackAddress) gives read.isSome()) then return Option.none
+	return match effect 'effect'
+		moves gives left.clone()
+		chooses gives joined(pass, a: left, b: right)
+		adds gives Option.some(added(pass, x: x, left: left, right: right, alone: reads.count() == 1, sign: 1))
+		subtracts gives Option.none if cancels(left, right: right) else Option.some(added(pass, x: x, left: left, right: right, alone: reads.count() == 1, sign: -1))
+		scales gives Option.some(mixedOf(pass, a: left, b: right) if right.isSome() else blurred(pass, address: left.clone().unwrap()))
+		mixes gives Option.some(mixedOfAll(pass, reads: reads))
+		exchanges or
+		none gives panic("backend: an address made by a form that makes none")
+	end 'effect'
+end 'madeOf'
+
+// cancels is whether two words are each an address into the stack, whose difference a move leaves as it is.
+function cancels(left Option with StackAddress, right Option with StackAddress) returns bool
+	if not left.isSome() or not right.isSome() then return false
+	return left.clone().unwrap().kind != AddressKind.mixed and right.clone().unwrap().kind != AddressKind.mixed
+end 'cancels'
+
+// added is the sum of two words, or with sign -1 their difference, alone being that there is one, to which the instruction adds its
+// immediate and its displacement.
+function added(mutates pass P, x MInstr, left Option with StackAddress, right Option with StackAddress, alone bool, sign FullRangeInt) uses P returns StackAddress where P implements AddressPass
+	if left.isSome() and right.isSome() then return mixedOf(pass, a: left, b: right)
+	if not left.isSome() 'right'
+		if sign < 0 then return mixedOf(pass, a: left, b: right)
+		return blurred(pass, address: right.clone().unwrap())
+	end 'right'
+	let address = left.clone().unwrap()
+	if not alone or address.kind != AddressKind.offset or x.ref != MRef.none then return blurred(pass, address: address)
+	var moved = address.clone()
+	let unit = try addressUnit(x.form) as FullRangeInt otherwise panic("backend: a unit past the words")
+	moved.disp = try ((address.disp as FullRangeInt) + sign * unit * x.imm + (x.aux as FullRangeInt)) as FrameOffset otherwise return blurred(pass, address: address)
+	return moved
+end 'added'
+
+// blurred is an address whose offset is no longer known.
+function blurred(pass P, address StackAddress) uses P returns StackAddress where P implements AddressPass
+	var out = address.clone()
+	out.object = objectOf(pass, address: address)
+	if out.kind == AddressKind.offset then out.kind = AddressKind.somewhere
+	out.disp = 0
+	return out
+end 'blurred'
+
+// objectOf is the object of the frame that an address names, of those the pass follows.
+function objectOf(pass P, address StackAddress) uses P returns Option with ObjectID where P implements AddressPass
+	if address.kind == AddressKind.offset then return pass.objectAt(address.disp)
+	return address.object.clone()
+end 'objectOf'
+
+// mixedOf is a word made of two of which at least one is an address.
+function mixedOf(mutates pass P, a Option with StackAddress, b Option with StackAddress) uses P returns StackAddress where P implements AddressPass
+	if not a.isSome() then return mixedOf(pass, a: b, b: a)
+	var out = blurred(pass, address: a.clone().unwrap())
+	if b.isSome() 'both'
+		let other = b.clone().unwrap()
+		let named = objectOf(pass, address: other)
+		if out.object.isSome() and named.isSome() 'two'
+			out.object = Option.some(pass.together(out.object.clone().unwrap(), b: named.clone().unwrap()))
+		end 'two' else if named.isSome() 'other'
+			out.object = named
+		end 'other'
+		out.madeAt = min(out.madeAt, other.madeAt)
+	end 'both'
+	out.kind = AddressKind.mixed
+	return out
+end 'mixedOf'
+
+// mixedOfAll is a word made of all that an instruction reads, of which at least one is an address.
+function mixedOfAll(mutates pass P, reads AddressReads) uses P returns StackAddress where P implements AddressPass
+	var out as Option with StackAddress
+	out = Option.none
+	for read in reads 'reads'
+		if read.isSome() then out = Option.some(mixedOf(pass, a: read, b: out))
+	end 'reads'
+	return out.unwrap()
+end 'mixedOfAll'
+
+// joined is a word that is the one or the other.
+function joined(mutates pass P, a Option with StackAddress, b Option with StackAddress) uses P returns Option with StackAddress where P implements AddressPass
+	if not a.isSome() and not b.isSome() then return Option.none
+	if not cancels(a, right: b) then return Option.some(mixedOf(pass, a: a, b: b))
+	let left = a.clone().unwrap()
+	let right = b.clone().unwrap()
+	if left.kind == AddressKind.offset and right.kind == AddressKind.offset and left.disp == right.disp 'agree'
+		var same = left.clone()
+		same.madeAt = min(left.madeAt, right.madeAt)
+		return Option.some(same)
+	end 'agree'
+	var out = mixedOf(pass, a: a, b: b)
+	out.kind = AddressKind.somewhere
+	return Option.some(out)
+end 'joined'
+
+// inMask is whether bit i of a mask of register operands is set.
+function inMask(mask Count, i Count) returns bool
+	return maskHas(mask as RegMask, number: regNumOfCount(i))
+end 'inMask'
+
+// StackRegisters are the frame pointer and the stack pointer of an architecture.
+type StackRegisters
+	var fp as MReg
+	var sp as MReg
+
+	static function of(arch ast.TargetArch) returns StackRegisters
+		return match arch 'arch'
+			x64 gives StackRegisters{fp: x64PhysReg(rbp), sp: x64PhysReg(rsp)}
+			arm64 gives StackRegisters{fp: arm64PhysReg(arm64FramePointer), sp: arm64PhysReg(target.Arm64Register.sp)}
+			wasm32 gives panic("backend: wasm32 has no stack registers")
+		end 'arch'
+	end 'of'
+
+	// namedBy is whether an operand of x has the number of one of them: the look that most instructions need, which asks no table.
+	function namedBy(x MInstr) returns bool
+		return x.a == fp or x.b == fp or x.c == fp or x.a == sp or x.b == sp or x.c == sp
+	end 'namedBy'
+
+	// hold is whether r is the frame pointer, or the stack pointer where its number names it.
+	function hold(r MReg, named bool) returns bool
+		return r == fp or (named and r == sp)
+	end 'hold'
+
+	// addressIn is the address that r holds as one of them, for instruction k.
+	function addressIn(r MReg, named bool, k Count) returns Option with StackAddress
+		if r == fp then return Option.some(StackAddress.make(AddressKind.offset, disp: 0, madeAt: k))
+		if named and r == sp then return Option.some(StackAddress.make(AddressKind.somewhere, disp: 0, madeAt: k))
+		return Option.none
+	end 'addressIn'
+
+	// areReadBy is whether a target instruction reads one of them other than to reach memory from it, and not only to set the stack
+	// pointer.
+	function areReadBy(x MInstr) returns bool
+		if not self.namedBy(x) then return false
+		var first = 0 as Count
+		if defines(x) then first = 1
+		if first == 1 and x.a == sp and inMask(stackOperands(x.form), i: 0) then return false
+		for i in first upto operandCount(x) 'uses'
+			if not inMask(addressOperands(x.form), i: i) and self.hold(operandAt(x, index: i), named: inMask(stackOperands(x.form), i: i)) then return true
+		end 'uses'
+		return false
+	end 'areReadBy'
+end 'StackRegisters'
+
+// HeldAddresses are the addresses that some places hold, each place a number: a physical register's its own.
+type HeldAddresses
+	var list as StackAddresses
+
+	static function none() returns HeldAddresses
+		return HeldAddresses{list: StackAddresses.create(0)}
+	end 'none'
+
+	function at(place Count) returns Option with StackAddress
+		let i = try list.findFirstWhere(function(address StackAddress) gives address.place == place) otherwise return Option.none
+		return Option.some((try list.get(i) otherwise panic("backend: an address past the held")).clone())
+	end 'at'
+
+	// put makes a place hold an address, or none.
+	function put(mutates self, place Count, address Option with StackAddress)
+		self.take(place)
+		if not address.isSome() then return
+		var out = address.clone().unwrap()
+		out.place = place
+		list.push(out)
+	end 'put'
+
+	// take leaves a place holding none.
+	function take(mutates self, place Count)
+		let i = try list.findFirstWhere(function(address StackAddress) gives address.place == place) otherwise return
+		let last = try list.pop() otherwise panic("backend: no address is held")
+		if i < list.count() then list.set(i, value: last)
+	end 'take'
+
+	// forget makes the registers of a mask hold none.
+	function forget(mutates self, registers RegMask)
+		var i = list.count()
+		while i > 0 'held'
+			i = i - 1
+			let place = try list.get(i).place otherwise panic("backend: an address past the held")
+			if place < firstVirtual as Count and maskHas(registers, number: regNumOfCount(place)) then self.take(place)
+		end 'held'
+	end 'forget'
+
+	// inRegisters are the addresses in the registers of a mask.
+	function inRegisters(registers RegMask) returns AddressReads
+		var reads = AddressReads.create(0)
+		for address in list 'held'
+			if address.place < firstVirtual as Count and maskHas(registers, number: regNumOfCount(address.place)) then reads.push(Option.some(address.clone()))
+		end 'held'
+		return reads
+	end 'inRegisters'
+end 'HeldAddresses'
