@@ -5,7 +5,7 @@
 // What is the system's own is in the file of the system (linux_foreign.maxon and macos_foreign.maxon), which defines, besides what
 // foreign.maxon asks of it:
 //   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled and foreignProcessLimits;
-//   - in the worker: loaderReason, and foreignThread for callbacks;
+//   - in the worker: loaderReason and servedSection, and foreignThread for callbacks;
 //   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
 #if os(Linux) or os(macOS)
@@ -259,6 +259,13 @@
 
 	let servedProcess = 16 as Count
 
+	// The identities of the section's file and of the socket (servedIdentified), and how long the record is with them.
+	let servedSectionIdentity = servedBytes
+
+	let servedSocketIdentity = servedSectionIdentity + fileIdentityBytes
+
+	let servedPosixBytes = servedSocketIdentity + fileIdentityBytes
+
 	let foreignSocketLost = "maxon: a foreign library's worker has lost the socket by which its program wakes it\n"
 
 	let foreignSectionUnmapped = "maxon: the system refused a foreign library's worker the address space of what it shares with its program, 1 GiB (ulimit -v)\n"
@@ -270,10 +277,42 @@
 		let socket = servedFd(arguments, index: foreignSocketIndex)
 		let served = servedPages(bytes)
 		if served == 0 then servedRefused(foreignNoMemoryRefused)
-		__Raw.storeWord(served, offset: foreignSection, value: section)
-		__Raw.storeWord(served, offset: servedSocket, value: socket)
+		servedHolds(served, offset: foreignSection, identity: servedSectionIdentity, fd: section)
+		servedHolds(served, offset: servedSocket, identity: servedSocketIdentity, fd: socket)
 		return served
 	end 'servedRecord'
+
+	// servedHolds keeps a descriptor of the worker's in its record, with the identity of what it is of.
+	function servedHolds(served Count, offset Count, identity Count, fd Count)
+		if not servedIdentified(fd, identity: fieldAt(served, offset: identity)) then servedRefused(foreignRoleRefused)
+		__Raw.storeWord(served, offset: offset, value: fd)
+	end 'servedHolds'
+
+	// servedIdentified writes the identity of what a descriptor is of, and says whether the system told it. A Unix socket's is its own
+	// on both systems; macOS gives every internet socket the same, which is no Unix socket's.
+	function servedIdentified(fd Count, identity Count) returns bool
+		let stat = __Raw.frameBuffer(statRecordBytes)
+		if failed(sysFstat(fd, stat: stat)) then return false
+		storeIdentity(stat, identity: identity)
+		return true
+	end 'servedIdentified'
+
+	// servedKept is the descriptor that a word of the worker's record holds, where it is still of what the identity says, and else ends the
+	// worker. A library may close every descriptor there is, as a function that makes a daemon does, and open its own, which get the
+	// numbers of those that were closed: a wake would go into the library's socket, and the program would wait for it for good.
+	function servedKept(served Count, offset Count, identity Count, lost String) returns Count
+		let fd = wordAt(served, offset: offset)
+		let seen = __Raw.frameBuffer(fileIdentityBytes)
+		let own = fieldAt(served, offset: identity)
+		// Word by word: sameIdentity asks the heap in a build given --sanitize, as copyBytes does (servedCopied).
+		let kept = servedIdentified(fd, identity: seen) and wordAt(seen, offset: identityDeviceOffset) == wordAt(own, offset: identityDeviceOffset) and wordAt(seen, offset: identityInodeOffset) == wordAt(own, offset: identityInodeOffset)
+		if not kept then servedRefused(lost)
+		return fd
+	end 'servedKept'
+
+	function servedSocketKept(served Count) returns Count
+		return servedKept(served, offset: servedSocket, identity: servedSocketIdentity, lost: foreignSocketLost)
+	end 'servedSocketKept'
 
 	// servedFd is the descriptor that an argument names, closed on exec from then on, in a process that was started with it.
 	function servedFd(arguments Count, index Count) returns Count
@@ -306,16 +345,16 @@
 	// requestAwaited waits for a wake of the program's, and ends the worker where the program is gone, which what holds the worker's tree
 	// ends it for as well.
 	function requestAwaited(served Count)
-		servedUnlessGone(foreignWakesTaken(wordAt(served, offset: servedSocket), waits: true))
+		servedUnlessGone(foreignWakesTaken(servedSocketKept(served), waits: true))
 	end 'requestAwaited'
 
 	// programWoken wakes the program for the reply that lies in the section.
 	function programWoken(served Count)
-		servedUnlessGone(foreignWakeSent(wordAt(served, offset: servedSocket)))
+		servedUnlessGone(foreignWakeSent(servedSocketKept(served)))
 	end 'programWoken'
 
 	// servedUnlessGone goes on after a call of the socket that moved a byte, ends the worker in silence where the program's end is closed,
-	// and with a message where the call failed otherwise, as after a library that closed the worker's.
+	// and with a message where the call failed otherwise, as when a thread of a library closed the worker's meanwhile.
 	function servedUnlessGone(result Count)
 		if result == 0 or (failed(result) and (errnoOf(result) == epipe or errnoOf(result) == econnreset)) then __Raw.exitProcess(0)
 		if failed(result) then servedRefused(foreignSocketLost)

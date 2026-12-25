@@ -1,0 +1,56 @@
+// A foreign library's worker on Linux gives the section that it shares with the program its storage by a descriptor. Where a library has put a
+// file of its own under that number, a reply that needs more storage ends the worker with the reason, and the file stays as long as it was. The file is
+// the worker's standard input here, which C's dup2 puts there, and the reply a variable of the environment longer than one step.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 20000
+// model-gap: files
+// expect-stderr: maxon: a foreign library's worker has lost the file of the memory that it shares with its program
+//> a long reply: returned with 98304 bytes
+//> with the section's number taken: exited 127, and the library's file has 5 bytes
+
+let textIndex = 0 as Count
+
+let variable = "MAXON_TEST_LONG"
+
+// Three bytes doubled so often are more than the first step of the section, and less than Linux takes for one variable.
+let doublings = 15
+
+function main() returns ExitCode
+	var refused = 0 as Count
+	let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-library-file-{osProcessId()}"
+	osWriteTextMode(path, content: "bytes", executable: false, errorAddress: __Raw.addressOf(refused))
+	closeFd(inputStream as Count)
+	if openPath(path, flags: openReadWrite, mode: 0) != (inputStream as Count) then panic("the library's file is not the standard input")
+	if failed(fdControl(inputStream as Count, command: setExecFlags, argument: 0)) then panic("the worker would not get the library's file")
+	osDelete(path, errorAddress: __Raw.addressOf(refused))
+	var text = "xyz"
+	for _ in 0 upto doublings 'doubled'
+		text = "{text}{text}"
+	end 'doubled'
+	if not osSetEnvironmentVariable(variable, value: text) then panic("the variable was not set")
+	print("a long reply: {longReply(false)}\n")
+	print("with the section's number taken: {longReply(true)}, and the library's file has {inputBytes()} bytes\n")
+	return 0
+end 'main'
+
+// longReply has C give the variable, with the section's number taken by the library's file where taken.
+function longReply(taken bool) returns String
+	let worker = clibrary()
+	let section = wordAt(worker, offset: foreignSection)
+	if taken and resultOf(worker, name: "dup2", words: 2, first: inputStream as Count, second: section) != section then panic("the file did not take the section's number")
+	known(worker, index: textIndex, name: "getenv", words: 2)
+	let status = callOfTexts(worker, index: textIndex, first: variable, second: "")
+	let answer = "returned with {__Raw.stringLength(foreignResultText(worker))} bytes" if status == foreignOk else endingName(worker, status: status)
+	foreignClose(worker)
+	return answer
+end 'longReply'
+
+function inputBytes() returns Count
+	let stat = newStat()
+	if failed(statFd(inputStream as Count, stat: stat)) then panic("the library's file was not read")
+	let bytes = statSize(stat)
+	freeUncounted(stat)
+	return bytes
+end 'inputBytes'

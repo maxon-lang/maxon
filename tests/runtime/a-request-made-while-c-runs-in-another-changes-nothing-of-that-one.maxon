@@ -44,6 +44,12 @@
 
 	let functionIndex = 0 as Count
 
+	#if os(Windows)
+		let recordBytes = servedBytes
+	#else
+		let recordBytes = servedPosixBytes
+	#endif
+
 	// The words of what every call of the test shares: the program's record, the worker's, the state of the drawn numbers, whether every
 	// call kept its own, the deepest one, and the most arguments.
 	let benchWorker = 0 as Count
@@ -208,11 +214,13 @@
 
 	// servedBeside is the worker's record of itself of the section of the program's record, in this process, whose one function is a stub's.
 	function servedBeside(worker Count, errnoPlace Count) returns Count
-		let served = servedPages(servedBytes)
-		__Raw.storeWord(served, offset: foreignSection, value: wordAt(worker, offset: foreignSection))
+		let served = servedPages(recordBytes)
 		__Raw.storeWord(served, offset: servedView, value: wordAt(worker, offset: foreignView))
 		__Raw.storeWord(served, offset: servedErrnoPlace, value: errnoPlace)
-		#if os(Linux)
+		#if os(Windows)
+			__Raw.storeWord(served, offset: foreignSection, value: wordAt(worker, offset: foreignSection))
+		#else
+			servedHolds(served, offset: foreignSection, identity: servedSectionIdentity, fd: wordAt(worker, offset: foreignSection))
 			// A record that says nothing of its process is one that a fork has cleared.
 			__Raw.storeWord(served, offset: servedProcess, value: servedWiped)
 		#endif
@@ -249,7 +257,7 @@
 		print("a call in which the worker ended left the call around it: {status == foreignEnded and wordAt(bench, offset: benchHeld) != 0}\n")
 		print("no side slept: {wordAt(view, offset: foreignProgramSleepOffset) == foreignSideAwake and wordAt(view, offset: foreignWorkerSleepOffset) == foreignSideAwake}\n")
 		servedPagesFreed(wordAt(served, offset: servedFunctions), bytes: wordAt(served, offset: servedFunctions + wordBytes))
-		servedPagesFreed(served, bytes: servedBytes)
+		servedPagesFreed(served, bytes: recordBytes)
 		freeUncounted(bench)
 		sectionReleased(worker)
 		return 0

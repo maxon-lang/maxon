@@ -1,0 +1,41 @@
+// A library that closes every descriptor there is, as a function that makes a daemon does, and opens sockets of its own gets the number of the
+// socket by which the worker wakes the program. The worker finds that it has lost its own before it uses the number again, and ends itself
+// with the reason: a wake that went into the library's socket would leave the program waiting for a call that has returned. The library's
+// socket is the worker's standard input here, which C's dup2 puts at one number after the other.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 20000
+// model-gap: files
+// expect-stderr: maxon: a foreign library's worker has lost the socket by which its program wakes it
+//> the worker's socket replaced: exited 127, then ended
+//> and nothing was sent to the library's: true
+
+let dupIndex = 0 as Count
+
+let firstDescriptor = 3 as Count
+
+// Above every descriptor of a new worker.
+let lastDescriptor = 31 as Count
+
+function main() returns ExitCode
+	let pair = __Raw.frameBuffer(pipeFdsBytes)
+	if failed(socketPairMade(pair, kind: sockStream)) then panic("the library's sockets were not made")
+	closeFd(inputStream as Count)
+	if fdCopiedFrom(pipeFd(pair, writeEnd: false), lowest: inputStream as Count) != (inputStream as Count) then panic("the library's socket is not the standard input")
+	if failed(fdControl(inputStream as Count, command: setExecFlags, argument: 0)) then panic("the worker would not get the library's socket")
+	let worker = clibrary()
+	known(worker, index: dupIndex, name: "dup2", words: 2)
+	var status = foreignOk
+	// The worker finds its socket gone only as it next sleeps or wakes the program.
+	var fd = firstDescriptor
+	while status == foreignOk 'descriptors'
+		status = callOfWords(worker, index: dupIndex, words: 2, first: inputStream as Count, second: fd)
+		fd = firstDescriptor if fd == lastDescriptor else __Raw.wrappingAdd(fd, right: 1)
+	end 'descriptors'
+	let first = endingName(worker, status: status)
+	print("the worker's socket replaced: {first}, then {endingName(worker, status: callOfWords(worker, index: dupIndex, words: 2))}\n")
+	print("and nothing was sent to the library's: {errnoOf(foreignWakesTaken(pipeFd(pair, writeEnd: true), waits: false)) == eagain}\n")
+	foreignClose(worker)
+	return 0
+end 'main'
