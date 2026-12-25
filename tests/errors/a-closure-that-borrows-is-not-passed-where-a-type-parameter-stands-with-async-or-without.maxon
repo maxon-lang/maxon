@@ -1,0 +1,98 @@
+// Generic code may clone, store or return what stands for its type parameter, so what it keeps would outlive the await.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+type Shelf
+	export var names as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"]}
+	end 'make'
+end 'Shelf'
+
+typealias Readers = Keeper with Reader
+
+type Keeper uses T
+	export var kept as Array with T
+
+	static function make() returns Self
+		return Self{kept: Array.create(0)}
+	end 'make'
+
+	function keep(mutates self, one T) returns Num where T implements Copyable
+		kept.push(one.clone())
+		return 1
+	end 'keep'
+end 'Keeper'
+
+function copyOf(one T) uses T returns T where T implements Copyable
+	return one.clone()
+end 'copyOf'
+
+function slow(texts Texts) returns Num
+	sleep(1)
+	return try texts.count() as Num otherwise 0
+end 'slow'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function written(mutates s Shelf)
+	let p = async copyOf(function() gives slow(s.names))
+	let f = await p
+	let q = async asked(f)
+	s.names.clear()
+	print("{await q}\n")
+end 'written'
+
+function cast(mutates s Shelf)
+	let p = async copyOf((function() gives slow(s.names)) as Reader)
+	print("{(await p)()}\n")
+end 'cast'
+
+function bound(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let p = async copyOf(f)
+	print("{(await p)()}\n")
+end 'bound'
+
+function chosen(mutates s Shelf, first bool)
+	let f = (function() gives slow(s.names)) as Reader
+	let g = (function() gives 1) as Reader
+	let p = async copyOf(f if first else g)
+	print("{(await p)()}\n")
+end 'chosen'
+
+function plain(mutates s Shelf)
+	let f = copyOf((function() gives slow(s.names)) as Reader)
+	print("{f()}\n")
+end 'plain'
+
+function stored(mutates s Shelf)
+	var keeper = Readers.make()
+	let p = async keeper.keep((function() gives slow(s.names)) as Reader)
+	print("{await p}\n")
+end 'stored'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	written(s)
+	cast(s)
+	bound(s)
+	chosen(s, first: true)
+	plain(s)
+	stored(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3925 at 45:23 containing cannot be passed where the type parameter 'T' stands
+// expect-error: E3925 at 53:56
+// expect-error: E3925 at 59:23
+// expect-error: E3925 at 66:25
+// expect-error: E3925 at 71:50
+// expect-error: E3925 at 77:61

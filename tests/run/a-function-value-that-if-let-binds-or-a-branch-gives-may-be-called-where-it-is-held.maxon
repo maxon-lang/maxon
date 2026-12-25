@@ -1,0 +1,149 @@
+// Every binding of a function value that borrows takes one: if let, a match and a try as let does. A closure that changes one part
+// reads another that is held to be read, written there or bound before.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+typealias Changer = function() returns Num mutates captures
+
+enum Missing implements Error
+	none
+end 'Missing'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"]}
+	end 'make'
+end 'Shelf'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function slow(texts Texts) returns Num
+	sleep(1)
+	return sized(texts)
+end 'slow'
+
+function pick(f Reader, n Num) returns borrowed Reader throws Missing
+	if n == 0 then throw Missing.none
+	return f
+end 'pick'
+
+function owned(n Num) returns Reader throws Missing
+	if n == 0 then throw Missing.none
+	return function() gives n
+end 'owned'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function edit(mutates texts Texts, f Reader) returns Num
+	texts.push("more")
+	return f()
+end 'edit'
+
+function log(mutates to Texts, held Texts) returns Num
+	to.push("{held.count()}")
+	return sized(to)
+end 'log'
+
+function each(texts Texts, mutates f Changer)
+	for text in texts 'text'
+		print("{text} {f()}\n")
+	end 'text'
+end 'each'
+
+function bindings(mutates s Shelf, n Num)
+	let f = (function() gives slow(s.names)) as Reader
+	if let g = try pick(f, n: 1) 'picked'
+		print("{g()} {edit(s.notes, f: g)}\n")
+		let p = async asked(g)
+		s.notes.push("meanwhile")
+		print("{sized(s.names)} {await p}\n")
+	end 'picked'
+	s.names.push("after")
+	if var g = try pick(f, n: 1) 'picked'
+		print("{g()}\n")
+		g = function() gives 7
+		print("{g()}\n")
+	end 'picked'
+	let ofMatch = match n 'n'
+		0 gives f
+		default gives (function() gives 9) as Reader
+	end 'n'
+	print("{ofMatch()} {edit(s.notes, f: ofMatch)}\n")
+	let ofTry = try owned(n) otherwise f
+	print("{ofTry()} {edit(s.notes, f: ofTry)}\n")
+end 'bindings'
+
+function endsWithItsBlock(mutates s Shelf)
+	if let g = try pick(function() gives sized(s.names), n: 1) 'picked'
+		print("{g()}\n")
+	end 'picked'
+	s = Shelf.make()
+	print("{sized(s.names)}\n")
+end 'endsWithItsBlock'
+
+function reads(mutates s Shelf)
+	for name in s.names 'name'
+		print("{name} {asked(function() gives sized(s.names))}\n")
+	end 'name'
+	each(s.names, f: function() gives log(s.notes, held: s.names))
+	for name in s.names 'name'
+		each([name.clone()], f: function() gives log(s.notes, held: s.names))
+	end 'name'
+end 'reads'
+
+function readsBound(mutates s Shelf)
+	var f = (function() gives log(s.notes, held: s.names)) as Changer
+	each(s.names, f: f)
+end 'readsBound'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	bindings(s, n: 0)
+	bindings(s, n: 1)
+	reads(s)
+	readsBound(s)
+	endsWithItsBlock(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+//> 2 2
+//> 2 2
+//> 3
+//> 7
+//> 3 3
+//> 3 3
+//> 3 3
+//> 3 3
+//> 4
+//> 7
+//> 9 9
+//> 1 1
+//> one 1 4
+//> two 2 4
+//> after 4
+//> after 4
+//> one 1 10
+//> two 2 11
+//> after 12
+//> after 13
+//> one 1 14
+//> two 2 15
+//> after 16
+//> after 17
+//> one 1 18
+//> two 2 19
+//> after 20
+//> after 21
+//> 4
+//> 2

@@ -1,0 +1,113 @@
+// A function value may be called in a parallel loop's body where no iteration changes what it reads: a loop that only reads, another
+// array, another part of the element, the iteration's own element and what the iteration declares.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+type Item
+	export var name as String
+	export var tags as Texts
+
+	static function make(name String) returns Self
+		return Self{name: name.clone(), tags: ["a {1}", "b {2}"]}
+	end 'make'
+end 'Item'
+
+typealias Items = Array with Item
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+	export var items as Items
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"], items: [Item.make("four"), Item.make("five")]}
+	end 'make'
+end 'Shelf'
+
+typealias Counts = Array with Num
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function length(text String) returns Num
+	return try text.byteLength() as Num otherwise 0
+end 'length'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function show(texts Texts)
+	for text in texts 'text'
+		print("{text}\n")
+	end 'text'
+end 'show'
+
+function onlyReads(s Shelf)
+	let f = (function() gives sized(s.names)) as Reader
+	var out = Counts.filled(s.names.count(), value: 0)
+	parallel (i, n) in out.enumerated() 'n'
+		n = f()
+		if i == 0 then n = asked(function() gives sized(s.names))
+	end 'n'
+	for n in out 'counts'
+		print("{n}\n")
+	end 'counts'
+	parallel x in s.names 'x'
+		if f() != 2 or x.byteLength() == 0 then panic("another number of names")
+	end 'x'
+end 'onlyReads'
+
+function anotherArray(mutates s Shelf)
+	let f = (function() gives sized(s.notes)) as Reader
+	parallel x in s.names 'x'
+		x = "changed {f()} {asked(function() gives sized(s.notes))}"
+	end 'x'
+	show(s.names)
+end 'anotherArray'
+
+function itsOwn(mutates s Shelf)
+	parallel x in s.items 'x'
+		var own = x.tags.clone()
+		own.push("own")
+		let mine = (function() gives sized(own)) as Reader
+		x.name = "changed {mine()} {asked(function() gives sized(x.tags))}"
+		x.name = "{x.name} {asked(function() gives length(x.name))}"
+	end 'x'
+	for x in s.items 'x'
+		print("{x.name}\n")
+	end 'x'
+end 'itsOwn'
+
+function aCopy(mutates s Shelf)
+	let copy = s.names.clone()
+	let f = (function() gives sized(copy)) as Reader
+	parallel x in s.names 'x'
+		x = "copied {f()}"
+	end 'x'
+	show(s.names)
+end 'aCopy'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	onlyReads(s)
+	anotherArray(s)
+	itsOwn(s)
+	aCopy(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+//> 2
+//> 2
+//> changed 1 1
+//> changed 1 1
+//> changed 3 2 11
+//> changed 3 2 11
+//> copied 2
+//> copied 2

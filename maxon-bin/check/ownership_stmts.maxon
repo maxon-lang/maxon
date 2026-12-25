@@ -216,6 +216,7 @@ function lentLetOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			o.projections.push(OwnProjection.lent(lent.get(i).clone(), kind: OwnProjectionKind.projectBorrow, ty: ty, holder: "'{name}'", bound: 0 as ast.NodeID, local: sym))
 		end 'tuple'
 	end 'each'
+	bindHolder(o, p: p, ms: ms, local: sym, e: init)
 	return withRenewal(o, p: p, ms: ms, local: sym, e: init, s: without(out, l: sym))
 end 'lentLetOwn'
 
@@ -294,7 +295,7 @@ function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'each'
 	end 'paths'
 	requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
-	requireUnlent(o, p: p, ms: ms, root: local, site: site, s: out)
+	requireUnlent(o, p: p, ms: ms, path: AccessPath.at(local), site: site, s: out)
 	let assigned = withRenewal(o, p: p, ms: ms, local: local, e: value, s: without(out, l: local))
 	return withHolds(assigned, holder: local, held: given)
 end 'viewAssignOwn'
@@ -569,7 +570,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			let said = o.errs.count()
 			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName), s: s)
 			requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: ast.noType, change: ChangeKind.rebinding)
-			requireUnlent(o, p: p, ms: ms, root: name.local, site: site, s: out)
+			requireUnlent(o, p: p, ms: ms, path: AccessPath.at(name.local), site: site, s: out)
 			if not out.dead 'live'
 				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
 				if o.errs.count() == said then refuseLentReassigned(o, p: p, ms: ms, local: name.local, site: site)
@@ -624,7 +625,7 @@ function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
 	if holder == 0 then return readSelf(o, p: p, ms: ms, node: target, s: s)
 	// The assignment uses the field alone, which was judged as the change of it, and not the whole that holds it.
-	if o.closed > 0 then o.closedPart = holder
+	o.closedPart = holder
 	return eval(o, p: p, ms: ms, e: holder, s: s)
 end 'assignField'
 
@@ -667,28 +668,46 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	inner.guarded = o.guarded
 	inner.borrowing = exchange(o.borrowing, value: BoolIntMap.new())
 	inner.lendable = exchange(o.lendable, value: BoolIntMap.new())
-	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites)
+	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites, holders: capturedHolders(o, captures: captures))
 	o.errs = exchange(inner.errs, value: diag.ErrorList.create(0))
 	o.borrowing = exchange(inner.borrowing, value: BoolIntMap.new())
 	o.lendable = exchange(inner.lendable, value: BoolIntMap.new())
 	o.c = exchange(inner.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	o.c.boundedFn = wasBounded
 	o.c.extensionScope = scope.clone()
-	liftCaptured(o, inner: inner, captures: captures)
+	liftCaptured(o, inner: inner, captures: captures, closure: site)
 end 'runNested'
 
 // liftCaptured gives the function around a closure what the closure's body, checked by inner, did with its captures: a
 // change of a variable it borrows to change is a change of that variable, and a rebuild of a capture of a capture is one
 // of that capture too, since a change of it reaches the closure's copy.
-function liftCaptured(mutates o Ownership, inner Ownership, captures ast.CaptureList)
+function liftCaptured(mutates o Ownership, inner Ownership, captures ast.CaptureList, closure ast.NodeID)
+	var changed = PlaceChanges.create(0)
 	for capture in captures 'captures'
 		if capture.conv == ast.Convention.convMutates and isChangedCapture(inner, local: capture.innerLocal) then o.changedCaptures.insert(capture.outerLocal as Count, value: true)
+		for place in inner.changedPlaces 'places'
+			if place.path.root != capture.innerLocal then continue 'places'
+			changed.push(PlaceChange.make(place.path.rebased(capture.outerLocal), site: place.site))
+			noteChangedPlace(o, path: place.path.rebased(capture.outerLocal), site: place.site)
+		end 'places'
 		if not o.c.typing.localAt(capture.outerLocal as Count).isCapture then continue 'captures'
 		for rebuild in inner.rebuilds 'rebuilds'
 			if rebuild.local == capture.innerLocal then o.rebuilds.push(OwnRebuild.make(capture.outerLocal, node: rebuild.node))
 		end 'rebuilds'
 	end 'captures'
+	o.closureChanges.insert(closure as Count, value: changed)
 end 'liftCaptured'
+
+// noteChangedPlace records a change or a take of path, at site, by the closure being checked, where path is of a capture.
+function noteChangedPlace(mutates o Ownership, path AccessPath, site diag.U32)
+	if o.closureTy == ast.noType then return
+	let place = lentPlace(o, path: path)
+	if not o.c.typing.localAt(place.root as Count).isCapture then return
+	for noted in o.changedPlaces 'noted'
+		if noted.path.contains(place) then return
+	end 'noted'
+	o.changedPlaces.push(PlaceChange.make(place, site: site))
+end 'noteChangedPlace'
 
 function isChangedCapture(o Ownership, local ast.LocalID) returns bool
 	return try o.changedCaptures.get(local as Count) otherwise false
@@ -768,7 +787,7 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: diag.errBorrowEscapes, msg: "'{name}' would hold a borrow, which 'if try' cannot bind; bind it with 'let {name} = try ... otherwise ...'")
 		end 'borrows'
-		after = consume(o, p: p, ms: ms, e: call, dest: OwnDest.make(OwnDestKind.destVariable, name: name.clone()), s: after)
+		after = consume(o, p: p, ms: ms, e: call, dest: OwnDest.make(OwnDestKind.destBinding, name: name.clone()), s: after)
 	end 'binds' else if ast.ifTryStmtDiscards(ms.tree(), id: st) 'discards'
 		after = discarded(o, p: p, ms: ms, e: call, site: ms.tree().startOf(st), s: after)
 	end 'discards' else 'bare'
@@ -777,13 +796,18 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let caught = leaveTryCaught(o, added: added)
 	land(o, mark: mark)
 	let scope = o.obliged.count()
+	let held = o.projections.count()
+	let holders = o.holders.count()
 	if binds 'bound'
 		let sym = ownLocalOf(o, node: st)
+		bindHolder(o, p: p, ms: ms, local: sym, e: call)
 		oblige(o, p: p, ms: ms, l: sym, site: offsetOfOwn(o, p: p, ms: ms, node: st))
-		after = without(after, l: sym)
+		after = bindLends(without(after, l: sym), holder: sym)
 	end 'bound'
 	let walked = walk(o, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), s: after)
 	let succeeded = endBlockScope(o, p: p, ms: ms, mark: scope, s: walked, body: ast.ifTryStmtThenRef(ms.tree(), id: st))
+	release(o, mark: held)
+	releaseHolders(o, mark: holders)
 	if not ast.ifTryStmtHasElse(ms.tree(), id: st) then return join(o, p: p, ms: ms, a: succeeded, b: caught.entry.clone())
 	let failed = walkHandler(o, p: p, ms: ms, node: call, body: ast.ifTryStmtElseRef(ms.tree(), id: st), caught: caught)
 	return join(o, p: p, ms: ms, a: succeeded, b: failed)
@@ -2121,13 +2145,15 @@ function armMovedOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let moved = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destResult), s: s)
 	leaveScope(o)
 	let out = endTemporaries(o, p: p, ms: ms, mark: staleMark, value: value, s: moved)
-	var owned = ast.LocalIDList.create(0)
+	var ended = ast.LocalIDList.create(0)
 	var bindings = ArmBindings.new()
 	bindings.begin(arm)
-	while consuming and bindings.next(o, ms: ms) 'taken'
-		owned.push(bindings.local)
-	end 'taken'
-	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: "this arm of the 'match'", owned: owned)
+	// A function value reads a binding by its name, which the arm ends, whatever it is lent from.
+	let ends = consuming or isFunctionValue(o, p: p, ms: ms, e: value)
+	while ends and bindings.next(o, ms: ms) 'bindings'
+		ended.push(bindings.local)
+	end 'bindings'
+	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: "this arm of the 'match'", ended: ended)
 	land(o, mark: flight)
 	return out
 end 'armMovedOwn'
@@ -2179,7 +2205,9 @@ function capturerOf(o Ownership, path AccessPath, held Count) returns Option wit
 	let root = lentRoot(o, path: path)
 	if not o.c.typing.localAt(root as Count).isSelf then return Option.none
 	for h in 0 upto o.holders.count() 'holders'
-		if o.holderAt(h).borrows.roots.contains(root) then return Option.some("'{o.c.typing.localAt(o.holderAt(h).local as Count).name}'")
+		for held in o.holderAt(h).borrows.places 'places'
+			if lentOverlaps(o, path: held.path, other: path) then return Option.some("'{o.c.typing.localAt(o.holderAt(h).local as Count).name}'")
+		end 'places'
 	end 'holders'
 	return Option.none
 end 'capturerOf'
@@ -2313,14 +2341,15 @@ function usesAny(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		var slot as Count
 		if not o.c.typing.closures.find(e as Count, slot: slot) then return false
 		for capture in o.c.typing.closures.valueAt(slot).captures.clone() 'captures'
-			for path in paths 'captured'
-				if closes(o, subject: path, path: AccessPath.at(capture.outerLocal)) then return true
-			end 'captured'
+			for reached in reachedPlaces(o, p: p, ms: ms, closure: e, capture: capture) 'reached'
+				for path in paths 'captured'
+					if closes(o, subject: path, path: reached.path) then return true
+				end 'captured'
+			end 'reached'
 		end 'captures'
 		return false
 	end 'closure'
-	let named = (k == ast.NodeKind.nameExpr and o.c.typing.names.has(e as Count)) or k == ast.NodeKind.selfExpr or (k == ast.NodeKind.memberExpr and o.c.typing.members.has(e as Count))
-	if named 'place'
+	if writesPlace(o, ms: ms, e: e) 'place'
 		let used = pathOf(o, p: p, ms: ms, e: e)
 		if used.isPlace() 'found'
 			for path in paths 'overlapping'
@@ -2478,19 +2507,48 @@ end 'requireUnnamedCasesDroppable'
 
 // ParallelScope is a parallel loop whose body encloses the code being checked: from is its first variable (the index of
 // enumerated() comes first), and own, where it walks a place, the element each iteration is lent, as a path into that
-// place. changed is what the body leaves stale of the lets from around the loop, wherever in it that is. endsIterations is
-// whether the loop pushed the catch that the end of its iterations is.
+// place. element is the variable that is lent it, and walked the variable that the walked place is written by, or none. changed is
+// what the body leaves stale of the lets from around the loop, wherever in it that is, writes the parts of the element that the
+// body changes, and reads the places from around the loop that it reads. endsIterations is whether the loop pushed the catch that
+// the end of its iterations is.
 type ParallelScope
 	var from as ast.LocalID
+	var element as ast.LocalID
+	var walked as ast.LocalID
 	var hasOwn as bool
 	var own as AccessPath
 	var changed as OwnStales
+	var writes as AccessPaths
+	var reads as ParallelReads
 	var endsIterations as bool
 
-	static function make(from ast.LocalID, hasOwn bool, consumes own AccessPath, endsIterations bool) returns Self
-		return Self{from: from, hasOwn: hasOwn, own: own, changed: OwnStales.create(0), endsIterations: endsIterations}
+	static function make(from ast.LocalID, element ast.LocalID, walked ast.LocalID, consumes own AccessPath, endsIterations bool) returns Self
+		return Self{from: from, element: element, walked: walked, hasOwn: walked != ast.noLocal, own: own, changed: OwnStales.create(0), writes: AccessPaths.create(0), reads: ParallelReads.create(0), endsIterations: endsIterations}
 	end 'make'
+
+	// isWritten is whether the body changes a part of its element that path overlaps.
+	function isWritten(path AccessPath) returns bool
+		for write in writes 'writes'
+			if write.overlaps(path) then return true
+		end 'writes'
+		return false
+	end 'isWritten'
 end 'ParallelScope'
+
+// ParallelRead is a read, at site in the body of a parallel loop, of the place path from around the loop, which text names. caller
+// names the function value that reads it when it is called, and is empty where the body reads it itself.
+type ParallelRead
+	var path as AccessPath
+	var site as diag.U32
+	var text as String
+	var caller as String
+
+	static function make(consumes path AccessPath, site diag.U32, consumes text String, consumes caller String) returns Self
+		return Self{path: path, site: site, text: text, caller: caller}
+	end 'make'
+end 'ParallelRead'
+
+typealias ParallelReads = Array with ParallelRead
 
 typealias ParallelScopes = Array with ParallelScope
 
@@ -2507,8 +2565,8 @@ function enterParallel(mutates o Ownership, p ast.Project, ms ast.ModuleState, s
 	let ends = o.catches.isEmpty() and inTestBody(o, p: p, ms: ms)
 	if ends then o.catches.push(OwnCatch.iteration(o.obliged.count(), flight: o.inFlight.count(), stale: o.stale.count()))
 	match consumes lenderOf(o, local: element) 'lender'
-		some(lender) then o.parallels.push(ParallelScope.make(first, hasOwn: true, own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends))
-		none then o.parallels.push(ParallelScope.make(first, hasOwn: false, own: AccessPath.at(element), endsIterations: ends))
+		some(lender) then o.parallels.push(ParallelScope.make(first, element: element, walked: lender.source.root, own: lentPlace(o, path: lender.through(AccessPath.at(element))), endsIterations: ends))
+		none then o.parallels.push(ParallelScope.make(first, element: element, walked: ast.noLocal, own: AccessPath.at(element), endsIterations: ends))
 	end 'lender'
 	return true
 end 'enterParallel'
@@ -2516,10 +2574,76 @@ end 'enterParallel'
 function leaveParallel(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, entered bool)
 	if not entered then return
 	let scope = try o.parallels.pop() otherwise panic("ownership: a parallel loop ended that was never begun")
+	requireIterationsApart(o, p: p, ms: ms, scope: scope)
 	if not scope.endsIterations then return
 	let failed = leaveTry(o)
 	testFailed(o, p: p, ms: ms, s: failed.entry)
 end 'leaveParallel'
+
+// requireIterationsApart refuses each read of the body of the parallel loop scope that another iteration's change may meet.
+function requireIterationsApart(mutates o Ownership, p ast.Project, ms ast.ModuleState, scope ParallelScope)
+	if scope.writes.isEmpty() then return
+	var walked = scope.own.clone()
+	_ = try walked.steps.pop() otherwise panic("ownership: a parallel loop lends an element that lies in no array")
+	let lends = "the parallel loop lends each element of '{pathText(o, p: p, ms: ms, path: walked)}' to its own iteration to change, so its body cannot"
+	for read in scope.reads 'reads'
+		if not scope.isWritten(read.path) then continue 'reads'
+		if read.caller == "" 'named'
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} read '{read.text}', which another iteration is changing; use the loop's element, or read a copy made before the loop")
+		end 'named' else 'called'
+			fail(o, p: p, site: read.site, code: diag.errParallelWrite, msg: "{lends} call {read.caller} or pass it on: it reads '{read.text}', which another iteration is changing; call it outside the loop, or let the function value capture a copy made before the loop")
+		end 'called'
+	end 'reads'
+end 'requireIterationsApart'
+
+// noteParallelWrite records a change or a take of path for each parallel loop around the code whose element path lies in.
+function noteParallelWrite(mutates o Ownership, path AccessPath)
+	if o.parallels.isEmpty() or o.probing then return
+	let place = lentPlace(o, path: path)
+	for mutates scope in o.parallels 'scopes'
+		if scope.hasOwn and scope.own.overlaps(place) then scope.writes.push(place.clone())
+	end 'scopes'
+end 'noteParallelWrite'
+
+// noteParallelRead records that the body of each parallel loop around the code reads path at site. A name of the variable that the
+// loop walks is refused where the body is checked (requireParallelRead).
+function noteParallelRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32)
+	for i in 0 upto o.parallels.count() 'scopes'
+		if path.root == o.parallelAt(i).walked then continue 'scopes'
+		noteOutsideRead(o, p: p, ms: ms, at: i, path: path, site: site, caller: "")
+	end 'scopes'
+end 'noteParallelRead'
+
+// noteParallelCall records, for each parallel loop around the call e, what the function values that it calls or is given reach
+// (borrowsOf), which they may do before the iteration ends.
+function noteParallelCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo)
+	if o.parallels.isEmpty() then return
+	for value in functionsOf(o, p: p, ms: ms, e: e, call: call, lazy: true) 'functions'
+		let site = offsetOfOwn(o, p: p, ms: ms, node: value)
+		let written = makesClosure(o, p: p, ms: ms, e: value)
+		let caller = functionText(ms.tree(), e: value, written: written, closure: "this closure")
+		for held in borrowsOf(o, p: p, ms: ms, e: value).places 'places'
+			for i in 0 upto o.parallels.count() 'scopes'
+				noteOutsideRead(o, p: p, ms: ms, at: i, path: held.path, site: site, caller: caller)
+			end 'scopes'
+		end 'places'
+	end 'functions'
+end 'noteParallelCall'
+
+// noteOutsideRead records for the parallel loop at the index at a read of path, unless it lies in what an iteration declares or in
+// the element that it is lent.
+function noteOutsideRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, at Count, path AccessPath, site diag.U32, caller String)
+	if not o.parallelAt(at).hasOwn then return
+	var place = path.clone()
+	while (place.root as Count) >= (o.parallelAt(at).from as Count) 'inside'
+		if place.root == o.parallelAt(at).element then return
+		match consumes lenderOf(o, local: place.root) 'lender'
+			some(lender) then place = lender.through(place)
+			none then return
+		end 'lender'
+	end 'inside'
+	o.parallelAt(at).reads.push(ParallelRead.make(lentPlace(o, path: place), site: site, text: pathText(o, p: p, ms: ms, path: path), caller: caller.clone()))
+end 'noteOutsideRead'
 
 // noteParallelChange records change, which leaves a let stale, for each parallel loop around the code that stands inside the
 // let's scope.

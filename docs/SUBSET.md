@@ -1398,34 +1398,51 @@ where its type does not declare `mutates captures` (in a mutating closure, of a 
 bare in a closure inside an instance method (`count` for `self.count`) is a field of the receiver, which the closure
 captures as it does for `self.count` written out.
 
-**A closure that borrows does not escape.** A function value holds a borrow when its closure captured one, when it took
-over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let`, `mutates` or `sets`
-parameter of a function type, or a function value a closure captured. One that is owned (a `consumes` parameter, a field,
-an element, a call's result) holds none. A value that holds a borrow may be called, bound to a local with `let` or `var`
-(which ends with its scope, inside the scope of what it borrows), given on by a conditional or a cast, captured by a
-closure that does the same, and passed to a parameter that borrows it. Storing it in a field, an element or a payload,
-returning it, assigning it to a variable declared before it, passing it to `consumes`, copying it with `clone()`,
-and passing it where a type parameter stands (a parameter whose declared type is a
-type parameter of the callee, whatever its convention: the generic code, checked once, may store, clone or return what it
-is given there) are `E3925` at the place it escapes, naming the captured borrow and the fix: clone the
-value into a local first (`let copy = value.clone()`) and capture that. `maxon fix` writes it for a borrowed parameter of
-a type that can be copied, as `let name = name.clone()` on the line before the closure's statement, which the closure then
-owns; where the block reads the name again after the closure, which the clone moved into it, it writes nothing. A parameter of a function type that mentions a
-type parameter (`map`, `filter`, `sortBy`, `function(T) returns U`) only lends the value, so a closure that borrows may be
-passed there. For a borrowed parameter of a function type the fix
-is to declare it `consumes`, which `maxon fix` writes: a `consumes` parameter receives only values that own what they
-hold, which may be stored and shared.
+**A closure that borrows does not escape.** A function value holds a borrow when its closure captured one, when it
+took over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let`, `mutates` or
+`sets` parameter of a function type, or a function value a closure captured. One that is owned (a `consumes`
+parameter, a field, an element, a call's result) holds none. A value that holds a borrow may be called, bound to a
+local with `let`, `var` or `if let` (which ends with its scope, inside the scope of what it borrows), given on by a
+conditional, a `match`, a `try` or a cast, captured by a closure that does the same, and passed to a parameter that
+borrows it. An arm of a `match` or a side of one of the others gives on none that borrows what ends with it, a binding
+of the arm among them. Storing it in a field, an element or a payload, returning it, assigning it to a variable
+declared before it, passing it to `consumes`, copying it with `clone()`, and passing it where a type parameter stands
+(a parameter whose declared type is a type parameter of the callee, whatever its convention, with `async` or without:
+the generic code, checked once, may store, clone or return what it is given there) are `E3925` at the place it
+escapes, naming the captured borrow and the fix: clone the value into a local first (`let copy = value.clone()`) and
+capture that. `maxon fix` writes it for a borrowed parameter of a type that can be copied, as `let name =
+name.clone()` on the line before the closure's statement, which the closure then owns; where the block reads the name
+again after the closure, which the clone moved into it, it writes nothing. A parameter of a function type that
+mentions a type parameter (`map`, `filter`, `sortBy`, `function(T) returns U`) only lends the value, so a closure that
+borrows may be passed there. For a borrowed parameter of a function type the fix is to declare it `consumes`, which
+`maxon fix` writes: a `consumes` parameter receives only values that own what they hold, which may be stored and
+shared.
 
 While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call it is an
 argument of), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced
-as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change, and a
-variable that a mutating closure changes may not be read, changed, moved or captured again by anything else, `self`
-among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
+as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change, and what a
+mutating closure changes, a variable or a part of one, may not be read, changed, moved or captured again by anything else,
+`self` among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
 change (a `mutates` match binding, the variable of a `for mutates` or a parallel loop), and the `self` of a union, a
 String or an `extension` of an interface (`check.mayBeReplaced`); the `self` of a record or an `Array` stays where it
-is, so its methods may be called. Within one call, a closure argument that borrows a place may not be passed beside an
-earlier argument that passes that place `mutates`, `consumes` or `sets`, and one that changes it beside any earlier
-argument that names it.
+is, so its methods may be called.
+
+**What a function value borrows is told part by part, and is the same wherever the value waits** (`check.borrowsOf`):
+the places that the closure's body names, each to read or to change, by what the body does with that part.
+`self.names` in the body borrows that part and leaves `self.notes` free; `self` alone borrows the whole. A function
+value holds them whether it is written in the call or bound to a name before, chosen by a conditional, a `match` or a
+`try`, cast, or captured by another closure, and where a closure is written what it only reads need only be readable.
+So:
+- in one call, a place that a function value borrows, given to the call or called by it, may not overlap another argument or the
+  receiver, or what another function value of the call borrows, where either of the two is changed (`E3186`);
+- an `async` call lends its coroutine what each of its function values borrows until the promise is awaited, and the
+  promise is tied to it (`E3212`): a place that one reads may be read, but not changed, moved or passed `mutates`
+  (`E3943`), one that it changes is not used at all (`E3102`), and no other function value that lives may reach either
+  so (`E3186`). A closure written in the call that borrows may be given to a `let` parameter of it, as a bound one
+  may;
+- the body of a parallel loop that changes a part of its element calls no function value that borrows what overlaps
+  that part from around the loop, and gives none to a call (`E3962`, `check.requireIterationsApart`): another
+  iteration changes it meanwhile. What an iteration declares, and its own element, a function value may read.
 
 **Ownership of a function value.** A closure of a type without `mutates captures` is immutable, so its value is never
 moved: binding it, storing it, passing it to `consumes` and returning it give another value that shares the closure (the
@@ -3932,7 +3949,9 @@ What the body may do is proved by the checker from the borrow rules, with no run
 - It reads what is around it and changes or moves only its own element and what it declares (`E3962`, which says to
   write each iteration's result into its element): an assignment, a `mutates`, `sets` or `consumes` argument, a
   `mutates self` call, an await of a promise from around it.
-- It does not name the array whose elements it lends to be changed (`E3962`): another iteration is changing it.
+- It does not name the array whose elements it lends to be changed (`E3962`): another iteration is changing it. Where
+  it changes a part of its element, it reads nothing that overlaps that part by another name either, as the array that
+  a `for mutates` around the loop walks is of what the loop walks, and reaches it through no function value.
 - What it reads from around it is read from several threads at once, so it is what crosses (`ast.parallelRefusal`: as
   `ast.unsendable`, borrows allowed, since the loop ends before what they borrow from does): no promise and no OS handle
   (`E3963`: a pin, a trace, an open file); an interface value is read freely, since what its box holds crossed when it was put there.

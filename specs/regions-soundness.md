@@ -454,7 +454,7 @@ error E3925: <fragment>:23:21: this function value borrows 'counter', which it c
 ```
 
 <!-- test: a-function-value-that-borrows-is-not-given-to-a-coroutine -->
-The closure borrows `counter`, which it captured, so it is not moved into the parameter of a coroutine: it could outlive the borrow.
+The closure borrows `counter`, which it captured, so the promise of the coroutine that it is given to is tied to this function: returned, it would let the coroutine outlive the borrow.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -490,7 +490,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3925: <fragment>:22:21: this function value borrows 'counter', which it captured, so it cannot be moved into parameter 'measure': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = counter.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3212: specs/regions-soundness/a-function-value-that-borrows-is-not-given-to-a-coroutine.maxon:22:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-closure-over-a-value-handed-to-a-coroutine-stays-untied -->
@@ -4478,10 +4478,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3925: <fragment>:35:21: this function value borrows 'bytes', which it captured, so it cannot be moved into the result of a conditional or match: it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
-error E3900: <fragment>:35:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3925: <fragment>:44:21: this function value borrows 'bytes', which it captured, so it cannot be moved into the result of a conditional or match: it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
-error E3900: <fragment>:44:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-the-result-of-a-match.maxon:35:21: this function value borrows 'bytes', which it captured, so it cannot be given out of this arm of the 'match': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-the-result-of-a-match.maxon:35:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-the-result-of-a-match.maxon:44:21: this function value borrows 'bytes', which it captured, so it cannot be given out of this arm of the 'match': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-the-result-of-a-match.maxon:44:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-closure-over-an-isolated-part-that-hands-back-a-count-is-accepted -->
@@ -4998,7 +4998,7 @@ error E3900: <fragment>:37:28: 'echo' returns a place it borrows from its argume
 ```
 
 <!-- test: error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call -->
-A closure that captures a borrowed payload cannot be given to the parameter of an `async` call that is awaited later (E3925), and its body cannot give the payload, also where the call is awaited at once (E3900). What the await of a function that returns the payload `borrowed` gives is moved into no owner either (E3900).
+The promise of an `async` call that is given a closure over a borrowed payload is passed on to nothing (E3212), and the closure's body cannot give the payload, also where the call is awaited at once (E3900). What the await of a function that returns the payload `borrowed` gives is moved into no owner either (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5065,11 +5065,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3925: <fragment>:36:48: this function value borrows 'bytes', which it captured, so it cannot be moved into parameter 'make': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
-error E3900: <fragment>:36:65: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3900: <fragment>:43:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3900: <fragment>:50:27: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3900: <fragment>:56:9: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3212: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call.maxon:36:36: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call.maxon:36:65: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call.maxon:43:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call.maxon:50:27: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/regions-soundness/error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call.maxon:56:9: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-coroutine-over-a-closure-giving-a-copy-of-a-moved-out-payload-returns-it -->

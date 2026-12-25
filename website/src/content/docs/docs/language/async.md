@@ -560,7 +560,8 @@ The checker proves the body safe from the borrow rules, with no run-time check:
 
 - It reads what is around it, and changes or moves only its own element and what it declares (**E3962**, which says
   to write each iteration's result into its element and combine them after the loop). It does not name the array
-  whose elements it lends.
+  whose elements it lends, and where it changes its element it calls no function value that reads the array and passes none on:
+  call it outside the loop, or let it capture a copy made before the loop.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
   that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the

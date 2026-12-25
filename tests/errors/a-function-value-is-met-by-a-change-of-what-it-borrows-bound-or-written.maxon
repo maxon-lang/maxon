@@ -1,0 +1,122 @@
+// Each pair gives a call a function value written in it, and one bound first: both hold the part that the closure borrows.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Editor = function(mutates Texts) returns Num
+
+typealias Adder = function() returns Num mutates captures
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"]}
+	end 'make'
+
+	function written(mutates self)
+		_ = edit(self.names, f: function(mutates u Texts) gives walk(self.names, u: u))
+	end 'written'
+
+	function bound(mutates self)
+		let f = (function(mutates u Texts) gives walk(self.names, u: u)) as Editor
+		_ = edit(self.names, f: f)
+	end 'bound'
+
+	function captured(mutates self)
+		let f = (function(mutates u Texts) gives walk(self.names, u: u)) as Editor
+		_ = done(function() gives edit(self.names, f: f))
+	end 'captured'
+end 'Shelf'
+
+function walk(texts Texts, mutates u Texts) returns Num
+	for x in texts 'x'
+		u.clear()
+		print("{x}\n")
+	end 'x'
+	return 1
+end 'walk'
+
+function edit(mutates t Texts, f Editor) returns Num
+	return f(t)
+end 'edit'
+
+function editLast(f Editor, mutates t Texts) returns Num
+	return f(t)
+end 'editLast'
+
+function done(mutates f Adder) returns Num
+	return f()
+end 'done'
+
+function add(mutates t Texts) returns Num
+	t.clear()
+	return 1
+end 'add'
+
+function walkBeside(t Texts, mutates f Adder) returns Num
+	for x in t 'x'
+		_ = f()
+		print("{x}\n")
+	end 'x'
+	return 1
+end 'walkBeside'
+
+function last(mutates s Shelf)
+	_ = editLast(function(mutates u Texts) gives walk(s.names, u: u), t: s.names)
+	let f = (function(mutates u Texts) gives walk(s.names, u: u)) as Editor
+	_ = editLast(f, t: s.names)
+end 'last'
+
+function chosen(mutates s Shelf, first bool)
+	let f = (function(mutates u Texts) gives walk(s.names, u: u)) as Editor
+	let g = (function(mutates u Texts) gives walk(s.notes, u: u)) as Editor
+	_ = edit(s.names, f: f if first else g)
+	let h = f if first else g
+	_ = edit(s.notes, f: h)
+end 'chosen'
+
+function called(mutates s Shelf)
+	let f = (function(mutates u Texts) gives walk(s.names, u: u)) as Editor
+	_ = f(s.names)
+end 'called'
+
+function changed(mutates s Shelf)
+	_ = walkBeside(s.names, f: function() gives add(s.names))
+	var f = (function() gives add(s.names)) as Adder
+	_ = walkBeside(s.names, f: f)
+end 'changed'
+
+function walked(mutates all Array with Shelf)
+	for mutates s in all 'all'
+		let f = (function(mutates u Texts) gives walk(s.names, u: u)) as Editor
+		_ = edit(s.names, f: f)
+	end 'all'
+end 'walked'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.written()
+	s.bound()
+	s.captured()
+	last(s)
+	chosen(s, first: true)
+	called(s)
+	changed(s)
+	var all = [Shelf.make()]
+	walked(all)
+	return 0
+end 'main'
+
+// expect-error: E3186 at 19:27 containing 'self.names' is passed mutates to this call, and the closure passed to this call reads 'self.names'
+// expect-error: E3186 at 24:27 containing 'self.names' is passed mutates to this call, and 'f' reads 'self.names'
+// expect-error: E3186 at 29:49
+// expect-error: E3186 at 67:15
+// expect-error: E3186 at 69:15
+// expect-error: E3186 at 75:25
+// expect-error: E3186 at 77:23
+// expect-error: E3186 at 82:6
+// expect-error: E3186 at 86:52
+// expect-error: E3186 at 88:17
+// expect-error: E3186 at 94:24

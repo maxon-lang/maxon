@@ -810,7 +810,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:54: 'long' is borrowed by the argument 'Holder.make(long, name: "n{1}")' of this call, and the closure passed after it borrows 'long', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:71: 'long' is borrowed by the argument 'long', which the enclosing call holds while this runs; compute this first into a variable
 error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:29:65: 'long' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 ```
@@ -1030,6 +1029,7 @@ error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-th
 error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:77:49: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:82:16: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:91:12: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:92:15: 'p' is passed let to this call, and 'change' changes 'self', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3186: specs/argument-overlap/error.self-used-beside-a-mutating-closure-that-changes-it.maxon:98:77: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
 ```
 

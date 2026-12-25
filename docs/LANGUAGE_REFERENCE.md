@@ -4287,6 +4287,25 @@ While a closure lives, what it borrows is not replaced: a `mutates` parameter, a
 changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
 since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
 
+What a closure borrows is told part by part: one that names `self.names` borrows that part and leaves `self.notes` free, and one
+that names `self` alone borrows the whole. One that changes `self.names` and only reads `self.notes` borrows the second to read.
+A function value holds the same places written in a call, bound to a name by `let`, `var` or `if let`, chosen by a
+conditional, a `match` or a `try`, cast, or captured by another closure:
+
+- In one call, a place that a function value borrows may not overlap another argument or the receiver where either is
+  changed (**E3186**): `edit(self.names, f: f)` is refused where `f` reads `self.names` and `edit` changes its first
+  parameter, and `edit(self.notes, f: f)` is accepted.
+- An `async` call lends its coroutine what its function values borrow until the await. What one reads may be read meanwhile,
+  but not changed or moved (**E3943**), and what one changes is not used at all (**E3102**).
+- The body of a parallel loop that changes its own element does not call a function value that reads the array, or pass one on
+  (**E3962**), as it does not name the array: another iteration is changing it.
+
+A parameter whose declared type is a type parameter takes no function value that borrows, with `async` or without, since generic
+code may store, clone or return what it is given (**E3925**).
+
+Where the call must change what the closure reads, let the closure own a copy: `let copy = self.names.clone()` before it, and
+`copy` in its body.
+
 **A closure can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A plain function is a record that
@@ -7113,7 +7132,8 @@ The checker proves the body safe from the borrow rules, with no run-time check:
 
 - It reads what is around it, and changes or moves only its own element and what it declares (**E3962**, which says
   to write each iteration's result into its element and combine them after the loop). It does not name the array
-  whose elements it lends.
+  whose elements it lends, and where it changes its element it calls no function value that reads the array and passes none on:
+  call it outside the loop, or let it capture a copy made before the loop.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
   that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the

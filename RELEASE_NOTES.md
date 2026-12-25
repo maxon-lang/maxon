@@ -228,6 +228,23 @@ release's version as its heading when the release is cut.
   holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
   arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
   Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
+- A function value holds what its closure borrows wherever it waits. 0.7.0 held them for a closure written in the call that
+  takes it, but not the parts that one bound to a name first borrows, nor what one given to an `async` call borrows, so
+  **a program could read freed memory**:
+  `apply(self.names, f: f)`, where `f` reads `self.names` and `apply` changes it, or `let p = async twice(f)` and a use of
+  what `f` changes before the await. In a call this is `E3186`. Until the await of an `async` call, a change or a move of
+  what its function value reads is `E3943`, and any use of what it changes is `E3102`.
+  What a call lends back, `pick(f)` where `pick` `returns borrowed`, holds what `f` borrows, bound by `let` or by `if let`, so
+  storing it, or passing it where a type parameter stands, is `E3925`.
+  Fix: await the promise before the use; or give the closure a copy, `let copy = self.names.clone()` before it and `copy`
+  in its body. A closure that names a part, `self.names`, leaves the others free, so name the part and not the whole.
+- The body of a parallel loop that changes its own element neither calls nor passes on a function value that reads the array
+  (`E3962`), however it is written, as it does not name the array: `parallel x in self.names` with `x = edited(x)` and `f()`, where
+  `f` reads `self.names`. Nor does it read the array by another name than the one that the loop walks, as the body of
+  `parallel tag in item.tags` in `for mutates item in self.items` does that reads `self.items`. 0.7.0 compiled both, and
+  **an iteration could read an element while another freed it**.
+  Fix: call the function value outside the loop, or let it capture a copy made before the loop,
+  `let copy = self.names.clone()`; read such a copy in the body.
 - A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.

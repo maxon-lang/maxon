@@ -1,0 +1,137 @@
+// Each pair starts a coroutine with a function value written in the call, and with one bound first: until the await, what the
+// closure reads is not changed and what it changes is not used.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Adder = function() returns Num mutates captures
+
+typealias Reader = function() returns Num
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"]}
+	end 'make'
+
+	function readsSelf(mutates self)
+		let f = (function() gives slow(self.names)) as Reader
+		let q = async asked(f)
+		self.names.clear()
+		_ = await q
+	end 'readsSelf'
+end 'Shelf'
+
+function slow(texts Texts) returns Num
+	for x in texts 'x'
+		sleep(1)
+		print("{x}\n")
+	end 'x'
+	return 1
+end 'slow'
+
+function add(mutates t Texts) returns Num
+	t.clear()
+	return 1
+end 'add'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function done(mutates f Adder) returns Num
+	return f()
+end 'done'
+
+function readsWritten(mutates s Shelf)
+	let q = async asked(function() gives slow(s.names))
+	s.names.clear()
+	_ = await q
+end 'readsWritten'
+
+function readsBound(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let q = async asked(f)
+	s.names.clear()
+	_ = await q
+end 'readsBound'
+
+function readsCalled(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let q = async f()
+	s.names.clear()
+	_ = await q
+end 'readsCalled'
+
+function readsCaptured(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let q = async asked(function() gives f())
+	s.names.clear()
+	_ = await q
+end 'readsCaptured'
+
+function changesWritten(mutates s Shelf)
+	let q = async done(function() gives add(s.names))
+	_ = slow(s.names)
+	_ = await q
+end 'changesWritten'
+
+function changesBound(mutates s Shelf)
+	var f = (function() gives add(s.names)) as Adder
+	let q = async done(f)
+	_ = slow(s.names)
+	_ = await q
+end 'changesBound'
+
+function changesBeside(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let q = async done(function() gives add(s.names))
+	_ = f()
+	_ = await q
+end 'changesBeside'
+
+function sum(a Num, b Num) returns Num
+	return (a + b) mod 1000
+end 'sum'
+
+function changesInside(mutates s Shelf)
+	let q = async done(function() gives sum(add(s.notes), b: done(function() gives add(s.names))))
+	_ = slow(s.names)
+	_ = await q
+end 'changesInside'
+
+function changesWhatItOnlyReads(mutates s Shelf)
+	let q = async done(function() gives sum(add(s.names), b: slow(s.notes)))
+	s.notes.clear()
+	_ = await q
+end 'changesWhatItOnlyReads'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.readsSelf()
+	readsWritten(s)
+	readsBound(s)
+	readsCalled(s)
+	readsCaptured(s)
+	changesWritten(s)
+	changesBound(s)
+	changesBeside(s)
+	changesInside(s)
+	changesWhatItOnlyReads(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3943 at 22:8
+// expect-error: E3943 at 50:4 containing 's.names' is borrowed by the closure
+// expect-error: E3943 at 57:4 containing 's.names' is borrowed by 'f'
+// expect-error: E3943 at 64:4
+// expect-error: E3943 at 71:4
+// expect-error: E3102 at 77:11 containing 's.names' is borrowed to be changed by the closure
+// expect-error: E3102 at 84:11 containing 's.names' is borrowed to be changed by 'f'
+// expect-error: E3186 at 90:21
+// expect-error: E3186 at 90:44
+// expect-error: E3102 at 101:11
+// expect-error: E3943 at 107:4

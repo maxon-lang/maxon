@@ -337,7 +337,7 @@ end 'addArgumentBorrows'
 // the temporaries it lies in. What no path names and is no temporary lies in the data, which lasts the whole run.
 function addPlaceBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, place ast.NodeID, fallback bool, mutates out OwnBorrows)
 	for path in lentPaths(o, p: p, ms: ms, e: place) 'lent'
-		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
+		out.add(o.c.typing.localAt(path.root as Count).name, path: path.clone(), changes: false)
 	end 'lent'
 	if out.lasting or not temporaryIn(o, p: p, ms: ms, e: place, fallback: fallback).isSome() then return
 	out.untracked = true
@@ -408,14 +408,13 @@ function addMatchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			bound.push(bindings.local)
 		end 'bindings'
 		let given = valueBorrows(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), fallback: false)
-		for r in 0 upto given.roots.count() 'roots'
-			let root = given.roots.get(r)
-			if bound.contains(root) 'payload'
+		for held in given.places 'places'
+			if bound.contains(held.path.root) 'payload'
 				addSubjectBorrows(o, p: p, ms: ms, subject: subject, place: true, out: out)
-				continue 'roots'
+				continue 'places'
 			end 'payload'
-			out.add(o.c.typing.localAt(root as Count).name, root: root, changes: given.mutableAt(r))
-		end 'roots'
+			out.add(o.c.typing.localAt(held.path.root as Count).name, path: held.path.clone(), changes: held.changes)
+		end 'places'
 		for local in given.inherits 'inherits'
 			if bound.contains(local) 'carried'
 				addSubjectBorrows(o, p: p, ms: ms, subject: subject, place: false, out: out)
@@ -433,18 +432,23 @@ function addSubjectBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	addPlaceBorrows(o, p: p, ms: ms, place: subject, fallback: false, out: out)
 end 'addSubjectBorrows'
 
-// requireOutlivesScope refuses a value that holds a borrow where it is computed in a scope of its own, the innermost open,
-// which scope names, and borrows what is made and dropped there, a local of owned or one that the scope ends among it, or
-// what cannot be followed: the value is given on past the scope.
-function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, scope String, owned ast.LocalIDList = ast.LocalIDList.create(0))
-	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
-	let b = valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
+// requireOutlivesScope refuses a value that holds a borrow, a function value among them, where it is computed in a scope of its
+// own, the innermost open, which scope names, and borrows what is made and dropped there, a local of ended or one that the scope
+// ends among it, or what cannot be followed: the value is given on past the scope.
+function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, scope String, ended ast.LocalIDList = ast.LocalIDList.create(0))
+	let calls = isFunctionValue(o, p: p, ms: ms, e: value)
+	if not calls and not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
+	let b = borrowsOf(o, p: p, ms: ms, e: value) if calls else valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
 	var ends = b.untracked
 	for root in b.roots 'roots'
 		let home = homeDepth(o, local: root)
-		ends = ends or owned.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count())
+		ends = ends or ended.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count())
 	end 'roots'
 	if not ends then return
+	if calls 'function'
+		failBorrows(o, p: p, ms: ms, e: value, b: b, what: "given out of {scope}")
+		return
+	end 'function'
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "this value borrows what ends with {scope}, or what the compiler cannot follow there, and is used after it; bind what it borrows to a variable before {scope}, and make the value from that variable")
 end 'requireOutlivesScope'
 
@@ -711,24 +715,22 @@ function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.M
 		destMatch then fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow, which 'match consumes' would give to the bindings of its arms; match on it without 'consumes'")
 		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, s: s)
 		destCaught then catchError(o, p: p, ms: ms, e: e, s: s)
-		// An assignment: requireStoredBorrows. The binding of an 'if try': ifTryStmtOwn.
+		// An assignment: requireStoredBorrows.
 		destVariable then break
 		// An assignment: requireStoredBorrows. A part of a literal or a payload: whatever takes the literal (addPartBorrows).
 		destField then break
 		// What the call gives or writes: addCallBorrows and requireAbsorbedBorrows.
 		destParameter then break
-		// An arm of a match: requireOutlivesScope in matchOwn.
+		// An arm of a match, or a branch of a conditional: requireOutlivesScope in armMovedOwn and sideOwn.
 		destResult then break
 		// A part of a collection literal, which holds no borrow: the checker refuses a collection of values that do.
 		destLiteral then break
 		// The destructor ends what it takes, so nothing keeps the borrow.
 		destDestructor then break
-		// bindBorrowHolder.
+		// bindBorrowHolder, and ifTryStmtOwn for the binding of an 'if let'.
 		destBinding then break
 		// Whatever takes the cast: addValueBorrows follows it to its operand.
 		destCast then break
-		// A branch of a conditional: requireOutlivesScope in condExprOwn.
-		destBranch then break
 		// A promise holds no borrow of its own: what its await gives does (addAwaitedBorrows).
 		destAwait then break
 		// Either side of a try: requireOutlivesScope in fallbackTryOwn, and addValueBorrows through triedValues.
@@ -887,7 +889,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			out.untracked = out.untracked or source.untracked
 			out.unfollowed = out.unfollowed or source.unfollowed
 		end 'other' else if place 'borrowed'
-			out.add(o.c.typing.localAt(local as Count).name, root: local, changes: false)
+			out.add(o.c.typing.localAt(local as Count).name, path: AccessPath.at(local), changes: false)
 		end 'borrowed' else 'carries'
 			out.inherits.push(local)
 		end 'carries'
@@ -914,10 +916,10 @@ function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let entry = o.c.typing.localAt(local as Count).clone()
 	if not isLentLet(ms.tree(), l: entry) or offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return Option.none
 	for i in 0 upto o.projections.count() 'lends'
-		if o.projectionAt(i).lender == local then out.add(entry.name, root: o.projectionAt(i).subject.root, changes: false)
+		if o.projectionAt(i).lender == local then out.add(entry.name, path: o.projectionAt(i).subject.clone(), changes: false)
 	end 'lends'
 	for hold in s.holds 'keeps'
-		if hold.holder == local then out.add(entry.name, root: hold.held, changes: false)
+		if hold.holder == local then out.add(entry.name, path: AccessPath.at(hold.held), changes: false)
 	end 'keeps'
 	let init = ast.letStmtInit(ms.tree(), id: entry.definedAt)
 	if holdsBorrowOf(o, p: p, ms: ms, t: entry.ty) then addValueBorrows(o, p: p, ms: ms, e: init, fallback: false, out: out)

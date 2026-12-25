@@ -1225,7 +1225,7 @@ The compiler reports it as:
 
 ### E3186 — `argumentOverlapsWrittenParameter`
 
-A place is used while something else holds it: an argument handed to a written parameter overlaps another operand of the call; a place is changed or moved while a borrow of it lasts; or, in an arm of a match that binds a payload with `mutates`, the subject is used at all, a read included, since the arm may be changing it through the binding.
+A place is used while something else holds it: an argument handed to a written parameter overlaps another operand of the call; an argument or the receiver overlaps a place that a function value given to the call borrows, where either is changed; a place is changed or moved while a borrow of it lasts; or, in an arm of a match that binds a payload with `mutates`, the subject is used at all, a read included, since the arm may be changing it through the binding.
 
 The compiler reports it as:
 
@@ -1502,7 +1502,7 @@ A use of a member name sees competing declarations from different extensions of 
 
 ### E3943 — `lentToCoroutine`
 
-A place that an async call lent its coroutine to read is changed or moved, or a promise it was lent awaited or cancelled, before the coroutine's own promise is awaited (docs/DIFFERENCES.md, "Where it differs from Maxon").
+A place that an async call lent its coroutine to read, itself or through a function value that borrows it, is changed or moved, or a promise it was lent awaited or cancelled, before the coroutine's own promise is awaited (docs/DIFFERENCES.md, "Where it differs from Maxon").
 
 ### E3944 — `needlessTry`
 
@@ -1574,7 +1574,7 @@ A break, continue or return in a parallel loop's body leaves the loop or a loop 
 
 ### E3962 — `parallelWrite`
 
-A parallel loop's body changes or moves what it did not declare, or names the array whose elements it lends to its iterations: an iteration writes only its own element and what it declares.
+A parallel loop's body changes or moves what it did not declare, or names the array whose elements it lends to its iterations, or calls a function value that reads that array, or passes one on, while it changes its element: an iteration writes only its own element and what it declares, and another iteration may be changing the rest of the array. Read a copy made before the loop, or call the function value outside it.
 
 ### E3963 — `parallelCapture`
 

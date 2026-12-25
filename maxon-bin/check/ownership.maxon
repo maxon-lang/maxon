@@ -21,27 +21,49 @@ enum OwnDestKind
 	destReturn
 	// destThrow is the error that a throw gives to the handler or to the caller, which takes the value as a return does.
 	destThrow
+	// destResult is the value of a conditional or a match, which a branch or an arm gives, destCast the operand of a cast, which
+	// the cast takes, and destTry the result of a try, which its expression gives on a success and its fallback on a failure:
+	// each gives the value on to what takes the whole.
 	destResult
+	destCast
+	destTry
 	destLiteral
 	destMatch
 	destDestructor
 	destClosure
-	// destBinding is a variable that a let or var declares, which a function value that holds a borrow may be bound to:
-	// it ends with its scope, inside the scope of everything that the value borrows.
+	// destBinding is a variable that a let, a var or an 'if let' declares, which a function value that holds a borrow may be bound
+	// to: it ends with its scope, inside the scope of everything that the value borrows.
 	destBinding
-	// destCast is the operand of a cast, which the cast takes, and destBranch a branch of a conditional, each of which
-	// gives the value on to what takes the whole.
-	destCast
-	destBranch
 	// destAwait is an await, which consumes the promise it waits for.
 	destAwait
-	// destTry is the result of a try, which its expression gives on a success and its fallback on a failure.
-	destTry
 	// destCaught and destPassedOn are the error of a failure, which goes to the handler of a try or out of the function.
 	// failure is what takes it.
 	destCaught
 	destPassedOn
 end 'OwnDestKind'
+
+// givesOn is whether what takes a value at dest gives it on to what takes the whole, or, as a closure's capture and a binding do,
+// holds what the value borrows, so that a function value that holds a borrow may go there.
+function givesOn(dest OwnDestKind) returns bool
+	return match dest 'dest'
+		destResult or
+		destCast or
+		destTry or
+		destClosure or
+		destBinding gives true
+		destVariable or
+		destParameter or
+		destField or
+		destReturn or
+		destThrow or
+		destLiteral or
+		destMatch or
+		destDestructor or
+		destAwait or
+		destCaught or
+		destPassedOn gives false
+	end 'dest'
+end 'givesOn'
 
 // OwnDest is where a moved value went, for the message that names the move.
 type OwnDest
@@ -52,13 +74,15 @@ type OwnDest
 	// ownerAsked is whether the move is an owner's `stop()`, which a later use through its handle can be
 	// written around (usedAsHandleAfterEnd).
 	var ownerAsked as bool
+	// asked is whether the call that passes the value asks itself whether its callee may keep it (requireNotKept).
+	var asked as bool
 
 	static function make(kind OwnDestKind, consumes name String) returns OwnDest
-		return OwnDest{kind: kind, name: name, viaCast: false, ownerAsked: false}
+		return OwnDest{kind: kind, name: name, viaCast: false, ownerAsked: false, asked: false}
 	end 'make'
 
 	static function of(kind OwnDestKind) returns OwnDest
-		return OwnDest{kind: kind, name: "", viaCast: false, ownerAsked: false}
+		return OwnDest{kind: kind, name: "", viaCast: false, ownerAsked: false, asked: false}
 	end 'of'
 
 	function text() returns String
@@ -75,7 +99,6 @@ type OwnDest
 			destClosure gives "the closure that captures it"
 			destBinding gives "variable '{name}'"
 			destCast gives "a cast"
-			destBranch gives "the result of a conditional or match"
 			destAwait gives "an 'await'" if name == "" else "a '{name}'"
 			destTry gives "the result of a 'try'"
 			destCaught gives "the handler of a 'try'"
@@ -899,10 +922,22 @@ type OwnWalk
 	end 'make'
 end 'OwnWalk'
 
-// OwnBorrows is what a function value borrows, which it may not outlive: the variables its closure captured as borrows
-// (mutable is whether it changes each), or, for a borrowed function value of unknown origin, the parameter or the capture
+// HeldPlace is a place that a function value reaches when it is called, and whether it changes it.
+type HeldPlace
+	var path as AccessPath
+	var changes as bool
+
+	static function make(consumes path AccessPath, changes bool) returns HeldPlace
+		return HeldPlace{path: path, changes: changes}
+	end 'make'
+end 'HeldPlace'
+
+typealias HeldPlaces = Array with HeldPlace
+
+// OwnBorrows is what a function value borrows, which it may not outlive: the places its closure reaches of the variables it
+// captured as borrows, or, for a borrowed function value of unknown origin, the parameter or the capture
 // it is (param or capture), which is assumed to hold borrows of its own. name is the first borrow it holds and
-// mutableName the first variable it changes, for a message.
+// mutableName the first variable it changes, for a message. roots are the variables that places lie in.
 type OwnBorrows
 	var name as String
 	var mutableName as String
@@ -911,7 +946,7 @@ type OwnBorrows
 	// closure is the closure expression that captured name, or 0 where name is not a capture of a closure written here.
 	var closure as ast.NodeID
 	var roots as ast.LocalIDList
-	var mutable as Array with bool
+	var places as HeldPlaces
 	// inherits are, for a value whose type holds a borrow, the parameters and bindings whose values it carries what they
 	// borrow, which is not known here; untracked is whether it borrows what cannot be followed, a temporary among it, and
 	// unfollowed whether it borrows anything of that but temporaries of the statement.
@@ -923,22 +958,22 @@ type OwnBorrows
 	var lasting as bool
 
 	static function new() returns OwnBorrows
-		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), mutable: Array.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
+		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
 	end 'new'
 
 	function any() returns bool
 		return name != "" or mutableName != ""
 	end 'any'
 
-	// add records a variable the value borrows.
-	function add(mutates self, borrowed String, root ast.LocalID, changes bool)
+	// add records a place the value borrows, of the variable named borrowed.
+	function add(mutates self, borrowed String, consumes path AccessPath, changes bool)
 		if changes and self.mutableName == "" 'firstMutable'
 			self.mutableName = borrowed.clone()
 		end 'firstMutable' else if not changes and self.name == "" 'first'
 			self.name = borrowed.clone()
 		end 'first'
-		roots.push(root)
-		mutable.push(changes)
+		if not roots.contains(path.root) then roots.push(path.root)
+		places.push(HeldPlace.make(path, changes: changes))
 	end 'add'
 
 	function addAll(mutates self, other OwnBorrows)
@@ -949,10 +984,10 @@ type OwnBorrows
 			self.closure = other.closure
 		end 'first'
 		if self.mutableName == "" then self.mutableName = other.mutableName.clone()
-		for i in 0 upto other.roots.count() 'each'
-			roots.push(other.roots.get(i))
-			mutable.push(other.mutableAt(i))
-		end 'each'
+		for root in other.roots 'roots'
+			if not roots.contains(root) then roots.push(root)
+		end 'roots'
+		places.append(other.places.clone())
 		inherits.append(other.inherits.clone())
 		untracked = untracked or other.untracked
 		unfollowed = unfollowed or other.unfollowed
@@ -964,13 +999,9 @@ type OwnBorrows
 		unfollowed = true
 	end 'unfollow'
 
-	function mutableAt(at Count) returns borrowed bool
-		return try mutable.get(at) otherwise panic("OwnBorrows.mutable: an index past the end")
-	end 'mutableAt'
-
-	function rootAt(at Count) returns borrowed ast.LocalID
-		return try roots.get(at) otherwise panic("OwnBorrows.roots: an index past the end")
-	end 'rootAt'
+	function placeAt(at Count) returns borrowed HeldPlace
+		return try places.get(at) otherwise panic("OwnBorrows.places: an index past the end")
+	end 'placeAt'
 end 'OwnBorrows'
 
 // OwnHolder is a local bound to a function value that holds borrows, for as long as its scope lasts.
@@ -1040,10 +1071,19 @@ type CallAccess
 	// held is whether the argument is a value that holds a borrow of the place (a view, a record of one, a lend), not the
 	// place itself, which a message names as borrowed by the argument.
 	var held as bool
+	// caller is, for a place that a function value reaches when the callee calls it, how a message names that value, and "" for
+	// any other.
+	var caller as String
 
 	static function make(expr ast.NodeID, consumes path AccessPath, conv ast.Convention) returns CallAccess
-		return CallAccess{expr: expr, path: path, conv: conv, scalar: false, held: false}
+		return CallAccess{expr: expr, path: path, conv: conv, scalar: false, held: false, caller: ""}
 	end 'make'
+
+	// reached is the place held that the function value of expr, which a message names as caller, reaches.
+	static function reached(expr ast.NodeID, held HeldPlace, consumes caller String) returns CallAccess
+		let conv = ast.Convention.convMutates if held.changes else ast.Convention.convLet
+		return CallAccess{expr: expr, path: held.path.clone(), conv: conv, scalar: false, held: false, caller: caller}
+	end 'reached'
 
 	// copiedOutOf is whether this access is a scalar read, copied into the call before it runs, out of what the access other
 	// passes: other is no scalar, so the scalar is a part of it, and the callee that changes the whole reaches the copy
@@ -1128,6 +1168,34 @@ typealias LocalScopes = table.IntMap with Count
 
 typealias LocalBorrows = table.IntMap with OwnBorrows
 
+// PlaceChange is a change or a take, at site, of the place path.
+type PlaceChange
+	var path as AccessPath
+	var site as diag.U32
+
+	static function make(consumes path AccessPath, site diag.U32) returns PlaceChange
+		return PlaceChange{path: path, site: site}
+	end 'make'
+end 'PlaceChange'
+
+typealias PlaceChanges = Array with PlaceChange
+
+typealias ClosureChanges = table.IntMap with PlaceChanges
+
+// CapturedPlace is a place that a closure reaches of a variable that it borrows, used at node in its body. changedAt is where the
+// closure changes it, or none where it only reads it.
+type CapturedPlace
+	var path as AccessPath
+	var node as ast.NodeID
+	var changedAt as Option with diag.U32
+
+	static function make(consumes path AccessPath, node ast.NodeID) returns CapturedPlace
+		return CapturedPlace{path: path, node: node, changedAt: Option.none}
+	end 'make'
+end 'CapturedPlace'
+
+typealias CapturedPlaces = Array with CapturedPlace
+
 // Ownership is the pass over one module. It holds the module's checker, which answers which types can be copied and
 // dropped and where the pass marks what it finds consumed, and the errors, for the time it runs.
 type Ownership
@@ -1165,6 +1233,10 @@ type Ownership
 	// follow such a use in the body and still reach it, in the closure's next call, so they meet when the body ends.
 	var changedCaptures as BoolIntMap
 	var rebuilds as OwnRebuilds
+	// changedPlaces are the places of its captures that the closure being checked changes or takes, and closureChanges, by
+	// closure expression, those of the variables around it that each closure checked here does.
+	var changedPlaces as PlaceChanges
+	var closureChanges as ClosureChanges
 	// lenders are the places that the variables of the enclosing for loops and match arms are lent from, innermost last.
 	var lenders as OwnLenders
 	// borrowingMatches are the matches being checked that borrow their subject rather than consume it, innermost last: the
@@ -1176,7 +1248,7 @@ type Ownership
 	var mutableHeld as bool
 	// closed is how many walks of a drain and arms that lend a payload to change enclose the code being checked, whose
 	// places refuse every use (requireReadable), and closedPart the object of the last place it looked at, which is part of
-	// that place and not a use of its own.
+	// that place and not a use of its own, or an expression whose use was judged by the places it stands for.
 	var closed as Count
 	var closedPart as ast.NodeID
 	// closureTy is, for the body of a closure, the closure's function type, which a message names.
@@ -1283,6 +1355,8 @@ type Ownership
 	// refusedLends holds by local each payload of an arm whose subject was refused to its 'mutates', so a lend that cannot be
 	// made is not refused again where it is returned.
 	var refusedLends as BoolIntMap
+	// overlapsMet counts the refusals of an overlap that the pass has met, one the list of errors already held among them.
+	var overlapsMet as Count
 	// walkRefusals counts the refusals that walks of the return laws have made, one the list of errors already held among
 	// them: a loop's body is walked again.
 	var walkRefusals as Count
@@ -1294,7 +1368,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1487,12 +1561,15 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.arguing = 0 as Count
 	if not o.changedCaptures.isEmpty() then o.changedCaptures = BoolIntMap.new()
 	o.rebuilds.truncate(0)
+	o.changedPlaces.truncate(0)
+	if not o.closureChanges.isEmpty() then o.closureChanges = ClosureChanges.new()
 end 'resetOwn'
 
 // run checks a function, or the body of a behaviour in it, which has the bounds of the function around it. paramSites are
 // the nodes the parameters are declared at.
-function run(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, paramSites ast.NodeIDList)
+function run(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, paramSites ast.NodeIDList, consumes holders OwnHolders = OwnHolders.create(0))
 	resetOwn(o, fid: fid)
+	o.holders.append(holders)
 	let fnSite = funcSite(o, p: p, ms: ms)
 	var s = OwnState.clean()
 	for param in paramsGiven(o, p: p, ms: ms, conv: ast.Convention.convSets, paramSites: paramSites) 'sets'
@@ -2076,6 +2153,7 @@ end 'disagreeWhole'
 // state. A drop is a finding of its own for each value it names, since one way out drops every local still holding one. A use of a moved value is all that is said of its site, as maxon says: what else the use would do is of a value
 // that is gone. A compile for fix hears every error, whose fixes it makes together.
 function report(mutates o Ownership, consumes err diag.CompileError)
+	if err.code == diag.errExclusivity then o.overlapsMet = table.successor(o.overlapsMet)
 	if not o.c.reportsAll and diag.haltsSince(o.errs, mark: o.errsMark) then return
 	for i in 0 upto o.errs.count() 'each'
 		let sameSite = saysAt(o.errs.get(i), site: err.site)

@@ -1,0 +1,146 @@
+// A function value written in a call and one bound first hold the same parts, so another part is free beside each of them, and
+// under a coroutine that has them.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Editor = function(mutates Texts) returns Num
+
+typealias Adder = function() returns Num mutates captures
+
+typealias Reader = function() returns Num
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"]}
+	end 'make'
+
+	function written(mutates self) returns Num
+		return edit(self.notes, f: function(mutates u Texts) gives copyLast(self.names, u: u))
+	end 'written'
+
+	function bound(mutates self) returns Num
+		let f = (function(mutates u Texts) gives copyLast(self.names, u: u)) as Editor
+		return edit(self.notes, f: f)
+	end 'bound'
+end 'Shelf'
+
+function copyLast(texts Texts, mutates u Texts) returns Num
+	for x in texts 'x'
+		u.push(x.clone())
+	end 'x'
+	return sized(u)
+end 'copyLast'
+
+function sized(t Texts) returns Num
+	return try t.count() as Num otherwise 0
+end 'sized'
+
+function edit(mutates t Texts, f Editor) returns Num
+	return f(t)
+end 'edit'
+
+function slow(texts Texts) returns Num
+	sleep(1)
+	for x in texts 'x'
+		print("{x}\n")
+	end 'x'
+	return sized(texts)
+end 'slow'
+
+function add(mutates t Texts) returns Num
+	t.push("added {t.count()}")
+	return sized(t)
+end 'add'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function done(mutates f Adder) returns Num
+	return f()
+end 'done'
+
+function readers(mutates s Shelf)
+	let p = async asked(function() gives slow(s.names))
+	s.notes.clear()
+	print("{await p}\n")
+	let f = (function() gives slow(s.names)) as Reader
+	let q = async asked(f)
+	s.notes.push("again")
+	print("{f()} {await q}\n")
+	s.names.push("after the await")
+	print("{f()}\n")
+end 'readers'
+
+function changers(mutates s Shelf, first bool)
+	let p = async done(function() gives add(s.names))
+	print("{slow(s.notes)}\n")
+	print("{await p}\n")
+	var f = (function() gives add(s.names)) as Adder
+	var g = (function() gives add(s.notes)) as Adder
+	let q = async done(f)
+	print("{g()}\n")
+	print("{await q}\n")
+	let r = async done(f if first else g)
+	print("{await r}\n")
+end 'changers'
+
+function sum(a Num, b Num) returns Num
+	return (a + b) mod 1000
+end 'sum'
+
+// A closure that changes one part and reads another leaves the second to be read.
+function changesOneReadsOther(mutates s Shelf)
+	let p = async done(function() gives sum(add(s.names), b: sized(s.notes)))
+	print("{slow(s.notes)}\n")
+	print("{await p}\n")
+	var f = (function() gives sum(add(s.names), b: sized(s.notes))) as Adder
+	print("{sized(s.notes)} {f()}\n")
+	let q = async done(f)
+	print("{slow(s.notes)}\n")
+	print("{await q}\n")
+end 'changesOneReadsOther'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	print("{s.written()} {s.bound()}\n")
+	readers(s)
+	changers(s, first: true)
+	changesOneReadsOther(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+
+//> 3 5
+//> one 1
+//> two 2
+//> 2
+//> one 1
+//> two 2
+//> one 1
+//> two 2
+//> 2 2
+//> one 1
+//> two 2
+//> after the await
+//> 3
+//> again
+//> 1
+//> 4
+//> 2
+//> 5
+//> 6
+//> again
+//> added 1
+//> 2
+//> 9
+//> 2 10
+//> again
+//> added 1
+//> 2
+//> 11

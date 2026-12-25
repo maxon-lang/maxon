@@ -1,0 +1,212 @@
+// The cases of the ownership generator (ownership.maxon) in which a function value waits, and what it borrows is met beside it:
+// given to a call with the place it reads or changes, to a coroutine that the place is changed or read under, to a coroutine of
+// generic code that clones it, or to the iterations of a parallel loop that change the array it reads.
+
+// FunctionForm is how the function value is written where it is given.
+enum FunctionForm
+	written = "a closure written in the call"
+	bound = "a closure bound first"
+	chosen = "a conditional of two bound closures"
+end 'FunctionForm'
+
+// FunctionWay is what the closure does with the part of a Pair that it captured.
+enum FunctionWay
+	reads = "reads a part"
+	changes = "changes a part"
+end 'FunctionWay'
+
+// FunctionMeeting is where the function value waits.
+enum FunctionMeeting
+	beside = "beside the part in one call"
+	started = "in a coroutine, the part used before the await"
+	cloned = "in a coroutine of generic code that returns a clone of it, the part changed under the clone"
+	iterations = "in the body of a parallel loop that changes each element of an array"
+end 'FunctionMeeting'
+
+type FunctionCase
+	var form as FunctionForm
+	var way as FunctionWay
+	var meeting as FunctionMeeting
+	// same is whether the part that is met is the one that the closure borrows.
+	var same as bool
+	var helper as String
+	// besidesRead is whether a closure that changes the part reads the other one too.
+	var besidesRead as bool
+
+	static function draw(mutates rng Rand, same bool, helper String) returns FunctionCase
+		let form = chosen(rng, from: FunctionForm.allCases)
+		let drawn = chosen(rng, from: FunctionWay.allCases)
+		let meeting = chosen(rng, from: FunctionMeeting.allCases)
+		let besidesRead = rng.chance(halfTheTime)
+		// Neither generic code nor a thread beside others is given a function that may change what it captured.
+		let way = match meeting 'way'
+			beside or
+			started gives drawn
+			cloned or
+			iterations gives FunctionWay.reads
+		end 'way'
+		// Generic code is refused the closure whatever part is met after it, so the part is the one that shows why.
+		return FunctionCase{form: form, way: way, meeting: meeting, same: same or meeting == FunctionMeeting.cloned, helper: helper.clone(), besidesRead: besidesRead}
+	end 'draw'
+
+	// met is the part that is used beside the function value.
+	function met() returns String
+		return "p.left" if same else "p.right"
+	end 'met'
+
+	// code is the one that refuses the use of the part.
+	function code() returns String
+		return match meeting 'meeting'
+			beside gives diag.errExclusivity
+			started gives match way 'way'
+				reads gives diag.errLentToCoroutine
+				changes gives diag.errUseAfterMove
+			end 'way'
+			cloned gives diag.errClosureBorrow
+			iterations gives diag.errParallelWrite
+		end 'meeting'
+	end 'code'
+
+	// place is what the closure borrows.
+	function place() returns String
+		if meeting != FunctionMeeting.iterations then return "p.left"
+		return "a" if same else "b"
+	end 'place'
+
+	// helpers are the functions that the case calls beside the one that its lines are in.
+	function helpers(calm bool) returns Blocks
+		return match meeting 'meeting'
+			beside or
+			started gives self.wayHelpers()
+			cloned gives self.cloningHelpers()
+			iterations gives self.iterationHelpers(calm)
+		end 'meeting'
+	end 'helpers'
+
+	function cloningHelpers() returns Blocks
+		let cloning = "{helper}Cloned"
+		var out = self.wayHelpers()
+		out.push(block("{kwFunction} {cloning}(f T) {kwUses} T {kwReturns} T {kwWhere} T {kwImplements} Copyable", label: cloning, body: ["{kwReturn} f.clone()"]))
+		return out
+	end 'cloningHelpers'
+
+	// iterationHelpers are the loop, and what its function value calls: it holds a view of the last element while the iteration of
+	// that element, which starts later, changes it.
+	function iterationHelpers(calm bool) returns Blocks
+		let last = "{helper}Last"
+		let rows = "{helper}Rows"
+		var body = self.declared(calm)
+		body.push(printed("b.count()"))
+		body.append(labelled("{kwParallel} (i, x) {kwIn} a.enumerated()", label: "each", body: ["{kwIf} i > 0 {kwThen} sleep(1)", "x = {made("changed")}", "_ = asking({self.value(calm)})"]))
+		return [block("{kwFunction} {last}(texts Texts) {kwReturns} Tag", label: last, body: ["{kwLet} v = ({tried("texts.get(1)", fallback: panicking("no last text"))}).trim()", "sleep(2)", "{kwReturn} digestText(v)"]), block("{kwFunction} {rows}({kwMutates} a Texts, b Texts, pick Tag)", label: rows, body: body)]
+	end 'iterationHelpers'
+
+	function wayHelpers() returns Blocks
+		let change = "{helper}Change"
+		let besides = "{helper}Beside"
+		let slow = "{helper}Slow"
+		let over = "{helper}Over"
+		return match way 'way'
+			reads gives [block("{kwFunction} {slow}(s String) {kwReturns} Tag", label: slow, body: ["{kwLet} v = s.trim()", "sleep(2)", "{kwReturn} digestText(v)"]), block("{kwFunction} {over}(s String, {kwMutates} place String) {kwReturns} Tag", label: over, body: ["{kwLet} v = s.trim()", "place = {made("changed", from: "5")}", "{kwReturn} digestText(v)"]), block("{kwFunction} {besides}({kwMutates} place String, f Filler) {kwReturns} Tag", label: besides, body: ["{kwReturn} f(place)"])]
+			changes gives [block("{kwFunction} {change}({kwMutates} s String, pick Tag) {kwReturns} Tag", label: change, body: ["s = {made("changed")}", "{kwReturn} 1"]), block("{kwFunction} {besides}(place String, {kwMutates} f Doer) {kwReturns} Tag", label: besides, body: ["{kwLet} v = place.trim()", "_ = f()", "{kwReturn} digestText(v)"])]
+		end 'way'
+	end 'wayHelpers'
+
+	// declared are the statements before the use: a copy of the part where calm, and the closures that are bound.
+	function declared(calm bool) returns StringList
+		var out = StringList.create(0)
+		if calm then out.push("{kwLet} kept = {self.place()}.clone()")
+		if not self.isWritten(calm) then out.push(self.binding("f", closure: self.closure(calm)))
+		if form == FunctionForm.chosen then out.push(self.binding("g", closure: "{kwFunction}({self.parameter()}) {kwGives} 3"))
+		return out
+	end 'declared'
+
+	function binding(name String, closure String) returns String
+		return match way 'way'
+			reads gives "{kwLet} {name} = ({closure}) {kwAs} {"Filler" if self.fills() else "Reader"}"
+			changes gives "{kwVar} {name} = ({closure}) {kwAs} Doer"
+		end 'way'
+	end 'binding'
+
+	// fills is whether the function value is given the part that it is met beside, to change.
+	function fills() returns bool
+		return way == FunctionWay.reads and meeting == FunctionMeeting.beside
+	end 'fills'
+
+	function parameter() returns String
+		return "{kwMutates} s String" if self.fills() else ""
+	end 'parameter'
+
+	function closure(calm bool) returns String
+		let read = "kept" if calm else self.place()
+		let reader = "{helper}Last" if meeting == FunctionMeeting.iterations else "{helper}Slow"
+		let body = match way 'way'
+			reads gives "{helper}Over({read}, place: s)" if self.fills() else "{reader}({read})"
+			changes gives "{helper}Change(p.left, pick: {"digestText(p.right)" if besidesRead else "pick"})"
+		end 'way'
+		return "{kwFunction}({self.parameter()}) {kwGives} {body}"
+	end 'closure'
+
+	// isWritten is whether the closure is written where it is given. A copy would move into a closure that an iteration makes, so
+	// calmed, one closure takes it before the loop.
+	function isWritten(calm bool) returns bool
+		return form == FunctionForm.written and not (calm and meeting == FunctionMeeting.iterations)
+	end 'isWritten'
+
+	function value(calm bool) returns String
+		if self.isWritten(calm) then return self.closure(calm)
+		return match form 'form'
+			written or
+			bound gives "f"
+			chosen gives "f {kwIf} pick < neverBelow {kwElse} g"
+		end 'form'
+	end 'value'
+
+	// lines are the statements that use the part. Calmed, a closure that reads captures a copy of the part, and beside one that changes it the
+	// copy is what is used.
+	function lines(calm bool) returns StringList
+		if meeting == FunctionMeeting.iterations then return ["{kwVar} a = textsOf(pick)", "{kwLet} b = textsOf(pick)", "{helper}Rows(a, b: b, pick: pick)", "showWords(a, n: pick)"]
+		let value = self.value(calm)
+		var out = self.declared(calm)
+		let used = "kept" if calm and way == FunctionWay.changes else self.met()
+		match meeting 'meeting'
+			beside then out.push(printed("{helper}Beside({used}, f: {value})"))
+			started then out.append(self.startedLines(value, used: used))
+			cloned then out.append(self.clonedLines(value, used: used))
+			iterations then panic("fuzz: the lines of a parallel loop are in a function of its own")
+		end 'meeting'
+		return out
+	end 'lines'
+
+	// clonedLines have a coroutine clone the function value, and start one that calls the clone.
+	function clonedLines(value String, used String) returns StringList
+		let given = "({value}) {kwAs} Reader" if form == FunctionForm.written else value.clone()
+		var out = ["{kwLet} r = {kwAsync} {helper}Cloned({given})", "{kwLet} k = {kwAwait} r"]
+		out.append(self.startedLines("k", used: used))
+		return out
+	end 'clonedLines'
+
+	// startedLines start the coroutine, use the part and await it. One that reads is under way when the part is changed.
+	function startedLines(value String, used String) returns StringList
+		let awaited = printed("{kwAwait} q")
+		return match way 'way'
+			reads gives ["{kwLet} q = {kwAsync} asking({value})", "sleep(1)", "{self.met()} = {made("after")}", awaited]
+			changes gives ["{kwLet} q = {kwAsync} doing({value})", "{kwLet} v = {used}.trim()", awaited, readText("v")]
+		end 'way'
+	end 'startedLines'
+end 'FunctionCase'
+
+// functionHeldCase gives a call, a coroutine or a parallel loop's iterations a function value that borrows a part of a Pair or one of two
+// arrays, and uses that one or the other beside it. The use of the same one breaks, and is refused whichever way the function value is written.
+function functionHeldCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let c = FunctionCase.draw(rng, same: d.same, helper: helper)
+	// The Pair is a parameter, which a closure borrows: a variable of its own would be moved into one that only reads it.
+	let using = "{helper}Using"
+	var out = CaseText.make(["{kwVar} p = Pair.make(pick)", "{using}(p, pick: pick)", readText("p.left")], facts: "{c.form.rawValue} that {c.way.rawValue}, {c.meeting.rawValue}, {"the same part" if c.same else "the other part"}")
+	out.helpers = c.helpers(calm)
+	out.helpers.push(block("{kwFunction} {using}({kwMutates} p Pair, pick Tag)", label: using, body: c.lines(calm)))
+	let shown = overlapKinds() if c.meeting == FunctionMeeting.beside else staleKinds()
+	out.judged(c.same, broken: c.same, code: c.code(), shown: shown)
+	return out
+end 'functionHeldCase'

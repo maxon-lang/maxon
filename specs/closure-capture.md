@@ -2753,7 +2753,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:17:19: 'self.reads' is passed mutates to this call, and the closure passed after it borrows 'self', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3925: <fragment>:17:19: this function value borrows 'self', which it captured, so it cannot be moved into parameter 'value': it could outlive the borrow; clone the value into a local first ('let copy = self.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 
@@ -2787,7 +2786,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:20:28: 'h.reads' is passed mutates to this call, and the closure passed after it borrows 'h', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3925: <fragment>:20:28: this function value borrows 'h', which it captured, so it cannot be moved into parameter 'value': it could outlive the borrow; clone the value into a local first ('let copy = h.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 
@@ -3106,7 +3104,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3925: <fragment>:26:15: this function value borrows 'self', which it captured, so it cannot be moved into the result of a conditional or match: it could outlive the borrow; clone the value into a local first ('let copy = self.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3925: specs/closure-capture/closure-capture.error.a-closure-chosen-by-a-match-stored-into-what-it-captures.maxon:28:15: this function value borrows 'self', which it captured, so it cannot be moved into field 'read': it could outlive the borrow; clone the value into a local first ('let copy = self.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 
 <!-- test: closure-capture.error.a-closure-assigned-in-a-loop-stored-into-what-it-captures -->
@@ -3320,7 +3318,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:16: 'self' is passed mutates to this call, and the closure passed after it borrows 'self', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3925: <fragment>:23:16: this function value borrows 'self', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow; clone the value into a local first ('let copy = self.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 
@@ -3358,7 +3355,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:12: 'h' is passed mutates to this call, and the closure passed after it borrows 'h', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3925: <fragment>:24:12: this function value borrows 'h', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow; clone the value into a local first ('let copy = h.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 
@@ -3400,7 +3396,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3210: <fragment>:24:32: function value for 'fn() returns Integer' writes data it captured, but 'fn() returns Integer' does not declare `mutates captures`
-error E3186: <fragment>:24:45: 'self' is passed mutates to this call, and the closure passed after it borrows 'self', which overlaps it, so the callee would reach one place through two names; pass separate values
 error E3925: <fragment>:24:45: this function value borrows 'self', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow; clone the value into a local first ('let copy = self.clone()') and capture that, or pass the value to the function value's call as an argument instead
 ```
 

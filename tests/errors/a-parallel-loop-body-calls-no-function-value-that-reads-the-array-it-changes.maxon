@@ -1,0 +1,176 @@
+// An iteration that changes its element runs beside others that read the array through a function value, wherever that was made.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+typealias Again = function(Reader) returns Num
+
+type Item
+	export var name as String
+	export var tags as Texts
+
+	static function make(name String) returns Self
+		return Self{name: name.clone(), tags: ["a {1}", "b {2}"]}
+	end 'make'
+end 'Item'
+
+typealias Items = Array with Item
+
+type Shelf
+	export var names as Texts
+	export var items as Items
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], items: [Item.make("three"), Item.make("four")]}
+	end 'make'
+
+	function ofSelf(mutates self)
+		let f = (function() gives self.sized()) as Reader
+		parallel x in self.names 'x'
+			x = "changed {f()}"
+		end 'x'
+	end 'ofSelf'
+
+	function sized() returns Num
+		return slow(self.names)
+	end 'sized'
+end 'Shelf'
+
+function slow(texts Texts) returns Num
+	sleep(1)
+	return try texts.count() as Num otherwise 0
+end 'slow'
+
+function slowTags(items Items) returns Num
+	var n = 0 as Num
+	for item in items 'item'
+		n = try n + (item.tags.count() as Num) otherwise 0
+	end 'item'
+	return n
+end 'slowTags'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function bound(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	parallel x in s.names 'x'
+		x = "changed"
+		_ = f()
+	end 'x'
+end 'bound'
+
+function passed(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	parallel x in s.names 'x'
+		_ = asked(f)
+		x = "changed"
+	end 'x'
+end 'passed'
+
+function written(mutates s Shelf)
+	parallel x in s.names 'x'
+		x = "changed"
+		_ = asked(function() gives slow(s.names))
+	end 'x'
+end 'written'
+
+function boundInside(mutates s Shelf)
+	parallel x in s.names 'x'
+		let f = (function() gives slow(s.names)) as Reader
+		x = "changed {f()}"
+	end 'x'
+end 'boundInside'
+
+function chosen(mutates s Shelf, first bool)
+	let f = (function() gives slow(s.names)) as Reader
+	let g = (function() gives 1) as Reader
+	parallel x in s.names 'x'
+		x = "changed {(f if first else g)()}"
+	end 'x'
+end 'chosen'
+
+function throughAnother(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	let g = (function() gives f()) as Reader
+	parallel x in s.names 'x'
+		x = "changed {g()}"
+	end 'x'
+end 'throughAnother'
+
+function started(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	parallel x in s.names 'x'
+		let p = async asked(f)
+		x = "changed {await p}"
+	end 'x'
+end 'started'
+
+function aPart(mutates s Shelf)
+	let f = (function() gives slowTags(s.items)) as Reader
+	parallel x in s.items 'x'
+		x.tags.clear()
+		_ = f()
+	end 'x'
+end 'aPart'
+
+function aLoopInside(mutates s Shelf)
+	let f = (function() gives slowTags(s.items)) as Reader
+	parallel x in s.items 'x'
+		for mutates tag in x.tags 'tag'
+			tag = "changed {f()}"
+		end 'tag'
+	end 'x'
+end 'aLoopInside'
+
+function aParallelLoopInside(mutates s Shelf)
+	let f = (function() gives slowTags(s.items)) as Reader
+	parallel x in s.items 'x'
+		parallel tag in x.tags 'tag'
+			tag = "changed {f()}"
+		end 'tag'
+	end 'x'
+end 'aParallelLoopInside'
+
+// The array that the loop walks is a part of one lent by the loop around it, which has a name of its own.
+function byTheOtherName(mutates s Shelf)
+	for mutates item in s.items 'item'
+		parallel tag in item.tags 'tag'
+			tag = "changed {slowTags(s.items)}"
+		end 'tag'
+	end 'item'
+end 'byTheOtherName'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.ofSelf()
+	bound(s)
+	passed(s)
+	written(s)
+	boundInside(s)
+	chosen(s, first: true)
+	throughAnother(s)
+	started(s)
+	aPart(s)
+	aLoopInside(s)
+	aParallelLoopInside(s)
+	byTheOtherName(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3962 at 32:18 containing cannot call 'f' or pass it on: it reads 'self', which another iteration is changing
+// expect-error: E3962 at 62:7
+// expect-error: E3962 at 69:13
+// expect-error: E3962 at 77:13 containing cannot call this closure or pass it on: it reads 's.names'
+// expect-error: E3962 at 84:17
+// expect-error: E3962 at 92:20
+// expect-error: E3962 at 100:17
+// expect-error: E3962 at 107:23
+// expect-error: E3962 at 116:7
+// expect-error: E3962 at 124:20
+// expect-error: E3962 at 133:20
+// expect-error: E3962 at 142:29 containing cannot read 's.items', which another iteration is changing

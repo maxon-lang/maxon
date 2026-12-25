@@ -4,61 +4,230 @@
 // may not escape, which is storing it, returning it, passing it to consumes, copying it or capturing it in something
 // that escapes. While it lives, what it borrows is held as a match subject is.
 
-// borrowsOf is what the function value of e borrows: none for one that owns everything it holds, which a closure that
-// only moved owners and scalars in is, and so is a value of unknown origin that is owned (a call's result, a field, a
-// consumes parameter). A borrowed one of unknown origin, a parameter or what a closure captured, is assumed to hold
-// borrows.
-function borrowsOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
+// borrowsOf is what the function value of e borrows, by place, and whether it changes each: none for one that owns everything
+// it holds, which a closure that only moved owners and scalars in is, and so is a value of unknown origin that is owned (a
+// call's result, a field, a consumes parameter). A borrowed one of unknown origin, a parameter or what a closure captured,
+// is assumed to hold borrows. Every rule that asks what a call of a function value may reach asks it here, whether the
+// closure stands in the call, in a local or in another closure.
+function borrowsOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
-	let k = ms.tree().kindOf(e)
-	let given = ast.givesAnother(ms.tree(), typing: o.c.typing, e: e)
-	if given.isSome() then return borrowsOf(o, p: p, ms: ms, e: given.unwrap())
-	if k == ast.NodeKind.condExpr 'cond'
-		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e)))
-		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e)))
-		return out
-	end 'cond'
-	if k == ast.NodeKind.closureExpr 'closure'
-		var infoSlot as Count
-		if o.c.typing.closures.find(e as Count, slot: infoSlot) 'foundInfo'
-			let info = o.c.typing.closures.valueAt(infoSlot)
-			closureBorrows(o, info: info, closure: e, out: out)
-		end 'foundInfo'
-		return out
-	end 'closure'
-	if k != ast.NodeKind.nameExpr then return out
-	let name = ownName(o, node: e)
-	if name.kind != ast.NameKind.nameLocal then return out
-	localBorrows(o, p: p, ms: ms, local: name.local, out: out)
+	addFunctionBorrows(o, p: p, ms: ms, e: e, out: out)
 	return out
 end 'borrowsOf'
 
-// closureBorrows adds what a closure borrows: each capture it borrows or changes, and what a function value it took
-// over borrows.
-function closureBorrows(o Ownership, info ast.ClosureInfo, closure ast.NodeID, mutates out OwnBorrows)
-	for i in 0 upto info.captures.count() 'captures'
-		let conv = info.captures.get(i).conv
-		if conv == ast.Convention.convConsumes 'moved'
-			match consumes heldBy(o, local: info.captures.get(i).outerLocal) 'holder'
-				some(held) then out.addAll(held)
-				none then break
-			end 'holder'
-		end 'moved' else 'borrowed'
-			if conv != ast.Convention.convMutates and out.name == "" then out.closure = closure
-			out.add(info.captures.get(i).name, root: info.captures.get(i).outerLocal, changes: conv == ast.Convention.convMutates)
+function addFunctionBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.closureExpr 'closure'
+		var infoSlot as Count
+		if not o.c.typing.closures.find(e as Count, slot: infoSlot) then return
+		let info = o.c.typing.closures.valueAt(infoSlot).clone()
+		closureBorrows(o, p: p, ms: ms, info: info, closure: e, out: out)
+		return
+	end 'closure'
+	if k == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: e)
+		if name.kind == ast.NameKind.nameLocal then localBorrows(o, p: p, ms: ms, local: name.local, out: out)
+		return
+	end 'name'
+	for given in functionSources(o, p: p, ms: ms, e: e) 'sources'
+		addFunctionBorrows(o, p: p, ms: ms, e: given, out: out)
+	end 'sources'
+end 'addFunctionBorrows'
+
+// addNamedFunctions adds each local whose function value that of e may be.
+function addNamedFunctions(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out ast.LocalIDList)
+	if ms.tree().kindOf(e) == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: e)
+		if name.kind == ast.NameKind.nameLocal then out.push(name.local)
+		return
+	end 'name'
+	if ms.tree().kindOf(e) == ast.NodeKind.closureExpr then return
+	for given in functionSources(o, p: p, ms: ms, e: e) 'sources'
+		addNamedFunctions(o, p: p, ms: ms, e: given, out: out)
+	end 'sources'
+end 'addNamedFunctions'
+
+// functionSources are the function values that the function value of e, no name and no closure, may be: the operand of a cast, the
+// branches of a conditional or a match, the values of a try, and each function value that a call may lend it from. It is empty
+// for a value that owns what it holds.
+function functionSources(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	match ast.givesAnother(ms.tree(), typing: o.c.typing, e: e) 'given'
+		some(operand) then out.push(operand)
+		none then break
+	end 'given'
+	if out.count() > 0 then return out
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr then return ast.branchValues(ms.tree(), e: e)
+	if k == ast.NodeKind.tryExpr then return triedValues(o, p: p, ms: ms, e: e)
+	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: e)
+	if call == 0 then return out
+	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
+		match lender.lender 'lender'
+			written(value) then addFunctionValue(o, p: p, ms: ms, e: value, out: out)
+			// A default is written outside every function, so its closure captures nothing.
+			omitted(_, _) then break
+		end 'lender'
+	end 'lenders'
+	return out
+end 'functionSources'
+
+function addFunctionValue(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates out ast.NodeIDList)
+	if isFunctionValue(o, p: p, ms: ms, e: e) then out.push(e)
+end 'addFunctionValue'
+
+// closureBorrows adds what a closure borrows: the places it reaches of each capture it borrows or changes, and what a function
+// value it captured borrows, which it reaches by calling it.
+function closureBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.ClosureInfo, closure ast.NodeID, mutates out OwnBorrows)
+	for capture in info.captures 'captures'
+		let moved = capture.conv == ast.Convention.convConsumes
+		if not moved 'borrowed'
+			for place in capturedPlaces(o, p: p, ms: ms, closure: closure, capture: capture) 'places'
+				let changes = place.changedAt.isSome()
+				if not changes and out.name == "" then out.closure = closure
+				out.add(capture.name, path: place.path.clone(), changes: changes)
+			end 'places'
 		end 'borrowed'
+		if not moved and not ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(capture.outerLocal as Count).ty, kind: ast.TypeKind.funcTy) then continue 'captures'
+		match consumes heldBy(o, local: capture.outerLocal) 'holder'
+			some(held) then out.addAll(held)
+			none then break
+		end 'holder'
 	end 'captures'
 end 'closureBorrows'
+
+// capturedPlaces are the places that the closure reaches of the variable that capture borrows (reachedPlaces), and where it changes
+// each. One that borrows the variable to change it, whose body is not checked yet or changes nothing of the variable, is taken to
+// change all that it reaches of it.
+function capturedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+	var out = reachedPlaces(o, p: p, ms: ms, closure: closure, capture: capture)
+	if capture.conv != ast.Convention.convMutates then return out
+	var changes = PlaceChanges.create(0)
+	var slot as Count
+	if o.closureChanges.find(closure as Count, slot: slot) 'checked'
+		for change in o.closureChanges.valueAt(slot) 'changes'
+			if change.path.root == capture.outerLocal then changes.push(change.clone())
+		end 'changes'
+	end 'checked'
+	for mutates place in out 'places'
+		if changes.count() == 0 then place.changedAt = Option.some(offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place.node)))
+		for change in changes 'changes'
+			if place.changedAt.isSome() or not change.path.overlaps(place.path) then continue 'changes'
+			place.changedAt = Option.some(change.site)
+		end 'changes'
+	end 'places'
+	return out
+end 'capturedPlaces'
+
+// reachedPlaces are the places that the body of the closure reaches of the variable that capture borrows: each part that it
+// names by its members, or the whole variable where it uses it whole or by no name.
+function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+	var out = CapturedPlaces.create(0)
+	var next = ast.NodeIDList.create(0)
+	ast.pushListed(ms.tree(), ref: ast.closureExprBodyRef(ms.tree(), id: closure), out: next)
+	var children = ast.ChildList.create(0)
+	var at = 0 as Count
+	while at < next.count() 'nodes'
+		let e = next.get(at)
+		at = table.successor(at)
+		var steps as Count
+		if o.c.typing.expansions.find(e as Count, slot: steps) then next.append(o.c.typing.expansions.valueAt(steps).clone())
+		if ms.tree().kindOf(e) == ast.NodeKind.closureExpr 'nested'
+			var inner as Count
+			if not o.c.typing.closures.find(e as Count, slot: inner) then continue 'nodes'
+			for taken in o.c.typing.closures.valueAt(inner).captures 'taken'
+				if taken.outerLocal != capture.innerLocal then continue 'taken'
+				for place in reachedPlaces(o, p: p, ms: ms, closure: e, capture: taken) 'reached'
+					addReached(out, path: place.path, node: place.node, of: capture)
+				end 'reached'
+			end 'taken'
+			continue 'nodes'
+		end 'nested'
+		if writesPlace(o, ms: ms, e: e) 'place'
+			let used = usedPlace(o, p: p, ms: ms, e: e)
+			if used.isPlace() 'found'
+				if used.root == capture.innerLocal then addReached(out, path: used, node: e, of: capture)
+				continue 'nodes'
+			end 'found'
+		end 'place'
+		ast.childrenOf(ms.tree(), id: e, out: children)
+		while children.count() > 0 'children'
+			let child = children.pop()
+			match child 'child'
+				node(n) then next.push(n)
+				statements(ref) then ast.pushListed(ms.tree(), ref: ref, out: next)
+				nodes(ref) then ast.pushListed(ms.tree(), ref: ref, out: next)
+			end 'child'
+		end 'children'
+	end 'nodes'
+	if out.count() == 0 then out.push(CapturedPlace.make(AccessPath.at(capture.outerLocal), node: capture.refNode))
+	return out
+end 'reachedPlaces'
+
+// capturedHolders are what the function values that a closure with captures took hold, for the check of its body: there each is
+// the closure's own local, and so is a variable that the closure captured too, by which its places are named.
+function capturedHolders(o Ownership, captures ast.CaptureList) returns OwnHolders
+	var out = OwnHolders.create(0)
+	for capture in captures 'captures'
+		match consumes heldBy(o, local: capture.outerLocal) 'held'
+			some(held) then out.push(OwnHolder.make(capture.innerLocal, borrows: namedInside(captures, held: held)))
+			none then break
+		end 'held'
+	end 'captures'
+	return out
+end 'capturedHolders'
+
+// namedInside is held as the body of the closure with captures names it.
+function namedInside(captures ast.CaptureList, held OwnBorrows) returns OwnBorrows
+	var out = OwnBorrows.new()
+	for place in held.places 'places'
+		var path = place.path.clone()
+		for capture in captures 'captures'
+			if capture.outerLocal == path.root 'captured'
+				path = path.rebased(capture.innerLocal)
+				break 'captures'
+			end 'captured'
+		end 'captures'
+		out.add(held.mutableName.clone() if place.changes else held.name.clone(), path: path, changes: place.changes)
+	end 'places'
+	return out
+end 'namedInside'
+
+// addReached adds the place path of the closure's own local for capture, which its body uses at node, as the same part of the
+// variable it captured, to places, unless a place there holds it.
+function addReached(mutates places CapturedPlaces, path AccessPath, node ast.NodeID, of ast.Capture)
+	let reached = path.rebased(of.outerLocal)
+	for place in places 'places'
+		if place.path.contains(reached) then return
+	end 'places'
+	places.push(CapturedPlace.make(reached, node: node))
+end 'addReached'
+
+// writesPlace is whether e is written as a place is, a name, a member or self, whose meaning the check recorded.
+function writesPlace(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = ms.tree().kindOf(e)
+	return (k == ast.NodeKind.nameExpr and o.c.typing.names.has(e as Count)) or k == ast.NodeKind.selfExpr or (k == ast.NodeKind.memberExpr and o.c.typing.members.has(e as Count))
+end 'writesPlace'
+
+// usedPlace is the place that a use of e, which names one (writesPlace), reads: what pathOf gives, and the whole variable for a name
+// that reads it as something else, as a promise's handle is read of the promise.
+function usedPlace(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if path.isPlace() or ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return path
+	let name = ownName(o, node: e)
+	if name.kind == ast.NameKind.namePromiseHandle then return AccessPath.at(fieldHolderOf(o, p: p, ms: ms, name: name))
+	return AccessPath.none()
+end 'usedPlace'
 
 // localBorrows adds what the function value in a local borrows: what was bound to it, or, for a borrowed parameter or
 // capture of a function type, the local itself.
 function localBorrows(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, mutates out OwnBorrows)
 	let held = heldBy(o, local: local)
+	let entry = o.c.typing.localAt(local as Count).clone()
 	if held.isSome() 'holder'
 		out.addAll(held.unwrap())
-		return
+		if not entry.isCapture then return
 	end 'holder'
-	let entry = o.c.typing.localAt(local as Count).clone()
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: entry.ty, kind: ast.TypeKind.funcTy) or not entry.isParam or ast.ownsValue(entry.conv) 'owned'
 		return
 	end 'owned'
@@ -88,13 +257,16 @@ function requireNoBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	failBorrows(o, p: p, ms: ms, e: e, b: b, what: what)
 end 'requireNoBorrows'
 
-// requireStandsAt refuses a function value that holds a borrow where it is passed to the parameter at index i of the
-// function a call runs, when the parameter's declared type is a type parameter, whatever its convention (mayStandAt). One
-// that owns what it is given refuses the value where it is consumed (consume).
-function requireStandsAt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, i Count, arg ast.NodeID)
-	if ast.ownsValue(call.paramSpecAt(i).conv) or not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: arg), kind: ast.TypeKind.funcTy) 'elsewhere'
+// requireNotKept refuses the function value arg, where it holds a borrow, as the argument for the parameter at index i of the
+// function that call runs, where that function may keep it: one whose parameter owns what it is given, or whose parameter's
+// declared type is a type parameter, whatever its convention (mayStandAt). call says what the function declares, whether or
+// not a coroutine runs it.
+function requireNotKept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, i Count, arg ast.NodeID)
+	if not isFunctionValue(o, p: p, ms: ms, e: arg) then return
+	if ast.ownsValue(call.paramSpecAt(i).conv) 'owned'
+		requireNoBorrows(o, p: p, ms: ms, e: arg, what: "moved into {OwnDest.make(OwnDestKind.destParameter, name: call.paramSpecAt(i).name.clone()).text()}")
 		return
-	end 'elsewhere'
+	end 'owned'
 	let f = call.signature()
 	if f == ast.noFunc or i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() then return
 	let param = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramAt(i).ty
@@ -102,11 +274,15 @@ function requireStandsAt(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let b = borrowsOf(o, p: p, ms: ms, e: arg)
 	if mayStandAt(p, ms: ms, param: param, typeBorrows: false, valueBorrows: b.any()) then return
 	failBorrows(o, p: p, ms: ms, e: arg, b: b, what: "passed where the type parameter '{nameOfType(p, ms: ms, t: param)}' stands, whose code may store, clone or return it")
-end 'requireStandsAt'
+end 'requireNotKept'
 
 // failBorrows refuses the function value of e, which holds the borrows b, where it escapes, which what says.
 function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, b OwnBorrows, what String)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if b.capture != ast.noLocal 'capture'
+		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is a function value this closure captured, which it only borrows, so it cannot be {what}")
+		return
+	end 'capture'
 	if b.mutableName != "" 'mutable'
 		var own = ""
 		if borrowsVariable(o, b: b) 'variable'
@@ -122,10 +298,6 @@ function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		failFixed(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be {what}; declare the parameter 'consumes {b.name}' to own it", fix: fix)
 		return
 	end 'parameter'
-	if b.capture != ast.noLocal 'capture'
-		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is a function value this closure captured, which it only borrows, so it cannot be {what}")
-		return
-	end 'capture'
 	let root = borrowedRoot(o, b: b)
 	let rootType = o.c.typing.localAt(root as Count).ty
 	let fix = capturedCloneFix(o, p: p, ms: ms, b: b, root: root)
@@ -135,19 +307,18 @@ end 'failBorrows'
 // borrowsVariable is whether the variable a function value borrows to change, which a message names, is a local 'var',
 // which a closure would own were it a 'let'.
 function borrowsVariable(o Ownership, b OwnBorrows) returns bool
-	for i in 0 upto b.roots.count() 'roots'
-		if b.mutableAt(i) and o.c.typing.localAt(b.roots.get(i) as Count).name == b.mutableName 'named'
-			return not o.c.typing.localAt(b.roots.get(i) as Count).isParam
-		end 'named'
-	end 'roots'
+	for held in b.places 'places'
+		let root = o.c.typing.localAt(held.path.root as Count)
+		if held.changes and root.name == b.mutableName then return not root.isParam
+	end 'places'
 	panic("ownership: a function value changes '{b.mutableName}', which it did not capture")
 end 'borrowsVariable'
 
 // borrowedRoot is the variable the borrow a message names (b.name) is of.
 function borrowedRoot(o Ownership, b OwnBorrows) returns ast.LocalID
-	for i in 0 upto b.roots.count() 'roots'
-		if not b.mutableAt(i) and o.c.typing.localAt(b.roots.get(i) as Count).name == b.name then return b.roots.get(i)
-	end 'roots'
+	for held in b.places 'places'
+		if not held.changes and o.c.typing.localAt(held.path.root as Count).name == b.name then return held.path.root
+	end 'places'
 	panic("ownership: a function value borrows '{b.name}', which it did not capture")
 end 'borrowedRoot'
 
@@ -165,7 +336,7 @@ end 'capturedCloneFix'
 
 // bindHolder records that a local declared here is bound to a function value that borrows, and holds what it borrows for
 // as long as the local's scope lasts.
-function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, e ast.NodeID)
+function bindHolder(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, e ast.NodeID)
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(local as Count).ty, kind: ast.TypeKind.funcTy) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	if not b.any() then return
@@ -173,35 +344,37 @@ function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, loca
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindHolder'
 
-// makesClosure is whether e may write a closure, itself, under another type (ast.givesAnother) or in a branch of a conditional, as borrowsOf looks
-// for one. A local holds what its own borrows for its whole scope.
-function makesClosure(tree ast.Tree, typing ast.Typing, e ast.NodeID) returns bool
-	let k = tree.kindOf(e)
-	let given = ast.givesAnother(tree, typing: typing, e: e)
-	if given.isSome() then return makesClosure(tree, typing: typing, e: given.unwrap())
-	if k == ast.NodeKind.condExpr then return makesClosure(tree, typing: typing, e: ast.condExprThen(tree, id: e)) or makesClosure(tree, typing: typing, e: ast.condExprElse(tree, id: e))
-	return k == ast.NodeKind.closureExpr
+// makesClosure is whether e may write a closure, itself or among the values that borrowsOf follows it to. A local holds what
+// its own borrows for its whole scope.
+function makesClosure(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.closureExpr then return true
+	if k == ast.NodeKind.nameExpr or not isFunctionValue(o, p: p, ms: ms, e: e) then return false
+	for given in functionSources(o, p: p, ms: ms, e: e) 'sources'
+		if makesClosure(o, p: p, ms: ms, e: given) then return true
+	end 'sources'
+	return false
 end 'makesClosure'
 
 // holdArgument holds what a closure written as an argument borrows while the rest of the call is evaluated.
-function holdArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	if not makesClosure(ms.tree(), typing: o.c.typing, e: e) then return
+function holdArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	if not makesClosure(o, p: p, ms: ms, e: e) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	if b.any() then holdBorrows(o, p: p, ms: ms, b: b, holder: "the closure passed to this call")
 end 'holdArgument'
 
-// holdBorrows holds the variables a function value borrows: one it changes against every other use, and one it reads
-// against being replaced (mayBeReplaced).
+// holdBorrows holds the places a function value borrows: one it changes against every other use, and the variable of one it
+// reads against being replaced (mayBeReplaced).
 function holdBorrows(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holder String)
-	for i in 0 upto b.roots.count() 'roots'
-		let root = o.c.typing.localAt(b.roots.get(i) as Count).clone()
-		if b.mutableAt(i) 'mutable'
-			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
+	for held in b.places 'places'
+		let root = o.c.typing.localAt(held.path.root as Count).clone()
+		if held.changes 'changed'
+			o.projections.push(OwnProjection.capture(held.path.clone(), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
 			o.mutableHeld = true
-		end 'mutable' else if mayBeReplaced(p, ms: ms, l: root) 'replaceable'
-			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectCapture, ty: root.ty, holder: holder.clone()))
+		end 'changed' else if mayBeReplaced(p, ms: ms, l: root) 'replaceable'
+			o.projections.push(OwnProjection.capture(held.path.clone(), kind: OwnProjectionKind.projectCapture, ty: root.ty, holder: holder.clone()))
 		end 'replaceable'
-	end 'roots'
+	end 'places'
 end 'holdBorrows'
 
 // mayBeReplaced is whether the code being checked may replace what the variable l holds: a mutable variable, or one lent a
@@ -251,17 +424,31 @@ function methodsReplaceSelf(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 	end 'k'
 end 'methodsReplaceSelf'
 
-// requireNotMutablyHeld refuses a read of a variable that a mutating closure borrows to change while it lives.
-function requireNotMutablyHeld(mutates o Ownership, p ast.Project, local ast.LocalID, site diag.U32)
-	if not o.mutableHeld then return
+// refusedMutablyHeld refuses at site a use of the place path, which overlaps one that a mutating closure borrows to change while
+// it lives, and says whether it did.
+function refusedMutablyHeld(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath, site diag.U32) returns bool
+	if not o.mutableHeld then return false
 	for i in 0 upto o.projections.count() 'each'
-		if o.projectionAt(i).kind == OwnProjectionKind.projectMutableCapture and o.projectionAt(i).subject.root == local 'held'
-			let name = o.c.typing.localAt(local as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{name}' is borrowed to be changed by {o.projectionAt(i).holder}, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made")
-			return
-		end 'held'
+		if o.projectionAt(i).kind != OwnProjectionKind.projectMutableCapture or not closes(o, subject: o.projectionAt(i).subject, path: path) then continue 'each'
+		let held = pathText(o, p: p, ms: ms, path: o.projectionAt(i).subject)
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed to be changed by {o.projectionAt(i).holder}, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made")
+		return true
 	end 'each'
-end 'requireNotMutablyHeld'
+	return false
+end 'refusedMutablyHeld'
+
+// refusedBesideReader refuses at site a closure that changes the place path while a function value that reads an overlapping
+// one waits, which could be called while the closure runs, and says whether it did. Any other change of a part is over before
+// the function value is called (refusedByHeld).
+function refusedBesideReader(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32) returns bool
+	for i in 0 upto o.projections.count() 'each'
+		if o.projectionAt(i).kind != OwnProjectionKind.projectCapture or not closes(o, subject: o.projectionAt(i).subject, path: path) then continue 'each'
+		let pr = o.projectionAt(i).clone()
+		projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
+		return true
+	end 'each'
+	return false
+end 'refusedBesideReader'
 
 // releaseHolders ends the holders declared since mark, whose scope ends.
 function releaseHolders(mutates o Ownership, mark Count)

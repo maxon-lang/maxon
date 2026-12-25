@@ -9256,7 +9256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/async-as-call/refused.a-closure-reads-what-the-coroutine-changes.maxon:27:26: 'pair' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
+error E3186: specs/async-as-call/refused.a-closure-reads-what-the-coroutine-changes.maxon:27:26: 'pair.left' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
 ```
 
 <!-- test: refused.a-closure-reads-the-receiver-the-coroutine-changes -->
@@ -9289,7 +9289,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/async-as-call/refused.a-closure-reads-the-receiver-the-coroutine-changes.maxon:19:16: 'row' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/async-as-call/refused.a-closure-reads-the-receiver-the-coroutine-changes.maxon:19:16: 'row.n' is borrowed by 'read', a function value that reads it when it is called, so 'row' cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
 ```
 
 ### Refused: what may be borrowed from a temporary

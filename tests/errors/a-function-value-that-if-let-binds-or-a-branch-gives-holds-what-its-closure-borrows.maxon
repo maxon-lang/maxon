@@ -1,0 +1,153 @@
+// A function value that a call lends back, that an arm of a match gives or that a try gives instead of a failure is held as one
+// that a let binds.
+typealias Num = int(0 to 1000)
+
+typealias Texts = Array with String
+
+typealias Reader = function() returns Num
+
+typealias Filler = function(mutates Texts) returns Num
+
+typealias Changer = function() returns Num mutates captures
+
+enum Missing implements Error
+	none
+end 'Missing'
+
+union Shape
+	words(texts Texts)
+	empty
+end 'Shape'
+
+type Shelf
+	export var names as Texts
+	export var notes as Texts
+	export var kept as Array with Reader
+
+	static function make() returns Self
+		return Self{names: ["one {1}", "two {2}"], notes: ["three {3}"], kept: Array.create(0)}
+	end 'make'
+end 'Shelf'
+
+function slow(texts Texts) returns Num
+	sleep(1)
+	return try texts.count() as Num otherwise 0
+end 'slow'
+
+function pick(f Reader, n Num) returns borrowed Reader throws Missing
+	if n == 0 then throw Missing.none
+	return f
+end 'pick'
+
+function owned(n Num) returns Reader throws Missing
+	if n == 0 then throw Missing.none
+	return function() gives n
+end 'owned'
+
+function asked(f Reader) returns Num
+	return f()
+end 'asked'
+
+function edit(mutates texts Texts, f Reader) returns Num
+	texts.clear()
+	return f()
+end 'edit'
+
+function both(mutates changed Texts, read Texts) returns Num
+	changed.push("{read.count()}")
+	return 1
+end 'both'
+
+function eachNote(notes Texts, mutates f Changer) returns Num
+	for note in notes 'note'
+		print("{note} {f()}\n")
+	end 'note'
+	return 1
+end 'eachNote'
+
+function changedInACall(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	if let g = try pick(f, n: 1) 'picked'
+		_ = edit(s.names, f: g)
+	end 'picked'
+end 'changedInACall'
+
+function changedUnderACoroutine(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	if var g = try pick(f, n: 1) 'picked'
+		let p = async asked(g)
+		s.names.clear()
+		print("{await p}\n")
+		g = f
+	end 'picked'
+end 'changedUnderACoroutine'
+
+function stored(mutates s Shelf)
+	let f = (function() gives slow(s.names)) as Reader
+	if let g = try pick(f, n: 1) 'picked'
+		s.kept.push(g)
+	end 'picked'
+end 'stored'
+
+function returned(mutates s Shelf) returns Reader
+	let f = (function() gives slow(s.names)) as Reader
+	if let g = try pick(f, n: 1) 'picked'
+		return g
+	end 'picked'
+	return function() gives 1
+end 'returned'
+
+function ofAMatch(mutates s Shelf, n Num)
+	let f = (function() gives slow(s.names)) as Reader
+	let g = match n 'n'
+		0 gives f
+		default gives (function() gives 1) as Reader
+	end 'n'
+	_ = edit(s.names, f: g)
+end 'ofAMatch'
+
+function insteadOfAFailure(mutates s Shelf, n Num)
+	let f = (function() gives slow(s.names)) as Reader
+	let g = try owned(n) otherwise f
+	_ = edit(s.names, f: g)
+end 'insteadOfAFailure'
+
+function ofAPayload(shape Shape) returns Num
+	let f = match shape 'shape'
+		words(texts) gives (function() gives slow(texts)) as Reader
+		empty gives (function() gives 1) as Reader
+	end 'shape'
+	return f()
+end 'ofAPayload'
+
+// The part that the closure changes is the one that is held, and not the one beside it that it only reads.
+function theChangedPart(mutates s Shelf)
+	_ = eachNote(s.notes, f: function() gives both(s.notes, read: s.names))
+	for name in s.names 'name'
+		_ = eachNote([name.clone()], f: function() gives both(s.names, read: s.notes))
+	end 'name'
+end 'theChangedPart'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	changedInACall(s)
+	changedUnderACoroutine(s)
+	stored(s)
+	print("{returned(s)()}\n")
+	ofAMatch(s, n: 0)
+	insteadOfAFailure(s, n: 0)
+	print("{ofAPayload(Shape.empty)}\n")
+	theChangedPart(s)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3186 at 71:24 containing 'g' reads 's.names'
+// expect-error: E3943 at 79:5
+// expect-error: E3925 at 88:15
+// expect-error: E3925 at 95:10
+// expect-error: E3186 at 106:23
+// expect-error: E3186 at 112:23
+// expect-error: E3925 at 117:53 containing cannot be given out of this arm of the 'match'
+// expect-error: E3186 at 125:51 containing 's.notes' is borrowed by the argument 's.notes'
+// expect-error: E3186 at 127:59 containing 's.names' is borrowed by the enclosing loop over 's.names'

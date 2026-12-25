@@ -34,26 +34,28 @@ enum OwnTie
 	words
 end 'OwnTie'
 
-// OwnLend is a local that the coroutine of an async call borrows: to read it, or to change it when exclusive. holder is the
-// local its promise is bound to, or noLocal while the statement that made it has not bound it yet; site is the async call. root
-// is noLocal in the one record that ties a promise whose call lent no local, which tie says the reason of.
+// OwnLend is a place that the coroutine of an async call borrows: to read it, or to change it when exclusive. holder is the
+// local its promise is bound to, or noLocal while the statement that made it has not bound it yet; site is the async call. path
+// is no place in the one record that ties a promise whose call lent none, which tie says the reason of. caller is how a message
+// names the function value through which the coroutine reaches the place, and "" where it was given the place itself.
 type OwnLend
 	var holder as ast.LocalID
-	var root as ast.LocalID
+	var path as AccessPath
 	var exclusive as bool
 	var site as diag.U32
 	var tie as OwnTie
+	var caller as String
 
-	static function make(holder ast.LocalID, root ast.LocalID, exclusive bool, site diag.U32) returns OwnLend
-		return OwnLend{holder: holder, root: root, exclusive: exclusive, site: site, tie: OwnTie.lent}
+	static function make(holder ast.LocalID, consumes path AccessPath, exclusive bool, site diag.U32, consumes caller String) returns OwnLend
+		return OwnLend{holder: holder, path: path, exclusive: exclusive, site: site, tie: OwnTie.lent, caller: caller}
 	end 'make'
 
 	static function unlent(tie OwnTie, site diag.U32) returns OwnLend
-		return OwnLend{holder: ast.noLocal, root: ast.noLocal, exclusive: false, site: site, tie: tie}
+		return OwnLend{holder: ast.noLocal, path: AccessPath.none(), exclusive: false, site: site, tie: tie, caller: ""}
 	end 'unlent'
 
 	function same(other OwnLend) returns bool
-		return holder == other.holder and root == other.root and exclusive == other.exclusive and site == other.site and tie == other.tie
+		return holder == other.holder and samePath(path, b: other.path) and exclusive == other.exclusive and site == other.site and tie == other.tie and caller == other.caller
 	end 'same'
 end 'OwnLend'
 
@@ -101,7 +103,7 @@ function holdsLends(s OwnState, holder ast.LocalID) returns bool
 	return lendOf(s, local: holder, side: LendSide.holder).isSome()
 end 'holdsLends'
 
-// LendSide is which local of a lend a search matches: the one its promise is bound to, or the one it borrows.
+// LendSide is which local of a lend a search matches: the one its promise is bound to, or the one whose place it borrows.
 enum LendSide
 	holder
 	root
@@ -112,7 +114,7 @@ function lendOf(s OwnState, local ast.LocalID, side LendSide) returns Option wit
 	for i in 0 upto s.lends.count() 'each'
 		let found = match side 'side'
 			holder gives s.lends.get(i).holder
-			root gives s.lends.get(i).root
+			root gives s.lends.get(i).path.root
 		end 'side'
 		if found == local then return Option.some(s.lends.get(i).clone())
 	end 'each'
@@ -139,7 +141,7 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	o.startsLent = false
 	requireStartDroppable(o, p: p, ms: ms, call: call, info: info, awaited: o.awaitedStart == e and not o.cancelsStart, site: site)
 	if o.awaitedStart == e 'awaited'
-		let passed = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), moves: false, awaited: true, s: s)
+		let passed = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: table.noArgs, awaited: true, s: s)
 		if not passed.dead then refuseSetsArguments(o, p: p, ms: ms, info: info)
 		return lendLazyReads(o, p: p, ms: ms, e: e, site: site, awaited: true, s: passed) if ast.takesLazily(info) else passed
 	end 'awaited'
@@ -151,26 +153,29 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let ends = holds and startedBorrows(o, p: p, ms: ms, call: call).untracked
 	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
 	let owned = Option.some(table.noArgs) if ends else startOwned(o, p: p, ms: ms, e: e, info: info, lent: lent != 0, holds: holds, site: site)
-	if not owned.isSome() then return startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), moves: false, awaited: false, s: s)
+	if not owned.isSome() then return startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: table.noArgs, awaited: false, s: s)
 	let lets = owned.unwrap()
-	if lets != table.noArgs 'owns'
-		o.c.typing.asyncOwned.insert(e as Count, value: lets)
-		for i in 0 upto info.paramSpecs.count() 'moves'
-			if table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
-		end 'moves'
-	end 'owns'
+	if lets != table.noArgs then o.c.typing.asyncOwned.insert(e as Count, value: lets)
 	let moves = table.hasArg(lets, place: ast.subjectPlace(info), wide: o.c.typing.asyncWide)
-	var out = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), moves: moves, awaited: false, s: s)
+	var out = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: lets, awaited: false, s: s)
 	let before = out.lends.count()
 	if not out.dead then refuseSetsArguments(o, p: p, ms: ms, info: info)
+	// The coroutine is lent nothing of what it owns, so what it borrows is judged as if its call took those by consumes.
+	for i in 0 upto info.paramSpecs.count() 'moves'
+		if table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+	end 'moves'
 	if subject != 0 'subject'
 		var spec = subjectSpec(o, p: p, ms: ms, info: info, subject: subject)
 		if moves then spec.conv = ast.Convention.convConsumes
 		out = lendArgument(o, p: p, ms: ms, arg: subject, spec: spec, site: site, s: out)
+		out = lendFunctionPlaces(o, p: p, ms: ms, arg: subject, site: site, s: out)
 	end 'subject'
 	for i in 0 upto info.ordered.count() 'args'
 		if info.ordered.get(i) == 0 or info.paramSpecAt(i).has(ast.ParamFlag.lazy) then continue 'args'
 		out = lendArgument(o, p: p, ms: ms, arg: info.ordered.get(i), spec: info.paramSpecAt(i).clone(), site: site, s: out)
+		// What a consumes parameter takes borrows nothing, or was refused.
+		if ast.ownsValue(info.paramSpecAt(i).conv) and not table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then continue 'args'
+		out = lendFunctionPlaces(o, p: p, ms: ms, arg: info.ordered.get(i), site: site, s: out)
 	end 'args'
 	if ast.takesLazily(info) then out = lendLazyReads(o, p: p, ms: ms, e: e, site: site, awaited: false, s: out)
 	if out.dead or out.lends.count() > before then return out
@@ -223,21 +228,22 @@ function noteLoose(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast
 end 'noteLoose'
 
 // startedCallOwn passes the call that an async call starts what it is made on and its arguments, as the call without async is passed
-// them (callExprOwn), but that nothing fails here. moves is whether the coroutine owns what the call is made on, which then moves in,
-// and awaited is asyncExprOwn's.
-function startedCallOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.NodeID, consumes info ast.CallInfo, moves bool, awaited bool, consumes s OwnState) returns OwnState
+// them (callExprOwn), but that nothing fails here. owned is startOwned's, what the call is made on among it, which then moves in, and
+// awaited is asyncExprOwn's.
+function startedCallOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.NodeID, consumes info ast.CallInfo, owned table.ArgSet, awaited bool, consumes s OwnState) returns OwnState
 	let kept = not awaited
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	if info.kind != ast.CallKind.callValue 'direct'
-		var passed = info
-		if moves then passed.selfConv = ast.Convention.convConsumes
-		if passed.kind == ast.CallKind.callCopy then requireCopiedOwns(o, p: p, ms: ms, receiver: receiver)
-		return passArguments(o, p: p, ms: ms, site: site, e: call, call: passed, receiver: receiver, fails: false, s: s, kept: kept, starts: true)
+		if info.kind == ast.CallKind.callCopy then requireCopiedOwns(o, p: p, ms: ms, receiver: receiver)
+		return passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: receiver, fails: false, s: s, kept: kept, starts: true, owned: owned)
 	end 'direct'
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let held = o.projections.count()
-	let out = consume(o, p: p, ms: ms, e: callee, dest: OwnDest.make(OwnDestKind.destParameter, name: subjectName), s: s) if moves else calleeOwn(o, p: p, ms: ms, callee: callee, s: s)
-	let after = passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: receiver, fails: false, s: out, kept: kept, starts: true)
+	var dest = OwnDest.make(OwnDestKind.destParameter, name: subjectName)
+	// The coroutine calls the function value and gives it to no one.
+	dest.asked = true
+	let out = consume(o, p: p, ms: ms, e: callee, dest: dest, s: s) if table.hasArg(owned, place: ast.subjectPlace(info), wide: o.c.typing.asyncWide) else calleeOwn(o, p: p, ms: ms, callee: callee, s: s)
+	let after = passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: receiver, fails: false, s: out, kept: kept, starts: true, owned: owned)
 	release(o, mark: held)
 	return after
 end 'startedCallOwn'
@@ -490,6 +496,30 @@ function lendArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'conv'
 end 'lendArgument'
 
+// lendFunctionPlaces lends the coroutine each place that the function value of arg, if it is one, reaches when the coroutine calls it
+// (borrowsOf), to change where it changes it, and each function value that arg may be, where a call changes that. What holds the
+// places through one of those, or through a function value that it captured, is no other use of them.
+function lendFunctionPlaces(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
+	if s.dead or not isFunctionValue(o, p: p, ms: ms, e: arg) then return s
+	let b = borrowsOf(o, p: p, ms: ms, e: arg)
+	var named = ast.LocalIDList.create(0)
+	addNamedFunctions(o, p: p, ms: ms, e: arg, out: named)
+	let argSite = offsetOfOwn(o, p: p, ms: ms, node: arg)
+	var out = s
+	if ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: arg)) and not pathOf(o, p: p, ms: ms, e: arg).isPlace() 'state'
+		for local in named 'locals'
+			out = lend(o, p: p, ms: ms, path: AccessPath.at(local), exclusive: true, site: site, argSite: argSite, s: out)
+		end 'locals'
+	end 'state'
+	let written = makesClosure(o, p: p, ms: ms, e: arg)
+	let caller = functionText(ms.tree(), e: arg, written: written, closure: "the closure")
+	named.append(b.roots)
+	for held in b.places 'places'
+		out = lend(o, p: p, ms: ms, path: held.path, exclusive: held.changes, site: site, argSite: argSite, s: out, caller: caller, through: named)
+	end 'places'
+	return out
+end 'lendFunctionPlaces'
+
 // lendBorrowed lends the coroutine, to read, each local that the value arg borrows, or carries the borrows of (a parameter
 // among them), so its promise is tied to them as to a place it is lent.
 function lendBorrowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
@@ -520,7 +550,7 @@ end 'failUnfollowed'
 function lendToReadEach(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, locals ast.LocalIDList, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
 	var out = s
 	for local in locals 'locals'
-		out = lend(o, p: p, ms: ms, root: local, exclusive: false, site: site, argSite: argSite, s: out)
+		out = lend(o, p: p, ms: ms, path: AccessPath.at(local), exclusive: false, site: site, argSite: argSite, s: out)
 	end 'locals'
 	return out
 end 'lendToReadEach'
@@ -538,7 +568,7 @@ end 'refuseSetsArguments'
 function lendPlacesToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
 	var out = s
 	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
-		out = lend(o, p: p, ms: ms, root: path.root, exclusive: false, site: site, argSite: argSite, s: out)
+		out = lend(o, p: p, ms: ms, path: path, exclusive: false, site: site, argSite: argSite, s: out)
 	end 'places'
 	return out
 end 'lendPlacesToRead'
@@ -586,7 +616,7 @@ function lendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		// The variable of a for that lends its elements, or a payload that a match lends, is a part of what lends it.
 		var root = path.root
 		for _ in 0 to o.lenders.count() 'lenders'
-			out = lend(o, p: p, ms: ms, root: root, exclusive: true, site: site, argSite: argSite, s: out)
+			out = lend(o, p: p, ms: ms, path: path, exclusive: true, site: site, argSite: argSite, s: out, root: root)
 			match consumes lenderOf(o, local: root) 'lender'
 				some(lender) then root = lender.source.root
 				none then break 'lenders'
@@ -596,21 +626,28 @@ function lendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'lendToChange'
 
-// lend records that a coroutine borrows root. A function value that borrows root and lives on would reach it while the
-// coroutine has it, so one that changes it, or any for a lend to be changed, is refused.
-function lend(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, root ast.LocalID, exclusive bool, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
-	let name = o.c.typing.localAt(root as Count).name.clone()
+// lend records that a coroutine borrows the place path, through the function value that caller names where it has one. Without one
+// it borrows the variable that the place is rooted at, or root where that is given, whatever part of it it was given. Another
+// function value that borrows the place and lives on would reach it while the coroutine has it, so one that changes it, or any
+// for a lend to be changed, is refused. through are the locals whose function values are the one lent, or part of it.
+function lend(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, exclusive bool, site diag.U32, argSite diag.U32, consumes s OwnState, caller String = "", through ast.LocalIDList = ast.LocalIDList.create(0), root ast.LocalID = ast.noLocal) returns OwnState
 	for h in 0 upto o.holders.count() 'holders'
-		for i in 0 upto o.holderAt(h).borrows.roots.count() 'roots'
-			if o.holderAt(h).borrows.rootAt(i) == root and (exclusive or o.holderAt(h).borrows.mutableAt(i)) 'held'
-				let holder = o.c.typing.localAt(o.holderAt(h).local as Count).name.clone()
-				fail(o, p: p, site: argSite, code: diag.errExclusivity, msg: "'{name}' is borrowed by '{holder}', a function value that lives while the coroutine of this `async` call has it, and could reach it then; {lentCopyFix(exclusive or o.startsLent)}, or end the function value's scope first")
-				return s
-			end 'held'
-		end 'roots'
+		let local = o.holderAt(h).local
+		if through.contains(local) then continue 'holders'
+		for held in o.holderAt(h).borrows.places.clone() 'places'
+			if (not exclusive and not held.changes) or not lentOverlaps(o, path: held.path, other: path) then continue 'places'
+			let name = pathText(o, p: p, ms: ms, path: path)
+			let holder = o.c.typing.localAt(local as Count).name.clone()
+			let fix = "end the function value's scope first" if caller != "" else "{lentCopyFix(exclusive or o.startsLent)}, or end the function value's scope first"
+			let has = "has it" if caller == "" else "has {caller}, which borrows it too"
+			fail(o, p: p, site: argSite, code: diag.errExclusivity, msg: "'{name}' is borrowed by '{holder}', a function value that lives while the coroutine of this `async` call {has}, and could reach it then; {fix}")
+			return s
+		end 'places'
 	end 'holders'
 	var out = s
-	out.lends.push(OwnLend.make(ast.noLocal, root: root, exclusive: exclusive, site: site))
+	var kept = path.clone()
+	if caller == "" then kept = AccessPath.at(path.root if root == ast.noLocal else root)
+	out.lends.push(OwnLend.make(ast.noLocal, path: kept, exclusive: exclusive, site: site, caller: caller.clone()))
 	return out
 end 'lend'
 
@@ -691,38 +728,38 @@ function releaseHolder(mutates o Ownership, p ast.Project, root ast.LocalID, sit
 	return withoutLends(s, holder: root)
 end 'releaseHolder'
 
-// requireUnlent refuses a change or a move of a place whose root a coroutine borrows, and, where reading, a read of one
-// that a coroutine borrows to change. The variable of a for that lends an element is a part of the collection, which the
-// coroutine may have by its root, or by the variable of any for between the two. place is the expression of the place at site, or 0 where
-// site names the root: a coroutine that has the root to change was refused its use where place names it (lentBase), which is one use.
-function requireUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, root ast.LocalID, site diag.U32, s OwnState, reading bool = false, place ast.NodeID = 0)
-	match consumes lendHolding(o, root: root, s: s, reading: reading) 'lent'
+// requireUnlent refuses a change or a move of the place path, which overlaps one that a coroutine borrows, and, where reading, a read
+// of one that a coroutine borrows to change. place is the expression of the place at site, or 0 where site names the root: a
+// coroutine that has the place to change was refused its use where place names it (lentBase), which is one use.
+function requireUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, s OwnState, reading bool = false, place ast.NodeID = 0)
+	match consumes lendHolding(o, path: path, s: s, reading: reading) 'lent'
 		some(lend) then lentFail(o, p: p, ms: ms, lend: lend, site: offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place)) if lend.exclusive and place != 0 else site)
 		none then return
 	end 'lent'
 end 'requireUnlent'
 
-// lendHolding is the lend by which a coroutine borrows the local root, one to change where reading, or none.
-function lendHolding(o Ownership, root ast.LocalID, s OwnState, reading bool = false) returns Option with OwnLend
+// lendHolding is the lend by which a coroutine borrows a place that path overlaps, one to change where reading, or none.
+function lendHolding(o Ownership, path AccessPath, s OwnState, reading bool = false) returns Option with OwnLend
 	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).root == ast.noLocal or (reading and not s.lends.get(i).exclusive) then continue 'each'
-		if liesInLocal(o, local: root, holder: s.lends.get(i).root) then return Option.some(s.lends.get(i).clone())
+		if not s.lends.get(i).path.isPlace() or (reading and not s.lends.get(i).exclusive) then continue 'each'
+		if liesInLent(o, path: path, lent: s.lends.get(i).path) then return Option.some(s.lends.get(i).clone())
 	end 'each'
 	return Option.none
 end 'lendHolding'
 
-// liesInLocal is whether local is holder, or the variable of a for that lends it an element of what lies in holder.
-function liesInLocal(o Ownership, local ast.LocalID, holder ast.LocalID) returns bool
-	var at = local
+// liesInLent is whether path overlaps lent, itself or as the place it lies in: the variable of a for that lends an element is a part
+// of the collection, which the coroutine may have by its root, or by the variable of any for between the two.
+function liesInLent(o Ownership, path AccessPath, lent AccessPath) returns bool
+	var at = path.clone()
 	for _ in 0 to o.lenders.count() 'lenders'
-		if at == holder then return true
-		match consumes lenderOf(o, local: at) 'lender'
-			some(lender) then at = lender.source.root
+		if at.overlaps(lent) then return true
+		match consumes lenderOf(o, local: at.root) 'lender'
+			some(lender) then at = lender.through(at)
 			none then return false
 		end 'lender'
 	end 'lenders'
 	return false
-end 'liesInLocal'
+end 'liesInLent'
 
 // lentCopyFix is the fix that gives a coroutine a copy. Where held, a variable holds it: a 'mutates' parameter takes nothing else,
 // and a copy that the statement of a lent promise makes ends with it (E3927).
@@ -730,14 +767,19 @@ function lentCopyFix(held bool) returns String
 	return "bind a copy to a variable and pass the coroutine that variable" if held else "pass the coroutine a copy"
 end 'lentCopyFix'
 
-// lentText is what a use of the local that lend borrows says of it.
+// lentText is what a use of the place that lend borrows says of it.
 function lentText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lend OwnLend) returns String
-	let name = o.c.typing.localAt(lend.root as Count).name.clone()
+	let name = pathText(o, p: p, ms: ms, path: lend.path)
 	let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
+	if lend.caller != "" 'function'
+		let runs = "which the coroutine of the `async` call at {at.line}:{at.col} may call until that promise is awaited"
+		if lend.exclusive then return "'{name}' is borrowed to be changed by {lend.caller}, {runs} or cancelled, so await or cancel it before this use"
+		return "'{name}' is borrowed by {lend.caller}, {runs}, so it cannot be changed or moved here; change it after the await, or let the function value capture a copy"
+	end 'function'
 	if lend.exclusive then return diag.lentToCoroutine(name, line: "{at.line}", column: "{at.col}")
 	var slot as Count
 	var borrows = false
-	if o.promised.find(lend.holder as Count, slot: slot) then borrows = o.promised.valueAt(slot).roots.contains(lend.root) or o.promised.valueAt(slot).inherits.contains(lend.root)
+	if o.promised.find(lend.holder as Count, slot: slot) then borrows = o.promised.valueAt(slot).roots.contains(lend.path.root) or o.promised.valueAt(slot).inherits.contains(lend.path.root)
 	let lends = lend.holder != ast.noLocal and boundLend(o.c, p: p, ms: ms, local: lend.holder) != 0
 	var change = "change it after the await"
 	if borrows 'result'
@@ -746,7 +788,7 @@ function lentText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		change = "change it after the last use of what that await gives"
 	end 'place'
 	let lead = "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited"
-	let t = o.c.typing.localAt(lend.root as Count).ty
+	let t = o.c.typing.localAt(lend.path.root as Count).ty
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return "{lead}, so '{name}' cannot be awaited, cancelled or passed on here; await the promise of that call first"
 	let copies = ", or {lentCopyFix(lends or borrows)}" if canCopy(o, p: p, ms: ms, t: t) else ""
 	return "{lead}, so it cannot be changed or moved here; {change}{copies}"
