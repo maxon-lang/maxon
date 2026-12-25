@@ -1,6 +1,7 @@
 // __Raw.wipeStack with __Raw.calleeStackDepth() zeroes the stack that the calls of the function it is written in took: a
-// word that a call left in its frame is there after the call returns and gone after the wipe, and a wipe whose floor is
-// above that word leaves it. The word is the caller's frame pointer in the call's frame record: the objects of a frame lie in the area.
+// word that a call left in its frame is there after the call returns and gone after the wipe. A wipe goes no further down than the low
+// end of its stack, which it reads from the record of the stack in use, so where that record says that the stack ends above the word,
+// the word stays. The word is the caller's frame pointer in the call's frame record: the objects of a frame lie in the area.
 // with: runtime/frames
 //> left 1
 //> wiped 1
@@ -19,12 +20,16 @@ function testLeft() returns Count
 	return __Raw.loadWord(at, offset: 0)
 end 'testLeft'
 
-// testWiped is the word a call left below the stack once a wipe has run whose floor is above it by above bytes, or 0.
+// testWiped is the word a call left below the stack once a wipe has run, with the record of the stack in use saying that the stack's
+// low end is above the word by above bytes where above is not 0.
 function testWiped(above Count) returns Count
 	let at = testRecord()
-	var floor = 0 as Count
-	if above > 0 then floor = __Raw.wrappingAdd(at, right: above)
-	__Raw.wipeStack(__Raw.calleeStackDepth(), floor: floor)
+	let record = __Raw.runningStackRecord()
+	let low = __Raw.loadWord(record, offset: switchStackLowOffset)
+	// The low end that the record gives holds the stack's guard, which no wipe writes.
+	if above > 0 then __Raw.storeWord(record, offset: switchStackLowOffset, value: __Raw.wrappingSub(__Raw.wrappingAdd(at, right: above), right: pastGuard(0)))
+	__Raw.wipeStack(__Raw.calleeStackDepth())
+	__Raw.storeWord(record, offset: switchStackLowOffset, value: low)
 	return __Raw.loadWord(at, offset: 0)
 end 'testWiped'
 

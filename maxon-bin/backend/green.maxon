@@ -189,9 +189,11 @@ function emitX64ZeroBlock(mutates u CodeUnit, base target.X64Register, zeroed ta
 	end 'block'
 end 'emitX64ZeroBlock'
 
-// emitStackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord) and a floor, it zeroes the xmm and general
-// registers the internal convention lets a call change, then the words below its caller's stack pointer down to the higher of the floor and
-// that pointer less the stack's depth, then as much of the area above its top as the area's depth, and returns with the general registers it used itself zeroed too. Its return address, which its call wrote over
+// emitStackWipe writes rt.stackWipe: given the depths of its caller's calls (StackDepthWord), it zeroes the xmm and general
+// registers the internal convention lets a call change, then the words below its caller's stack pointer down to that pointer less the
+// stack's depth, but not past the low end of the stack, which it reads from the record of the stack in use (switchStackLowOffset, under
+// which lies the stack's guard), then as much of the area above its top as the area's depth, and returns with the general registers it
+// used itself zeroed too. A wipe runs on a thread's own stack or a green thread's, whose record is a switch record. Its return address, which its call wrote over
 // the first of those words, stays at the stack pointer, where a walk of a thread stopped here reads it, as Go's secretEraseRegisters
 // leaves its own (runtime/secret_amd64.s). Every system needs the general registers zeroed, since an
 // exception on Windows writes them onto the thread's stack as a signal writes them onto the signal stack.
@@ -207,9 +209,8 @@ end 'emitX64ZeroBlock'
 function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
-	let floorWord = x64InternalArg(1)
-	if argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero or floorWord == wipeLow or floorWord == wipeCursor or floorWord == wipeZero 'scratch'
-		panic("backend: the wipe's scratch registers hold its arguments")
+	if argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero 'scratch'
+		panic("backend: the wipe's scratch registers hold its argument")
 	end 'scratch'
 	let changed = changedVectors(ast.TargetArch.x64)
 	for n in changed 'vectors'
@@ -217,7 +218,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	end 'vectors'
 	for n in changedGenerals(ast.TargetArch.x64) 'generals'
 		let r = target.x64RegisterOf(n)
-		if r == argWord() or r == floorWord or r == wipeLow or r == wipeCursor or r == wipeZero or r == wipeArea then continue 'generals'
+		if r == argWord() or r == wipeLow or r == wipeCursor or r == wipeZero or r == wipeArea then continue 'generals'
 		u.asm.bitXor(r, src: r)
 	end 'generals'
 	let zeroed = target.x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
@@ -233,10 +234,14 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
 	u.asm.lea(wipeLow, base: wipeCursor, disp: imm32Of(wordBytes))
 	u.asm.sub(wipeLow, src: argWord())
-	u.asm.cmp(wipeLow, right: floorWord)
+	emitX64LoadStackWord(u, system: system, dst: wipeCursor)
+	u.asm.load(wipeCursor, base: wipeCursor, disp: imm32Of(switchStackLowOffset))
+	u.asm.addImm(wipeCursor, imm: imm32Of(stackGuardOf(system)))
+	u.asm.cmp(wipeLow, right: wipeCursor)
 	u.asm.jcc(MCond.aboveEqual, label: floorReady)
-	u.asm.mov(wipeLow, src: floorWord)
+	u.asm.mov(wipeLow, src: wipeCursor)
 	u.asm.bind(floorReady)
+	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
 	// One word first: the return address leaves the stack pointer 8 bytes off the alignment that keeps a block in one cache line.
 	u.asm.bitXor(wipeZero, src: wipeZero)
 	emitWipeWord(u, wiped: blocks)
@@ -289,6 +294,16 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitStackWipe'
+
+// stackGuardOf is the guard at the low end of a stack's reserve, the runtime's stackGuardBytes.
+function stackGuardOf(system ast.TargetSystem) returns Count
+	return match system 'system'
+		linux gives linuxPageBytes
+		macos gives macosPageBytes
+		windows gives windowsPageBytes
+		wasi gives panic("backend: wasi has no stack with a guard")
+	end 'system'
+end 'stackGuardOf'
 
 // emitWipeWord zeroes the next word of a wipe, and goes to a label where none is left.
 function emitWipeWord(mutates u CodeUnit, wiped LabelID)
