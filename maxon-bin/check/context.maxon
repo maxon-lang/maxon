@@ -106,6 +106,14 @@ export type BoundBrands
 	end 'none'
 end 'BoundBrands'
 
+// ForeignFields is, for the fields of an instance of a generic foreign type that the verify judges (requireForeignFields),
+// whether a type written or a call made the instance; none for every other bound.
+export enum ForeignFields
+	none
+	written
+	called
+end 'ForeignFields'
+
 export type PendingBound
 	export var modID as diag.ModuleID
 	export var off as diag.U32
@@ -140,9 +148,11 @@ export type PendingBound
 	export var scope as Option with ExtensionScope
 	// brands are those of argTy and ifaceTy, and for a carried bound that of the instance, as argument.
 	export var brands as BoundBrands
+	// foreignFields says that argTy is an instance of a generic foreign type, where paramTy and ifaceTy are none.
+	export var foreignFields as ForeignFields
 
 	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID, callee ast.FuncID) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: Option.none, scope: Option.none, inStored: Option.none, brands: BoundBrands.none()}
+		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: Option.none, scope: Option.none, inStored: Option.none, brands: BoundBrands.none(), foreignFields: ForeignFields.none}
 	end 'make'
 
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, consumes inStored Option with ast.StoredCode) returns PendingBound
@@ -151,6 +161,12 @@ export type PendingBound
 		held.inStored = inStored
 		return held
 	end 'carriedBy'
+
+	export static function foreignFieldsOf(modID diag.ModuleID, off diag.U32, instance ast.TypeID, made ForeignFields, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
+		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: false, methodFn: ast.noFunc, callee: ast.noFunc)
+		held.foreignFields = made
+		return held
+	end 'foreignFieldsOf'
 
 	export static function memberCalled(modID diag.ModuleID, off diag.U32, method ast.FuncID, consumes args ast.TypeIDList, form AddedCallForm, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
 		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: true, methodFn: method, callee: method)
@@ -2300,9 +2316,11 @@ end 'queueBounds'
 function queueInstanceBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList, arguments ast.Brand = ast.noBrand)
 	let instance = ownerInstance(p, ms: ms, method: method, args: args)
 	if instance.isSome() 'held'
-		var carried = PendingBound.carriedBy(c.modID, off: off, instance: instance.unwrap(), withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone())
+		let made = instance.unwrap()
+		var carried = PendingBound.carriedBy(c.modID, off: off, instance: made, withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone())
 		carried.brands = BoundBrands.make(arguments, bound: ast.noBrand)
 		pushPendingBound(c, bound: carried)
+		queueForeignFields(c, p: p, ms: ms, off: off, instance: made, made: ForeignFields.called)
 	end 'held'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args, arguments: arguments)
 end 'queueInstanceBounds'
@@ -2456,9 +2474,17 @@ function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var arguments = ast.noBrand
 	if written != 0 then arguments = brandOfTypeRef(p, ms: ms, tr: written, t: instance)
 	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args, arguments: arguments)
+	queueForeignFields(c, p: p, ms: ms, off: off, instance: instance, made: ForeignFields.written)
 	c.madeInstances.note(instance)
 	return instance
 end 'boundInstance'
+
+// queueForeignFields queues the judgement of the fields of instance, where it is one of a generic foreign type's.
+function queueForeignFields(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, instance ast.TypeID, made ForeignFields)
+	if ast.foreignKindOf(p, ms: ms, t: instance) != ast.ForeignKind.library then return
+	let at = c.aliasAt if c.declaringAlias else off
+	pushPendingBound(c, bound: PendingBound.foreignFieldsOf(c.modID, off: at, instance: instance, made: made, withinFn: c.boundedFn, inFn: c.rootFn))
+end 'queueForeignFields'
 
 // resolveBoundTypeRef is the interface that a bound, an 'implements' or an 'extends' names, the instance of a generic one at
 // the types its 'with' binds. All three bind every associated type, since a call through the interface is typed by them.

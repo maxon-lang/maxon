@@ -533,6 +533,14 @@ A place that an argument, an operand or the target of an assignment still borrow
 statement is evaluated (**E3186**), and the same holds for a part of a tuple, of a record literal or of a case's payload
 while the parts after it are evaluated: `(first(items), grow(items))` is refused.
 
+A method's `self` that a call holds by its value, as the receiver of a call that only reads it, as an argument or as a
+part of a literal, may have its parts changed by what is computed after it, since the call reads them when it runs. Not
+where the change may put another value in its place: the `self` of a [union held as one value](/docs/language/enums-unions/#changing-a-payload-in-place)
+or of a `String`, which a method may replace, and of an `Array` or a `Table`, whose first growth gives an empty one a new
+buffer. There a later argument that calls a `mutates self` method is **E3186**: `self.show(self.added(x))`. Bind its result
+first, `let n = self.added(x)`, then `self.show(n)`. A call that changes `self`, as `self.push(self.grown(x))` does, holds
+its place, and changes what the place holds once its arguments are computed.
+
 ```maxon error
 typealias Counts = Array with Count
 

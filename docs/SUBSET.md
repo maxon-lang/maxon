@@ -9,7 +9,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   "Raw values"; methods, `static function`, `static let`), `union` (payloads, methods, explicit tags, `static function`,
   `static let`), `interface`, `typealias X = int(a to|upto b)`,
   `typealias X = bits(n)` (see "Bit patterns"), `typealias X = float(a to b)` (see "Floats"), either range with `implements Parent` (see "Integers"), `typealias X = Box with Count` (also in the body of a type, an interface or an extension), a top-level
-  `let` constant. A function, a type and a union can be generic (see "Generics"). A `type` or a `union` can say
+  `let` constant. A function, a type, a union and a foreign type can be generic (see "Generics"). A `type` or a `union` can say
   `is noncopyable` right after its name (`type Socket is noncopyable`; never an `enum`), which takes `Copyable` from it,
   and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
   destructors"). A `service` is a `type` written with `service` in place of `type`

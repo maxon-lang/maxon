@@ -77,14 +77,11 @@ function workerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return result
 end 'workerCall'
 
-// workerOf is the word of the worker of the foreign value self, of the type owner.
-function workerOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, owner ast.TypeID) returns Reg
-	return readField(l, obj: value, offset: foreignWordsOffset(ms.types, reads: p.types, owner: owner), kind: IrKind.kindScalar)
-end 'workerOf'
-
 function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	// The libraries and the key are the declaration's, the box and its fields the instance's.
 	let owner = ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)
+	let made = entry.ownerTy
 	var owned = OwnedSlots.create(0)
 	for (i, param) in entry.params.enumerated() 'params'
 		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
@@ -96,13 +93,13 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'libraries'
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
 	_ = workerCall(l, p: p, ms: ms, name: "lookedUp", args: argsOf2(worker, b: key))
-	let box = recordAlloc(l, p: p, ms: ms, t: owner)
-	emit(l, i: newStoreField(box, offset: foreignWordsOffset(ms.types, reads: p.types, owner: owner), src: worker, borrow: false))
+	let box = recordAlloc(l, p: p, ms: ms, t: made)
+	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false))
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
 		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
 		let value = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
-		placeField(l, p: p, ms: ms, obj: box, owner: owner, index: index, t: param.ty, v: value, borrow: false)
+		placeField(l, p: p, ms: ms, obj: box, owner: made, index: index, t: param.ty, v: value, borrow: false)
 	end 'fields'
 	leaveGiving(l, p: p, ms: ms, v: box, t: entry.retTy)
 end 'lowerForeignOpen'
@@ -118,8 +115,9 @@ end 'movedOut'
 
 // declaredLibraries are the libraries that the clause of the foreign type owner names, whose names the check held to a text.
 function declaredLibraries(p ast.Project, ms ast.ModuleState, owner ast.TypeID) returns ast.ForeignLibraries
-	return match ast.moduleDecl(p, ref: ast.typeEntry(ms.types, reads: p.types, t: owner).decl) 'declaration'
-		typeDecl(td) gives ast.foreignLibraries(p, ms: ms, td: td).unwrap()
+	let ref = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
+	return match ast.moduleDecl(p, ref: ref) 'declaration'
+		typeDecl(td) gives ast.foreignLibraries(p, ms: ms, module: ref.module, td: td).unwrap()
 		funcDecl or
 		constDecl or
 		enumDecl or
@@ -135,7 +133,7 @@ function lowerForeignClose(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
 	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 0, t: owner))
 	let value = load(l, slot: slot)
-	let worker = workerOf(l, p: p, ms: ms, value: value, owner: owner)
+	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignClose, args: argsOf1(worker), routine: ast.noFunc)
 	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
 end 'lowerForeignClose'
@@ -150,7 +148,7 @@ end 'lowerForeignLastError'
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
 	let value = passedParam(l, p: p, ms: ms, index: 0, conv: entry.selfConv, byAddress: false, t: entry.ownerTy)
-	return workerOf(l, p: p, ms: ms, value: value, owner: entry.ownerTy)
+	return readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
 end 'workerOfSelf'
 
 // lowerForeignAbandon drops self, a foreign pointer, which is no more than its box: what C has at its address is C's.

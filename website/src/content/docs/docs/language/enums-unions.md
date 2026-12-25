@@ -644,7 +644,8 @@ end 'main'
   where the method is called through an interface value. A union held as one value rather than in a box, such as one with
   a single payload case beside one without, is replaced by such a change, so a `self` of one that is passed by value is
   not held across a call that changes it: `self.show(self.renew())` is **E3186** where `show` reads its `self`, and allowed
-  where `show` is `mutates self`, which is given the place.
+  where `show` is `mutates self`, which is given the place. The same holds of every `self` whose value a change may replace
+  (see [Exclusivity](/docs/language/ownership-and-borrowing/#exclusivity-no-two-names-reach-one-place)).
 
 ### Comparing Union Values
 

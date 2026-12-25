@@ -6099,8 +6099,10 @@ use after free.
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
 `close`, of `lastError` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
-word more, which its layout places (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. The box of a `foreign pointer` holds two
-words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
+word more before them (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. A C function names no type parameter, so it
+and `lastError` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
+and the link has one row for it in the table of C functions. `open` and `close` are lowered at each instance, whose fields they store
+and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
 opaque, and the debugger does not name them.
 
 How a value crosses to C, or why it does not, is said in one place, `maxon-bin/ast/foreigncrossing.maxon`, for a parameter, a
